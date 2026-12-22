@@ -8,24 +8,53 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 const MOUNT_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// Probes DIR (a folder on the pool's file system; the probe leaves nothing in it).
-pub fn probe(b: &saman::Blocking, dir: &Path) -> ShareFacts {
+/// What one probe found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Probed {
+    /// What the file system does, as far as the probe saw it: `overlay` is false also where the overlay probe failed.
+    pub facts: ShareFacts,
+    /// The deepest stack that mounts (0: none does). None: the probe failed, so nothing is known, and the log has the
+    /// step that failed with its error.
+    pub stack: Option<u32>,
+}
+
+/// Probes DIR (a folder on the pool's file system; the probe leaves nothing in it). A probe that fails says so in the log.
+pub fn probe(b: &saman::Blocking, dir: &Path) -> Probed {
     in_probe_dir(b, dir, |tmp| {
-        let (overlay, stack_max) = overlay_probe(b, tmp);
-        ShareFacts {
-            reflink: super::slot::can_clone(b, tmp),
-            overlay,
-            stack_max,
+        let overlay = overlay_probe(b, tmp).map_err(|e| failed(tmp, &e));
+        let stack = overlay.map(Option::unwrap_or_default).ok();
+        Probed {
+            facts: ShareFacts {
+                reflink: super::slot::can_clone(b, tmp),
+                overlay: matches!(overlay, Ok(Some(_))),
+                stack_max: stack.unwrap_or(0),
+            },
+            stack,
         }
     })
     .unwrap_or_default()
+}
+
+/// The line of a probe in TMP that failed: its step and its cause are in E.
+fn failed(tmp: &Path, e: &dyn std::fmt::Display) {
+    annall::eline!(
+        "sleipnir: share probe: {}: it failed, so what the file system does is not known: {e}",
+        tmp.display()
+    );
 }
 
 /// Whether DIR's file system can start a folder without a copy of its bytes: a clone, else an overlay (the overlay
 /// probe, which runs a process, only where the clone failed).
 pub fn shares_free(b: &saman::Blocking, dir: &Path) -> bool {
     in_probe_dir(b, dir, |tmp| {
-        super::slot::can_clone(b, tmp) || overlay_probe(b, tmp).0
+        super::slot::can_clone(b, tmp)
+            || match overlay_probe(b, tmp) {
+                Ok(depth) => depth.is_some(),
+                Err(e) => {
+                    failed(tmp, &e);
+                    false
+                }
+            }
     })
     .unwrap_or(false)
 }
@@ -95,7 +124,10 @@ fn in_probe_dir<T>(b: &saman::Blocking, dir: &Path, f: impl FnOnce(&Path) -> T) 
     {
         annall::eline!("sleipnir: share probe: {}: {e}", tmp.display());
     }
-    eitri::fs::create_dir_all(b, &tmp).ok()?;
+    if let Err(e) = eitri::fs::create_dir_all(b, &tmp) {
+        failed(&tmp, &format_args!("its folder: {e}"));
+        return None;
+    }
     let out = f(&tmp);
     if let Err(e) = eitri::fs::remove_dir_all(b, &tmp) {
         annall::eline!("sleipnir: share probe: {}: {e}", tmp.display());
@@ -133,23 +165,20 @@ pub fn stack_probe_options() -> Vec<(u32, String)> {
 
 /// Whether a rootless overlay of a folder of TMP mounts in a user namespace, as podman's `:O` volume does, and the
 /// deepest read-only stack of lower folders that mounts there (the settle scheduler's stack bound,
-/// [`ShareFacts::stack_max`]; 0 where no overlay mounts). One process, run in a folder laid out as a pool folder (`o1`
-/// with its `layers/lK/upper` and its `data`): the overlay first, then the stacks of [`stack_probe_options`], each with
-/// the option a real stack of that depth has.
+/// [`ShareFacts::stack_max`]); none where the kernel refuses the overlay, an error where the probe failed. One process,
+/// run in a folder laid out as a pool folder (`o1` with its `layers/lK/upper` and its `data`): the overlay first, then the
+/// stacks of [`stack_probe_options`], each with the option a real stack of that depth has.
 #[cfg(target_os = "linux")]
-fn overlay_probe(b: &saman::Blocking, tmp: &Path) -> (bool, u32) {
+fn overlay_probe(b: &saman::Blocking, tmp: &Path) -> villa::Result<Option<u32>> {
     let paths = ["lower", "upper", "work", "merged"].map(|n| tmp.join(n));
     let folder = tmp.join("o1");
     let made: Vec<std::path::PathBuf> = (0..PROBE_UPPERS)
         .map(|i| folder.join(format!("layers/l{i}/upper")))
         .chain([folder.join("data"), folder.join("layers/probe/lower")])
         .collect();
-    if paths
-        .iter()
-        .chain(&made)
-        .any(|p| eitri::fs::create_dir_all(b, p).is_err())
-    {
-        return (false, 0);
+    for p in paths.iter().chain(&made) {
+        eitri::fs::create_dir_all(b, p)
+            .map_err(|e| villa::Error::io(format!("a folder for the mounts: {e}")))?;
     }
     let mut args: Vec<std::ffi::OsString> = ["-Urm", "sh", "-c"]
         .iter()
@@ -158,10 +187,12 @@ fn overlay_probe(b: &saman::Blocking, tmp: &Path) -> (bool, u32) {
     // run in the folder: $1..$4 the overlay's folders (from the folder), then pairs of a depth and its option; it prints
     // the deepest stack that mounted
     args.push(
-        "mount -t overlay overlay -o \"lowerdir=$1,upperdir=$2,workdir=$3,userxattr\" \"$4\" || exit 1; \
-         shift 4; d=0; while [ $# -ge 2 ]; do mount -t overlay overlay -o \"$2\" layers/probe/lower 2>/dev/null \
-         || break; umount layers/probe/lower || break; d=$1; shift 2; done; echo $d"
-            .into(),
+        format!(
+            "mount -t overlay overlay -o \"lowerdir=$1,upperdir=$2,workdir=$3,userxattr\" \"$4\" || exit {REFUSED}; \
+             shift 4; d=0; while [ $# -ge 2 ]; do mount -t overlay overlay -o \"$2\" layers/probe/lower \
+             || break; umount layers/probe/lower || break; d=$1; shift 2; done; echo $d"
+        )
+        .into(),
     );
     args.push("sh".into());
     args.extend(["../lower", "../upper", "../work", "../merged"].map(std::ffi::OsString::from));
@@ -179,16 +210,42 @@ fn overlay_probe(b: &saman::Blocking, tmp: &Path) -> (bool, u32) {
     );
     // the kernel makes `work/work` with mode 0: opened, so that the probe's folder can be removed
     open_work(b, &paths[2].join("work"));
-    match out {
-        Ok(o) if o.status.success() => (
-            true,
-            String::from_utf8_lossy(&o.stdout)
-                .trim()
-                .parse()
-                .unwrap_or(0),
-        ),
-        _ => (false, 0),
+    answer(out)
+}
+
+/// The code the probe's script ends with when the kernel refuses the overlay mount itself: an answer, not a failure.
+#[cfg(target_os = "linux")]
+const REFUSED: i32 = 32;
+
+/// What the overlay probe's process says, from how it ended (OUT): the deepest stack that mounts, or none where the kernel
+/// refuses an overlay (what `mount` said goes to the log, also where no stack of two mounts). An error names the step that
+/// failed: then nothing is known of the file system.
+#[cfg(target_os = "linux")]
+fn answer(out: villa::Result<crate::tool::Output>) -> villa::Result<Option<u32>> {
+    let o = out.map_err(|e| villa::Error::io(format!("the probe's process: {e}")))?;
+    let said = String::from_utf8_lossy(&o.stderr);
+    let said = said.trim();
+    if o.status.code() == Some(REFUSED) {
+        annall::eline!("sleipnir: share probe: no overlay mounts: {said}");
+        return Ok(None);
     }
+    if !o.status.success() {
+        return Err(villa::Error::io(format!(
+            "the user namespace of the mounts ({}): {said}",
+            o.status
+        )));
+    }
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let depth: u32 = stdout.trim().parse().map_err(|_| {
+        villa::Error::io(format!(
+            "the probe's script printed no depth, but {:?}: {said}",
+            stdout.trim()
+        ))
+    })?;
+    if depth == 0 {
+        annall::eline!("sleipnir: share probe: an overlay mounts, and no stack: {said}");
+    }
+    Ok(Some(depth))
 }
 
 /// The kernel's own folder W of an overlay's work folder, mode 0, opened for its owner.
@@ -203,8 +260,8 @@ pub(crate) fn open_work(b: &saman::Blocking, w: &Path) {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn overlay_probe(_: &saman::Blocking, _: &Path) -> (bool, u32) {
-    (false, 0)
+fn overlay_probe(_: &saman::Blocking, _: &Path) -> villa::Result<Option<u32>> {
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -230,9 +287,47 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let file = d.path().join("f");
             eitri::create_exclusive(b, &file, 0o600).unwrap();
-            assert_eq!(probe(b, &file.join("under")), ShareFacts::default());
+            let got = probe(b, &file.join("under"));
+            assert_eq!(got, Probed::default());
+            assert_eq!(got.stack, None, "nothing is known, not: stacks nothing");
         })
         .unwrap();
+    }
+
+    // [D] (desktop, 2026-12-22: the settle log said "at the stack bound 0" 42 times in a day where stacks mounted) A probe
+    // that failed is an error that names its step and its cause; only the kernel's refusal of the mount says that the file
+    // system does not overlay, and only a number says how deep it stacks.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_probe_is_an_error_and_not_a_file_system_that_stacks_nothing() {
+        use std::os::unix::process::ExitStatusExt;
+        let ended = |code: i32, stdout: &str, stderr: &str| {
+            answer(Ok(crate::tool::Output {
+                status: std::process::ExitStatus::from_raw(code << 8),
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            }))
+        };
+        assert_eq!(ended(0, "8\n", "").ok(), Some(Some(8)));
+        assert_eq!(ended(0, "0\n", "").ok(), Some(Some(0)));
+        assert_eq!(ended(REFUSED, "", "mount: denied").ok(), Some(None));
+        let said = |r: villa::Result<Option<u32>>, words: &[&str]| {
+            let e = r.map_err(|e| e.to_string()).expect_err("a failed probe");
+            for w in words {
+                assert!(e.contains(w), "{w:?} is not in {e:?}");
+            }
+        };
+        said(
+            ended(1, "", "unshare: unshare failed: no space"),
+            &["the user namespace", "unshare failed: no space"],
+        );
+        said(ended(0, "", ""), &["no depth"]);
+        said(
+            answer(Err(villa::Error::timeout(
+                "unshare made no progress for 20s",
+            ))),
+            &["the probe's process", "made no progress for 20s"],
+        );
     }
 
     // the answer is what a real clone gives: a file system that clones says so
@@ -241,7 +336,10 @@ mod tests {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let facts = probe(b, d.path());
-            assert_eq!(facts.reflink, super::super::slot::can_clone(b, d.path()));
+            assert_eq!(
+                facts.facts.reflink,
+                super::super::slot::can_clone(b, d.path())
+            );
         })
         .unwrap();
     }
@@ -308,7 +406,7 @@ mod tests {
     fn the_stack_probe_mounts_stacks_where_an_overlay_mounts() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let f = probe(b, d.path());
+            let f = probe(b, d.path()).facts;
             if f.overlay {
                 assert!(f.stack_max >= 2, "{f:?}");
             } else {
@@ -326,7 +424,7 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             assert_eq!(
                 shares_free(b, d.path()),
-                forseti::share::shares_free(probe(b, d.path()))
+                forseti::share::shares_free(probe(b, d.path()).facts)
             );
         })
         .unwrap();

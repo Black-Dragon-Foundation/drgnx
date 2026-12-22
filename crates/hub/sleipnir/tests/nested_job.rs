@@ -55,15 +55,19 @@ fn status(b: &saman::Blocking, name: &str) -> String {
         .to_string()
 }
 
-/// The job's own cgroup's `memory.current`: the job has a private cgroup namespace, so its cgroup is the root it sees.
-fn memory_current(b: &saman::Blocking) -> u64 {
+/// The shared memory that the job's own cgroup is charged for, bytes (`shmem` in its `memory.stat`, its children counted
+/// in): the job has a private cgroup namespace, so its cgroup is the root it sees. Not `memory.current`, which also holds
+/// the page cache of the build before the row: under the job's limit the kernel takes that back while the row runs.
+fn shared_memory(b: &saman::Blocking) -> u64 {
     eitri::read_string(
         b,
-        Path::new("/sys/fs/cgroup/memory.current"),
+        Path::new("/sys/fs/cgroup/memory.stat"),
         eitri::SMALL_FILE,
     )
     .unwrap()
-    .trim()
+    .lines()
+    .find_map(|l| l.strip_prefix("shmem "))
+    .expect("memory.stat has shmem")
     .parse()
     .unwrap()
 }
@@ -87,7 +91,7 @@ mod nested {
     }
 
     /// Row 8: what a nested container holds is the job's memory: 300 MiB in its `/dev/shm` raise the job's
-    /// `memory.current` by about that much. The container says when it holds them on a FIFO (an event, not a wait).
+    /// charge by as much. The container says when it holds them on a FIFO (an event, not a wait).
     #[test]
     fn a_nested_containers_memory_is_the_jobs() {
         saman::entry(|b| {
@@ -96,7 +100,7 @@ mod nested {
             let fifo = dir.join("held");
             let made = run(b, "mkfifo", &[fifo.to_str().unwrap()]);
             assert!(made.status.success(), "{}", text(&made));
-            let before = memory_current(b);
+            let before = shared_memory(b);
             let vol = format!("{}:/held", fifo.display());
             let o = run(
                 b,
@@ -119,7 +123,7 @@ mod nested {
             assert!(o.status.success(), "{}", text(&o));
             // (eitri reads regular files only: `cat` opens the FIFO and ends when the container closes it)
             let held = run(b, "cat", &[fifo.to_str().unwrap()]);
-            let after = memory_current(b);
+            let after = shared_memory(b);
             let gone = run(b, "podman", &["rm", "-f", "nested-mem"]);
             assert_eq!(
                 String::from_utf8_lossy(&held.stdout).trim(),
@@ -130,59 +134,161 @@ mod nested {
             assert!(gone.status.success(), "{}", text(&gone));
             assert!(
                 after >= before + 290 * MIB,
-                "the job's memory.current went from {before} to {after}: the nested container's 300 MiB are not the job's"
+                "the job's shared memory went from {before} to {after}: the nested container's 300 MiB are not the job's"
             );
         })
         .unwrap();
     }
 
-    /// Row 9: a nested container cannot write the job's tree (the runner mounted it read-only, and a less privileged
-    /// namespace cannot make a locked mount writable), and it reaches no address outside the job.
+    /// What SCRIPT prints in a nested container of the base image that `podman run --rm ARGS…` starts. The container says
+    /// `started` first, and the row fails without that word: a container that never ran proves nothing about what one
+    /// may do.
+    fn in_nested(b: &saman::Blocking, args: &[&str], script: &str) -> String {
+        let script = format!("echo started; {script}");
+        let mut all = vec!["run", "--rm"];
+        all.extend_from_slice(args);
+        all.extend_from_slice(&[BASE, "bash", "-c", &script]);
+        let o = run(b, "podman", &all);
+        let said = text(&o);
+        assert!(
+            said.lines().any(|l| l == "started"),
+            "the nested container {args:?} did not start: {said}"
+        );
+        said
+    }
+
+    /// The per-mount options of each mount this process sees, by mount point (`/proc/PID/mountinfo`, fields 5 and 6), and
+    /// the file system's type and options after the `-`.
+    fn mounts(b: &saman::Blocking) -> Vec<(String, String, String)> {
+        let at = format!("/proc/{}/mountinfo", std::process::id());
+        eitri::read_string(b, Path::new(&at), eitri::SMALL_FILE)
+            .unwrap()
+            .lines()
+            .filter_map(|l| {
+                let (head, tail) = l.split_once(" - ")?;
+                let mut f = head.split(' ').skip(4);
+                Some((f.next()?.into(), f.next()?.into(), tail.into()))
+            })
+            .collect()
+    }
+
+    /// Row 9a: a nested container that writes the tree writes the job's own layer. The job's `/work` is that layer, over
+    /// the read-only slot, so the write is the job's and goes with it. (That no write of a layer reaches the source is
+    /// `runner_host`'s `fleet_a_stage_writes_its_tree_in_its_own_layer`: a job sees no path of its slot.)
     #[test]
-    fn a_nested_container_writes_no_tree_and_reaches_no_network() {
+    fn a_nested_containers_write_in_the_tree_is_in_the_jobs_layer() {
         saman::entry(|b| {
-            let tree = std::env::current_dir().unwrap();
-            let vol = format!("{}:/t", tree.display());
-            let w = run(
-                b,
-                "podman",
-                &[
-                    "run",
-                    "--rm",
-                    "--network=none",
-                    "-v",
-                    &vol,
-                    BASE,
-                    "touch",
-                    "/t/nested-write",
-                ],
-            );
+            let work = mounts(b)
+                .into_iter()
+                .find(|(at, _, _)| at == "/work")
+                .expect("the job's tree is a mount");
             assert!(
-                !w.status.success(),
-                "a nested container wrote the tree: {}",
-                text(&w)
+                work.2.starts_with("overlay ") && work.2.contains("upperdir="),
+                "the job's tree is not a layer of its own: {work:?}"
             );
-            assert!(!eitri::fs::present(b, tree.join("nested-write")));
-            // the inner bridge has no uplink: a connect fails (refused, unreachable or its bound)
-            let n = run(
+            let said = in_nested(
                 b,
-                "podman",
-                &[
-                    "run",
-                    "--rm",
-                    BASE,
-                    "timeout",
-                    "20",
-                    "bash",
-                    "-c",
-                    "exec 3<>/dev/tcp/1.1.1.1/443",
-                ],
+                &["--network=none", "-v", "/work:/t"],
+                "echo nested > /t/nested-write && echo wrote",
             );
+            assert!(said.lines().any(|l| l == "wrote"), "{said}");
+            assert!(eitri::fs::present(b, Path::new("/work/nested-write")));
+        })
+        .unwrap();
+    }
+
+    /// Row 9b: what the runner mounts read-only for the job (its artifacts, its `.git`, the mirror's objects, the gate's
+    /// partition of a cache: other jobs read the same folders) stays read-only, also for a remount: of the job itself, and of a nested container that has
+    /// every capability the job can give it. The row looks at the mount's options and writes nothing, so a runner that
+    /// fails it keeps its artifacts whole; the job's own try is in a mount namespace of its own.
+    #[test]
+    fn a_read_only_mount_of_the_job_stays_read_only() {
+        saman::entry(|b| {
+            let read_only: Vec<String> = mounts(b)
+                .into_iter()
+                .filter(|(at, options, _)| {
+                    (at.starts_with("/art/")
+                        || at.starts_with("/cache-gate/")
+                        || at.starts_with("/work/")
+                        || at == sleipnir::gitro::GIT_OBJECTS_INSIDE)
+                        && options.split(',').any(|o| o == "ro")
+                })
+                .map(|(at, _, _)| at)
+                .collect();
+            for at in ["/art/", "/work/.git", sleipnir::gitro::GIT_OBJECTS_INSIDE] {
+                assert!(
+                    read_only.iter().any(|m| m.starts_with(at)),
+                    "no read-only mount at {at}: {read_only:?}"
+                );
+            }
+            // `rw` is what the row looks for: the mount's options after the try, read in the namespace of the try
+            let remount = |at: &str| {
+                format!(
+                    "command -v mount > /dev/null && echo tried; mount -o remount,bind,rw {at}; \
+                     while read -r _ _ _ _ p o _; do [ \"$p\" != {at} ] || echo \"options $o\"; done < /proc/self/mountinfo"
+                )
+            };
+            let writable = |said: &str| {
+                assert!(said.lines().any(|l| l == "tried"), "no `mount` here: {said}");
+                let options: Vec<&str> = said
+                    .lines()
+                    .filter_map(|l| l.strip_prefix("options "))
+                    .collect();
+                assert!(!options.is_empty(), "the mount is not there: {said}");
+                options.iter().any(|o| o.split(',').any(|w| w == "rw"))
+            };
+            let mut open = vec![];
+            for at in &read_only {
+                let o = run(b, "unshare", &["--mount", "bash", "-c", &remount(at)]);
+                if writable(&text(&o)) {
+                    open.push(format!("{at}, by the job itself: {}", text(&o).trim()));
+                }
+                let vol = format!("{at}:/m");
+                for (who, args) in [
+                    ("a nested container", vec!["--network=none", "-v", &vol]),
+                    (
+                        "a nested container with SYS_ADMIN",
+                        vec![
+                            "--network=none",
+                            "--cap-add=SYS_ADMIN",
+                            "--security-opt=unmask=ALL",
+                            "-v",
+                            &vol,
+                        ],
+                    ),
+                ] {
+                    let said = in_nested(b, &args, &remount("/m"));
+                    if writable(&said) {
+                        open.push(format!("{at}, by {who}: {}", said.trim()));
+                    }
+                }
+            }
             assert!(
-                !n.status.success(),
-                "a nested container reached the network: {}",
-                text(&n)
+                open.is_empty(),
+                "read-only mounts of the job became writable:\n{}",
+                open.join("\n")
             );
+        })
+        .unwrap();
+    }
+
+    /// Row 9c: no address outside the job answers a nested container, on podman's own bridge (it has no uplink) and in
+    /// the job's network namespace (it has only `lo`): the connect fails, and the container that tried it ran.
+    #[test]
+    fn a_nested_container_reaches_no_network() {
+        saman::entry(|b| {
+            for network in ["--network=podman", "--network=host"] {
+                let said = in_nested(
+                    b,
+                    &[network],
+                    "timeout 20 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' && echo reached; echo ended",
+                );
+                assert!(said.lines().any(|l| l == "ended"), "{network}: {said}");
+                assert!(
+                    !said.lines().any(|l| l == "reached"),
+                    "a nested container reached the network ({network}): {said}"
+                );
+            }
         })
         .unwrap();
     }

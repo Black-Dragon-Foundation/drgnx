@@ -10,8 +10,9 @@ autotests = false  # tests/main.rs is the one binary of every tests/*.rs
 
 [features]
 # The project's git (`DRGNX_TEST_GIT`): ratatoskr's test-hooks. `schema::make_file`: the tests of other crates put a
-# `work.db` in place with it. `scope::testkit`: the policy's fixtures, for the tools' tests in `verk`.
-test-hooks = ["urdr/test-hooks", "dep:tempfile"]
+# `work.db` in place with it. `scope::testkit`: the policy's fixtures, for the tools' tests in `verk` (it opens a store
+# with `urdr::open_fixture`, so urdr's `test-support`).
+test-hooks = ["urdr/test-hooks", "urdr/test-support", "dep:tempfile"]
 
 [dependencies]
 runstav = { path = "../runstav", version = "0.1.0" }

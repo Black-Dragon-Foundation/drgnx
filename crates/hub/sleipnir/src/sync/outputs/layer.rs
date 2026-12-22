@@ -53,7 +53,7 @@ pub struct Pooled {
 }
 
 /// A job's layer over a pool folder.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Layer {
     /// What the job writes: the upper layer.
     pub upper: PathBuf,
@@ -766,6 +766,16 @@ impl Pool {
             }
         }
         let renames_s = lap.secs();
+        // what the merge loses: good layers beside its chain. Sized here, before the lock (the walk is a disk act, and no
+        // layer opens in a folder that merges), and said once the end is on record
+        let left_out: Vec<(String, u64)> = rec
+            .left_out(&top)
+            .into_iter()
+            .map(|l| {
+                let bytes = crate::sync::register::blocks_bytes(b, &dir.join(LAYERS).join(&l));
+                (l, bytes)
+            })
+            .collect();
         let lap = stund::Lap::start();
         let Some(_gate) = partition_lock(b, &dir) else {
             return Some((Finish::Failed, calls.tally()));
@@ -802,6 +812,12 @@ impl Pool {
             lap.secs(),
             calls.words()
         );
+        for (l, bytes) in left_out {
+            annall::eline!(
+                "the output pool: {id}: good layer {l} dropped ({} MiB): the merge of {top} does not hold it",
+                bytes.div_ceil(1024 * 1024)
+            );
+        }
         Some((Finish::Merged, tally))
     }
 
@@ -915,17 +931,18 @@ impl Pool {
     /// ([`Pool::close_gone_layers`]), then each folder that has layers or a merge says its kind, the depth and the entries
     /// of its newest good chain, and its rates. RUNNING: the folders a merge call runs now (the executor's calls, their one
     /// owner), each with whether a job waited for it at its start. A folder with nothing to merge is left out. With the
-    /// folders comes the deepest stack the file system mounts ([`Pool::share_facts`], probed only when a folder is there).
+    /// folders comes the deepest stack the file system mounts ([`Pool::share_facts`], probed only when a folder is there;
+    /// none: not probed, or the probe failed).
     pub fn settle_facts(
         &mut self,
         b: &saman::Blocking,
         running: &BTreeMap<String, bool>,
-    ) -> (Vec<forseti::settle::FolderFact>, u32, u32) {
+    ) -> (Vec<forseti::settle::FolderFact>, Option<u32>, u32) {
         let folders = self.settle_folders(b, running);
         let probe = if folders.is_empty() {
-            0
+            None
         } else {
-            self.share_facts(b).stack_max
+            self.share_facts(b).stack
         };
         // the reboot rule: the folders that keep what no sync covered (read after the look closed the gone layers)
         let undurable =
@@ -1024,7 +1041,7 @@ impl Pool {
 impl Pool {
     /// What the pool's file system does (a real clone and a real overlay mount, [`crate::sync::share::probe`]): asked
     /// once per choice, before the partition's lock, so no borrow of the partition waits for the probe (audit, `select`).
-    pub(super) fn share_facts(&self, b: &saman::Blocking) -> forseti::share::ShareFacts {
+    pub(super) fn share_facts(&self, b: &saman::Blocking) -> crate::sync::share::Probed {
         // a test notes whether the partition's lock is free when the probe runs
         #[cfg(test)]
         {
@@ -1033,8 +1050,8 @@ impl Pool {
             {
                 annall::eline!("the output pool: a test's probe: {e}");
             }
-            forseti::share::ShareFacts {
-                stack_max: self.stack_probe,
+            crate::sync::share::Probed {
+                stack: self.stack_probe,
                 ..Default::default()
             }
         }

@@ -830,3 +830,20 @@ fn an_orderly_stop_marks_every_closed_layer() {
         }
     );
 }
+
+/// [D] Two jobs ran at once in layers over one folder, and a third stacked on the last of them: the merge of the third takes
+/// its chain, and the first job's good layer is left out. A layer that is not good is no loss and is not named.
+#[test]
+fn a_merge_names_the_good_layers_it_leaves_out() {
+    let mut f = built("s1");
+    for id in ["l1", "l2", "l3"] {
+        f = step(&f, open(id));
+    }
+    for (id, good) in [("l1", true), ("l3", false), ("l2", true)] {
+        f = step(&f, close(id, good));
+    }
+    assert_eq!(f.left_out("l2"), ["l1"], "l3 is not good");
+    let f = step(&step(&f, view("l4", "l2")), close("l4", true));
+    assert_eq!(f.chain("l4"), ["l2", "l4"]);
+    assert_eq!(f.left_out("l4"), ["l1"], "l2 is in the chain");
+}

@@ -279,9 +279,9 @@ pub struct Pool {
     /// failure.
     #[cfg(test)]
     on_sync: Option<CopyProbe>,
-    /// A test's file system stacks this deep (the probe's `ShareFacts::stack_max`, which a test build does not run).
+    /// A test's file system stacks this deep (none: its probe failed); a test build does not run the probe.
     #[cfg(test)]
-    stack_probe: u32,
+    stack_probe: Option<u32>,
     /// The settle's settings (`jobs.sizing.merge`): the stack bound and the drain mark.
     merge: forseti::settle::Settings,
 }
@@ -290,6 +290,9 @@ pub struct Pool {
 #[cfg(test)]
 type CopyProbe = std::sync::Arc<dyn Fn(&saman::Blocking, &Path) -> villa::Result<()> + Send + Sync>;
 
+pub mod again;
+#[cfg(test)]
+mod closest_tests;
 pub mod durable;
 #[cfg(test)]
 mod evidence_tests;
@@ -372,7 +375,7 @@ impl Pool {
             #[cfg(test)]
             on_sync: None,
             #[cfg(test)]
-            stack_probe: 0,
+            stack_probe: Some(0),
             merge: forseti::settle::Settings::default(),
         })
     }
@@ -478,7 +481,7 @@ impl Pool {
         worktree: &str,
         (stage, share, kind): (&str, &str, LeaseKind),
         tree: &[(String, String)],
-        (can, stack): (forseti::share::ShareFacts, bool),
+        (can, stack): (crate::sync::share::Probed, bool),
     ) -> Result<Chosen, BorrowError> {
         let part = self.partition(k);
         eitri::fs::create_dir_all(b, &part).map_err(|e| io_err("a partition", e))?;
@@ -487,20 +490,19 @@ impl Pool {
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
         let mut used = BTreeSet::new();
         let mut reg = Register::open(b, &self.root)?;
-        // P6 B: a follower's view stacks on the build of its share whose merge waits, and a writer on its stage's chain
-        // under the drain mark (the settle scheduler's rule 2); opened here and mounted once the lock is free
+        let owner = Owner {
+            stage: stage.to_string(),
+            share: share.to_string(),
+            worktree: worktree.to_string(),
+        };
+        // P6 B: a follower's view stacks on the build of its share whose merge waits; opened here and mounted once the lock
+        // is free
         if stack
-            && let Some(s) = match kind {
-                LeaseKind::Scratch => self.stackable(b, &reg, &part, share),
-                LeaseKind::Keep => self.stackable_writer(b, &reg, &part, (stage, can.stack_max)),
-            }
-            && self.way(b, can, &s.0) == Method::Overlay
+            && kind == LeaseKind::Scratch
+            && let Some(s) = self.stackable(b, &reg, &part, share)
+            && self.way(b, can.facts, &s.0) == Method::Overlay
         {
-            let owner = Owner {
-                stage: stage.to_string(),
-                share: share.to_string(),
-                worktree: worktree.to_string(),
-            };
+            let owner = owner.clone();
             match self.open_view(b, &mut reg, owner, s) {
                 Ok(v) => return Ok(Chosen::View(v)),
                 Err(e) => annall::eline!("the output pool: no stacked view ({e:?}): a plain one"),
@@ -515,8 +517,9 @@ impl Pool {
         let mut facts: Vec<Folder> = vec![];
         // the folders the stage holds in this partition, free or held by a job
         let mut own = 0u32;
-        // a folder of the job's share is not lendable now and is when its merge or its walk ends ([`comes_soon`])
-        let mut soon = false;
+        // the folders of the job's share or stage that are not lendable now and are when their merge or their walk ends
+        let mut coming: Vec<stack::Coming> = vec![];
+        let probe = if stack { can.stack } else { Some(0) };
         used.extend(subdirs(b, &part).iter().filter_map(|d| number(d)));
         for dir in scratch::lendable(b, &part) {
             let Some(n) = number(&dir) else { continue };
@@ -524,8 +527,11 @@ impl Pool {
             // bits of its files) waits for it, so no job meets a read-only folder; a folder with a good layer closed takes no
             // new layer until it is merged (`merge-waiting`)
             let rec = reg.folder(&self.id_of(&dir));
-            if let Some(f) = rec.as_ref().filter(|f| comes_soon(f)) {
-                soon |= !share.is_empty() && f.owner.share == share;
+            if let Some(f) = rec
+                .as_ref()
+                .filter(|f| kind == LeaseKind::Keep && comes_soon(f))
+            {
+                coming.extend(self.coming(b, &mut reg, (&dir, n, f), (&owner, tree), probe));
             }
             if rec.as_ref().is_some_and(|f| {
                 f.phase == forseti::disk::folder::Phase::Changing(forseti::disk::folder::Op::Merge)
@@ -588,7 +594,7 @@ impl Pool {
         let overlay = kind == LeaseKind::Keep
             && free
                 .first()
-                .is_some_and(|f| self.way(b, can, &f.dir) == Method::Overlay);
+                .is_some_and(|f| self.way(b, can.facts, &f.dir) == Method::Overlay);
         for (i, f) in facts.iter_mut().enumerate() {
             f.takeable = if overlay {
                 true
@@ -603,15 +609,14 @@ impl Pool {
             (used.len() as u32) < self.max
         };
         // the choice is `pick::decide`: a folder to write in (no job and no copy holds it), or a new folder that copies one
-        // (a copy is a read: the seed need only be one no job holds); a scratch is always a copy of its share's folder
-        let owner = Owner {
-            stage: stage.to_string(),
-            share: share.to_string(),
-            worktree: worktree.to_string(),
-        };
+        // (a copy is a read: the seed need only be one no job holds), or a layer on a closed one or the wait for its merge; a
+        // scratch is always a copy of its share's folder
         let decision = match kind {
             LeaseKind::Scratch => Decision::Copy(pick::scratch_seed(&facts)),
-            LeaseKind::Keep => pick::decide(staged, room, soon, &facts),
+            LeaseKind::Keep => {
+                let closed: Vec<_> = coming.iter().map(|c| c.facts.clone()).collect();
+                pick::decide(staged, room, &closed, &facts)
+            }
         };
         let seed = match decision {
             Decision::Take(i, pick) if overlay => {
@@ -627,7 +632,16 @@ impl Pool {
                     .map_err(|e| io_err("a folder's lock", e))?;
                 return Ok(Chosen::Folder(p));
             }
-            Decision::Busy => {
+            Decision::Stack(i) => {
+                let over = coming.swap_remove(i).at;
+                return self.open_view(b, &mut reg, owner, over).map(Chosen::View);
+            }
+            Decision::Busy | Decision::Wait(_) => {
+                // a wait for one folder names that one only, whichever stage's it is
+                if let Decision::Wait(i) = decision {
+                    let c = coming.swap_remove(i);
+                    (waiting, waited) = (c.merge_waits, vec![c.id]);
+                }
                 // P6 B, writers first: no new view stacks on a folder whose merge a writer waits for
                 if waiting && kind == LeaseKind::Keep {
                     for id in &waited {
@@ -637,8 +651,7 @@ impl Pool {
                     }
                 }
                 let output = k.output.clone();
-                // a wait for a folder of the share that comes soon names its merge, as the wait for the stage's own
-                return Err(BorrowError::Busy(if waiting || soon {
+                return Err(BorrowError::Busy(if waiting || !waited.is_empty() {
                     WaitReason::MergeWaiting {
                         output,
                         folders: waited,
@@ -653,7 +666,7 @@ impl Pool {
         // over the seed, a plain copy under the cap, or a cold folder
         let (way, seed) = match seed {
             Some(i) => {
-                let way = self.way(b, can, &free[i].dir);
+                let way = self.way(b, can.facts, &free[i].dir);
                 (way, (way != Method::Cold).then_some(i))
             }
             None => (Method::Cold, None),

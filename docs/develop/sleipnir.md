@@ -699,8 +699,25 @@ arrives; `jobs/peaks` reads those files (no migration). The pattern travels as `
 ### `result.json` (`linux::result`)
 
 `ResultJson { verdict, step?, infra, counts { ran, passed, failed, skipped, crashed }, rows [{ name, verdict, attempt,
-machine }], failing, machine, grant, wall_s, cpu_s, mem_peak_mib, peak_with_cache_mib, disturbed, log }`. The CPU time
-is the job slice's (`cpu.stat`).
+machine }], failing, machine, grant, wall_s, cpu_s, mem_peak_mib, peak_with_cache_mib, io_mib, written_mib, disturbed,
+log }`. The CPU time is the job slice's (`cpu.stat`).
+
+**What a job writes (`io_mib`, `written_mib`).** `io_mib` is what the job read and wrote on the disks, `written_mib` the
+part it wrote. The kernel counts a byte at each device of a stack: an encrypted disk gives two equal lines in `io.stat`,
+and compressed swap in memory (zram) a third. `probe::io_stat`, the one reader of that file, counts the real disks only
+(`/sys/dev/block/MAJ:MIN` tells a virtual device); a cgroup with virtual devices only counts the busiest. Results of
+runners before this change hold about twice the bytes on such a machine, so a stage's expected MiB/s falls as new rows
+come in. The page cache writes later, so bytes that the kernel writes back after the job's end are not in its result.
+
+At each attempt's end `serve` writes one line (`serve::disk_line`): the bytes read, the bytes written, and each layer the
+job ran in with the bytes its upper folder takes at the close and its end. `kept for a merge` is a good layer; `dropped`
+is one that no merge takes (the job did not end well, it wrote nothing, or it was a scratch view). A merge then says
+which layer it took (`layer lK merged`), and one line for each good layer beside its chain, which the merge loses
+(`good layer lK dropped`, with its size): the folder and layer names are the ones of the attempt's line, so a lost layer
+leads to the job that built it. Tests: `a_stacked_devices_bytes_count_once`, `each_disk_counts`,
+`a_machine_with_virtual_devices_only_counts_the_busiest`, `the_result_says_what_the_job_wrote`,
+`the_line_names_reads_writes_and_each_layers_end`, `an_attempt_with_no_figures_says_so`,
+`a_merge_names_the_good_layers_it_leaves_out`.
 
 **The memory peak (`mem_peak_mib`)** is the job's non-reclaimable memory, one definition on every OS
 (`forseti::HistRow::mem_peak_mib`): never its page cache. On Linux it is `anon + shmem + (kernel − slab_reclaimable)` of the job
@@ -1261,11 +1278,23 @@ attempt ends.
   earlier work in it a **warm** one (`Lease::borrow`). Several outputs are borrowed in name order, all or none.
 - **A folder of the share that comes soon is waited for, never built around.** A folder that merges (`Changing(Merge)`),
   owes its walk (`Settling`) or has a good layer closed whose merge waits (`merge-waiting`) is not lent, and is lendable
-  when that ends (`comes_soon`). A stage whose share has no free folder while one of the share's folders comes soon
-  waits (`MergeWaiting`): it starts no empty folder and takes no unclaimed one, and it starts empty only when its share
-  has no folder at all (desktop, 2026-12-21: two `nextest` jobs built 700 crates cold, some 15 GB of writes each, while
-  `build`'s folder settled and another merged). `Pool::busy`, which the offer's check asks, says the same as the borrow,
-  so the runner refuses the job with that reason. The job's `finished` comes before the settle of the folder it
+  when that ends (`comes_soon`). Each good closed layer of it counts in the one choice with the distance of its own
+  source (`Pool::coming`, `pick::Closed`; an older layer than the newest only where it takes a stack, because the merge
+  takes the newest and drops it; a layer that a layer at least as close is built on does not count, so a chain at the
+  stack bound is waited for and no job goes below its top): **the closest source wins, free or closed.** When it is strictly closer than each
+  folder the job could start from now, the job stacks a layer on that closed layer (`Decision::Stack`), whichever stage of
+  the share built it. Where the layer takes no stack (its merge runs, it owes its walk, a writer waits for it, the stack
+  bound, a stack that did not mount) the job waits for it (`Decision::Wait`: `MergeWaiting` names that one folder, and
+  `WriterWaits` goes on its record) only when the layer is the build of the job's own tree (distance 0), or when the job
+  could start from nothing else: a merge can cost more than the compile of a few files. An equally close free folder is
+  taken. Before this rule any free folder of the share
+  won, at any distance (desktop, 2026-12-22: `nextest` compiled again what the `build` of the same check had just
+  compiled in 11 of 16 checks, because it took its own folder, 281 files away, while `build`'s layer waited for its
+  merge). A job starts an empty folder, or takes an unclaimed one, only when its share has no folder at all (desktop,
+  2026-12-21: two `nextest` jobs built 700 crates cold, some 15 GB of writes each, while `build`'s folder settled and
+  another merged). Tests: `sync::outputs::closest_tests`, `sync::pick`. `Pool::busy`, which the offer's check asks,
+  refuses the job with that reason when its share has no free folder at all; it reads no distance, so a job that meets a
+  closer closed layer beside a free folder learns it at the borrow. The job's `finished` comes before the settle of the folder it
   released, so the settle's end sends `outputs-free` to the hub, which gives back the jobs it holds off this runner for an
   output folder (`OutputBusy`, `MergeWaiting`): the wait ends on that event, with no timer and no other job's end. The
   hub's hold is the queue's, so a stop ends the waiting job at once.
@@ -1368,7 +1397,7 @@ attempt ends.
     borrow decides again under the lock. Tests: `sync::outputs::lock_hold_tests`.
   - *Merge waiting.* A folder with a good layer closed takes no new layer of its own (`Folder::merge_waiting`): a writer
     of its stage **stacks** on that layer's chain while the chain is under its stack bound (the settle scheduler's rule 2,
-    `Pool::stackable_writer`). At the bound, or where no stack mounts (a probe's `stack_max` of 0), overlapping jobs
+    `Pool::coming`), as does a writer of another stage of its share when the layer is the closest source. At the bound, or where no stack mounts (a probe's `stack_max` of 0), overlapping jobs
     cannot keep the merge away: the next job of the stage takes another free folder, or a new one, and when it must wait
     the reason is `MergeWaiting { output, folders }` (`jobs why`: "the folder of its output waits for a merge"; the folder
     counts as busy for `outputs_busy`, and `folders` names the folders whose merge it waits for: the hub's demand). A **follower** of the folder's share (a scratch view: the tests that run what `build` built) waits with
@@ -1379,7 +1408,7 @@ attempt ends.
     layer beside it never merged, and every build of the share waited `merge-waiting` until the runner restarted). The lease
     holds the layer's `lock` and the job's `job-exec` holds it too; `Pool::layered` takes it before `LayerOpen`, under the
     partition's lock. The kernel lets it go at every end of the attempt: a release, a stop or a cancel, a launch that
-    failed, an end given up, a `serve` that restarted (the attempt it takes back has no lease). The release writes only the
+    failed, an end given up. The release writes only the
     good close (with its evidence, while it holds the lock). Every other close is the one step `Pool::close_gone_layers`,
     in each look of the settle (`Pool::settle_facts`) and before each merge (`Pool::merge_folder`): under the partition's lock, every open layer whose lock no process holds (the test
     of `live_layers`, which the restart uses too) closes as not good, and the folder's layers then merge or drop as above.
@@ -1491,7 +1520,13 @@ attempt ends.
        real stacks of growing depth (2, 4, … 64) on the pool's file system, in the same process as its overlay probe,
        with the options built by the same function as the real stack's (`stack::stack_option`,
        `share::stack_probe_options`), until the mount refuses (the kernel's limit on a mount's options
-       among them), and the facts carry `ShareFacts::stack_max` (0: no stacking).
+       among them), and the facts carry `ShareFacts::stack_max` (0: no stacking). **A probe that failed is not a file
+       system that stacks nothing** (desktop, 2026-12-22: 42 settle lines of one day said "at the stack bound 0" where
+       stacks mounted): the kernel's refusal of the mount is an answer (the script's exit 32), but a folder that could
+       not be made, a process that made no progress, a namespace that did not start or a depth that was not printed is a
+       failure. It goes to the log with its step and cause ("share probe: … it failed, so …"), and `Probed::stack` is
+       none. Then `stack-max` alone bounds the stacks in the scheduler, and a borrow tries the stack on a closed layer
+       (that layer is the proof that overlays mount here); a stack that does not mount becomes the wait for its merge.
        `stack-max` (default 8) bounds it further because a deep overlay slows every lookup in the job: each name is
        looked up in each lower until it is found, so a stack of 8 lowers can cost up to 8 lookups for each file
        the tool opens. **Drain mark** (no starvation): a busy folder may always have a layer open, so its merge
@@ -1571,7 +1606,13 @@ attempt ends.
     - A folder is known durable (`Folder::known_durable`) when its own files are covered (or it had no change, or its
       content is `Unknown` and claims nothing) and every closed good layer is covered. An open layer is a job's of this
       boot: no reboot keeps its job.
-    - One sync makes folders durable, never one on a merge's path: the settle scheduler's quiet-band `Sync` (rule 6).
+    - One sync makes folders durable, never one on a merge's path: the settle scheduler's quiet-band `Sync` (rule 6). It
+      writes the files of the folders that owe it, and nothing else (`outputs::durable::sync_durable`): the folder's own
+      files when a change came since the last sync, and each closed good layer not covered yet, by `fdatasync` (a file
+      that is on the disk already costs one open), then one commit of their directories. It is no `syncfs`: that wrote
+      the dirty pages of every job that ran, also what the build replaces or drops later (183 of them in one day,
+      desktop, 2026-12-22). A lent folder and an open layer are left alone. Only when a file can't be read or flushed by
+      itself does one `syncfs` cover that round, with a log line.
       The stop (`Serve::end`) runs none: a restart of the runner without a reboot loses no page of the cache, so what
       no sync covered stays, pending the next quiet-band sync; a sync at the stop held the runner folder for minutes
       while the next `serve` waited (2026-12-22).
@@ -1599,6 +1640,13 @@ attempt ends.
   The unit tests of the merge never depend on a file mode (root ignores it). The test of a real overlay mounts it in
   the temp folder, else in the folder of the test binary, because the kernel refuses an upper folder on an overlay
   (the old check container's `/tmp`).
+- **A lease across a restart of `serve`** (`outputs::again`). `lend` writes the attempt's leases to its folder before the
+  job starts (`lease.json`: each folder and layer, the mtimes that the job saw, the worktree and the tree). A `serve` that
+  starts again takes them up for each attempt that runs (`Ctx::lent_again`), so a pass after the restart closes its layer as
+  good, with its source. It takes the `lock` first, then asks the register: the layer must be open there, or the folder
+  lent. The restart's pass ran before, and it closed each layer whose job was dead. So a job that ended while no `serve` ran,
+  a file that does not read, and a reboot end as before: the layer is not good. Tests: `outputs::again` and
+  `a_pass_after_a_serve_restart_keeps_its_output_folder_as_built`.
 - **The attempt's fact.** `lend` writes what it did to the attempt's folder (`lend.json`, `outputs::Lend`) and logs it;
   `finish` returns it in the result as `lend`, the hub keeps it on the attempt (`Attempt::lend`, in its row), and `jobs why`
   prints one line for each attempt that named it (`attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source)`, or `target o4 (warm; a new folder, a copy of o2)`):
@@ -2362,7 +2410,10 @@ emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_eviction
   mark of the user's goes on.
 - **Frozen time is not run time.** job-exec reads the record at each wake: the time box grows by the frozen time
   (`jobexec::time_box`), the progress guard skips while the job is frozen and starts again at a thaw, and the hub's box
-  grows by the `frozen_ms` of `thawed`.
+  grows by the `frozen_ms` of `thawed`. The user's pause counts the same (`Control::held`, `paused_since_ms`): two jobs
+  paused for a disk test ended `infra: stuck (stall)` after 20 minutes (desktop, 2026-12-22). systemd counts the frozen
+  time too, so job-exec moves its unit's `RuntimeMaxSec` with the box (`EXTEND_TIMEOUT_USEC` through `NotifyAccess=main`,
+  `unit::extend`).
 - **`tmp = "disk"`** (a scheduling-only stage field) mounts the attempt's own `tmp` folder at `/tmp` (`rw,Z`) in place
   of the memory tmpfs. **`host` stages** run with no container (`Plan::Host`: argv, env and cwd expanded with the
   host's paths), in their own scope under the same guard; the hub places them only on `mine` runners whose project
@@ -2575,7 +2626,7 @@ deadline. After any loss of the hub's knowledge, the runner's `hello-ok` list de
 | Link lost (hub sees `Detached`) | the phase keeps its start and its time box's end (`Detached::kept`); the runner holds the freeze | the same |
 | Hub restart (a new link, a new hello) | the list says `frozen` with `by`: the job is `Frozen` again | the list says `frozen` with the figures: the same |
 | Serve restart (the runner's process) | the freeze stands; the list says `frozen` | the freeze stands: the new controller reads the record and thaws it by its own rule |
-| Its time box | runs on: the clock ends it at the deadline (`due_of`) | stops while frozen: the box grows by the frozen time on both sides; the hub's deadline is a backstop (the box left and `freeze-max`) |
+| Its time box | stops while paused, on the runner as for a freeze; the hub has no deadline for it (`FrozenWhy::has_deadline`): it waits for the user | stops while frozen: the box grows by the frozen time on both sides; the hub's deadline is a backstop (the box left and `freeze-max`) |
 | Calm memory | nothing: only `jobs resume` | the runner's thaw, then `thawed` |
 | A fail after it | the job's own | the job runs once more, exempt from the retry limits and no fail (`transition::freeze_rerun`) |
 

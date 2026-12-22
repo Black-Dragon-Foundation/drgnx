@@ -218,8 +218,8 @@ pub(super) fn due_of(p: &Phase, stop_wait_s: u64) -> Option<i64> {
             deadline: Some(d), ..
         } => Some(*d as i64 + 1),
         Phase::Detached { grace_until, .. } => Some(*grace_until as i64),
-        // a frozen attempt's time box counts through the freeze: the clock ends it at its deadline (`now >= deadline`)
-        Phase::Frozen { deadline, .. } => Some(*deadline as i64),
+        // the clock ends a frozen attempt at its deadline (`now >= deadline`); one the user paused waits for the user
+        Phase::Frozen { deadline, why, .. } if why.has_deadline() => Some(*deadline as i64),
         // a stop on a runner ends at its wait's end; one here asks for its kill again then (its end is its process's exit)
         Phase::Stopping { since, .. } => Some((*since + stop_wait_s) as i64),
         _ => None,

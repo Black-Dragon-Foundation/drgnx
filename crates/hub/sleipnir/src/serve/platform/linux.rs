@@ -1,7 +1,7 @@
 //! [`LinuxPlatform`]: transient systemd user units in job slices, containers under rootless podman, cgroups and PSI.
 
 use super::super::attempts::LOG;
-use super::super::{Config, NET_ALLOW, Pins, SLICE_ROOT, UNIT_SLACK_S};
+use super::super::{Config, NET_ALLOW, Pins, SLICE_ROOT};
 use super::super::{cleanup, cleanup_host};
 use super::{LaunchReq, Platform};
 use crate::linux::cachestats;
@@ -399,7 +399,7 @@ impl Platform for LinuxPlatform {
         features.extend(self.kvm_projects.iter().map(|p| format!("kvm-for:{p}")));
         // what its pool's file system does for a second build folder, as a real clone and a real mount found it: the hub
         // tells the user at `runner add` when neither is there ([`forseti::share::cold_text`])
-        let share = crate::sync::share::probe(b, &self.root);
+        let share = crate::sync::share::probe(b, &self.root).facts;
         if share.reflink {
             features.push("fs-clone".into());
         }
@@ -845,7 +845,7 @@ impl Platform for LinuxPlatform {
                 id: id.clone(),
                 attempt: meta.r.attempt,
                 slice,
-                runtime_max_s: meta.spec.timeout_s + UNIT_SLACK_S,
+                runtime_max_s: meta.spec.timeout_s + unit::UNIT_SLACK_S,
                 log,
                 env: vec![],
                 argv: vec![

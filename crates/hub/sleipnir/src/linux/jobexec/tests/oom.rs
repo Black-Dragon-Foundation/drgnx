@@ -118,3 +118,17 @@ fn a_contention_oom_is_no_censored_row() {
         "no cap is the peak of a contention oom"
     );
 }
+
+/// [D] The result says what the job wrote apart from what it read, each rounded up to a MiB.
+#[test]
+fn the_result_says_what_the_job_wrote() {
+    let after = CgroupStat {
+        io: crate::linux::probe::IoBytes {
+            read: 10 * MIB,
+            written: 3 * MIB + 1,
+        },
+        ..CgroupStat::default()
+    };
+    let r = judged(&Seen::default(), &after);
+    assert_eq!((r.io_mib, r.written_mib), (14, 4));
+}

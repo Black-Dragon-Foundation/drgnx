@@ -29,7 +29,9 @@ a run in another image is never joined to or answered by a run in the project's.
 prunes the pass records like `jobs records prune`, and `wincheck` is run on its own.
 
 A stage word is a stage of the project file, `STAGE=ROW,ROW` (only those rows, for a stage that names a `select`
-dialect), or a pipeline (`quick` is `fmt clippy build`). The worktree is frozen once; every stage runs on that
+dialect), or a pipeline (`quick` is `fmt clippy build`). A stage named twice runs the rows of both (`conformance=a/*
+conformance=b/*` is `conformance=a/*,b/*`); two different expressions (`nextest='test(x)'`) for one stage are refused.
+The worktree is frozen once; every stage runs on that
 snapshot, whatever you edit meanwhile.
 
 - A stage that another check already runs on the same tree is **joined**: the answer says `joined job J (started by
@@ -482,7 +484,7 @@ record (`jobs why J`) and one WARN line of the hub say `user`, or `agent NAME (s
   margin), under the machine's controller. The runner's own room check is not a soft hold: a runner that has less memory free than the job
   needs (for example "needs 512 MiB; -5551 MiB free") refuses it again, and `--force` says so in its reply.
 - `jobs pause J` holds a queued job (placement skips it; `jobs why J` names who paused it) or freezes a running job's attempt
-  (the cgroup freezer; its time box keeps running). A job that waits for other jobs can be paused too: it keeps the jobs
+  (the cgroup freezer; the paused time is not run time, so neither its time box nor the stall guard ends it). A job that waits for other jobs can be paused too: it keeps the jobs
   it still waits for, a need that passes while it is paused leaves that list, and a need that fails ends it.
   `jobs resume J` queues it again (or holds it for the jobs it still waits for) or lets the attempt go on. An ended job,
   or one that starts or is offered, is refused with its state. A runner that predates the `freeze` frame ignores a pause of a
@@ -491,7 +493,10 @@ record (`jobs why J`) and one WARN line of the hub say `user`, or `agent NAME (s
   the check tagged T. A running job keeps running; only the queue's order changes.
 - `jobs project send ID heavy|all|none` sets what a project may send to a runner. It is written to the project-local
   settings of the project (the key `runners.send`), so it stays across a restart: every job start reads that file
-  itself, also when no session has served the project since the hub started. `jobs project list` shows it.
+  itself, also when no session has served the project since the hub started. `jobs project list` shows it. The project's
+  jobs that wait already go by the new mode at once. A wider mode does not send away a waiting job that the old mode
+  kept here before its files were frozen for a runner, or before the `machines` row was asked for its session: start such
+  a job again.
 
 Your own connection always may. An agent's session is judged by the permissions matrix: the rows `job.move`,
 `job.force` and `job.send-mode` are allowed for a manager and a worker under the Balanced and Autonomous presets, asked

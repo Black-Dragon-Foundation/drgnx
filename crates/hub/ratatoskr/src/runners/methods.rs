@@ -1302,6 +1302,8 @@ pub async fn project_send(
     .await
     .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
     .map_err(|e| invalid_at(e, "project"))?;
+    // the project's jobs that wait already go by the new mode
+    f.apply_send_modes();
     tracing::warn!("runners: project {} send mode set to {mode} by {by}", id.0);
     Ok(ProjectSend {
         project: id.0,

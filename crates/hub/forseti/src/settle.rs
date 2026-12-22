@@ -70,8 +70,10 @@ pub struct Facts {
     /// holds where it is (it neither grows nor falls on the pressure) and a merge no job waits for may run (nothing says
     /// the disk is busy, and a folder's layers must end).
     pub io_pct: Option<f64>,
-    /// The deepest stack the pool's file system mounts (the probe's `ShareFacts::stack_max`; 0: no stacking).
-    pub stack_probe: u32,
+    /// The deepest stack the pool's file system mounts (the probe's `ShareFacts::stack_max`; 0: no stacking). None: the
+    /// probe failed, so nothing is known; then the settings' `stack_max` alone bounds a stack, and no folder drains
+    /// because of the file system.
+    pub stack_probe: Option<u32>,
     /// How many pool folders that no job holds keep what no sync covered (`Folder::known_durable` is false).
     pub undurable: u32,
 }
@@ -560,7 +562,8 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
             next.reason.clone(),
         ));
     }
-    let (mark, bound) = (s.drain_mark(f.stack_probe), s.stack_bound(f.stack_probe));
+    let probe = f.stack_probe.unwrap_or(s.stack_max);
+    let (mark, bound) = (s.drain_mark(probe), s.stack_bound(probe));
     let demand_of = |id: &str| f.demand.iter().find(|d| d.folder == id);
     // outside the budget: the drops (no renames) and the drains: a busy folder at the stack bound takes no new layer (a
     // fact of the record, said with its reason); one past its drain mark still stacks
@@ -568,7 +571,7 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
         let folder = x.id.clone();
         match x.kind {
             Kind::BadOnly => out.push(Decision::new(Action::Drop { folder }, Reason::NoGoodLayer)),
-            Kind::Busy if !s.stacks(x.depth, f.stack_probe) => out.push(Decision::new(
+            Kind::Busy if !s.stacks(x.depth, probe) => out.push(Decision::new(
                 Action::Drain { folder },
                 Reason::StackBound {
                     depth: x.depth,

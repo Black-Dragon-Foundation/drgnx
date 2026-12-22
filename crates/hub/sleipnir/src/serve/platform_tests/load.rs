@@ -248,6 +248,12 @@ fn a_resume_the_platform_refuses_keeps_the_pause_and_the_next_thaw_asks_again() 
             Some("you"),
             "a refused resume leaves the job paused by the user"
         );
+        assert!(
+            crate::linux::jobexec::Control::read(b, &dir)
+                .paused_since_ms
+                .is_some(),
+            "the record job-exec reads says since when it is paused"
+        );
         saman::lock(&calls).unpause_fails = false;
         s.handle(b, Frame::Thaw { r: jr() });
         assert_eq!(
@@ -255,7 +261,8 @@ fn a_resume_the_platform_refuses_keeps_the_pause_and_the_next_thaw_asks_again() 
             2,
             "the next thaw asks again"
         );
-        assert_eq!(crate::linux::jobexec::Control::read(b, &dir).by_user, None);
+        let rec = crate::linux::jobexec::Control::read(b, &dir);
+        assert_eq!((rec.by_user, rec.paused_since_ms), (None, None));
     })
     .unwrap();
 }

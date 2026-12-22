@@ -49,6 +49,24 @@ fn pause() -> Event {
     Event::Paused { by: "you".into() }
 }
 
+// [D] pure: a paused attempt waits for the user: no clock ends it, here or on a runner, however long the pause is
+#[test]
+fn no_clock_ends_an_attempt_that_the_user_paused() {
+    for site in [Site::Local, runner()] {
+        let mut j = running_on(site.clone());
+        j.phase = Phase::Frozen {
+            site,
+            attempt: 1,
+            since: 200,
+            deadline: 900,
+            why: user(),
+        };
+        assert_eq!(super::store::due_of(&j.phase, 60), None);
+        let (p, fx) = transition(&j, &Event::Clock, &ctx(90_000)).unwrap();
+        assert_eq!((p, fx), (j.phase, vec![]));
+    }
+}
+
 // [D] pure: a queued job paused is held with who and when
 #[test]
 fn a_queued_job_paused_is_held_with_its_pauser() {

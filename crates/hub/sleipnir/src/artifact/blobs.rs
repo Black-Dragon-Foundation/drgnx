@@ -126,7 +126,7 @@ const FLUSHERS: usize = 8;
 /// The data of each file of PATHS on disk (its own pages only, as [`flush`]), with up to [`FLUSHERS`] flushes in flight
 /// at once, so the device works on many at a time: the same durability as one after another, when this returns. The
 /// first error is the answer, after every flusher has ended.
-fn flush_all(b: &saman::Blocking, paths: Vec<std::path::PathBuf>) -> villa::Result<()> {
+pub(crate) fn flush_all(b: &saman::Blocking, paths: Vec<std::path::PathBuf>) -> villa::Result<()> {
     if paths.len() <= 1 {
         return paths.iter().try_for_each(|p| flush(b, p));
     }

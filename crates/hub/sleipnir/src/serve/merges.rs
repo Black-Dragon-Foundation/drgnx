@@ -23,7 +23,7 @@ use crate::sync::outputs::Finish;
 pub(super) struct Look {
     pub walks: Vec<(&'static str, String, f64)>,
     pub folders: Vec<fs::FolderFact>,
-    pub stack_probe: u32,
+    pub stack_probe: Option<u32>,
     /// The pool folders no job holds that keep what no sync covered (the reboot rule).
     pub undurable: u32,
 }

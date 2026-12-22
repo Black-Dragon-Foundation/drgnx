@@ -709,7 +709,7 @@ fn a_writer_stacks_on_a_closed_layer_instead_of_waiting() {
     saman::entry(|b| {
         let root = tempfile::tempdir().unwrap();
         let (mut p, _) = layered(b, root.path());
-        p.stack_probe = 8;
+        p.stack_probe = Some(8);
         let (first, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
         put(b, &first.layer.clone().unwrap().upper, "one", "1");
         let (id, f) = (first.id.clone(), folder_of(&p, &first));
@@ -758,7 +758,7 @@ fn a_chain_at_the_bound_waits_for_its_merge() {
         let build = staged(b, &mut p, &k, "w", "compile");
         done(b, &mut p, build, "w");
         p.way = Some(Method::Overlay);
-        p.stack_probe = 2;
+        p.stack_probe = Some(2);
         p.merge.drain_at = Some(1);
         let (first, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
         put(b, &first.layer.clone().unwrap().upper, "one", "1");
@@ -1369,7 +1369,7 @@ fn layer_source(b: &saman::Blocking, root: &Path, fid: &str, layer: &str) -> Str
 /// waits for its merge; its file systems stack 8 deep. Returns the folder's register id.
 fn closed_at_y(b: &saman::Blocking, root: &Path) -> (Pool, String) {
     let (mut p, _) = layered(b, root);
-    p.stack_probe = 8;
+    p.stack_probe = Some(8);
     let (first, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
     put(b, &first.layer.clone().unwrap().upper, "built", "y");
     let id = first.id.clone();

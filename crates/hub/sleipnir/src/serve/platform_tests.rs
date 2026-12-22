@@ -208,6 +208,7 @@ mod disk_pass;
 mod gone_entries;
 mod hand;
 mod idle;
+mod lease_again;
 mod net_watch;
 mod no_inputs;
 mod one_writer;

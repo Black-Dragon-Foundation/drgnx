@@ -182,8 +182,7 @@ impl Found {
 /// The freeze the folder DIR says the attempt is under, from its record ([`jobexec::Control`](crate::linux::jobexec::Control),
 /// the one store of both): the user's (`jobs pause`, `by_user` with who) or the controller's (with the figures of the
 /// freeze). The record's freeze ends when the attempt goes on, so one that stands is a freeze that stands. The seconds of
-/// the time box left are what its record says from its start, with the controller's frozen time left out (a user's pause
-/// keeps the box running, as before).
+/// the time box left are what its record says from its start, with the frozen and the paused time left out.
 pub fn frozen_of(b: &saman::Blocking, dir: &Path, meta: &Meta) -> Option<crate::proto::FrozenInfo> {
     use crate::linux::jobexec;
     let ctl = jobexec::Control::read(b, dir);

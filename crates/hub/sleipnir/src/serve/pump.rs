@@ -396,9 +396,16 @@ impl Ctx {
             );
         }
         let (had_pool, lap) = (pool.is_some(), stund::Lap::start());
+        let mut layers = vec![];
         let pruned = timed(&who, "release pool", || {
-            pool.map_or_else(Default::default, |p| self.release_pool(b2, p, &result))
+            pool.map_or_else(Default::default, |p| {
+                self.release_pool(b2, p, &result, &mut layers)
+            })
         });
+        annall::eline!(
+            "{}",
+            super::disk_line::line(&who, &meta.spec.name, &result, &layers)
+        );
         // the release has its own phase rows, so a slow end of an attempt says what it was made of
         if had_pool && let Some(o) = result.as_object_mut() {
             let rows = o.entry("phases").or_insert_with(|| serde_json::json!([]));

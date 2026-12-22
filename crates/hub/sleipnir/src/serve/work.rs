@@ -5,6 +5,7 @@
 
 use super::attempts::{self, LOG, Meta};
 use super::calls::AttemptKey;
+use super::disk_line::LayerEnd;
 use super::platform::{self, Platform};
 use super::{BASE, CheckedOut, Config, OUTPUTS_MAX, PATCH_MAX, PoolLent, SyncIn, note, now_s};
 use crate::linux::jobexec;
@@ -78,6 +79,8 @@ pub(super) struct Returned {
 pub(super) struct Hello {
     pub missing: Vec<crate::proto::Missing>,
     pub found: Vec<attempts::Found>,
+    /// The pool folders of the running ones ([`Ctx::lent_again`]).
+    pub lent: BTreeMap<AttemptKey, PoolLent>,
     pub boot_id: String,
     pub linger: bool,
     /// The machine's one ceiling ([`Ctx::ceiling_mib`]), sent in `hello-ok`.
@@ -201,6 +204,29 @@ impl Ctx {
         attempts::scan_held(b, &self.cfg.root, &|u| self.platform.active(b, u), &held)
             .into_iter()
             .filter(|f| f.meta.hub_id == self.cfg.hub_id)
+            .collect()
+    }
+
+    /// The pool folders of the running attempts of FOUND, taken up again from their folders ([`outputs::again`]). An
+    /// attempt whose leases do not read runs on without them: its layers end as not good.
+    pub(super) fn lent_again(
+        &self,
+        b: &saman::Blocking,
+        found: &[attempts::Found],
+    ) -> BTreeMap<AttemptKey, PoolLent> {
+        found
+            .iter()
+            .filter(|f| f.state == crate::proto::AttemptState::Running)
+            .filter_map(|f| {
+                let lent = outputs::again::take_up(b, &self.cfg.root, &f.dir);
+                match lent {
+                    Ok(lent) => Some(((f.meta.r.job.clone(), f.meta.r.attempt), lent?)),
+                    Err(e) => {
+                        annall::eline!("sleipnir serve: {}: its leases: {e}", f.meta.r.job);
+                        None
+                    }
+                }
+            })
             .collect()
     }
 
@@ -381,11 +407,16 @@ impl Ctx {
             Ok(leases) => {
                 note("the pool's hold file", outputs::write_hold(b, dir, &leases));
                 self.record_lend(b, dir, meta, &outputs::Lend::of(&leases));
-                Ok(Some(PoolLent {
+                let lent = PoolLent {
                     leases,
                     worktree,
                     tree,
-                }))
+                };
+                note(
+                    "the pool's lease file",
+                    outputs::again::write(b, dir, &lent),
+                );
+                Ok(Some(lent))
             }
             Err(outputs::BorrowError::Busy(forseti::WaitReason::MergeWaiting {
                 output,
@@ -430,12 +461,14 @@ impl Ctx {
 
     /// The attempt ended with RESULT: a pass or a red leaves its folders' manifests as built; any other end leaves them
     /// unknown (the next borrow touches them whole). A pass also removes from each folder the units its job did not use
-    /// ([`outputs::Pool::prune_unused`]); the result is the bytes that freed, by output name.
+    /// ([`outputs::Pool::prune_unused`]); the result is the bytes that freed, by output name. LAYERS gets each layer it ran
+    /// in, sized before its close, for the attempt's disk line.
     pub(super) fn release_pool(
         &self,
         b: &saman::Blocking,
         p: PoolLent,
         result: &serde_json::Value,
+        layers: &mut Vec<LayerEnd>,
     ) -> outputs::Released {
         let Some(mut pool) = self.pool(b) else {
             return outputs::Released::default();
@@ -446,6 +479,7 @@ impl Ctx {
             .into_iter()
             .partition(|l| l.kind == outputs::LeaseKind::Scratch);
         for l in views {
+            layers.extend(LayerEnd::of(b, &l));
             note("the output pool's scratch", pool.release_scratch(b, l));
         }
         // any other end keeps the folder as the job left it, its manifest unknown, and counts it used by its stage
@@ -453,6 +487,7 @@ impl Ctx {
             let mut out = outputs::Released::default();
             for l in leases {
                 if l.layer.is_some() {
+                    layers.extend(LayerEnd::of(b, &l));
                     let output = l.output.clone();
                     match pool.release_layer(b, l, &[], (false, None)) {
                         Ok(end) => out.ends.push((output, end)),
@@ -478,8 +513,13 @@ impl Ctx {
             // attempt's fact says which
             if l.layer.is_some() {
                 let output = l.output.clone();
+                let size = LayerEnd::of(b, &l);
                 match pool.release_layer(b, l, &p.tree, (true, cost)) {
-                    Ok(end) => out.ends.push((output, end)),
+                    Ok(end) => {
+                        let kept = end == outputs::End::Closed { good: true };
+                        layers.extend(size.map(|s| LayerEnd { kept, ..s }));
+                        out.ends.push((output, end));
+                    }
                     Err(e) => note("the output pool's layer", Err::<(), _>(&e)),
                 }
                 continue;
@@ -674,6 +714,7 @@ impl Ctx {
             mem_peak_mib: 0,
             peak_with_cache_mib: 0,
             io_mib: 0,
+            written_mib: 0,
             mem_overshoot_mib: None,
             peaks: vec![],
             cache: None,

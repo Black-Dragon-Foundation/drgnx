@@ -205,8 +205,8 @@ The job has no network, so its images come as artifacts, never a pull or a build
 read-only), loads the base
 archive, builds the rows' binaries (each row runs the test binary that cargo's JSON message names, never a path
 guessed under `target/`), runs the job's own rows (`nested`: sleipnir's
-`nested_job`), then brings the fleet up offline and runs the runner and harness rows (`host:BIN::FILTER`,
-`BIN::FILTER`; the runner's root file system is copied to the job's `/tmp` first, because an overlay over the
+`nested_job`; `up` compiles nothing and only brings the fleet up and down, the quick check of the fleet itself), then brings the fleet up offline and runs the runner and harness rows (`host:BIN::FILTER`,
+`BIN::FILTER`, `sleipnir:BIN::FILTER` for a harness binary of sleipnir; the runner's root file system is copied to the job's `/tmp` first, because an overlay over the
 artifact's folder passes the kernel's stacking depth), and always takes it down. With no row named it runs its default list (the job's rows, the fake runner's
 own checks, the jump-host row of `fleet_link` and the five projects of `fleet_fixtures`). `fleet.sh up` takes the
 offline mode from three options:

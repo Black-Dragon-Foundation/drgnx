@@ -1,7 +1,7 @@
 //! Resource telemetry (Task 38; `docs/develop/sleipnir.md`, "Resource telemetry"): the sampler a runner keeps.
 //!
 //! The [`Engine`] reads the machine's files (`/proc`, a cgroup tree) through descriptors it keeps open (`pread` at
-//! offset 0 each tick, one buffer, nothing allocated per sample), for the runner, each slot, each reservation and each
+//! offset 0 each tick, one buffer; only a cgroup's `io.stat` reads a link per device, `probe::io_stat`), for the runner, each slot, each reservation and each
 //! job; it feeds stored buckets ([`super::telemetry_store`]) at `store_ms` and the viewers that watch, each at its own
 //! rate but never below `live_min_ms`. The engine is pure over an injected clock (`now_ms`) and injected roots, so a
 //! test drives it over a fixture tree and a manual clock; [`spawn`] is the thread that drives it for real.
@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::linux::psi;
+use crate::linux::{probe, psi};
 use crate::proto::telemetry::{Level, Marker, Range, Ranged, Sample};
 
 /// The rates the runner keeps (`runner.conf` `[telemetry]`, applied at once).
@@ -383,20 +383,6 @@ fn net_bytes(t: &str) -> (f64, f64) {
         };
         if let (Ok(rx), Ok(tx)) = (rx.parse::<f64>(), tx.parse::<f64>()) {
             total = (total.0 + rx, total.1 + tx);
-        }
-    }
-    total
-}
-
-/// Bytes a cgroup's `io.stat` says were read and written.
-fn io_stat_bytes(t: &str) -> f64 {
-    let mut total = 0.0;
-    for kv in t.split_whitespace() {
-        if let Some((k, v)) = kv.split_once('=')
-            && matches!(k, "rbytes" | "wbytes")
-            && let Ok(v) = v.parse::<f64>()
-        {
-            total += v;
         }
     }
     total
@@ -872,7 +858,7 @@ impl Engine {
             7,
             TARGET_FILES[7],
         )
-        .map(io_stat_bytes);
+        .map(|t| probe::io_stat(b, t, Path::new(probe::SYS)).sum() as f64);
         if let (Some(now), Some(then), Some(dt)) = (bytes, prev.io_bytes, dt) {
             self.push(level, index, M_IO, (now - then) / MIB / dt);
         }
@@ -1657,10 +1643,6 @@ mod tests {
         assert_eq!(disk_bytes(disks), (10.0 + 20.0 + 10.0 + 20.0) * 512.0);
         let net = "h\nh\n    lo: 500 1 0 0 0 0 0 0 600 1\n  eth0: 10 1 0 0 0 0 0 0 20 1\n  eth1: 1 1 0 0 0 0 0 0 2 1\n";
         assert_eq!(net_bytes(net), (11.0, 22.0));
-        assert_eq!(
-            io_stat_bytes("8:0 rbytes=5 wbytes=7 rios=1\n8:16 rbytes=1 wbytes=1\n"),
-            14.0
-        );
     }
 
     /// [D] pure (a fixture tree): an amdgpu card's files read as utilisation, VRAM used and total in MiB, the

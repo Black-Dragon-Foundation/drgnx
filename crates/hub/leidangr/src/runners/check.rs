@@ -115,8 +115,31 @@ fn is_stage(pack: &JobPack, name: &str) -> bool {
     pack.stages.iter().any(|s| s.name == name)
 }
 
-/// WORDS as stages: a pipeline becomes its stages, each stage follows the stages it `needs`, none twice. A word that is
-/// no stage or pipeline is refused with the names the pack has.
+/// The one selector of STAGE for a check that names it with A and with B: the rows of both (`STAGE=A,B`). An expression is
+/// one whole selector in its tool's own words, so it joins nothing: two different ones are refused, never one dropped.
+fn both(stage: &str, a: String, b: &str) -> villa::Result<String> {
+    if a == b {
+        return Ok(a);
+    }
+    let rows = forseti::dialect::rows_of;
+    let one = |s: &str| rows(s).iter().any(|r| r.starts_with("expr:"));
+    if one(&a) || one(b) {
+        return Err(villa::Error::invalid(format!(
+            "the stage `{stage}` is named with two selections, `{a}` and `{b}`: write them as one"
+        )));
+    }
+    let mut all = rows(&a);
+    for r in rows(b) {
+        if !all.contains(&r) {
+            all.push(r);
+        }
+    }
+    Ok(all.join(","))
+}
+
+/// WORDS as stages: a pipeline becomes its stages, each stage follows the stages it `needs`, none twice; a stage named
+/// with more than one selection runs the rows of each ([`both`]). A word that is no stage or pipeline is refused with the
+/// names the pack has.
 pub fn expand(pack: &JobPack, words: &[Word]) -> villa::Result<Vec<Word>> {
     fn add(
         pack: &JobPack,
@@ -125,9 +148,10 @@ pub fn expand(pack: &JobPack, words: &[Word]) -> villa::Result<Vec<Word>> {
         stack: &mut Vec<String>,
     ) -> villa::Result<()> {
         if let Some(have) = out.iter_mut().find(|o| o.stage == w.stage) {
-            if have.select.is_none() {
-                have.select = w.select.clone();
-            }
+            have.select = match (have.select.take(), &w.select) {
+                (Some(a), Some(b)) => Some(both(&w.stage, a, b)?),
+                (a, b) => a.or_else(|| b.clone()),
+            };
             return Ok(());
         }
         if stack.contains(&w.stage) {
@@ -1652,6 +1676,42 @@ run = ["true"]
             let got = expand(&f.pack, &[parse_word("full=a*")]).unwrap();
             let after = got.iter().find(|w| w.stage == "after").unwrap();
             assert_eq!(after.select.as_deref(), Some("a*"));
+        })
+        .unwrap();
+    }
+
+    /// [D] pure (2026-12-22: `conformance=A conformance=B` ran the rows of A only, and the check was green): a stage named
+    /// with two selections runs the rows of both, once each; two expressions are refused with the stage and both named.
+    #[test]
+    fn a_stage_named_twice_runs_the_rows_of_both_words() {
+        saman::entry(|b| {
+            let f = found(b, D);
+            let of = |w: &[&str]| {
+                let words: Vec<Word> = w.iter().map(|w| parse_word(w)).collect();
+                expand(&f.pack, &words)
+            };
+            let unit = |w: &[&str]| {
+                let got = of(w).unwrap();
+                let mut units = got.into_iter().filter(|w| w.stage == "unit");
+                let one = units.next().unwrap();
+                assert_eq!(units.next(), None, "one job for the stage");
+                one.select
+            };
+            assert_eq!(unit(&["unit=a/*", "unit=b/*"]).as_deref(), Some("a/*,b/*"));
+            assert_eq!(unit(&["unit=a,b", "unit=b,c"]).as_deref(), Some("a,b,c"));
+            assert_eq!(unit(&["unit=a", "unit=a"]).as_deref(), Some("a"));
+            assert_eq!(unit(&["quick=a*", "unit=b"]).as_deref(), Some("a*,b"));
+            assert_eq!(
+                unit(&["unit=test(x)", "unit=test(x)"]).as_deref(),
+                Some("test(x)")
+            );
+            let e = of(&["unit=test(x)", "unit=test(y)"])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains("`unit`") && e.contains("test(x)") && e.contains("test(y)"),
+                "{e}"
+            );
         })
         .unwrap();
     }

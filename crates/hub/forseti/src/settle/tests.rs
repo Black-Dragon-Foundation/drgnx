@@ -27,7 +27,7 @@ fn quiet(folders: Vec<FolderFact>, demand: Vec<Demand>) -> Facts {
         folders,
         demand,
         io_pct: Some(1.0),
-        stack_probe: 8,
+        stack_probe: Some(8),
         undurable: 0,
     }
 }
@@ -432,6 +432,28 @@ fn the_drain_mark_triggers_a_merge_and_only_the_bound_stops_a_stack() {
         )),
         "{actions:?}"
     );
+    // [A] (desktop, 2026-12-22: 42 folders "at the stack bound 0" in one day, on a file system that stacks) A probe that
+    // failed is not a file system that stacks nothing: a busy folder drains at the settings' own bound only
+    let unknown = |depth: u32| {
+        let mut b = folder("b", Kind::Busy);
+        b.depth = depth;
+        let mut f = quiet(vec![b], vec![]);
+        f.stack_probe = None;
+        step(&limit(1), &f, &Event::Look, &t, &s).1
+    };
+    assert!(
+        !unknown(1)
+            .iter()
+            .any(|d| matches!(d.action(), Action::Drain { .. })),
+        "nothing is known of the file system: no drain"
+    );
+    assert!(
+        unknown(8).contains(&decided(
+            Action::Drain { folder: "b".into() },
+            Reason::StackBound { depth: 8, bound: 8 }
+        )),
+        "the settings' bound holds"
+    );
     let mut ended = folder("w", Kind::Waiting);
     ended.depth = 5;
     let mut f = quiet(vec![ended], vec![]);
@@ -504,7 +526,7 @@ mod property {
                 .filter(|(_, d)| **d)
                 .map(|(f, _)| demand(&f.id, Priority::P3, 0, 1))
                 .collect();
-            let f = Facts { folders: folders.clone(), demand: wanted, io_pct: io, stack_probe: 8, undurable: 0 };
+            let f = Facts { folders: folders.clone(), demand: wanted, io_pct: io, stack_probe: Some(8), undurable: 0 };
             let mut st = State::start();
             for e in &events {
                 let (next, out) = step(&st, &f, e, &t, &s);
