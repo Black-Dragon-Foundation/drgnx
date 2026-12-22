@@ -20,6 +20,8 @@ DEFAULT=(
   "host:runner_host::check_limits_passes_inside_a_fake_runner"
   "host:runner_host::the_container_gets_its_caps"
   "host:runner_host::a_capped_container_runs_in_a_transient_slice"
+  # a job's layers are the runner's own mounts: create, mount, start, unmount with real podman (no SELinux here)
+  "host:runner_host::fleet_a_stage_writes_its_tree_in_its_own_layer"
   # R-G 12: the jump-host row; T37: five projects end to end
   "fleet_link::a_runner_behind_a_jump_host"
   "fleet::fleet_fixtures::"

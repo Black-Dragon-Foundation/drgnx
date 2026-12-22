@@ -1604,7 +1604,11 @@ impl Store {
                 [cutoff as i64],
             )
             .map_err(db)?;
-            tx.execute(super::blobs::SWEEP, []).map_err(db)?;
+            if let super::blobs::Swept::Kept { unread } = super::blobs::sweep(tx).map_err(db)? {
+                tracing::warn!(
+                    "runners: the row of job {unread} does not parse: no artifact list is removed from the job store"
+                );
+            }
             Ok(())
         }));
         // the ended jobs are the readers' too, with no snapshot: they leave in this call, as the rows go with the batch

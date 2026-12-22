@@ -122,29 +122,19 @@ impl LinuxPlatform {
                         env: r.env.clone(),
                     }),
                 };
-                let mut args = vec![];
-                for a in
-                    podman::argv(&creq, &caps, &ra).map_err(|r| villa::Error::invalid(r.message))?
-                {
-                    args.push(
-                        a.into_string()
-                            .map_err(|_| villa::Error::invalid("a podman argument is not UTF-8"))?,
-                    );
-                }
                 let name = podman::name_of(&ra.name_prefix, &run_id)
                     .map_err(|r| villa::Error::invalid(r.message))?;
-                // its layer is the runner's own mount: the container is made, the layer mounted with its label, and
-                // started; the layer is unmounted when it has ended
-                let mounts = podman::own_mounts(&creq);
-                let out = if mounts.is_empty() {
-                    run::limited(b, Path::new("podman"), &args, &[], limit)
-                } else {
-                    let out = crate::linux::ownmount::create_and_mount(b, &args, &[], &mounts)
-                        .and_then(|id| {
-                            run::limited(b, Path::new("podman"), &["start", "-a", &id], &[], limit)
-                        });
-                    crate::linux::ownmount::unmount_all(b, &mounts);
-                    out
+                let (argv, own) = crate::linux::jobexec::container_start(&creq, &caps, &ra, &name)?;
+                let start = || {
+                    let args = argv.get(1..).unwrap_or_default();
+                    run::limited(b, Path::new("podman"), args, &[], limit)
+                };
+                // the layers of the job's outputs and `cow` uses are the job's own too: it mounts them again
+                let out = match &own {
+                    None => start(),
+                    Some(o) => {
+                        crate::linux::ownmount::before_the_job(b, &o.create, &o.mounts, start)
+                    }
                 };
                 // the command's container is gone before the job's own starts under the same name
                 if let Err(e) = run::limited(

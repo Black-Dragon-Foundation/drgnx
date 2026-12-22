@@ -256,14 +256,20 @@ Dirty from 1.1 GB to 8 kB for one plain unmount; 3.2 ms and Dirty unchanged with
 - `podman::own_mounts` lists the layers (lowers, upper, work); the container is made with `podman create` (not `run`),
   and each layer's `-v` is its mount point, `WORK.mnt` beside its work folder (`ownmount::point`), bound in `rw` with no
   relabel.
-- job-exec runs the create, reads the container's `MountLabel` (`podman inspect`), mounts each layer
+- job-exec makes each mount point, for podman refuses a create whose bind source is not there (the first jobs after the
+  install of 2026-12-22 ended so, and no test ran the create with real podman). Then it runs the create, reads the container's `MountLabel` (`podman inspect`), mounts each layer
   (`podman unshare mount -t overlay -o lowerdir+=…,upperdir=…,workdir=…,userxattr,volatile,context="LABEL"`), then runs
   the command, `podman start -a NAME` (after a download phase, if the fetch has one). The files carry the container's
   private SELinux pair, as podman's own volume gave them (`context=`; a container with `label=disable` has no mount label
   and the mount carries none). When the command has ended, job-exec unmounts each layer before it reads the results
-  (`JobExec::own`). The units listing does the same (`attempt.rs`).
+  (`JobExec::own`; `jobexec::container_start` makes the command and what comes before it). The units listing and a build
+  phase do the same before the job (`ownmount::before_the_job`), over the job's own output and `cow` layers: the job
+  mounts those again, so each gets a new, empty work folder when the command has ended (`ownmount::renew`). The upper
+  keeps what the command wrote.
+- A mount option's value has at most 255 bytes in the kernel, and its error names no option: a longer path is refused
+  with the path (`ownmount::options`).
 - Durability is not the mount's: a layer that a merge keeps is made durable by the quiet-band sync, and one that no sync
-  covered goes at a reboot with its folder ("Known durable"). A work folder is mounted once in its life: the kernel
+  covered goes at a reboot with its folder ("Known durable"). A work folder is mounted once: the kernel
   refuses one that a `volatile` mount used and a crash left (`work/incompat/volatile`), and `ownmount::mount` refuses a
   work folder that is not empty before any process runs.
 - Unmounts by record, when job-exec died before its own: a layer of a job that did not end well, at its release
@@ -274,7 +280,11 @@ Dirty from 1.1 GB to 8 kB for one plain unmount; 3.2 ms and Dirty unchanged with
 Tests: `an_own_layer_unmount_writes_no_dirty_pages` (a real kernel: a 256 MB write, `Dirty:` across the unmount),
 `the_own_mount_option_is_volatile_and_carries_the_label`, `a_layer_work_folder_is_mounted_once`,
 `a_runner_jobs_layers_are_its_own_mounts_bound_in`, `a_restart_unmounts_the_own_mount_of_a_layer_no_job_holds`,
-`the_cleanup_unmounts_the_own_mounts_of_an_ended_attempt`.
+`the_cleanup_unmounts_the_own_mounts_of_an_ended_attempt`, `the_mount_points_are_there_when_the_container_is_made`,
+`a_layer_is_mounted_again_with_a_new_work_folder`, `a_path_longer_than_a_mount_option_is_refused`. The unit tests put a
+mark in place of the mount and never run podman; the whole path with real podman (create, mount, start, exit status,
+unmount, and a command before the job) is `runner_host`'s `fleet_a_stage_writes_its_tree_in_its_own_layer`, a row of the
+`fleet` stage. The fake runner has no SELinux, so the label is proven only on a machine that enforces it.
 
 **A stage's own layer** (`linux::overlay`; hub.md, "Runners: the tree a stage writes"). A container attempt that does
 not write its private copy mounts the slot as the read-only lower layer of the runner's own overlay (below), with the
