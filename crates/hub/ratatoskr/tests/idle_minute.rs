@@ -14,6 +14,9 @@
 //! The test runs twice: with no runner, and with the hub's own runner up (its bundle copied beside the binary, its health
 //! check passed). The second run has [`DEBT_RUNNER`] and [`WRITES_RUNNER`]: what the runner's own timers wake and write
 //! (the plan's batch 8). The hub's queue wakes on no tick there: the one deadline it waits for is the day's retention.
+//! A third hub has adopted mirrors. The first two start on a new folder with none, so the pass over the mirrors asked the
+//! store no write there, and the loop of a hub that each empty write woke again (its commit, the folder's word, the next
+//! pass) could not start in them. The commits of work.db are counted in every minute, beside the sizes of the files.
 //!
 //! The minute starts after the start's tail: the one-shots that the start's own changes left (a quiet period after a
 //! write) wake in its first seconds and then end. The hub's advance answers name what woke; the tail has ended at the first
