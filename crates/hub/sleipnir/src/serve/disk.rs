@@ -2468,6 +2468,42 @@ mod tests {
         .unwrap();
     }
 
+    // [D] tmpfs root (the `git/` mirror kind rule, the manager 2026-12-22: 53 old fixture mirrors stood as `unknown` on
+    // the desktop): a `git/<lang>-<hash>` folder that no item names joins as a mirror, never `unknown`, last used at its
+    // own time; one that no job used within the mirror kind's max-age is freed by the pass with its reason, a used one
+    // stays
+    #[test]
+    fn a_stray_git_mirror_joins_as_a_mirror_and_goes_by_age() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            for n in ["py-1a2b", "rs-3c4d"] {
+                eitri::fs::create_dir_all(b, t.path().join("git").join(n).join("objects")).unwrap();
+            }
+            let mut reg = Register::open(b, t.path()).unwrap();
+            assert!(reg.reconcile(b).is_empty(), "no unknown item");
+            let (m, rel) = reg.get("mirror:py-1a2b").expect("a mirror");
+            assert_eq!((m.kind, rel), (ItemKind::Mirror, Path::new("git/py-1a2b")));
+            let later = m.last_used + 30 * 86_400;
+            reg.touch(b, "mirror:rs-3c4d", later).unwrap();
+            reg.measure(b, std::time::Duration::from_secs(60));
+            let pass = forseti::disk::plan::Pass {
+                df: df(400 * GB),
+                trash_pending: 0,
+                idle: true,
+                now: later,
+            };
+            let plan = sg::plan_pass(&reg, &builtin(500 * GB), &pass, &Default::default());
+            let ids: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(
+                ids,
+                ["mirror:py-1a2b"],
+                "the unused one goes, the used one stays"
+            );
+            assert_eq!(plan[0].why, forseti::disk::plan::Why::Age);
+        })
+        .unwrap();
+    }
+
     // [D] pure (spec §12): of the sidecar's images the current one, every newer one and the newest older one stay;
     // the older ones go, and an image of another name is not one of them
     #[test]

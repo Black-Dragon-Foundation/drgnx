@@ -223,6 +223,45 @@ fn a_hashed_program_is_trusted_until_its_stat_or_its_sha256_differs() {
     .unwrap();
 }
 
+// [D] pure (a file; the manager's call on A′, 2026-12-22): a program hashed again to the same sha256 with a new stat
+// (a copy that kept its bytes: a new inode, a new ctime) replaces its record at once, so the next enter trusts the new
+// stat and does not hash it on every enter after it
+#[test]
+fn a_rehash_to_the_same_sha256_replaces_the_record() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = Path::new("/outputs/target/debug/a-1");
+        let sha = "ab".repeat(32);
+        let first = FileStat {
+            dev: 1,
+            ino: 2,
+            size: 3,
+            mtime_s: 4,
+            mtime_ns: 5,
+            ctime_s: 6,
+            ctime_ns: 7,
+        };
+        let copied = FileStat {
+            ino: 9,
+            ctime_s: 8,
+            ..first
+        };
+        record_seen(&Real, dir.path(), exe, &sha, &first);
+        record_seen(&Real, dir.path(), exe, &sha, &copied);
+        assert!(
+            trusted(&Real, dir.path(), exe, &sha, &copied),
+            "the new stat is trusted"
+        );
+        assert!(
+            !trusted(&Real, dir.path(), exe, &sha, &first),
+            "the old record is gone"
+        );
+        let n = eitri::fs::read_dir(b, dir.path()).unwrap().count();
+        assert_eq!(n, 1, "one record, no temporary file left");
+    })
+    .unwrap();
+}
+
 // [D] a folder of records that is not there holds none and says nothing: a runner that mounts no folder hashes each time
 #[test]
 fn a_missing_folder_of_records_is_no_trust_and_no_error() {
