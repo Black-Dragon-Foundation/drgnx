@@ -58,7 +58,8 @@ extern "C" fn give_stack(_: i32) {
 
 /// How many seccomp filters thread T of this process has.
 fn filters(b: &saman::Blocking, t: u32) -> Option<u32> {
-    proc_text(b, &format!("/proc/self/task/{t}/status"))
+    // not by `/proc/self`: it is a link, which eitri does not follow
+    proc_text(b, &format!("/proc/{}/task/{t}/status", std::process::id()))
         .lines()
         .find_map(|l| l.strip_prefix("Seccomp_filters:"))
         .and_then(|n| n.trim().parse().ok())
@@ -81,6 +82,7 @@ fn thread_stacks(b: &saman::Blocking) -> String {
     // SAFETY: the calling thread's own id.
     let own = unsafe { libc::gettid() } as u32;
     let untraced = filters(b, own);
+    assert!(untraced.is_some(), "the kernel gives a thread's filters");
     for t in proc_ids(b, "/proc/self/task") {
         if t == own || filters(b, t) != untraced {
             continue;
@@ -201,6 +203,7 @@ fn a_hang_report_names_the_threads_and_the_children() {
         drop(go);
         saman::join(b, held).unwrap();
         assert!(state.contains("njosn-test-held"), "{state}");
+        assert!(!state.contains("Link"), "each file was read: {state}");
         assert!(state.contains(&format!("process {child}:")), "{state}");
         assert!(
             stacks.contains("a_hang_report_names_the_threads_and_the_children"),
