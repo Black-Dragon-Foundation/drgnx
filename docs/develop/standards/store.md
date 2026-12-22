@@ -136,6 +136,14 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
   counts as a change, because SQLite counts no row for a table or a pragma. When no write of a group changed the file
   (each said so, or failed in its own savepoint), the group ends in `ROLLBACK`: the acks, the reads after commit, the hook
   and the answers come in the same order, and `batches` does not count it. One real write in the group commits it.
+- **Whether work.db has a new version** (`WriterHandle::moved`). The hub watches the folder of work.db, but the folder's
+  word says only that bytes were written: a checkpoint raises it too. So the watch asks the store, and wakes the readers
+  of the graph only for a version that no look has seen. The look compares SQLite's `data_version` (the commits of other
+  connections), the store's own count of commits (many of the hub's writes tell nobody) and the count of opens (another
+  file at the path). It runs as a group that changes nothing, thus with the file's write lock: the bytes of another
+  process's commit are in the log, and the folder's word is out, a moment before the commit can be read, and no other
+  word follows. A look with no lock could miss that commit; this one waits for the lock, and asks again when the wait
+  ends with "busy".
 - **A failure is data** (`Writes.on_fail`). `EndStore`: a failed write rolls the whole group back, no write of the group
   is acked, and the store ends (`Ended(Failed)`). `Isolate`: each write runs in its own savepoint, a failed write rolls
   back to it and answers its own error, and the others commit.

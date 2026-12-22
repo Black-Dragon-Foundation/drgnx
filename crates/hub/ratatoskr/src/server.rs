@@ -1523,8 +1523,10 @@ async fn note_store_marks(front: &Front) {
 
 /// work.db's schema, when its folder or the config folder changed (the OS's word, [`crate::dirwatch`]), and once at
 /// the start: read-only while it is newer than this hub's.  A read that fails keeps the last state.  The writer looks at
-/// the file too (opened when it is there, again when it was replaced), and the `events` broadcaster sends what another
-/// process wrote meanwhile.  The nightly copy waits for its own time ([`backup_timer::next_wait_secs`]), once.
+/// the file too (opened when it is there, again when it was replaced), and says whether it has a new version
+/// ([`urdr::graph::WriterHandle::moved`]): only then the readers of the graph are woken, and the `events` broadcaster
+/// sends what another process wrote meanwhile.  The nightly copy waits for its own time
+/// ([`backup_timer::next_wait_secs`]), once.
 async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
     let mut privacy = norn::privacy::Watch::default();
     // told by the nightly copy's task when it ends: the schedule is looked at again
@@ -1590,9 +1592,15 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
             front.writer.signals.notify_soon();
         }
         let wait = nightly_backup(&front, &shots, &copied);
-        // the look is the folder's word that the file changed (this hub's commit or another process's write): every reader
-        // of the graph looks again
-        if graph_changed {
+        // the folder's word says that something was written there, a checkpoint too; the store says whether the graph has
+        // a version that no look has seen (another process's commit, or one of this hub that told nobody). Only then every
+        // reader of the graph looks again: a reader that woke for less would wake itself by what it writes
+        if graph_changed
+            && match front.writer.db.graph_writer() {
+                Some(w) => w.moved().await,
+                None => true,
+            }
+        {
             front.writer.signals.outside();
         }
         tokio::select! {

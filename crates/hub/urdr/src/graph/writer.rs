@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
@@ -244,6 +244,21 @@ struct Shared {
     last_at: Mutex<f64>,
     /// The start's `VACUUM` ran (or had nothing to do): never again on a serving store.
     started: AtomicBool,
+    /// How often the opening rule ran: `data_version` starts anew with each connection.
+    opened: AtomicU64,
+    /// What the last look at the file's version saw ([`WriterHandle::moved`]).
+    seen: Mutex<Option<Version>>,
+}
+
+/// The version of the file as this store sees it; two that differ have a commit (or another file) between them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Version {
+    /// The opening rule's count: which connection OTHERS is of.
+    opened: u64,
+    /// SQLite's `data_version`: the commits of other connections.
+    others: i64,
+    /// The groups that this store committed ([`WriterStatus::batches`]).
+    own: u64,
 }
 
 /// A start runs `VACUUM` when the file holds at least this many free bytes and they are a fifth of the file or more: the
@@ -318,6 +333,8 @@ fn spawn(
         notes: Mutex::new(BTreeMap::new()),
         last_at: Mutex::new(0.0),
         started: AtomicBool::new(false),
+        opened: AtomicU64::new(0),
+        seen: Mutex::new(None),
     });
     let writes = Writes {
         on_fail: OnFail::Isolate,
@@ -378,6 +395,7 @@ fn graph_rule(
     );
     Arc::new(
         move |b: &saman::Blocking, conn: &mut Connection, path: &Path| {
+            shared.opened.fetch_add(1, Ordering::SeqCst);
             let set = conn
                 .pragma_update(None, "synchronous", "NORMAL")
                 .and_then(|()| conn.pragma_update(None, "secure_delete", "ON"));
@@ -674,9 +692,45 @@ impl WriterHandle {
         self.state() == crate::StoreState::Ready
     }
 
-    /// Whether the file has a version that the call before this one did not see.
+    /// Whether the file has a version that the look before this one did not see, for a caller that heard that something
+    /// was written in the file's folder (the hub's watch of it): a commit of another process, a write of this store
+    /// (many tell nobody of theirs: a post, the embedder's), or another file at the path. The first look says so too.
+    /// A checkpoint, and a write that changed nothing, are no version.
+    ///
+    /// The look runs as a group of the store, so it holds the file's write lock. That is what makes it safe at the moment
+    /// when another process writes: its bytes are in the log, and the folder's word is out, a moment before its commit can
+    /// be read, and no other word follows. A look with no lock could come between the two and miss the commit; this one
+    /// waits until the other has let the lock go, so it sees the whole commit, or runs before its first byte, whose word
+    /// is still to come.
     pub async fn moved(&self) -> bool {
-        true
+        let at = std::panic::Location::caller();
+        loop {
+            let shared = self.shared.clone();
+            let look: crate::serve::Body<Version> =
+                Box::new(move |conn: &mut Connection, turn: &mut Turn| {
+                    turn.unchanged();
+                    // moves for each commit of another connection, never for one of this connection
+                    let others = conn.query_row("pragma data_version", [], |r| r.get(0))?;
+                    Ok(Version {
+                        opened: shared.opened.load(Ordering::SeqCst),
+                        others,
+                        own: saman::lock(&shared.status).batches,
+                    })
+                });
+            match self.store.write_body(at, look).await {
+                Ok(now) => return saman::lock(&self.shared.seen).replace(now) != Some(now),
+                // another process holds the lock longer than the store waits for it: its commit is not seen yet. SQLite
+                // tells nobody that the lock is free, so the store's own wait for it is asked again
+                Err(e) if crate::is_busy(&e) => {
+                    tracing::debug!("work.db: the look at its version waits for another writer");
+                }
+                // not open, or another file was opened just now: the caller's readers find out what is there
+                Err(e) => {
+                    tracing::debug!(error = %e, "work.db: no look at its version");
+                    return true;
+                }
+            }
+        }
     }
 
     /// The database file the writer owns.
