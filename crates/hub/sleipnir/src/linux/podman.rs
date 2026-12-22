@@ -891,7 +891,11 @@ pub fn built(
     let mut binds = roviews::Binds::new(match (nested, &ra.views) {
         (false, _) => None,
         (true, Some(dir)) => Some(dir.clone()),
-        (true, None) => None,
+        (true, None) => {
+            return Err(refuse(
+                "a nested-containers job needs a folder for its read-only views",
+            ));
+        }
     });
     if req.argv.is_empty() || req.argv[0].is_empty() {
         return Err(refuse_job("a container job needs a command"));
@@ -1112,7 +1116,7 @@ pub fn built(
                 a.push(format!("{}:{inside}:rw,z", mount_source(&c.host)?).into());
                 // an author's job reads the gate's partition, never writes it. A nested-containers job does not get it: a
                 // gate's jobs write there while it runs, and the lower folder of a view may not change
-                if let Some((gate, name)) = &c.gate_ro {
+                if let (false, Some((gate, name))) = (nested, &c.gate_ro) {
                     let at = format!("{GATE_CACHE_INSIDE}/{name}");
                     if !word(name) || !under(GATE_CACHE_INSIDE, &at) {
                         return Err(refuse_job(format!(

@@ -387,7 +387,8 @@ impl Mirror {
     pub fn fixed_objects(&self, b: &saman::Blocking, dest: &Path) -> Result<PathBuf> {
         let _w = Mirror::writer(b, &self.root, &self.id)?;
         eitri::fs::create_dir(b, dest)?;
-        Ok(self.git_dir.join("objects"))
+        super::slot::clone_tree(b, &self.git_dir.join("objects"), dest, false)?;
+        Ok(dest.to_path_buf())
     }
 
     /// Fetches a verified bundle file's refs into `refs/hub/`, every object checked.

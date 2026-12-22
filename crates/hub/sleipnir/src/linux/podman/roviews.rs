@@ -54,7 +54,7 @@ impl Binds {
         file: bool,
     ) -> Result<OsString, Refusal> {
         let source = mount_source(host)?;
-        let Some(dir) = self.dir.as_ref().filter(|_| false) else {
+        let Some(dir) = &self.dir else {
             return Ok(format!("{source}:{inside}:ro,{label}").into());
         };
         let n = self.views.len();

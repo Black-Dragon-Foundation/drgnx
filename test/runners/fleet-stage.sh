@@ -26,6 +26,8 @@ DEFAULT=(
   "host:runner_host::fleet_a_stage_writes_its_tree_in_its_own_layer"
   # and a restart of `serve` takes away those of a job whose job-exec died
   "sleipnir:fleet_serve::serve::a_restart_unmounts_the_layers_of_a_job_whose_executor_died"
+  # a nested-containers job tries to write each read-only folder it has, and none changes
+  "host:runner_host::fleet_a_nested_job_writes_no_read_only_folder"
   # R-G 12: the jump-host row; T37: five projects end to end
   "fleet_link::a_runner_behind_a_jump_host"
   "fleet::fleet_fixtures::"

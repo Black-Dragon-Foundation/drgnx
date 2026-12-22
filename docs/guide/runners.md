@@ -329,8 +329,10 @@ the containers it starts. It permits three things (capabilities(7)): to drop a c
 one from the bounding set to the inheritable set, and to change the securebits flags. It cannot add to the bounding set,
 so it gives the job no capability in that namespace that is not in this list. `no-new-privileges`, the default seccomp
 profile and "no network" stay. The job's tree is a layer of its own, for this job as for each other: what it or its
-containers write in `/work` goes away with the job, and the source under it is not changed. Everything it starts is in its own cgroup, so its memory and CPU caps cover it. It is off
-by default:
+containers write in `/work` goes away with the job, and the source under it is not changed. What it gets read-only (its
+artifacts, `/work/.git` and the git objects) is a read-only file system of its own over the runner's folder, so the job
+cannot make it writable. It does not get the gate's part of a compiler cache (`/cache-gate`). Everything it starts is in
+its own cgroup, so its memory and CPU caps cover it. It is off by default:
 - the machine offers it only when its podman is rootless, it has cgroup v2, unprivileged user namespaces (and no AppArmor
   rule against them), 65536 ids for your user in `/etc/subuid` and `/etc/subgid`, and a kernel of 5.13 or later. The
   runner list shows `nested-containers`, or `nested-containers-no:WORD` with the reason (`off`, `root`, `cgroup-v1`,

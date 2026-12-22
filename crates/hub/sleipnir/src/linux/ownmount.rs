@@ -76,7 +76,10 @@ pub fn options(m: &OwnMount, label: Option<&str>) -> villa::Result<String> {
             words.push(format!("upperdir={}", carried(upper)?));
             words.push(format!("workdir={}", carried(&m.work)?));
         }
-        None => {}
+        None => {
+            words.push(format!("lowerdir+={}", carried(&m.work)?));
+            words.push("ro".into());
+        }
     }
     // podman's user namespace keeps the overlay's own attributes as `user.overlay.*`
     words.push("userxattr".into());
@@ -193,7 +196,7 @@ pub fn unmount_all(b: &saman::Blocking, mounts: &[OwnMount]) {
 /// folder with a link to the file and the file's name at AT.
 fn view_folders(b: &saman::Blocking, m: &OwnMount, at: &Path) -> std::io::Result<()> {
     eitri::fs::create_dir_all(b, &m.work)?;
-    let (Some(file), Some(lower)) = (m.file.as_ref().filter(|_| false), m.lowers.first()) else {
+    let (Some(file), Some(lower)) = (&m.file, m.lowers.first()) else {
         return Ok(());
     };
     let name = file.file_name().unwrap_or_default();
