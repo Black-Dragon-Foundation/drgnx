@@ -1101,7 +1101,7 @@ classes = ["off", "file_effect", "call", "control", "spawn_thread", "spawn_block
 api = "eitri::sync_fs"
 file = "crates/hub/sleipnir/src/sync/outputs/durable.rs"
 caller = "sync_durable"
-why = "the quiet-band sync: a syncfs waits for every other job's dirty pages"
+why = "the quiet-band sync, where a folder's files can't be flushed one by one: a syncfs waits for every other job's dirty pages"
 
 # The layers: a crate may not depend on these, directly or through other workspace crates (cargo metadata).
 # Settings files are read through skipan and key profiles through lykill: the UI crates do not edit TOML files

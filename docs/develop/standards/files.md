@@ -71,7 +71,7 @@ WAL is flushed only by `urdr`'s sync thread (`docs/develop/standards/store.md`, 
 **One caller.** `eitri::sync_fs` (one `syncfs`) writes every dirty page of the file system, so its time follows what every
 other writer left: 90 s for a merge of 76 entries and 201 s for one artifact commit under a build's writes (desktop,
 2026-12-21 and 22). The table's `[[one_caller]]` row names the one function that may call it (the runner's quiet-band
-sync, `sync_durable`), and the scanner rule `one-caller` refuses every other call in every crate but `eitri` (a test's call
+sync, `sync_durable`, only when it can't flush its folders' files one by one), and the scanner rule `one-caller` refuses every other call in every crate but `eitri` (a test's call
 is no finding). A path that needs its own writes durable flushes their data (`eitri::sync::data`, its own pages only) and
 commits its renames (`eitri::commit_metadata`). A new API of that kind gets its own row.
 

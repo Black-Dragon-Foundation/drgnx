@@ -1578,7 +1578,13 @@ attempt ends.
     - A folder is known durable (`Folder::known_durable`) when its own files are covered (or it had no change, or its
       content is `Unknown` and claims nothing) and every closed good layer is covered. An open layer is a job's of this
       boot: no reboot keeps its job.
-    - One sync makes folders durable, never one on a merge's path: the settle scheduler's quiet-band `Sync` (rule 6).
+    - One sync makes folders durable, never one on a merge's path: the settle scheduler's quiet-band `Sync` (rule 6). It
+      writes the files of the folders that owe it, and nothing else (`outputs::durable::sync_durable`): the folder's own
+      files when a change came since the last sync, and each closed good layer not covered yet, by `fdatasync` (a file
+      that is on the disk already costs one open), then one commit of their directories. It is no `syncfs`: that wrote
+      the dirty pages of every job that ran, also what the build replaces or drops later (183 of them in one day,
+      desktop, 2026-12-22). A lent folder and an open layer are left alone. Only when a file can't be read or flushed by
+      itself does one `syncfs` cover that round, with a log line.
       The stop (`Serve::end`) runs none: a restart of the runner without a reboot loses no page of the cache, so what
       no sync covered stays, pending the next quiet-band sync; a sync at the stop held the runner folder for minutes
       while the next `serve` waited (2026-12-22).
