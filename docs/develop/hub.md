@@ -4770,7 +4770,8 @@ its JSON (sha256), and the row names it as `{"$blob": digest}`; a list under 2 K
 the transaction of the job's row (`insert or ignore`), and the loader reads each digest once. A `Job` in memory is whole, but
 the lists are one `Arc` (`JobSpec::artifacts`, `PackJob::artifacts`): the loader gives every job that names a digest the same
 `Arc`, so a hub that starts again over thousands of jobs holds each list once. The start request (`Pending`) holds no placement:
-the job's `place` is the store's one copy. The retention pass removes the lists that no row names. Schema step 6 writes every
+the job's `place` is the store's one copy. The retention pass removes the lists that no row names
+(`blobs::sweep`: the digests are read from all rows once; a row that does not parse keeps every list, with a warning). Schema step 6 writes every
 existing job row in this form and drops none.
 
 The store's map of jobs holds the jobs that have not ended; an ended job is in a second map (`Store::ended`, shared with the

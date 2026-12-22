@@ -145,15 +145,33 @@ pub enum Swept {
     Kept { unread: String },
 }
 
-/// The statement of [`sweep`].
+/// The statement of [`sweep`]: the digests that the jobs name at the places of [`PATHS`] are read once, then each list is
+/// looked up among them.
 fn sweep_sql() -> String {
-    "delete from job_blob where not exists \
-     (select 1 from job where instr(job.body, job_blob.digest) > 0)"
-        .to_string()
+    let named: Vec<String> = PATHS
+        .iter()
+        .map(|path| {
+            let steps: String = path.iter().map(|k| format!(".\"{k}\"")).collect();
+            format!("select json_extract(body, '${steps}.\"{KEY}\"') as digest from job")
+        })
+        .collect();
+    format!(
+        "delete from job_blob where digest not in (select digest from ({}) where digest is not null)",
+        named.join(" union all ")
+    )
 }
 
-/// The lists no job refers to any more are deleted (a job's row names its lists by digest).
+/// The lists no job refers to any more are deleted (a job's row names its lists by digest). One job whose body does not
+/// parse keeps them all: which it needs is not known, and the read of its body would fail the batch and end the store.
 pub fn sweep(c: &urdr::Connection) -> urdr::Result<Swept> {
+    let unread: Option<String> = c.query_row(
+        "select min(id) from job where not json_valid(body)",
+        [],
+        |r| r.get(0),
+    )?;
+    if let Some(unread) = unread {
+        return Ok(Swept::Kept { unread });
+    }
     Ok(Swept::Gone(c.execute(&sweep_sql(), [])?))
 }
 
