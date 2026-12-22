@@ -1038,7 +1038,7 @@ impl ShellBackend for MacShell {
         match (on, self.idle_assertion) {
             (true, None) => {
                 self.idle_assertion =
-                    Some(power::hold("Emacs asked to stay awake").ok_or(ShellError::State)?);
+                    Some(power::hold("drgnx asked to stay awake").ok_or(ShellError::State)?);
             }
             (false, Some(id)) => {
                 power::release(id);

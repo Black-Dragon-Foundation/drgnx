@@ -20,6 +20,9 @@ pub struct Config {
     pub scenarios: PathBuf,
     /// Where a failed row keeps its evidence: `<evidence>/<row name, `/` as `-`>/`, whole files (see [`keep_evidence`]).
     pub evidence: PathBuf,
+    /// The run's row watchdog ([`crate::watchdog`]): each step is told to it, so a row that passes its bound in a
+    /// step is named with that step (none: no watchdog, as in a unit test).
+    pub watch: Option<crate::watchdog::Watch>,
 }
 
 pub struct Runner<'a> {
@@ -148,6 +151,13 @@ impl Runner<'_> {
         let start = Instant::now();
         let mut timing = Vec::new();
         for (i, step) in s.steps.iter().enumerate() {
+            if let Some(w) = &r.cfg.watch {
+                // a watchdog that ended (it ends the run) hears nothing more
+                drop(w.send(crate::watchdog::Note::Step {
+                    n: i + 1,
+                    verb: step.verb.clone(),
+                }));
+            }
             let at = start.elapsed();
             let ran = r.within_bound("").and_then(|()| r.step(b, step));
             timing.push(format!(

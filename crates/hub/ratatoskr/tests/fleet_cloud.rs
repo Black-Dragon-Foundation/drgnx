@@ -197,7 +197,7 @@ async fn start_on(b: &saman::Blocking, name: &str, market: Market) -> Machine {
 }
 
 /// The machine the drills' runner roots report to admission: idle, with room.
-const QUIET_MACHINE: &str = r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+const QUIET_MACHINE: &str = r#"{
 "disk_free_gb": 100, "disk_total_gb": 200, "mem_available_mib": 8192}"#;
 
 /// A watchdog's limits, in seconds.

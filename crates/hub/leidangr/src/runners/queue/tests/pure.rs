@@ -491,7 +491,7 @@ fn an_offer_limits_cpu_time_from_ten_cold_passes_and_never_wall_time() {
             let mut spec = blank_spec("x1");
             spec.timeout_s = 3600;
             let cold = |wall: f64, cpu: f64| {
-                json!({"verdict": "Pass", "wall_s": wall, "cpu_s": cpu, "mem_peak_mib": 100, "warm": false})
+                json!({"verdict": "Pass", "wall_s": wall, "cpu_s": cpu, "mem_peak_mib": 100, "in_place": false})
             };
             q.hand(move |_, q, st| {
                 let os = forseti::Os::Linux;
@@ -504,9 +504,19 @@ fn an_offer_limits_cpu_time_from_ten_cold_passes_and_never_wall_time() {
                 q.record_run(st, &spec, "r1", &cold(900.0, 100.0), 30);
                 assert_eq!(
                     st.cpu_limit_on(&spec, "r1", os),
-                    Some(300),
+                    Some(forseti::history::CpuLimit {
+                        limit_s: 300,
+                        runs: 10
+                    }),
                     "three times the p95 of CPU time, whatever the wall time was"
                 );
+                // a selection's runs are not one amount of work (gates c51-all2/3): ten of them give no limit
+                let mut chosen = spec.clone();
+                chosen.select = Some("a/b".into());
+                for i in 0..10 {
+                    q.record_run(st, &chosen, "r1", &cold(85.0, 100.0), 40 + i);
+                }
+                assert_eq!(st.cpu_limit_on(&chosen, "r1", os), None, "a selection");
                 // another runner has none of its own
                 assert_eq!(st.cpu_limit_on(&spec, "r9", os), None);
                 // a Mac's runner reads no CPU time of a job: the same ten passes give it no limit, only the wall maximum

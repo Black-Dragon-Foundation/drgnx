@@ -1,0 +1,84 @@
+//! The rules of the stage keys of unit keys (`keys`, `build`, `view-extra`, `view-extra-all`, `view-git`): a stage with
+//! `keys = "output"` has an exact key (the build's programs and the unit's view), so a declared key has no use on it; a
+//! stage with `keys = "declared"` has no view to set.
+
+use forseti::Canon;
+
+use super::{Cx, DECLARED_KEYS, JobPack, LintError, str_of_canon};
+
+/// The keys that only an output-keyed stage uses.
+const OUTPUT_ONLY: &[&str] = &["build", "view-extra", "view-extra-all", "view-git"];
+
+impl JobPack {
+    /// The rules of the stage keys of unit keys: `keys` is `declared` (the default) or `output`; an output-keyed stage has
+    /// a `build`, a preset with a `[unit-keys]` table (a project preset is not read here: the caller sets those after the
+    /// load) and none of the declared keys, `trace` or a gate `max-age`; a declared stage has no view key.
+    pub(super) fn check_output(&self, cx: &mut Cx) {
+        for e in &self.stages {
+            let Ok(merged) = self.merged(&e.name) else {
+                continue;
+            };
+            let mut bad = |msg: String| {
+                cx.errs.push(LintError {
+                    file: cx.file.to_string(),
+                    line: e.line,
+                    msg,
+                })
+            };
+            let output = match str_of_canon(&merged, "keys") {
+                None | Some("declared") => false,
+                Some("output") => true,
+                Some(other) => {
+                    bad(format!(
+                        "`keys` is \"declared\" or \"output\", not `{other}`"
+                    ));
+                    continue;
+                }
+            };
+            if !output {
+                for key in OUTPUT_ONLY {
+                    if merged.get(key).is_some() {
+                        bad(format!(
+                            "`{key}` has no use on a stage with `keys = \"declared\"` (the default): set `keys = \"output\"`"
+                        ));
+                    }
+                }
+                continue;
+            }
+            for key in DECLARED_KEYS {
+                if merged.get(key).is_some() {
+                    bad(format!(
+                        "`{key}` has no use on a stage with `keys = \"output\"`: its key is the build's programs and the unit's view"
+                    ));
+                }
+            }
+            if matches!(merged.get("trace"), Some(Canon::Bool(true))) {
+                bad("`trace` has no use on a stage with `keys = \"output\"`: its key is the build's programs and the unit's view".into());
+            }
+            if let Some(g) = &self.gate
+                && g.max_age.iter().any(|(s, _)| *s == e.name)
+            {
+                bad(format!(
+                    "`max-age` of `{}`: a stage with `keys = \"output\"` has an exact key, so its record has no age limit; remove it",
+                    e.name
+                ));
+            }
+            if merged.get("build").is_none() {
+                bad(format!(
+                    "`{}` has `keys = \"output\"`: it needs a `build` command (phase A of the job, before the programs are hashed)",
+                    e.name
+                ));
+            }
+            let table = e
+                .preset
+                .as_deref()
+                .and_then(|n| crate::preset::builtin(n).map(|p| p.unit_keys.is_some()));
+            if e.preset.is_none() || table == Some(false) {
+                bad(format!(
+                    "`{}` has `keys = \"output\"`: its preset needs a `[unit-keys]` table",
+                    e.name
+                ));
+            }
+        }
+    }
+}

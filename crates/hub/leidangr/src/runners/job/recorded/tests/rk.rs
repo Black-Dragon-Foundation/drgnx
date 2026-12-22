@@ -376,3 +376,15 @@ fn a_stage_with_no_passed_unit_prints_no_warning() {
         None
     );
 }
+
+// [D] pure (unit keys): an output-keyed stage that keyed no unit has one `jobs check` warning, naming the job to read
+#[test]
+fn an_output_stage_that_records_nothing_prints_one_warning() {
+    let stats = NotRecorded::NoOutputKey.stats("nextest");
+    assert_eq!(
+        no_record_line("nextest", "J", &stats, &[]).as_deref(),
+        Some(
+            "warning: nextest: not recorded (no-output-key): every unit runs again: ratatoskr jobs reads J"
+        )
+    );
+}

@@ -53,6 +53,7 @@ pub const SCAN_RULES: &[&str] = &[
     "raw-graph-write",
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
+    "reopen-without-end",
     "no-content-length-framing",
     "no-listener-outside-owner",
     // the state types' rule (`state_types.rs`): the `[[state_type]]` rows, always enforced
@@ -85,6 +86,15 @@ pub struct Table {
     /// The concurrency standard's tables.
     #[serde(default)]
     pub concurrency: Concurrency,
+    /// The control loops (`loops.rs`, rules `loop-*`).
+    #[serde(default)]
+    pub control_loop: Vec<super::loops::ControlLoop>,
+    /// The machine signals and their one reader (`loops.rs`, rule `one-signal-reader`).
+    #[serde(default)]
+    pub signal: Vec<super::loops::Signal>,
+    /// The control-loops rules' tree-wide entries (`loops.rs`, rule `one-backoff`).
+    #[serde(default)]
+    pub control_loops: super::loops::LoopsTable,
 }
 
 /// `[concurrency]`: the concurrency standard's tables.

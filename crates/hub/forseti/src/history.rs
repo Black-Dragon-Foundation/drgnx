@@ -123,8 +123,9 @@ pub struct HistRow {
     /// Paused, evicted or squeezed while it ran: its time says little.
     pub disturbed: bool,
     pub at: u64,
-    /// It found its slot and images in place (a warm start).
-    pub warm: bool,
+    /// Its start found its slot and images in place (the column `in_place` of `rq_history`). Not the warm mode of its
+    /// outputs, which is `sz.reuse`.
+    pub in_place: bool,
     /// What it left on the disk, GB: its build dir plus its outputs, measured at its end (none: not measured).
     #[serde(default)]
     pub disk_gib: Option<u64>,
@@ -384,7 +385,7 @@ pub const CPU_LIMIT_FLOOR_S: u64 = 120;
 /// Whether R is a row the CPU limit reads ([`cpu_limit_s`]; the prune keeps the newest [`CPU_COLD_KEPT`] of them): an
 /// undisturbed cold pass.
 pub(crate) fn cpu_row(r: &HistRow) -> bool {
-    r.verdict == Verdict::Pass && !r.disturbed && (!r.warm || r.sz.reuse != Reuse::SameEpoch)
+    r.verdict == Verdict::Pass && !r.disturbed && (!r.in_place || r.sz.reuse != Reuse::SameEpoch)
 }
 
 /// The CPU limit of a job, in CPU seconds, from the history of its key: the larger of 3 times the p95 and 2
@@ -392,6 +393,19 @@ pub(crate) fn cpu_row(r: &HistRow) -> bool {
 /// architecture), and [`CPU_LIMIT_FLOOR_S`]; none under [`CPU_LIMIT_MIN_RUNS`] such runs (the pack's maximum stands).
 /// A machine under load stretches a job's wall time, not its CPU time, so this limit does not end a correct job there.
 pub fn cpu_limit_s(rows: &[HistRow], same_class: &dyn Fn(&HistRow) -> bool) -> Option<u64> {
+    cpu_limit(rows, same_class).map(|c| c.limit_s)
+}
+
+/// A CPU limit and the history it came from ([`cpu_limit`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CpuLimit {
+    pub limit_s: u64,
+    /// How many runs it read: the stop that it makes names them.
+    pub runs: u32,
+}
+
+/// [`cpu_limit_s`] with the number of runs it read.
+pub fn cpu_limit(rows: &[HistRow], same_class: &dyn Fn(&HistRow) -> bool) -> Option<CpuLimit> {
     let mut cpu: Vec<f64> = rows
         .iter()
         .filter(|r| cpu_row(r) && same_class(r))
@@ -405,7 +419,10 @@ pub fn cpu_limit_s(rows: &[HistRow], same_class: &dyn Fn(&HistRow) -> bool) -> O
     let p95 = cpu[rank - 1];
     let max = cpu[cpu.len() - 1];
     let limit = (3.0 * p95).max(2.0 * max).ceil() as u64;
-    Some(limit.max(CPU_LIMIT_FLOOR_S))
+    Some(CpuLimit {
+        limit_s: limit.max(CPU_LIMIT_FLOOR_S),
+        runs: u32::try_from(cpu.len()).unwrap_or(u32::MAX),
+    })
 }
 
 /// A job's disk need, GB: the p95 (nearest rank) of its build dir plus outputs over the last 5 undisturbed `rows` that
@@ -467,7 +484,7 @@ mod tests {
             verdict: Verdict::Pass,
             disturbed,
             at,
-            warm: true,
+            in_place: true,
             disk_gib: None,
             io_mib: 0,
             sz: RowSizing::default(),
@@ -532,7 +549,7 @@ mod tests {
         assert_eq!(cpu_limit_s(&spiked, &any), Some(2000), "2 x the largest");
         // a warm run, a disturbed one and a red say nothing of a cold pass's CPU
         let mut mixed = ten.clone();
-        mixed[0].warm = true;
+        mixed[0].in_place = true;
         mixed[0].sz.reuse = Reuse::SameEpoch;
         mixed[1].disturbed = true;
         mixed[2].verdict = Verdict::Red;

@@ -8,8 +8,9 @@ license.workspace = true
 publish = false
 
 [features]
-# `daily::capture`: this thread's log lines, for the hub's tests. Never on in a release build.
-test-support = []
+# `daily::capture`: this thread's log lines, for the hub's tests, and `daily::subscriber_to` with saman's log scope (a
+# test's own log on a thread, carried to the threads and tasks it starts). Never on in a release build.
+test-support = ["saman/log-scope"]
 
 [dependencies]
 villa.workspace = true

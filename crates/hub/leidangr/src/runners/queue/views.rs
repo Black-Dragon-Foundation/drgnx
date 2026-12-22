@@ -824,6 +824,32 @@ impl Queue {
                 Some(l) => format!("{text} ({})", l.joined_line()),
                 None => text,
             };
+            // a merge it waits for there: that runner's settle scheduler says what it decided for the folder and why (its
+            // last `settle` frame; none after the link's loss)
+            let merges: Vec<String> = st
+                .runners
+                .iter()
+                .filter_map(|(name, r)| match r.busy_held.get(j) {
+                    Some(WaitReason::MergeWaiting { folders, .. }) => Some((name, r, folders)),
+                    _ => None,
+                })
+                .flat_map(|(name, r, folders)| {
+                    r.settle
+                        .iter()
+                        .filter(|w| folders.contains(&w.folder))
+                        .map(move |w| {
+                            format!(
+                                "the merge of {} on {name}: {} ({})",
+                                w.folder, w.action, w.words
+                            )
+                        })
+                })
+                .collect();
+            let text = if merges.is_empty() {
+                text
+            } else {
+                format!("{text}; {}", merges.join("; "))
+            };
             // the waits it had before and has now (its phase history)
             let waits = Self::wait_history(hist, j, crate::clock::wall_secs() as u64);
             let text = if waits.is_empty() {
@@ -967,15 +993,14 @@ impl Queue {
             .map(Self::forseti_job)
             .collect();
         let now = crate::clock::wall_secs() as u64;
-        let expected: HashMap<JobId, Expected> = queued
-            .iter()
-            .map(|j| (j.id.clone(), st.expected_on(&j.spec, LOCAL)))
-            .collect();
+        // the tick's own order input: each job's expected time on the machine it waits for
+        let expected = Self::order_expected(st, &queued);
         let order = forseti::queue_order(&queued, &eff, &|id| expected[id], now);
         let by_id: HashMap<&JobId, &Job> = queued.iter().map(|j| (&j.id, j)).collect();
+        // the head's need is its own room figure (the need of its room refusal), never its declared minimum
         let head = order
             .first()
-            .map(|id| (id.0.clone(), by_id[id].spec.mem_mib.min));
+            .map(|id| (id.0.clone(), Self::head_need(st, &id.0)));
         let total = order.len() as u32;
         order
             .iter()
@@ -984,7 +1009,7 @@ impl Queue {
                 job: id.0.clone(),
                 place: i as u32 + 1,
                 total,
-                head_need_mib: head.as_ref().map(|(_, mib)| *mib),
+                head_need_mib: head.as_ref().and_then(|(_, mib)| *mib),
                 priority: forseti::ordered_priority(by_id[id], &eff, now).number(),
                 head: head.as_ref().map(|(h, _)| h.clone()),
             })
@@ -1135,6 +1160,152 @@ impl Queue {
                 0
             }
         }
+    }
+
+    /// A viewer for RUNNER's LEVEL samples (IDS, none: all) every EVERY_MS at most: its batches go to SINK, which says
+    /// false once the viewer is gone. The watch's id.
+    pub(super) fn telemetry_watch_in(
+        &self,
+        st: &mut Core,
+        runner: &str,
+        level: sleipnir::proto::telemetry::Level,
+        ids: Vec<String>,
+        every_ms: u64,
+        sink: super::telemetry::Sink,
+    ) -> villa::Result<u64> {
+        let Some(r) = st.runners.get(runner) else {
+            return Err(villa::Error::not_found(format!("no runner {runner}")));
+        };
+        let session = r.session.clone();
+        let id = st.telemetry.watch(runner, sink);
+        if !session.send(Frame::TelemetryWatch {
+            id,
+            level,
+            ids,
+            every_ms,
+        }) {
+            st.telemetry.unwatch(id);
+            return Err(villa::Error::unavailable(format!(
+                "{runner} is not connected"
+            )));
+        }
+        Ok(id)
+    }
+
+    /// The viewer under ID is done: its runner stops sending.
+    pub fn telemetry_unwatch(&self, id: u64) {
+        self.tell_owner(move |_, _, st| {
+            if let Some(runner) = st.telemetry.unwatch(id)
+                && let Some(r) = st.runners.get(&runner)
+            {
+                r.session.send(Frame::TelemetryUnwatch { id });
+            }
+        });
+    }
+
+    /// RUNNER's stored history RANGE asks for: the receiver of the answer (it closes when the link is lost).
+    pub(super) fn telemetry_range_in(
+        &self,
+        st: &mut Core,
+        runner: &str,
+        range: sleipnir::proto::telemetry::Range,
+    ) -> villa::Result<tokio::sync::oneshot::Receiver<runstav::methods::runners::TelemetryHistory>>
+    {
+        let Some(r) = st.runners.get(runner) else {
+            return Err(villa::Error::not_found(format!("no runner {runner}")));
+        };
+        let session = r.session.clone();
+        let (id, rx) = st.telemetry.range(runner);
+        if !session.send(Frame::TelemetryRange { id, range }) {
+            st.telemetry.forget(id);
+            return Err(villa::Error::unavailable(format!(
+                "{runner} is not connected"
+            )));
+        }
+        Ok(rx)
+    }
+
+    /// Every machine's disk, or MACHINE's, as `runners/disk` shows it.
+    pub(super) fn disk_view_in(
+        &self,
+        st: &mut Core,
+        machine: Option<&str>,
+        now: u64,
+    ) -> Vec<super::disk::DiskView> {
+        st.disk.view(machine, now)
+    }
+
+    /// Every runner's network facts, or RUNNER's (`runners/net`), sorted by name; `not_found` for a runner the queue does
+    /// not hold.
+    pub(super) fn net_view_in(
+        &self,
+        st: &mut Core,
+        runner: Option<&str>,
+    ) -> villa::Result<Vec<runstav::methods::runners::RunnerNet>> {
+        if let Some(n) = runner
+            && !st.runners.contains_key(n)
+        {
+            return Err(villa::Error::not_found(format!("no runner {n}")));
+        }
+        let mut out: Vec<_> = st
+            .runners
+            .iter()
+            .filter(|(n, _)| runner.is_none_or(|w| w == n.as_str()))
+            .map(|(n, r)| crate::runners::netfacts::runner_net(n, r.probed, &r.net))
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    /// The user pins item ID on MACHINE (ON) or lets it go; the runner hears its pins again.
+    pub(super) fn disk_pin_in(
+        &self,
+        st: &mut Core,
+        machine: &str,
+        id: &str,
+        on: bool,
+    ) -> villa::Result<()> {
+        st.disk.user_pin(machine, id, on)?;
+        Self::send_pins(st, machine);
+        Ok(())
+    }
+
+    /// The user's `runner reclaim`: MACHINE's runner plans it from its own register and policy (DRY_RUN: only the plan,
+    /// nothing removed). The receiver of the plan, in the order its items go.
+    pub(super) fn disk_reclaim_in(
+        &self,
+        st: &mut Core,
+        machine: &str,
+        dry_run: bool,
+    ) -> villa::Result<tokio::sync::oneshot::Receiver<Vec<forseti::disk::plan::Evict>>> {
+        if st.disk.machine(machine).is_none() {
+            return Err(villa::Error::not_found(format!(
+                "no disk report from {machine}"
+            )));
+        }
+        Self::send_pins(st, machine);
+        let (order, rx) = st.disk.ask_reclaim(machine, dry_run);
+        let sent = st
+            .runners
+            .get(machine)
+            .is_some_and(|r| r.session.send(Frame::Reclaim { order, dry_run }));
+        if !sent {
+            st.disk.reclaimed(order, Vec::new());
+            return Err(villa::Error::unavailable(format!(
+                "{machine} is not connected"
+            )));
+        }
+        Ok(rx)
+    }
+
+    /// The hub's policy source joins the disk register.
+    pub(super) fn set_disk_policy_in(&self, st: &mut Core, f: super::disk::PolicyFn) {
+        st.disk.set_policy_source(f);
+    }
+
+    /// A hub-side producer's items join the disk register (`R/server.rs`, one line per source).
+    pub(super) fn add_disk_source_in(&self, st: &mut Core, s: Arc<dyn super::disk::DiskSource>) {
+        st.disk.add_source(s);
     }
 }
 

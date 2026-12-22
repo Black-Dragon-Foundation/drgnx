@@ -20,7 +20,7 @@ bar's marks and folding. It keeps, for each buffer text a window shows with the 
 - **The trail:** the last 64 visited lines (`nidhogg-lines-trail-clear` forgets them).
 - **The search** (`search.rs`, design X1): a query's hits over the whole text, scanned a line at a time in 4 ms slices
   on the main thread (`nidhogg-lines-search`, `-search-step`), each a position, its end and its column; an edit starts
-  the scan over. A literal, or an Emacs regexp in the subset `search::translate` carries (no syntax classes, back
+  the scan over. A literal, or a host regexp in the subset `search::translate` carries (no syntax classes, back
   references, buffer anchors or anything that matches a newline), runs here; anything else is Lisp's
   (`re-search-forward`), so the counts are `how-many`'s.
 - **MARK sections:** with an expression (`nidhogg-lines-set-section-regexp`, Rust regex syntax), the lines that match

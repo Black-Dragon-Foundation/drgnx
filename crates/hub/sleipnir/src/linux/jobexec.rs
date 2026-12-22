@@ -79,6 +79,9 @@ pub struct JobExec {
     /// limit (too few cold runs, or a host that does not read CPU time).
     #[serde(default)]
     pub cpu_s: Option<u64>,
+    /// How many runs of its history `cpu_s` came from, for a stop's words (0: not known).
+    #[serde(default)]
+    pub cpu_runs: u32,
     /// The preset's `unit-from-argv` pattern: how the peaks name a process's unit (none: its first path argument).
     #[serde(default)]
     pub unit_from_argv: Option<String>,
@@ -199,7 +202,7 @@ pub fn kill_reason(b: &saman::Blocking, dir: &Path, reason: &str) -> io::Result<
 pub const CONTROL: &str = "control";
 
 /// The controller's record of one attempt ([`CONTROL`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Control {
     /// How many times the controller froze it: the cooldown after the next thaw doubles with each.
@@ -225,6 +228,10 @@ pub struct Control {
     /// No new freeze of it before this time (the wall clock, ms; 0: none): its cooldown after a thaw or a refused
     /// freeze, kept here so a restart of `serve` keeps it.
     pub cool_until_ms: u64,
+    /// The user's `jobs pause` holds it, and who paused it: only the hub's `thaw` lets it go. This record is the pause's
+    /// one store (a restart reads it here), written only after the pause took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_user: Option<String>,
 }
 
 impl Control {
@@ -259,16 +266,6 @@ pub fn wall_ms() -> u64 {
     stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-/// The mark the runner leaves in the attempt's folder when the user's `jobs pause` froze it (its content: who paused it). A
-/// `serve` that starts again reads it: the attempt is still frozen, and the hub is told again (`froze` with `by`), so a
-/// restarted hub never takes it for a running one.
-pub const FROZEN_BY_USER: &str = "frozen-by-user";
-
-/// Marks the attempt in DIR frozen by BY ([`FROZEN_BY_USER`]).
-pub fn frozen_by_user(b: &saman::Blocking, dir: &Path, by: &str) -> io::Result<()> {
-    write_atomic(b, dir, FROZEN_BY_USER, by.as_bytes())
 }
 
 /// The mark the scheduler leaves in the attempt's folder before it pauses or evicts the job.
@@ -892,6 +889,7 @@ fn guard_limits(spec: &JobExec) -> GuardLimits {
         stall_s: spec.stall_s.unwrap_or(progress::STALL_S),
         silent_s: spec.silent_s.unwrap_or(progress::SILENT_S),
         cpu_s: spec.cpu_s,
+        cpu_runs: spec.cpu_runs,
         ..GuardLimits::defaults(spec.timeout_s.max(1))
     }
 }
@@ -1172,6 +1170,7 @@ mod tests {
             stall_s: None,
             silent_s: None,
             cpu_s: None,
+            cpu_runs: 0,
             unit_from_argv: None,
             helper: None,
             cache_stats: None,

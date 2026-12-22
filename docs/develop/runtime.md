@@ -1,8 +1,7 @@
 # The runtime workspace and the conformance harness
 
-`runtime/` is drgnx's Rust workspace: Ratatoskr, the agent runtime, and the crates it is built from. Everything else in
-drgnx is Emacs Lisp; Rust lives only here. Until prebuilt binaries exist, install.sh and `drgnx update` build it from
-source.
+`runtime/` is drgnx's Rust workspace: Ratatoskr, the agent runtime, and the crates it is built from. 
+drgnx is Rust. Until prebuilt binaries exist, install.sh and `drgnx update` build it from source.
 
 ## The workspace
 
@@ -108,7 +107,7 @@ There is no Lisp runtime. Ratatoskr is the whole server side, and the editor is 
 - **The login shell's environment** reaches it as `env/set` (`shell_env.rs`): an overlay in the hub's memory that every
   process it starts next takes.
 - **The editor's background jobs** (grammars, mermaid, the browser, local AI servers, onboarding installs) are the hub's
-  `exec/*` jobs (`core/drgnx-exec.el` is the client); a server that stays up for days starts with `no_timebox`
+  `exec/*` jobs; a server that stays up for days starts with `no_timebox`
   ([hub.md](hub.md#jobs-exec)).
 - **At start** the hub reaps the process groups `runtime.db` recorded.
 - **The doctor** reads the job sandbox's state from `ratatoskr doctor --json`.
@@ -125,15 +124,15 @@ There is no Lisp runtime. Ratatoskr is the whole server side, and the editor is 
   and the connection is closed); a hub line is at most `MAX_HUB_LINE` (16 MiB). `parse_strict` refuses a duplicate key at
   any depth, nesting deeper than 64 (the top object is depth 1) and anything but an object at the top. Its `LineError`
   carries the path (`params.env[1].k`) and the line's `id` when it can be read: the top-level `id` of a line that is JSON
-  (duplicates and depth aside), else the Lisp hub's rule (the first `"id": <digits>` followed by `,` or `}`), so the
+  (duplicates and depth aside), else the first `"id": <digits>` followed by `,` or `}`, so the
   sender gets an `invalid-params` answer instead of waiting.
 - **`jsonrpc`**: the one JSON-RPC 2.0 module for ACP and MCP (not the hub protocol). `parse(line)` gives a `Message`
   (`Request`, `Notification`, `Result`, `Error`); invalid JSON is `-32700`, and a batch (removed in MCP 2025-06-18), a
   duplicate key (through `line::parse_strict`), a wrong `jsonrpc` or any other shape is `-32600`. `Pending<T>` holds
   outstanding client requests by id with deadlines; `resolve` and `expire` each remove an entry, so it ends once.
-- **`text`**: the one sanitizer for user-visible text. `CONTROL` is the Lisp `drgnx-coord-control-chars`; `one_line`
+- **`text`**: the one sanitizer for user-visible text. `CONTROL` is the set of control characters it replaces; `one_line`
   (runs of control characters and `\n\r\t` become one space, cut at N characters with `…`, `header` also drops `]` and
-  `#`), `coord_line` (event summaries and card titles as the Lisp writer stores them: each control character a
+  `#`), `coord_line` (event summaries and card titles as the store keeps them: each control character a
   space, cut at N characters, no `…`), `cut` (the MCP tool-text rule; says whether it cut) and `agent_label` (`ext:KIND:…` is "outside agent
   (unverified) KIND").
 - **`url`**: `check(url, schemes)` refuses `NAME::` transports, schemes outside the list (`user@host:path` is `ssh`, an
@@ -146,7 +145,7 @@ There is no Lisp runtime. Ratatoskr is the whole server side, and the editor is 
   `Cap::read` refuses a file over 256 bytes or one that is not exactly 64 lowercase hex. `nonce()` is 16 random bytes as
   32 hex. The client proves `HMAC-SHA256(cap, "drgnx-hub client " + hub_nonce + " " + client_nonce)` and the hub
   `HMAC-SHA256(cap, "drgnx-hub hub " + client_nonce + " " + hub_nonce)`, keyed with the cap's 64 hex characters as ASCII
-  (as the Lisp `drgnx-hub-hmac`). `verify` decodes both proofs to 32 bytes (a malformed one, uppercase included, is never
+  `verify` decodes both proofs to 32 bytes (a malformed one, uppercase included, is never
   valid) and compares the bytes in constant time (`subtle`).
 - **`paths`**: `data_dir`, `socket_path`, `cap_path` (`hub-HASH.cap`) and `lock_path` (`hub-HASH.sock.lock`).
   `session_dir(env, socket, SID)` is one agent session's directory, `<socket dir>/s/SID/` (design §4.2): it holds
@@ -156,7 +155,7 @@ There is no Lisp runtime. Ratatoskr is the whole server side, and the editor is 
   `PathError::BadName`. `make_session_dir` makes the socket dir (or that `<tmp>` one), `s/` and `s/SID/` with
   `private_dir` and checks each with `trusted_dir`. `private_dir` makes a directory 0700 (parents too) when it is not
   there, refuses one that is a link, not a directory or another user's, and chmods it 0700 through the descriptor it
-  checked (opened with `O_NOFOLLOW`), as the Lisp `drgnx-hub--private-dir` does.
+  checked (opened with `O_NOFOLLOW`).
 - **`registry`**, **`methods`**, **`types`**, **`events`**: every method with its classes, typed params and result,
   `writes` flag and doc; the named input types; the event types. The registry in code is the one source: the hub prints
   its JSON and its method table (`ratatoskr methods --json|--markdown`), and no copy is kept in git. See
@@ -522,8 +521,7 @@ stdin's end, and a line over the limit.
 
 `crates/bifrost` is the gateway's library: what an agent's or the editor's request must show to be forwarded, and
 what reaches the provider. It names no drgnx path: provider ids, URLs, listener ids and the token registry come from
-the caller. The port keeps what the old Lisp gateway did, with the changes listed in the
-Ratatoskr phase-3 plan (chunked request bodies, keep-alive, a drained refusal, a header-read timeout).
+the caller. The changes of the Ratatoskr phase-3 plan are in it (chunked request bodies, keep-alive, a drained refusal, a header-read timeout).
 
 **The caller's types** (crate root):
 - `Provider { id, kind, base, auth, messages, caps, price }`. `kind` is `Openai`, `Ollama`, `Llamacpp`, `Tei` or
@@ -557,7 +555,7 @@ Ratatoskr phase-3 plan (chunked request bodies, keep-alive, a drained refusal, a
    - either way no `..`, no control, space or `#` character, and only the origin form (`/…`);
 4. a `Content-Length` over 32 MiB (`admit::MAX_BODY`) is 413.
 
-A `Refusal { status, kind, message }` answers with the Lisp's body, `{"type":"error","error":{"type":…,"message":…}}`.
+A `Refusal { status, kind, message }` answers with the body `{"type":"error","error":{"type":…,"message":…}}`.
 
 **What reaches a provider** (`rewrite`):
 - `body`: an agent step's `model` replaces the top-level `"model"`; on OpenRouter's `/v1/messages` and
@@ -615,8 +613,7 @@ ListenerId::Session(SID))` for a session's socket; the caller binds them. hyper'
 connections on the TCP listener and 8 on a session's socket; one more is accepted, closed at once and logged.
 
 `cargo test -p bifrost` runs `admit::tests` (each refusal and its order, a token of another listener, both path
-classes, the proptest `admit_never_panics` over random targets and headers), `rewrite::tests` (the Lisp's
-`gateway-test.el` and `gateway-openrouter-test.el` cases by name), `keys::tests` and `tests/engine.rs`: a client over
+classes, the proptest `admit_never_panics` over random targets and headers), `rewrite::tests`, `keys::tests` and `tests/engine.rs`: a client over
 TCP or a session socket, the gateway on its listener and `ratatoskr-mock llm` as the provider (fallback, the literal
 last step, streaming first chunk first, spend once, the budget, a hang-up, need-keys, keep-alive, the drained
 refusal, the connection cap, the editor's pass-through, the tap's lines and a hang-up's `client-left`). It finds the mock at `RATATOSKR_MOCK`, else beside its own
@@ -624,7 +621,7 @@ binary, so build it first: `cargo build -p domr --bin ratatoskr-mock` (a workspa
 
 ## Every order: skuld
 
-`crates/skuld` is the Rust half of the `orders` test pattern (the Lisp half is `drgnx-test-every-order`). Code whose
+`crates/skuld` is the `orders` test pattern. Code whose
 correctness depends on the order of its inputs is split into a **pure core** (no I/O, clock or threads) and a thin
 shell that does the I/O; a test runs the core in every order its inputs can arrive in, so an ordering bug fails at
 write time instead of flaking later. Crates name `skuld` under `[dev-dependencies]` only.
@@ -810,10 +807,13 @@ A scenario is one file, `test/conformance/<group>/<name>.jsonl`. Line 1 is the h
 
 Every other line is a step `{"do": VERB, ...}`. Steps are numbered from 1 in failure messages.
 
-**The row's bound** (`"bound_s": N` in the header, 600 without it): once N seconds have passed since the row started,
+**The row's bound** (`"bound_s": N` in the header, 120 without it): once N seconds have passed since the row started,
 its next step, or the next repeat of a `measure`, fails the row with "the scenario's bound of N s ran out" (for a
 `measure`, how many repeats it did and their mean), and the run goes on with the next row. A step in flight is not cut
-short: it stops at its own `within_ms`.
+short: it stops at its own `within_ms`. A step that still waits when the bound ends (a peer that never answers, a wait
+with no deadline of its own) is caught by the run's watchdog: it prints `FAIL <row>: the row ran past its bound of N s
+… in step S (VERB)` and ends the run with exit 1, so no stage guard stops a shard with no row named. The default is
+under the shortest window of a stage's progress guard (3 min).
 
 **What a failure asks** (`"on_failure": [{"conn": NAME, "json": REQUEST}, …]` in the header, each request with an
 `id`): when a row that is not `pending` fails, after the steps' timing and the hubs' log tails (loro's block
@@ -947,7 +947,7 @@ proves passes while the hub is merely slow.
   `browser_navigate` and `browser_snapshot` and prints `TITLE <the page's title>` or `ERROR <url>: <why>`; it exits 1
   when any failed.
 - `llm --script FILE [--log FILE] [--tls CA_FILE] [--parent PID]` prints `MOCK-LLM-PORT N` and serves a scripted
-  provider on 127.0.0.1 (a port of `test/fixtures/mock-llm.el`). With `--tls` it makes a certificate authority and a
+  provider on 127.0.0.1. With `--tls` it makes a certificate authority and a
   leaf for `localhost` and 127.0.0.1 at start (`rcgen`), writes the CA's certificate (no key) to CA_FILE, prints
   `MOCK-LLM-CA CA_FILE` before the port line and serves TLS; the keys never leave its memory, so no test key is
   committed. Without it, plain HTTP. FILE is a JSON array
@@ -973,7 +973,7 @@ proves passes while the hub is merely slow.
   `{server, path, range, credentials}` per request.
 
 **Variables** in strings: `$HUB_BIN` (the hub under test), `$MOCK $ROOT $HOME $RUN $STATE $DATA $CONFIG $SOCKET $SOCKET_DIR $BACKEND_SOCKET $CAP $LOCK $PID(hub)
-$HARNESS_PID` (of the step's `hub`, else the latest started; `$BACKEND_SOCKET` is where an older hub's Emacs child
+$HARNESS_PID` (of the step's `hub`, else the latest started; `$BACKEND_SOCKET` is where an older hub's backend child
 kept its socket, for a row that plants its leftovers), `$SCENARIOS` (the scenarios' directory, absolute: its
 `fixtures/`), and `$NAME` for a capture. The root's variables (`$ROOT $HOME $RUN $STATE $DATA $CONFIG $SOCKET $SOCKET_DIR
 $BACKEND_SOCKET $CAP $LOCK`) exist once a `root` or `start` step made the root: a step before one that names them fails the row
@@ -994,20 +994,19 @@ followed by more text, such as a task id `JOB#1`) is the capture with that text 
 `HMAC(cap, "drgnx-hub hub " + client_nonce + " " + hub_nonce)`, both as lowercase hex. The cap is read from
 `hub-HASH.cap`, beside the socket.
 
-### Where the socket is: one fixture for Lisp and Rust
+### Where the socket is: one fixture
 
-The data directory and the socket path follow Lisp's `drgnx-paths-dir 'data` and `drgnx-hub-socket` exactly
-(`crates/runstav/src/paths.rs` is the Rust side, for the hub and the harness alike): only an absolute environment value counts; names are normalised as Emacs's
-`expand-file-name` does it, oddities kept (`/a/../../b` is `/../b`, `//a` stays `//a`); `sha1` of the data directory
+The data directory and the socket path are computed in one place (`crates/runstav/src/paths.rs`, for the hub and the
+harness alike): only an absolute environment value counts; names are normalised as `expand-file-name` does it, oddities kept (`/a/../../b` is `/../b`, `//a` stays `//a`); `sha1` of the data directory
 (with its trailing `/`), cut to 8 hex digits, names `hub-HASH.sock`; it is under `$XDG_RUNTIME_DIR/drgnx/` when that is a
 directory, else under `<state>/hub/`; a path over 103 bytes goes to `<tmp>/drgnx-hub-UID/`, where `<tmp>` is the first
-of `TMPDIR`, `TMP`, `TEMP` that is set, else `/tmp`. Lisp reads those variables itself, not Emacs's
-`temporary-file-directory`: on macOS that starts as `getconf DARWIN_USER_TEMP_DIR` when none of the three is set, and a
-user can change it, so only the environment gives one answer on both sides. A relative value is out of scope.
+of `TMPDIR`, `TMP`, `TEMP` that is set, else `/tmp`. The code reads those variables itself, not a platform temp-directory call:
+on macOS that starts as `getconf DARWIN_USER_TEMP_DIR` when none of the three is set, and a user can change it, so only
+the environment gives one answer. A relative value is out of scope.
 
-`test/fixtures/hub-socket-cases.json` holds cases `{env, data_dir, socket}` (`$UID` stands for the uid); the Lisp test
-`drgnx-hub-socket-cases/lisp-agrees-with-the-fixture` and the Rust tests `paths::tests::socket_cases_fixture` (in the
-harness and in `runstav`) all read it. To add a case, run the Lisp side to measure it and put the result in; never write an expected value by hand.
+`test/fixtures/hub-socket-cases.json` holds cases `{env, data_dir, socket}` (`$UID` stands for the uid); the Rust tests
+`paths::tests::socket_cases_fixture` (in the harness and in `runstav`) read it. To add a case, measure it from the
+code's output and put the result in; never write an expected value by hand.
 
 ### Testing the harness
 
@@ -1026,8 +1025,6 @@ done for them.
 | `basics/` | `ping`, `agents-list-empty`, `shutdown-ends-the-hub`, `a-second-hub-exits-3` (a second hub on the same data dir exits 3); `status-shape` is `status-shape-v1`'s |
 | `events/` | `since-shape`, `subscribe-relays-events` (a proposed then stopped job: its event's `data` is a JSON object, from `events/since` and as an `events` event) |
 
-(The rows once ran against the Lisp hub too, tagged `v0`; where a `v1` row of the same behaviour existed, the `v0`
-one was deleted, the others became `v1`.)
 
 ### Ratatoskr's server-core rows
 
@@ -1037,7 +1034,7 @@ one was deleted, the others became `v1`.)
 |---|---|
 | `framing/` | `a-partial-line-then-eof-closes-only-that-connection` |
 | `basics/` | `two-hundred-connections-each-get-an-answer` |
-| `lifecycle/` | `socket-dir-0700-cap-0600`, `sigterm-removes-socket-and-cap`, `parent-pid-gone-ends-the-hub`, `a-runtime-db-of-another-schema-is-deleted`; the leftovers of an older Lisp hub, planted by the row (no Lisp process): `a-stale-lisp-lock-directory-is-taken-over`, `a-lisp-lock-naming-another-program-is-taken-over`, `a-stale-backend-lock-is-removed` (no obstacle) |
+| `lifecycle/` | `socket-dir-0700-cap-0600`, `sigterm-removes-socket-and-cap`, `parent-pid-gone-ends-the-hub`, `a-runtime-db-of-another-schema-is-deleted`; a leftover planted by the row: `a-stale-backend-lock-is-removed` (no obstacle) |
 | `security/` | `another-uid-is-refused` (`sudo`: as root in the Fedora 45 test image, or through passwordless sudo on macOS) |
 
 ```
@@ -1050,8 +1047,7 @@ target/debug/domr --hub-bin target/debug/ratatoskr --scenarios test/conformance 
 3), the cap (64 hex, 0600, gone after SIGTERM, never in the log) and the lock file's `PID START_TIME`. With
 `test-hooks` it also covers a reader that stops while a `__test_flood` of 32 MiB comes. That reader is dropped past
 16 MiB while another reader gets every line. In CI the `conformance` step runs every row in the Linux job
-(Nidhogg from `test/container/nidhogg.sh fedora-45`) and the macOS job (`nidhogg.sh macos`, which sets `DRGNX_EMACS`);
-the Emacs is for the canary row's editor CLIs.
+and the macOS job.
 
 ### The v1 rows
 
@@ -1074,7 +1070,7 @@ Rows with `"requires": ["v1"]` (all of them) run against Ratatoskr:
 | `settings/` ([hub.md](hub.md#settings)) | `the-hub-reads-settings-el` (a profile and a provider of the user's join the built-in ones: `status.settings`), `no-editor-still-has-presets-and-profiles` (16 and 7 with no file), `a-package-entry-never-stops-the-hub` (entries of any shape the hub does not know: no problem), `a-broken-file-gives-strict-agents-and-last-good-providers` (the file breaks; the next `mcp/session` reads it again: a `notice`, the profile gone, the provider kept from `kv`, and the same after a restart) |
 | `lifecycle/` (Task 16) | `ensure-starts-once` (two `ensure`s at once with no supervisor: one hub), `stop-ends-it`, `kill-9-then-ensure-restarts`, `stop-ends-a-non-dumpable-hub` (`test-hooks`: `--test-ignore-shutdown`, so `stop` reaches its SIGTERM through the listener's pidfd; `drop_ptrace`), `stop-never-signals-a-forged-argv0` (`test-hooks`, `linux`: the lock's text rewritten to name a `sleep` started as `exec -a ratatoskr`, with its true start time; `stop` exits 1 and both live), `stop-with-a-stale-lock-signals-nothing` (a lock file naming a live `sleep` that nobody holds: not running, no signal) |
 | `restart/` | `the-restart-method-exits-75`, `a-self-detached-hub-re-execs`; with `test-hooks` (a running turn of a mock agent is what keeps the hub): `a-changed-binary-sends-the-notice`, `a-busy-session-delays-it`, `a-missing-or-broken-new-binary-never-restarts` |
-| `reaper/` | `a-recorded-orphan-is-killed-at-start` (`linux`: the row plants a `runtime.db` record for a live process of its own group, as an older hub's Emacs child left one; the next hub kills it within 4 s and logs it), `a-row-without-a-pid-is-dropped-and-kills-nothing` (NULL rows in `runtime.db`: removed, nothing signalled) |
+| `reaper/` | `a-recorded-orphan-is-killed-at-start` (`linux`: the row plants a `runtime.db` record for a live process of its own group, as an older hub's backend child left one; the next hub kills it within 4 s and logs it), `a-row-without-a-pid-is-dropped-and-kills-nothing` (NULL rows in `runtime.db`: removed, nothing signalled) |
 | `mcp/` | the coordination tools on session sockets and outside bridges ([hub.md](hub.md#sessions-and-their-sockets)): `the-session-directory-is-private`, `a-gone-owners-sessions-are-closed` (a `spawn`ed owner killed), `a-closed-session-is-gone`, `an-unknown-tool-is-32602`, `a-fifth-connection-is-closed`, `a-session-socket-is-its-identity` (an `agent` argument changes nothing), `an-outside-bridge-is-ext-and-unverified`, `sessions-come-back-after-a-restart`, `bad-argument-is-a-tool-error-with-its-path`, `modern-and-legacy-handshakes`, `tool-writes-are-broadcast-as-events`, `drgnx-agent-in-the-environment-is-ignored`, `search-tools-read-the-index-only` (a session's `search.sock`: fourteen tools, `code op=index` and `code op=status` answer, a pause or delete tool is unknown), `search-files-answers-rows` (the `files` tool and `search/files` with no view answer the ranked paths; a `view` argument is refused); with `test-hooks`: `attach-needs-service-or-gets-not-allowed` |
 | `bridge/` | `ratatoskr mcp-bridge` ([hub.md](hub.md#the-mcp-bridge)), a copy of the hub under test (`install_bin`) run by `spawn_conn`: `outside-refuses-an-untrusted-directory` (the socket's directory at 0755: exit 1, the reason on stderr); more: `survives-a-hub-restart` and `survives-a-hub-restart-modern` (the gate rows: a TERM, a start on the same root, the next call works; both eras), `an-in-flight-call-is-an-error-never-a-retry` (a call to a STOPped hub, then KILL: the went-away tool error, one event after the restart), `a-call-while-away-waits-then-errors`, `tools-list-from-the-cache-while-away`, `drgnx-agent-in-the-environment-is-ignored`, `outside-is-service-class-and-ext`, `stdin-eof-ends-it`; with `test-hooks` (`--bridge-backoff-ms`, `--bridge-give-up-ms`): `gives-up` |
 | `panel/` | what the agent panel reads from the hub: `tool-output-pages` (a 600000-byte output reaches the editor as head, tail and `outputBytes`; `agents/tool-output` pages it, 256 KiB at most, `truncated` only when the answer is short) |
@@ -2394,7 +2390,7 @@ Users get the binary from install.sh and `drgnx update`; both call `drgnx runtim
 - `drgnx update` runs `runtime build --install` as its third step; a failure rolls the update back
   (`DRGNX_UPDATE_RUNTIME_CMD` replaces the step in tests). The doctor's `ratatoskr` check (group Agents) reads
   `ratatoskr doctor --json`: no binary, test hooks or a bad socket directory fail; a failed runtime update, a binary or
-  hub older than the checkout, or an Emacs SQLite in 3.7.0 to 3.51.2 (WAL bug) warn.
+  hub older than the checkout, or a SQLite in 3.7.0 to 3.51.2 (WAL bug) warn.
 
 Tests set `DRGNX_INSTALL_RUNTIME=none` so install.sh runs no toolchain probe or build; `bin/drgnx test --install` builds
 for real.

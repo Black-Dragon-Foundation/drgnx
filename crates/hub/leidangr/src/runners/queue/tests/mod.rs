@@ -1775,11 +1775,7 @@ async fn listed_plan_on(
     let r = current(q, id);
     admitted(q, runner, &r, 64, 100);
     started(q, runner, &r, 100);
-    let f = Frame::Units {
-        r: r.clone(),
-        text: text.into(),
-        err: err.map(String::from),
-    };
+    let f = Frame::units_listed(r.clone(), text.into(), err.map(String::from));
     frame(q, runner, f, 101);
     let plans = plans_heard(b, q, runner, heard, mark).await;
     assert_eq!(plans.len(), 1, "{plans:?}");

@@ -62,7 +62,7 @@ fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
 /// The machine `serve` admits on in these rows: a fake runner's `/proc/pressure`, `/proc/meminfo` and disk are its
 /// host's, so a busy or nearly full host would refuse a row's offer. The test build reads these figures instead
 /// (`probe::TEST_MACHINE`), under the profile's limits as they are.
-const QUIET_MACHINE: &str = r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+const QUIET_MACHINE: &str = r#"{
 "disk_free_gb": 100, "disk_total_gb": 200, "mem_available_mib": 8192}"#;
 
 /// A fresh runner root at ~/NAME on RUNNER with the binary under test installed as each of BUNDLES, and the quiet

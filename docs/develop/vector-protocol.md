@@ -87,19 +87,26 @@ local text.
 
 ## The client: a `vectors` provider
 
-```elisp
-(setq drgnx-ai-providers
-      '((desk :kind vectors :url "https://100.94.36.51:7878" :key-env "DESK_VECTORS_TOKEN")
-        (team :kind vectors :url "https://vectors.example.org:7878" :key-env "TEAM_TOKEN" :trusted t)))
+```toml
+[ai.providers.desk]
+kind = "vectors"
+url = "https://100.94.36.51:7878"
+key_env = "DESK_VECTORS_TOKEN"
+
+[ai.providers.team]
+kind = "vectors"
+url = "https://vectors.example.org:7878"
+key_env = "TEAM_TOKEN"
+trusted = true
 ```
 
 - The token comes from the entry's `key_env` through the gateway's key hand-over; it is never logged and never in an
   error. A token handed over after a project opened, changed or revoked reopens the open projects at once (the
   gateway counts each provider's key changes, and a project's sources are built from that count), so the source joins
   or leaves the chain without a restart.
-- **Lookup-only unless trusted.** Without `:trusted t` the source is `SourceKind::Lookup`: the chain asks it for the keys
-  the cache lacks and never sends it a text. With `:trusted t` it is `Embed`: it is asked for the keys first, and only
-  the ones it lacks go to it as texts. (`:trusted t` on a `tei` or `ollama` provider off this machine lets it be sent
+- **Lookup-only unless trusted.** Without `trusted = true` the source is `SourceKind::Lookup`: the chain asks it for the keys
+  the cache lacks and never sends it a text. With `trusted = true` it is `Embed`: it is asked for the keys first, and only
+  the ones it lacks go to it as texts. (`trusted = true` on a `tei` or `ollama` provider off this machine lets it be sent
   text too.)
 - **Its identity** is the first fingerprint its `/v1/info` serves, and its `max_batch` is the source's.
 - **The certificate is pinned on first use** in `search.db` (a `pin` row for the provider). A later handshake

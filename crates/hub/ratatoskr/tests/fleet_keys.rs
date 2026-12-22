@@ -32,7 +32,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 const WAIT: u64 = 120;
 
 /// The machine the rows' runners report to admission: idle, with room.
-const QUIET_MACHINE: &str = r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+const QUIET_MACHINE: &str = r#"{
 "disk_free_gb": 100, "disk_total_gb": 200, "mem_available_mib": 8192}"#;
 
 fn ssh_config() -> String {

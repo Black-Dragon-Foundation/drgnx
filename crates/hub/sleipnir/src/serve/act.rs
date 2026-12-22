@@ -17,6 +17,9 @@
 //!   A thaw the platform refused keeps the record frozen and tells the hub nothing.
 //! - **Cool:** the controller's cooldown of a job (after a thaw or a refused freeze) goes into its record (the wall
 //!   clock), the one store of it, so a restart of `serve` keeps it.
+//! - **The user's pause and resume** (`jobs pause`, `jobs resume`: the hub's `freeze` and `thaw`) are acts too: the
+//!   freezer, then the record's `by_user` (who paused it), the pause's one store; a refused one records nothing, so the
+//!   next frame asks again. The start's resume of what an earlier `serve` left paused goes the same way, never inline.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -68,7 +71,7 @@ type Work = Box<dyn FnOnce(&saman::Blocking) -> villa::Result<()> + Send>;
 /// An attempt's controller record as its `Live` holds it ([`jobexec::Control`], a write-through copy of the file): every
 /// reader reads it as the record (`Deref`), and only this module changes it, through `set`, which `Serve::set_control`
 /// calls only from [`Serve::acted`] (prevention A and C: a `[[state_type]]` row in standards.toml).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct HeldControl {
     record: jobexec::Control,
 }
@@ -82,7 +85,7 @@ impl HeldControl {
     /// CHANGE applied; the record as it is now.
     fn set(&mut self, change: impl FnOnce(&mut jobexec::Control)) -> jobexec::Control {
         change(&mut self.record);
-        self.record
+        self.record.clone()
     }
 }
 
@@ -108,7 +111,7 @@ impl<W: Write + 'static> Serve<W> {
         self.live
             .values()
             .find(|l| l.meta.r.job == job.0 && !l.ended())
-            .map(|l| *l.control)
+            .map(|l| (*l.control).clone())
     }
 
     /// The one writer of JOB's record ([`jobexec::Control`]): CHANGE applied to the copy in its `Live` (write-through),
@@ -204,7 +207,7 @@ impl<W: Write + 'static> Serve<W> {
             let slice = platform.weight_unit(b, &id).ok_or_else(|| {
                 villa::Error::not_found(format!("the slice of job {id} is not found"))
             })?;
-            let (unit, props) = pool::Order::JobSlow { slice, mib }.order();
+            let (unit, props) = pool::Order::JobSlow { slice, mib }.order()?;
             platform.set_properties(b, &unit, &props)
         });
         let failed = job.clone();
@@ -379,6 +382,104 @@ impl<W: Write + 'static> Serve<W> {
                     .map_or(Next::Go, |(_, n)| n)
             },
         );
+    }
+
+    /// The user's `jobs pause` (the hub's `freeze` frame) of attempt R by BY: the `disturbed` mark and the freezer, then
+    /// (once it took) the record's `by_user` (the pause's one store: a restart reads it there) and the hub's `froze` with
+    /// BY. A freeze the platform refused records nothing and tells the hub nothing, so the next `freeze` asks again. Only
+    /// the hub's `thaw` lets it go. An attempt the user paused already is not frozen again.
+    pub(super) fn user_pause(&mut self, r: &JobRef, by: String) {
+        let job = JobId(r.job.clone());
+        let (Some((r, dir)), Some(rec)) = (self.acted_on(&job), self.control_of(&job)) else {
+            return;
+        };
+        if rec.by_user.is_some() {
+            return;
+        }
+        let box_left_s = self.box_left_s(&job, &rec, jobexec::wall_ms());
+        let (platform, id) = (self.platform.clone(), r.run_id());
+        // the mark first: a `serve` killed between the freeze and its record lets the job go at its start
+        let act: Work = Box::new(move |b| {
+            note_err("the paused mark", jobexec::disturbed(b, &dir, "paused"));
+            platform.pause(b, &id)
+        });
+        let who = by.clone();
+        self.acted(
+            "pause",
+            &job,
+            Some(act),
+            move |c| c.by_user = Some(who),
+            move |s, done| match done {
+                Ok(()) => {
+                    s.mark(&r.job, "paused", &by);
+                    s.send(&Frame::Froze {
+                        r,
+                        need_mib: 0,
+                        signal: None,
+                        pct: 0,
+                        since_ms: 0,
+                        box_left_s,
+                        by: Some(by),
+                        for_prio: None,
+                    })
+                }
+                Err(e) => {
+                    annall::eline!(
+                        "sleipnir serve: the pause of {} failed ({e}): the job runs",
+                        r.job
+                    );
+                    Next::Go
+                }
+            },
+        );
+    }
+
+    /// The hub's `thaw` of attempt R that the user paused (`jobs resume`), or the start's resume of an attempt an earlier
+    /// `serve` left paused: the freezer let go, then (once it took) the record's `by_user` cleared. A thaw the platform
+    /// refused keeps the record, so the attempt stays paused and the next `thaw` asks again.
+    pub(super) fn user_resume(&mut self, r: &JobRef) {
+        let job = JobId(r.job.clone());
+        let Some((r, _)) = self.acted_on(&job) else {
+            return;
+        };
+        let (platform, id) = (self.platform.clone(), r.run_id());
+        let act: Work = Box::new(move |b| platform.unpause(b, &id));
+        self.acted(
+            "resume",
+            &job,
+            Some(act),
+            |c| c.by_user = None,
+            move |s, done| {
+                match done {
+                    Ok(()) => s.mark(&r.job, "resumed", ""),
+                    Err(e) => annall::eline!(
+                        "sleipnir serve: the resume of {} failed ({e}): the job stays paused",
+                        r.job
+                    ),
+                }
+                Next::Go
+            },
+        );
+    }
+
+    /// At the start: an attempt an earlier `serve` left paused (its `disturbed` mark says so) goes on, unless its record
+    /// says the controller froze it (this controller takes the freeze up) or the user paused it (only the hub's `thaw`
+    /// lets it go).
+    pub(super) fn resume_left(&mut self, b: &saman::Blocking) {
+        let refs: Vec<JobRef> = self
+            .live
+            .values()
+            .filter(|l| {
+                eitri::read_string(b, &l.dir.join(jobexec::DISTURBED), eitri::SMALL_FILE)
+                    .is_ok_and(|s| s.trim() == "paused")
+                    && l.control.frozen_since_ms.is_none()
+                    && l.control.by_user.is_none()
+            })
+            .map(|l| l.meta.r.clone())
+            .collect();
+        for r in refs {
+            self.user_resume(&r);
+        }
     }
 
     /// JOB's cooldown to UNTIL_MS (the controller's clock): into its record, on the wall clock.

@@ -1,8 +1,9 @@
 //! The runner's disk register (editing-model design §4.8): one entry per item drgnx made under the runner folder, so the
 //! guard reads what it may remove from here, never from path patterns (docs/develop/sleipnir.md, "Disk and caches").
 //!
-//! `<root>/register.json` holds `{"version": 4, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …, "image": …},
-//! …]}` with the hub's last policy, each pool partition's borrow costs and the next trash number.
+//! `<root>/register.json` holds `{"version": 5, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …, "image": …},
+//! …]}` with the hub's last policy, each pool partition's borrow costs, the next trash number and the boot id of the last
+//! restart pass (`boot`, the reboot rule).
 //! Every change is made under `<root>/register.lock` (an `flock`, so `serve` and other processes of the runner take
 //! turns): the file is read again, changed, and written whole as a new file renamed over the old one, so a crash
 //! mid-write leaves the old register. A register that does not parse is an error, never an empty register; a version 1
@@ -86,13 +87,15 @@ pub const FILE: &str = "register.json";
 const LOCK: &str = "register.lock";
 /// The folder under the runner folder that removals rename into (`trash/<n>`) before they empty it.
 pub const TRASH: &str = "trash";
-const VERSION: u32 = 4;
+/// The folder under the runner folder that holds the job folders (`jobs/<job>.<attempt>`): every child is one.
+const JOBS: &str = "jobs";
+const VERSION: u32 = 5;
 
 /// The folders under the runner folder whose children are items, with the depth of the items below each: a cache is
 /// `cache/<project>/<trust>/<role>/<name>`, a pool folder `pool/<project>/<trust>/<role>/<toolchain>/<path>/<n>`. A
-/// child that the register does not know is `unknown`.
+/// child that the register does not know is `unknown`, except under `jobs/`, where it is a job folder.
 const ITEM_PARENTS: [(&str, usize); 13] = [
-    ("jobs", 1),
+    (JOBS, 1),
     ("artifacts", 1),
     ("exports", 1),
     ("imports", 1),
@@ -174,6 +177,10 @@ struct OnDisk {
     /// The last number given to a use ([`Entry::used_seq`]).
     #[serde(default)]
     use_seq: u64,
+    /// The machine's boot id at the last restart pass ([`crate::sync::guard::restart_on_boot`]): another one at the next
+    /// is a reboot, and the reboot rule runs (docs/develop/sleipnir.md, "Known durable"). Empty: none seen yet.
+    #[serde(default)]
+    boot: String,
 }
 
 /// The partition costs that fit this build's shape; the others are dropped with a warning.
@@ -219,6 +226,7 @@ pub struct Register {
     partitions: BTreeMap<String, PartitionCost>,
     trash_next: u64,
     use_seq: u64,
+    boot: String,
     /// The version the file had when it was read, when a newer build wrote it (a downgrade): written back as it was,
     /// so the newer build still reads its own file.
     seen: u32,
@@ -247,6 +255,7 @@ impl Register {
             partitions: BTreeMap::new(),
             trash_next: 0,
             use_seq: 0,
+            boot: String::new(),
             seen: VERSION,
             foreign: Vec::new(),
         };
@@ -275,6 +284,7 @@ impl Register {
                 self.partitions = d.partitions;
                 self.trash_next = d.trash_next;
                 self.use_seq = d.use_seq;
+                self.boot = d.boot;
                 self.seen = VERSION;
                 self.foreign.clear();
                 return Ok(false);
@@ -304,6 +314,7 @@ impl Register {
         self.partitions = d.partitions;
         self.trash_next = d.trash_next;
         self.use_seq = d.use_seq;
+        self.boot = d.boot;
         self.entries.clear();
         self.foreign.clear();
         for raw in d.items {
@@ -425,6 +436,7 @@ impl Register {
             partitions: self.partitions.clone(),
             trash_next: self.trash_next,
             use_seq: self.use_seq,
+            boot: self.boot.clone(),
         };
         let text = serde_json::to_vec_pretty(&d)
             .map_err(|e| villa::Error::internal(format!("the disk register: {e}")))?;
@@ -839,6 +851,20 @@ impl Register {
         })
     }
 
+    /// The machine's boot id at the last restart pass (empty: none seen yet).
+    pub fn boot(&self) -> &str {
+        &self.boot
+    }
+
+    /// BOOT is the machine's boot id now: the restart pass that ran on it ended.
+    pub fn set_boot(&mut self, b: &saman::Blocking, boot: &str) -> villa::Result<()> {
+        let boot = boot.to_string();
+        self.change(b, move |r| {
+            r.boot = boot.clone();
+            Ok(())
+        })
+    }
+
     /// The number of the next `disk` report at NOW_MS (epoch milliseconds): above every one this register gave, a
     /// restart included, and kept ([`next_round`]).
     pub fn next_round(&mut self, b: &saman::Blocking, now_ms: u64) -> villa::Result<u64> {
@@ -1019,7 +1045,9 @@ impl Register {
     }
 
     /// The folders under the runner folder where items live that the register does not know: each is added as an
-    /// `unknown` item (reported and kept: only the one-time prune removes those) and returned. Items whose folder is
+    /// `unknown` item (reported and kept: only the one-time prune removes those) and returned, except a folder under
+    /// `jobs/`, which joins as a job folder last used at its mtime (and replaces an `unknown` item of it). This is the one
+    /// writer of what the folder holds unregistered. Items whose folder is
     /// gone leave the register (the hub hears the whole item set, so no list of them is kept). A link is never followed or listed.
     pub fn reconcile(&mut self, b: &saman::Blocking) -> Vec<PathBuf> {
         let now = epoch_s();
@@ -1063,6 +1091,40 @@ impl Register {
             let mut unknown = Vec::new();
             for rel in found {
                 if known.contains(&rel) {
+                    continue;
+                }
+                // a folder under `jobs/` is a job folder: the admission records a job's folder before it makes it, so
+                // one that no item covers is no live job's. It joins (an `unknown` item of it is replaced) last used at
+                // its own time, and the guard ends it by the job folder's keep (desktop, 2026-12-22: health-check folders
+                // of 12-09 to 12-14 stood as `unknown`, which no rule removes; a copy of the runner root left 9 more)
+                if rel.starts_with(JOBS) {
+                    let at = eitri::fs::symlink_metadata(b, root.join(&rel))
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(now, |d| d.as_secs());
+                    let id = rel.display().to_string();
+                    let item = DiskItem {
+                        id: id.clone(),
+                        kind: ItemKind::JobFolder,
+                        owner: String::new(),
+                        machine: machine.clone(),
+                        bytes: 0,
+                        last_used: at,
+                        created: at,
+                        name: None,
+                        budget_bytes: None,
+                        shared: 0,
+                        family: None,
+                        sizing: Default::default(),
+                        trust: forseti::JobTrust::Private,
+                    };
+                    let add = Change::Add {
+                        item,
+                        rel: rel.clone(),
+                        making: false,
+                    };
+                    r.apply(&id, add, now)?;
                     continue;
                 }
                 let id = format!("unknown:{}", rel.display());
@@ -1505,7 +1567,6 @@ mod tests {
             assert_eq!(
                 unknown,
                 [
-                    PathBuf::from("jobs/stray.1"),
                     // `bin/` holds the bundles (version items) since register v2: one not registered is unknown
                     PathBuf::from("bin/v1"),
                     PathBuf::from("cache/p/public/gate/cargo")
@@ -1515,15 +1576,65 @@ mod tests {
                 r.get("jobs/went.1").is_none(),
                 "its folder is gone: it left the register"
             );
-            let (u, rel) = r.get("unknown:jobs/stray.1").unwrap();
+            // a folder under `jobs/` is a job folder, never `unknown`
+            let (u, rel) = r.get("jobs/stray.1").unwrap();
             assert_eq!(
                 (u.kind, rel),
-                (ItemKind::Unknown, PathBuf::from("jobs/stray.1"))
+                (ItemKind::JobFolder, PathBuf::from("jobs/stray.1"))
             );
             assert!(eitri::fs::present(b, root.join("jobs/stray.1")), "kept");
-            // a second pass reports it again and adds nothing new
-            assert_eq!(r.reconcile(b).len(), 3);
+            // a second pass reports the unknown ones again and adds nothing new
+            assert_eq!(r.reconcile(b).len(), 2);
             assert_eq!(r.items().len(), 5);
+        })
+        .unwrap();
+    }
+
+    /// [D] (desktop, 2026-12-22: 7 health-check job folders of 12-09 to 12-14 stood as `unknown` items, which no rule
+    /// removes) A folder under `jobs/` is a job folder: one that the register holds as `unknown`, or does not hold at all,
+    /// becomes a job folder last used at its own time (its mtime), so the guard's keep rule ends it.
+    #[test]
+    fn an_unknown_folder_under_jobs_becomes_a_job_folder_at_its_own_time() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let mut r = Register::open(b, root).unwrap();
+            let old_at = 1_796_789_794_u64; // 2026-12-09
+            for name in ["old.1", "new.1"] {
+                let dir = root.join("jobs").join(name);
+                eitri::fs::create_dir_all(b, &dir).unwrap();
+                eitri::fs::open(b, &dir)
+                    .unwrap()
+                    .set_times(std::fs::FileTimes::new().set_modified(
+                        std::time::UNIX_EPOCH + std::time::Duration::from_secs(old_at),
+                    ))
+                    .unwrap();
+            }
+            r.add(
+                b,
+                DiskItem {
+                    last_used: 1_797_000_000,
+                    ..item("unknown:jobs/old.1", ItemKind::Unknown)
+                },
+                Path::new("jobs/old.1"),
+            )
+            .unwrap();
+            let unknown = r.reconcile(b);
+            assert!(
+                unknown.is_empty(),
+                "nothing under jobs/ is unknown: {unknown:?}"
+            );
+            assert!(
+                r.get("unknown:jobs/old.1").is_none(),
+                "the unknown item is replaced"
+            );
+            for name in ["jobs/old.1", "jobs/new.1"] {
+                let (it, rel) = r.get(name).expect("a job folder");
+                assert_eq!((it.kind, rel), (ItemKind::JobFolder, PathBuf::from(name)));
+                assert_eq!(it.last_used, old_at, "{name}: last used at its own time");
+            }
+            assert_eq!(r.reconcile(b), Vec::<PathBuf>::new());
+            assert_eq!(r.items().len(), 2, "a second pass adds nothing");
         })
         .unwrap();
     }
@@ -1826,6 +1937,68 @@ mod tests {
         (
             4,
             &[
+                "file.items",
+                "file.partitions",
+                "file.policy",
+                "file.round",
+                "file.trash_next",
+                "file.use_seq",
+                "file.version",
+                "entry.cost_s",
+                "entry.decayed_at",
+                "entry.digest",
+                "entry.folder",
+                "entry.image",
+                "entry.item",
+                "entry.measured",
+                "entry.rel",
+                "entry.state",
+                "entry.used_seq",
+                "entry.uses",
+                "item.budget_bytes",
+                "item.bytes",
+                "item.created",
+                "item.family",
+                "item.id",
+                "item.kind",
+                "item.last_used",
+                "item.machine",
+                "item.name",
+                "item.owner",
+                "item.shared",
+                "item.sizing",
+                "item.trust",
+                "policy.check",
+                "policy.clean_below",
+                "policy.clean_to",
+                "policy.hash",
+                "policy.idle_delay_s",
+                "policy.keep_uncollected_s",
+                "policy.kinds",
+                "policy.max_folders",
+                "policy.max_pass_s",
+                "policy.max_removals",
+                "policy.notices",
+                "policy.pace_io_pct",
+                "policy.pace_max_s",
+                "policy.projects",
+                "policy.quota",
+                "policy.report_paths",
+                "policy.reserve",
+                "policy.share_copy_cap",
+                "policy.slice_bytes",
+                "policy.stop_floor",
+                "policy.total",
+                "policy.unset_floor",
+                "cost.cold",
+                "cost.warm",
+            ],
+        ),
+        // 5 (the reboot rule, 2026-12-22): the file keeps the machine's boot id of the last restart pass (`boot`)
+        (
+            5,
+            &[
+                "file.boot",
                 "file.items",
                 "file.partitions",
                 "file.policy",

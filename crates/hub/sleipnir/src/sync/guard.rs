@@ -17,7 +17,8 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use forseti::disk::folder::{Event as FolderEvent, Op, Phase};
+use forseti::disk::folder::{Event as FolderEvent, Phase};
+use forseti::disk::pace as fpace;
 use forseti::disk::plan::{self as fplan, Pass, PlanPins};
 use forseti::disk::policy::DiskPolicy;
 use forseti::disk::state::{Event, ItemState, RestartStep, on_restart};
@@ -31,6 +32,7 @@ use super::slot::{Held, Locks, SlotPaths};
 use super::{Result, refused};
 
 /// A gigabyte, as the floors and quotas count it.
+// fixed: unit — bytes in a decimal gigabyte
 pub const GB: u64 = 1_000_000_000;
 
 /// `statvfs` of `path`.
@@ -121,19 +123,24 @@ fn floor_of(step: u8, policy: &DiskPolicy) -> Option<u64> {
 }
 
 /// What a pass reads and tells while it carries a plan out: the caller's blocking token B (a removal is file and podman
-/// work), DF and IO_FULL10 (the disk's free space and IO stall, read again at each removal), the POLICY, and LOG, which
-/// takes each outcome. A function at the argument limit carries the token in its context.
+/// work), DF (the disk's free space, read again at each removal), LOOK (the IO pressure of the runner's one look), the
+/// POLICY, and LOG, which takes each outcome. A function at the argument limit carries the token in its context.
 pub struct Means<'a> {
     pub b: &'a saman::Blocking,
     pub df: &'a mut dyn FnMut() -> villa::Result<Df>,
-    pub io_full10: &'a mut dyn FnMut() -> f64,
+    /// The IO full share of `serve`'s one look, percent (none: the machine gives no IO pressure). `None` asks for the last
+    /// closed window at once; `Some(d)` waits at most D for the next window to close, and at D asks the look for one more
+    /// read (a pressure that falls sends no event) and gives the last value it knows. The guard never reads a pressure
+    /// file itself.
+    pub look: &'a mut dyn FnMut(Option<Duration>) -> Option<f64>,
     pub policy: &'a DiskPolicy,
     pub log: &'a mut dyn FnMut(&Evicted),
 }
 
 /// Carries out PLAN on REG's runner folder with M (runner disk spec §6.1). Steps 1 and 3 re-read M's `df` (plus the
-/// trash not yet emptied) before each removal and stop once their floor is met; steps 4 to 6 wait while M's
-/// `io_full10` is above `pace-io`, at most `pace-max`. Each item is re-checked first: one not in the register, an
+/// trash not yet emptied) before each removal and stop once their floor is met; before each removal of steps 2 to 6 and
+/// between its slices, the pace ([`forseti::disk::pace::step`]) decides on M's `look` whether the slice goes or waits for
+/// the next closed window, `pace-max` at most. Each item is re-checked first: one not in the register, an
 /// `unknown` one, one LIVE names, one whose lock a job holds or one behind a link is kept, `Refuse` recorded. A folder
 /// goes into trash ([`trash`]) and is emptied ([`empty`]); an image goes by podman. Every outcome goes to M's `log` and
 /// is returned.
@@ -190,7 +197,7 @@ pub fn carry_out(
             ),
             Some((item, _)) => {
                 if (2..=6).contains(&e.step) {
-                    pace(m.io_full10, policy);
+                    pace(m.look, policy);
                 }
                 let refused = if live(&e.id) {
                     refuse(b3, reg, &e.id, e, "in use");
@@ -207,7 +214,7 @@ pub fn carry_out(
                     // a big tree goes in slices, and the wait for IO pressure of steps 2 to 6 runs between them too
                     let mut between = || {
                         if (2..=6).contains(&e.step) {
-                            pace(m.io_full10, policy);
+                            pace(m.look, policy);
                         }
                     };
                     let mut slicing = Slicing {
@@ -860,17 +867,38 @@ fn sweep_blobs(b: &saman::Blocking, root: &Path) {
 /// `Kept` again, `Trashed` renames what is still outside its trash folder and empties it, `Held` is released (the
 /// holder was this runner's, which stopped). Returns how many items it acted on.
 pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
+    let boot = reg.boot().to_string();
+    restart_on_boot(b, reg, &boot)
+}
+
+/// [`restart`] on the machine whose boot id is BOOT now. A boot id other than the one the register saw last (none:
+/// the first start) is a reboot: each folder's record takes it (the reboot rule: a folder that holds anything no sync
+/// covered goes, docs/develop/sleipnir.md "Known durable"), free folders too. The register keeps BOOT after the pass.
+pub fn restart_on_boot(b: &saman::Blocking, reg: &mut Register, boot: &str) -> usize {
+    let rebooted = !reg.boot().is_empty() && reg.boot() != boot;
+    let acted = restart_pass(b, reg, rebooted);
+    if reg.boot() != boot
+        && let Err(e) = reg.set_boot(b, boot)
+    {
+        tracing::warn!(error = %e, "the disk guard: the boot id was not kept");
+    }
+    acted
+}
+
+fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usize {
     let mut acted = 0;
     let now = epoch_s();
     // a pool folder's record first (output-folder review 6.6): a lent folder that no `job-exec` holds crashed, a change
-    // that did not end is interrupted; a merge that did not end is trashed whole, as a folder that cannot be trusted. The
-    // item state is set in the same transition, so the item pass below finds `Held` only for a job that is alive.
+    // that did not end is interrupted, except a merge, which resumes from its record (each entry is in one place after
+    // each rename). The item state is set in the same transition, so the item pass below finds `Held` only for a job that
+    // is alive.
     let ids: Vec<String> = reg.states().into_iter().map(|(id, _)| id).collect();
     for id in ids {
         let Some(folder) = reg.folder(&id) else {
             continue;
         };
-        if folder.phase == Phase::Free {
+        // after a reboot a free folder takes the restart too: what it holds may not be on the disk
+        if folder.phase == Phase::Free && !(rebooted && !folder.known_durable()) {
             continue;
         }
         let hold_live = claim_live(b, reg, &id);
@@ -881,14 +909,15 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
         if let Err(e) = reg.folder_event(b, &id, None, |_| FolderEvent::Restart {
             hold_live,
             live_layers,
+            rebooted,
         }) {
             tracing::warn!(id, error = %e, "the disk guard: a folder's record could not be restarted");
             continue;
         }
         acted += 1;
-        if folder.phase == Phase::Changing(Op::Merge) {
-            super::outputs::trash_whole(b, reg, &id);
-        } else if let Some(now) = reg.folder(&id) {
+        // a merge that did not end stays `Changing(Merge)` and resumes (the settle scheduler's resumable merges): the
+        // layers the record no longer names (merged by a `MergeStep`) go like any other
+        if let Some(now) = reg.folder(&id) {
             super::outputs::sweep_layers(b, reg.root(), &id, &now);
         }
     }
@@ -938,66 +967,7 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
     }
     // a crash between a commit's link and its record leaves blobs that no copy holds
     sweep_blobs(b, reg.root());
-    acted += adopt_job_folders(b, reg);
     acted + super::outputs::trash_unfinished(b, reg) // a merge or a scratch that did not end: trashed whole
-}
-
-/// The folders under `jobs/` that no register entry names join the register as job folders, last used at their own
-/// time (their mtime), so the guard removes them by the job folder's rules, as it removes any item it holds (it removes
-/// nothing by path). The admission records a job folder before it makes it (`Serve::register_job`), so such a folder is
-/// never a live job's: a copy of the runner root while a `serve` ran left them (desktop, 2026-12-20: 9 health-check
-/// folders). Returns how many joined.
-fn adopt_job_folders(b: &saman::Blocking, reg: &mut Register) -> usize {
-    const JOBS: &str = "jobs"; // the job folders' parent under the runner root (`Serve::register_job`)
-    let named: std::collections::HashSet<PathBuf> = reg
-        .items()
-        .iter()
-        .filter_map(|i| reg.get(&i.id).map(|(_, rel)| rel))
-        .collect();
-    let Ok(rd) = eitri::fs::read_dir(b, reg.root().join(JOBS)) else {
-        return 0;
-    };
-    let mut joined = 0;
-    for e in rd.flatten() {
-        let Some(name) = e.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        let rel = Path::new(JOBS).join(&name);
-        let Ok(md) = e.metadata() else { continue };
-        if !md.is_dir() || named.contains(&rel) {
-            continue;
-        }
-        let at = md
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or_else(epoch_s, |d| d.as_secs());
-        let item = DiskItem {
-            id: rel.display().to_string(),
-            kind: ItemKind::JobFolder,
-            owner: String::new(),
-            machine: String::new(),
-            bytes: 0,
-            shared: 0,
-            family: None,
-            sizing: Default::default(),
-            last_used: at,
-            created: at,
-            name: None,
-            budget_bytes: None,
-            trust: forseti::JobTrust::Private,
-        };
-        match reg.add(b, item, &rel) {
-            Ok(()) => {
-                tracing::warn!(rel = %rel.display(), "the disk guard: a job folder the register did not name joins it");
-                joined += 1;
-            }
-            Err(e) => {
-                tracing::warn!(rel = %rel.display(), error = %e, "the disk guard: a job folder not named in the register")
-            }
-        }
-    }
-    joined
 }
 
 /// The rest of item ID's removal from `Trashed`: its paths renamed again (one already moved is skipped), the trash
@@ -1011,16 +981,49 @@ fn finish(b: &saman::Blocking, reg: &mut Register, id: &str) -> io::Result<()> {
     empty(b, reg, id)
 }
 
-/// Waits while IO_FULL10 is above POLICY's `pace-io`, in steps of at most a second, `pace-max` at most.
-fn pace(io_full10: &mut dyn FnMut() -> f64, policy: &DiskPolicy) {
-    let max = Duration::from_secs(policy.pace_max_s);
-    let start = stund::now();
-    while io_full10() > policy.pace_io_pct {
-        let waited = stund::now().saturating_sub(start);
-        if waited >= max {
-            break;
+/// The pace of the next slice (R3 of the control-loops standard): [`fpace::step`] decides on LOOK's last closed window;
+/// while it says wait, the pass waits on LOOK for the next window, up to the step's re-read time (POLICY's `pace-io` and
+/// `pace-max`). The guard is the loop's owner and its executor: the slice goes when this returns. The reason of a decision
+/// that followed a wait goes to the log.
+fn pace(look: &mut dyn FnMut(Option<Duration>) -> Option<f64>, policy: &DiskPolicy) {
+    use fpace::Words as _;
+    let s = fpace::Settings {
+        io_pct: policy.pace_io_pct,
+        max_ms: policy.pace_max_s.saturating_mul(1000),
+        window_ms: forseti::control::WINDOW_MS,
+    };
+    let now_ms = || stund::now().as_millis() as u64;
+    let mut st = fpace::State::default();
+    let mut facts = fpace::Facts {
+        io_pct: look(None),
+        now_ms: now_ms(),
+    };
+    let mut event = fpace::Event::Slice;
+    loop {
+        let (next, d) = fpace::step(&st, &facts, &event, &s);
+        let waited = st.waiting_since_ms.is_some();
+        st = next;
+        match *d.action() {
+            fpace::Action::Go => {
+                if waited {
+                    tracing::info!("sleipnir guard: the removal goes: {}", d.reason().words());
+                }
+                return;
+            }
+            fpace::Action::Wait { reread_at_ms } => {
+                if !waited {
+                    tracing::info!("sleipnir guard: {}", d.reason().words());
+                }
+                let io = look(Some(Duration::from_millis(
+                    reread_at_ms.saturating_sub(facts.now_ms),
+                )));
+                facts = fpace::Facts {
+                    io_pct: io,
+                    now_ms: now_ms(),
+                };
+                event = fpace::Event::Look;
+            }
         }
-        stund::sleep_blocking((max - waited).min(Duration::from_secs(1)));
     }
 }
 

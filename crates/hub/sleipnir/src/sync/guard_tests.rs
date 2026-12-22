@@ -161,8 +161,25 @@ fn folder(b: &saman::Blocking, items: &[DiskItem]) -> (tempfile::TempDir, Regist
     (t, reg)
 }
 
-fn calm() -> f64 {
-    0.0
+/// A look whose every window is calm.
+fn calm(_: Option<Duration>) -> Option<f64> {
+    Some(0.0)
+}
+
+/// A look that gives IO full HOT for every window: a wait for the next window moves CLOCK by the whole bound (no window
+/// closes under it before the re-read), and ASKS counts the waits.
+fn hot_look<'a>(
+    clock: &'a Fast,
+    hot: f64,
+    asks: &'a Cell<u32>,
+) -> impl FnMut(Option<Duration>) -> Option<f64> + 'a {
+    move |wait| {
+        if let Some(d) = wait {
+            asks.set(asks.get() + 1);
+            clock.0.fetch_add(d.as_millis() as u64, Ordering::SeqCst);
+        }
+        Some(hot)
+    }
 }
 
 /// An old artifact item and an old job folder, registered with their folders; the plan of a pass far below the
@@ -216,7 +233,7 @@ fn evicting_goes_out_before_the_removal() {
             &mut Means {
                 b,
                 df: &mut || Ok(below),
-                io_full10: &mut calm,
+                look: &mut calm,
                 policy: &pol(),
                 log: &mut |_| {},
             },
@@ -263,7 +280,7 @@ fn every_announced_artifact_is_answered_at_every_cut_point() {
                         reads += 1;
                         Ok(if reads <= k { below } else { high() })
                     },
-                    io_full10: &mut calm,
+                    look: &mut calm,
                     policy: &pol(),
                     log: &mut |_| {},
                 },
@@ -303,7 +320,7 @@ fn a_newly_queued_item_is_refused_at_removal() {
             &mut Means {
                 b,
                 df: &mut || Ok(below),
-                io_full10: &mut calm,
+                look: &mut calm,
                 policy: &pol(),
                 log: &mut |_| {},
             },
@@ -344,7 +361,7 @@ fn an_exported_item_is_active_until_the_copy_ends() {
             &mut Means {
                 b,
                 df: &mut || Ok(below),
-                io_full10: &mut calm,
+                look: &mut calm,
                 policy: &pol(),
                 log: &mut |_| {},
             },
@@ -385,7 +402,7 @@ fn it_stops_once_the_floor_is_met() {
             &mut Means {
                 b,
                 df: &mut || Ok(reads.pop().unwrap()),
-                io_full10: &mut calm,
+                look: &mut calm,
                 policy: &pol(),
                 log: &mut |_| {},
             },
@@ -407,7 +424,7 @@ fn it_stops_once_the_floor_is_met() {
             &mut Means {
                 b,
                 df: &mut || Err(villa::Error::io("statvfs")),
-                io_full10: &mut calm,
+                look: &mut calm,
                 policy: &pol(),
                 log: &mut |_| {},
             },
@@ -497,7 +514,7 @@ fn a_cache_over_its_budget_is_trimmed_above_the_floor() {
             &mut Means {
                 b,
                 df: &mut || Ok(high()),
-                io_full10: &mut calm,
+                look: &mut calm,
                 policy: &p,
                 log: &mut |_| {},
             },
@@ -664,16 +681,17 @@ fn a_taken_trash_name_is_not_given_and_a_restart_into_one_ends_the_removal() {
 }
 
 // [D] tmpfs root (desktop, 2026-12-21: 9 `jobs/healthdesktop*` folders on disk with no register entry, left by a copy of
-// the runner root while a `serve` ran) A job folder that no register entry names joins the register at the restart, as a
-// job folder last used at its own time, so the guard removes it by its kind's rules like any job folder; a second restart
-// adds nothing.
+// the runner root while a `serve` ran) A job folder that no register entry names joins the register at the reconcile (the
+// guard's read at the start and at each free-space check: `Register::reconcile`, the one writer of what the folder holds
+// unregistered), as a job folder last used at its own time, so the guard removes it by its kind's rules like any job
+// folder; a second pass adds nothing.
 #[test]
-fn a_job_folder_the_register_does_not_name_joins_it_at_the_restart() {
+fn a_job_folder_the_register_does_not_name_joins_it_at_the_reconcile() {
     saman::entry(|b| {
         let (t, _) = folder(b, &[item("jobs/a.1", ItemKind::JobFolder, 4 * DAY)]);
         eitri::fs::create_dir_all(b, t.path().join("jobs/lost.1/log")).unwrap();
         let mut reg = Register::open(b, t.path()).unwrap();
-        restart(b, &mut reg);
+        reg.reconcile(b);
         let reg = Register::open(b, t.path()).unwrap();
         let (lost, rel) = reg
             .get("jobs/lost.1")
@@ -684,8 +702,8 @@ fn a_job_folder_the_register_does_not_name_joins_it_at_the_restart() {
         assert!(reg.get("jobs/a.1").is_some(), "a named one stays as it was");
         let mut again = Register::open(b, t.path()).unwrap();
         let before = again.items().len();
-        restart(b, &mut again);
-        assert_eq!(again.items().len(), before, "a second restart adds nothing");
+        again.reconcile(b);
+        assert_eq!(again.items().len(), before, "a second pass adds nothing");
     })
     .unwrap();
 }
@@ -840,7 +858,7 @@ fn an_item_whose_folder_is_gone_leaves_the_register_and_the_quota_is_met_without
             &mut Means {
                 b,
                 df: &mut || Ok(high()),
-                io_full10: &mut calm,
+                look: &mut calm,
                 policy: &policy,
                 log: &mut |_| {},
             },
@@ -879,7 +897,7 @@ fn a_failed_image_removal_does_not_stop_the_plan() {
             &mut Means {
                 b,
                 df: &mut || Ok(low()),
-                io_full10: &mut calm,
+                look: &mut calm,
                 policy: &pol(),
                 log: &mut |_| {},
             },
@@ -1386,7 +1404,7 @@ fn a_held_slot_is_never_evicted_even_when_ordered() {
             &mut Means {
                 b,
                 df: &mut || Ok(low()),
-                io_full10: &mut calm,
+                look: &mut calm,
                 policy: &pol(),
                 log: &mut |e| logged.push(e.clone()),
             },
@@ -1521,7 +1539,7 @@ fn an_item_behind_a_symlink_or_outside_the_root_is_never_removed() {
             &mut Means {
                 b,
                 df: &mut || Ok(low()),
-                io_full10: &mut calm,
+                look: &mut calm,
                 policy: &pol(),
                 log: &mut |_| {},
             },
@@ -1575,8 +1593,8 @@ impl stund::Provider for Fast {
     }
 }
 
-// [D] tmpfs root, a fixture PSI, a test clock: a removal over the quota (step 2) waits on IO pressure as the
-// ones of steps 4 to 6 do; one for the stop floor (step 1) does not
+// [D] tmpfs root, a scripted look, a test clock: a removal over the quota (step 2) waits on IO pressure as the ones of
+// steps 4 to 6 do; one for the stop floor (step 1) does not
 #[test]
 fn a_removal_over_the_quota_waits_on_io_pressure() {
     saman::entry(|b| {
@@ -1587,6 +1605,8 @@ fn a_removal_over_the_quota_waits_on_io_pressure() {
             item("jobs/b.1", ItemKind::JobFolder, 9 * DAY),
         ];
         let (_t, mut reg) = folder(b, &items);
+        let asks = Cell::new(0);
+        let mut look = hot_look(&clock, 90.0, &asks);
         let mut run = |id: &str, step: u8| {
             carry_out(
                 b,
@@ -1596,7 +1616,7 @@ fn a_removal_over_the_quota_waits_on_io_pressure() {
                 &mut Means {
                     b,
                     df: &mut || Ok(low()),
-                    io_full10: &mut || 90.0,
+                    look: &mut look,
                     policy: &pol(),
                     log: &mut |_| {},
                 },
@@ -1606,11 +1626,14 @@ fn a_removal_over_the_quota_waits_on_io_pressure() {
         assert_eq!(stund::now(), Duration::ZERO);
         run("jobs/a.1", 2);
         assert_eq!(stund::now(), Duration::from_secs(60));
+        assert_eq!(asks.get(), 30, "one wait per window of 2 s");
     })
     .unwrap();
 }
 
-// [D] tmpfs root, a fixture PSI, a test clock
+// [D] tmpfs root, a scripted look, a test clock (R3 of the control-loops standard: the pace decides on the closed windows
+// of the runner's one look, never on `avg10` read by itself): IO that stays pressed holds the removal `pace-max`, with one
+// re-read per window; a window that closes calm ends the wait at once
 #[test]
 fn removal_waits_on_io_pressure_at_most_60s() {
     saman::entry(|b| {
@@ -1621,12 +1644,7 @@ fn removal_waits_on_io_pressure_at_most_60s() {
             item("jobs/b.1", ItemKind::JobFolder, 9 * DAY),
         ];
         let (t, mut reg) = folder(b, &items);
-        // IO stays at 90 %: the removal waits 60 s, then goes
-        let reads = Cell::new(0);
-        let mut hot = || {
-            reads.set(reads.get() + 1);
-            90.0
-        };
+        let asks = Cell::new(0);
         // a removal of step 4 (between jobs) is paced; one for free space is not
         let p = [evict("jobs/a.1", 4)];
         let done = carry_out(
@@ -1637,17 +1655,27 @@ fn removal_waits_on_io_pressure_at_most_60s() {
             &mut Means {
                 b,
                 df: &mut || Ok(low()),
-                io_full10: &mut hot,
+                look: &mut hot_look(&clock, 90.0, &asks),
                 policy: &pol(),
                 log: &mut |_| {},
             },
         );
         assert_eq!(done[0].refused, None);
         assert_eq!(stund::now(), Duration::from_secs(60));
-        assert_eq!(reads.get(), 61);
+        assert_eq!(asks.get(), 30);
         assert!(!eitri::fs::present(b, t.path().join("jobs/jobs_a.1")));
-        // IO calms after 3 s: the removal goes then
-        let mut io = [10.0, 30.0, 30.0, 30.0].to_vec();
+        // the windows close each second: 30 %, 30 %, then 10 %: the removal goes after two windows
+        let mut windows = vec![10.0, 30.0, 30.0];
+        let waits = Cell::new(Vec::<Duration>::new());
+        let mut look = |wait: Option<Duration>| {
+            if let Some(d) = wait {
+                let mut w = waits.take();
+                w.push(d);
+                waits.set(w);
+                clock.0.fetch_add(1000, Ordering::SeqCst);
+            }
+            windows.pop()
+        };
         let p = [evict("jobs/b.1", 4)];
         carry_out(
             b,
@@ -1657,13 +1685,52 @@ fn removal_waits_on_io_pressure_at_most_60s() {
             &mut Means {
                 b,
                 df: &mut || Ok(low()),
-                io_full10: &mut || io.pop().unwrap(),
+                look: &mut look,
                 policy: &pol(),
                 log: &mut |_| {},
             },
         );
-        assert_eq!(stund::now(), Duration::from_secs(63));
+        assert_eq!(stund::now(), Duration::from_secs(62));
+        assert_eq!(
+            waits.take(),
+            vec![Duration::from_secs(2), Duration::from_secs(2)],
+            "each wait is bounded by one window, from the last window's time"
+        );
         assert!(!eitri::fs::present(b, t.path().join("jobs/jobs_b.1")));
+    })
+    .unwrap();
+}
+
+// [D] tmpfs root, a scripted look: a machine with no IO pressure (the look gives none) never waits
+#[test]
+fn a_look_with_no_pressure_never_holds_a_removal() {
+    saman::entry(|b| {
+        let clock = Arc::new(Fast(AtomicU64::new(0)));
+        let _c = stund::on_this_thread(clock.clone());
+        let (t, mut reg) = folder(b, &[item("jobs/a.1", ItemKind::JobFolder, 9 * DAY)]);
+        let waits = Cell::new(0);
+        let mut look = |wait: Option<Duration>| {
+            if wait.is_some() {
+                waits.set(waits.get() + 1);
+            }
+            None
+        };
+        carry_out(
+            b,
+            &mut reg,
+            &[evict("jobs/a.1", 4)],
+            &|_| false,
+            &mut Means {
+                b,
+                df: &mut || Ok(low()),
+                look: &mut look,
+                policy: &pol(),
+                log: &mut |_| {},
+            },
+        );
+        assert_eq!(waits.get(), 0);
+        assert_eq!(stund::now(), Duration::ZERO);
+        assert!(!eitri::fs::present(b, t.path().join("jobs/jobs_a.1")));
     })
     .unwrap();
 }
@@ -1686,9 +1753,9 @@ fn a_tree_larger_than_a_slice_is_removed_in_slices_with_the_io_wait_between_them
         let mut policy = pol();
         policy.slice_bytes = 32 * 1024;
         let reads = Cell::new(0);
-        let mut calm_counted = || {
+        let mut calm_counted = |_: Option<Duration>| {
             reads.set(reads.get() + 1);
-            0.0
+            Some(0.0)
         };
         let done = carry_out(
             b,
@@ -1698,7 +1765,7 @@ fn a_tree_larger_than_a_slice_is_removed_in_slices_with_the_io_wait_between_them
             &mut Means {
                 b,
                 df: &mut || Ok(low()),
-                io_full10: &mut calm_counted,
+                look: &mut calm_counted,
                 policy: &policy,
                 log: &mut |_| {},
             },
@@ -1720,24 +1787,25 @@ fn a_tree_larger_than_a_slice_is_removed_in_slices_with_the_io_wait_between_them
 fn an_unknown_item_is_never_removed_even_when_ordered() {
     saman::entry(|b| {
         let t = tempfile::tempdir().unwrap();
-        eitri::fs::create_dir_all(b, t.path().join("jobs/stray/x")).unwrap();
+        // under `exports/`: a folder under `jobs/` is a job folder, never unknown (the reconcile's rule)
+        eitri::fs::create_dir_all(b, t.path().join("exports/stray/x")).unwrap();
         let mut reg = Register::open(b, t.path()).unwrap();
         assert_eq!(reg.reconcile(b).len(), 1);
         let done = carry_out(
             b,
             &mut reg,
-            &[ordered("unknown:jobs/stray")],
+            &[ordered("unknown:exports/stray")],
             &|_| false,
             &mut Means {
                 b,
                 df: &mut || Ok(low()),
-                io_full10: &mut calm,
+                look: &mut calm,
                 policy: &pol(),
                 log: &mut |_| {},
             },
         );
         assert!(done[0].refused.is_some());
-        assert!(eitri::fs::present(b, t.path().join("jobs/stray/x")));
+        assert!(eitri::fs::present(b, t.path().join("exports/stray/x")));
         // no free space, a zero quota, every age past: still never planned
         let quota = DiskPolicy {
             quota: Some(0),
@@ -1847,7 +1915,7 @@ fn freed_is_the_statvfs_delta() {
             &mut Means {
                 b,
                 df: &mut df,
-                io_full10: &mut calm,
+                look: &mut calm,
                 policy: &pol(),
                 log: &mut |_| {},
             },
@@ -1864,7 +1932,7 @@ fn freed_is_the_statvfs_delta() {
             &mut Means {
                 b,
                 df: &mut seq(vec![low()]),
-                io_full10: &mut calm,
+                look: &mut calm,
                 policy: &pol(),
                 log: &mut |_| {},
             },
@@ -1880,7 +1948,7 @@ fn freed_is_the_statvfs_delta() {
             &mut Means {
                 b,
                 df: &mut || Err(villa::Error::io("statvfs")),
-                io_full10: &mut calm,
+                look: &mut calm,
                 policy: &pol(),
                 log: &mut |_| {},
             },

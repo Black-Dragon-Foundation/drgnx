@@ -105,6 +105,44 @@ impl Group {
     fn leader_alive(&self) -> bool {
         unsafe { libc::kill(self.pgid, 0) == 0 }
     }
+
+    /// Whether nothing of the group can run any more: no member but zombies (an unreaped zombie still answers
+    /// `kill(-pgid, 0)`, and who reaps a killed member, the leader or init, is not ours to time: `reap`'s contract
+    /// is that no member can run, `GL-T12-5`).
+    async fn all_dead(&self) -> bool {
+        let pgid = self.pgid;
+        saman::blocking::FS
+            .run("reap-test-members", move |b| {
+                let dir = eitri::fs::read_dir(b, "/proc").unwrap();
+                for entry in dir.flatten() {
+                    if !entry
+                        .file_name()
+                        .to_string_lossy()
+                        .bytes()
+                        .all(|c| c.is_ascii_digit())
+                    {
+                        continue;
+                    }
+                    // gone since the listing: not a member
+                    let Ok(stat) = eitri::read_string(b, &entry.path().join("stat"), 1 << 16)
+                    else {
+                        continue;
+                    };
+                    // "PID (comm) STATE PPID PGRP ...": comm may hold spaces and parentheses
+                    let rest = stat.rsplit_once(')').unwrap().1;
+                    let mut f = rest.split_whitespace();
+                    let (state, _ppid, group) = (f.next(), f.next(), f.next());
+                    if group.and_then(|g| g.parse::<i32>().ok()) == Some(pgid)
+                        && !matches!(state, Some("Z" | "X"))
+                    {
+                        return false;
+                    }
+                }
+                true
+            })
+            .await
+            .unwrap()
+    }
 }
 
 impl Drop for Group {
@@ -139,7 +177,7 @@ fn recorded_live_group_is_killed() {
         let (out, status) = tokio::join!(timeout(LIMIT, reap(&recs, &spy)), g.child.wait());
         assert_eq!(out.unwrap(), vec![ReapOutcome::Killed]);
         assert!(!status.unwrap().unwrap().success());
-        assert!(!g.exists(), "both sleeps are gone");
+        assert!(g.all_dead().await, "both sleeps are gone");
         assert_eq!(spy.sent(), vec![(-g.pgid, libc::SIGTERM)]);
     })
 }
@@ -169,11 +207,31 @@ fn a_term_ignoring_group_gets_kill_after_2s() {
         let spy = Spy::real();
         let (out, _) = tokio::join!(timeout(LIMIT, reap(&recs, &spy)), g.child.wait());
         assert_eq!(out.unwrap(), vec![ReapOutcome::Killed]);
-        assert!(!g.exists());
+        assert!(g.all_dead().await);
         assert_eq!(
             spy.sent(),
             vec![(-g.pgid, libc::SIGTERM), (-g.pgid, libc::SIGKILL)]
         );
+    })
+}
+
+/// `Killed` means that nothing in the group can run, not that init has reaped its zombies: here the test holds the
+/// killed leader unreaped (nobody waits for it until the check is done), so the group answers `kill(-pgid, 0)` for
+/// sure, and `all_dead` must still say it is dead.
+#[test]
+fn killed_means_no_member_can_run_with_the_zombies_still_there() {
+    saman::block_on_current(async {
+        let mut g = Group::start("trap '' TERM; sleep 60 & echo ready; wait").await;
+        g.ready().await;
+        let recs = [g.record().await];
+        let spy = Spy::real();
+        assert_eq!(
+            timeout(LIMIT, reap(&recs, &spy)).await.unwrap(),
+            vec![ReapOutcome::Killed]
+        );
+        assert!(g.exists(), "the unreaped leader still answers the probe");
+        assert!(g.all_dead().await, "but nothing of it can run");
+        assert!(g.child.wait().await.unwrap().is_some());
     })
 }
 
@@ -373,7 +431,7 @@ fn a_dead_leaders_live_group_is_killed() {
             timeout(LIMIT, reap(&[rec], &spy)).await.unwrap(),
             vec![ReapOutcome::Killed]
         );
-        assert!(!g.exists());
+        assert!(g.all_dead().await);
     })
 }
 
@@ -416,7 +474,7 @@ fn kill_group_refuses_like_reap_and_kills_our_group() {
             g.child.wait()
         );
         assert_eq!(out.unwrap(), ReapOutcome::Killed);
-        assert!(!g.exists());
+        assert!(g.all_dead().await);
     })
 }
 

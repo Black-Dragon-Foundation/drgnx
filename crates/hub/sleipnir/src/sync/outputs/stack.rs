@@ -40,34 +40,38 @@ fn carried(p: &Path) -> villa::Result<&str> {
         })
 }
 
-/// The argv of podman (after `podman`) that mounts at AT a read-only overlay of the closed layer's upper OVER on the
-/// folder's DATA: `unshare mount -t overlay overlay -o lowerdir=OVER:DATA,userxattr AT`. An overlay with lower folders
-/// only is read-only. A path that an option string can't carry (a `,`, a `:` or a `\`, or not UTF-8) is refused.
-pub fn mount_args(at: &Path, over: &Path, data: &Path) -> villa::Result<Vec<OsString>> {
-    let (at, over, data) = (carried(at)?, carried(over)?, carried(data)?);
+/// The argv of podman (after `podman`) that mounts at AT a read-only overlay of the closed layers' uppers UPPERS (a chain,
+/// its top first) on the folder's DATA: `unshare mount -t overlay overlay -o lowerdir=U2:U1:DATA,userxattr AT`. An overlay
+/// with lower folders only is read-only. A path that an option string can't carry (a `,`, a `:` or a `\`, or not UTF-8)
+/// is refused.
+pub fn mount_args(at: &Path, uppers: &[PathBuf], data: &Path) -> villa::Result<Vec<OsString>> {
+    let (at, data) = (carried(at)?, carried(data)?);
+    let mut lowers = uppers
+        .iter()
+        .map(|u| carried(u))
+        .collect::<villa::Result<Vec<_>>>()?;
+    lowers.push(data);
     let mut args: Vec<OsString> = ["unshare", "mount", "-t", "overlay", "overlay", "-o"]
         .into_iter()
         .map(OsString::from)
         .collect();
-    args.push(format!("lowerdir={over}:{data},userxattr").into());
+    args.push(format!("lowerdir={},userxattr", lowers.join(":")).into());
     args.push(at.into());
     Ok(args)
 }
 
-/// The stack of a view mounted at AT (made if it is not there): the closed layer's upper OVER on the folder's DATA.
-pub fn mount(b: &saman::Blocking, at: &Path, over: &Path, data: &Path) -> villa::Result<()> {
-    let args = mount_args(at, over, data)?;
+/// The stack of a layer mounted at AT (made if it is not there): the closed layers' UPPERS (top first) on the folder's
+/// DATA.
+pub fn mount(b: &saman::Blocking, at: &Path, uppers: &[PathBuf], data: &Path) -> villa::Result<()> {
+    let args = mount_args(at, uppers, data)?;
     eitri::fs::create_dir_all(b, at)
         .map_err(|e| villa::Error::io(format!("{}: the view's stack: {e}", at.display())))?;
     #[cfg(test)]
     {
         let _argv = args;
-        eitri::replace_file(
-            b,
-            &at.join(TEST_MARK),
-            over.display().to_string().as_bytes(),
-        )
-        .map_err(|e| villa::Error::io(format!("{}: the view's stack: {e}", at.display())))
+        let names: Vec<String> = uppers.iter().map(|u| u.display().to_string()).collect();
+        eitri::replace_file(b, &at.join(TEST_MARK), names.join("\n").as_bytes())
+            .map_err(|e| villa::Error::io(format!("{}: the view's stack: {e}", at.display())))
     }
     #[cfg(not(test))]
     {
@@ -165,6 +169,38 @@ impl Pool {
             .map(|(_, s)| s)
     }
 
+    /// The folder of STAGE in the partition PART that a new writer stacks on instead of waiting for its merge (the settle
+    /// scheduler's rule 2), with the layer it stacks on: a folder of the stage whose merge waits, that no writer waits
+    /// for, and whose chain is under its drain mark (the stack bound: the lower of what the file system mounts, PROBE,
+    /// and `jobs.sizing.merge.stack-max`). None where the file system stacks nothing (a probe of 0), or every chain drains.
+    pub(super) fn stackable_writer(
+        &self,
+        b: &saman::Blocking,
+        reg: &Register,
+        part: &Path,
+        (stage, probe): (&str, u32),
+    ) -> Option<(PathBuf, u32, String)> {
+        if stage.is_empty() {
+            return None;
+        }
+        super::scratch::lendable(b, part)
+            .into_iter()
+            .filter_map(|dir| {
+                let id = self.id_of(&dir);
+                let rec = reg.folder(&id)?;
+                if rec.owner.stage != stage
+                    || forseti::settle::drained(rec.depth(), probe, &self.merge)
+                {
+                    return None;
+                }
+                let over = rec.view_stack()?.id.clone();
+                let n = super::number(&dir)?;
+                Some((reg.used_seq(&id), (dir, n, over)))
+            })
+            .max_by_key(|(seq, _)| *seq)
+            .map(|(_, s)| s)
+    }
+
     /// A view's layer over folder DIR (number N), stacked on its closed layer OVER, opened: the layer's own `lock` is taken
     /// shared for the lease's life and the view is on the folder's record with `over`, under the partition's lock the
     /// caller holds (an open layer keeps every merge off the folder from here on). Its stack is not mounted yet: the
@@ -192,6 +228,9 @@ impl Pool {
             return Err(e.into());
         }
         let meta = self.meta_of(b, reg, &dir);
+        // the stack is the chain of OVER, top first (one layer for a view over a folder whose layers do not stack)
+        let mut chain = reg.folder(&id).map(|f| f.chain(&over)).unwrap_or_default();
+        chain.reverse();
         Ok(OpenView {
             picked: Picked {
                 n,
@@ -203,7 +242,7 @@ impl Pool {
                 layer: Some(layer),
                 plain: false,
             },
-            over,
+            chain,
         })
     }
 
@@ -217,13 +256,16 @@ impl Pool {
         part: &Path,
         v: OpenView,
     ) -> Result<Picked, super::BorrowError> {
-        let OpenView { mut picked, over } = v;
+        let OpenView { mut picked, chain } = v;
         let Some(layer) = picked.layer.as_mut() else {
             return Err(villa::Error::internal("a view with no layer").into());
         };
         let (id, name) = (self.id_of(&picked.dir), layer.name());
         let at = layer.folder().join(LAYERS).join(&name).join(LOWER);
-        let upper = picked.dir.join(LAYERS).join(&over).join("upper");
+        let uppers: Vec<PathBuf> = chain
+            .iter()
+            .map(|l| picked.dir.join(LAYERS).join(l).join("upper"))
+            .collect();
         // a test notes whether the partition's lock is free when the mount runs
         #[cfg(test)]
         if let Some(probe) = &self.on_unlocked
@@ -231,7 +273,7 @@ impl Pool {
         {
             annall::eline!("the output pool: {id}: a test's probe: {e}");
         }
-        let Err(e) = mount(b, &at, &upper, &picked.dir.join("data")) else {
+        let Err(e) = mount(b, &at, &uppers, &picked.dir.join("data")) else {
             layer.lower = Some(at);
             return Ok(picked);
         };
@@ -245,6 +287,7 @@ impl Pool {
             id: name,
             source: None,
             good: false,
+            entries: 0,
         }) {
             annall::eline!("the output pool: {id}: the unmounted view: {e}");
         }
@@ -254,9 +297,9 @@ impl Pool {
     }
 }
 
-/// A view opened on the record whose stack is not mounted yet ([`Pool::open_view`]): the lease to be, and the closed layer
-/// it stacks on.
+/// A view (or a stacked writer) opened on the record whose stack is not mounted yet ([`Pool::open_view`]): the lease to
+/// be, and the chain of closed layers it stacks on, top first.
 pub(super) struct OpenView {
     picked: Picked,
-    over: String,
+    chain: Vec<String>,
 }

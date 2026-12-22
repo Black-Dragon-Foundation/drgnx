@@ -21,7 +21,9 @@ mod data;
 mod deps;
 mod feature_off;
 mod locks;
+mod loops;
 mod plane;
+mod reopen;
 mod scan;
 mod schema;
 mod state;
@@ -48,6 +50,9 @@ const STATE_ID: &str = "state";
 /// `no-sqlite-open`; they are scanned in `state.rs`): enforced on a crate marked `state`, as the state rules are, and its
 /// row's owner is the crate they skip.
 const STORE_ID: &str = "store";
+
+/// The scan rules enforced in every crate, whatever its marks: no crate has a finding of them left.
+const EVERY_CRATE: &[&str] = &["reopen-without-end"];
 
 /// The id of the standard whose scan rule is `no-system-place`: enforced on a crate marked `places`.
 const PLACES_ID: &str = "places";
@@ -127,7 +132,7 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     // `--changed` costs what the change costs: a change of no .rs file and no table input does no scan at all
     let scope = Scope::of(a.changed.as_deref(), a.commit_msg.is_some());
     if !scope.tables && !scope.rust {
-        return Ok(report(&table, Vec::new(), false));
+        return Ok(report(&table, Vec::new(), &BTreeMap::new(), false));
     }
     let members = table::members(b, &a.root)?;
     let separate = table::separate(b, &a.root);
@@ -194,6 +199,8 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         .as_deref()
         .map(|c| crates_of(&a.root, &scanned, c));
     let files = rust_files(b, &scanned, only.as_ref());
+    let looped = loops_check(b, &a.root, &table, &files, a.changed.as_deref());
+    findings.extend(looped.findings);
     let helpers = guard_helpers(&mut |f| eitri::fs::read_to_string(b, f).ok(), &files);
     let logging = log_crates(b, &a.root, &files);
     for (file, krate) in files {
@@ -211,17 +218,68 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
             b, &a.root, &table, &file, &krate, guards, starts_log,
         ));
     }
-    Ok(report(&table, findings, a.changed.is_none()))
+    Ok(report(
+        &table,
+        findings,
+        &looped.counted,
+        a.changed.is_none(),
+    ))
+}
+
+/// The control-loops rules ([`loops`]) on the run's Rust files: on a full run every file, on a `--changed` run the
+/// changed ones and every file a `[[control_loop]]` row names (its step, owner and tests: a row's rules need them all).
+fn loops_check(
+    b: &saman::Blocking,
+    root: &Path,
+    table: &Table,
+    files: &[(PathBuf, String)],
+    changed: Option<&[PathBuf]>,
+) -> loops::Outcome {
+    let row_files: BTreeSet<String> = table
+        .control_loop
+        .iter()
+        .flat_map(|r| {
+            let file = |s: &str| s.rsplit_once("::").map_or(s, |(f, _)| f).to_string();
+            [file(&r.step), r.owner.clone(), file(&r.executor)]
+                .into_iter()
+                .chain(r.tests.iter().cloned())
+        })
+        .collect();
+    let mut texts = BTreeMap::new();
+    let wanted = files
+        .iter()
+        .map(|(f, _)| table::rel(root, f))
+        .filter(|rel| changed.is_none_or(|c| c.iter().any(|p| Path::new(rel) == p)))
+        .chain(row_files);
+    for rel in wanted {
+        if let Ok(text) = eitri::fs::read_to_string(b, root.join(&rel)) {
+            texts.insert(rel, text);
+        }
+    }
+    loops::check(
+        &table.control_loop,
+        &table.signal,
+        &table.control_loops,
+        &texts,
+        changed.is_none(),
+    )
 }
 
 /// FULL: the run read every file of every crate (a `--changed` run did not, so a count of zero proves nothing).
-fn report(table: &Table, mut findings: Vec<Finding>, full: bool) -> ExitCode {
+fn report(
+    table: &Table,
+    mut findings: Vec<Finding>,
+    looped: &BTreeMap<(String, String), usize>,
+    full: bool,
+) -> ExitCode {
     findings.sort_by(|x, y| (&x.file, x.line).cmp(&(&y.file, y.line)));
     // the state rules (their standard's id is `state`, or `store` for the store rules) are enforced on a crate marked
-    // `state` and not listed in its `state_later` for that rule, the others on a clean one
+    // `state` and not listed in its `state_later` for that rule, the others on a clean one; `EVERY_CRATE`'s in every crate
     let enforced = |f: &Finding| {
         f.krate.as_deref().is_none_or(|k| {
-            if f.id == STATE_ID || f.id == STORE_ID {
+            if EVERY_CRATE.contains(&f.rule.as_str()) {
+                true
+            } else if f.id == STATE_ID || f.id == STORE_ID {
                 table.is_state(k) && !table.is_state_later(k, &f.rule)
             } else if f.id == PLACES_ID {
                 table.is_places(k)
@@ -275,6 +333,12 @@ fn report(table: &Table, mut findings: Vec<Finding>, full: bool) -> ExitCode {
     for ((k, rule), n) in &deferred {
         out.push_str(&format!(
             "standards: {n} `{rule}` finding(s) in `{k}`, listed in its `state_later` (not enforced; its plan's batch fixes them and drops the entry)\n"
+        ));
+    }
+    for ((rule, at), n) in looped {
+        out.push_str(&format!(
+            "standards: {n} `{rule}` finding(s) in `{at}`, listed in a later entry of standards.toml (not enforced; its lane's batch fixes them and drops the entry) [{}]\n",
+            loops::ID
         ));
     }
     // a `state_later` entry with no finding left is stale: the list only shrinks (a `--changed` run reads part of the

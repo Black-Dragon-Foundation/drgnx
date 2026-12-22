@@ -16,10 +16,12 @@
 //! The merge is renames on one file system, never a copy of bytes and never an unlink: a lower entry that the layer
 //! replaces or deletes is renamed into the layer's `old` folder, and at the merge's end every layer folder is renamed to
 //! `layers/gone-*` under the partition's lock. Their files are deleted after the folder is free ([`Pool::remove_gone`],
-//! at the idle I/O class). Before its first rename F is recorded as `Changing(Merge)`
-//! in the register; a folder with that record at the runner's start, or after a failed merge, is trashed whole
-//! ([`trash_whole`], `guard::restart`).
+//! at the idle I/O class). Before its first rename F is recorded as `Changing(Merge)` in the register, with the chain it
+//! moves (the newest good layer and the layers it stacks on, from the bottom, one `MergeStep` a layer). A merge that
+//! yielded, or that the runner's start finds, resumes from that record; a merge that failed is trashed whole
+//! ([`trash_whole`]).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -205,9 +207,80 @@ fn opaque(_: &saman::Blocking, _: &Path) -> bool {
     false
 }
 
+/// One kind of the merge's file system calls: how many ran and their seconds in all.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Tally {
+    pub n: u64,
+    pub s: f64,
+}
+
+impl Tally {
+    /// F run and counted.
+    fn time<T>(&mut self, f: impl FnOnce() -> T) -> T {
+        let lap = stund::Lap::start();
+        let r = f();
+        self.n += 1;
+        self.s += lap.secs();
+        r
+    }
+}
+
+/// The merge's file system calls by kind, so a slow merge says which call waited (desktop, 2026-12-21: 116 entries took
+/// from 4.5 s to 46.5 s, all of it in the renames part).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct MergeCalls {
+    pub readdir: Tally,
+    pub stat: Tally,
+    pub xattr: Tally,
+    pub chmod: Tally,
+    pub rename: Tally,
+    pub set_times: Tally,
+    /// The one sync of the file system after the renames (`Pool::finish_layers`).
+    pub sync: Tally,
+}
+
+impl MergeCalls {
+    /// The figures for a log line: `stat 12/0.01 s` for each kind that ran.
+    fn words(&self) -> String {
+        [
+            ("readdir", self.readdir),
+            ("stat", self.stat),
+            ("xattr", self.xattr),
+            ("chmod", self.chmod),
+            ("rename", self.rename),
+            ("set_times", self.set_times),
+            ("sync", self.sync),
+        ]
+        .iter()
+        .filter(|(_, t)| t.n > 0)
+        .map(|(k, t)| format!("{k} {}/{:.2} s", t.n, t.s))
+        .collect::<Vec<_>>()
+        .join(", ")
+    }
+
+    /// The figures as the settle scheduler learns them (`forseti::settle::Tally`).
+    pub fn tally(&self) -> forseti::settle::Tally {
+        [
+            ("readdir", self.readdir),
+            ("stat", self.stat),
+            ("xattr", self.xattr),
+            ("chmod", self.chmod),
+            ("rename", self.rename),
+            ("set_times", self.set_times),
+            ("sync", self.sync),
+        ]
+        .into_iter()
+        .filter(|(_, t)| t.n > 0)
+        .map(|(k, t)| (k.to_string(), forseti::settle::CallTally { n: t.n, s: t.s }))
+        .collect()
+    }
+}
+
 /// What of LOWER's path is there, and what it is.
-fn kind(b: &saman::Blocking, p: &Path) -> Option<fs::FileType> {
-    eitri::fs::symlink_metadata(b, p)
+fn kind(b: &saman::Blocking, p: &Path, calls: &mut MergeCalls) -> Option<fs::FileType> {
+    calls
+        .stat
+        .time(|| eitri::fs::symlink_metadata(b, p))
         .ok()
         .map(|m| m.file_type())
 }
@@ -215,11 +288,17 @@ fn kind(b: &saman::Blocking, p: &Path) -> Option<fs::FileType> {
 /// DIR made writable and searchable by its owner: one stat, and one change when its mode lacks the bits. The merge needs
 /// this of each folder it adds to or removes from, and of no other (a walk of the whole pool folder made a release take
 /// minutes, 2026-12-19).
-fn ensure_writable(b: &saman::Blocking, dir: &Path) -> io::Result<()> {
+fn ensure_writable(b: &saman::Blocking, dir: &Path, calls: &mut MergeCalls) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let mode = eitri::fs::metadata(b, dir)?.permissions().mode();
+    let mode = calls
+        .stat
+        .time(|| eitri::fs::metadata(b, dir))?
+        .permissions()
+        .mode();
     if mode & 0o700 != 0o700 {
-        eitri::fs::set_permissions(b, dir, fs::Permissions::from_mode(mode | 0o700))?;
+        calls.chmod.time(|| {
+            eitri::fs::set_permissions(b, dir, fs::Permissions::from_mode(mode | 0o700))
+        })?;
     }
     Ok(())
 }
@@ -230,70 +309,154 @@ fn ensure_writable(b: &saman::Blocking, dir: &Path) -> io::Result<()> {
 pub(super) struct SetAside {
     dir: PathBuf,
     next: u64,
+    made: bool,
 }
 
 impl SetAside {
-    /// Entries go into DIR (made at the first one).
-    pub(super) fn in_folder(dir: PathBuf) -> SetAside {
-        SetAside { dir, next: 0 }
+    /// Entries go into DIR (made at the first one), numbered after the highest that a merge before (one that yielded, or
+    /// that a restart found) left there.
+    pub(super) fn in_folder(b: &saman::Blocking, dir: PathBuf) -> SetAside {
+        let next = eitri::fs::read_dir(b, &dir)
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| e.file_name().to_str()?.parse::<u64>().ok())
+                    .map(|n| n + 1)
+                    .max()
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0);
+        SetAside {
+            dir,
+            next,
+            made: next > 0,
+        }
     }
 
     /// P, an entry of the lower, moved into the folder, whatever it is; nothing there is fine. A directory that moves to
-    /// another parent must be writable by its owner (its `..` changes).
-    fn take(&mut self, b: &saman::Blocking, p: &Path) -> io::Result<()> {
-        let Some(t) = kind(b, p) else {
+    /// another parent must be writable by its owner (its `..` changes). The directories a move changes go into DIRS.
+    fn take(
+        &mut self,
+        b: &saman::Blocking,
+        p: &Path,
+        calls: &mut MergeCalls,
+        dirs: &mut Vec<PathBuf>,
+    ) -> io::Result<()> {
+        let Some(t) = kind(b, p, calls) else {
             return Ok(());
         };
-        if self.next == 0 {
+        if let Some(parent) = p.parent() {
+            touched(dirs, parent);
+        }
+        touched(dirs, &self.dir);
+        if !self.made {
             eitri::fs::create_dir_all(b, &self.dir)?;
+            self.made = true;
         }
         if t.is_dir() {
-            ensure_writable(b, p)?;
+            ensure_writable(b, p, calls)?;
         }
         let to = self.dir.join(self.next.to_string());
         self.next += 1;
-        eitri::fs::rename(b, p, &to)
+        calls.rename.time(|| eitri::fs::rename_unsynced(b, p, &to))
     }
 }
 
 /// The layer UPPER merged into LOWER (the pool folder's `data`): a whiteout deletes, an opaque directory replaces, a
 /// directory that is not in LOWER moves whole, a directory that is merges into it, a file or a link replaces. Renames
 /// only, so each entry is on the file system of LOWER; what a layer entry replaces or deletes goes into OLD, never
-/// unlinked here. Returns the entries it moved or set aside.
+/// unlinked here. Returns the entries it moved or set aside and the directories its renames changed; CALLS counts each
+/// file system call by kind. No call here syncs: the renames are unsynced (the caller commits the directories they
+/// changed once, after them: `eitri::commit_metadata`), and no rename replaces a file (the lower entry is set aside
+/// first, so each rename's target is free).
+///
+/// STOP is asked before each entry: true ends the merge there (a yield), and `stopped` says so. The merge is resumable:
+/// after each rename an entry is in one place, so a second run moves only what is still in UPPER (a whiteout and a
+/// directory merged in part are visited again, and their moves are no-ops for what already went).
 pub(super) fn merge_into(
     b: &saman::Blocking,
     lower: &Path,
     upper: &Path,
     old: &mut SetAside,
-) -> io::Result<u64> {
+    calls: &mut MergeCalls,
+    stop: &dyn Fn() -> bool,
+) -> io::Result<Moved> {
+    let mut dirs = vec![];
+    let (entries, stopped) = merge_rec(b, lower, upper, old, calls, stop, &mut dirs)?;
+    Ok(Moved {
+        entries,
+        stopped,
+        dirs,
+    })
+}
+
+/// DIR in DIRS, once, at its first change.
+fn touched(dirs: &mut Vec<PathBuf>, dir: &Path) {
+    if !dirs.iter().any(|d| d == dir) {
+        dirs.push(dir.to_path_buf());
+    }
+}
+
+/// [`merge_into`]'s walk: the entries moved and whether STOP ended it; the directories changed go into DIRS.
+fn merge_rec(
+    b: &saman::Blocking,
+    lower: &Path,
+    upper: &Path,
+    old: &mut SetAside,
+    calls: &mut MergeCalls,
+    stop: &dyn Fn() -> bool,
+    dirs: &mut Vec<PathBuf>,
+) -> io::Result<(u64, bool)> {
     let mut moved = 0;
     // an entry is added to LOWER or removed from it: it needs this mode, and only the folders the merge visits are changed
-    ensure_writable(b, lower)?;
-    for e in eitri::fs::read_dir(b, upper)? {
-        let e = e?;
+    ensure_writable(b, lower, calls)?;
+    let entries = calls
+        .readdir
+        .time(|| eitri::fs::read_dir(b, upper).and_then(|rd| rd.collect::<io::Result<Vec<_>>>()))?;
+    for e in entries {
+        if stop() {
+            return Ok((moved, true));
+        }
         let (from, to) = (e.path(), lower.join(e.file_name()));
-        let m = eitri::fs::symlink_metadata(b, &from)?;
+        let m = calls.stat.time(|| eitri::fs::symlink_metadata(b, &from))?;
         if whiteout(&m) {
-            old.take(b, &to)?;
+            old.take(b, &to, calls, dirs)?;
             moved += 1;
-        } else if m.is_dir() {
-            let there = kind(b, &to);
-            if there.is_some_and(|t| t.is_dir()) && !opaque(b, &from) {
-                moved += merge_into(b, &to, &from, old)?;
-                eitri::fs::set_permissions(b, &to, m.permissions())?;
-                set_times(b, &to, &m)?;
+            continue;
+        }
+        if m.is_dir() {
+            let there = kind(b, &to, calls);
+            if there.is_some_and(|t| t.is_dir()) && !calls.xattr.time(|| opaque(b, &from)) {
+                let (inner, stopped) = merge_rec(b, &to, &from, old, calls, stop, dirs)?;
+                moved += inner;
+                if stopped {
+                    return Ok((moved, true));
+                }
+                calls
+                    .chmod
+                    .time(|| eitri::fs::set_permissions(b, &to, m.permissions()))?;
+                calls.set_times.time(|| set_times(b, &to, &m))?;
+                touched(dirs, &to);
                 continue;
             }
-            old.take(b, &to)?;
-            eitri::fs::rename(b, &from, &to)?;
-            moved += 1;
-        } else {
-            old.take(b, &to)?;
-            eitri::fs::rename(b, &from, &to)?;
-            moved += 1;
         }
+        old.take(b, &to, calls, dirs)?;
+        touched(dirs, upper);
+        touched(dirs, lower);
+        calls
+            .rename
+            .time(|| eitri::fs::rename_unsynced(b, &from, &to))?;
+        moved += 1;
     }
-    Ok(moved)
+    Ok((moved, false))
+}
+
+/// What [`merge_into`] did: the entries it moved or set aside, and whether its STOP ended it before the last. DIRS: the
+/// directories its renames changed, each once, in the order of its first change (the barrier commits them).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Moved {
+    pub entries: u64,
+    pub stopped: bool,
+    pub dirs: Vec<PathBuf>,
 }
 
 fn set_times(b: &saman::Blocking, p: &Path, m: &fs::Metadata) -> io::Result<()> {
@@ -325,7 +488,9 @@ impl Pool {
                 .map(|k| layers.join(format!("{GONE}{name}-{k}")))
                 .find(|p| !eitri::fs::present(b, p))
                 .unwrap_or_else(|| layers.join(format!("{GONE}{name}")));
-            if let Err(e) = eitri::fs::rename(b, &sub, &to) {
+            // unsynced: it runs under the partition's lock, and a crash that loses it leaves a layer folder that no record
+            // names, which the restart's `sweep_layers` removes
+            if let Err(e) = eitri::fs::rename_unsynced(b, &sub, &to) {
                 annall::eline!(
                     "the output pool: layer {}: not set aside: {e}",
                     sub.display()
@@ -347,69 +512,158 @@ impl Pool {
     /// again. Nothing is unlinked here: the merge sets the replaced lower entries aside in the layer's `old`, and
     /// [`Pool::remove_gone`] deletes the finished layers after the folder is free (desktop, 2026-12-21: the unlinks of
     /// GBs held every job of the share for 75 to 211 s).
+    ///
+    /// The merge moves the chain of the newest good layer (that layer and the layers it stacks on) from the bottom, one
+    /// layer after the other, with one sync of the file system after each and a `MergeStep` for each layer under the top
+    /// (the docs' "A merge of a chain, resumable"). A folder that is `Changing(Merge)` already (a merge that yielded, or
+    /// that a restart found) goes on from its record. STOP is asked before each entry: true ends the merge there, synced,
+    /// and the folder stays `Changing(Merge)` ([`Finish::Yielded`]). Returns how it ended and the merge's calls by kind.
     pub(super) fn finish_layers(
         &self,
         b: &saman::Blocking,
         reg: &mut Register,
         (id, worktree): (&str, &str),
         gate: fs::File,
-    ) -> Option<Finish> {
-        use forseti::disk::folder::{LayerState, Phase};
+        stop: &dyn Fn() -> bool,
+    ) -> Option<(Finish, forseti::settle::Tally)> {
+        use forseti::disk::folder::{LayerState, Op, Phase};
         let rec = reg.folder(id)?;
-        if rec.phase != Phase::Shared || rec.layer_open() {
-            return None;
-        }
         let dir = self.dir_of(id);
-        let Some(newest) = rec.newest_good() else {
-            if let Err(e) = reg.folder_event(b, id, None, |_| Event::LayersDropped) {
-                annall::eline!("the output pool: {id}: the layers are not dropped: {e}");
-                return None;
+        let top = match rec.phase {
+            Phase::Changing(Op::Merge) => rec.merge.clone()?,
+            Phase::Shared if !rec.layer_open() => {
+                let Some(newest) = rec.newest_good() else {
+                    if let Err(e) = reg.folder_event(b, id, None, |_| Event::LayersDropped) {
+                        annall::eline!("the output pool: {id}: the layers are not dropped: {e}");
+                        return None;
+                    }
+                    // the record forgot them under the lock; their folders are renamed under it too (no layer opens
+                    // meanwhile), and their files go after the folder is free
+                    self.finish_layer_dirs(b, &dir);
+                    drop(gate);
+                    return Some((Finish::Dropped, Default::default()));
+                };
+                let lid = newest.id.clone();
+                // the intent is in the register first: a crash from here on leaves a merge that the restart resumes
+                if let Err(e) =
+                    reg.folder_event(b, id, None, |_| Event::MergeBegin { id: lid.clone() })
+                {
+                    annall::eline!("the output pool: {id}: the merge is not recorded: {e}");
+                    return None;
+                }
+                lid
             }
-            // the record forgot them under the lock; their folders are renamed under it too (no layer opens meanwhile),
-            // and their files go after the folder is free
-            self.finish_layer_dirs(b, &dir);
-            drop(gate);
-            return Some(Finish::Dropped);
+            _ => return None,
         };
-        let lid = newest.id.clone();
-        let LayerState::Closed { source, .. } = newest.state.clone() else {
-            return None;
-        };
-        // the intent is in the register first: a crash from here on leaves a folder recorded as interrupted
-        if let Err(e) = reg.folder_event(b, id, None, |_| Event::MergeBegin { id: lid.clone() }) {
-            annall::eline!("the output pool: {id}: the merge is not recorded: {e}");
-            return None;
-        }
+        let rec = reg.folder(id)?;
         drop(gate);
-        let layer_dir = dir.join(LAYERS).join(&lid);
+        let chain = rec.chain(&top);
+        let source = rec
+            .layers
+            .iter()
+            .find(|l| l.id == top)
+            .and_then(|l| match &l.state {
+                LayerState::Closed { source, .. } => source.clone(),
+                LayerState::Open { .. } => None,
+            });
+        let counted = rec.chain_entries();
         #[cfg(test)]
         if let Some(probe) = &self.on_unlocked
             && let Err(e) = probe(b, &dir)
         {
             annall::eline!("the output pool: {id}: a test's probe: {e}");
         }
-        // each part of the merge is timed, so a slow merge says which part was slow (the renames, the lock, the record)
+        // each part of the merge is timed, so a slow merge says which part was slow (the renames, the lock, the record);
+        // the IO pressure at its begin and its end is the owner's to say (one reader of the signal: the controller's look)
         let lap = stund::Lap::start();
-        let mut old = SetAside::in_folder(layer_dir.join("old"));
-        let entries = match merge_into(b, &dir.join("data"), &layer_dir.join("upper"), &mut old) {
-            Ok(entries) => entries,
-            Err(e) => {
-                annall::eline!("the output pool: {id}: the merge failed: {e}");
-                return Some(Finish::Failed);
+        let mut calls = MergeCalls::default();
+        let mut entries = 0;
+        for lid in &chain {
+            let layer_dir = dir.join(LAYERS).join(lid);
+            let mut old = SetAside::in_folder(b, layer_dir.join("old"));
+            let moved = match merge_into(
+                b,
+                &dir.join("data"),
+                &layer_dir.join("upper"),
+                &mut old,
+                &mut calls,
+                stop,
+            ) {
+                Ok(moved) => moved,
+                Err(e) => {
+                    annall::eline!("the output pool: {id}: layer {lid}: the merge failed: {e}");
+                    return Some((Finish::Failed, calls.tally()));
+                }
+            };
+            entries += moved.entries;
+            // the renames do not sync (on btrfs each directory sync waits for the tree log and a device flush: 238 s for
+            // 1,059 entries, desktop 2026-12-21); one commit of the directories they changed makes them all durable
+            // (never a `syncfs`, whose time follows the other jobs' dirty pages: 0.04 to 90 s, desktop 2026-12-22), and
+            // only after it returns is a step or the end recorded. A crash before it leaves `Changing(Merge)`, which the
+            // restart resumes
+            let commit_lap = stund::Lap::start();
+            let synced = calls.sync.time(|| {
+                #[cfg(test)]
+                if let Some(probe) = &self.on_sync {
+                    probe(b, &dir)?;
+                }
+                eitri::commit_metadata(b, &moved.dirs).map_err(villa::Error::from)
+            });
+            match synced {
+                Ok(way) => annall::eline!(
+                    "the output pool: {id}: layer {lid}: {} directories committed ({way:?}) in {:.3} s",
+                    moved.dirs.len(),
+                    commit_lap.secs()
+                ),
+                Err(e) => {
+                    annall::eline!("the output pool: {id}: the merge's commit failed: {e}");
+                    return Some((Finish::Failed, calls.tally()));
+                }
             }
-        };
+            if moved.stopped {
+                annall::eline!(
+                    "the output pool: {id}: the merge of layer {lid} yielded ({entries} entries moved, {:.1} s; calls: {})",
+                    lap.secs(),
+                    calls.words()
+                );
+                return Some((Finish::Yielded, calls.tally()));
+            }
+            if *lid != top {
+                let Some(_gate) = partition_lock(b, &dir) else {
+                    return Some((Finish::Failed, calls.tally()));
+                };
+                let name = lid.clone();
+                if let Err(e) = reg.folder_event(b, id, None, |_| Event::MergeStep { id: name }) {
+                    annall::eline!(
+                        "the output pool: {id}: layer {lid}: the merge step is not recorded: {e}"
+                    );
+                    return Some((Finish::Failed, calls.tally()));
+                }
+            }
+        }
         let renames_s = lap.secs();
-        // a crash before the end leaves `Changing(Merge)`, which the restart trashes whole, as before
         let lap = stund::Lap::start();
         let Some(_gate) = partition_lock(b, &dir) else {
-            return Some(Finish::Failed);
+            return Some((Finish::Failed, calls.tally()));
         };
         let lock_s = lap.secs();
         let lap = stund::Lap::start();
         let worktree = worktree.to_string();
-        if let Err(e) = reg.folder_event(b, id, None, |_| Event::MergeEnd { worktree, source }) {
+        // the folder's rates learn this merge, against the entries its releases counted (the cost's own unit)
+        let tally = calls.tally();
+        let rates = Some(
+            rec.rates
+                .clone()
+                .unwrap_or_default()
+                .learned(&tally, if counted > 0 { counted } else { entries }),
+        );
+        if let Err(e) = reg.folder_event(b, id, None, |_| Event::MergeEnd {
+            worktree,
+            source,
+            rates,
+        }) {
             annall::eline!("the output pool: {id}: the merge end is not recorded: {e}");
-            return Some(Finish::Failed);
+            return Some((Finish::Failed, tally));
         }
         // the layer's files keep the modes the job's tool gave them: the walk is owed, and runs after the result
         if let Err(e) = reg.folder_event(b, id, None, |_| Event::SettleBegin) {
@@ -418,11 +672,13 @@ impl Pool {
         // every layer is closed and none opens while the lock is held: all are finished, by renames
         self.finish_layer_dirs(b, &dir);
         annall::eline!(
-            "the output pool: {id}: layer {lid} merged ({entries} entries; renames {renames_s:.1} s, lock {lock_s:.1} s, \
-             end {:.1} s)",
-            lap.secs()
+            "the output pool: {id}: layer {top} merged ({} layer(s), {entries} entries; renames {renames_s:.1} s, lock \
+             {lock_s:.1} s, end {:.1} s; calls: {})",
+            chain.len(),
+            lap.secs(),
+            calls.words()
         );
-        Some(Finish::Merged)
+        Some((Finish::Merged, tally))
     }
 
     /// The open layers of folder ID whose job is gone closed as not good, under the partition's lock the caller holds: the
@@ -455,6 +711,7 @@ impl Pool {
                 id: name,
                 source: None,
                 good: false,
+                entries: 0,
             }) {
                 Ok(()) => {
                     annall::eline!("the output pool: {id}: layer {lid}: its job is gone: closed");
@@ -477,41 +734,132 @@ impl Pool {
     /// [`Pool::settle_layers`], with the folders whose layers were dropped (no good layer: the folder takes jobs again,
     /// so the `serve` says `outputs-free` for them too).
     pub fn end_layers(&mut self, b: &saman::Blocking) -> Ended {
-        use forseti::disk::folder::Phase;
+        use forseti::disk::folder::{Op, Phase};
         let mut done = Ended::default();
-        let Ok(mut reg) = Register::open(b, &self.root) else {
+        let Ok(reg) = Register::open(b, &self.root) else {
             return done;
         };
-        let shared: Vec<String> = reg
+        let ending: Vec<String> = reg
             .states()
             .into_iter()
             .map(|(id, _)| id)
             .filter(|id| id.starts_with(super::ID_PREFIX))
-            .filter(|id| reg.folder(id).is_some_and(|f| f.phase == Phase::Shared))
+            .filter(|id| {
+                reg.folder(id)
+                    .is_some_and(|f| matches!(f.phase, Phase::Shared | Phase::Changing(Op::Merge)))
+            })
             .collect();
-        for id in shared {
-            let Some(gate) = partition_lock(b, &self.dir_of(&id)) else {
-                continue;
-            };
+        drop(reg);
+        for id in ending {
             let lap = stund::Lap::start();
-            self.close_gone_layers(b, &mut reg, &id);
-            let worktree = reg
-                .folder(&id)
-                .map(|f| f.owner.worktree)
-                .unwrap_or_default();
-            match self.finish_layers(b, &mut reg, (&id, &worktree), gate) {
-                Some(Finish::Merged) => done.merged.push((id, lap.secs())),
-                Some(Finish::Dropped) => done.dropped.push(id),
-                Some(Finish::Failed) => {
-                    if let Err(e) = reg.folder_event(b, &id, None, |_| Event::MergeFailed) {
-                        annall::eline!("the output pool: {id}: the failed merge: {e}");
-                    }
-                    trash_whole(b, &mut reg, &id);
-                }
-                None => {}
+            match self.merge_folder(b, &id, &|| false) {
+                Some((Finish::Merged, _)) => done.merged.push((id, lap.secs())),
+                Some((Finish::Dropped, _)) => done.dropped.push(id),
+                Some((Finish::Failed | Finish::Yielded, _)) | None => {}
             }
         }
         done
+    }
+
+    /// The end of folder ID's layers run on this thread (the settle scheduler's executor calls it, one call a folder):
+    /// the open layers whose job is gone are closed ([`Pool::close_gone_layers`]); then, with no layer open, the chain of
+    /// the newest good layer is merged, or resumed where a `Changing(Merge)` folder's merge stopped, or the layers are
+    /// dropped when none is good. STOP is asked before each entry: true ends the merge there (a yield). A merge that failed
+    /// is trashed whole. None: nothing to end (a layer is open, or the folder is neither shared nor merging).
+    pub fn merge_folder(
+        &mut self,
+        b: &saman::Blocking,
+        id: &str,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<(Finish, forseti::settle::Tally)> {
+        let mut reg = Register::open(b, &self.root).ok()?;
+        let gate = partition_lock(b, &self.dir_of(id))?;
+        self.close_gone_layers(b, &mut reg, id);
+        let worktree = reg.folder(id).map(|f| f.owner.worktree).unwrap_or_default();
+        let end = self.finish_layers(b, &mut reg, (id, &worktree), gate, stop);
+        if let Some((Finish::Failed, _)) = &end {
+            if let Err(e) = reg.folder_event(b, id, None, |_| Event::MergeFailed) {
+                annall::eline!("the output pool: {id}: the failed merge: {e}");
+            }
+            trash_whole(b, &mut reg, id);
+        }
+        end
+    }
+
+    /// The settle scheduler's facts of the pool folders (docs/develop/sleipnir.md, "The settle scheduler"), read from the
+    /// register in one look: in each `Shared` folder the open layers whose job is gone are closed first
+    /// ([`Pool::close_gone_layers`]), then each folder that has layers or a merge says its kind, the depth and the entries
+    /// of its newest good chain, and its rates. RUNNING: the folders a merge call runs now (the executor's calls, their one
+    /// owner), each with whether a job waited for it at its start. A folder with nothing to merge is left out. With the
+    /// folders comes the deepest stack the file system mounts ([`Pool::share_facts`], probed only when a folder is there).
+    pub fn settle_facts(
+        &mut self,
+        b: &saman::Blocking,
+        running: &BTreeMap<String, bool>,
+    ) -> (Vec<forseti::settle::FolderFact>, u32, u32) {
+        let folders = self.settle_folders(b, running);
+        let probe = if folders.is_empty() {
+            0
+        } else {
+            self.share_facts(b).stack_max
+        };
+        // the reboot rule: the folders that keep what no sync covered (read after the look closed the gone layers)
+        let undurable =
+            Register::open(b, &self.root).map_or(0, |reg| super::durable::undurable(&reg));
+        (folders, probe, undurable)
+    }
+
+    fn settle_folders(
+        &mut self,
+        b: &saman::Blocking,
+        running: &BTreeMap<String, bool>,
+    ) -> Vec<forseti::settle::FolderFact> {
+        use forseti::disk::folder::{Op, Phase};
+        use forseti::settle::{FolderFact, Kind};
+        let Ok(mut reg) = Register::open(b, &self.root) else {
+            return vec![];
+        };
+        let ids: Vec<String> = reg
+            .states()
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| id.starts_with(super::ID_PREFIX))
+            .collect();
+        let mut out = vec![];
+        for id in ids {
+            let kind = if let Some(&demanded) = running.get(&id) {
+                Kind::Running { demanded }
+            } else {
+                let Some(rec) = reg.folder(&id) else { continue };
+                match rec.phase {
+                    Phase::Changing(Op::Merge) => Kind::Paused,
+                    Phase::Shared => {
+                        if rec.layer_open()
+                            && let Some(gate) = partition_lock(b, &self.dir_of(&id))
+                        {
+                            self.close_gone_layers(b, &mut reg, &id);
+                            drop(gate);
+                        }
+                        match reg.folder(&id) {
+                            Some(r) if r.layer_open() => Kind::Busy,
+                            Some(r) if r.newest_good().is_some() => Kind::Waiting,
+                            Some(r) if !r.layers.is_empty() => Kind::BadOnly,
+                            _ => continue,
+                        }
+                    }
+                    _ => continue,
+                }
+            };
+            let Some(rec) = reg.folder(&id) else { continue };
+            out.push(FolderFact {
+                id,
+                kind,
+                depth: rec.depth(),
+                entries: rec.chain_entries(),
+                rates: rec.rates.clone(),
+            });
+        }
+        out
     }
 
     /// The finished layers (`layers/gone-*` of each pool folder) removed: the end of a merge or of a drop renamed them
@@ -561,7 +909,10 @@ impl Pool {
             {
                 annall::eline!("the output pool: a test's probe: {e}");
             }
-            forseti::share::ShareFacts::default()
+            forseti::share::ShareFacts {
+                stack_max: self.stack_probe,
+                ..Default::default()
+            }
         }
         #[cfg(not(test))]
         crate::sync::share::probe(b, &self.root)
@@ -655,6 +1006,13 @@ impl Pool {
             manifest: tree.iter().cloned().collect(),
             times: l.times.clone(),
         });
+        // the entries of a good upper, the unit of its merge's cost (the settle scheduler's order): a walk of this lease's
+        // own upper, before the lock, as the evidence's read
+        let entries = if wrote {
+            count_entries(b, &layer.upper)
+        } else {
+            0
+        };
         let gate =
             eitri::open_lock(b, &part.join("lock"), 0o600).map_err(|e| io_err("its lock", e))?;
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
@@ -669,6 +1027,7 @@ impl Pool {
             id: name,
             source,
             good: wrote,
+            entries,
         })?;
         let now = epoch_s();
         reg.touch(b, &l.id, now)?;
@@ -690,6 +1049,24 @@ impl Pool {
         }
         Ok(End::Closed { good: true })
     }
+}
+
+/// The entries under DIR, at every depth (a link is one entry, never followed); what cannot be read counts nothing.
+fn count_entries(b: &saman::Blocking, dir: &Path) -> u64 {
+    let mut n = 0;
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        let Ok(rd) = eitri::fs::read_dir(b, &d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            n += 1;
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                todo.push(e.path());
+            }
+        }
+    }
+    n
 }
 
 /// The layer folder DIR under the runner folder ROOT removed.
@@ -784,14 +1161,17 @@ pub struct Ended {
 }
 
 /// How the layers of a folder ended once none was open.
-#[derive(Debug)]
-pub(super) enum Finish {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Finish {
     /// The newest good layer is in the folder; the others are removed.
     Merged,
     /// No layer was good: all removed, the lower as it was.
     Dropped,
     /// The merge began and failed: the folder is trashed by the caller.
     Failed,
+    /// The merge stopped between two entries when asked (a yield): the folder stays `Changing(Merge)`, and the next
+    /// merge of it goes on where this one stopped.
+    Yielded,
 }
 
 /// Whether the job replaced or removed the folder D in its layer UPPER: a whiteout, a file in its place, or a directory

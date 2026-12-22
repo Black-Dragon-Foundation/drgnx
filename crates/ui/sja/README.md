@@ -35,6 +35,6 @@ A patch is `{"ops": [...]}` with ops `reset`, `nodes` (insert or replace), `remo
 ## History
 
 Until the Living Document UI's Task 7 (2026-12-08), Sjá also held each instance's state (selection, form, search, lit
-and ticked sets, classes), the rows of the Emacs views with their draw, a model queue, the C ABI the Emacs glue called
-(`sja_call`, `include/sja.h`), its guard, the typed decode, the minimap's layers and the status bar's fit. Emacs drgnx is
-retired, and they went with it; the bar's fit is `mynd::layout::bar`, and the resync breaker is `tafl::wire`'s.
+and ticked sets, classes), the rows of the host views with their draw, a model queue, the C ABI the host glue called
+(`sja_call`, `include/sja.h`), its guard, the typed decode, the minimap's layers and the status bar's fit. The editor that
+called it is retired, and they went with it; the bar's fit is `mynd::layout::bar`, and the resync breaker is `tafl::wire`'s.

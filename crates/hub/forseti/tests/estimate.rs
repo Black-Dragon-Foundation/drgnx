@@ -21,7 +21,7 @@ fn row(at: u64, peak: u64, wall_s: f64, cpu_s: f64, warm: bool) -> HistRow {
         verdict: Verdict::Pass,
         disturbed: false,
         at,
-        warm,
+        in_place: warm,
         disk_gib: None,
         io_mib: 0,
         sz: RowSizing {

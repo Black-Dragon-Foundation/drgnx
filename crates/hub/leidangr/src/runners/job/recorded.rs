@@ -63,6 +63,9 @@ pub enum NotRecorded {
     NoRecording,
     /// The result's `recorded` part does not read as a recording.
     BadRecording,
+    /// An output-keyed stage passed and no unit had a key: its units ran whole and no record was written (the reasons
+    /// are in the hub's log).
+    NoOutputKey,
 }
 
 impl NotRecorded {

@@ -21,6 +21,7 @@
 pub mod folder;
 pub mod freed;
 pub mod hold;
+pub mod pace;
 pub mod pass;
 pub mod plan;
 pub mod policy;
@@ -34,6 +35,8 @@ mod folder_tests;
 mod freed_tests;
 #[cfg(test)]
 mod model_tests;
+#[cfg(test)]
+mod pace_tests;
 #[cfg(test)]
 mod pass_tests;
 #[cfg(test)]

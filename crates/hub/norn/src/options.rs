@@ -308,7 +308,7 @@ pub mod deny {
                 .any(|c| c.is_whitespace() || c.is_control() || CHARACTERS.contains(c))
     }
 
-    /// Emacs's risky endings (`risky-local-variable-p`) and design §4.4's program endings, compared case folded.
+    /// The risky endings (the Emacs-era rule, kept as a real one) and design §4.4's program endings, compared case folded.
     pub const SUFFIXES: &[&str] = &[
         "-args",
         "-arguments",

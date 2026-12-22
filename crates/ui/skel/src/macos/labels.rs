@@ -1,5 +1,5 @@
 //! The minimap's labels on Naglfar (design M1, stage 3m): a name drawn in Core Text in the label face's font, as
-//! glitnir-decor.c draws it with Cairo on Linux, so the labels match the UI text Emacs draws.  The glue asks through
+//! glitnir-decor.c draws it with Cairo on Linux, so the labels match the UI text the host draws.  The glue asks through
 //! C's label renderer (`nhmac_minimap_label_render`, `nhg_label_raster`); the sprite it gets is cached and placed by
 //! the glue, and shown as one of the minimap's pieces.
 //!

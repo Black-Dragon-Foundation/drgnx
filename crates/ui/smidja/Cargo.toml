@@ -11,7 +11,7 @@ autotests = false  # tests/main.rs is the one program of every tests/*.rs
 [lib]
 crate-type = ["rlib"]
 
-# the model does no I/O and knows nothing of Emacs or of drawing (README, "Crate rules"): std, the time source and the unit types
+# the model does no I/O and knows nothing of a host or of drawing (README, "Crate rules"): std, the time source and the unit types
 [dependencies]
 kvardi.workspace = true
 
