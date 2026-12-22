@@ -2161,7 +2161,10 @@ hub's clock) without one, and started again, once, when it dies inside a request
   and wakes tier 2, which finishes the batch in flight and then holds in its gates (`Waiting(User)`) until `resume`;
   `stop` writes `stopped` and aborts tier 2, and the next refresh that changed files (or `search/index`) resumes it.
   `index now` is the user's too, kept in the same row (`on now`, `paused now`): a restart, a stop or a resume keep it
-  until a pass finds nothing missing. The user's pause is checked before any automatic gate, so the battery's end
+  until a pass finds nothing missing. The two parts have one writer (`Inner::change_user`, `search/project/user.rs`): the
+  changes take turns in an ordered owner, and each reads the value, computes the new one from it, writes the store and
+  then the memory, so a `stop` that comes while tier 2 ends an `index now` keeps its part, and the store and the memory
+  end the same. The user's pause is checked before any automatic gate, so the battery's end
   never lifts it. **Tier 2's state is one value** (`Inner::tier2_state`): the user's state first (`Waiting(User)`),
   then no source (`Waiting(NoSource(engine's reason))`), then what the loop's last pass did (`Idle`, `Running`,
   `Waiting(Typing | Battery | Load | DiskFloor | NoSource)`, `Failed{reason: Store | Cache | Down, retry_at}`). The

@@ -535,7 +535,7 @@ impl Inner {
     }
 
     /// `index now` ends: nothing is missing.
-    pub(super) async fn end_now(&self) {
+    pub(super) async fn end_now(self: &Arc<Self>) {
         if let Err(e) = self.set_now(false).await {
             tracing::warn!(
                 "search: the end of `index now` in {} is not kept: {e}",
