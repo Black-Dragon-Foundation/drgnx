@@ -1351,6 +1351,109 @@ fn a_view_stacks_on_the_builds_closed_layer_before_its_merge() {
     .unwrap();
 }
 
+/// The source record that the closed layer LAYER of folder FID names, as its record says.
+fn layer_source(b: &saman::Blocking, root: &Path, fid: &str, layer: &str) -> String {
+    use forseti::disk::folder::LayerState;
+    let rec = Register::open(b, root).unwrap().folder(fid).unwrap();
+    let l = rec.layers.into_iter().find(|l| l.id == layer).unwrap();
+    match l.state {
+        LayerState::Closed {
+            source: Some(s), ..
+        } => s,
+        other => panic!("layer {layer} names no source: {other:?}"),
+    }
+}
+
+/// A pool whose build folder holds tree X (`a.rs` = 1) and has a good closed layer of the stage at tree Y (`a.rs` = 2) that
+/// waits for its merge; its file systems stack 8 deep. Returns the folder's register id.
+fn closed_at_y(b: &saman::Blocking, root: &Path) -> (Pool, String) {
+    let (mut p, _) = layered(b, root);
+    p.stack_probe = 8;
+    let (first, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+    put(b, &first.layer.clone().unwrap().upper, "built", "y");
+    let id = first.id.clone();
+    p.release_layer(b, first, &ty, (true, None)).unwrap();
+    (p, id)
+}
+
+// [D] (the manager, 2026-12-22: a foreign `runstav` rlib in a lent folder; the build saw sources older than the layer it
+// stacked on) A writer that stacks on a closed layer builds over that layer's tree, not the folder's: a file that differs
+// from the layer's tree gets mtime now, even when it equals the folder's own older tree.
+#[test]
+fn a_stacked_writer_takes_its_mtimes_from_the_layer_it_stacks_on() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, id) = closed_at_y(b, root.path());
+        let (second, _) = at_stage(b, &mut p, &[("a.rs", "1")], "compile");
+        assert_eq!(stacked_on(b, root.path(), &id), [Some("l1".to_string())]);
+        assert_eq!(
+            second.touched, 1,
+            "a.rs = 1 differs from the tree of the layer it stacks on (a.rs = 2): it is built again"
+        );
+    })
+    .unwrap();
+}
+
+// [D] (the manager, 2026-12-22) A view that stacks on the build's closed layer reads that layer's tree: a file equal to it
+// keeps the time the layer was built against, and a file equal only to the folder's older tree gets mtime now.
+#[test]
+fn a_stacked_view_takes_its_mtimes_from_the_layer_it_stacks_on() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = closed_at_y(b, root.path());
+        let at_y = view_at(b, &mut p, &[("a.rs", "2")]);
+        assert!(at_y.layer.as_ref().is_some_and(|l| l.lower.is_some()));
+        assert_eq!(
+            at_y.touched, 0,
+            "tree Y is the layer's tree: nothing is new"
+        );
+        p.release_scratch(b, at_y).unwrap();
+        let at_x = view_at(b, &mut p, &[("a.rs", "1")]);
+        assert!(at_x.layer.as_ref().is_some_and(|l| l.lower.is_some()));
+        assert_eq!(
+            at_x.touched, 1,
+            "a.rs = 1 differs from the layer's tree (a.rs = 2): it is built again"
+        );
+    })
+    .unwrap();
+}
+
+// [D] (the manager, 2026-12-22, a chain of several layers) The basis of a lease is the TOP layer it stacks on: a writer over
+// a chain of two (tree Y, then tree Z) at tree Z touches nothing.
+#[test]
+fn a_lease_over_a_chain_of_two_takes_its_mtimes_from_the_top_layer() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, id) = closed_at_y(b, root.path());
+        let (second, tz) = at_stage(b, &mut p, &[("a.rs", "3")], "compile");
+        put(b, &second.layer.clone().unwrap().upper, "built", "z");
+        p.release_layer(b, second, &tz, (true, None)).unwrap();
+        let (third, _) = at_stage(b, &mut p, &[("a.rs", "3")], "compile");
+        assert_eq!(stacked_on(b, root.path(), &id), [Some("l2".to_string())]);
+        assert_eq!(
+            third.touched, 0,
+            "tree Z is the tree of the top layer: nothing is built again"
+        );
+    })
+    .unwrap();
+}
+
+// [D] (the manager, 2026-12-22) A closed layer whose source record is gone gives no basis: the lease that stacks on it
+// touches every file, never the folder's own older record.
+#[test]
+fn a_lease_over_a_layer_whose_source_is_gone_touches_every_file() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, id) = closed_at_y(b, root.path());
+        let digest = layer_source(b, root.path(), &id, "l1");
+        eitri::fs::remove_file(b, crate::sync::sources::path_of(&p.root, &digest)).unwrap();
+        let (second, _) = at_stage(b, &mut p, &[("a.rs", "1")], "compile");
+        assert_eq!(stacked_on(b, root.path(), &id), [Some("l1".to_string())]);
+        assert_eq!(second.touched, 1, "no basis: every file gets mtime now");
+    })
+    .unwrap();
+}
+
 // [D] (P6 B, writers first) The stage's next build finds its folder waiting for the merge and no room for another: it waits
 // (`MergeWaiting`), and its wait is on the folder's record, so no new view stacks on the folder and a follower waits for
 // the merge. The merge runs once no layer is open and clears the wait.
