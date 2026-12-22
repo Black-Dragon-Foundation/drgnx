@@ -763,6 +763,39 @@ fn r13d_an_orphan_of_a_nested_task_stays_in_its_subscription() {
     assert_eq!(inner.ended.error, None);
 }
 
+/// The four orphan rows, each 200 times in one process: they are races, and one pass proves little. A row of its own for
+/// each, so they load the machine at once.
+const ROUNDS: usize = 200;
+
+#[test]
+fn r13e_an_orphan_keeps_its_ancestor_over_many_runs() {
+    for _ in 0..ROUNDS {
+        r13_an_orphan_gets_the_nearest_known_ancestor();
+    }
+}
+
+#[test]
+fn r13f_a_fork_is_noted_in_time_over_many_runs() {
+    for _ in 0..ROUNDS {
+        r13b_a_fork_is_noted_before_the_child_can_make_its_next_call();
+    }
+}
+
+#[test]
+fn r13g_the_children_are_read_in_time_over_many_runs() {
+    for _ in 0..ROUNDS {
+        r13c_the_children_are_read_before_the_exit_is_answered();
+    }
+}
+
+#[test]
+fn r13h_a_nested_orphan_stays_a_member_over_many_runs() {
+    for _ in 0..ROUNDS {
+        trace_clear();
+        r13d_an_orphan_of_a_nested_task_stays_in_its_subscription();
+    }
+}
+
 /// 1,000 `SIGUSR1` with `SA_RESTART` during 1,000 opens: every open is read once.
 #[test]
 fn r14_a_signal_storm_with_sa_restart_loses_no_read() {

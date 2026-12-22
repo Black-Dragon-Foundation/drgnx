@@ -373,6 +373,8 @@ impl Tasks {
     }
 
     /// The fork of `id` went away before its answer: it made no task, so both notes of it go (the table's and the tree's).
+    /// The table's note can be cleared with no look at an older fork: [`Tasks::scan_children`] ran at this same notification
+    /// before the note was made, and it used up the note of any fork before it.
     pub(crate) fn fork_aborted(&self, id: TaskId) -> Vec<Output> {
         let mut g = saman::lock(&self.inner);
         if let Some(e) = g.by_tid.get_mut(&id.tid).filter(|e| e.id == id) {
