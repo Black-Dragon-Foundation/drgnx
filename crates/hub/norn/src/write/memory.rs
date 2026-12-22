@@ -631,7 +631,7 @@ fn put(
                 e.n,
                 None,
                 Changes {
-                    title: Some(Some(f.name.clone())),
+                    title: Some(Some(title_of(&f.name, &f.description))),
                     body: Some(Some(f.body.clone())),
                     data_patch: Some(with_modified(data, now)),
                     ..Changes::default()
@@ -663,7 +663,7 @@ fn put(
                     id: id.clone(),
                     kind: "memory".into(),
                     project: None,
-                    title: Some(f.name.clone()),
+                    title: Some(title_of(&f.name, &f.description)),
                     status: None,
                     body: Some(f.body.clone()),
                     priority: None,
@@ -682,6 +682,16 @@ fn put(
         resolve_wanted(tx, &id, &f)?;
     }
     Ok(Written { id, created })
+}
+
+/// The title of a memory's entity: its name and its description. The entity embedder makes the memory's vector from the
+/// title and the body, so the meaning route (`stjorn::recall`) finds a memory by what its description says too.
+pub fn title_of(name: &str, description: &str) -> String {
+    if description.trim().is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name}. {}", description.trim())
+    }
 }
 
 fn with_modified(mut data: Value, now: f64) -> Value {
@@ -887,7 +897,7 @@ pub fn rename(
         e.n,
         None,
         Changes {
-            title: Some(Some(new_name.to_owned())),
+            title: Some(Some(title_of(new_name, &cur.fields.description))),
             data_patch: Some(json!({ "name": new_name })),
             ..Changes::default()
         },

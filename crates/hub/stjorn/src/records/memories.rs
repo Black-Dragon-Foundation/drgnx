@@ -373,8 +373,42 @@ pub(crate) fn research_records(
     Ok((id, findings))
 }
 
-/// The org folder the memory and research mirrors are in (the folder above their `kb/` or `docs/`), if any.
-pub fn root_of_mirrors(live: &[PathBuf]) -> Option<PathBuf> {
+/// Why a memory has no org folder to work in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoMemoryRoot {
+    /// No adopted mirror stands under a `kb/` or `docs/` folder, and no file was named.
+    NoMirror,
+    /// No adopted mirror gives it, and the file named stands under no `kb/` or `docs/` folder.
+    FileUnderNoFolder,
+}
+
+impl std::fmt::Display for NoMemoryRoot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            NoMemoryRoot::NoMirror => "no memory root: no adopted mirror gives the org folder",
+            NoMemoryRoot::FileUnderNoFolder => {
+                "no memory root: no adopted mirror gives the org folder, and the file is under no kb or docs folder"
+            }
+        })
+    }
+}
+
+/// The one owner of the org folder a memory works in: the folder above the `kb/` or `docs/` of an adopted mirror
+/// (LIVE), else the one above FILE's own `kb/` or `docs/` (a memory is a record with no mirror, so the first file of
+/// an org may be a memory), else the typed reason that there is none. Every site that needs the folder asks here.
+pub fn memory_root(live: &[PathBuf], file: Option<&Path>) -> Result<PathBuf, NoMemoryRoot> {
+    if let Some(root) = root_of_mirrors(live) {
+        return Ok(root);
+    }
+    match file {
+        None => Err(NoMemoryRoot::NoMirror),
+        Some(p) => root_of_mirrors(std::slice::from_ref(&p.to_path_buf()))
+            .ok_or(NoMemoryRoot::FileUnderNoFolder),
+    }
+}
+
+/// The org folder the mirrors are in (the folder above their `kb/` or `docs/`), if any: [`memory_root`] is the owner.
+fn root_of_mirrors(live: &[PathBuf]) -> Option<PathBuf> {
     live.iter().find_map(|p| {
         p.ancestors()
             .find(|a| a.file_name().is_some_and(|n| n == "kb" || n == "docs"))
@@ -404,7 +438,8 @@ fn research_path(root: &Path, r: &Research) -> PathBuf {
 /// there is no org folder, and nothing is rendered. How many mirrors were attached.
 pub async fn render_all(lane: &MirrorLane, db: &CoordDb) -> villa::Result<usize> {
     let live = super::mirror::live(db).await?;
-    let Some(root) = root_of_mirrors(&live) else {
+    // no root: nothing is adopted, so nothing is rendered (the typed reason is the skip)
+    let Ok(root) = memory_root(&live, None) else {
         return Ok(0);
     };
     for path in &live {

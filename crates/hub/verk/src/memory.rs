@@ -58,7 +58,7 @@ pub struct MemoryWrite;
 impl CoordTool for MemoryWrite {
     type Args = MemoryWriteArgs;
     const NAME: &'static str = "memory_write";
-    const DESCRIPTION: &'static str = "Save a memory (a record; kb/memory has its mirror): name, description, body that stands alone, type, why, how, anchors. Words (the user's own) make a feedback memory a rule.";
+    const DESCRIPTION: &'static str = "Save a memory (a record): name, description, body that stands alone, type, why, how, anchors. Words (the user's own) make a feedback memory a rule.";
     fn run<'a>(
         &'a self,
         coord: &'a Coord,

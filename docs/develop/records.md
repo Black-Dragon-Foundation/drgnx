@@ -563,6 +563,11 @@ records replace Claude's auto-memory; they are the one store, and a file in cont
   come first. The episodic tier (old sessions) answers only when no record does and carries no authority. Nothing is
   cached.
 - **Health** (`stjorn::health`): the weekly check (the hub's timer, a stored last-run time) and `why` (`stjorn::why`).
+- **The memory root** (`records::memories::memory_root`, the one owner): the org folder a memory works in. It comes from
+  an adopted mirror, else from the file's own `kb/` or `docs/` ancestor, else the typed `NoMemoryRoot` (a memory is a
+  record with no mirror, so an org may have none). Without a root the weekly check and recall run without the file routes
+  (anchor files, Hrafn's file search) and the weekly check logs the reason; a hooked write of a file under no `kb/` or
+  `docs/` is refused with it.
 
 ## Estimates and actuals
 

@@ -36,7 +36,9 @@ use std::time::Duration;
 use stund::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use urdr::graph::search::{BoxFuture, EmbedError, Embedder, vec_put, vec_skip, vec_stale};
+use urdr::graph::search::{
+    BoxFuture, EmbedError, Embedder, vec_put, vec_skip, vec_stale, vec_stale_kind,
+};
 use urdr::graph::{Class, TxMeta};
 
 /// Entities per request.
@@ -190,11 +192,8 @@ impl ProviderEmbedder {
         q: &str,
         instruction: Option<&str>,
     ) -> Result<Vec<f32>, EmbedError> {
-        let text = match instruction {
-            Some(i) => format!("Instruct: {i}\nQuery:{q}"),
-            None => q.to_owned(),
-        };
-        let mut v = self.embed(&[text]).await?;
+        let text = query_text(q, instruction);
+        let mut v = Embedder::embed(self, &[text]).await?;
         v.pop()
             .ok_or_else(|| EmbedError(format!("{} answered no vector", self.provider)))
     }
@@ -279,6 +278,14 @@ impl ProviderEmbedder {
 }
 
 impl Embedder for ProviderEmbedder {
+    fn embed_query<'a>(
+        &'a self,
+        q: &'a str,
+        instruction: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<f32>, EmbedError>> {
+        Box::pin(ProviderEmbedder::embed_query(self, q, instruction))
+    }
+
     fn embed<'a>(
         &'a self,
         texts: &'a [String],
@@ -469,6 +476,15 @@ pub fn record_from_ollama(
 /// The wording of a query to a server ([`ProviderEmbedder::embed_query`]): the Qwen3 embedding models' instruction form.
 pub const QUERY_TEMPLATE: &str = "Instruct: {task}\nQuery:{query}";
 
+/// The text of a question sent to a server: with an INSTRUCTION, `Instruct: <instruction>\nQuery:<q>` (the form the Qwen3
+/// embedding models are trained on); without one, Q. A document goes plain, never through this.
+pub fn query_text(q: &str, instruction: Option<&str>) -> String {
+    match instruction {
+        Some(i) => QUERY_TEMPLATE.replace("{task}", i).replace("{query}", q),
+        None => q.to_owned(),
+    }
+}
+
 impl crate::search::DocEmbedder for ProviderEmbedder {
     fn identity(&self) -> Option<Identity> {
         self.known()
@@ -647,13 +663,54 @@ pub async fn fill_chain(
     changes: &mut Vec<Change>,
     reads: &mut u64,
 ) -> Outcome {
+    fill_scoped(db, embedders, deny, chain, now, (changes, reads), None).await
+}
+
+/// The entities of one kind that a read asks for at once: the memory recall closes the lag of the vectors it reads
+/// (`kind` memory, at most `max`) through the same round, so the entity round stays the one writer of `entity_vec`.
+pub async fn fill_kind(
+    db: &CoordDb,
+    embedders: &[&dyn Embedder],
+    deny: &Arc<DenyList>,
+    kind: &str,
+    max: usize,
+) -> Outcome {
+    let mut chain = Chain::default();
+    let models: Vec<String> = embedders.iter().map(|e| e.model()).collect();
+    chain.sync(&models);
+    fill_scoped(
+        db,
+        embedders,
+        deny,
+        &mut chain,
+        crate::clock::now(),
+        (&mut Vec::new(), &mut 0),
+        Some((kind, max)),
+    )
+    .await
+}
+
+/// [`fill_chain`], with SCOPE (a kind and the most entities) when it is given. OUT is where the chain's changes and the
+/// count of reads go.
+async fn fill_scoped(
+    db: &CoordDb,
+    embedders: &[&dyn Embedder],
+    deny: &Arc<DenyList>,
+    chain: &mut Chain,
+    now: Instant,
+    out: (&mut Vec<Change>, &mut u64),
+    scope: Option<(&str, usize)>,
+) -> Outcome {
+    let (changes, reads) = out;
     // the entities this round passed over (denied or gone): not read again in it
     let mut skipped: BTreeSet<i64> = BTreeSet::new();
     let (mut embedded, mut denied) = (0, 0);
     let mut stops: Vec<String> = Vec::new();
+    let cap = scope.map_or(ROUND_MAX, |(_, max)| max);
+    let kind = scope.map(|(k, _)| k.to_owned());
     loop {
         // a bounded round: the rest of a backlog is the next round's, after the next quiet minute
-        if embedded >= ROUND_MAX {
+        if embedded >= cap {
             return Outcome::Filled { embedded, denied };
         }
         let Some(first) = embedders.iter().position(|e| chain.answering(&e.model())) else {
@@ -668,11 +725,16 @@ pub async fn fill_chain(
         };
         let (m, extra) = (embedders[first].model(), skipped.len());
         *reads += 1;
+        let of_kind = kind.clone();
         let rows = db
             .read(move |c| {
                 let limit = u32::try_from(BATCH + extra).unwrap_or(u32::MAX);
                 let mut out = Vec::new();
-                for n in vec_stale(c, &m, limit)? {
+                let stale = match &of_kind {
+                    Some(k) => vec_stale_kind(c, &m, k, limit)?,
+                    None => vec_stale(c, &m, limit)?,
+                };
+                for n in stale {
                     out.push(n);
                 }
                 Ok(out)
@@ -690,7 +752,7 @@ pub async fn fill_chain(
         let todo: Vec<i64> = stale
             .into_iter()
             .filter(|n| !skipped.contains(n))
-            .take(BATCH)
+            .take(BATCH.min(cap - embedded))
             .collect();
         if todo.is_empty() {
             return if embedded == 0 && denied == 0 {
@@ -1647,6 +1709,65 @@ pub(crate) mod tests {
         .unwrap();
     }
 
+    /// A read that asks for memories (the recall's meaning route) gives vectors to memories only, and to at most its cap:
+    /// the entity round stays the one writer, and a task waits for its own round.
+    #[test]
+    fn a_read_that_asks_for_memories_gives_vectors_to_memories_only_and_to_at_most_its_cap() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let db = coord_db(b, dir.path());
+                put(&db, "task:t1", None, "a task", json!({})).await;
+                for id in ["memory:m1", "memory:m2"] {
+                    db.write(meta(), move |tx| {
+                        urdr::graph::entity::create(
+                            tx,
+                            urdr::graph::entity::EntityNew {
+                                id: id.to_owned(),
+                                kind: "memory".into(),
+                                project: None,
+                                title: Some(format!("{id}. what it says")),
+                                status: None,
+                                body: Some("the body".into()),
+                                priority: None,
+                                assignee: None,
+                                data: json!({}),
+                                origin: urdr::graph::entity::Origin::Recorded,
+                                source: None,
+                            },
+                        )?;
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                }
+                let deny = allow_all(b, dir.path());
+                let e = Fake::new(false);
+                let out = fill_kind(&db, &[&e as &dyn Embedder], &deny, "memory", 1).await;
+                assert_eq!(
+                    out,
+                    Outcome::Filled {
+                        embedded: 1,
+                        denied: 0
+                    }
+                );
+                assert_eq!(vectors(&db).await, 1);
+                let memory_vectors: i64 = db
+                    .read(|c| {
+                        Ok(c.query_row(
+                            "select count(*) from entity_vec v join entity e on e.n = v.n where e.kind = 'memory'",
+                            [],
+                            |r| r.get(0),
+                        )?)
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(memory_vectors, 1, "the one vector is a memory's");
+            })
+        })
+        .unwrap();
+    }
+
     /// A work.db that the schema manager moved from 21 to 22 takes the round's writes as a new one does: every note gets
     /// its vector and the round says so, and a second round has nothing left to send.
     #[test]
@@ -2035,6 +2156,15 @@ pub(crate) mod tests {
             })
         })
         .unwrap();
+    }
+
+    #[test]
+    fn a_question_is_worded_with_the_instruction_and_a_document_is_not() {
+        assert_eq!(
+            query_text("where is the queue", Some("find the fact")),
+            "Instruct: find the fact\nQuery:where is the queue"
+        );
+        assert_eq!(query_text("plain", None), "plain");
     }
 
     #[test]

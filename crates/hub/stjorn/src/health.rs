@@ -458,15 +458,18 @@ fn settled(mut found: Vec<(String, Finding)>) -> Vec<(String, Finding)> {
 }
 
 /// The weekly check's findings, each with the id of the record it is about, read from the store and the files at ROOT
-/// (the org folder; anchor files are looked up under it and its repositories) as they are at NOW.
+/// (the org folder; anchor files are looked up under it and its repositories) as they are at NOW. ROOT none (no org
+/// folder is known, [`crate::records::memories::memory_root`]): the anchor files are not looked up, and the findings of
+/// the store alone stand.
 pub async fn memory_check(
     db: &CoordDb,
-    root: &Path,
+    root: Option<&Path>,
     now: f64,
 ) -> villa::Result<Vec<(String, Finding)>> {
-    let root = root.to_path_buf();
-    memory_check_with(db, now, move |b, work| {
-        anchor_findings(b, &root, &work, now)
+    let root = root.map(Path::to_path_buf);
+    memory_check_with(db, now, move |b, work| match &root {
+        Some(root) => anchor_findings(b, root, &work, now),
+        None => Vec::new(),
     })
     .await
 }
@@ -494,7 +497,7 @@ pub async fn research_check(
     root: &Path,
     now: f64,
 ) -> villa::Result<Vec<(String, Finding)>> {
-    Ok(memory_check(db, root, now)
+    Ok(memory_check(db, Some(root), now)
         .await?
         .into_iter()
         .filter(|(id, _)| !id.starts_with("memory:"))
@@ -616,7 +619,11 @@ const LAST: &str = "note:health-last";
 /// The hub's weekly run: when a week has passed since the stored last-run time (or there is none), the check, its notes
 /// and the derived candidates, then the time stored. The findings it made; empty when it was not due. The stored time is
 /// the hub's alone.
-pub async fn weekly(db: &CoordDb, root: &Path, now: f64) -> villa::Result<Vec<(String, Finding)>> {
+pub async fn weekly(
+    db: &CoordDb,
+    root: Option<&Path>,
+    now: f64,
+) -> villa::Result<Vec<(String, Finding)>> {
     let last: Option<f64> = db
         .read(|c| Ok(urdr::graph::entity::by_id(c, LAST)?.and_then(|e| e.data["at"].as_f64())))
         .await
@@ -658,7 +665,7 @@ pub async fn weekly(db: &CoordDb, root: &Path, now: f64) -> villa::Result<Vec<(S
 pub async fn recall_at_5(
     db: &CoordDb,
     search: &dyn crate::recall::Search,
-    root: &Path,
+    root: Option<&Path>,
     jsonl: &str,
 ) -> villa::Result<f64> {
     let (mut hit, mut total) = (0_usize, 0_usize);
@@ -680,7 +687,7 @@ pub async fn recall_at_5(
                 task: None,
                 k: 5,
                 tier: crate::recall::Tier::Records,
-                root: root.to_path_buf(),
+                root: root.map(Path::to_path_buf),
                 scope: None,
             },
         )

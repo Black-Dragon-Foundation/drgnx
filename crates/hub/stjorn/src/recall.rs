@@ -33,11 +33,111 @@ const RRF_K: f64 = 60.0;
 /// The answer of a search: boxed, so the trait is object-safe.
 pub type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// What the meaning route answered: the memories nearest the question, and why it did not (fully) answer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Meant {
+    pub ids: Vec<String>,
+    /// Set when no embedder answered or some memories have no vector yet: recall says so instead of hiding it.
+    pub lag: Option<String>,
+}
+
+/// The task a question to the memories is worded with (the `Instruct:` line of the Qwen3 embedding models).
+pub const MEMORY_QUERY_TASK: &str =
+    "Given a question about a project, retrieve the remembered facts and rules that answer it";
+
+/// The memories whose vectors are nearest QUERY: the query goes to the first of EMBEDDERS that answers, and its model's
+/// vectors of the memory records (`entity_vec`) are scanned (Hamming, then the int8 re-rank), best first, at most K
+/// entity ids. A reader only: the entity round (`muninn::embed`) is the one writer of the vectors. `lag` says what is
+/// missing: no embedder answered (no ids), or some memories have no vector of that model yet.
+pub async fn meaning_over(
+    db: &CoordDb,
+    embedders: &[&dyn urdr::graph::search::Embedder],
+    query: &str,
+    k: usize,
+) -> Meant {
+    use urdr::graph::search::{vec, vec_stale_kind};
+    let mut why: Vec<String> = Vec::new();
+    let mut answer: Option<(String, Vec<f32>)> = None;
+    for e in embedders {
+        // the question goes in the model's query form (its instruction); the documents were embedded plain
+        match e.embed_query(query, Some(MEMORY_QUERY_TASK)).await {
+            Ok(q) => {
+                answer = Some((e.model(), q));
+                break;
+            }
+            Err(err) => why.push(format!("{}: {}", e.model(), err.0)),
+        }
+    }
+    let Some((model, qv)) = answer else {
+        let why = if why.is_empty() {
+            "no embedder is set up".to_owned()
+        } else {
+            why.join("; ")
+        };
+        return Meant {
+            ids: Vec::new(),
+            lag: Some(why),
+        };
+    };
+    let (bits, _, _) = vec::quantize(&qv);
+    let m = model.clone();
+    let read = db
+        .read(move |c| {
+            let mut st = c.prepare(
+                "select v.n, e.id, v.bits, v.vec, v.scale from entity_vec v join entity e on e.n = v.n \
+                 where v.model = ?1 and e.kind = 'memory' and e.retired_tx is null",
+            )?;
+            let rows = st
+                .query_map([&m], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Vec<u8>>(2)?,
+                        r.get::<_, Vec<u8>>(3)?,
+                        r.get::<_, f64>(4)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            let missing = vec_stale_kind(c, &m, "memory", 1)?.len();
+            Ok((rows, missing))
+        })
+        .await;
+    let Ok((rows, missing)) = read else {
+        return Meant {
+            ids: Vec::new(),
+            lag: Some("the vectors could not be read".to_owned()),
+        };
+    };
+    let ids: BTreeMap<i64, String> = rows.iter().map(|r| (r.0, r.1.clone())).collect();
+    let by_bits: Vec<(i64, Vec<u8>)> = rows.iter().map(|r| (r.0, r.2.clone())).collect();
+    let near = vec::hamming_scan(&by_bits, &bits, (k * 4).max(32));
+    let keep: Vec<i64> = near.iter().map(|(n, _)| *n).collect();
+    let candidates: Vec<(i64, Vec<i8>, f64)> = rows
+        .into_iter()
+        .filter(|r| keep.contains(&r.0))
+        .map(|r| (r.0, r.3.iter().map(|b| *b as i8).collect(), r.4))
+        .collect();
+    let ranked = vec::rerank(&candidates, &qv, k);
+    Meant {
+        ids: ranked
+            .into_iter()
+            .filter_map(|(n, _)| ids.get(&n).cloned())
+            .collect(),
+        lag: (missing > 0).then(|| "some memories have no vector yet".to_owned()),
+    }
+}
+
 /// What recall needs of the search engine (the hub implements it over Hrafn).
 pub trait Search: Send + Sync {
     /// The files under ROOT's memory and research folders that QUERY finds (meaning and keywords), best first, at most K.
     /// Lagging vectors are the engine's to close at read time.
     fn files<'a>(&'a self, root: &'a Path, query: &'a str, k: usize) -> Boxed<'a, Vec<PathBuf>>;
+
+    /// The memories (entity ids) whose vectors are nearest QUERY, best first, at most K. A reader of the records' own
+    /// vectors, so it needs no file. The default has no vectors: no ids, and no lag to report.
+    fn meaning<'a>(&'a self, _query: &'a str, _k: usize) -> Boxed<'a, Meant> {
+        Box::pin(async { Meant::default() })
+    }
 
     /// The session transcripts' lines that QUERY finds: `(session, line)`, best first. Only asked when no record matches.
     fn episodic<'a>(&'a self, _query: &'a str, _k: usize) -> Boxed<'a, Vec<(String, String)>> {
@@ -59,7 +159,8 @@ pub struct RecallQuery {
     pub task: Option<String>,
     pub k: usize,
     pub tier: Tier,
-    pub root: PathBuf,
+    /// The org folder ([`crate::records::memories::memory_root`]); none: the records answer alone, with no file route.
+    pub root: Option<PathBuf>,
     /// The caller's project scope: org memories and this project's are recalled, no other project's.
     pub scope: Option<String>,
 }
@@ -244,13 +345,19 @@ pub async fn recall(db: &CoordDb, search: &dyn Search, q: RecallQuery) -> villa:
         hits.truncate(q.k);
         return Ok(hits);
     };
-    let paths = search.files(&q.root, &query, q.k * 3).await;
+    let paths = match &q.root {
+        Some(root) => search.files(root, &query, q.k * 3).await,
+        None => Vec::new(),
+    };
     let mut heads: Vec<String> = Vec::new();
     for p in paths {
         if let Some(h) = mirror::head(db, &p).await? {
             heads.push(h);
         }
     }
+    // the meaning route: the memories whose vectors are nearest the question (the records' own vectors, not files)
+    let meant = search.meaning(&query, q.k * 3).await;
+    let meant_ids = meant.ids.clone();
     let scope = q.scope.clone();
     let qtext = query.clone();
     let (ranked, neighbour_lines) = db
@@ -278,6 +385,9 @@ pub async fn recall(db: &CoordDb, search: &dyn Search, q: RecallQuery) -> villa:
             }
             for (i, id) in heads.iter().enumerate() {
                 add(id, i, "hrafn");
+            }
+            for (i, id) in meant_ids.iter().enumerate() {
+                add(id, i, "meaning");
             }
             for (i, id) in entity.iter().enumerate() {
                 add(id, i, "entity");
@@ -338,6 +448,17 @@ pub async fn recall(db: &CoordDb, search: &dyn Search, q: RecallQuery) -> villa:
         .await
         .map_err(vil)?;
     let had_records = !ranked.is_empty();
+    if let Some(why) = &meant.lag {
+        // the answer says what it lacks (the vectors lag or no embedder answers): keywords alone ranked it
+        hits.push(Hit {
+            id: "note:meaning".into(),
+            kind: "note".into(),
+            line: format!("meaning lags: keywords only ({why})"),
+            authority: None,
+            routes: Vec::new(),
+            via: None,
+        });
+    }
     for (id, routes, line) in ranked {
         if let Some((line, authority)) = line {
             hits.push(Hit {
@@ -381,7 +502,8 @@ pub async fn recall(db: &CoordDb, search: &dyn Search, q: RecallQuery) -> villa:
 /// What a session is told at its start and after a compaction.
 #[derive(Clone, Debug, Default)]
 pub struct BriefQuery {
-    pub root: PathBuf,
+    /// As [`RecallQuery::root`].
+    pub root: Option<PathBuf>,
     pub scope: Option<String>,
     /// The session's task.
     pub task: Option<String>,
@@ -531,13 +653,17 @@ impl FindingHit {
 pub async fn research_recall(
     db: &CoordDb,
     search: &dyn Search,
-    root: &Path,
+    root: Option<&Path>,
     query: &str,
     k: usize,
     grade: Option<Grade>,
     since: Option<f64>,
 ) -> villa::Result<Vec<FindingHit>> {
-    let paths = search.files(root, query, k * 3).await;
+    // no org folder (ROOT none): the keyword route answers alone
+    let paths = match root {
+        Some(root) => search.files(root, query, k * 3).await,
+        None => Vec::new(),
+    };
     let mut research_heads: Vec<String> = Vec::new();
     for p in paths {
         if let Some(h) = mirror::head(db, &p).await? {

@@ -284,6 +284,21 @@ pub trait Embedder: Send + Sync {
     fn embed<'a>(&'a self, texts: &'a [String])
     -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>>;
     fn model(&self) -> String;
+
+    /// The vector of a question Q. A model trained on an instruction form (the Qwen3 embedding models: `Instruct:
+    /// <INSTRUCTION>\nQuery:<Q>`) answers a question worded so; documents go plain through [`Embedder::embed`]. The
+    /// default has no such form and embeds Q as it is.
+    fn embed_query<'a>(
+        &'a self,
+        q: &'a str,
+        _instruction: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<f32>, EmbedError>> {
+        Box::pin(async move {
+            let mut v = self.embed(&[q.to_owned()]).await?;
+            v.pop()
+                .ok_or_else(|| EmbedError("the embedder gave no vector".into()))
+        })
+    }
 }
 
 /// Store entity N's vector V of MODEL (replacing any it had).
@@ -324,6 +339,24 @@ pub fn vec_stale(conn: &Connection, model: &str, limit: u32) -> rusqlite::Result
          order by e.n limit ?2",
     )?;
     let rows = st.query_map(params![model, i64::from(limit)], |r| r.get(0))?;
+    rows.collect()
+}
+
+/// [`vec_stale`] for the entities of one KIND only (the memory recall closes the lag of memories alone).
+pub fn vec_stale_kind(
+    conn: &Connection,
+    model: &str,
+    kind: &str,
+    limit: u32,
+) -> rusqlite::Result<Vec<i64>> {
+    let mut st = conn.prepare(
+        "select e.n from entity e \
+         where e.kind = ?3 and e.retired_tx is null and (e.title is not null or e.body is not null) \
+           and not exists (select 1 from entity_vec v where v.n = e.n and v.model = ?1) \
+           and not exists (select 1 from entity_vec_skip k where k.n = e.n and k.model = ?1 and k.ver = e.ver) \
+         order by e.n limit ?2",
+    )?;
+    let rows = st.query_map(params![model, i64::from(limit), kind], |r| r.get(0))?;
     rows.collect()
 }
 

@@ -1991,6 +1991,14 @@ impl super::engine_pool::Lane for LocalEngine {
 }
 
 impl Embedder for LocalEngine {
+    fn embed_query<'a>(
+        &'a self,
+        q: &'a str,
+        instruction: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<f32>, EmbedError>> {
+        Box::pin(LocalEngine::embed_query(self, q, instruction))
+    }
+
     fn embed<'a>(
         &'a self,
         texts: &'a [String],

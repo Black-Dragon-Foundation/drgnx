@@ -74,7 +74,7 @@ fn q(query: &str, root: &Path) -> RecallQuery {
         task: None,
         k: 5,
         tier: Tier::Records,
-        root: root.to_path_buf(),
+        root: Some(root.to_path_buf()),
         scope: None,
     }
 }
@@ -108,7 +108,7 @@ fn a_rule_is_in_the_brief_for_any_task_and_a_fact_about_another_crate_is_not() {
             &f.db,
             &none(),
             BriefQuery {
-                root: f.root.clone(),
+                root: Some(f.root.clone()),
                 task_title: Some("norn entity kinds".into()),
                 ..BriefQuery::default()
             },
@@ -129,7 +129,7 @@ fn a_rule_is_in_the_brief_for_any_task_and_a_fact_about_another_crate_is_not() {
             &f.db,
             &none(),
             BriefQuery {
-                root: f.root.clone(),
+                root: Some(f.root.clone()),
                 task_title: Some("unrelated gardening".into()),
                 ..BriefQuery::default()
             },
@@ -208,7 +208,7 @@ fn the_brief_costs_the_same_for_one_hundred_and_fifty_memories_and_points_to_rec
             &f.db,
             &none(),
             BriefQuery {
-                root: f.root.clone(),
+                root: Some(f.root.clone()),
                 ..BriefQuery::default()
             },
         )
@@ -219,6 +219,169 @@ fn the_brief_costs_the_same_for_one_hundred_and_fifty_memories_and_points_to_rec
         assert!(text.contains("memory op=recall"), "{text}");
         assert!(text.contains(" more: `memory op=recall`"), "{text}");
         assert!(!text.contains("memory_recall"), "{text}");
+    })
+}
+
+/// An embedder whose every text is the unit vector 0 of 16, or that does not answer.
+struct Vecs {
+    down: bool,
+}
+
+fn unit(i: usize) -> Vec<f32> {
+    let mut v = vec![0.0; 16];
+    v[i] = 1.0;
+    v
+}
+
+impl urdr::graph::search::Embedder for Vecs {
+    /// A question is vector 0 only in its instruction form; the documents' path (`embed`) never sees an instruction.
+    fn embed_query<'a>(
+        &'a self,
+        _q: &'a str,
+        instruction: Option<&'a str>,
+    ) -> urdr::graph::search::BoxFuture<'a, Result<Vec<f32>, urdr::graph::search::EmbedError>> {
+        Box::pin(async move {
+            if self.down {
+                return Err(urdr::graph::search::EmbedError("refused".into()));
+            }
+            match instruction {
+                Some(t) if t == MEMORY_QUERY_TASK => Ok(unit(0)),
+                _ => Ok(unit(2)),
+            }
+        })
+    }
+
+    fn embed<'a>(
+        &'a self,
+        texts: &'a [String],
+    ) -> urdr::graph::search::BoxFuture<'a, Result<Vec<Vec<f32>>, urdr::graph::search::EmbedError>>
+    {
+        Box::pin(async move {
+            if self.down {
+                return Err(urdr::graph::search::EmbedError("refused".into()));
+            }
+            Ok(texts.iter().map(|_| unit(0)).collect())
+        })
+    }
+
+    fn model(&self) -> String {
+        "fake".into()
+    }
+}
+
+/// A search with no files whose meaning route reads the records' vectors through [`Vecs`].
+struct Meaning {
+    db: CoordDb,
+    down: bool,
+}
+
+impl Search for Meaning {
+    fn files<'a>(&'a self, _: &'a Path, _: &'a str, _: usize) -> Boxed<'a, Vec<PathBuf>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    fn meaning<'a>(&'a self, query: &'a str, k: usize) -> Boxed<'a, Meant> {
+        Box::pin(async move {
+            let e = Vecs { down: self.down };
+            meaning_over(&self.db, &[&e], query, k).await
+        })
+    }
+}
+
+/// The memory ID has the vector VEC of the model `fake`.
+async fn give_vector(f: &Fix, id: &str, vec: Vec<f32>) {
+    let id = id.to_owned();
+    f.db.write(user(), move |tx| {
+        let n = entity::by_id(tx.sql(), &id)?.expect("the memory").n;
+        urdr::graph::search::vec_put(tx, n, "fake", &vec).map_err(CoordError::from)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
+#[test]
+fn a_memory_is_found_by_meaning_when_no_word_of_the_question_is_in_it() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let near = write_mem(
+            &f,
+            "slot-queue",
+            "The desktop takes each build run in turn, one at a time.",
+            Authority::Fact,
+        )
+        .await;
+        let far = write_mem(
+            &f,
+            "gardening-tips",
+            "Water the tomatoes in the early morning before the sun is high.",
+            Authority::Fact,
+        )
+        .await;
+        give_vector(&f, &near, unit(0)).await;
+        // a question worded without the instruction would be vector 2: the far memory, never the near one
+        give_vector(&f, &far, unit(2)).await;
+        let search = Meaning {
+            db: f.db.clone(),
+            down: false,
+        };
+        let meant = search.meaning("zzqx", 5).await;
+        assert_eq!(meant.ids.first(), Some(&near), "{meant:?}");
+        assert_eq!(meant.lag, None);
+        // recall fuses the route: no keyword of the question is in the memory, and it is a hit by meaning
+        let hits = recall(&f.db, &search, q("zzqx", &f.root)).await.unwrap();
+        let hit = hits
+            .iter()
+            .find(|h| h.id == near)
+            .expect("a hit by meaning");
+        assert!(hit.routes.contains(&"meaning"), "{:?}", hit.routes);
+        assert!(!hit.routes.contains(&"keyword"), "{:?}", hit.routes);
+    })
+}
+
+#[test]
+fn recall_says_when_meaning_lags_and_answers_by_keywords() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        write_mem(
+            &f,
+            "slot-queue",
+            "The slot queue holds every build run of the desktop.",
+            Authority::Fact,
+        )
+        .await;
+        // an embedder that does not answer
+        let down = Meaning {
+            db: f.db.clone(),
+            down: true,
+        };
+        let hits = recall(&f.db, &down, q("slot queue", &f.root))
+            .await
+            .unwrap();
+        assert!(
+            hits.iter()
+                .any(|h| h.kind == "memory" && h.routes.contains(&"keyword"))
+        );
+        let note = hits
+            .iter()
+            .find(|h| h.kind == "note")
+            .expect("the lag is said");
+        assert!(
+            note.line.contains("meaning lags: keywords only"),
+            "{}",
+            note.line
+        );
+        // an embedder that answers, but the memory has no vector yet
+        let up = Meaning {
+            db: f.db.clone(),
+            down: false,
+        };
+        let hits = recall(&f.db, &up, q("slot queue", &f.root)).await.unwrap();
+        let note = hits
+            .iter()
+            .find(|h| h.kind == "note")
+            .expect("the lag is said");
+        assert!(note.line.contains("no vector yet"), "{}", note.line);
     })
 }
 
@@ -250,7 +413,7 @@ fn an_episodic_hit_has_no_authority_and_is_not_in_the_brief() {
             &f.db,
             &search,
             BriefQuery {
-                root: f.root.clone(),
+                root: Some(f.root.clone()),
                 first_message: Some("zebra approach".into()),
                 ..BriefQuery::default()
             },
@@ -437,7 +600,7 @@ fn research_recall_ranks_findings_with_grade_and_source() {
         let hits = research_recall(
             &f.db,
             &none(),
-            &f.root,
+            Some(&f.root),
             "keyword exact names",
             5,
             None,
@@ -451,7 +614,7 @@ fn research_recall_ranks_findings_with_grade_and_source() {
         let weak = research_recall(
             &f.db,
             &none(),
-            &f.root,
+            Some(&f.root),
             "vectors descriptions",
             5,
             Some(Grade::Secondhand),
@@ -463,7 +626,7 @@ fn research_recall_ranks_findings_with_grade_and_source() {
         let none_ = research_recall(
             &f.db,
             &none(),
-            &f.root,
+            Some(&f.root),
             "vectors descriptions",
             5,
             Some(Grade::Vendor),
