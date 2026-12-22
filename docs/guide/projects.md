@@ -54,3 +54,19 @@ waits for one while none does.
 The four are in the palette. An agent cannot run them. `index.delete` asks you first and sends the delete only when you
 say yes. Until the editor has a window for questions, it answers every question with its default, so `index.delete` keeps
 the index.
+
+The `index` part of the window draws the state, the reason when the index waits (also when a store's disk is slow), and the
+buttons that fit: pause while it is idle or running, resume while it is paused or stopped, stop while it is not stopped,
+and delete always. A button runs the same command as the palette, so the delete still asks. The Search view shows this
+part above its results.
+
+## The start page
+
+A window with no project shows the start page in its editor area, and only then: once you open a project the page is gone
+and does not come back on its own. It lists the recent projects, the newest first, numbered `1` to `9` for the first nine,
+and an "Open folder" action. A folder that is gone stays in the list, says "Folder not found" and has an X that takes it out of the list
+(`project.forget-recent`, also in the palette). When the hub is away, one line at the foot of the page says why. When the hub answers, one line says what indexing runs on
+("Indexing runs on the GPU (NVIDIA RTX 4090)."), or why there is no GPU for it: indexing never falls back to the CPU in
+silence. The editor reads this once, when it connects; it does not change on the page until the next connection. A click on a
+project opens it. Opening is local, so the page works when the hub is not there. The `welcome` part draws the page (see
+[customising](customising.md)).

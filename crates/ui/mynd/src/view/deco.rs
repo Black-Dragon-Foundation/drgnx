@@ -15,6 +15,8 @@ pub enum Deco {
     Added,
     Removed,
     Cursor,
+    /// The line of a source that a hovered block was built by (the hover link of show markup): a whole-row background.
+    Link,
     /// The item is its type's object: drawn underlined, with its type's menu and default command.
     Presented,
 }

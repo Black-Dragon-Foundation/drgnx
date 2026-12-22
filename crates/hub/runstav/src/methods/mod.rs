@@ -18,6 +18,7 @@ pub mod debug_origin;
 pub mod debug_runs;
 pub mod editor;
 pub mod exec;
+pub mod explorer;
 pub mod extensions;
 pub mod folds;
 pub mod forecast;
@@ -49,6 +50,7 @@ pub mod streams;
 pub mod tasks;
 pub mod term;
 pub mod timeline;
+pub mod ui;
 pub mod view;
 pub mod work;
 
@@ -556,6 +558,10 @@ params! {
     StreamsSettingsSet(streams::SettingSetParams),
     StreamsSettings(streams::StreamRef),
     StreamsEdit(streams::EditParams),
+    // the UI's agent API: the editor's answer to an agent's call
+    UiAnswered(ui::Answered),
+    // the Explorer's listing of one folder
+    ExplorerList(explorer::ListParams),
 }
 
 /// Every method, in no order.
@@ -606,6 +612,8 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(outside::methods());
     v.extend(bus::methods());
     v.extend(streams::methods());
+    v.extend(ui::methods());
+    v.extend(explorer::methods());
     v
 }
 

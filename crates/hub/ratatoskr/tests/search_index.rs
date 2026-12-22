@@ -541,8 +541,21 @@ fn project_spec(
     embedders: Vec<Arc<WorkerEmbedder>>,
     power: &Path,
 ) -> ProjectSpec {
+    let door = norn::project::Door::in_dir(b, f.state.path());
+    project_spec_on(b, f, embedders, power, door)
+}
+
+/// [`project_spec`] with the project table's DOOR: a test that opens the project again keeps one table store for both
+/// opens (a store dropped on the runtime frees its lease later).
+fn project_spec_on(
+    b: &saman::Blocking,
+    f: &Fixture,
+    embedders: Vec<Arc<WorkerEmbedder>>,
+    power: &Path,
+    door: norn::project::Door,
+) -> ProjectSpec {
     ProjectSpec {
-        door: norn::project::Door::in_dir(b, f.state.path()),
+        door,
         root: f.root.clone(),
         caches: ratatoskr::search::caches::Caches::new(f.state.path()),
         state: f.state.path().to_path_buf(),
@@ -2011,7 +2024,10 @@ fn base_setting_builds_from_that_checkout() {
             );
             edit(b, &next, "core/f1.el", "next-line-fn");
             git(b, &next, &["commit", "-qam", "next"]);
-            let mut spec = project_spec(b, &f, vec![], Path::new("/nonexistent"));
+            // one project table for both opens: a door made again per open would meet the old one's lease
+            let table = norn::store::CoordDb::spawn(b, f.state.path().join(norn::schema::FILE));
+            let door = || norn::project::Door::new(table.clone());
+            let mut spec = project_spec_on(b, &f, vec![], Path::new("/nonexistent"), door());
             spec.base = Some(next.clone());
             let p = Project::open(spec).await.unwrap();
             p.refresh_now().await.unwrap();
@@ -2030,11 +2046,18 @@ fn base_setting_builds_from_that_checkout() {
                 ["core/f1.el"],
                 "main differs from the base in f1"
             );
-            drop(p);
+            // ended, then opened: the project's store is closed and awaited before the reopen
+            p.close().await;
             // back to main as the base: tier 1 rebuilds from it
-            let p = Project::open(project_spec(b, &f, vec![], Path::new("/nonexistent")))
-                .await
-                .unwrap();
+            let p = Project::open(project_spec_on(
+                b,
+                &f,
+                vec![],
+                Path::new("/nonexistent"),
+                door(),
+            ))
+            .await
+            .unwrap();
             p.refresh_now().await.unwrap();
             let n = base_names(&p).await;
             assert!(!n.contains(&"next-line-fn".to_string()), "{n:?}");
@@ -2042,6 +2065,8 @@ fn base_setting_builds_from_that_checkout() {
                 p.view_for(&f.root, false).await.unwrap().view,
                 hrafn::View::Base
             );
+            p.close().await;
+            table.end(b);
         })
     })
     .unwrap()

@@ -142,8 +142,15 @@ static ROUTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 
 /// [`cli_err`] for a line that has nobody to tell when it cannot be written (the pipe is closed): the failure is logged
 /// at debug and the caller goes on. Once [`daily::route_lines`] is called, the line is a warning in the process's log
-/// instead (whose worker also writes it to stderr), so a stderr that does not drain holds no thread.
+/// instead (whose worker also writes it to stderr), so a stderr that does not drain holds no thread. On a thread in a
+/// test's log scope (`saman::log_scope`, which `test-support` turns on), the line goes to that scope: it is the stderr of
+/// the work the scope stands for (the in-process runner's `serve.err`), never the process's own.
 pub fn err_line(line: &str) {
+    #[cfg(feature = "test-support")]
+    if saman::in_log_scope() {
+        tracing::warn!("{line}");
+        return;
+    }
     if ROUTED.load(std::sync::atomic::Ordering::SeqCst) {
         tracing::warn!("{line}");
         return;

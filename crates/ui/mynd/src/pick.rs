@@ -19,6 +19,11 @@ impl Documents {
         self.inp.lit.clone()
     }
 
+    /// The type of the argument a command is picking now, while a pick is on.
+    pub fn picking(&self) -> Option<&str> {
+        self.inp.picking.as_deref()
+    }
+
     /// The argument picked since the last [`Documents::pick`], taken.
     pub fn picked(&mut self) -> Option<AnyObj> {
         self.inp.picked.take()

@@ -191,6 +191,27 @@ pub struct LaunchReq {
     pub guard_mib: u64,
     /// The machine's role at the launch: a shared machine's jobs yield to its user.
     pub role: forseti::MachineRole,
+    /// The view of the job's test processes: the folder of its table, mounted read-only with the wrapper.
+    pub view: Option<ViewMount>,
+}
+
+/// The view table of an attempt, written before its run ([`crate::viewtable::write_table`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewMount {
+    /// The folder that appears as `/run/drgnx/view.d`.
+    pub table: PathBuf,
+    /// The folder that appears, writable, as `/run/drgnx/view.f`: the wrapper leaves a record there for a view it could not
+    /// make ([`crate::viewtable::ViewFailure`]).
+    pub failures: PathBuf,
+}
+
+/// What a build phase made of its run ([`Platform::run_phase`]).
+#[derive(Debug)]
+pub struct PhaseRun {
+    /// The build ended with code 0.
+    pub ok: bool,
+    /// Its output (stdout then stderr), for the attempt's log.
+    pub log: Vec<u8>,
 }
 
 /// The kind of storage a runner works on.
@@ -250,6 +271,27 @@ pub trait Platform: Send + Sync {
         req: &LaunchReq,
         argv: &[String],
     ) -> villa::Result<String>;
+    /// Runs ARGV (the stage's build) as [`Platform::list_units`] runs its command (the attempt's image, source and mounts,
+    /// no keys, no network), to completion, with no limit but a window with no progress. A build that ends with a code
+    /// that is not zero is an answer ([`PhaseRun::ok`] false), not an error; an error means the build could not run.
+    fn run_phase(
+        &self,
+        b: &saman::Blocking,
+        req: &LaunchReq,
+        argv: &[String],
+    ) -> villa::Result<PhaseRun>;
+    /// Whether this runner makes views for its test processes (its facts' `view`).
+    fn can_view(&self) -> bool {
+        false
+    }
+    /// The mount points of REQ's container by class, for the view's table; none: the runner makes no view for it.
+    fn view_classes(
+        &self,
+        _b: &saman::Blocking,
+        _req: &LaunchReq,
+    ) -> villa::Result<Option<crate::viewtable::MountClasses>> {
+        Ok(None)
+    }
     /// Whether the attempt running under UNIT is still up.
     fn active(&self, b: &saman::Blocking, unit: &str) -> bool;
     /// [`Platform::active`] with a look that failed told apart: a platform that cannot fail the look answers as it does.

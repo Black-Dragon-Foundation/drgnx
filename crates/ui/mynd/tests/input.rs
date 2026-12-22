@@ -521,3 +521,249 @@ fn a_group_shares_one_selection() {
     })
     .unwrap();
 }
+
+/// The rectangles of the quads filled with FILL, and of the rings in RING, in a frame's content layer.
+fn marks(
+    commits: &[glitnir::layer::LayerCommit],
+    fill: u32,
+    ring: u32,
+) -> (Vec<glitnir::geom::Rect>, Vec<glitnir::geom::Rect>) {
+    let prims = common::content_prims(commits);
+    let quads = prims
+        .iter()
+        .filter_map(|p| match p {
+            glitnir::prim::Prim::Quad { rect, fill: f, .. } if *f == fill => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    let rings = prims
+        .iter()
+        .filter_map(|p| match p {
+            glitnir::prim::Prim::Ring { rect, argb, .. } if *argb == ring => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    (quads, rings)
+}
+
+#[test]
+fn the_selected_row_of_a_list_has_a_surface_and_the_focus_ring_only_while_the_list_has_the_focus() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 10);
+        let mut docs = Documents::new();
+        docs.present::<File>();
+        let ids = lists(&mut docs, false);
+        let i = docs
+            .open(&mut e, "lists", Args::new().with_list(l), at(400.0, 400.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let b = ids.borrow()[0];
+        docs.select(b, objs[2].key());
+        let sel = w.theme.colour(mot::Token::Sel).to_argb();
+        let quiet = w.theme.colour(mot::Token::SelQuiet).to_argb();
+        let focus = w.theme.colour(mot::Token::Focus).to_argb();
+        // no focus: the row has the quiet surface and no ring
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (q, r) = marks(&c, quiet, focus);
+        assert_eq!(q.len(), 1, "the selected row has no quiet surface: {q:?}");
+        assert!(r.is_empty(), "a ring without the focus: {r:?}");
+        // the list has the focus: the selection surface and the ring, on the same row
+        assert!(docs.set_focus(1, b));
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (q, r) = marks(&c, sel, focus);
+        assert_eq!(q.len(), 1, "the selected row has no surface: {q:?}");
+        assert_eq!(r, q, "the ring is not on the selected row");
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_input_in_a_group_drives_the_groups_list_and_enter_runs_the_selected_rows_default() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 10);
+        let (mut docs, calls) = docs_with_spies(false);
+        let blocks = Rc::new(Cell::new(None::<(BlockId, BlockId)>));
+        let out = blocks.clone();
+        docs.register("palette", move |ui, a| {
+            let l = a.list::<File>(0)?;
+            ui.column(|ui| {
+                let q = ui.state("q", String::new());
+                let input = ui.input(q).group("pal").id();
+                let list = ui
+                    .list(l, |ui, f| {
+                        ui.show(f);
+                    })
+                    .group("pal")
+                    .max_rows(10)
+                    .id();
+                out.set(Some((input, list)));
+            });
+            Ok(())
+        });
+        let i = docs
+            .open(
+                &mut e,
+                "palette",
+                Args::new().with_list(l),
+                at(400.0, 400.0),
+            )
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (input, list) = blocks.get().expect("the blocks");
+        assert!(docs.set_focus(1, input));
+        // the focus stays in the field; Down and Up move the list's selection
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
+        assert_eq!(docs.selection(&mut e, list), Some(objs[1].key()));
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Up)), Handled::Yes);
+        assert_eq!(docs.selection(&mut e, list), Some(objs[0].key()));
+        assert_eq!(docs.focused(1), Some(input), "the focus left the field");
+        // Enter runs the selected row's default command on its object
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Down)), Handled::Yes);
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Enter)), Handled::Yes);
+        let seen: Vec<(String, Vec<AnyObj>)> = calls.borrow().clone();
+        assert_eq!(seen, vec![("file.open".to_string(), vec![objs[1].erase()])]);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_list_that_has_the_focus_with_no_selection_shows_its_first_row_selected_and_a_focused_field_has_the_ring()
+ {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, _objs) = files(&mut e, 10);
+        let (mut docs, _calls) = docs_with_spies(false);
+        let blocks = Rc::new(Cell::new(None::<BlockId>));
+        let out = blocks.clone();
+        docs.register("palette", move |ui, a| {
+            let l = a.list::<File>(0)?;
+            ui.column(|ui| {
+                let q = ui.state("q", String::new());
+                out.set(Some(ui.input(q).group("pal").id()));
+                ui.list(l, |ui, f| {
+                    ui.show(f);
+                })
+                .group("pal")
+                .max_rows(10);
+            });
+            Ok(())
+        });
+        let i = docs
+            .open(
+                &mut e,
+                "palette",
+                Args::new().with_list(l),
+                at(400.0, 400.0),
+            )
+            .expect("open");
+        let sel = w.theme.colour(mot::Token::Sel).to_argb();
+        let focus = w.theme.colour(mot::Token::Focus).to_argb();
+        // no focus: no selected row and no ring
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (q, r) = marks(&c, sel, focus);
+        assert!(
+            q.is_empty() && r.is_empty(),
+            "marks without the focus: {q:?} {r:?}"
+        );
+        // the field has the focus, and nothing is selected: the first row is, as Enter would run it, and the field has its ring
+        assert!(docs.set_focus(1, blocks.get().expect("the field")));
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (q, r) = marks(&c, sel, focus);
+        assert_eq!(q.len(), 1, "the first row has no selection surface: {q:?}");
+        assert_eq!(r.len(), 2, "the row's ring and the field's ring: {r:?}");
+        assert!(r.contains(&q[0]), "the ring is not on the first row");
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_autofocus_block_takes_the_focus_of_a_window_that_has_none_and_never_takes_it_back() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("actions", |ui, _| {
+            ui.column(|ui| {
+                ui.row(|ui| {
+                    ui.label("Open");
+                })
+                .press("x.open", None);
+                ui.row(|ui| {
+                    ui.label("Other");
+                })
+                .press("x.other", None)
+                .autofocus();
+            });
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "actions", Args::new(), at(400.0, 200.0))
+            .expect("open");
+        let first = |docs: &Documents| docs.focus_press(1).map(|(id, _)| id.to_string());
+        assert_eq!(first(&docs), None);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(first(&docs).as_deref(), Some("x.other"));
+        // Tab moves it; a later frame leaves it where it went
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        let moved = first(&docs);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(first(&docs), moved);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_focused_press_row_has_the_focus_ring_and_enter_names_its_command() {
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("actions", |ui, _| {
+            ui.column(|ui| {
+                ui.row(|ui| {
+                    ui.label("Open");
+                })
+                .press("x.open", None);
+                ui.row(|ui| {
+                    ui.label("Other");
+                })
+                .press("x.other", None);
+            });
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "actions", Args::new(), at(400.0, 200.0))
+            .expect("open");
+        let focus = w.theme.colour(mot::Token::Focus).to_argb();
+        let sel = w.theme.colour(mot::Token::Sel).to_argb();
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert!(marks(&c, sel, focus).1.is_empty(), "a ring with no focus");
+        assert_eq!(docs.focus_press(1), None);
+        // Tab walks onto the first row: it is the one a key runs
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (q, r) = marks(&c, sel, focus);
+        assert_eq!(
+            (q.len(), r.len()),
+            (1, 1),
+            "the focused row has no ring: {q:?} {r:?}"
+        );
+        assert_eq!(
+            docs.focus_press(1).map(|(id, arg)| (id.to_string(), arg)),
+            Some(("x.open".to_string(), None))
+        );
+        // the next Tab: the other row
+        assert_eq!(docs.key(b2, &mut e, 1, key(Named::Tab)), Handled::Yes);
+        assert_eq!(
+            docs.focus_press(1).map(|(id, _)| id.to_string()),
+            Some("x.other".to_string())
+        );
+    })
+    .unwrap();
+}

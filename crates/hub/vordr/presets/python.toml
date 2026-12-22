@@ -33,6 +33,21 @@ shape = "vendor"
 pins = ["requirements*.txt"]
 config = ["pip.conf", "pyproject.toml"]
 hosts = ["pypi.org:443", "files.pythonhosted.org:443"]
+# the lines of a failed step that say the network failed it: `infra: network`, never a final red
+net-errors = [
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "ReadTimeoutError",
+  "NewConnectionError",
+  "ConnectTimeoutError",
+  "Max retries exceeded",
+]
 steps = [["sh", "-c", 'for f in requirements*.txt; do pip download --only-binary=:all: --require-hashes --no-deps -r "$f" -d "$0" || exit 1; done', "{out}"]]
 use = { mode = "ro" }
 use-env = { PIP_NO_INDEX = "1", PIP_FIND_LINKS = "{art}", PIP_REQUIRE_HASHES = "1" }

@@ -2521,7 +2521,7 @@ mod tests {
                     .expect("the check was refused during the copy");
                 assert_eq!(
                     row.state.text(),
-                    "copying the bundle (1 of 4, 0 MB of 4 MB)"
+                    "copying the bundle (1 of 5, 0 MB of 4 MB)"
                 );
                 // the first file is in: the second is on its way, and the list says the same
                 gate.add_permits(1);
@@ -2532,7 +2532,7 @@ mod tests {
                     .expect("the check was refused during the copy");
                 assert_eq!(
                     row.state.text(),
-                    "copying the bundle (2 of 4, 2 MB of 4 MB)"
+                    "copying the bundle (2 of 5, 2 MB of 4 MB)"
                 );
                 assert_eq!(
                     state(&r.reg).await,
@@ -2554,6 +2554,7 @@ mod tests {
                         ("sleipnir", &vec![7u8; 2_000_000]),
                         ("drgnx-key", &vec![1u8; 1_000_000]),
                         ("drgnx-njosn", b"njosn"),
+                        ("drgnx-view", b"view"),
                         ("drgnx-px-x86_64-linux-musl", &vec![1u8; 1_000_000]),
                     ]),
                     "the start's copy was recorded (the version holds every file)"

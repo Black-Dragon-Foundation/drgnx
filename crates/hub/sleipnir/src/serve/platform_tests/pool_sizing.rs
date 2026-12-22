@@ -59,7 +59,33 @@ fn the_runner_slices_get_no_memory_low() {
         Order::WorkMax { mib: 1000 },
         Order::RunnerWeights { cpu: 100, io: 100 },
     ] {
-        let (_, props) = o.order();
+        let (_, props) = o
+            .order()
+            .expect("an order of the runner's slices is always written");
         assert!(props.contains(&("MemoryLow", "0".to_string())), "{props:?}");
     }
+}
+
+/// [D] (desktop serve log, 2026-12-21: 102 refused writes of `MemoryHigh=0M`) a slow at 0 MiB is refused before any
+/// write, with a typed reason (`invalid`): it frees nothing, and systemd refuses it out of range. A slow at a use above 0
+/// is written.
+#[test]
+fn a_slow_at_zero_mib_is_refused_with_a_typed_reason() {
+    use super::super::pool::Order;
+    let zero = Order::JobSlow {
+        slice: "j.slice".into(),
+        mib: Some(0),
+    }
+    .order();
+    assert_eq!(zero.map_err(|e| e.kind()).err(), Some(villa::Kind::Invalid));
+    let (_, props) = Order::JobSlow {
+        slice: "j.slice".into(),
+        mib: Some(4000),
+    }
+    .order()
+    .expect("a slow above 0 is written");
+    assert!(
+        props.contains(&("MemoryHigh", "4000M".to_string())),
+        "{props:?}"
+    );
 }

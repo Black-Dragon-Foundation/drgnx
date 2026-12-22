@@ -186,6 +186,7 @@ impl<A: Api + Send + 'static> Guest<A> {
         let caller = Arc::new(RwLock::new(Caller {
             extension: extension.to_string(),
             origin: Origin::Extension(extension.to_string()),
+            host: crate::HostKind::Wasm,
         }));
         let handles = Arc::new(Mutex::new(HandleTable::new(limits.handles)));
         let unload = {

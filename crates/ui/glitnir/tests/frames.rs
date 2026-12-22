@@ -53,13 +53,13 @@ fn at(px: &[u32], body: Rect, x: i32, y: i32) -> u32 {
     px[(y * body.w + x) as usize]
 }
 
-/// An unfocused card's edge pixel in T: the `sh-card-ring` colour (premultiplied) source-over the card's surface.
+/// An unfocused card's edge pixel in T: the `sh-card-ring` colour (`to_argb` is premultiplied) source-over the card's surface.
 fn ring_on_panel(t: &Theme) -> u32 {
-    let ring = t.colour(Token::ShCardRing).to_argb();
-    let a = ring >> 24;
-    let premul = |sh: u32| ((((ring >> sh) & 0xff) * a + 127) / 255) << sh;
-    let ring = (a << 24) | premul(16) | premul(8) | premul(0);
-    glitnir::prim::over(t.colour(Token::Panel).to_argb(), ring, 255)
+    glitnir::prim::over(
+        t.colour(Token::Panel).to_argb(),
+        t.colour(Token::ShCardRing).to_argb(),
+        255,
+    )
 }
 
 #[test]

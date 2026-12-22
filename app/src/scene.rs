@@ -3,7 +3,7 @@
 //!
 //! A scene is the live window's picture: the same function draws it ([`App::scene_frame`], the documents' own frame, with
 //! the shipped chrome parts) and the same compose puts it in pixels (`glitnir::backing`), so a scene's side-by-side is a
-//! statement about the live window. The scenes are the three window scenes, one per theme.
+//! statement about the live window. The scenes are the window scene and the palette scene, one per theme.
 
 use crate::frame::App;
 use glitnir::backing::Backing;
@@ -16,12 +16,19 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-/// The scenes, each with the theme it shows.
-pub const SCENES: [(&str, &str); 3] = [
+/// The scenes, each with the theme it shows. A `window` scene is the editor with no project; a `palette` scene is the same
+/// window with the palette open over it and [`PALETTE_QUERY`] typed.
+pub const SCENES: [(&str, &str); 6] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
+    ("palette-dark", "dark"),
+    ("palette-light", "light"),
+    ("palette-hc", "high-contrast"),
 ];
+
+/// What a `palette` scene has typed in the palette's field.
+pub const PALETTE_QUERY: &str = "open";
 
 /// A scene's size in logical px.
 pub const SIZE: (i32, i32) = (1440, 900);
@@ -125,9 +132,34 @@ pub fn render(
         ..Scale::default()
     };
     let size = (Lp(SIZE.0 as f32).to_px(&s).0, Lp(SIZE.1 as f32).to_px(&s).0);
-    // the live window's frame function and compose: the editor with no project, its shipped chrome and the shipped fonts
-    let mut app = App::new(b)?;
+    // the live window's frame function and compose: the editor with no project, its shipped chrome and the shipped fonts,
+    // and a hub that is not there (the live editor of the same look dials one that is not there), so that the start page's
+    // hub line and the status bar's hub segment say what the live window says
+    let rt = saman::Executor::new(1)
+        .map_err(|e| villa::Error::internal("The scene's pool did not start.").with_source(e))?;
+    let pool = rt.handle();
+    let hub = erindi::Hub::open_at(
+        PathBuf::from("/nonexistent-drgnx-scene/hub.sock"),
+        erindi::Opts::default(),
+        &pool,
+    );
+    let mut app = App::with_hub(b, hub, pool)?;
+    // the link's first failure comes at once: wait for it (5 s at most), so that the frame holds the hub's state
+    let deadline = stund::Instant::now() + std::time::Duration::from_secs(5);
+    while app.hub_state().is_some_and(|s| s.failure().is_none()) && stund::Instant::now() < deadline
+    {
+        app.poll_hub(b)?;
+        stund::sleep_blocking(std::time::Duration::from_millis(10));
+    }
     app.add_window(WINDOW, SIZE, kvardi::snap::scale_120ths(f64::from(scale)));
+    if name.starts_with("palette") {
+        // the palette opens, its field takes the focus at the first frame, and the query is typed as the keys come
+        app.palette_open(WINDOW, crate::palette::Mode::Commands);
+        app.scene_frame(b, WINDOW, &theme)?;
+        for c in PALETTE_QUERY.chars() {
+            app.key(b, WINDOW, lykill::KeyEvent::ch(c));
+        }
+    }
     let commits = app.scene_frame(b, WINDOW, &theme)?;
     let layers: Vec<&Committed> = commits.iter().filter_map(|c| c.scene.as_deref()).collect();
     let mut backing = Backing::new(size.0, size.1);

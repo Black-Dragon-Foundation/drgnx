@@ -203,6 +203,51 @@ fn a_scenario_against_a_scripted_hub() {
     .unwrap();
 }
 
+const HANG_ROW: &str = r#"{"scenario": "slow/hang", "requires": ["v1"], "bound_s": 1, "doc": "a step that still waits when the row's bound ends"}
+{"do": "root"}
+{"do": "run", "bin": "/usr/bin/timeout", "args": ["25", "/usr/bin/tail", "-f", "/dev/null"], "expect_code": 0}
+"#;
+
+const AFTER_ROW: &str = r#"{"scenario": "slow/later", "requires": ["v1"], "doc": "a row after the one that hangs"}
+{"do": "root"}
+"#;
+
+// [B] the row watchdog end to end: a row whose step still waits when its bound ends is named with that step, and the
+// run ends there (exit 1), long before the step's own window
+#[test]
+fn a_row_past_its_bound_ends_the_run_with_its_named_fail() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = wrapper(b, dir.path());
+        let rows_dir = dir.path().join("hang");
+        rows(
+            b,
+            &rows_dir,
+            &[
+                ("slow/hang.jsonl", HANG_ROW),
+                ("slow/later.jsonl", AFTER_ROW),
+            ],
+        );
+        let began = stund::Instant::now();
+        let (out, code) = run(b, &hub, &rows_dir);
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("FAIL slow/hang: the row ran past its bound of 1 s")
+                && out.contains("in step 2 (run)"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("slow/later"),
+            "the run ends at the row: {out}"
+        );
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(20),
+            "the watchdog ends the run before the step's own end"
+        );
+    })
+    .unwrap();
+}
+
 const FILES_ROW: &str = r#"{"scenario": "ok/files-and-eof", "requires": ["v1"], "doc": "file globs and contains; send with eof"}
 {"do": "start", "hub": "h"}
 {"do": "write_file", "path": "$ROOT/x/a-1.txt", "text": "hello $PID(h)"}

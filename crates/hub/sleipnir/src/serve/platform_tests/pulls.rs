@@ -307,6 +307,7 @@ fn a_follower_waits_with_merge_waiting_while_a_writer_waits_for_its_shares_merge
             id: "l1".into(),
             source: None,
             good: true,
+            entries: 0,
         })
         .unwrap();
         reg.folder_event(b, &id, None, |_| Ev::WriterWaits).unwrap();
@@ -328,7 +329,7 @@ fn a_follower_waits_with_merge_waiting_while_a_writer_waits_for_its_shares_merge
         assert!(
             matches!(
                 frames.first(),
-                Some(Frame::Refuse { reason: Some(forseti::WaitReason::MergeWaiting { output }), .. })
+                Some(Frame::Refuse { reason: Some(forseti::WaitReason::MergeWaiting { output, .. }), .. })
                     if output == "target"
             ),
             "{frames:?}"
@@ -393,7 +394,7 @@ fn a_job_waits_for_its_shares_folder_that_settles_and_the_settles_end_says_so() 
         assert!(
             matches!(
                 frames.first(),
-                Some(Frame::Refuse { reason: Some(forseti::WaitReason::MergeWaiting { output }), .. })
+                Some(Frame::Refuse { reason: Some(forseti::WaitReason::MergeWaiting { output, .. }), .. })
                     if output == "target"
             ),
             "the job waits for the folder: {frames:?}"

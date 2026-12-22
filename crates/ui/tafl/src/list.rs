@@ -108,6 +108,17 @@ impl AnyList {
         l.position(k).map(|p| p + l.from)
     }
 
+    /// The collection's version now, read outside a formula.
+    pub fn version_now(self, e: &crate::engine::Engine) -> Version {
+        Version(e.core.lists.borrow()[self.r.aux as usize].version)
+    }
+
+    /// What a reader that saw version SEEN has to do to follow the collection now, read outside a formula: nothing, these
+    /// splices, or start over. It is what the agent API's subscription turns into a summary.
+    pub fn follow_now(self, e: &crate::engine::Engine, seen: Version) -> Follow {
+        e.core.lists.borrow()[self.r.aux as usize].follow(seen.0)
+    }
+
     /// The key of the item at ROW now, read outside a formula, when it is held (a list key's move).
     pub fn key_now(self, e: &crate::engine::Engine, row: usize) -> Option<Key> {
         let lists = e.core.lists.borrow();
@@ -158,7 +169,7 @@ pub(crate) struct ListData {
 }
 
 /// What a reader at version SEEN has to do to follow a collection.
-pub(crate) enum Follow {
+pub enum Follow {
     /// Nothing changed.
     Same,
     /// These splices, in order.

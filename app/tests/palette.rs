@@ -1,0 +1,208 @@
+//! The palette and quick open (`drgnx::palette`): one overlay document, in the commands' mode (`ctrl+shift+p`, `f1`) and in
+//! the files' mode (`ctrl+p`). With nothing typed the commands are the recent ones first (what ran since the editor
+//! started), then by name; a query filters natively (`ui.match`); Enter runs the selected row; a command that asks for a
+//! file lights the files; Esc closes.
+//! test-pattern: the `App` is made on a hub that is not there (as in `start.rs`); a frame is `App::scene_frame`, and a
+//! key is `App::key`, the step's own function. Files come from `App::palette_set_files` (the Explorer's listing needs the
+//! hub), the commands from the registry or `App::palette_set_commands`.
+
+use drgnx::frame::{App, Changed};
+use drgnx::palette::Mode;
+use drgnx::project::Recent;
+use drgnx::settings::Files;
+use lykill::{KeyCode, KeyEvent, Named};
+use std::path::Path;
+
+const W: u64 = 1;
+
+/// Each test is a sync body on the test's own thread, which holds the blocking token B (`saman::entry`), as the editor's
+/// UI thread does. The body ends with what it made, the app before its pool.
+macro_rules! tests {
+    ($(fn $name:ident($b:ident) $body:block)*) => {
+        $(
+            #[test]
+            fn $name() {
+                saman::entry(|$b: &saman::Blocking| {
+                    let made = $body;
+                    drop(made);
+                })
+                .unwrap();
+            }
+        )*
+    };
+}
+
+fn app_in(b: &saman::Blocking, rt: &saman::Executor, dir: &Path) -> App {
+    let files = Files::in_dir(dir);
+    let list = Recent::at(files.recent.clone());
+    list.remember(b, dir).unwrap();
+    let pool = rt.handle();
+    let hub = erindi::Hub::open_at(dir.join("none.sock"), erindi::Opts::default(), &pool);
+    let mut app = App::open(b, &files, hub, pool).unwrap();
+    app.add_window(W, (1440, 900), 120);
+    app.scene_frame(b, W, &mot::Theme::builtin()[0]).unwrap();
+    app
+}
+
+fn frame(b: &saman::Blocking, app: &mut App) {
+    app.scene_frame(b, W, &mot::Theme::builtin()[0]).unwrap();
+}
+
+fn ctrl_shift(c: char) -> KeyEvent {
+    KeyEvent {
+        key: KeyCode::Char(c),
+        ctrl: true,
+        alt: false,
+        shift: true,
+        sup: false,
+    }
+}
+
+fn named(n: Named) -> KeyEvent {
+    KeyEvent::plain(KeyCode::Named(n))
+}
+
+/// Type TEXT into the palette's field, one key at a time, with a frame between (the field is focused by a frame).
+fn type_text(b: &saman::Blocking, app: &mut App, text: &str) {
+    for c in text.chars() {
+        app.key(b, W, KeyEvent::ch(c));
+    }
+    frame(b, app);
+}
+
+tests! {
+fn with_nothing_typed_recent_first_then_by_name(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    app.key(b, W, ctrl_shift('p'));
+    frame(b, &mut app);
+    assert_eq!(app.palette_mode(W), Some(Mode::Commands));
+    let titles = |app: &mut App| -> Vec<String> { app.palette_rows().into_iter().map(|r| r.1).collect() };
+    // nothing ran yet: by name, as the registry has them (no case, no accent: the order of a menu)
+    let by_name = titles(&mut app);
+    let mut sorted = by_name.clone();
+    sorted.sort_by_key(|t| t.to_lowercase());
+    assert_eq!(by_name, sorted);
+    assert!(by_name.len() > 20, "the registry's commands are listed: {}", by_name.len());
+    // run one: its title is typed, Enter runs the first row
+    let (id, title) = app
+        .palette_rows()
+        .into_iter()
+        .find(|r| r.0 == "zoom.pane-reset")
+        .expect("the zoom command is in the palette");
+    type_text(b, &mut app, &title.to_lowercase());
+    assert_eq!(app.key(b, W, named(Named::Enter)), Changed::Redraw);
+    assert_eq!(app.palette_mode(W), None, "the palette stays open after a command ran");
+    // the next time it is the first row, and the rest keep their order by name
+    app.key(b, W, ctrl_shift('p'));
+    frame(b, &mut app);
+    let rows = app.palette_rows();
+    assert_eq!(rows[0].0, id);
+    let rest: Vec<String> = rows[1..].iter().map(|r| r.1.clone()).collect();
+    let mut sorted = rest.clone();
+    sorted.sort_by_key(|t| t.to_lowercase());
+    assert_eq!(rest, sorted);
+    (app, rt)
+}
+
+fn quick_open_is_the_palettes_files_mode(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = eitri::fs::canonicalize(b, dir.path()).unwrap();
+    eitri::fs::create_dir_all(b, root.join("src")).unwrap();
+    for f in ["src/main.rs", "README.md"] {
+        eitri::replace_file(b, &root.join(f), b"x").unwrap();
+    }
+    let mut app = app_in(b, &rt, &root);
+    app.key(b, W, KeyEvent::ctrl('p'));
+    assert_eq!(app.palette_mode(W), Some(Mode::Files));
+    app.palette_set_files(vec![root.join("src/main.rs"), root.join("README.md")]);
+    frame(b, &mut app);
+    let text = app.palette_text(W);
+    assert!(text.contains("main.rs") && text.contains("README.md"), "{text}");
+    // a query keeps the files whose name has its letters, in order
+    type_text(b, &mut app, "read");
+    let text = app.palette_text(W);
+    assert!(text.contains("README.md") && !text.contains("main.rs"), "{text}");
+    // Enter opens the file: its folder is the project
+    app.key(b, W, named(Named::Enter));
+    app.run_start(b).unwrap();
+    assert_eq!(app.palette_mode(W), None);
+    assert_eq!(app.project().unwrap().root(), root);
+    (app, rt)
+}
+
+fn a_command_asking_for_a_file_lights_every_visible_file(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    app.key(b, W, ctrl_shift('p'));
+    frame(b, &mut app);
+    // `file.open` has a required `path`: the palette closes and the files are asked for
+    let (_, title) = app
+        .palette_rows()
+        .into_iter()
+        .find(|r| r.0 == "file.open")
+        .expect("file.open is in the palette");
+    type_text(b, &mut app, &title.to_lowercase());
+    app.key(b, W, named(Named::Enter));
+    assert_eq!(app.palette_mode(W), None);
+    assert_eq!(app.picking().as_deref(), Some("File"));
+    (app, rt)
+}
+
+fn the_palette_filters_10k_commands_natively(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    app.key(b, W, ctrl_shift('p'));
+    app.palette_set_commands(
+        (0..10_000)
+            .map(|i| (format!("test.cmd-{i}"), format!("Command {i:05}"), String::new()))
+            .collect(),
+    );
+    frame(b, &mut app);
+    assert_eq!(app.palette_rows().len(), 10_000);
+    type_text(b, &mut app, "command 09999");
+    let text = app.palette_text(W);
+    assert!(text.contains("Command 09999"), "{text}");
+    assert!(!text.contains("Command 00001"), "{text}");
+    (app, rt)
+}
+
+fn escape_closes_the_palette_and_a_second_open_toggles_nothing_twice(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    app.key(b, W, named(Named::F(1)));
+    assert_eq!(app.palette_mode(W), Some(Mode::Commands));
+    // the same key again: still one palette
+    app.key(b, W, named(Named::F(1)));
+    assert_eq!(app.palette_mode(W), Some(Mode::Commands));
+    assert_eq!(app.key(b, W, named(Named::Escape)), Changed::Redraw);
+    assert_eq!(app.palette_mode(W), None);
+    (app, rt)
+}
+
+fn the_start_pages_all_commands_row_opens_the_palette(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    assert_eq!(app.press(W, "palette.open", None), Changed::Redraw);
+    assert_eq!(app.palette_mode(W), Some(Mode::Commands));
+    (app, rt)
+}
+
+fn digits_typed_in_the_palette_are_text_not_recent_project_keys(b) {
+    let rt = saman::Executor::new(1).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app_in(b, &rt, dir.path());
+    app.key(b, W, ctrl_shift('p'));
+    frame(b, &mut app);
+    type_text(b, &mut app, "1");
+    assert_eq!(app.run_start(b).unwrap(), Changed::Nothing);
+    assert!(app.project().is_none());
+    (app, rt)
+}
+}

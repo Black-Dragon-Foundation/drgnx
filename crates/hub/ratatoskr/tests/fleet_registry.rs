@@ -91,7 +91,7 @@ fn hub(b: &saman::Blocking, hub_boot: &str, images: Vec<String>) -> Hub {
     .expect("fleet.sh test puts sleipnir in the share");
     // the other files of the bundle's list (the hub copies none of a bundle that lacks one; these runs use none of them)
     let px = format!("drgnx-px-{}-linux-musl", std::env::consts::ARCH);
-    for name in ["drgnx-key", "drgnx-njosn", px.as_str()] {
+    for name in ["drgnx-key", "drgnx-njosn", "drgnx-view", px.as_str()] {
         eitri::replace_file(b, &bundles.join(name), b"unused").unwrap();
     }
     let (queue, events) = Queue::for_test(

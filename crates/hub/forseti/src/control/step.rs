@@ -412,7 +412,8 @@ impl Cx<'_> {
             if sum < lack || !n.slowed.is_empty() || room_state {
                 return false;
             }
-            let Some(r) = cands.iter().find(|r| !r.slowed) else {
+            // a job whose memory reads 0 (not read yet, or its cgroup gone) has no figure to slow it at
+            let Some(r) = cands.iter().find(|r| !r.slowed && r.current_mib > 0) else {
                 return false;
             };
             acts.push(Action::Slow {
@@ -680,7 +681,9 @@ impl Cx<'_> {
         }
     }
 
-    /// Slow the first job of the rank that is not slowed: `memory.high` at its `memory.current` of now, never lower.
+    /// Slow the first job of the rank that is not slowed: `memory.high` at its `memory.current` of now, never lower. A job
+    /// whose memory reads 0 (not read yet, or its cgroup gone) is no candidate: a limit of 0 would stop it, not slow it
+    /// (desktop, 2026-12-22: `MemoryHigh=0M` refused 102 times).
     fn slow_one(&self, n: &mut Ctl, acts: &mut Vec<Action>, reason: Reason) -> bool {
         let f = self.f;
         let skip: Vec<JobId> = n
@@ -690,7 +693,9 @@ impl Cx<'_> {
             .chain(f.running.iter().filter(|r| r.slowed).map(|r| r.job.clone()))
             .collect();
         let list = rank::order(f, &self.k, &skip, false);
-        let Some(r) = list.first() else { return false };
+        let Some(r) = list.iter().find(|r| r.current_mib > 0) else {
+            return false;
+        };
         acts.push(Action::Slow {
             job: r.job.clone(),
             memory_high_mib: r.current_mib,

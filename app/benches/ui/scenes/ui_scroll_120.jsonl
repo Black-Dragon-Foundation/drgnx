@@ -1,0 +1,5 @@
+# ui_scroll_120: 600 frames of the wheel over the Explorer of the 100k-file fixture (plan Task 18 and Task 19).
+{"cmd": "pointer", "pos": [200, 300]}
+{"wait_frames": 60}
+{"repeat": 600, "every_frames": 1, "do": [{"cmd": "axis", "source": "wheel", "v120": -120}]}
+{"wait_frames": 10}

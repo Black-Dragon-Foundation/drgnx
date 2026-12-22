@@ -52,6 +52,45 @@ fn drgnx_build_is_one_cargo_step_over_every_target() {
     assert_eq!(p.entry("nextest").unwrap().outputs_share, "compiled");
 }
 
+/// [D] pure (unit keys, batch 7): the build step and the run step of an output-keyed `nextest` stage are two scripts. The
+/// build step only builds the test programs (no test runs, no trace tables); the run step runs nextest from the binary
+/// list and the metadata that the preset's `executables` command writes, and builds nothing; the files it reads are the
+/// ones the preset's command writes.
+#[test]
+fn the_nextest_stage_has_a_build_step() {
+    let build = include_str!("../../test/jobs/nextest-build.sh");
+    let run = include_str!("../../test/jobs/nextest-run.sh");
+    assert!(build.contains("cargo test --no-run --workspace"), "{build}");
+    assert!(
+        !build.contains("nextest run"),
+        "the build step runs no test: {build}"
+    );
+    assert!(run.contains("--binaries-metadata"), "{run}");
+    assert!(run.contains("--cargo-metadata"), "{run}");
+    assert!(
+        !run.contains("--no-run") && !run.contains("cargo test"),
+        "the run step builds nothing: {run}"
+    );
+    assert!(!run.contains("--test-threads"), "{run}");
+    assert!(run.contains("test/packs/hub-grammars.sh"), "{run}");
+    // the lists it reads are the ones the cargo preset's `executables` command writes
+    let preset = vordr::preset::builtin("cargo").expect("the cargo preset");
+    let words = format!(
+        "{:?}",
+        preset.unit_keys.expect("its [unit-keys]").executables
+    );
+    for file in ["binaries.json", "cargo-metadata.json"] {
+        assert!(
+            words.contains(file),
+            "{file} is not written by the preset: {words}"
+        );
+        assert!(
+            run.contains(file),
+            "{file} is not read by the run step: {run}"
+        );
+    }
+}
+
 /// [D] pure (audit 2026-12-18, B6): a stage with `trace = true` writes the trace tables: its program is `nextest.sh`, which
 /// ends with `trace-tables.sh`. A stage without tables (the conformance shards: one `domr` process serves every group)
 /// never records, pays the tracer's cost and cannot be green.

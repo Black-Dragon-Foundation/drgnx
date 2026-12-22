@@ -26,6 +26,23 @@ parser = "exit"
 shape = "cache"
 pins = ["build.zig", "build.zig.zon", "**/build.zig.zon"]
 hosts = ["github.com:443", "codeload.github.com:443"]
+# the lines of a failed step that say the network failed it: `infra: network`, never a final red
+net-errors = [
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "ConnectionRefused",
+  "ConnectionTimedOut",
+  "NetworkUnreachable",
+  "TemporaryNameServerFailure",
+  "UnknownHostName",
+  "ConnectionResetByPeer",
+]
 steps = [["zig", "build", "--fetch", "--global-cache-dir", "{out}"]]
 use = { mode = "cow" }
 use-env = { ZIG_GLOBAL_CACHE_DIR = "{art}" }

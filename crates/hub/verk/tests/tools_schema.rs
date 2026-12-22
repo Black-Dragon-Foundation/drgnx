@@ -47,6 +47,7 @@ fn tool_names_are_the_lisp_names() {
             n.as_str(),
             "settings_get"
                 | "settings_change"
+                | "ui_call"
                 | "report_submit"
                 | "plan_read"
                 | "plan_write"
@@ -103,6 +104,8 @@ fn listing(mut all: Vec<Box<dyn Tool<Ctx>>>) -> Value {
 /// `search` took `path`: measured 20,259 (run h2-meas2), and the budget is that plus a margin of 141 bytes (0.7 %). The
 /// 18 alone stay at 10,676 (`code` is not among them). Task 4 folds the whole list into seven tools.
 const BUDGET_BYTES: usize = 20_400;
+/// `ui_call`, which every agent has (the editor's UI as typed objects: one tool, the command and its arguments).
+const BUDGET_UI: usize = 600; // 521 measured
 /// Re-measured 10,047 when `work_status` took its paging arguments (224 bytes over 9,823); raised by the whole list's
 /// growth, 124 bytes, when `work_status` named its counts and `report_edit` took `claim` (work tracking, Tasks 5 and 7);
 /// 10,489 when `report_edit` took `tool` and the sources the user's words (Tasks 16 and 17: 318 bytes, measured).
@@ -138,6 +141,7 @@ const _: () = assert!(
         + BUDGET_COMMENT
         + BUDGET_PROCEDURE
         + BUDGET_DEBUG
+        + BUDGET_UI
         <= 40_000
 );
 
@@ -267,6 +271,10 @@ fn the_tool_list_fits_the_budget() {
         procedure <= BUDGET_PROCEDURE,
         "procedure_get is {procedure} bytes, over {BUDGET_PROCEDURE}"
     );
+    let ui = json!({"tools": listing(verk::ui::tools())})
+        .to_string()
+        .len();
+    assert!(ui <= BUDGET_UI, "ui_call is {ui} bytes, over {BUDGET_UI}");
     assert!(
         ext <= BUDGET_EXTENSIONS,
         "extensions_suggest is {ext} bytes, over {BUDGET_EXTENSIONS}"
@@ -289,7 +297,7 @@ fn the_tool_list_fits_the_budget() {
         "tools/list is {bytes} bytes, over the {BUDGET_BYTES} budget: trim the descriptions"
     );
     // the 18 alone: what the list weighs without the job tools, part 1's three and extensions_suggest
-    let base = bytes16 - jobs - part1 - ext - huddle - comment - procedure - debug;
+    let base = bytes16 - jobs - part1 - ext - huddle - comment - procedure - debug - ui;
     annall::cli_err(&format!("the 18 alone: {base} bytes")).unwrap();
     assert!(
         base <= BUDGET_BYTES_16,

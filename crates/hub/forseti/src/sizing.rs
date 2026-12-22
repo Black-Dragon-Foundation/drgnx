@@ -9,7 +9,7 @@ use crate::control::Targets;
 
 /// The keys of the `jobs.sizing` table, as the user writes them (§5.9), besides `machine` (a table of a machine's own
 /// keys). The settings layer refuses any other key at set time with its name; the hub's decoder reads each of these.
-pub const SIZING_KEYS: [&str; 22] = [
+pub const SIZING_KEYS: [&str; 23] = [
     "warm-hits",
     "oom-rerun",
     "oom-rerun-max",
@@ -32,6 +32,7 @@ pub const SIZING_KEYS: [&str; 22] = [
     "head-wait-windows",
     "owed-share",
     "freeze-max",
+    "merge",
 ];
 
 /// What an `oom` end does (`oom-rerun`).
@@ -98,6 +99,9 @@ pub struct SizingSettings {
     pub owed_share: f64,
     /// A job frozen longer than this, seconds, gets the one-job kill and a rerun (`freeze-max`).
     pub freeze_max_s: u64,
+    /// The output pool's settle scheduler: its IO targets, its budget and its stack bound (`merge`, docs/develop/
+    /// sleipnir.md "The settle scheduler").
+    pub merge: crate::settle::Table,
 }
 
 impl Default for SizingSettings {
@@ -125,6 +129,7 @@ impl Default for SizingSettings {
             head_wait_windows: 3,
             owed_share: 1.0,
             freeze_max_s: 600,
+            merge: crate::settle::Table::default(),
         }
     }
 }
@@ -210,6 +215,8 @@ impl SizingSettings {
         // share of the growth to come kept back, a shorter freeze before the one-job kill, a later near end, a larger cache
         // margin and a shorter wait of the head
         take("control", repo.control == self.control, &mut |_| {});
+        // the settle scheduler's disk budget and stack bound are the machine's own, as the controller's targets
+        take("merge", repo.merge == self.merge, &mut |_| {});
         let (share, freeze_max) = (repo.owed_share, repo.freeze_max_s);
         take("owed-share", share >= self.owed_share, &mut |o| {
             o.owed_share = share

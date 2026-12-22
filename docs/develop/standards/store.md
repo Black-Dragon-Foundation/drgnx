@@ -46,8 +46,8 @@ a module from naming another store's file, so a writer module has no connection 
 
 They are enforced by `cargo xtask standards` (`xtask/src/standards/state.rs` and `stores.rs`), on a crate marked `state`
 in `[crates]`; for the others the findings are listed with a count until their plan's batch fixes them. Test code (a
-`tests/` file, a `#[cfg(test)]` module, a `#[test]` function) is scanned for `no-sqlite-open` only; the other three
-rules skip it. A test opens a file through urdr: `open_readonly` to read, `open_fixture` to seed a file or to change a
+`tests/` file, a `#[cfg(test)]` module, a `#[test]` function) is scanned for `no-sqlite-open` and `reopen-without-end`
+(which reads only test code); the other rules skip it. A test opens a file through urdr: `open_readonly` to read, `open_fixture` to seed a file or to change a
 made store the way an outside writer would, `open_memory` for a database with no file, `open_scratch` for a shipped
 file. The test code of the owner crate is not scanned.
 
@@ -58,6 +58,7 @@ file. The test code of the owner crate is not scanned.
 | `raw-graph-write` | `entity::create`, `update`, `retire`, `link::add`, `retire` or an `EntityNew` outside `[raw_graph]` |
 | `no-sqlite-open` | `Connection::open`, `open_with_flags` or `open_in_memory` (from `rusqlite` or `urdr`) outside the owner's crate (the `store` row's `owner`): a store is opened through urdr's `open_store` and `open_readonly` (`open_store` is the schema manager's door, below) |
 | `no-checkpoint-outside-sync` | a SQL text with `pragma wal_checkpoint` outside `urdr/src/sync.rs` (non-test code): a store's log is copied back only by its sync thread, through `urdr::sync::checkpoint` |
+| `reopen-without-end` | test code (outside the owner's crate) that opens a store again on the same arguments with no end between (`xtask/src/standards/reopen.rs`): an open is `CoordDb::spawn`, `spawn_with`, `Door::in_dir`, urdr's `Writer::spawn`, `Store::spawn…`, `open_owned`, or a helper of the file that opens and does not end; an end is a call of `end`, `shutdown`, `close` or an `end_…` function or method, or of a helper of the file that ends. Enforced in every crate, marked `state` or not. A lease refuses a second open and a drop on a runtime frees the lease later, so a restart is an end, then an open (the hub ends its own stores with its tree) |
 
 ## One checkpoint policy
 

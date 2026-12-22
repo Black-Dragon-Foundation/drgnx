@@ -5,7 +5,7 @@ use crate::cell::Value;
 use crate::engine::Engine;
 use crate::model::{Dyn, Model, ModelRef, Obj};
 use crate::propagate::{ALL, OBJECT};
-use crate::slab::{SlabId, StateNode};
+use crate::slab::{ObjectNode, SlabId};
 
 /// The read context: exists only while the engine runs a formula. Every read through it is recorded as an edge.
 pub struct Rd<'e> {
@@ -61,7 +61,7 @@ impl Wr<'_> {
     /// A new model object holding V.
     pub fn insert<T: Model>(&mut self, v: T) -> Obj<T> {
         let core = &self.e.core;
-        let cell = core.alloc(core.model_slab.get(), Box::new(StateNode(v)), OBJECT, 0);
+        let cell = core.alloc(core.model_slab.get(), Box::new(ObjectNode(v)), OBJECT, 0);
         Obj::from_ref(ModelRef { cell, aux: 0 })
     }
 
@@ -70,7 +70,7 @@ impl Wr<'_> {
     pub fn insert_in<T: Model>(&mut self, s: SlabId, v: T) -> Obj<T> {
         let core = &self.e.core;
         let slab = core.slab_idx(s);
-        let cell = core.alloc(slab, Box::new(StateNode(v)), OBJECT, 0);
+        let cell = core.alloc(slab, Box::new(ObjectNode(v)), OBJECT, 0);
         Obj::from_ref(ModelRef { cell, aux: 0 })
     }
 }

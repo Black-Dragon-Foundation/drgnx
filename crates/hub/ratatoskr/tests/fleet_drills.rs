@@ -50,7 +50,7 @@ const WAIT: u64 = 150;
 
 /// The machine the rows' runners report to admission: idle, with room, on mains power (the host's power supplies may
 /// show a battery, which a `workstation` runner would refuse jobs on).
-const QUIET_MACHINE: &str = r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+const QUIET_MACHINE: &str = r#"{
 "disk_free_gb": 100, "disk_total_gb": 200, "mem_available_mib": 8192, "on_ac": true}"#;
 
 /// A job's log of several 1 MiB chunks, then `parked`, then it waits for the row (a FIFO), then `released`.

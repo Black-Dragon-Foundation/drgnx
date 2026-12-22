@@ -166,6 +166,70 @@ interface views {
   projection: func(view: u64, start: u32, end: u32) -> result<string, error>;
 }
 
+/// The UI (mynd): models an extension makes and patches, documents it shows, and the text of a pane. There is no row
+/// type: a list on screen is a document over models. A component's calls are applied at the next frame, a script's at
+/// once.
+interface ui {
+  use types.{error};
+
+  /// What one field of a model holds.
+  enum field-kind {
+    %string,
+    number,
+    %bool,
+  }
+
+  /// One field of a model type.
+  record field-def {
+    name: string,
+    kind: field-kind,
+  }
+
+  /// A value: a field's, or an argument of a document.
+  variant value {
+    text(string),
+    number(f64),
+    flag(bool),
+  }
+
+  /// One field set to a value.
+  record field-set {
+    name: string,
+    value: value,
+  }
+
+  /// A change to a model.
+  variant model-op {
+    /// set one field
+    set(field-set),
+    /// put every field back to the type's first value
+    reset,
+  }
+
+  /// Where a shown document goes.
+  enum placement-intent {
+    /// beside the focused pane
+    beside,
+    /// in the focused pane's place
+    replace,
+    /// in a window of its own
+    window,
+  }
+
+  /// An object of a registered model type. All the ops of one `patch` are one version.
+  resource model {
+    constructor(type-name: string);
+    patch: func(ops: list<model-op>) -> result<_, error>;
+  }
+
+  /// Declare a model type: its name and its fields. A name is the extension's own: another extension's cannot be used.
+  register-type: func(name: string, fields: list<field-def>) -> result<_, error>;
+  /// Show a document with arguments; the result is the pane's number.
+  show: func(document: string, args: list<value>, placement: placement-intent) -> result<u64, error>;
+  /// The text of the rows START to END of a pane (marks, as the agent API's `ui.read` gives them).
+  read: func(pane: u64, start: u32, end: u32) -> result<string, error>;
+}
+
 interface entry {
   use types.{error};
 
@@ -198,5 +262,6 @@ world extension {
   import notices;
   import buffers;
   import views;
+  import ui;
   export entry;
 }

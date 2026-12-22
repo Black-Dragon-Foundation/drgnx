@@ -179,6 +179,7 @@ eitri = { path = "crates/hub/eitri", version = "0.1.0" }
 draugr = { path = "crates/hub/draugr", version = "0.1.0" }
 bod = { path = "crates/std/bod", version = "0.1.0" }
 kvardi = { path = "crates/std/kvardi", version = "0.1.0" }
+styri = { path = "crates/std/styri", version = "0.1.0" }
 mal = { path = "crates/ext/mal", version = "0.1.0" }
 mal-gen = { path = "crates/ext/mal-gen", version = "0.1.0" }
 # the commands registry's link-time registration (bod's `command!`)

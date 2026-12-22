@@ -209,8 +209,8 @@ your own project-local file instead. See [settings](docs/guide/settings.md) and 
 
 The text core (edit history, documents and multi-writer edit streams), the native window with its text stack, and the
 Living Document UI on top of them. The guide already has pages for the parts of the window that are taking shape:
-[projects](docs/guide/projects.md), [zoom](docs/guide/zoom.md), [folding](docs/guide/folding.md) and [customising
-the window](docs/guide/customising.md). These describe the design. They do not mean that you can use the editor today.
+[projects](docs/guide/projects.md), [the palette](docs/guide/palette.md), [zoom](docs/guide/zoom.md),
+[folding](docs/guide/folding.md) and [customising the window](docs/guide/customising.md). These describe the design. They do not mean that you can use the editor today.
 
 ## Architecture
 
@@ -337,6 +337,7 @@ All crate names are Old Norse, in ASCII and lower case. This table lists the mai
 | `spurn` | Prompts: one non-blocking ask API |
 | `tidindi` | Notices: one list of what wants attention |
 | `kvardi` | Scale and zoom: logical and physical units and four zoom levels |
+| `styri` | Control loops: a pure step, a decision with its reason, a band with two levels |
 | `mot` | The UI kit's token table: colours and metrics as tokens, and a live theme switch |
 | `raun` | The test harness: a sandbox with a temporary home folder and a virtual clock |
 | `vag` | Measures the editor against its resource budgets |

@@ -44,7 +44,8 @@ fn a_paused_job_is_never_the_head_and_the_next_one_is() {
                 .iter()
                 .map(|l| (l.job.as_str(), l.total, l.head.as_deref(), l.head_need_mib))
                 .collect();
-            assert_eq!(seen, [("xf", 1, Some("xf"), Some(512))], "{lines:?}");
+            // no machine refused xf for room, so the head has no room figure of its own
+            assert_eq!(seen, [("xf", 1, Some("xf"), None)], "{lines:?}");
         })
     })
     .unwrap();

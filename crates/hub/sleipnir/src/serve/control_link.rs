@@ -29,6 +29,7 @@ use crate::proto::{Frame, JobRef};
 const EPOCH_FILE: &str = "state-epoch";
 
 /// The kernel's window of a pressure trigger, µs ([`crate::linux::probe::PSI_WINDOW_US`]).
+// fixed: unit — the look's window (`forseti::control::WINDOW_MS`) in µs
 const WINDOW_US: f64 = (WINDOW_MS * 1000) as f64;
 
 /// The stall of a trigger for a target of PCT percent of a window, µs (at least 1 ms).
@@ -788,6 +789,8 @@ impl<W: Write + 'static> Serve<W> {
             on_battery: !m.on_ac,
             disk,
         });
+        // a disk pass that waits for a quiet disk hears the window (its pace's event)
+        self.pace_looked(fresh);
         // a change of the mode (a person came or left) acts on no job: its own event; else a window or a plain read
         let mode = self.presence.mode();
         let was = self.link.mode.replace(mode);

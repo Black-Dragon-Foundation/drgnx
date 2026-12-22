@@ -687,7 +687,7 @@ mod guard {
             &mut guard::Means {
                 b,
                 df: &mut || Ok(low()),
-                io_full10: &mut || 0.0,
+                look: &mut |_| None,
                 policy: &policy(),
                 log: &mut |_| {},
             },

@@ -1,0 +1,112 @@
+//! Unit keys: the stage keys `keys`, `build`, `view-extra`, `view-extra-all` and `view-git`, and what the pack reader
+//! refuses on a stage of each kind.
+
+use super::*;
+
+fn pack(stage_extra: &str, tail: &str) -> String {
+    format!(
+        "jobs = 2\nproject = \"p\"\n\n[[stage]]\nname = \"s\"\nhost = true\nrun = [\"true\"]\n{stage_extra}\n{tail}"
+    )
+}
+
+/// A stage that is output-keyed and complete: the other tests add one refused key to it.
+fn output(extra: &str) -> String {
+    pack(
+        &format!("preset = \"cargo\"\nkeys = \"output\"\nbuild = [\"true\"]\n{extra}"),
+        "",
+    )
+}
+
+// [D] pure: an output-keyed stage with its build and its preset loads, and its keys are in its entry
+#[test]
+fn an_output_stage_loads_with_its_view_keys() {
+    let text = output(
+        "view-extra = { xtask = [\".\"] }\nview-extra-all = [\"docs\"]\nview-git = [\"xtask\"]",
+    );
+    let p = load(&text, "jobs.toml").unwrap_or_else(|e| panic!("{e:?}"));
+    let e = p.entry("s").expect("the stage");
+    assert_eq!(e.raw.get("keys"), Some(&Canon::Str("output".into())));
+    assert!(e.raw.get("view-extra").is_some());
+}
+
+// [D] pure: each declared key, `max-age` and `trace` has no use on an output-keyed stage; each refusal names the key
+#[test]
+fn an_output_stage_refuses_declared_keys() {
+    for line in [
+        "key-paths = { x = [\"a\"] }",
+        "key-whole-tree = [\"x\"]",
+        "key-ignore = [\"docs/**\"]",
+        "inputs = [\"src/**\"]",
+        "key-extra-deps = [[\"a\", \"b\"]]",
+        "key-extra-files = [\"a\"]",
+        "key-global-dirs = [\"a\"]",
+        "trace = true",
+    ] {
+        let key = line.split(' ').next().expect("a key");
+        let e = lint(&output(line), "jobs.toml");
+        assert!(
+            e.iter()
+                .any(|x| x.msg.contains(&format!("`{key}`"))
+                    && x.msg.contains("`keys = \"output\"`")),
+            "{line}: {e:?}"
+        );
+    }
+    let gate = pack(
+        "preset = \"cargo\"\nkeys = \"output\"\nbuild = [\"true\"]",
+        "[gate]\nstages = [\"s\"]\nmax-age = { s = \"24h\" }\n",
+    );
+    let e = lint(&gate, "jobs.toml");
+    assert!(
+        e.iter()
+            .any(|x| x.msg.contains("`max-age` of `s`") && x.msg.contains("`keys = \"output\"`")),
+        "{e:?}"
+    );
+}
+
+// [D] pure: an output-keyed stage needs a `build` and a preset with a `[unit-keys]` table; `keys` has two values
+#[test]
+fn an_output_stage_needs_a_build_and_a_preset_with_unit_keys() {
+    let no_build = pack("preset = \"cargo\"\nkeys = \"output\"", "");
+    let no_preset = pack("keys = \"output\"\nbuild = [\"true\"]", "");
+    let plain = pack(
+        "preset = \"plain\"\nkeys = \"output\"\nbuild = [\"true\"]",
+        "",
+    );
+    let word = pack(
+        "preset = \"cargo\"\nkeys = \"exact\"\nbuild = [\"true\"]",
+        "",
+    );
+    for (what, text, needle) in [
+        ("no build", no_build, "needs a `build`"),
+        ("no preset", no_preset, "`[unit-keys]`"),
+        ("a preset without the table", plain, "`[unit-keys]`"),
+        ("another word", word, "\"declared\" or \"output\""),
+    ] {
+        let e = lint(&text, "jobs.toml");
+        assert!(e.iter().any(|x| x.msg.contains(needle)), "{what}: {e:?}");
+    }
+}
+
+// [D] pure: the view keys mean nothing on a stage whose keys are declared (the default); each refusal names the key and
+// says to set `keys = "output"`
+#[test]
+fn a_declared_stage_refuses_view_keys() {
+    for line in [
+        "view-extra = { x = [\"a\"] }",
+        "view-extra-all = [\"a\"]",
+        "view-git = [\"x\"]",
+        "build = [\"true\"]",
+    ] {
+        let key = line.split(' ').next().expect("a key");
+        for keys in ["", "keys = \"declared\"\n"] {
+            let e = lint(&pack(&format!("{keys}{line}"), ""), "jobs.toml");
+            assert!(
+                e.iter().any(|x| x.msg.contains(&format!("`{key}`"))
+                    && x.msg.contains("`keys = \"output\"`")),
+                "{keys}{line}: {e:?}"
+            );
+        }
+    }
+    let plain = lint(&pack("keys = \"declared\"", ""), "jobs.toml");
+    assert!(plain.is_empty(), "{plain:?}");
+}

@@ -7,6 +7,20 @@ shape = "cache"
 pins = ["**/*.csproj", "**/packages.lock.json", "Directory.Packages.props"]
 config = ["nuget.config", "NuGet.Config", "global.json"]
 hosts = ["api.nuget.org:443"]
+# the lines of a failed step that say the network failed it: `infra: network`, never a final red
+net-errors = [
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "Unable to load the service index",
+  "The SSL connection could not be established",
+  "A connection attempt failed",
+]
 steps = [["sh", "-c", 'for p in $(find . -name "*.csproj"); do dotnet restore --locked-mode --packages "$0" "$p" || exit 1; done', "{out}"]]
 use = { mode = "cow" }
 use-env = { NUGET_PACKAGES = "{art}", DOTNET_CLI_TELEMETRY_OPTOUT = "1" }

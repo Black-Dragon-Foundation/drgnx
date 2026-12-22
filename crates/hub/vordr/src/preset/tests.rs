@@ -513,6 +513,31 @@ fn the_builtin_presets_that_fetch_say_how() {
     }
 }
 
+/// [D] pure (the manager, 2026-12-22: a red fetch is final for its key, so a network fault must say so): every built-in
+/// preset that fetches names the lines its tool writes when the network failed it (`files`: the runner's own download),
+/// and git's name a host that does not resolve
+#[test]
+fn every_fetching_preset_names_its_network_lines() {
+    let fetching = [
+        "cargo", "go", "python", "git", "files", "npm", "pnpm", "yarn", "dotnet", "maven",
+        "gradle", "zig",
+    ];
+    for n in fetching {
+        let f = builtin(n).unwrap().fetch.unwrap();
+        assert!(!f.net_errors.is_empty(), "{n}: no net-errors");
+        assert!(
+            f.net_errors.iter().all(|p| !p.trim().is_empty()),
+            "{n}: an empty pattern matches every line"
+        );
+    }
+    let git = builtin("git").unwrap().fetch.unwrap();
+    assert!(
+        git.net_errors.iter().any(|p| p == "Could not resolve host"),
+        "{:?}",
+        git.net_errors
+    );
+}
+
 /// [D] pure: the cargo unpack gives every vendored file and folder one fixed time, after the checksum files are written.
 /// A copy made again (a new copy of the same key) then has the same times as the last one: a build script that watches a
 /// folder (`rerun-if-changed=src/portable`) saw the unpack's own time as a change, and the crates after it compiled again
@@ -631,4 +656,55 @@ fn trim_prune_names_the_list_the_key_and_the_folders() {
     )
     .unwrap();
     assert_eq!(canon(&plain), canon(&none));
+}
+
+// [D] pure: the cargo preset names its output-key facts: the listing command, the stage files, the hook for both target
+// architectures and the listing argument
+#[test]
+fn the_cargo_preset_has_unit_keys() {
+    let p = builtin("cargo").expect("the cargo preset parses");
+    let keys = p.unit_keys.expect("the cargo preset has `[unit-keys]`");
+    assert!(
+        keys.executables.iter().any(|w| w.contains("nextest list")),
+        "{:?}",
+        keys.executables
+    );
+    for f in [
+        ".config/nextest.toml",
+        ".cargo/config.toml",
+        "rust-toolchain.toml",
+    ] {
+        assert!(keys.stage_files.iter().any(|x| x == f), "{f}");
+    }
+    let ViewHook::Env(env) = &keys.view_hook;
+    assert_eq!(
+        env.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["aarch64", "x86_64"]
+    );
+    assert_eq!(keys.view_skip_args, ["--list"]);
+}
+
+// [D] pure: a `[unit-keys]` table needs its listing command and its hook (with a variable for one architecture at least),
+// and names no other key
+#[test]
+fn a_unit_keys_table_needs_its_keys() {
+    let good = "executables = [\"x\"]\nstage-files = [\"a\"]\nview-hook = { env = { x86_64 = \"V\" } }\nview-skip-args = [\"--list\"]\n";
+    let table = |body: &str| format!("[unit-keys]\n{body}");
+    let ok = parse(&table(good), "p.toml", "p").expect("a complete table parses");
+    assert_eq!(ok.unit_keys.expect("the table").executables, ["x"]);
+    for bad in [
+        good.replace("executables = [\"x\"]\n", ""),
+        good.replace("view-hook = { env = { x86_64 = \"V\" } }\n", ""),
+        good.replace(
+            "view-hook = { env = { x86_64 = \"V\" } }",
+            "view-hook = { env = {} }",
+        ),
+        good.replace(
+            "view-hook = { env = { x86_64 = \"V\" } }",
+            "view-hook = { other = 1 }",
+        ),
+        format!("{good}extra = 1\n"),
+    ] {
+        assert!(parse(&table(&bad), "p.toml", "p").is_err(), "{bad}");
+    }
 }

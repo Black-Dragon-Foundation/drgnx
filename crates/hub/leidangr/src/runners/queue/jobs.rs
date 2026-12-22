@@ -277,7 +277,7 @@ impl Queue {
                     expected_s: room.expected_s,
                     need_mib: room.reserve_mib,
                     cores: room.cores,
-                    warm: false,
+                    in_place: false,
                 },
             );
         }

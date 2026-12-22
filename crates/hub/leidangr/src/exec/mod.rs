@@ -379,6 +379,9 @@ pub struct Hooks {
     /// only: the hub has the one path.
     #[cfg(any(test, feature = "test-support"))]
     pub platform: Option<crate::runners::here::Platforms>,
+    /// The probe of that local runner's `serve` (the hub's `__test_runner_line`). Test builds only.
+    #[cfg(any(test, feature = "test-support"))]
+    pub runner_probe: Arc<crate::runners::here::Probe>,
     /// Unit tests: a session's job runs as the user's do (they have no sandbox helper).
     #[cfg(any(test, feature = "test-support"))]
     pub plain_sessions: bool,
@@ -495,6 +498,8 @@ impl Default for Hooks {
             // double of the OS, with podman
             #[cfg(any(test, feature = "test-support"))]
             platform: Some(fake_platform(&["podman"])),
+            #[cfg(any(test, feature = "test-support"))]
+            runner_probe: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             plain_sessions: false,
             #[cfg(any(test, feature = "test-support"))]
@@ -1160,6 +1165,8 @@ impl Runner {
                     bundles: hooks.bundles.clone(),
                     #[cfg(any(test, feature = "test-support"))]
                     platform: hooks.platform.clone(),
+                    #[cfg(any(test, feature = "test-support"))]
+                    probe: hooks.runner_probe.clone(),
                 },
             ) {
                 tracing::warn!("runners: this machine is not a runner: {e}");
@@ -1630,6 +1637,22 @@ impl Runner {
             self.gate_waited.notify_one();
         }
         busy
+    }
+
+    /// test-hooks (the hub's `__test_runner_line`): TEXT written as a line by a thread that the in-process local runner's
+    /// `serve` started, and awaited; false when no `serve` runs on a double of the OS.
+    #[cfg(all(feature = "test-hooks", feature = "test-support"))]
+    pub async fn line_from_local_runner(&self, text: &str) -> bool {
+        match self.inner.get() {
+            Some(inner) => inner.hooks.runner_probe.line(text).await,
+            None => false,
+        }
+    }
+
+    /// See above: a build with no double of the OS runs no `serve` in the hub's process.
+    #[cfg(all(feature = "test-hooks", not(feature = "test-support")))]
+    pub async fn line_from_local_runner(&self, _text: &str) -> bool {
+        false
     }
 
     /// test-hooks: returns once a merge gate has found a run in a tree with no result yet (at once if one already

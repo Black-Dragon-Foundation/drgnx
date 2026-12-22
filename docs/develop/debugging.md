@@ -705,15 +705,16 @@ Under macOS's Seatbelt a session's adapter and program may use only the loopback
 session gets a block of ports and its launch configuration becomes an attach the hub sets up
 (`stofn/src/ports.rs`, `debug/blocked.rs`):
 
-- **The block** (`ports::Blocks`): 8 ports cut from 47000–48999, below macOS's ephemeral range (49152), so the system
-  never hands one out for an outgoing connection. A block is claimed machine-wide: an exclusive `flock` on
+- **The block** (`ports::Blocks`): 8 ports cut from 28000–29999, below macOS's ephemeral range (49152) and Linux's default
+  one (32768), so the system never hands one out for an outgoing connection or a `bind(0)` (a claimed port is free but
+  not held until the session's own program binds it); not 30000–32767, the Kubernetes NodePort default range. A block is claimed machine-wide: an exclusive `flock` on
   `block-FIRST` in `/private/tmp/drgnx-debug-ports/` (`/tmp/…` on Linux; made 1777, each file 0666, so every hub on
   the machine, another account's or a test hub, sees it; an existing directory that is not sticky is refused, since
   a held lock file could be deleted and its name locked again). The lock is held for the session's life and goes
   with the process. A child forked by another thread shares the locked file until it execs, so the block's drop
   unlocks it (`LOCK_UN`, which frees it for every copy) before closing: a block is free as soon as its session lets it
   go. Under it each port is bound once on 127.0.0.1, ::1 and 0.0.0.0 and let go; a block locked
-  elsewhere or with a port another process holds is passed over (the macOS runner had 47610 taken now and then), and
+  elsewhere or with a port another process holds is passed over (the macOS runner had a port of the earlier range taken now and then), and
   when none is free the session is refused, naming the range. The block goes back when the session's launcher is
   dropped. Linux's reduced tier has no loopback flag, so no blocks.
 - **Whose listener:** the probe and the adapter's own bind are apart, so before the hub connects to a block port, or

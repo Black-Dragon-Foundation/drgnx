@@ -374,13 +374,43 @@ impl PartDir {
                 self.key.0, hashed.digest
             )));
         }
-        // each file is a link of its blob from here on: a failure leaves the artifact as it is (whole, not shared)
-        if let Err(e) = blobs::share(b, reg.root(), &self.part, &hashed) {
+        // each file is a link of its blob from here on, and the data of each new blob is on disk (its own pages only): a
+        // failure leaves the artifact as it is (whole, not shared), and then every file's data is flushed here
+        let lap = stund::Lap::start();
+        let shared = blobs::share(b, reg.root(), &self.part, &hashed);
+        let share_s = lap.secs();
+        if let Err(e) = &shared {
             tracing::warn!(error = %e, "the artifact store: the files were not all shared with the blob store");
+            for (_, path, e) in entries(b, &self.part)? {
+                if matches!(e, Entry::File { .. }) {
+                    blobs::flush(b, &path)?;
+                }
+            }
         }
-        // the files and the blobs are made durable in this one step, not by two directory syncs a file (a fetch of 40,934
-        // files took ten minutes: proof ipf9); the rename of the folder then makes the artifact appear whole
-        eitri::sync_fs(b, &self.part).map_err(|e| io_err("syncing", &self.part, e.into()))?;
+        // the renames (the blobs', the links', the folders') are made durable in one commit of their directories, not by
+        // two directory syncs a file (a fetch of 40,934 files took ten minutes: proof ipf9) and never by a `syncfs`, whose
+        // time follows every other job's dirty pages (c53: 44 to 201 s for one commit under a build's writes); the rename
+        // of the folder then makes the artifact appear whole
+        let mut dirs = vec![reg.root().join(blobs::DIR), self.part.clone()];
+        dirs.extend(
+            entries(b, &self.part)?
+                .into_iter()
+                .filter(|(_, _, e)| matches!(e, Entry::Dir))
+                .map(|(_, p, _)| p),
+        );
+        let lap = stund::Lap::start();
+        let way = eitri::commit_metadata(b, &dirs)
+            .map_err(|e| io_err("committing", &self.part, e.into()))?;
+        // the commit's two waits, for the time under another job's writes (the manager's measure, 2026-12-22)
+        annall::eline!(
+            "the artifact store: {}: {} new blob(s) flushed and {} linked in {share_s:.3} s, {} directories committed \
+             ({way:?}) in {:.3} s",
+            self.key.0,
+            shared.as_ref().map_or(0, |s| s.stored),
+            shared.as_ref().map_or(0, |s| s.linked),
+            dirs.len(),
+            lap.secs()
+        );
         #[cfg(test)]
         self.crash_if(CrashPoint::AfterShare)?;
         // R1 and R3: the claim on the part (its inode moves with the rename, so it then holds the committed folder: a
@@ -699,6 +729,51 @@ mod tests {
             // the register's own writes and the folder's rename sync a few directories, whatever the files
             assert!(big <= small + 1, "5 files: {small} syncs, 60 files: {big}");
             assert!(big < 10, "{big} directory syncs for one commit");
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (c53, 2026-12-22: a commit took 44 to 201 s under another job's writes, in one `syncfs` that wrote
+    // that job's dirty pages too): a commit flushes the data of each file that became a new blob and commits its
+    // renames, and never syncs the whole file system; a part whose files all have blobs already flushes no data
+    #[test]
+    fn a_commit_flushes_its_own_new_files_and_syncs_no_file_system() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let mut reg = crate::sync::register::Register::open(b, t.path()).unwrap();
+            let mut commit = |k: char| {
+                let part = store
+                    .begin(b, "p", Variant::Gate, "fetch", &key(k))
+                    .unwrap()
+                    .part()
+                    .unwrap();
+                eitri::fs::create_dir_all(b, part.path().join("d")).unwrap();
+                for i in 0..3 {
+                    eitri::fs::write(b, part.path().join(format!("d/f{i}")), format!("f{i}"))
+                        .unwrap();
+                }
+                let before = (
+                    eitri::fs_syncs(),
+                    eitri::data_syncs(),
+                    eitri::metadata_commits(),
+                );
+                part.commit(b, &mut reg, 5).unwrap();
+                (
+                    eitri::fs_syncs() - before.0,
+                    eitri::data_syncs() - before.1,
+                    eitri::metadata_commits() - before.2,
+                )
+            };
+            let (fs, data, commits) = commit('a');
+            assert_eq!((fs, data), (0, 3), "no syncfs; the data of the 3 new blobs");
+            assert!(commits >= 1, "the renames are committed");
+            let (fs, data, _) = commit('b');
+            assert_eq!(
+                (fs, data),
+                (0, 0),
+                "files that are links of blobs flush nothing"
+            );
         })
         .unwrap();
     }

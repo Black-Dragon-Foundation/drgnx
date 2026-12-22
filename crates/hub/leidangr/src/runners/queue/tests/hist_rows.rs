@@ -34,7 +34,7 @@ fn a_warm_start_with_no_output_folder_leaves_a_cold_row() {
         }
         spec.derived.outputs_mode = mode;
         let result = json!({
-            "verdict": "Pass", "wall_s": 12.0, "cpu_s": 3.0, "mem_peak_mib": 144, "warm": true,
+            "verdict": "Pass", "wall_s": 12.0, "cpu_s": 3.0, "mem_peak_mib": 144, "in_place": true,
             "grant": {"cores": 4, "mem_cap_mib": 4167, "reserve_mib": 1000},
         });
         super::super::hist_row(&spec, "m", &result, 1000)

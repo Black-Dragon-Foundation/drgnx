@@ -15,10 +15,12 @@ pub enum Role {
     Heading,
     Caption,
     Title,
+    /// A page's title (the look's page `h1`: 20 px, weight 650): the start page's name.
+    Display,
 }
 
 impl Role {
-    pub const ALL: [Role; 8] = [
+    pub const ALL: [Role; 9] = [
         Role::Ui,
         Role::UiStrong,
         Role::UiItalic,
@@ -27,6 +29,7 @@ impl Role {
         Role::Heading,
         Role::Caption,
         Role::Title,
+        Role::Display,
     ];
 
     /// The role's name in a setting key (`font.<name>.family`).
@@ -40,6 +43,7 @@ impl Role {
             Role::Heading => "heading",
             Role::Caption => "caption",
             Role::Title => "title",
+            Role::Display => "display",
         }
     }
 
@@ -77,7 +81,7 @@ impl RoleFont {
 /// A font for every role.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontSettings {
-    roles: [RoleFont; 8],
+    roles: [RoleFont; 9],
     quality: TextQuality,
 }
 
@@ -100,6 +104,7 @@ impl Default for FontSettings {
                 ui(15.0, 600, 22.0),
                 ui(11.0, 400, 15.0),
                 ui(13.0, 600, 18.0),
+                ui(20.0, 650, 28.0),
             ],
             quality: TextQuality::default(),
         }

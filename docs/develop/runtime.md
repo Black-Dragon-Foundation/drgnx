@@ -807,10 +807,13 @@ A scenario is one file, `test/conformance/<group>/<name>.jsonl`. Line 1 is the h
 
 Every other line is a step `{"do": VERB, ...}`. Steps are numbered from 1 in failure messages.
 
-**The row's bound** (`"bound_s": N` in the header, 600 without it): once N seconds have passed since the row started,
+**The row's bound** (`"bound_s": N` in the header, 120 without it): once N seconds have passed since the row started,
 its next step, or the next repeat of a `measure`, fails the row with "the scenario's bound of N s ran out" (for a
 `measure`, how many repeats it did and their mean), and the run goes on with the next row. A step in flight is not cut
-short: it stops at its own `within_ms`.
+short: it stops at its own `within_ms`. A step that still waits when the bound ends (a peer that never answers, a wait
+with no deadline of its own) is caught by the run's watchdog: it prints `FAIL <row>: the row ran past its bound of N s
+… in step S (VERB)` and ends the run with exit 1, so no stage guard stops a shard with no row named. The default is
+under the shortest window of a stage's progress guard (3 min).
 
 **What a failure asks** (`"on_failure": [{"conn": NAME, "json": REQUEST}, …]` in the header, each request with an
 `id`): when a row that is not `pending` fails, after the steps' timing and the hubs' log tails (loro's block

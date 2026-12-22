@@ -35,6 +35,7 @@ fn wasm_api(api: &Arc<Mutex<Editor>>, extension: &str, origin: Origin) -> WasmAp
         Arc::new(RwLock::new(Caller {
             extension: extension.to_string(),
             origin,
+            host: sattr::HostKind::Wasm,
         })),
         LIMITS.max_list,
         Arc::new(Mutex::new(HandleTable::new(LIMITS.handles))),

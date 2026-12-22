@@ -71,7 +71,6 @@ pub(crate) fn machine(role: MachineRole) -> MachineState {
         boot_id: "boot-a".into(),
         mem_total_mib: 32768,
         mem_available_mib: 24_000,
-        psi: Psi::default(),
         disk_free_gb: 500,
         disk_total_gb: 1000,
         disk_unused_gib: 0,

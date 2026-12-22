@@ -3,5 +3,17 @@
 # list's own. A stage reads the folder as `{art:NAME}`.
 [fetch]
 shape = "vendor"
+# the lines of the runner's own download (`files-fetch`, its HTTP client) that say the network failed it: `infra: network`,
+# never a final red
+net-errors = [
+  "dns error",
+  "failed to lookup address",
+  "error trying to connect",
+  "tcp connect error",
+  "operation timed out",
+  "connection reset",
+  "connection closed before message completed",
+  "tls handshake",
+]
 use = { mode = "ro" }
 pinned = "sha256"

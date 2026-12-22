@@ -22,3 +22,5 @@ mod rk;
 mod slot_locks;
 mod sync_git;
 mod trace_tables;
+#[cfg(feature = "linux")]
+mod view;

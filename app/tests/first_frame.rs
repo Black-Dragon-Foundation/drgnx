@@ -125,7 +125,8 @@ fn an_unchanged_window_commits_no_frame() {
         let mut app = shown(b, (1440, 900));
         assert_eq!(app.step(frame_done()).unwrap(), Changed::Nothing);
         assert!(app.commit(b).is_none());
-        // the next real change (the title: a project opens) damages its own bounds, not the whole window
+        // the next real change (a project opens) damages its own bounds, not the whole window: the title, the left
+        // dock, which shows the project's Explorer, and the editor card, where the start page was
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("orchard");
         eitri::fs::create_dir(b, &project).unwrap();
@@ -137,10 +138,19 @@ fn an_unchanged_window_commits_no_frame() {
             .metric(Token::TitleH)
             .to_px(&Scale::default())
             .0;
+        let dock = app.cards(W)[0];
+        let (dock_x, dock_w) = (dock.x.0 as i32, dock.w.0 as i32);
+        let editor = app.cards(W)[1];
+        let (ed_x, ed_w) = (editor.x.0 as i32, editor.w.0 as i32);
         for r in damage {
+            let in_title = r.y >= 0 && r.y + r.h <= title_h && r.area() < 1440 * title_h as u64;
+            let in_dock =
+                r.x >= dock_x && r.x + r.w <= dock_x + dock_w && r.area() < (dock_w as u64) * 900;
+            let in_editor =
+                r.x >= ed_x && r.x + r.w <= ed_x + ed_w && r.area() < (ed_w as u64) * 900;
             assert!(
-                r.y >= 0 && r.y + r.h <= title_h && r.area() < 1440 * title_h as u64,
-                "damage {r:?} is outside the title row"
+                in_title || in_dock || in_editor,
+                "damage {r:?} is outside the title row, the left dock {dock:?} and the editor card {editor:?}"
             );
         }
     })
@@ -406,8 +416,9 @@ mod live_frame_path {
                 let (_, px) = live(b2, m, None);
                 let scene = scene_px(b2, m);
                 assert_eq!(px.len(), scene.len(), "s{m}: sizes differ");
-                // all but the status bar: its hub segment tells the live link's state (the editor dials a hub that is not
-                // there); the scene's editor has no link
+                // all but the status bar: its hub segment tells the link's state, with a retry time that differs by the
+                // moment of the frame. The scene's editor dials a hub that is not there, as the live one does, so the
+                // start page's hub line is the same text in both
                 let s = Scale {
                     output: m as f32,
                     ..Scale::default()

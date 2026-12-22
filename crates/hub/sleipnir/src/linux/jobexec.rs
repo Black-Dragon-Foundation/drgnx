@@ -79,6 +79,9 @@ pub struct JobExec {
     /// limit (too few cold runs, or a host that does not read CPU time).
     #[serde(default)]
     pub cpu_s: Option<u64>,
+    /// How many runs of its history `cpu_s` came from, for a stop's words (0: not known).
+    #[serde(default)]
+    pub cpu_runs: u32,
     /// The preset's `unit-from-argv` pattern: how the peaks name a process's unit (none: its first path argument).
     #[serde(default)]
     pub unit_from_argv: Option<String>,
@@ -886,6 +889,7 @@ fn guard_limits(spec: &JobExec) -> GuardLimits {
         stall_s: spec.stall_s.unwrap_or(progress::STALL_S),
         silent_s: spec.silent_s.unwrap_or(progress::SILENT_S),
         cpu_s: spec.cpu_s,
+        cpu_runs: spec.cpu_runs,
         ..GuardLimits::defaults(spec.timeout_s.max(1))
     }
 }
@@ -1166,6 +1170,7 @@ mod tests {
             stall_s: None,
             silent_s: None,
             cpu_s: None,
+            cpu_runs: 0,
             unit_from_argv: None,
             helper: None,
             cache_stats: None,

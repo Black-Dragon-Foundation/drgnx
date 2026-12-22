@@ -36,6 +36,18 @@ async fn until_status(fx: &Fx, sid: &str, status: SessionStatus) {
     .unwrap();
 }
 
+/// Until the stored row of session SID has a life that WANTED accepts: that life. The row lands after the cell's status
+/// changed (the exit's clean-up commits it); one that never lands fails the wait.
+async fn until_row(fx: &Fx, sid: &str, wanted: impl Fn(&life::Life) -> bool) -> Option<life::Life> {
+    let wanted = &wanted;
+    let life = skuld::wait_until_async("the session's row", 60, || async move {
+        let life = store::read(&fx.runtime, sid).await.unwrap().map(|r| r.life);
+        life.filter(wanted)
+    })
+    .await;
+    Some(life)
+}
+
 /// Until the mock's LOG has N lines with KEY.
 async fn until_logged(fx: &Fx, key: &'static str, n: usize) -> usize {
     let path = fx.dir.path().join("a.log");
@@ -74,7 +86,8 @@ fn two_resumes_of_a_closed_session_launch_one_agent() {
 }
 
 /// F3 (`agents.after-exit = wait`, the default): an agent that crashes is Exited in the row with its exit and stderr;
-/// the session stays the hub's; a send resumes it on the same transcript.
+/// the session stays the hub's; a send resumes it on the same transcript. The cell's status changes in the exit's
+/// transition, and the row's commit comes after it (the exit's clean-up writes it), so the test waits for the row.
 #[test]
 fn an_agent_crash_waits_for_the_user_and_a_send_resumes_it() {
     saman::block_on_current(async move {
@@ -83,10 +96,8 @@ fn an_agent_crash_waits_for_the_user_and_a_send_resumes_it() {
         let agents = &fx.front.core.agents;
         agents.send(&sid, "crash boom".into()).unwrap();
         until_status(&fx, &sid, SessionStatus::Exited).await;
-        let row = store::read(&fx.runtime, &sid)
-            .await
-            .unwrap()
-            .map(|r| r.life);
+        // the status is the cell's; the row lands with the exit's clean-up, after it
+        let row = until_row(&fx, &sid, |l| matches!(l, life::Life::Exited { .. })).await;
         let Some(life::Life::Exited { exit, .. }) = row else {
             panic!("the row says Exited: {row:?}")
         };

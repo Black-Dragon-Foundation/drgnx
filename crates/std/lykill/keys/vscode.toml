@@ -1,5 +1,22 @@
-# The rows the editor ships for the VS Code profile: the zoom keys. Ctrl zooms the focused pane, Ctrl+Alt the window.
+# The rows the editor ships for the VS Code profile: the palette and the folder, and the zoom keys. Ctrl zooms the focused
+# pane, Ctrl+Alt the window.
 schema = 1
+
+[[bind]]
+command = "palette.open"
+keys = "ctrl+shift+p"
+
+[[bind]]
+command = "palette.open"
+keys = "f1"
+
+[[bind]]
+command = "palette.quick-open"
+keys = "ctrl+p"
+
+[[bind]]
+command = "file.open-folder"
+keys = "ctrl+o"
 
 [[bind]]
 command = "zoom.pane-in"

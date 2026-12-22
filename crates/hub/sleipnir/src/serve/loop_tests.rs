@@ -1027,3 +1027,43 @@ fn pool_writes_run_off_the_event_thread() {
     })
     .unwrap();
 }
+
+/// [D] (unit keys, batch 7) The views that the wrapper could not make in an attempt reach its result as `view_failures`,
+/// by unit; a file that is no record is left out; an attempt with no failures has none.
+#[test]
+fn the_view_failures_of_an_attempt_reach_its_result() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut result = serde_json::json!({ "rows": [] });
+        super::pump::add_view_failures(b, d.path(), &mut result);
+        assert!(
+            result.get("view_failures").is_none(),
+            "no folder, no failures"
+        );
+        let folder = d.path().join(crate::viewtable::FAILURES_FOLDER);
+        eitri::fs::create_dir_all(b, &folder).unwrap();
+        for (unit, step) in [("b", "mount"), ("a", "seal")] {
+            let f = crate::viewtable::ViewFailure {
+                unit: unit.into(),
+                step: step.into(),
+                error: "EPERM".into(),
+            };
+            eitri::replace_file(
+                b,
+                &folder.join(crate::viewtable::failure_name(unit)),
+                serde_json::to_string(&f).unwrap().as_bytes(),
+            )
+            .unwrap();
+        }
+        eitri::replace_file(b, &folder.join("junk.json"), b"not a record").unwrap();
+        super::pump::add_view_failures(b, d.path(), &mut result);
+        assert_eq!(
+            result["view_failures"],
+            serde_json::json!([
+                {"unit": "a", "step": "seal", "error": "EPERM"},
+                {"unit": "b", "step": "mount", "error": "EPERM"},
+            ])
+        );
+    })
+    .unwrap();
+}

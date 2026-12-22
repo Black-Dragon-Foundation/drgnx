@@ -36,26 +36,40 @@ fn repo(b: &saman::Blocking, home: &Path) -> PathBuf {
 }
 
 async fn open(b: &saman::Blocking, home: &Path, state: &Path, root: &Path) -> Project {
+    open_on(b, home, state, root, norn::project::Door::in_dir(b, state)).await
+}
+
+/// [`open`] through DOOR: a test that opens the project again holds the door's store, and ends it first (the door is
+/// dropped at the end of the open, and a drop on the runtime does not free the file's lease at once).
+async fn open_on(
+    b: &saman::Blocking,
+    home: &Path,
+    state: &Path,
+    root: &Path,
+    door: norn::project::Door,
+) -> Project {
     open_judged(
         b,
         home,
         state,
         root,
         Some(urdr::pressure::Limits::never_moved()),
+        door,
     )
     .await
 }
 
-/// [`open`] with the store's pressure judged by LIMITS (none: the real gauge, as a hub has it).
+/// [`open_on`] with the store's pressure judged by LIMITS (none: the real gauge, as a hub has it).
 async fn open_judged(
     b: &saman::Blocking,
     home: &Path,
     state: &Path,
     root: &Path,
     limits: Option<urdr::pressure::Limits>,
+    door: norn::project::Door,
 ) -> Project {
     Project::open(ProjectSpec {
-        door: norn::project::Door::in_dir(b, state),
+        door,
         root: root.to_path_buf(),
         caches: Caches::new(state),
         state: state.to_path_buf(),
@@ -81,7 +95,8 @@ fn a_project_under_the_real_pressure_gauge_hears_its_first_pass_and_ends() {
         saman::Executor::new(2).unwrap().drive(async move {
             let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let root = repo(b, home.path());
-            let p = open_judged(b, home.path(), state.path(), &root, None).await;
+            let door = norn::project::Door::in_dir(b, state.path());
+            let p = open_judged(b, home.path(), state.path(), &root, None, door).await;
             p.refresh_now().await.unwrap();
             // the real gauge heard the pass's own events; what it reads is the disk's, so no speed is asserted
             let r = p.store().pressure();
@@ -105,7 +120,10 @@ fn ending_a_project_closes_its_store_under_a_held_clone_before_a_reopen() {
         saman::Executor::new(2).unwrap().drive(async move {
             let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let root = repo(b, home.path());
-            let first = Arc::new(open(b, home.path(), state.path(), &root).await);
+            // the project table's store, held across the reopen as a hub's is
+            let table = norn::store::CoordDb::spawn(b, state.path().join(norn::schema::FILE));
+            let door = norn::project::Door::new(table.clone());
+            let first = Arc::new(open_on(b, home.path(), state.path(), &root, door).await);
             let held = first.clone();
             assert!(!held.store().is_closed(), "open before the end");
             first.close().await;
@@ -114,6 +132,8 @@ fn ending_a_project_closes_its_store_under_a_held_clone_before_a_reopen() {
                 held.store().meta_get("k").await.is_err(),
                 "the held clone answers nothing"
             );
+            // restart is end, then open: the table's writer is joined, so its lease is free for the next open
+            table.end(b);
             let again = open(b, home.path(), state.path(), &root).await;
             assert!(
                 !again.store().is_closed(),

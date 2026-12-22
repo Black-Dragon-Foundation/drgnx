@@ -68,6 +68,8 @@ pub(crate) struct Input {
     pub press: Option<Press>,
     pub drag: Option<Drag>,
     pub lit: Vec<BlockId>,
+    /// The blocks of the hover link between a block and its source line (`Documents::link`).
+    pub linked: Vec<BlockId>,
     pub menu: Option<Menu>,
     pub preedit: HashMap<BlockId, String>,
     pub selection: HashMap<String, Key>,

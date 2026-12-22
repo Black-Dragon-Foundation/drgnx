@@ -79,6 +79,8 @@ pub struct Editor {
     surface: Option<Box<dyn Surface>>,
     /// The writer the hub's registry gave each extension.
     extension_writers: BTreeMap<String, skra::WriterId>,
+    /// The `ui` interface's types, handles and queued patches.
+    ui: UiState,
 }
 
 /// The most chars one `buffers.text` call reads, and the most rows one `views.projection` call reads.
@@ -191,6 +193,7 @@ impl Editor {
             invocations: Arc::new(Mutex::new(Vec::new())),
             surface: None,
             extension_writers: BTreeMap::new(),
+            ui: UiState::default(),
         }
     }
 
@@ -760,5 +763,239 @@ impl api::notices::Api for Editor {
                 "That notice is not yours to dismiss.",
             )),
         }
+    }
+}
+
+/// The UI's side of the `ui` interface, held by its owner (`mynd`'s documents): the editor checks every call against
+/// the types the extension declared and hands this the valid ones. Names are qualified, `<extension>.<type>`.
+pub trait UiSurface: Send {
+    /// Declare model type NAME with FIELDS.
+    fn register_type(&mut self, name: &str, fields: &[api::ui::FieldDef]) -> Result<(), Error>;
+    /// Make an object of type NAME; its number.
+    fn make(&mut self, name: &str) -> Result<u64, Error>;
+    /// Apply OPS to object ID as one version.
+    fn patch(&mut self, id: u64, ops: &[api::ui::ModelOp]) -> Result<(), Error>;
+    /// The extension's handle to object ID is gone.
+    fn forget(&mut self, id: u64);
+    /// Show document DOCUMENT on ARGS; the pane's number.
+    fn show(
+        &mut self,
+        document: &str,
+        args: &[api::ui::Value],
+        placement: api::ui::PlacementIntent,
+    ) -> Result<u64, Error>;
+    /// The text of rows FROM to TO of PANE.
+    fn read(&mut self, pane: u64, from: u32, to: u32) -> Result<String, Error>;
+}
+
+/// The most model types one extension may declare, and the most fields of one.
+pub const MAX_TYPES: usize = 64;
+pub const MAX_FIELDS: usize = 64;
+
+/// A model handle an extension holds: its owner, its type, and the surface's object (or why there is none).
+struct Held {
+    extension: String,
+    ty: String,
+    made: Result<u64, Error>,
+}
+
+/// The model types an extension declared, the handles it holds, and the patches of components that wait for the frame.
+#[derive(Default)]
+pub(crate) struct UiState {
+    surface: Option<Box<dyn UiSurface>>,
+    types: BTreeMap<String, Vec<api::ui::FieldDef>>,
+    held: BTreeMap<u64, Held>,
+    next: u64,
+    queued: Vec<(String, u64, Vec<api::ui::ModelOp>)>,
+}
+
+fn valid_type_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn qualified(extension: &str, name: &str) -> String {
+    format!("{extension}.{name}")
+}
+
+fn kind_fits(k: api::ui::FieldKind, v: &api::ui::Value) -> bool {
+    matches!(
+        (k, v),
+        (api::ui::FieldKind::String, api::ui::Value::Text(_))
+            | (api::ui::FieldKind::Number, api::ui::Value::Number(_))
+            | (api::ui::FieldKind::Bool, api::ui::Value::Flag(_))
+    )
+}
+
+impl Editor {
+    /// Gives the `ui` interface its UI (the documents' owner). Until then every call that needs it is `unavailable`.
+    pub fn set_ui(&mut self, surface: Box<dyn UiSurface>) {
+        self.ui.surface = Some(surface);
+    }
+
+    fn ui_surface(&mut self) -> Result<&mut dyn UiSurface, Error> {
+        match self.ui.surface.as_deref_mut() {
+            Some(s) => Ok(s),
+            None => Err(err(ErrorKind::Unavailable, "The editor has no UI yet.")),
+        }
+    }
+
+    /// Apply the patches components made since the last frame, in order (the frame calls this once). A patch the UI
+    /// refused is returned with its extension, since the guest that made it is gone from the call.
+    pub fn apply_queued_patches(&mut self) -> Vec<(String, Error)> {
+        let queued = std::mem::take(&mut self.ui.queued);
+        let mut refused = Vec::new();
+        for (extension, rep, ops) in queued {
+            if let Err(e) = self.patch_now(rep, &ops) {
+                refused.push((extension, e));
+            }
+        }
+        refused
+    }
+
+    fn patch_now(&mut self, rep: u64, ops: &[api::ui::ModelOp]) -> Result<(), Error> {
+        let id = match self.ui.held.get(&rep) {
+            Some(Held { made: Ok(id), .. }) => *id,
+            Some(Held { made: Err(e), .. }) => return Err(e.clone()),
+            // the handle was dropped before the frame: the patch has no object
+            None => return Ok(()),
+        };
+        self.ui_surface()?.patch(id, ops)
+    }
+}
+
+impl api::ui::Api for Editor {
+    fn model_new(&mut self, caller: &Caller, type_name: String) -> u64 {
+        self.ui.next += 1;
+        let rep = self.ui.next;
+        let name = qualified(&caller.extension, &type_name);
+        let made = if self.ui.types.contains_key(&name) {
+            match self.ui_surface() {
+                Ok(s) => s.make(&name),
+                Err(e) => Err(e),
+            }
+        } else {
+            Err(err(
+                ErrorKind::NotFound,
+                &format!("The model type `{type_name}` was not registered."),
+            ))
+        };
+        self.ui.held.insert(
+            rep,
+            Held {
+                extension: caller.extension.clone(),
+                ty: name,
+                made,
+            },
+        );
+        rep
+    }
+
+    fn model_patch(
+        &mut self,
+        caller: &Caller,
+        rep: u64,
+        ops: Vec<api::ui::ModelOp>,
+    ) -> Result<(), Error> {
+        let held = self
+            .ui
+            .held
+            .get(&rep)
+            .filter(|h| h.extension == caller.extension)
+            .ok_or_else(|| err(ErrorKind::NotFound, "That model is not yours."))?;
+        if let Err(e) = &held.made {
+            return Err(e.clone());
+        }
+        let fields = self.ui.types.get(&held.ty).cloned().unwrap_or_default();
+        for op in &ops {
+            if let api::ui::ModelOp::Set(s) = op {
+                let Some(f) = fields.iter().find(|f| f.name == s.name) else {
+                    return Err(err(
+                        ErrorKind::Invalid,
+                        &format!("The type has no field `{}`.", s.name),
+                    ));
+                };
+                if !kind_fits(f.kind, &s.value) {
+                    return Err(err(
+                        ErrorKind::Invalid,
+                        &format!("The field `{}` holds another kind of value.", s.name),
+                    ));
+                }
+            }
+        }
+        match caller.host {
+            // a script is in the frame already: its patch is one version at once
+            crate::HostKind::Luau => self.patch_now(rep, &ops),
+            // a component's patch waits for the next frame, so a guest never changes what a frame is drawing
+            crate::HostKind::Wasm => {
+                self.ui.queued.push((caller.extension.clone(), rep, ops));
+                Ok(())
+            }
+        }
+    }
+
+    fn model_dropped(&mut self, _caller: &Caller, rep: u64) {
+        if let Some(Held { made: Ok(id), .. }) = self.ui.held.remove(&rep)
+            && let Some(s) = self.ui.surface.as_deref_mut()
+        {
+            s.forget(id);
+        }
+    }
+
+    fn register_type(
+        &mut self,
+        caller: &Caller,
+        name: String,
+        fields: Vec<api::ui::FieldDef>,
+    ) -> Result<(), Error> {
+        if !valid_type_name(&name) {
+            return Err(err(
+                ErrorKind::Invalid,
+                "A type's name is letters, digits and `_`, up to 64.",
+            ));
+        }
+        if fields.is_empty() || fields.len() > MAX_FIELDS {
+            return Err(err(ErrorKind::Invalid, "A type has 1 to 64 fields."));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for f in &fields {
+            if !valid_type_name(&f.name) || !seen.insert(f.name.clone()) {
+                return Err(err(
+                    ErrorKind::Invalid,
+                    "A field's name is letters, digits and `_`, and is not used twice.",
+                ));
+            }
+        }
+        let name = qualified(&caller.extension, &name);
+        let own = self
+            .ui
+            .types
+            .keys()
+            .filter(|k| k.starts_with(&format!("{}.", caller.extension)))
+            .count();
+        if !self.ui.types.contains_key(&name) && own >= MAX_TYPES {
+            return Err(err(ErrorKind::Refused, "Too many model types."));
+        }
+        self.ui_surface()?.register_type(&name, &fields)?;
+        self.ui.types.insert(name, fields);
+        Ok(())
+    }
+
+    fn show(
+        &mut self,
+        _caller: &Caller,
+        document: String,
+        args: Vec<api::ui::Value>,
+        placement: api::ui::PlacementIntent,
+    ) -> Result<u64, Error> {
+        self.ui_surface()?.show(&document, &args, placement)
+    }
+
+    fn read(&mut self, _caller: &Caller, pane: u64, from: u32, to: u32) -> Result<String, Error> {
+        if to.saturating_sub(from) > MAX_READ_ROWS {
+            return Err(err(ErrorKind::Refused, "Too many rows."));
+        }
+        self.ui_surface()?.read(pane, from, to)
     }
 }

@@ -178,6 +178,7 @@ gets an error that names the op and its tier.
 | `note_add` | core | any | a note is the caller's own words |
 | `access_request` | core | any | asks the user for a grant: a card, never a change |
 | `settings_change` | core | bound | always a card; the deny-list is refused outright |
+| `ui_call` | core | bound | the editor's UI as typed objects; the matrix's ui.read and ui.run rows decide |
 | `task_write` | core | bound, not chat | a task change is graph.change |
 | `claim_task` | core | bound, not chat | graph.change, and the claim overlap check |
 | `update_task` | core | bound, not chat | graph.change |
