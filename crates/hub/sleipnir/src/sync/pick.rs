@@ -10,9 +10,11 @@
 //!   that writes needs a folder no copy reads either ([`Folder::takeable`]; every folder in the list is one no job holds).
 //! - A new folder copies the closest folder of its share (a job of no stage: of its worktree), else it starts empty. A
 //!   folder of another share holds output that the job never reads (the proof run: `clippy` copied 22.5 GB of a build).
-//! - A job of a stage whose share has no free folder, while a folder of the share merges, waits for its merge or owes its
-//!   walk, waits for that folder (`MergeWaiting`): it starts no empty folder and takes no unclaimed one. It starts empty
-//!   only when its share has no folder at all.
+//! - A folder of the share that merges, waits for its merge or owes its walk ([`Closed`]) counts with the distance of each
+//!   good closed layer of it. When it is strictly closer than each folder the job could start from now, the job stacks on that
+//!   layer. Where the layer takes no stack, the job waits for the merge (`MergeWaiting`) only when the layer is the build
+//!   of its own tree (distance 0), or when it could start from nothing else: a merge can cost more than a small compile.
+//!   So a job starts empty, or in an unclaimed folder, only when its share has no folder at all.
 
 use super::outputs::Pick;
 
@@ -35,17 +37,16 @@ pub(crate) struct Folder {
     pub takeable: bool,
 }
 
-/// A folder of the job's share or stage that is not lendable now and is when its merge or its walk ends: a good layer
-/// closed on it waits for its merge, its merge runs, or it owes its walk.
+/// A good closed layer of a folder of the job's share or stage that is not lendable now and is when its merge or its walk
+/// ends (or that folder itself, when it only owes its walk).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Closed {
-    /// How many files of the job's tree differ from what its newest good layer (none: the folder) was built from
-    /// (`usize::MAX`: unknown).
+    /// How many files of the job's tree differ from what it was built from (`usize::MAX`: unknown).
     pub distance: usize,
     pub same_worktree: bool,
     /// When a job last ended in it: a higher number is newer.
     pub seq: u64,
-    /// A new layer may stack on its newest good layer: the file system stacks that deep, and no writer waits for the merge.
+    /// A new layer may stack on it: the file system stacks that deep, and no writer waits for the merge.
     pub stacks: bool,
 }
 
@@ -107,6 +108,34 @@ pub(crate) fn decide(staged: bool, room: bool, closed: &[Closed], folders: &[Fol
             None => Decision::Busy,
         };
     }
+    // what the job could start from now: its own folder, or a copy of a folder of its share; a closed layer that is closer
+    // than each of them is stacked on. One that takes no stack is waited for only when it is the build of the job's own
+    // tree, or when there is nothing else to start from: an empty folder would build everything again (desktop,
+    // 2026-12-21: 700 crates and some 15 GB of writes for each such job)
+    let free = closest(folders, |f| {
+        (f.takeable && f.mine) || (room && f.same_share)
+    });
+    let starts = free.is_some() || closed.iter().any(|c| c.stacks);
+    let coming = closed
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.stacks || c.distance == 0 || !starts)
+        .min_by_key(|(_, c)| {
+            (
+                c.distance,
+                !c.stacks,
+                !c.same_worktree,
+                std::cmp::Reverse(c.seq),
+            )
+        })
+        .filter(|(_, c)| free.is_none_or(|i| c.distance < folders[i].distance));
+    if let Some((i, c)) = coming {
+        return if c.stacks {
+            Decision::Stack(i)
+        } else {
+            Decision::Wait(i)
+        };
+    }
     let own = closest(folders, |f| f.takeable && f.mine);
     let fresher = closest(folders, |f| f.same_share);
     if room
@@ -117,12 +146,6 @@ pub(crate) fn decide(staged: bool, room: bool, closed: &[Closed], folders: &[Fol
     }
     if let Some(o) = own {
         return Decision::Take(o, Pick::Stage);
-    }
-    // the share has no free folder, and one of its folders is lendable when its merge or its walk ends: the job waits for
-    // it. An empty folder or an unclaimed one would build everything again (desktop, 2026-12-21: 700 crates and some 15 GB
-    // of writes for each such job).
-    if !closed.is_empty() && fresher.is_none() {
-        return Decision::Wait(0);
     }
     if let Some(u) = oldest(folders, |f| f.takeable && f.unclaimed) {
         return Decision::Take(u, Pick::Free);
@@ -161,7 +184,8 @@ mod tests {
 
     // [D] (desktop, 2026-12-22: `nextest` took a free folder 281 files away while `build`'s layer of its tree waited for its
     // merge, and compiled everything again) The closest source wins, free or closed: a closed layer that is strictly
-    // closer is stacked on; where it takes no stack the job waits for its merge; an equally close free folder is taken.
+    // closer is stacked on; the build of the job's own tree that takes no stack is waited for; an equally close free
+    // folder is taken.
     #[test]
     fn the_closest_source_wins_free_or_closed() {
         let free = [folder(true, true, 281)];
@@ -192,6 +216,32 @@ mod tests {
             decide(true, true, &[closed(usize::MAX, true)], &[]),
             Decision::Stack(0),
             "a share with nothing free: its closed layer, whatever its source"
+        );
+    }
+
+    // [D] (the manager, 2026-12-22: a merge can cost more than a small compile) A closed layer that takes no stack is waited
+    // for only when it is the build of the job's own tree; else the closest folder to start from wins.
+    #[test]
+    fn a_job_waits_for_a_merge_only_for_the_build_of_its_own_tree() {
+        let free = [folder(true, true, 3)];
+        assert_eq!(
+            decide(true, true, &[closed(2, false)], &free),
+            Decision::Take(0, Pick::Stage),
+            "closer by one file, and no stack: the free folder"
+        );
+        assert_eq!(
+            decide(true, true, &[closed(2, true)], &free),
+            Decision::Stack(0),
+            "with a stack the distance alone decides"
+        );
+        assert_eq!(
+            decide(true, true, &[closed(1, false), closed(2, true)], &[]),
+            Decision::Stack(1),
+            "a stack now, before a wait for a closer layer of another tree"
+        );
+        assert_eq!(
+            decide(true, true, &[closed(0, false), closed(2, true)], &free),
+            Decision::Wait(0)
         );
     }
 
@@ -260,8 +310,8 @@ mod tests {
 
     // [D] (desktop, 2026-12-21: two `nextest` jobs built 700 crates cold, some 15 GB of writes each, while the only folders
     // of their share settled and merged) A job of a stage whose share has a folder that settles or merges waits for it: it
-    // starts no empty folder and takes no unclaimed one. It still copies a free folder of the share that is as close, and with
-    // no folder of the share coming it starts empty as before.
+    // starts no empty folder and takes no unclaimed one. It still copies a free folder of the share, and with no folder of
+    // the share coming it starts empty as before.
     #[test]
     fn a_job_waits_for_its_shares_folder_that_settles_or_merges_and_never_starts_cold() {
         let other = folder(false, false, 0);
@@ -354,10 +404,10 @@ mod tests {
 
         // [P] whatever the folders: a job takes only a folder no copy reads; a new folder is made only when there is room;
         // a job that has room never takes its own folder while a folder of the share is strictly closer; and a copy takes
-        // the closest folder of the share when it takes one at all. A job of a stage uses a closed layer (it stacks on it,
-        // or waits for it where it takes no stack) exactly when that layer is strictly closer than each free folder the
-        // job could start from, and then it is the closest one; so with one coming it never starts empty and never takes
-        // an unclaimed folder.
+        // the closest folder of the share when it takes one at all. A job of a stage uses a closed layer exactly when one
+        // that counts is strictly closer than each free folder the job could start from, and then the closest of those: a
+        // layer counts when it takes a stack, when it is the build of the job's own tree, or when nothing else is there to
+        // start from. So with one coming the job never starts empty and never takes an unclaimed folder.
         #[test]
         fn the_choice_is_safe_and_fresh(
             staged in any::<bool>(),
@@ -372,7 +422,9 @@ mod tests {
                 .filter(|f| (f.takeable && f.mine) || (room && f.same_share))
                 .map(|f| f.distance)
                 .min();
-            let nearest_closed = closed.iter().map(|c| c.distance).min();
+            let alone = nearest_free.is_none() && closed.iter().all(|c| !c.stacks);
+            let counts = |c: &&Closed| c.stacks || c.distance == 0 || alone;
+            let nearest_closed = closed.iter().filter(counts).map(|c| c.distance).min();
             let closer = staged
                 && nearest_closed.is_some_and(|c| nearest_free.is_none_or(|f| c < f));
             let got = decide(staged, room, &closed, &folders);

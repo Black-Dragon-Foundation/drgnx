@@ -44,8 +44,8 @@ fn open_over(b: &saman::Blocking, root: &Path, id: &str) -> Vec<Option<String>> 
         .collect()
 }
 
-/// A pool that stacks PROBE deep (none: its probe failed), where `compile` just built the tree 2 in a layer of its folder (its merge waits), and
-/// `suite` has an older free folder of the tree 1. The ids of the two folders.
+/// A pool that stacks PROBE deep (none: its probe failed), where `compile` just built the tree 2 in a layer of its folder
+/// (its merge waits), and `suite` has an older free folder of the tree 1. The ids of the two folders.
 fn just_built(b: &saman::Blocking, root: &Path, probe: Option<u32>) -> (Pool, String, String) {
     let mut p = pool(b, root, 6);
     p.plain_seed = true;
@@ -96,6 +96,31 @@ fn a_job_stacks_on_the_closest_chain_and_not_on_its_stages_newest() {
         let l = borrow(b, &mut p, "suite", "2").unwrap();
         assert_eq!(l.id, build, "the closest layer, not the stage's newest");
         assert_eq!(l.touched, 0, "nothing is compiled again");
+    })
+    .unwrap();
+}
+
+// [D] Two builds ran at once in layers over one folder, and the one of another tree closed last (a merge would take that one
+// and drop the job's): the job stacks on the older layer, which holds the build of its tree.
+#[test]
+fn a_job_stacks_on_the_older_layer_of_its_tree_and_not_on_the_folders_newest() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = pool(b, root.path(), 6);
+        p.plain_seed = true;
+        let first = staged(b, &mut p, &key(Role::Author, None), "w", "compile");
+        let id = first.id.clone();
+        done(b, &mut p, first, "w");
+        p.way = Some(Method::Overlay);
+        p.stack_probe = Some(8);
+        let ours = borrow(b, &mut p, "compile", "2").unwrap();
+        let other = borrow(b, &mut p, "compile", "3").unwrap();
+        assert_eq!((&ours.id, &other.id), (&id, &id), "both over one folder");
+        built(b, &mut p, ours, "2");
+        built(b, &mut p, other, "3");
+        let l = borrow(b, &mut p, "suite", "2").unwrap();
+        assert_eq!((&l.id, l.touched), (&id, 0), "nothing is compiled again");
+        assert_eq!(open_over(b, root.path(), &id), [Some("l1".to_string())]);
     })
     .unwrap();
 }

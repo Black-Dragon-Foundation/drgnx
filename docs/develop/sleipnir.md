@@ -1251,11 +1251,22 @@ attempt ends.
   earlier work in it a **warm** one (`Lease::borrow`). Several outputs are borrowed in name order, all or none.
 - **A folder of the share that comes soon is waited for, never built around.** A folder that merges (`Changing(Merge)`),
   owes its walk (`Settling`) or has a good layer closed whose merge waits (`merge-waiting`) is not lent, and is lendable
-  when that ends (`comes_soon`). A stage whose share has no free folder while one of the share's folders comes soon
-  waits (`MergeWaiting`): it starts no empty folder and takes no unclaimed one, and it starts empty only when its share
-  has no folder at all (desktop, 2026-12-21: two `nextest` jobs built 700 crates cold, some 15 GB of writes each, while
-  `build`'s folder settled and another merged). `Pool::busy`, which the offer's check asks, says the same as the borrow,
-  so the runner refuses the job with that reason. The job's `finished` comes before the settle of the folder it
+  when that ends (`comes_soon`). Each good closed layer of it counts in the one choice with the distance of its own
+  source (`Pool::coming`, `pick::Closed`; an older layer than the newest only where it takes a stack, because the merge
+  takes the newest and drops it): **the closest source wins, free or closed.** When it is strictly closer than each
+  folder the job could start from now, the job stacks a layer on that closed layer (`Decision::Stack`), whichever stage of
+  the share built it. Where the layer takes no stack (its merge runs, it owes its walk, a writer waits for it, the stack
+  bound, a stack that did not mount) the job waits for it (`Decision::Wait`: `MergeWaiting` names that one folder, and
+  `WriterWaits` goes on its record) only when the layer is the build of the job's own tree (distance 0), or when the job
+  could start from nothing else: a merge can cost more than the compile of a few files. An equally close free folder is
+  taken. Before this rule any free folder of the share
+  won, at any distance (desktop, 2026-12-22: `nextest` compiled again what the `build` of the same check had just
+  compiled in 11 of 16 checks, because it took its own folder, 281 files away, while `build`'s layer waited for its
+  merge). A job starts an empty folder, or takes an unclaimed one, only when its share has no folder at all (desktop,
+  2026-12-21: two `nextest` jobs built 700 crates cold, some 15 GB of writes each, while `build`'s folder settled and
+  another merged). Tests: `sync::outputs::closest_tests`, `sync::pick`. `Pool::busy`, which the offer's check asks,
+  refuses the job with that reason when its share has no free folder at all; it reads no distance, so a job that meets a
+  closer closed layer beside a free folder learns it at the borrow. The job's `finished` comes before the settle of the folder it
   released, so the settle's end sends `outputs-free` to the hub, which gives back the jobs it holds off this runner for an
   output folder (`OutputBusy`, `MergeWaiting`): the wait ends on that event, with no timer and no other job's end. The
   hub's hold is the queue's, so a stop ends the waiting job at once.
@@ -1358,7 +1369,7 @@ attempt ends.
     borrow decides again under the lock. Tests: `sync::outputs::lock_hold_tests`.
   - *Merge waiting.* A folder with a good layer closed takes no new layer of its own (`Folder::merge_waiting`): a writer
     of its stage **stacks** on that layer's chain while the chain is under its stack bound (the settle scheduler's rule 2,
-    `Pool::stackable_writer`). At the bound, or where no stack mounts (a probe's `stack_max` of 0), overlapping jobs
+    `Pool::coming`), as does a writer of another stage of its share when the layer is the closest source. At the bound, or where no stack mounts (a probe's `stack_max` of 0), overlapping jobs
     cannot keep the merge away: the next job of the stage takes another free folder, or a new one, and when it must wait
     the reason is `MergeWaiting { output, folders }` (`jobs why`: "the folder of its output waits for a merge"; the folder
     counts as busy for `outputs_busy`, and `folders` names the folders whose merge it waits for: the hub's demand). A **follower** of the folder's share (a scratch view: the tests that run what `build` built) waits with

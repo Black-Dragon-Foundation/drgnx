@@ -489,22 +489,19 @@ impl Pool {
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
         let mut used = BTreeSet::new();
         let mut reg = Register::open(b, &self.root)?;
-        // P6 B: a follower's view stacks on the build of its share whose merge waits, and a writer on its stage's chain
-        // under the drain mark (the settle scheduler's rule 2); opened here and mounted once the lock is free
+        let owner = Owner {
+            stage: stage.to_string(),
+            share: share.to_string(),
+            worktree: worktree.to_string(),
+        };
+        // P6 B: a follower's view stacks on the build of its share whose merge waits; opened here and mounted once the lock
+        // is free
         if stack
-            && let Some(s) = match kind {
-                LeaseKind::Scratch => self.stackable(b, &reg, &part, share),
-                LeaseKind::Keep => {
-                    self.stackable_writer(b, &reg, &part, (stage, can.stack.unwrap_or(0)))
-                }
-            }
+            && kind == LeaseKind::Scratch
+            && let Some(s) = self.stackable(b, &reg, &part, share)
             && self.way(b, can.facts, &s.0) == Method::Overlay
         {
-            let owner = Owner {
-                stage: stage.to_string(),
-                share: share.to_string(),
-                worktree: worktree.to_string(),
-            };
+            let owner = owner.clone();
             match self.open_view(b, &mut reg, owner, s) {
                 Ok(v) => return Ok(Chosen::View(v)),
                 Err(e) => annall::eline!("the output pool: no stacked view ({e:?}): a plain one"),
@@ -519,8 +516,9 @@ impl Pool {
         let mut facts: Vec<Folder> = vec![];
         // the folders the stage holds in this partition, free or held by a job
         let mut own = 0u32;
-        // a folder of the job's share is not lendable now and is when its merge or its walk ends ([`comes_soon`])
-        let mut soon = false;
+        // the folders of the job's share or stage that are not lendable now and are when their merge or their walk ends
+        let mut coming: Vec<stack::Coming> = vec![];
+        let probe = if stack { can.stack } else { Some(0) };
         used.extend(subdirs(b, &part).iter().filter_map(|d| number(d)));
         for dir in scratch::lendable(b, &part) {
             let Some(n) = number(&dir) else { continue };
@@ -528,8 +526,11 @@ impl Pool {
             // bits of its files) waits for it, so no job meets a read-only folder; a folder with a good layer closed takes no
             // new layer until it is merged (`merge-waiting`)
             let rec = reg.folder(&self.id_of(&dir));
-            if let Some(f) = rec.as_ref().filter(|f| comes_soon(f)) {
-                soon |= !share.is_empty() && f.owner.share == share;
+            if let Some(f) = rec
+                .as_ref()
+                .filter(|f| kind == LeaseKind::Keep && comes_soon(f))
+            {
+                coming.extend(self.coming(b, &mut reg, (&dir, n, f), (&owner, tree), probe));
             }
             if rec.as_ref().is_some_and(|f| {
                 f.phase == forseti::disk::folder::Phase::Changing(forseti::disk::folder::Op::Merge)
@@ -607,22 +608,12 @@ impl Pool {
             (used.len() as u32) < self.max
         };
         // the choice is `pick::decide`: a folder to write in (no job and no copy holds it), or a new folder that copies one
-        // (a copy is a read: the seed need only be one no job holds); a scratch is always a copy of its share's folder
-        let owner = Owner {
-            stage: stage.to_string(),
-            share: share.to_string(),
-            worktree: worktree.to_string(),
-        };
+        // (a copy is a read: the seed need only be one no job holds), or a layer on a closed one or the wait for its merge; a
+        // scratch is always a copy of its share's folder
         let decision = match kind {
             LeaseKind::Scratch => Decision::Copy(pick::scratch_seed(&facts)),
             LeaseKind::Keep => {
-                let coming = pick::Closed {
-                    distance: 0,
-                    same_worktree: false,
-                    seq: 0,
-                    stacks: false,
-                };
-                let closed = if soon { vec![coming] } else { vec![] };
+                let closed: Vec<_> = coming.iter().map(|c| c.facts.clone()).collect();
                 pick::decide(staged, room, &closed, &facts)
             }
         };
@@ -640,7 +631,16 @@ impl Pool {
                     .map_err(|e| io_err("a folder's lock", e))?;
                 return Ok(Chosen::Folder(p));
             }
-            Decision::Busy | Decision::Wait(_) | Decision::Stack(_) => {
+            Decision::Stack(i) => {
+                let over = coming.swap_remove(i).at;
+                return self.open_view(b, &mut reg, owner, over).map(Chosen::View);
+            }
+            Decision::Busy | Decision::Wait(_) => {
+                // a wait for one folder names that one only, whichever stage's it is
+                if let Decision::Wait(i) = decision {
+                    let c = coming.swap_remove(i);
+                    (waiting, waited) = (c.merge_waits, vec![c.id]);
+                }
                 // P6 B, writers first: no new view stacks on a folder whose merge a writer waits for
                 if waiting && kind == LeaseKind::Keep {
                     for id in &waited {
@@ -650,8 +650,7 @@ impl Pool {
                     }
                 }
                 let output = k.output.clone();
-                // a wait for a folder of the share that comes soon names its merge, as the wait for the stage's own
-                return Err(BorrowError::Busy(if waiting || soon {
+                return Err(BorrowError::Busy(if waiting || !waited.is_empty() {
                     WaitReason::MergeWaiting {
                         output,
                         folders: waited,
