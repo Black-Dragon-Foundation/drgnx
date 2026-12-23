@@ -152,7 +152,9 @@ fn lookup(name: &str, ctx: &Ctx) -> Result<String, String> {
             Some(("key", _)) => Err(format!(
                 "the placeholder {{{name}}} is a key: it is allowed only as the whole value of an environment variable"
             )),
-            _ => Err(format!("the placeholder {{{name}}} is unknown")),
+            _ => Err(format!(
+                "the placeholder {{{name}}} is unknown (write a literal `{{{name}}}` as `{{{{{name}}}}}`)"
+            )),
         },
     }
 }
