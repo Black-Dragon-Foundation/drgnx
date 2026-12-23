@@ -481,6 +481,16 @@ pub async fn advance(d: Duration) -> Advanced {
 /// that, sorted, once each: none when it held.  Panics on the real clock (test-hooks).
 #[cfg(feature = "test-hooks")]
 pub async fn barrier() -> Vec<String> {
+    barrier_within(HELD_AFTER).await
+}
+
+/// How long [`barrier`] waits, in real time, for real waits to end.
+#[cfg(feature = "test-hooks")]
+const HELD_AFTER: Duration = Duration::from_secs(20);
+
+/// [`barrier`], its real waits given LIMIT.
+#[cfg(feature = "test-hooks")]
+async fn barrier_within(_limit: Duration) -> Vec<String> {
     let Settled {
         mut waiting, busy, ..
     } = settle_barrier(&[]).await;

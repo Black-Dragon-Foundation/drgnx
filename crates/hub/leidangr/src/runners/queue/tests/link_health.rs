@@ -111,14 +111,9 @@ fn the_steps_of_a_start_keep_the_link_and_are_named() {
     saman::entry(|b| {
         crate::clock::on_virtual(async {
             let dir = tempfile::tempdir().unwrap();
-            let (q, mut links) = test_queue(b, dir.path(), None, true);
+            let (q, links) = test_queue(b, dir.path(), None, true);
             let (_heard, mut answer) = add_heard(&q, "r1");
-            let fed = q.clone();
-            let _pump = crate::clock::spawn("test:links", async move {
-                while let Some(ev) = links.recv().await {
-                    fed.on_link(ev, 100);
-                }
-            });
+            let _pump = q.feed_links(links, 100);
             let log = annall::daily::capture_all();
             let settled = crate::clock::spawn("test:settle", {
                 let q = q.clone();
@@ -153,6 +148,31 @@ fn the_steps_of_a_start_keep_the_link_and_are_named() {
                 "the start is over"
             );
             assert_eq!(q.runner_on_owner("r1").unwrap().state.text(), "ready");
+        })
+    })
+    .unwrap();
+}
+
+// the owner's output keeps the wait marks of the messages it follows until the job layer drops it (the row above hung for
+// 300 s, December 2026): a barrier waits for the task that asked while nobody takes the output, and returns once the
+// links' feed takes it
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_barrier_returns_once_the_owners_output_is_taken() {
+    saman::entry(|b| {
+        crate::clock::on_virtual(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, links) = test_queue(b, dir.path(), None, true);
+            let asker = q.clone();
+            let _asks = crate::clock::spawn("test:asks", async move {
+                asker.setup_ask(|_, _, _| ()).await.unwrap();
+                std::future::pending::<()>().await
+            });
+            let left = crate::clock::settle_real(Duration::from_secs(1), &[]).await;
+            assert_eq!(left.waiting, ["test:asks"], "{left:?}");
+            let _pump = q.feed_links(links, 100);
+            let left = stund::real::timeout(Duration::from_secs(10), crate::clock::barrier()).await;
+            assert_eq!(left, Ok(vec![]), "the output is not taken");
         })
     })
     .unwrap();

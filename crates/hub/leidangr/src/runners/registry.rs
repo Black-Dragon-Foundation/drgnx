@@ -2308,7 +2308,7 @@ mod tests {
             .await
             .unwrap();
         let opened = Arc::new(Mutex::new(vec![]));
-        let (q, mut links) = Queue::for_test(
+        let (q, links) = Queue::for_test(
             b2,
             QueueCfg {
                 hub_id: "h".into(),
@@ -2322,12 +2322,7 @@ mod tests {
         q.restore_owned(crate::runners::queue::Kept::default(), Default::default())
             .await
             .unwrap();
-        let fed = q.clone();
-        let pump = crate::clock::spawn("test:links", async move {
-            while let Some(ev) = links.recv().await {
-                fed.on_link(ev, NOW);
-            }
-        });
+        let pump = q.feed_links(links, NOW);
         let rec: Record = serde_json::from_value(serde_json::json!({
             "name": "r1", "host": "h", "trust": "mine", "role": "dedicated", "accept": "all", "root": "/r",
             "prefix": "drgnx-", "bundle": "b", "arch": "x86_64", "os": "fedora 45", "cores": 8, "mem_mib": 16384,
