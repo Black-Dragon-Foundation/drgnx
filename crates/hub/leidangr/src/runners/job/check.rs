@@ -284,6 +284,7 @@ fn one_in(
 }
 
 /// [`one_in`] for a reader that has the start's word on the bad rows.
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn check_in(c: &urdr::Connection, id: &str) -> Option<(CheckRec, CheckState)> {
     let (held, state) = one_in(c, id, &mut vec![]).ok()??;
     Some((held.rec, state))
