@@ -672,6 +672,39 @@ fn a_kept_warm_engine_is_started_before_its_first_request() {
     .unwrap();
 }
 
+/// The pool's label says what the engine's process does now, from its state: `stopped` before the warm-up, `starting`
+/// while the process starts (held here by the mock), `kept warm` once it is up. It never says `kept warm` from the
+/// setting alone.
+#[test]
+fn the_pools_label_follows_the_engines_own_state() {
+    use ratatoskr::search::engine_pool::{EnginePool, Lane};
+    use std::sync::Arc;
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let r = Rig::new(b, &["--start-hold", "{dir}/go"]);
+            let mut spec = r.spec();
+            spec.keep_warm = KeepWarm::Always;
+            spec.label = "the engine (m on gpu)".into();
+            let e = Arc::new(LocalEngine::new(spec));
+            let lane: Arc<dyn Lane> = e.clone();
+            let pool = EnginePool::new(vec![("mock".into(), lane, 1.0)], e.identity(), None);
+            assert_eq!(pool.identity().label, "the engine (m on gpu, stopped)");
+            e.warm();
+            skuld::wait_until("the process starts", 30, || {
+                (!r.starts(b).is_empty()).then_some(())
+            });
+            assert_eq!(pool.identity().label, "the engine (m on gpu, starting)");
+            eitri::fs::write_async(r.dir.path().join("go"), "")
+                .await
+                .unwrap();
+            skuld::wait_until("the engine is up", 30, || e.pid());
+            assert_eq!(pool.identity().label, "the engine (m on gpu, kept warm)");
+            e.close().await;
+        })
+    })
+    .unwrap();
+}
+
 /// Hrafn Task 36: `search.engine.keep-warm = on-demand` ends the engine after its idle time, as before.
 #[test]
 fn keep_warm_on_demand_stops_the_engine_when_idle() {

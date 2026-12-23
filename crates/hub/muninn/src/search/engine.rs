@@ -1912,6 +1912,20 @@ impl LocalEngine {
         }
     }
 
+    /// What the engine's process does now, in a word, from the owner's state (never from the setting alone):
+    /// `starting`, `kept warm` (up, and set to stay up), `up` (up, and ended after idle time), `stopping`, `refused`,
+    /// `stopped`.
+    pub fn warmth(&self) -> &'static str {
+        match self.state() {
+            EngineState::Starting { .. } | EngineState::SelfChecking { .. } => "starting",
+            EngineState::Ready { .. } if self.spec.keep_warm == KeepWarm::Always => "kept warm",
+            EngineState::Ready { .. } => "up",
+            EngineState::Draining => "stopping",
+            EngineState::Refused { .. } => "refused",
+            EngineState::Absent => "stopped",
+        }
+    }
+
     /// The engine ends for good (the hub's stop): its process ends (as [`LocalEngine::close`] does), then its owner's
     /// task, and every request after it is answered "has ended". A second stop finds nothing to do.
     pub async fn stop(&self) {
@@ -1992,6 +2006,10 @@ impl super::DocEmbedder for LocalEngine {
 }
 
 impl super::engine_pool::Lane for LocalEngine {
+    fn warmth(&self) -> Option<&'static str> {
+        Some(LocalEngine::warmth(self))
+    }
+
     fn count<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<usize, EmbedError>> {
         Box::pin(self.count_tokens(text))
     }

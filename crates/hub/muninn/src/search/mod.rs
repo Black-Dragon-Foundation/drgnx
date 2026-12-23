@@ -571,13 +571,8 @@ impl EngineResolver {
                 exe,
                 gguf: engine_install::gguf_path(&self.models, gguf),
                 record: (gguf.record)(EMBED_TEXT_VERSION),
-                // the status line names a warm engine: it holds its video memory between requests
-                label: match settings.keep_warm {
-                    engine::KeepWarm::Always => {
-                        format!("the engine ({} on {device}, kept warm)", gguf.id)
-                    }
-                    engine::KeepWarm::OnDemand => format!("the engine ({} on {device})", gguf.id),
-                },
+                // what the process does now is added by the pool's identity, from the engine's own state
+                label: format!("the engine ({} on {device})", gguf.id),
                 ctx: hrafn_embed::models::QWEN3_MAX_TOKENS,
                 ubatch: engine::DOC_REQUEST_TOKENS,
                 idle: engine::IDLE,

@@ -309,7 +309,7 @@ pub fn section_lines(v: &Value) -> String {
     }
     match v["keep_warm"].as_str() {
         Some("always") => out.push_str(
-            "\nengine: kept warm (search.engine.keep-warm \"always\"): started when the engine is chosen, before the first request, holding its video memory (about 1.9 GB for the 0.6B model at 8,192 tokens)",
+            "\nengine: setting keep-warm \"always\": the hub starts the engine when it chooses it and keeps it up, holding its video memory (about 1.9 GB for the 0.6B model at 8,192 tokens); `search status` says what its process does now",
         ),
         Some(m) => out.push_str(&format!(
             "\nengine: started on demand (search.engine.keep-warm \"{m}\"): ended after five idle minutes"

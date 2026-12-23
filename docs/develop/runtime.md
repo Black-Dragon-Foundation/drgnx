@@ -2091,9 +2091,11 @@ hub's clock) without one, and started again, once, when it dies inside a request
   source broke on comes back after 1 h, doubled after each next failure up to 24 h (`state::revive_keys`, when nothing
   else is missing). Both halves of a cut failing before the source answered anything is the source's failure: it is
   marked down, as before.
-- **Keep-warm (`search.engine.keep-warm`).** `always` (the default) starts no idle timer: the engine stays up from its
-  first request until the hub stops, holding `vram_need_mib` of its context (about 1.9 GB for the 0.6B model at
-  8,192 tokens), and the engine's label says `kept warm`;
+- **Keep-warm (`search.engine.keep-warm`).** `always` (the default) starts no idle timer: the engine is started when the hub
+  chooses it (`LocalEngine::warm`, a self-check job) and stays up until the hub stops, holding `vram_need_mib` of its
+  context (about 1.9 GB for the 0.6B model at 8,192 tokens). The engine's label (`EnginePool::identity`) names what its
+  process does now (`starting`, `kept warm`, `up`, `stopping`, `refused`, `stopped`), read from the engine's state and
+  never from the setting;
   `on-demand` ends it after five idle minutes. `doctor` prints which.
 - **The query's sign bits (`hrafn/src/memo.rs`).** Read whole once per store; after that a change is followed: a store
   write reads the key index again (keys that went are dropped, keys that came are looked up one probe each), a cache
