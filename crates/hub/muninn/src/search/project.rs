@@ -465,6 +465,14 @@ struct Inner {
     /// The project's own stop tree: tier 1's owner and the user state's start in it when the project opens,
     /// [`Project::close`] ends it.
     owners: saman::tree::Tree,
+    /// Runs the step that takes the watcher's events and writes them to the store, one at a time and each to its end
+    /// ([`Inner::take_events`]): no caller sees a store without events that another has taken.
+    taking: saman::ordered::Ordered,
+    /// The stop tree of [`Inner::taking`] alone: [`Project::close`] ends it before it collects the trees' jobs, because a
+    /// step starts them.
+    intake: saman::tree::Tree,
+    /// What the last step took and could not write; the next step writes it first. Only a step reads or writes it.
+    untaken: Mutex<events::Taken>,
     /// The watcher's events not taken yet; none while the project has no watcher. A thread owns the blocking read of
     /// the watcher's stream and pushes here (see [`Project::watch`]), so no one looks at a timer for them.
     events: Mutex<Option<Vec<WatchEvent>>>,
@@ -579,6 +587,7 @@ impl Drop for Inner {
     fn drop(&mut self) {
         self.tier1.stop();
         self.user_turns.stop();
+        self.taking.stop();
     }
 }
 
@@ -697,6 +706,8 @@ impl Project {
         let tier1 = saman::ordered::Ordered::new("search-tier1");
         tier1.start(&owners);
         let user_turns = saman::ordered::Ordered::in_tree(&owners, "search-user");
+        let intake = saman::tree::Tree::strict("search-intake", saman::tree::Mode::InOrder);
+        let taking = saman::ordered::Ordered::in_tree(&intake, "search-events");
         let p = Project {
             inner: Arc::new(Inner {
                 root,
@@ -736,6 +747,9 @@ impl Project {
                 state_bus: std::sync::OnceLock::new(),
                 tier1,
                 owners,
+                taking,
+                intake,
+                untaken: Mutex::default(),
                 events: Mutex::new(None),
                 arrived: watch::channel(0).0,
                 watcher: Mutex::new(None),
@@ -777,8 +791,8 @@ impl Project {
             tier2: Mutex::new(None),
         };
         p.inner.restate();
-        // what changed while the hub was down is dirty now; a listing that fails leaves it to the first pass, which
-        // says why
+        // what changed while the hub was down is dirty now; with a listing that fails nobody knows what did, so a pass over
+        // everything is due (nothing else would find it: the commit did not move, and no event tells of it)
         let inner = p.inner.clone();
         let caught_up: Result<(), ProjectError> = async {
             match clock::blocking(move |b| inner.list(b))
@@ -788,16 +802,20 @@ impl Project {
                 Ok(listed) => {
                     hrafn::state::catch_up(&p.inner.store, &listed, now_ms()).await?;
                 }
-                Err(e) => tracing::warn!(
-                    "search: the catch-up of {} could not list the files: {e}",
-                    p.inner.root.display()
-                ),
+                Err(e) => {
+                    tracing::warn!(
+                        "search: the catch-up of {} could not list the files: {e}",
+                        p.inner.root.display()
+                    );
+                    hrafn::state::mark_due(&p.inner.store, Cause::Startup, now_ms()).await?;
+                }
             }
             Ok(())
         }
         .await;
         if let Err(e) = caught_up {
             // the project is not returned: its owner ends here, and the store is closed by the caller's drop
+            p.inner.intake.stop(&saman::Cancel::new()).await;
             p.inner.owners.stop(&saman::Cancel::new()).await;
             return Err(e);
         }
@@ -1188,6 +1206,12 @@ impl Project {
             .store(true, std::sync::atomic::Ordering::Release);
         // the edit history's taps end with their channels
         saman::lock(&self.inner.taps).clear();
+        // the step that runs ends first (what it writes needs the store, and it may start a tree's job, collected below);
+        // events that come after it are found by the next open's catch-up
+        let ends = self.inner.intake.stop(&saman::Cancel::new()).await;
+        if let Some((name, end)) = ends.iter().find(|(_, e)| !e.is_clean()) {
+            tracing::warn!("search: {name} did not end cleanly: {end}");
+        }
         let running = saman::lock(&self.tier2).take();
         let jobs: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.jobs));
         let owned: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.owned));
