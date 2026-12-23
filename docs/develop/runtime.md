@@ -2163,7 +2163,13 @@ hub's clock) without one, and started again, once, when it dies inside a request
   and wakes tier 2, which finishes the batch in flight and then holds in its gates (`Waiting(User)`) until `resume`;
   `stop` writes `stopped` and aborts tier 2, and the next refresh that changed files (or `search/index`) resumes it.
   `index now` is the user's too, kept in the same row (`on now`, `paused now`): a restart, a stop or a resume keep it
-  until a pass finds nothing missing. The two parts have one writer (`Inner::change_user`, `search/project/user.rs`): the
+  until the index is complete. Only a look (`Inner::look`, `search/project/run.rs`) that says `Complete` ends it: there is a
+  source, each source answered, each cache opened, tier 1 has no work (`hrafn::state::tier1_waits`: the base is built and no
+  file is dirty), and no key of the files or of the history is missing. A source that is down, or in its backoff, is
+  `Unknown`, and `index now` stays on. The next look comes from an event (`set_sources`, the engine's snapshot, a file, the
+  user), or at the probe deadline of a remote source, which sends no event (`PROBE_BACKOFF`, 30 s and more). Each ask counts
+  `Inner::now_asks` up, in memory; the look reads the number before it begins and the end names it, so an ask that is newer
+  than the look stays. The two parts have one writer (`Inner::change_user`, `search/project/user.rs`): the
   changes take turns in an ordered owner, and each reads the value, computes the new one from it, writes the store and
   then the memory, so a `stop` that comes while tier 2 ends an `index now` keeps its part, and the store and the memory
   end the same. A closed root's row is written by `manage::set_closed`, in a turn of the project's slot (the hub's

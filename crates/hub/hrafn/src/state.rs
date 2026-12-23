@@ -19,7 +19,7 @@
 
 use crate::cache::VectorCache;
 use crate::files::Listed;
-use crate::index::Refresh;
+use crate::index::{META_CHUNKER, Refresh};
 use crate::snapshot::{Change, Outcome};
 use crate::store::{CodeStore, KeyKind, StoreError};
 use rusqlite::Connection;
@@ -321,6 +321,20 @@ pub async fn dirty(store: &CodeStore) -> Result<Vec<DirtyRow>, StoreError> {
                     seq,
                 })
                 .collect())
+        })
+        .await?)
+}
+
+/// Whether tier 1 has work that no missing key shows: the base was never built or is built again (a pass writes the
+/// chunker's version when it is through), or a file waits for its pass.
+pub async fn tier1_waits(store: &CodeStore) -> Result<bool, StoreError> {
+    Ok(store
+        .handle()
+        .read(|c| {
+            if urdr::meta(c, META_CHUNKER)?.is_none() {
+                return Ok(true);
+            }
+            Ok(c.query_row("select exists (select 1 from dirty)", [], |r| r.get(0))?)
         })
         .await?)
 }

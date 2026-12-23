@@ -2369,6 +2369,10 @@ impl Hub {
         } else {
             p.refresh_now().await.map_err(project_error)?;
         }
+        if i.now == Some(true) {
+            // a look before the pass may have ended the ask: it is for what the pass found too
+            p.index_now().await.map_err(project_error)?;
+        }
         // `search/index` goes on from a stop (a pause holds until `resume`)
         p.go_on().await.map_err(project_error)?;
         p.start_tier2();
