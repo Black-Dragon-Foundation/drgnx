@@ -618,8 +618,7 @@ fn the_words_that_no_program_reads_are_refused() {
         ),
     ] {
         let p = parse(text, "p.toml", "p").expect(text);
-        let refused: Vec<_> = p.refusals.iter().map(|r| r.error.clone()).collect();
-        one(&refused, "p.toml", 3, word);
+        one(&p.refusals, "p.toml", 3, word);
         assert!(p.notes.is_empty(), "{:?}", p.notes);
     }
     let stage = "jobs = 1\nproject = \"t\"\n[[stage]]\nname = \"s\"\nrun = [\"true\"]\nsplit = \"units\"\n\
