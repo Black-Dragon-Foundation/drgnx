@@ -1,17 +1,11 @@
 //! Which attempts the hub stops when their runner is heard from again: only one that is `requeued` in the attempt's own
 //! record, whose rows the next attempt reruns. An attempt number that a refused offer used is used again by the next
-//! offer, so nothing beside the record may say it. test-pattern: [D] pure, the queue fed by hand on a manual clock.
+//! offer, so nothing beside the record may say it. test-pattern: [D] pure, the queue fed by hand.
 
 use super::*;
 use sleipnir::proto::{AttemptInfo, AttemptState};
 
 type Heard = tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>;
-
-/// The test's time 100 for the owner's own ticks and for each file step that comes back to it.
-fn at_100() -> stund::ThreadClock {
-    stund::Manual::with_wall(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
-        .on_this_thread()
-}
 
 /// Job x1 of three listed rows, whose command takes the rows still to run.
 fn rows_job() -> Submit {
@@ -115,7 +109,6 @@ async fn cancelled(q: &Queue, runner: &str, lines: &mut Heard, mark: u64) -> Vec
 fn a_refused_offer_marks_no_stop_for_the_attempt_that_takes_its_number() {
     saman::entry(|b| {
         saman::block_on_current(async move {
-            let _clock = at_100();
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             let (_heard, _answer) = up_heard(&q, "r1", &[], 100);
@@ -131,7 +124,7 @@ fn a_refused_offer_marks_no_stop_for_the_attempt_that_takes_its_number() {
                 },
                 102,
             );
-            ready(&q, "r1", 8000, &[], &[], 102);
+            pull_now(&q, "r1", 103);
             let r = runs_on(&q, "r1", 103);
             assert_eq!(r.attempt, first.attempt, "a refused offer was no start");
             assert_ne!(r.nonce, first.nonce, "another offer");
@@ -166,7 +159,6 @@ fn a_refused_offer_marks_no_stop_for_the_attempt_that_takes_its_number() {
 fn the_hello_of_a_runner_that_refused_stops_no_attempt_on_another() {
     saman::entry(|b| {
         saman::block_on_current(async move {
-            let _clock = at_100();
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             let (_h1, _a1) = up_heard(&q, "r1", &[], 100);
@@ -211,7 +203,6 @@ async fn lost_past_grace(b: &saman::Blocking, q: &TestQueue) -> JobRef {
 fn a_late_attempt_is_stopped_at_each_hello_that_lists_it() {
     saman::entry(|b| {
         saman::block_on_current(async move {
-            let _clock = at_100();
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             let r = lost_past_grace(b, &q).await;
@@ -234,7 +225,6 @@ fn a_late_attempt_is_stopped_at_each_hello_that_lists_it() {
 fn a_late_attempt_is_stopped_after_a_restart_of_the_hub() {
     saman::entry(|b| {
         saman::block_on_current(async move {
-            let _clock = at_100();
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             let r = lost_past_grace(b, &q).await;
@@ -258,7 +248,6 @@ fn a_late_attempt_is_stopped_after_a_restart_of_the_hub() {
 fn a_refusal_after_the_late_attempts_last_row_ends_the_job_from_the_rows() {
     saman::entry(|b| {
         saman::block_on_current(async move {
-            let _clock = at_100();
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             let r = lost_past_grace(b, &q).await;
