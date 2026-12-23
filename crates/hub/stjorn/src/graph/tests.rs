@@ -264,8 +264,8 @@ fn backups_held_after_a_no_are_offered_again() {
     .unwrap();
 }
 
-/// `graph/privacy {reload}` with a new deny entry for an adopted file ends its mirror first: the answer says so, and the
-/// file keeps its text.
+/// `graph/privacy {reload}` with a new deny entry for an adopted file takes its records and ends its mirror; the file
+/// keeps its text.
 #[test]
 fn a_reload_that_denies_an_adopted_file_ends_its_mirror() {
     saman::entry(|b| {
@@ -299,15 +299,13 @@ fn a_reload_that_denies_an_adopted_file_ends_its_mirror() {
             let a = privacy(&race.w, &race.coord, Some(&lane), Some(&dirs), p)
                 .await
                 .unwrap();
-            assert!(
-                a["notice"].as_str().unwrap().contains("no longer keeps 1"),
-                "{a}"
-            );
-            assert_eq!(
-                eitri::fs::read_to_string_async(&file).await.unwrap(),
-                was,
-                "{a}"
-            );
+            assert_eq!(a["excised"], 2, "{a}");
+            let state = crate::records::mirror::state(&race.w.db, &file)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(state.word(), "detached");
+            assert_eq!(eitri::fs::read_to_string_async(&file).await.unwrap(), was);
         })
     })
     .unwrap();
