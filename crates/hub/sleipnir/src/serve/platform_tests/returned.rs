@@ -62,7 +62,7 @@ fn an_ends_returned_chunks_wait_for_the_writer_at_the_mark_and_finished_follows_
             b,
             Frame::Start {
                 r: jr(),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],

@@ -682,20 +682,10 @@ pub struct Locks {
     git_dir: PathBuf,
 }
 
-/// A held lock, let go when dropped, by an unlock and not by the close alone: a child that another thread starts has a
-/// copy of the descriptor until its `exec`, and a close leaves the lock with that copy. Nothing keeps a slot by such a
-/// copy: a job's job-exec takes a lock on a descriptor of its own ([`hold_for_job`]).
+/// A held lock, let go when dropped ([`eitri::LockFile`] unlocks: a copy that a child has does not keep it). Nothing keeps
+/// a slot by such a copy: a job's job-exec takes a lock on a descriptor of its own ([`hold_for_job`]).
 pub struct Held {
-    file: fs::File,
-}
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        // the close that follows lets it go too, once no child has a copy
-        if let Err(e) = rustix::fs::flock(&self.file, FlockOperation::Unlock) {
-            tracing::warn!(error = %e, "a checkout slot's lock was not unlocked: it goes with its descriptor");
-        }
-    }
+    _file: eitri::LockFile,
 }
 
 impl Locks {
@@ -735,7 +725,7 @@ impl Locks {
         eitri::fs::create_dir_all(b, &self.git_dir)?;
         let file = eitri::open_lock(b, std::path::Path::new(&self.git_dir.join(name)), 0o666)?;
         match rustix::fs::flock(&file, op) {
-            Ok(()) => Ok(Some(Held { file })),
+            Ok(()) => Ok(Some(Held { _file: file })),
             Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
             Err(e) => Err(io::Error::from(e).into()),
         }
@@ -1599,7 +1589,7 @@ mod tests {
             let t = tempfile::tempdir().unwrap();
             let locks = Locks::of(&paths(t.path(), &key("w"), 0));
             let read = locks.read(b).unwrap();
-            let childs = read.file.try_clone().unwrap();
+            let childs = read._file.try_clone().unwrap();
             drop(read);
             assert!(
                 locks.try_update(b).unwrap().is_some(),

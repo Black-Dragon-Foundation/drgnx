@@ -3,7 +3,7 @@
 //! at its key), by `jobs green` (every gate unit has one within its `max-age`), and for the unit list (the latest job of
 //! the stage at the tree listed it). Nothing else keeps a pass: not a map in memory, not a record table, not a folder.
 //!
-//! The index is write-through: `job_unit_pass(stage, unit, key, job, at, tests)` is written by [`Store::apply_ended`]
+//! The index is write-through: `job_unit_pass(stage, unit, key, job, at, tests, empty)` is written by [`Store::apply_ended`]
 //! beside the job's own row, and goes with the job at its prune.
 
 use std::collections::BTreeMap;
@@ -96,6 +96,9 @@ pub struct UnitResult {
     pub key: String,
     pub passed: bool,
     pub tests: u32,
+    /// The run's tests were counted and none was this unit's: the unit is empty, which is kept apart from a pass with
+    /// tests. False too for a run that counts no tests.
+    pub empty: bool,
 }
 
 /// What a job's end carries to the store: the units it ran for the pass index (empty for a job that is no stage's, and
@@ -142,9 +145,9 @@ pub(super) fn record(
 ) -> villa::Result<()> {
     for u in ev.units.iter().filter(|u| u.passed) {
         tx.execute(
-            "insert or replace into job_unit_pass(stage, unit, key, job, at, tests) \
-             values (?1, ?2, ?3, ?4, ?5, ?6)",
-            (stage, &u.unit, &u.key, job, at as i64, u.tests),
+            "insert or replace into job_unit_pass(stage, unit, key, job, at, tests, empty) \
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            (stage, &u.unit, &u.key, job, at as i64, u.tests, u.empty),
         )
         .map_err(db)?;
     }
@@ -586,6 +589,135 @@ pub(in crate::runners) fn pass_in(
     .map(|(j, at)| (j, at.max(0) as u64))
 }
 
+/// The unit that a part run of STAGE runs beside the units CHOSEN, on C: when the latest record of each of them is empty,
+/// their run may run no test, and a test tool that ran none is red (nextest's exit 4). It is the unit of KEYS with the
+/// fewest tests in its record. None: the chosen units have tests, as far as the records say.
+pub(in crate::runners) fn beside_in(
+    c: &urdr::Connection,
+    stage: &str,
+    chosen: &[String],
+    keys: &BTreeMap<String, String>,
+) -> Option<String> {
+    let mut latest = c
+        .prepare(
+            "select empty from job_unit_pass where stage = ?1 and unit = ?2 order by at desc, rowid desc limit 1",
+        )
+        .ok()?;
+    let mut was_empty = |unit: &String| {
+        latest
+            .query_row([stage, unit], |r| r.get::<_, bool>(0))
+            .unwrap_or(false)
+    };
+    if chosen.is_empty() || !chosen.iter().all(&mut was_empty) {
+        return None;
+    }
+    let mut tests = c.prepare(TESTS_AT).ok()?;
+    keys.iter()
+        .filter(|(unit, _)| !chosen.contains(unit))
+        .filter_map(|(unit, key)| {
+            let (n, _) = tests.query_row([stage, unit, key], tests_at).ok()?;
+            (n > 0).then_some((n, unit))
+        })
+        .min()
+        .map(|(_, unit)| unit.clone())
+}
+
+/// The record of one unit at one key: its tests, and whether it is empty ([`tests_at`] reads the row).
+const TESTS_AT: &str =
+    "select tests, empty from job_unit_pass where stage = ?1 and unit = ?2 and key = ?3";
+
+fn tests_at(r: &urdr::Row<'_>) -> Result<(u32, bool), urdr::SqliteError> {
+    Ok((r.get(0)?, r.get(1)?))
+}
+
+/// What job JOB of stage STAGE counted, on C, as its check's summary says it: the tests that ran, the tests that the
+/// records of the other units hold, and the units with no tests. REUSED: the tree whose records answered the stage in
+/// place of a run. None: nothing was counted (a lint, a build). A unit that ran only beside others ([`beside_in`]) is in
+/// both numbers.
+pub(in crate::runners) fn counted_in(
+    c: &urdr::Connection,
+    job: &str,
+    stage: &str,
+    reused: Option<&str>,
+) -> Option<String> {
+    // the stage's digest is in the listing of the job that ran, also when its record answered another check
+    let listed = c
+        .query_row(
+            "select stage, body from job_listing where job = ?1",
+            [job],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .ok()
+        .and_then(|(digest, body)| {
+            let listed = match reused {
+                None => decode::<Listed>(&body).ok()?,
+                Some(tree) => keyed_listing_in(c, &digest, tree)?,
+            };
+            Some((digest, listed))
+        });
+    let ran: i64 = match reused {
+        Some(_) => 0,
+        None => c
+            .query_row("select ran from job_tests where job = ?1", [job], |r| {
+                r.get(0)
+            })
+            .unwrap_or(0),
+    };
+    let (mut held, mut units, mut empty) = (0u64, 0usize, vec![]);
+    if let Some((digest, listed)) = &listed {
+        let mut at = c.prepare(TESTS_AT).ok()?;
+        for (unit, key) in &listed.keys {
+            let Ok((tests, none)) = at.query_row([digest, unit, key], tests_at) else {
+                continue;
+            };
+            if none {
+                empty.push(unit.as_str());
+            } else if tests > 0 && (reused.is_some() || !listed.record.contains(unit)) {
+                held += u64::from(tests);
+                units += 1;
+            }
+        }
+    }
+    if ran == 0 && held == 0 && empty.is_empty() {
+        return None;
+    }
+    let of = |n: u64, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    let mut line = match ran.max(0) as u64 {
+        0 => format!("{stage}: no test ran"),
+        n => format!("{stage}: {} ran", of(n, "test")),
+    };
+    if held > 0 {
+        line += &format!(
+            "; {} in the records of {}",
+            of(held, "test"),
+            of(units as u64, "unit")
+        );
+    }
+    if !empty.is_empty() {
+        let more = if empty.len() > NAMED { ", …" } else { "" };
+        line += &format!(
+            "; no test in {}: {}{more}",
+            of(empty.len() as u64, "unit"),
+            empty[..empty.len().min(NAMED)].join(", ")
+        );
+    }
+    Some(line)
+}
+
+/// How many units without tests the line of [`counted_in`] names.
+const NAMED: usize = 8;
+
+/// The latest listing of STAGE (its digest) at TREE that made keys, on C.
+fn keyed_listing_in(c: &urdr::Connection, stage: &str, tree: &str) -> Option<Listed> {
+    let mut st = c
+        .prepare("select body from job_listing where stage = ?1 and tree = ?2 order by rowid desc")
+        .ok()?;
+    st.query_map([stage, tree], |r| r.get::<_, String>(0))
+        .ok()?
+        .filter_map(|body| decode::<Listed>(&body.ok()?).ok())
+        .find(|l| l.off.is_none() && !l.keys.is_empty())
+}
+
 /// The newest manifest of UNIT of STAGE at the fixed part FIXED that holds in TREE, on C: its job and time. At most KEEP
 /// rows are read, newest first (the SQL `limit`: a lowered `jobs.manifests-per-key` bounds the work at once).
 pub(in crate::runners) fn manifest_hit_in(
@@ -1006,12 +1138,14 @@ mod tests {
                     key: keys["a"].clone(),
                     passed: a,
                     tests: 3,
+                    empty: false,
                 },
                 UnitResult {
                     unit: "b".into(),
                     key: keys["b"].clone(),
                     passed: b,
                     tests: 4,
+                    empty: false,
                 },
             ],
             ..Evidence::default()
@@ -1055,6 +1189,7 @@ mod tests {
                     key: keys["b"].clone(),
                     passed: true,
                     tests: 1,
+                    empty: false,
                 }],
                 ..Evidence::default()
             };

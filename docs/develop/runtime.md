@@ -734,7 +734,8 @@ not through tokio or `std::thread`. With nothing installed they are tokio's own.
 virtual clock (`ratatoskr::clock`, moved by `__test_advance`) installs itself with `serve --test-clock`, and with the
 `test-hooks` feature `stund::Manual` gives a crate's own test a clock it moves by hand (`advance`, `sleepers`) and
 `Manual::scope(future)` runs the code under test on it: only that future's timers read it, so no other test of the process
-sees it (a task it spawns is wrapped in `scope` too). The test waits for the timer
+sees it (a task it spawns is wrapped in `scope` too). A clock that the test moved and that nothing read or waited on panics
+at its end: the code under test has another clock. The test waits for the timer
 it expects (`skuld::wait_until_async` on `sleepers()`), then advances (draugr's kill grace is the exception for real
 processes: `RealSignaller::pause` waits in real time, so a hub on the test clock never parks a kill on a clock that stands
 still; a test's own signaller reads the installed clock): nothing in it depends on how fast the machine is. What a
@@ -1349,11 +1350,14 @@ after every earlier one; the project keeps the cookies that came back apart from
 one). The watcher is an accelerator, never the only way: with no proof, the tree is checked itself.
 - The base: what the store says is due runs now (a query has no quiet period); `index.lock` held, or a failed or
   unfinished pass, leaves the last pass answering and the lag says so; without a proof, or when HEAD is not
-  `built_from`, the listing is diffed (stat-bound) and a pass runs when a file differs.
+  `built_from`, the listing is diffed (stat-bound) and a pass runs when a file differs. After its passes the gate asks the
+  store again what waits: a file that changed under its pass, or a change that came meanwhile, is a lag (`base-pass`, with
+  the files).
 - A tree: `seeding` is seeded; `stale` and `unwatched` are re-diffed; `live` and watched is re-diffed when its stamp
   (`tree.head`, `tree.index_stat`) differs from the stamp now or there is no proof. The gate waits for the tree's jobs
   (seed, re-diff, re-checks) at most `GATE_WAIT` (2 s). A seed that has not ended leaves the base answering (lag
-  `seeding`); a check that has not ended leaves the stored rows (lag `checking`).
+  `seeding`); a check that has not ended leaves the stored rows (lag `checking`). A job of the tree that failed is the
+  same lag, and each query checks the tree again until a seed or a check ends well.
 - The watcher says the truth about itself. A directory gone before its watch was added (`ENOENT`) is skipped, not a
   loss. A real loss (`ENOSPC`, another error) sends `WatchEvent::Lost{tree, why}`: the watcher drops the tree from its
   router, and the project marks the tree `unwatched` with the reason `lost` and clears its `watched` flag in the same
@@ -2088,10 +2092,14 @@ hub's clock) without one, and started again, once, when it dies inside a request
   source broke on comes back after 1 h, doubled after each next failure up to 24 h (`state::revive_keys`, when nothing
   else is missing). Both halves of a cut failing before the source answered anything is the source's failure: it is
   marked down, as before.
-- **Keep-warm (`search.engine.keep-warm`).** `always` (the default) starts no idle timer: the engine stays up from its
-  first request until the hub stops, holding `vram_need_mib` of its context (about 1.9 GB for the 0.6B model at
-  8,192 tokens), and the engine's label says `kept warm`;
-  `on-demand` ends it after five idle minutes. `doctor` prints which.
+- **Keep-warm (`search.engine.keep-warm`).** `always` (the default) starts no idle timer: the engine is started when the hub
+  chooses it (`LocalEngine::warm`, a self-check job) and stays up until the hub stops, holding `vram_need_mib` of its
+  context (about 1.9 GB for the 0.6B model at 8,192 tokens). The engine's label (`EnginePool::identity`) names what its
+  process does now (`starting`, `kept warm`, `up`, `stopping`, `refused`, `stopped`), read from the engine's state and
+  never from the setting;
+  `on-demand` ends it after five idle minutes. On battery `always` is the same as `on-demand`, in each mode of
+  `search.battery-gpu`: the engine's owner says `Effect::Rest` when a pool is ready on battery or the power goes to
+  battery (`LocalEngine::rest`), and `Effect::Warm` when the charger comes. `doctor` prints which.
 - **The query's sign bits (`hrafn/src/memo.rs`).** Read whole once per store; after that a change is followed: a store
   write reads the key index again (keys that went are dropped, keys that came are looked up one probe each), a cache
   commit appends the vectors past the highest `last_used` read (`NEWER_SQL`, by the `last_used` index). A vector the
@@ -2361,10 +2369,18 @@ hub's clock) without one, and started again, once, when it dies inside a request
   answers. A failing embedder backs off on the hub's clock (`embed::backoff`, `BACKOFF`): 1 minute after its first
   failure in a row, 5 after the second, 30 after the third, then every 6 hours. When the wait is over it is asked again
   with one text (`Chain::probes_due`), and an answer (`Chain::answered`) resets the backoff, so the preferred embedder
-  takes over again. While every embedder is down a round does no record work. A change of state is one log line, and
+  takes over again. While every embedder is down a round does no record work. The embedder has one owner task
+  (`server::embed_step`), and it waits on events: the store that became ready (`WriterHandle::state_watch`), a text
+  written by the hub or perhaps by another process (`texts_watch`: it only starts the quiet minute over), and a chain that may be another one or Retry now
+  (`Shared::moved`, `retry_now`: the settings, a model's install row, the engine's snapshots). Its one clock is the
+  driver's deadline (`Driver::next_in`): the end of the quiet minute of a round that is owed, or a down embedder's wait.
+  A round is owed at the start, after a text, when the chain has another model or one answers again, and after a round
+  that stopped or reached `ROUND_MAX`; with nothing owed an idle hub runs none. While the user's deny file has a problem,
+  bypassed or not, no entity is sent (`SharedDeny::vectors` has no list): the round stays owed, a running one ends before
+  its next batch, and the next list wakes the owner (`SharedDeny::changes`). A change of state is one log line, and
   the Notices row `embed-chain` follows the chain (`embed::notice_text`: which embedder is not answering and what takes
   its place, or that search falls back to text). It is cleared when everything answers. `search/embed-retry` (Retry now)
-  probes every backing-off embedder at the hub's next tick (`Chain::retry_now`), and `search/embedders` lists the chain
+  probes every backing-off embedder at once (`Chain::retry_now`), and `search/embedders` lists the chain
   as `chain` (`ChainEntry`: model, label, `answering` or `backing-off`, when it is asked again, why it failed). The hub
   never starts a provider, in any of this.
 

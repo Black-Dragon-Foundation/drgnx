@@ -141,6 +141,39 @@ a generated file that large (the wire's `methods.json`) is found through its sou
 a file that is a secret is never in an agent's answer (see "What the index holds" below), and a file on your
 deny-list (`personal-notes-deny.json`) is never in any answer.
 
+**A file that you add to the deny-list later** goes from the answers at once, with no restart, also when its project is
+open. The hub closes each open project that the change touches and opens it again: the file's rows leave the index, its
+changed lines leave the change history, and its vectors are deleted, unless a file that is allowed has the same text. A
+question that comes meanwhile waits for the project. Reading such a file through `code op=read` is refused. A commit that
+changed the file still names it in its list of files, as it does for a file that was on the list from the start. Two
+things stay: a vector pack that you exported earlier, and the index of a project that is not open (the next open cleans
+it before the first answer). When the list names the folder of a whole project, or a folder above it, the project's index
+and its vectors are deleted from the disk, also when the project is not open. The packs in its `.drgnx/packs/` stay.
+
+**When the deny-list has a problem, the search stops.** If the file cannot be read, is not valid JSON or has an entry
+that is not valid, nobody knows all that you keep out. Each search, in every project, then answers with an error that
+names the file and the problem (a bad entry by its place in the list, never by its path). No file is indexed and
+nothing leaves an index in that time. No text gets a new vector either, also no task, note or memory. Repair the file: the
+search works again by itself, with no restart.
+
+If there was never a file, there is no problem: you keep nothing out. **A file that goes away while the hub runs** is a
+problem when it had entries, because an editor may be writing it again. The error says how many entries it had. If you
+deleted the file on purpose, write an empty list, `{"version": 1, "entries": []}`, or start the hub again. A hub that
+starts while the file is away knows of no list, so then you keep nothing out until the file is there.
+
+**To search before you repair the deny-list**, run `ratatoskr search bypass-deny` in a terminal. It shows the problem, what
+still holds and what can show, and asks you. There is no `--yes`, and no agent can do it.
+
+- The built-in entries always hold. If only some entries are bad, all the good ones hold. If no entry can be read, or the
+  file is gone, your last list that had no problem holds; a hub that started with the problem has no such list, so then
+  only the built-in entries hold. Files that you opted in are not opened.
+- Other files that you keep out can show in answers, also to agents. What an agent reads now cannot be taken back.
+- Each answer that shows files says that a bypass is on, and `ratatoskr doctor` says it too.
+- No text gets a new vector, and no vector pack is exported.
+- It is for the problem that you saw. It ends when the file changes, when the hub starts again, or with
+  `ratatoskr search bypass-deny --off`. If the file then still has a problem, the search is stopped, and the error does not
+  say that you had a bypass before. When the file is right, all that it names leaves the index before the first answer.
+
 The text and regex modes read only the files that can hold a match: an index of short byte sequences (sparse n-grams)
 names them, and a file the index does not hold yet (one you just saved) is always read. The index only narrows, so the
 answer is the one a search of every file gives; it is built with the rest of the index and rebuilt with it.
@@ -284,6 +317,9 @@ Two settings change it:
 
 A value that you set stays as you set it.
 
+On battery, no mode starts the engine before a question or an index run needs it, and an engine that is kept warm stops after
+five idle minutes. The charger starts it again.
+
 The built-in model runs on the device that was the fastest when it was measured. That choice is kept. One that was measured on
 battery counts only on battery: the first start on AC measures again and keeps the new choice.
 
@@ -329,8 +365,9 @@ With no project open, the hub's `status` names the embedder as `embedder` from t
 
 `embedder` is absent only in the first moments of the hub, before the machine's GPUs are read.
 
-The engine stays up between requests (`search.engine.keep-warm`, `"always"` by default), so a question costs
-milliseconds, not a start: a start measured 0.5 s on an RX 7900 XTX and 1.7 s on an RTX 2060. With the default model
+The engine starts when the hub chooses it and stays up between requests (`search.engine.keep-warm`, `"always"` by
+default), so even the first question costs milliseconds, not a start: a start measured 0.5 s on an RX 7900 XTX and 1.7 s
+on an RTX 2060. On battery it stops after five idle minutes, and only work or the charger starts it. With the default model
 at its whole context (8,192 tokens) it holds about 1.9 GB of video memory while it's up, or less where less is free
 (it then starts at a smaller context). `"on-demand"` stops it after five idle minutes. `ratatoskr doctor` and `search status`
 say which one runs.

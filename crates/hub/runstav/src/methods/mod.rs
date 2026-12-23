@@ -442,6 +442,7 @@ params! {
     SearchList(Empty),
     SearchPause(search::ManageParams),
     SearchExtraGpus(search::ExtraGpusParams),
+    SearchBypassDeny(search::BypassDenyParams),
     SearchResume(search::ManageParams),
     SearchStop(search::ManageParams),
     SearchDelete(search::DeleteParams),

@@ -42,8 +42,10 @@ snapshot, whatever you edit meanwhile.
   as the stage ends, so a red stage's log can be read while the others still run, or after you stop the check. It
   exits 0 when every stage passed, 1 when one failed and 75 when one had no result. `--detach` starts and returns.
   After the `rc=` lines, `summary.txt` has what the hub says of a stage, as `STAGE: WORDS`: its listing of units failed,
-  no test ran with its filter, or its run made no pass record. A check with no stage has no result (exit 75), and the
-  summary says that nothing ran; a pipeline with no stage is refused. Then it has the phase times of the check, one row for each line, as `phase WHO NAME
+  no test ran with its filter, or its run made no pass record. For a stage that counts tests it says how many ran, as
+  `nextest: 812 tests ran; 11188 tests in the records of 90 units; no test in 1 unit: mal`. A check
+  with no stage has no result (exit 75), and the summary says that nothing ran; a pipeline with no stage is refused. Then
+  it has the phase times of the check, one row for each line, as `phase WHO NAME
   start=EPOCH secs=S.S` (`start` is the time of day in seconds since the epoch, `secs` the length). `phase check check`
   is the whole check, `phase STAGE stage` one stage, and `phase STAGE NAME` each phase of that stage's job: the hub's
   (`queued`, `held-inputs`, `held`, `starting`, `running`, `stopping`) and its runner's (`checkout`, `outputs-borrow`,
@@ -418,6 +420,9 @@ green asks for this machine's, and a record a runner of another architecture wro
 
 ## Recorded keys: what a traced stage caches
 
+Recorded keys are off until after v1: a check that uses a stage with `trace = true` is refused (job packs, "Recorded
+keys"). This section says how they will work.
+
 A stage with `trace = true` (job packs, "Recorded keys") has its reads recorded: the runner notes each file that each
 unit of the stage reads, and the hub keeps the manifest of a unit's reads. For such a stage the manifest is the unit's
 pass record, and nothing else is: it has no declared key. Before a job, the hub asks the runner for the units of the
@@ -542,6 +547,14 @@ is no registered project is refused, and nothing is stored. Features still name 
 An `image` entry is one digest, `sha256:<64 hex>`: the image's platform digest, or the index digest that lists it
 (which allows every platform it lists). A repository or a tag is refused. The hub checks a job's image against the list
 before it places the job, and the runner checks the same list again before it pulls.
+
+`ratatoskr jobs allow PROJECT image any` allows every image of PROJECT: the ones its stages run in and the ones its
+artifacts pull. No job of PROJECT waits for an image permission then, also when a branch or a later change of the job pack
+names a new image, so use it only for a project whose pack you trust. The command warns you once, `jobs allow PROJECT
+image` lists the entry, and `ratatoskr jobs allow PROJECT image any --rm` ends it (the digests on the list stay). Only you
+can add it: a project's file, an agent and a job cannot. It opens the permission and nothing else: an image is still named
+by its digest, a job still runs in the image of its key and no other, and a stage whose image has only a tag records no
+pass.
 
 A `net` entry is `host:port`, `*.suffix:port` or `NAME@HASH`. A suffix entry covers the names under it and never the
 bare name: `*.huggingface.co:443` lets `cdn-lfs.huggingface.co:443` through, not `huggingface.co:443`; add the bare

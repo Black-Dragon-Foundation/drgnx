@@ -12,6 +12,7 @@
 #![cfg(feature = "test-hooks")]
 
 use draugr::StdChild as Child;
+use norn::deny::SharedDeny;
 use ratatoskr::clock;
 use ratatoskr::proc::{Command, Io};
 use ratatoskr::search::DocEmbedder;
@@ -559,8 +560,7 @@ fn project_spec_on(
         root: f.root.clone(),
         caches: ratatoskr::search::caches::Caches::new(f.state.path()),
         state: f.state.path().to_path_buf(),
-        home: f.home.path().to_path_buf(),
-        config_dir: f.home.path().join(".config/drgnx"),
+        deny: SharedDeny::load(b, f.home.path(), &f.home.path().join(".config/drgnx")),
         parsers: ratatoskr::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: embedders
@@ -795,8 +795,7 @@ fn denied_root_refused_and_canary_never_embedded() {
             root,
             caches: ratatoskr::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
-            home: home.path().to_path_buf(),
-            config_dir: home.path().join(".config/drgnx"),
+            deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
             parsers: ratatoskr::parse_worker::test_parsers(b),
             config: hrafn::Config::default(),
             embedders: vec![],
@@ -1794,6 +1793,78 @@ fn the_reader_thread_of_a_real_watcher_ends_after_close() {
         })
     })
     .unwrap();
+}
+
+/// The project P watched by the real watcher.
+#[cfg(target_os = "linux")]
+fn really_watched(b: &saman::Blocking, p: &Project) {
+    let w = Arc::new(hrafn::ProjectWatch::new({
+        let common = p.root().join(".git");
+        move || hrafn::HostWatch::new(&common).map(|w| Arc::new(w) as Arc<dyn hrafn::Watch>)
+    }));
+    w.add_tree(b, hrafn::TreeSpec::main(p.root())).unwrap();
+    p.watch(b, w);
+}
+
+/// Pattern D. A folder that moves out of the project takes its files with it: the kernel tells of the folder alone, neither
+/// the commit nor git's index moves, and the answer after it has no file at the old place (their rows stayed, and the answer
+/// was exact). Out of the project, because files at a new place in it would start a pass over everything.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_that_moves_leaves_no_file_at_its_old_place() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (f, p, _trees) = with_trees(b, 0).await;
+            really_watched(b, &p);
+            let first = p.view_for(&f.root, false).await.unwrap();
+            assert!(first.fresh.exact(), "{:?}", first.fresh);
+            eitri::fs::rename(b, f.root.join("core"), f.root.with_file_name("taken")).unwrap();
+            let v = p.view_for(&f.root, false).await.unwrap();
+            let paths: Vec<String> = p
+                .store()
+                .handle()
+                .read(|c| {
+                    let mut st = c.prepare("select path from file where tree = 0 order by path")?;
+                    Ok(st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?)
+                })
+                .await
+                .unwrap();
+            assert!(v.fresh.exact(), "{:?}", v.fresh);
+            assert!(
+                !paths.iter().any(|p| p.starts_with("core/")),
+                "the old place: {paths:?}"
+            );
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern D. The same in a worktree: each file of the old place is gone from the worktree's view.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worktrees_folder_that_moves_leaves_no_file_at_its_old_place() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_f, p, trees) = with_trees(b, 1).await;
+            really_watched(b, &p);
+            let key = seeded(&p, &trees[0]).await;
+            assert!(tree_live(&p, &key).await.watched);
+            let first = p.view_for(&trees[0], false).await.unwrap();
+            assert!(first.fresh.exact(), "{:?}", first.fresh);
+            eitri::fs::rename(b, trees[0].join("core"), trees[0].join("moved")).unwrap();
+            let v = p.view_for(&trees[0], false).await.unwrap();
+            assert!(v.fresh.exact(), "{:?}", v.fresh);
+            let rows = tree_rows(&p, &key).await;
+            let at = |dir: &str, there: bool| {
+                rows.iter()
+                    .filter(|(p, blob)| p.starts_with(dir) && blob.is_some() == there)
+                    .count()
+            };
+            assert_eq!(at("moved/", true), 3, "the new place: {rows:?}");
+            assert_eq!(at("core/", false), 3, "the old place: {rows:?}");
+        })
+    })
+    .unwrap()
 }
 
 /// Pattern D. On `ENOSPC` the least recently used tree is unwatched (the new one is watched), and the unwatched tree

@@ -59,7 +59,9 @@ pub fn spec<S: AsRef<OsStr>>(
 }
 
 /// Runs PROGRAM ARGS with ENV added; kills it and says so when it makes no progress for LIMIT. The error names the
-/// program.
+/// program. A call on a control-plane thread is said with the caller's line (`saman::plane::check`), here and in the
+/// functions that only add arguments to it.
+#[track_caller]
 pub fn limited<S: AsRef<OsStr>>(
     b: &saman::Blocking,
     program: &Path,
@@ -72,6 +74,7 @@ pub fn limited<S: AsRef<OsStr>>(
 
 /// [`limited`] run in the folder CWD (none: the runner's own): the spawn's own folder, so the runner never changes its
 /// process-wide one.
+#[track_caller]
 pub fn limited_in<S: AsRef<OsStr>>(
     b: &saman::Blocking,
     program: &Path,

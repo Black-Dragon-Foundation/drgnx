@@ -257,7 +257,7 @@ fn second_writer_is_refused_readers_continue() {
             let mut elsewhere = eitri::open_lock(b, std::path::Path::new(&lock), 0o600).unwrap();
             elsewhere.try_lock().unwrap();
             // the other process's PID, as its lease writes it into the lock file
-            std::io::Write::write_all(&mut elsewhere, b"4194305").unwrap();
+            std::io::Write::write_all(&mut *elsewhere, b"4194305").unwrap();
             match crate::open_writer_on(dir.path(), &fp('a'), REC).await {
                 Err(e @ StoreError::Busy { .. }) => {
                     let why = e.to_string();
@@ -396,6 +396,29 @@ fn held_keys_survive_collect() {
         .unwrap();
         assert_eq!(c.collect(0).await.unwrap(), 1);
         assert_eq!(kept(&c).await, [false, true, false, false]);
+    })
+}
+
+/// Pattern D. What a holder forgets goes at once with its vector, with no collection; a key that another holder has keeps
+/// its vector, until that one forgets it too.
+#[test]
+fn a_forgotten_key_loses_its_vector_unless_another_holder_has_it() {
+    saman::block_on_current(async {
+        let (dir, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let c = writer_on(dir.path()).await;
+        four(&c).await;
+        for (who, keys) in [("s1", [key(1), key(2)]), ("s2", [key(2), key(3)])] {
+            c.hold(who, root.path(), KeyKind::Chunk, &keys, &[], 1000)
+                .await
+                .unwrap();
+        }
+        let gone = c.forget("s1", KeyKind::Chunk, &[key(1), key(2)]).await;
+        assert_eq!(gone.unwrap(), 1);
+        assert_eq!(kept(&c).await, [false, true, true, true]);
+        assert!(c.held("s1", KeyKind::Chunk).await.unwrap().is_empty());
+        let gone = c.forget("s2", KeyKind::Chunk, &[key(2)]).await;
+        assert_eq!(gone.unwrap(), 1);
+        assert_eq!(kept(&c).await, [false, false, true, true]);
     })
 }
 

@@ -192,7 +192,8 @@ impl Queue {
     }
 
     /// The hub started again at NOW (its restart story, read from the store): the attempt protocol gets back the
-    /// attempts the store kept, every one still open detached until its runner's `hello`; every live job takes the
+    /// attempts the store kept, every one still open detached until its runner's `hello`, and of a job that ended only the
+    /// late ones, which that `hello` stops; every live job takes the
     /// store's restart (FOUND says what the kernel has of each job's process here: the adopted run on, the rest end). What
     /// ended goes to the job layer. A second call changes nothing.
     pub(super) fn restart_in(
@@ -205,7 +206,13 @@ impl Queue {
         let mut out = vec![];
         if st.attempts.attempts().next().is_none() {
             for (job, n, a) in st.store.attempt_rows() {
-                let Some(j) = st.job(&job) else { continue };
+                let Some(j) = st.job(&job) else {
+                    // of a job that ended only a late attempt counts still: its runner may run it, and the hello stops it
+                    if a.state == attempts::AttemptState::Requeued {
+                        st.attempts.restore(&job, n, a, false, false, false);
+                    }
+                    continue;
+                };
                 let current = j.attempt == n;
                 let stopping = matches!(j.phase, Phase::Stopping { .. });
                 st.attempts

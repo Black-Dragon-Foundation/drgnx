@@ -534,6 +534,7 @@ impl Front {
             disk_pressure: self.disk_pressure_status(),
             held_readers: self.held_readers_status(),
             degraded: self.degraded_status(),
+            deny_list: self.search.deny_status(),
             embedder: None,
         }
     }
@@ -553,6 +554,7 @@ impl Front {
                     why: why.into(),
                 }),
         );
+        rows.extend(self.core.exec.store_missing());
         if let Ok(q) = crate::exec::queue(self) {
             rows.extend(q.local_degraded());
         }
@@ -643,6 +645,8 @@ impl Front {
             q.sizing_changed();
         }
         self.apply_send_modes();
+        // the embed role, its servers and `search.builtin` are settings
+        self.search.embed.moved();
     }
 
     /// Each waiting job goes by its project's send mode (`runners.send`) as it is now. A project whose own values the
@@ -1479,6 +1483,7 @@ impl Front {
             | Params::SearchList(_)
             | Params::SearchPause(_)
             | Params::SearchExtraGpus(_)
+            | Params::SearchBypassDeny(_)
             | Params::SearchResume(_)
             | Params::SearchStop(_)
             | Params::SearchDelete(_)

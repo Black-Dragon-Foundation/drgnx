@@ -25,6 +25,8 @@ mod artifacts;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "linux/caps_tests.rs"]
 mod caps_tests;
+#[cfg(target_os = "linux")]
+mod container;
 #[cfg(target_os = "macos")]
 mod darwin;
 #[cfg(any(test, feature = "fake-platform"))]

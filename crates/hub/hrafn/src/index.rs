@@ -14,7 +14,7 @@ use crate::chunk::{
 use crate::files::Listed;
 use crate::memo;
 use crate::snapshot::{Applied, Change, Content, content_ids};
-use crate::state::{Cause, IndexState, Pass};
+use crate::state::{Cause, Pass};
 use crate::store::{ChunkIn, CodeStore, FileRow, KeyKind, RefIn, StoreError, SymbolIn, path_text};
 use crate::tree::View;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -348,6 +348,7 @@ pub async fn refresh(
         head: None,
         at: now_secs().saturating_mul(1000),
         mark: u64::MAX,
+        served: crate::state::ticket(store).await?,
     };
     crate::state::apply(store, Ok(listed.to_vec()), read, caches, &pass).await
 }
@@ -409,13 +410,12 @@ async fn refresh_files(
     // the pass parses with one set, and stamps its rows with that set's stamp
     let set = store.parsers().current();
     let stamp = set.stamp().to_owned();
-    let since = pass.at;
     // the pass is `Building` from its first transaction on: a kill from here on resumes it at the next open
     store
-        .apply(vec![Change::IndexState(IndexState::Building { since })])
+        .apply(vec![Change::BeginPass(pass.clone())])
         .await?
         .outcomes()?;
-    let (known, flags, chunker, parse, langs, (dirty, served)) = store
+    let (known, flags, chunker, parse, langs, dirty) = store
         .handle()
         .read(move |c| {
             Ok((
@@ -620,7 +620,7 @@ async fn refresh_files(
             value: h,
         });
     }
-    last.push(Change::EndPass { served, pass: p });
+    last.push(Change::EndPass(p));
     store.apply(last).await?.outcomes()?;
     for cache in caches {
         let n: i64 = store
@@ -681,12 +681,38 @@ pub async fn hold(
     now: i64,
 ) -> Result<(), StoreError> {
     let id = store.holder_id();
-    let held_of = id.clone();
-    let sets = store
+    for (kind, live, held) in key_sets(store, cache).await? {
+        let added: Vec<[u8; 32]> = live.difference(&held).copied().collect();
+        let removed: Vec<[u8; 32]> = held.difference(&live).copied().collect();
+        cache.hold(&id, root, kind, &added, &removed, now).await?;
+    }
+    Ok(())
+}
+
+/// The keys CACHE has STORE as a holder of and that no content of STORE has any more, forgotten with their vectors
+/// ([`VectorCache::forget`]): for content that went because it may not be kept. How many vectors went.
+pub async fn forget(store: &CodeStore, cache: &VectorCache) -> Result<u32, StoreError> {
+    let id = store.holder_id();
+    let mut n = 0;
+    for (kind, live, held) in key_sets(store, cache).await? {
+        let gone: Vec<[u8; 32]> = held.difference(&live).copied().collect();
+        n += cache.forget(&id, kind, &gone).await?;
+    }
+    Ok(n)
+}
+
+/// A set of vector keys.
+type Keys = HashSet<[u8; 32]>;
+
+/// Of each kind, the keys STORE's content has now and the keys CACHE has it as a holder of.
+async fn key_sets(
+    store: &CodeStore,
+    cache: &VectorCache,
+) -> Result<[(KeyKind, Keys, Keys); 2], StoreError> {
+    let held_of = store.holder_id();
+    store
         .attach_cache(cache.path(), move |c| {
-            let keys = |sql: &'static str,
-                        p: &[&dyn rusqlite::ToSql]|
-             -> urdr::Result<HashSet<[u8; 32]>> {
+            let keys = |sql: &'static str, p: &[&dyn rusqlite::ToSql]| -> urdr::Result<Keys> {
                 let mut st = c.prepare(sql)?;
                 let rows = st.query_map(p, |r| r.get::<_, Vec<u8>>(0))?;
                 let mut out = HashSet::new();
@@ -711,13 +737,7 @@ pub async fn hold(
                 ),
             ])
         })
-        .await?;
-    for (kind, live, held) in sets {
-        let added: Vec<[u8; 32]> = live.difference(&held).copied().collect();
-        let removed: Vec<[u8; 32]> = held.difference(&live).copied().collect();
-        cache.hold(&id, root, kind, &added, &removed, now).await?;
-    }
-    Ok(())
+        .await
 }
 
 /// Up to `limit` keys CACHE lacks, with the text to embed: the chunk keys in chunk order, each file's path key after its

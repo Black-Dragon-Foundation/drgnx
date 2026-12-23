@@ -19,7 +19,7 @@ use crate::sync::slot::{self, Overlay, SlotFamily};
 use forseti::{JobId, Kind, Limits, RunningJob, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// A copy of what a call of `serve` reads of it: its config, the machine, the limits at the call and
@@ -626,8 +626,9 @@ impl Ctx {
 
     /// The files of what ended removed: the output pool's finished layers ([`outputs::Pool::remove_gone`]), the folders of
     /// given-back attempts ([`crate::sync::guard::empty_aside`]) and the scratch folders that no job holds
-    /// ([`outputs::end_scratches`]). How many folders, and the ids of the scratch folders that a job still holds.
-    pub(super) fn remove_gone(&self, b: &saman::Blocking) -> (usize, Vec<String>) {
+    /// ([`outputs::end_scratches`]). How many folders, and the scratch folders that someone still holds: the id and the lock
+    /// file of each.
+    pub(super) fn remove_gone(&self, b: &saman::Blocking) -> (usize, Vec<(String, PathBuf)>) {
         let layers = self.pool(b).map_or(0, |mut pool| pool.remove_gone(b));
         match Register::open(b, &self.cfg.root) {
             Ok(mut reg) => {

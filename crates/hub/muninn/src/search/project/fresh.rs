@@ -21,6 +21,8 @@ pub enum FreshWhy {
     SourceDown(String),
     /// The time limit ran out first.
     Timeout,
+    /// The user bypasses a problem of the deny-list: nothing gets a vector.
+    DenyList,
 }
 
 /// The chunk keys of ITEMS.
@@ -154,6 +156,9 @@ impl Project {
         deadline: stund::Instant,
     ) -> Result<Result<(watch::Receiver<bool>, Option<Arc<Mutex<Progress>>>), FreshWhy>, ProjectError>
     {
+        if self.inner.deny_bypassed() {
+            return Ok(Err(FreshWhy::DenyList));
+        }
         let mut sources = Vec::new();
         let mut fp = None;
         // the last probe that failed: a source that is down is a reason, never just skipped

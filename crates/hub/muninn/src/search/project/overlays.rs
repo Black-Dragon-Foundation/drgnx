@@ -205,11 +205,16 @@ impl Inner {
                 .tier1
                 .run(async move { clock::blocking(move |_b| rt.block_on(i2.run(t, &j2))).await })
                 .await;
-            match r {
-                Ok(Ok(Ok(()))) => {}
-                Ok(Ok(Err(e))) => tracing::warn!("search: worktree overlay {}: {e}", t.0),
-                Ok(Err(e)) => tracing::warn!("search: worktree overlay {}: {e}", t.0),
-                Err(e) => tracing::warn!("search: worktree overlay {}: {e}", t.0),
+            let failed = match r {
+                Ok(Ok(Ok(()))) => None,
+                Ok(Ok(Err(e))) => Some(e.to_string()),
+                Ok(Err(e)) => Some(e.to_string()),
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(e) = failed {
+                tracing::warn!("search: worktree overlay {}: {e}", t.0);
+                // before the count falls: a gate that sees the tree idle sees this too
+                inner.live(t, |l| l.failed = true);
             }
             if !matches!(job, Job::Recheck(_)) {
                 let again = inner.live(t, |l| {
@@ -245,13 +250,18 @@ impl Inner {
         let Some(row) = self.store.trees().await?.into_iter().find(|r| r.id == t) else {
             return Ok(());
         };
+        #[cfg(feature = "test-hooks")]
+        if self
+            .tree_fail
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(io::Error::other("the test's worktree job fails").into());
+        }
         let root = PathBuf::from(&row.root);
         // owned: the overlay's git work runs on a blocking class
         let door: Arc<dyn hrafn::TreeGit + Send + Sync> = Arc::from(hrafn::door(row.door));
         let (me, under) = (self.clone(), root.clone());
-        let allow = Arc::new(move |b: &saman::Blocking, p: &str| {
-            me.deny.check(b, &under.join(p)) == Verdict::Allowed
-        });
+        let allow = Arc::new(move |b: &saman::Blocking, p: &str| me.allowed_at(b, &under, p));
         // the repo's rules are read for every run, so an edit of `.drgnx/search.toml` takes effect at once
         let base = self.base.clone();
         let repo = crate::clock::blocking(move |b| hrafn::files::read_repo(b, &base))
@@ -280,6 +290,10 @@ impl Inner {
             l.last = Some(s);
             if matches!(job, Job::Check) {
                 l.checks += 1;
+            }
+            // a seed or a check reads the whole tree: what a failed job was for is in the rows now
+            if !matches!(job, Job::Recheck(_)) {
+                l.failed = false;
             }
             (l.watched, l.lost)
         });
@@ -419,9 +433,7 @@ impl Project {
     /// `symbols`, `find_usages`) close their gap with it.
     pub async fn live_of(&self, of: &ViewOf) -> Result<hrafn::live::Live, ProjectError> {
         let (me, under) = (self.inner.clone(), of.root.clone());
-        let allow = Arc::new(move |b: &saman::Blocking, p: &str| {
-            me.deny.check(b, &under.join(p)) == Verdict::Allowed
-        });
+        let allow = Arc::new(move |b: &saman::Blocking, p: &str| me.allowed_at(b, &under, p));
         Ok(hrafn::live::read(&self.inner.store, of.view, &of.root, allow).await?)
     }
 

@@ -149,6 +149,37 @@ fn a_panic_rebuilds_the_queue_and_no_running_job_ends() {
     .unwrap();
 }
 
+// another file stands at `jobs.db` when the owner panics, and no write has seen it: the rebuild does not open that file, for
+// it does not hold what the old writer wrote. The queue is down with the reason, and the file is not touched
+#[test]
+fn a_panic_after_jobs_db_was_replaced_opens_no_other_file() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _out) = busy_queue(b, &rt, dir.path());
+        let mut other = jb::Store::open_writer(b, &dir.path().join("other.db")).unwrap();
+        other.close(b, jb::CLOSE_BOUND);
+        super::writer::move_store(b, dir.path(), "jobs.db", "moved.db");
+        super::writer::move_store(b, dir.path(), "other.db", "jobs.db");
+        let theirs = eitri::fs::read(b, dir.path().join("jobs.db")).unwrap();
+        let before = q.generation();
+        assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
+        assert!(
+            reached("the queue is down, or it rebuilt", || q.down().is_some()
+                || q.generation() != before),
+            "the owner ends its turn"
+        );
+        let why = q.down().map(str::to_string).unwrap_or_default();
+        for word in ["jobs.db", "replaced", "ratatoskr stop"] {
+            assert!(why.contains(word), "{word:?} not in {why:?}");
+        }
+        assert_eq!(q.generation(), before, "no state is made from the file");
+        let now = eitri::fs::read(b, dir.path().join("jobs.db")).unwrap();
+        assert!(now == theirs, "the other file is not touched");
+    })
+    .unwrap();
+}
+
 // the stop of the owner answers every ask that waits behind it with `Cancelled`; a submit that entered the store before
 // the stop is answered "it waits" (the store holds it, so the reply agrees); an ask after the owner ended gets
 // `Cancelled` at once.

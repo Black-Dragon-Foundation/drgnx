@@ -8,6 +8,9 @@
 # With a second word, SOURCES, the build needs no network: SOURCES/NAME/COMMIT holds each grammar's source at its pinned
 # commit (the pack's `grammar-sources` fetch makes it), and the pack job checks each tree's hash as it does a clone's.
 #   eval "$(bash test/packs/hub-grammars.sh CACHE SOURCES)"
+# As the artifact `hub-grammars` (.drgnx/jobs.toml) its key is this script and the packs' pins, not the hub's sources, which
+# it compiles: a tree whose hub does not compile leaves a failed build under the key of every tree with the same pins.
+# This note gave the artifact a new key after such a build: take it out one install after c60.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
 cache=${1:?usage: hub-grammars.sh CACHE [SOURCES]}

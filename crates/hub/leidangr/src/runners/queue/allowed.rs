@@ -115,9 +115,9 @@ fn image_wait(
         (digest, None, format!("{who} runs in the image {image}"))
     };
     (!allow.image_allowed(project, digest, index)).then(|| {
-        let text = format!(
-            "{says}, which {project} does not allow: `ratatoskr jobs allow {project} image {digest}`"
-        );
+        let command = format!("ratatoskr jobs allow {project} image {digest}");
+        let any = super::super::allow::any_image_way(&command, digest).unwrap_or_default();
+        let text = format!("{says}, which {project} does not allow: `{command}`, {any}");
         need(allow, project, "image", digest, text)
     })
 }

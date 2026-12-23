@@ -10,20 +10,9 @@ use rustix::fs::FlockOperation;
 use std::io;
 use std::path::Path;
 
-/// The gate, held until dropped.
+/// The gate, held until dropped (the drop unlocks: [`eitri::LockFile`]).
 pub struct Gate {
-    file: std::fs::File,
-}
-
-/// Dropping unlocks before the descriptor closes: a child forked meanwhile shares the open file until its exec (as
-/// [`crate::lock::Lock`]'s drop says).
-impl Drop for Gate {
-    fn drop(&mut self) {
-        annall::done(
-            rustix::fs::flock(&self.file, FlockOperation::Unlock),
-            "rustix::fs::flock",
-        );
-    }
+    _file: eitri::LockFile,
 }
 
 /// The gate at PATH taken shared, without waiting: none while an update holds it.
@@ -48,7 +37,7 @@ pub fn exclusive_waiting(b: &saman::Blocking, path: &Path) -> io::Result<Gate> {
 fn take(b: &saman::Blocking, path: &Path, op: FlockOperation) -> io::Result<Option<Gate>> {
     let file = eitri::open_lock(b, path, 0o600).map_err(io::Error::from)?;
     match rustix::fs::flock(&file, op) {
-        Ok(()) => Ok(Some(Gate { file })),
+        Ok(()) => Ok(Some(Gate { _file: file })),
         Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
         Err(e) => Err(e.into()),
     }

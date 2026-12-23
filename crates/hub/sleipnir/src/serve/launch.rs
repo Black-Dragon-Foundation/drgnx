@@ -116,9 +116,14 @@ const NO_INPUTS: &str =
     "the stage was started with no inputs synced: it never runs on an empty source";
 
 /// Why a `start` in IMAGE is refused for a job of SPEC: its key names another image by digest, so its result would be recorded
-/// for an image that did not run. No image: the launch refuses it itself.
+/// for an image that did not run. No image: a hub that kept no reference of the digest (before c59) queued the job.
 fn other_image(spec: &forseti::JobSpec, image: Option<&str>) -> Option<String> {
-    let (key, image) = (spec.image_digest()?, image?);
+    let key = spec.image_digest()?;
+    let Some(image) = image else {
+        return Some(format!(
+            "the job's key names the image {key}, and the hub's start names none: an older hub queued this job, so start it again"
+        ));
+    };
     let digest = image.rsplit_once('@').map(|(_, d)| d);
     (digest != Some(key)).then(|| {
         format!("the hub's start names the image {image}, and the job's key names {key}: a job runs in no other image")
@@ -227,7 +232,8 @@ impl Ctx {
             .flat_map(|p| p.leases.iter().map(crate::sync::outputs::Lease::pooled))
             .collect();
         let guard_mib = self.guard_mib(b, meta.grant.mem_cap_mib);
-        // what the frames may not ask: a variable (the runner sets its own; the job's are in its spec), and output keys
+        // what the frames may not ask: a variable (the runner sets its own; the job's are in its spec), and output or
+        // recorded keys (a job that an older hub queued)
         let refused = if let Some((name, _)) = ask.env.first() {
             Some((
                 format!("the hub's start brings the variable {name}: the runner sets its own"),
@@ -236,6 +242,11 @@ impl Ctx {
         } else if matches!(&units, Some((_, Some(_)))) && !self.platform.output_keys() {
             Some((
                 "output keys are off until after v1".to_string(),
+                infra::PACK,
+            ))
+        } else if meta.spec.derived.trace.is_some() {
+            Some((
+                "recorded keys are off until after v1: remove `trace = true`".to_string(),
                 infra::PACK,
             ))
         } else {
@@ -277,7 +288,8 @@ impl Ctx {
                             Some(lines) => self.red_unrun(b, dir, meta, lines),
                             None => {
                                 let why = format!("the listing of its units: {e}");
-                                self.setup_failed(b, dir, meta, &why, infra::SETUP);
+                                let reason = forseti::classify::cant_start(&e);
+                                self.setup_failed(b, dir, meta, &why, reason);
                             }
                         }
                         return Started::Launched(Launched::Failed);

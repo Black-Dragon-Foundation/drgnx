@@ -11,6 +11,7 @@
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::panic::Location;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -24,8 +25,9 @@ thread_local! {
 /// A check on a marked thread panics (raun's sandbox sets it).
 static STRICT: AtomicBool = AtomicBool::new(false);
 
-/// The call sites already said, once each.
-static SAID: Mutex<BTreeSet<(&'static str, &'static str)>> = Mutex::new(BTreeSet::new());
+/// The call sites already said, once each: the thread, the call and the line that made it.
+static SAID: Mutex<BTreeSet<(&'static str, &'static str, &'static Location<'static>)>> =
+    Mutex::new(BTreeSet::new());
 
 /// This thread is control-plane thread NAME until the guard drops.
 #[must_use = "the thread is marked only while the guard lives"]
@@ -101,11 +103,12 @@ pub fn check(what: &'static str) {
     if STRICT.load(Ordering::SeqCst) {
         panic!("{what} waits on the control-plane thread `{plane}`: send it to a blocking class");
     }
-    if crate::lock(&SAID).insert((plane, what)) {
+    let at = Location::caller();
+    if crate::lock(&SAID).insert((plane, what, at)) {
         tracing::warn!(
             plane,
             what,
-            at = %std::panic::Location::caller(),
+            at = %at,
             "a blocking call on a control-plane thread: it holds every answer of the thread while it waits"
         );
     }
@@ -139,6 +142,19 @@ mod tests {
         assert_eq!(on(), None);
         check("after the guard");
         strict(false);
+    }
+
+    // [D] each site that waits on a marked thread is said, and only once: the first one does not hide the others
+    #[test]
+    fn each_site_of_one_call_is_said_once() {
+        strict(false);
+        let _guard = enter("owner");
+        for _ in 0..2 {
+            check("two sites");
+            check("two sites");
+        }
+        let said = crate::lock(&SAID);
+        assert_eq!(said.iter().filter(|s| s.1 == "two sites").count(), 2);
     }
 
     // [D] stund's blocking sleep asks the check too (through its hook: stund cannot depend on saman), so it fails on a

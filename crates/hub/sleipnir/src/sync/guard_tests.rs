@@ -1052,8 +1052,8 @@ fn the_guard_keeps_a_staging_file_a_copy_still_reads() {
     .unwrap();
 }
 // [D] tmpfs root, real flock (output-folder review 6.6, test 7) A restart of a runner finds a lent folder: with no live
-// `hold` its job is gone, so the record is free and `Unknown(Crashed)` and the item is `Kept`; with a live `hold` of
-// a `job-exec` it stays lent and `Held`.
+// `hold` its job is gone, so the record owes its walk and is `Unknown(Crashed)`, and the item is `Kept`; with a live `hold`
+// of a `job-exec` it stays lent and `Held`.
 #[test]
 fn restart_ends_a_lent_folder_no_job_holds_and_keeps_one_a_job_holds() {
     use forseti::disk::folder::{Content, Event as FEvent, Owner, Phase, Why};
@@ -1089,7 +1089,11 @@ fn restart_ends_a_lent_folder_no_job_holds_and_keeps_one_a_job_holds() {
         drop(claim);
         restart(b, &mut reg);
         let f = reg.folder(id).unwrap();
-        assert_eq!(f.phase, Phase::Free);
+        assert_eq!(
+            f.phase,
+            Phase::Settling,
+            "no release made its files writable"
+        );
         assert_eq!(f.content, Content::Unknown { why: Why::Crashed });
         assert!(matches!(reg.state(id), Some(ItemState::Kept { .. })));
         // idempotent: a second restart changes nothing
@@ -1852,6 +1856,18 @@ fn a_pull_is_allowed_by_its_digest_or_its_index_on_the_hubs_list() {
         check_pull(&reference, None, &["registry.example/img".to_string()]).is_err(),
         "a repository is not an entry"
     );
+}
+
+// [D] pure: the entry `any` opens the permission only: the runner still pulls by digest, never by tag
+#[test]
+fn any_on_the_list_allows_a_pull_by_digest_and_no_tag() {
+    let any = ["any".to_string()];
+    let d = "a".repeat(64);
+    check_pull(&format!("registry.example/img@sha256:{d}"), None, &any).unwrap();
+    for bad in ["registry.example/img:45", "registry.example/img", "any"] {
+        let e = check_pull(bad, None, &any).unwrap_err();
+        assert!(e.to_string().contains("by digest only"), "{bad}: {e}");
+    }
 }
 
 // [D] pure

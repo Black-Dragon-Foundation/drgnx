@@ -17,7 +17,7 @@ fn lint(text: &str, file: &str) -> Vec<LintError> {
 // with nothing else (no other rule of a stage that may not exist); `declared` stays right
 #[test]
 fn output_keys_are_off() {
-    let e = super::super::lint(&output("trace = true"), "jobs.toml");
+    let e = super::super::lint(&output("lane = \"timing\""), "jobs.toml");
     let words: Vec<_> = e.iter().map(|e| e.msg.as_str()).collect();
     assert!(
         matches!(words.as_slice(), [one] if one.contains("`s`")

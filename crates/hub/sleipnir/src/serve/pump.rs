@@ -1064,10 +1064,10 @@ impl<W: Write + 'static> Serve<W> {
                                 .filter_map(|l| l.pool.as_ref())
                                 .any(|p| p.leases.iter().any(|l| l.id == id))
                         };
-                        let ended: Vec<String> =
-                            held.into_iter().filter(|id| !leased(id)).collect();
-                        for id in ended {
-                            s.wait_output(crate::sync::outputs::hold_of(&s.cfg.root, &id));
+                        let ended: Vec<_> =
+                            held.into_iter().filter(|(id, _)| !leased(id)).collect();
+                        for (_, lock) in ended {
+                            s.wait_output(lock);
                         }
                     }
                     Err(e) => {

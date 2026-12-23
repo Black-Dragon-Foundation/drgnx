@@ -786,10 +786,7 @@ fn a_filesystem_import_finds_no_directory() {
         let host = host();
         let p = loaded(&host, "fs-importer").await;
         let got = host.call_ability(&p, "probe", json!({}), io()).await;
-        assert_eq!(
-            got,
-            Ok(json!({"opened": false, "root_entries": null, "cwd_entries": null}))
-        );
+        assert_eq!(got, Ok(json!({"directories": []})));
     });
 }
 

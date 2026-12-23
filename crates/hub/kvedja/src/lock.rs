@@ -8,9 +8,9 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-/// The lock, held until dropped.
+/// The lock, held until dropped (the drop unlocks: [`eitri::LockFile`]).
 pub struct Lock {
-    _file: File,
+    _file: eitri::LockFile,
     pub path: PathBuf,
 }
 
@@ -91,18 +91,6 @@ pub fn inherited(
         Err(e) => Err(villa::Error::io(format!(
             "cannot ask the lock of descriptor {fd}: {e}"
         ))),
-    }
-}
-
-/// Dropping unlocks before the descriptor closes: a child another thread forked shares the open file until its exec,
-/// and closing only our descriptor would leave the `flock` held through that copy.  `LOCK_UN` on any descriptor of the
-/// open file releases it for all.
-impl Drop for Lock {
-    fn drop(&mut self) {
-        annall::done(
-            rustix::fs::flock(&self._file, rustix::fs::FlockOperation::Unlock),
-            "rustix::fs::flock",
-        );
     }
 }
 
@@ -261,7 +249,7 @@ pub fn holder(b: &saman::Blocking, path: &Path) -> io::Result<Holder> {
     };
     match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
         Ok(()) => {
-            // released by name, not by the close: a child forked meanwhile shares this open file (see `Lock`'s drop)
+            // released by name, not by the close: a child forked meanwhile shares this open file (see `eitri::LockFile`)
             annall::done(
                 rustix::fs::flock(&file, rustix::fs::FlockOperation::Unlock),
                 "rustix::fs::flock",

@@ -5,6 +5,7 @@
 //! warnings, keys_refused?}?, store: {schema, writer, failed, instance?, reset?}?, watch: {max_user_watches?, projects: [{root, watched, error?}]}?,
 //! degraded: [{part, kind, why}]? (the parts that are reduced and still answer: `runners/local` on `probe-down` or
 //! `probe-missing`, `search/embed` on `cpu-fallback`; absent when every part works),
+//! deny_list: {state, problem, mark, holds}? (the search is `stopped` by a problem of the user's deny file, or `bypassed`),
 //! pressure: [{store, state, why?, since_s?}]? (the store threads' pressure facts from the change bus: `normal`, `elevated`
 //! or `saturated`, the reason, and the seconds since the state was entered; a store that never left `normal` is not listed),
 //! socket_dir: {path, mode, ok}, sqlite,
@@ -66,6 +67,8 @@ pub struct Running {
     pub pressure: Option<Value>,
     /// Its `degraded`: the parts that are reduced and still answer (`part`, `kind`, `why`).
     pub degraded: Option<Value>,
+    /// Its `deny_list`: the search is stopped by a problem of the user's file, or the user bypasses it.
+    pub deny_list: Option<Value>,
     /// Its answer to which browser sessions get (`browser/found`): the hub is the one owner, with the login shell's `PATH`.
     pub browser: crate::browser::resolve::Hub,
 }
@@ -280,6 +283,9 @@ pub fn report(
         }
         if let Some(d) = r.degraded {
             v["degraded"] = d;
+        }
+        if let Some(d) = r.deny_list {
+            v["deny_list"] = d;
         }
         if let Some(s) = r.store {
             v["store"] = json!({
@@ -836,6 +842,9 @@ fn summary(v: &Value) -> String {
         out.push_str(&store_lines(s));
     }
     out.push_str(&keys_refused_line(&v["gateway"]));
+    for d in v["degraded"].as_array().into_iter().flatten() {
+        out.push_str(&format!("\n{}: {}", text(&d["part"]), text(&d["why"])));
+    }
     out.push_str(&format!("\njob agents: {}", text(&v["job_agents"])));
     out
 }
@@ -911,6 +920,7 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
             watch: s.get("watch").cloned(),
             pressure: s.get("pressure").cloned(),
             degraded: s.get("degraded").cloned(),
+            deny_list: s.get("deny_list").cloned(),
         })
         .or_else(|| {
             // a hub that took the ping and did not answer in time is there (busy), its pid not known: 0
@@ -927,6 +937,7 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
                 watch: None,
                 pressure: None,
                 degraded: None,
+                deny_list: None,
                 browser: crate::browser::resolve::Hub::Silent("it took no question in time".into()),
             })
         });
@@ -1124,6 +1135,7 @@ fn text(v: &Value, sandbox: &Check) -> String {
     if v["tei"].is_object() {
         out.push_str(&crate::search::tei_support::section_lines(&v["tei"]));
     }
+    out.push_str(&deny_list_line(&v["deny_list"]));
     out.push_str(&watch_lines(&v["watch"]));
     for l in v["commands"]["warnings"].as_array().into_iter().flatten() {
         out.push_str(&format!("\n{}", t(l)));
@@ -1170,6 +1182,21 @@ fn commands_section(b: &saman::Blocking, env: &Env) -> Value {
         "links": rows,
         "warnings": r.warnings(),
     })
+}
+
+/// `deny_list`: a problem of the user's deny file, and what the search does about it; nothing while the file is right.
+fn deny_list_line(deny: &Value) -> String {
+    let problem = deny["problem"].as_str().unwrap_or("?");
+    match deny["state"].as_str() {
+        Some("stopped") => format!(
+            "\ndeny-list: the search is stopped: {problem}: repair the file, or `ratatoskr search bypass-deny`"
+        ),
+        Some("bypassed") => format!(
+            "\ndeny-list: the search goes on past a problem, as you said: {problem}: it can show a file that you keep \
+             out, and it makes no new vectors; repair the file, or `ratatoskr search bypass-deny --off`"
+        ),
+        _ => String::new(),
+    }
 }
 
 /// `watch`: the inotify budget and the open projects' watches; a project that runs unwatched is named with why.
@@ -1333,12 +1360,21 @@ mod tests {
                     "why": "commits take 400 ms", "since_s": 40}])),
                 degraded: Some(json!([{"part": "runners/local", "kind": "probe-down",
                     "why": "the probe failed: jobs are admitted by count"}])),
+                deny_list: Some(json!({"state": "bypassed", "holds": "good-entries", "mark": "ab",
+                    "problem": "personal-notes-deny.json: entry 2: the kind is not file, folder or glob"})),
                 browser: crate::browser::resolve::Hub::None,
             }),
             &working(),
         );
         assert_eq!(up["degraded"][0]["part"], "runners/local");
         assert_eq!(up["degraded"][0]["kind"], "probe-down");
+        // a bypass is said as long as it lasts, and a stopped search names the way out
+        let said = text(&up, &working());
+        assert!(said.contains("the search goes on past a problem") && said.contains("entry 2"), "{said}");
+        let stopped = json!({"state": "stopped", "problem": "personal-notes-deny.json: not JSON"});
+        let said = deny_list_line(&stopped);
+        assert!(said.contains("the search is stopped") && said.contains("bypass-deny"), "{said}");
+        assert_eq!(deny_list_line(&Value::Null), "");
         assert_eq!(up["watch"], watch_json());
         assert_eq!(up["pressure"][0]["state"], "elevated");
         assert_eq!(up["pressure"][0]["since_s"], 40);
@@ -1749,6 +1785,7 @@ mod tests {
                 watch: None,
                 pressure: None,
                 degraded: None,
+                deny_list: None,
                 browser,
             };
             let said = |hub: Option<Hub>| {
@@ -1988,6 +2025,7 @@ mod tests {
                 watch: None,
                 pressure: None,
                 degraded: None,
+                deny_list: None,
                 browser: crate::browser::resolve::Hub::None,
             }),
             &working(),
@@ -2012,6 +2050,7 @@ mod tests {
                 watch: None,
                 pressure: None,
                 degraded: None,
+                deny_list: None,
                 browser: crate::browser::resolve::Hub::None,
             }),
             &working(),
@@ -2131,6 +2170,25 @@ mod tests {
             assert!(store_notices(&[]).is_empty());
         })
         .unwrap();
+    }
+
+    /// [D] pure: each reduced part has its line in the text, as the guide says of `ratatoskr status`; none has none
+    #[test]
+    fn the_summary_says_each_reduced_part_with_why() {
+        let base = json!({"pid": 5, "socket": "/s", "runtime": {"commit": "c1"}, "job_agents": ""});
+        let mut v = base.clone();
+        v["degraded"] = json!([
+            {"part": "runners", "kind": "store-missing", "why": "jobs.db was missing"},
+            {"part": "runners/local", "kind": "jobs-off", "why": "paused by user"},
+        ]);
+        let s = summary(&v);
+        for line in [
+            "runners: jobs.db was missing",
+            "runners/local: paused by user",
+        ] {
+            assert!(s.lines().any(|l| l == line), "{line}: {s}");
+        }
+        assert!(!summary(&base).contains("runners"), "{}", summary(&base));
     }
 
     #[test]

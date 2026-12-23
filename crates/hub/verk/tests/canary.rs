@@ -9,11 +9,11 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use mimir::{BoxFuture, ToolResult};
-use norn::deny::{DenyList, may_export, may_import};
+use norn::deny::{DenyList, SharedDeny, may_export, may_import};
 use norn::identity::Identity;
 use norn::parsed::{self, DENIED, PutAnswer, PutParsed};
 use norn::store::CoordDb;
@@ -396,7 +396,7 @@ async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
     let graph = GraphStore {
         writer,
         pool,
-        deny: Arc::new(RwLock::new(Arc::clone(&deny))),
+        deny: SharedDeny::new(Arc::clone(&deny)),
     };
     let coord = Arc::new(Coord::new(db.clone(), Arc::new(QuietHub)).with_graph(graph));
     Ran {
@@ -487,7 +487,8 @@ fn rust_doors_never_store_the_canary() {
         // Door 4, the embedder: a round over every stale entity sends none of the canaries, nor the record the user's deny
         // file kept out after it was stored (it stays in the store, unsent), and the allowed ones are sent.
         let recorder = Recorder::default();
-        let out = ratatoskr::embed::fill(&ran.db, &recorder, &fx.deny(b)).await;
+        let list = SharedDeny::new(fx.deny(b));
+        let out = ratatoskr::embed::fill(&ran.db, &recorder, &list).await;
         assert!(
             matches!(out, ratatoskr::embed::Outcome::Filled { embedded, denied: 1 } if embedded >= 4),
             "door 4: {out:?}"

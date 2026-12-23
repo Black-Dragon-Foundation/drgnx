@@ -11,7 +11,9 @@ kind = "packages"
 env = { GOMODCACHE = "{cache:gomodcache}" }
 
 [units]
-command = ["go", "list", "-f", "{{.ImportPath}} {{.Dir}}", "./..."]
+# each brace of Go's template twice: `{{` is one literal brace to the runner. The folder is absolute, so no file is a
+# package's own and the key of each package holds every file: safe, and an edit runs every package again
+command = ["go", "list", "-f", "{{{{.ImportPath}}}} {{{{.Dir}}}}", "./..."]
 reader = "lines"
 dialect = "args:{dir}"
 

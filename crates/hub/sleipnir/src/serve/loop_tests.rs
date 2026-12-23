@@ -455,7 +455,7 @@ fn a_frame_for_a_busy_attempt_waits_its_turn() {
         });
         hub.send(&Frame::Start {
             r: r("j1"),
-            image: Some("img".into()),
+            image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
             net: vec![],
@@ -686,7 +686,7 @@ fn live_and_fenced(b: &saman::Blocking, d: &Path) -> (Hub, PathBuf, PathBuf, for
     });
     hub.send(&Frame::Start {
         r: r("j1"),
-        image: Some("img".into()),
+        image: Some(TESTS_IMAGE.into()),
         env: vec![],
         net_hosts: vec![],
         net: vec![],
@@ -852,7 +852,7 @@ fn a_committed_artifact_is_heard_while_the_books_of_its_end_are_held() {
         });
         hub.send(&Frame::Start {
             r: r("j1"),
-            image: Some("img".into()),
+            image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
             net: vec![],
@@ -915,7 +915,7 @@ fn a_job_ends_while_two_artifact_commits_are_held() {
             });
             hub.send(&Frame::Start {
                 r: r(job),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -967,7 +967,7 @@ fn a_failed_look_at_the_unit_does_not_end_the_attempt() {
         });
         hub.send(&Frame::Start {
             r: r("j1"),
-            image: Some("img".into()),
+            image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
             net: vec![],

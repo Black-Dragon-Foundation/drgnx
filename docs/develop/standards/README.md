@@ -45,7 +45,7 @@ crate's own dev-dependencies (a test back-edge); the dev-dependencies of its dep
 - Every workspace member and every separate workspace (the root `Cargo.toml`'s `exclude`: the fuzz crates, the plugin
   fixtures and template, hrista) is scanned and marked in `[crates]`. A member must have `[lints] workspace = true`,
   and a separate workspace its own `[lints]` that deny the table's lints (the root's do not reach it).
-  `tooling/drgnx-check.sh`'s `workspaces` stage runs clippy on each separate workspace.
+  The `workspaces` stage, a stage of the gate, runs clippy on each separate workspace.
 - A separate workspace's `Cargo.lock` agrees with its manifests (`[standards/nested-lock]`): for its package and each path
   package it reaches, the lock lists the package's version and the dependency names its `Cargo.toml` names. The runner's
   `deps-cargo` fetch vendors from these locks with `--locked`, so a stale one fails a job; the rule reads the files as
