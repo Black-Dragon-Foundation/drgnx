@@ -17,7 +17,7 @@
 #   back           `update --back`: the last release, both runners, one job of each kind
 # The first row that fails ends the run. Exit 0 only when every row passed.
 set -euo pipefail
-ROWS=(up first-install installkits update-broken update kinds back)
+ROWS=(up first-install install kits update-broken update kinds back)
 usage="usage: fleet-update.sh FLEET_BASE_DIR FLEET_RUNNER_ROOTFS PREV_BUILD NEXT_BUILD [ROW]"
 base=${1:?$usage}
 rootfs=${2:?$usage}
