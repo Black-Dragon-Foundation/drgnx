@@ -28,7 +28,8 @@ impl Output {
 /// Start SPEC and wait for it on this thread: its stdout is read to the end, and once DEADLINE has passed on the
 /// installed clock its whole process group is killed. The thread blocks, so the caller shows the [`saman::Blocking`]
 /// token; an async caller awaits [`run_async`]. [`io::ErrorKind::TimedOut`] when the deadline passed before the child
-/// closed its stdout.
+/// closed its stdout. A call on a control-plane thread is a fault that names the caller's line (`saman::plane::check`).
+#[track_caller]
 pub fn run(b: &saman::Blocking, spec: Spec, deadline: Duration) -> io::Result<Output> {
     run_with_input(b, spec, Vec::new(), deadline)
 }
@@ -38,11 +39,13 @@ pub fn run(b: &saman::Blocking, spec: Spec, deadline: Duration) -> io::Result<Ou
 /// worked is not an end: the one deadline is armed again for another window, so a slow child that works is never
 /// killed, however long it takes (the caller's own time box is the absolute bound). A window with no work kills the
 /// group: [`io::ErrorKind::TimedOut`]. Where progress cannot be read the first window's end kills, as [`run`] does.
+#[track_caller]
 pub fn run_supervised(b: &saman::Blocking, spec: Spec, window: Duration) -> io::Result<Output> {
     run_supervised_with_input(b, spec, Vec::new(), window)
 }
 
 /// [`run_supervised`] with INPUT written to the child's stdin (as [`run_with_input`] does).
+#[track_caller]
 pub fn run_supervised_with_input(
     b: &saman::Blocking,
     spec: Spec,
@@ -121,6 +124,7 @@ pub async fn run_async(spec: Spec, deadline: Duration) -> io::Result<Output> {
 /// dropped). A child that stops reading early (git failing on its arguments) is not an error here: its status says so.
 /// The run is [`run_with_input_async`] on a thread and a runtime of its own (`saman::apart`), so it runs under any
 /// caller, one inside a `block_on` too.
+#[track_caller]
 pub fn run_with_input(
     b: &saman::Blocking,
     spec: Spec,

@@ -1397,6 +1397,7 @@ pub fn pull_argv(reference: &str) -> Result<Vec<OsString>, Refusal> {
 }
 
 /// Runs `podman ARGS` with exactly ENV; kills it and says so when it makes no progress for LIMIT.
+#[track_caller]
 pub fn run_limited(
     b: &saman::Blocking,
     podman: &Path,

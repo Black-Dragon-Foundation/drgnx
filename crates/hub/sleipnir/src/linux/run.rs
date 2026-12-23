@@ -10,6 +10,7 @@ use std::time::Duration;
 pub const SYSTEMCTL_LIMIT: Duration = Duration::from_secs(30);
 
 /// `systemctl --user --no-ask-password ARGS`: never a prompt, whoever calls.
+#[track_caller]
 pub fn systemctl<S: AsRef<OsStr>>(b: &saman::Blocking, args: &[S]) -> villa::Result<Output> {
     let mut all: Vec<&OsStr> = vec![OsStr::new("--user"), OsStr::new("--no-ask-password")];
     all.extend(args.iter().map(AsRef::as_ref));
@@ -17,6 +18,7 @@ pub fn systemctl<S: AsRef<OsStr>>(b: &saman::Blocking, args: &[S]) -> villa::Res
 }
 
 /// [`systemctl`], and its stderr as the error when it fails.
+#[track_caller]
 pub fn systemctl_ok<S: AsRef<OsStr>>(b: &saman::Blocking, args: &[S]) -> villa::Result<String> {
     let out = systemctl(b, args)?;
     if out.status.success() {
