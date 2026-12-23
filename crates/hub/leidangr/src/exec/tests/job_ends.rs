@@ -116,6 +116,86 @@ fn a_list_the_store_cannot_give_is_an_error_not_no_jobs() {
     .unwrap();
 }
 
+/// Every way to ask R's runners is refused with a text that holds each of WORDS.
+async fn each_refusal_says(r: &Runner, words: &[&str]) {
+    let to = crate::runners::queue::Machine::Local;
+    let said = [
+        ("down", r.down().unwrap_or("nothing").to_string()),
+        (
+            "inner",
+            r.inner().err().expect("inner is refused").message.clone(),
+        ),
+        (
+            "list",
+            r.list(None, false).await.expect_err("list").message.clone(),
+        ),
+        (
+            "stop",
+            r.stop("x1").await.expect_err("stop").message.clone(),
+        ),
+        ("pause", text(r.pause_job("x1", "user").await)),
+        ("resume", text(r.resume_job("x1").await)),
+        ("force", text(r.force_job("x1", "user").await)),
+        ("move", text(r.move_job("x1", to.clone(), "user").await)),
+        ("prefer", text(r.prefer("s1", to).await)),
+    ];
+    for (what, text) in &said {
+        for word in words {
+            assert!(text.contains(word), "{what}: {word:?} is not in {text:?}");
+        }
+    }
+}
+
+/// The words of the error R must be.
+fn text<T>(r: villa::Result<T>) -> String {
+    r.err().map_or("no error".into(), |e| e.message().into())
+}
+
+/// [D] (a dead part shows a state) A store that does not open: every call says why, none says only "not open yet".
+#[test]
+fn each_call_says_why_the_store_did_not_open() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            eitri::fs::create_dir_async(d.path().join("jobs.db"))
+                .await
+                .unwrap();
+            let r = open(b, d.path());
+            each_refusal_says(&r, &["the job store at"]).await;
+        })
+    })
+    .unwrap();
+}
+
+/// [D] (a dead part shows a state) The store's file is moved away while the runners are open: the write that finds it is
+/// refused with the reason and the commands that help, and so is every call after it.
+#[test]
+fn each_call_says_why_the_store_ended() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let d = tempfile::tempdir().unwrap();
+            let r = open(b, d.path());
+            let q = r.queue().expect("the runners are open");
+            stund::real::timeout(Duration::from_secs(10), r.restored())
+                .await
+                .expect("the restore ends");
+            eitri::rename_file(b, &d.path().join("jobs.db"), &d.path().join("moved.db")).unwrap();
+            let project = forseti::ProjectId::from("p");
+            let asked = q.set_allow(&project, "host", "make-docs", true);
+            let e = stund::real::timeout(Duration::from_secs(10), asked)
+                .await
+                .expect("the write is answered")
+                .expect_err("nothing is written");
+            let words = ["jobs.db", "moved", "ratatoskr stop", "ratatoskr ensure"];
+            for word in words {
+                assert!(e.message().contains(word), "{word:?} is not in {e:?}");
+            }
+            each_refusal_says(&r, &words).await;
+        })
+    })
+    .unwrap();
+}
+
 /// [D] (a dead part shows a state) The queue's owner is gone while the runners are open: the list is an error naming
 /// the store, not an empty list.
 #[test]

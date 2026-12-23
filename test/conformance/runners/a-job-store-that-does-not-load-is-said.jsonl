@@ -1,0 +1,14 @@
+{"scenario": "runners/a-job-store-that-does-not-load-is-said", "requires": ["v1", "test-hooks"], "doc": "[B] a jobs.db whose start number cannot be read: the hub starts and answers, its runners are down, and the job list, `jobs/why` and `status` give the reason with the way back."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
+{"do": "sqlite", "path": "$STATE/hub/jobs.db", "sql": ["update meta set value = 'x7' where key = 'epoch'"]}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "connect", "conn": "c", "hub": "h2"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "exec/list", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"$text": ["runners are down", "epoch", "x7", "update --back"]}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/why", "params": {"id": "x1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"$text": ["runners are down", "epoch"]}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "status"}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"pid": "$PID(h2)", "degraded": {"$contains": [{"part": "runners", "kind": "down", "why": {"$text": "epoch"}}]}}}, "within_ms": 10000}

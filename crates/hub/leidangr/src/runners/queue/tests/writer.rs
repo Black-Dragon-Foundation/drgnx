@@ -354,6 +354,123 @@ fn a_failed_commit_ends_the_owner_and_the_restart_reads_the_old_state() {
     .unwrap();
 }
 
+/// Every file of the job store at NAME in DIR moved to the name TO: `NAME`, `NAME-wal`, `NAME-shm`.
+fn move_store(b: &saman::Blocking, dir: &std::path::Path, name: &str, to: &str) {
+    for suffix in ["", "-wal", "-shm"] {
+        let from = dir.join(format!("{name}{suffix}"));
+        if eitri::fs::present(b, &from) {
+            eitri::rename_file(b, &from, &dir.join(format!("{to}{suffix}"))).unwrap();
+        }
+    }
+}
+
+// [D] pure: another file stands at `jobs.db` when a runner's result comes. The result is not on the disk, so the runner
+// gets no `done` for it; the queue stops, and says why and what to do, never that the store is slow. The user puts the
+// moved file back: the restarted hub still holds the job, and takes the result that the runner sends again, one time.
+#[test]
+fn a_replaced_jobs_db_stops_the_queue_and_the_result_is_taken_after_the_restart() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let (_clock, _on) = clock();
+            let dir = tempfile::tempdir().unwrap();
+            let (q, mut heard, _answer) = one_runner(b, dir.path());
+            q.submit_on_owner(job("xa", Priority::P4, T0), T0);
+            q.tick(T0);
+            q.settle(b);
+            let r = current(&q, "xa");
+            admitted(&q, "r1", &r, 64, T0 + 1);
+            started(&q, "r1", &r, T0 + 2);
+            q.settle(b);
+            let session = q.core(|st| st.runners["r1"].session.clone());
+            let link = link_of(&q, "r1");
+
+            let mut other = jb::Store::open_writer(b, &dir.path().join("other.db")).unwrap();
+            other.close(b, jb::CLOSE_BOUND);
+            move_store(b, dir.path(), "jobs.db", "moved.db");
+            move_store(b, dir.path(), "other.db", "jobs.db");
+            let result = || Frame::Finished {
+                r: r.clone(),
+                result: json!({ "verdict": "Pass" }),
+            };
+            q.send_link(LinkEvent::Frame {
+                runner: "r1".into(),
+                link,
+                frame: result(),
+            })
+            .await;
+            let e = bounded(
+                "the end of an ask that writes",
+                q.submit_owned(job("xb", Priority::P4, T0)),
+            )
+            .await
+            .expect_err("nothing is written into another file");
+            for word in [
+                "jobs.db",
+                "replaced",
+                "ratatoskr stop",
+                "ratatoskr ensure",
+                "ratatoskr store restore jobs.db",
+            ] {
+                assert!(e.message().contains(word), "{word:?} not in {e:?}");
+            }
+            assert!(!e.message().contains("too slow"), "{e:?}");
+            assert!(q.end(b).is_some(), "the queue ended");
+            // the session's own order: what the queue had sent the runner comes before this ping
+            assert!(session.send_now(Frame::Ping { at: 9, ms: 0 }));
+            loop {
+                let line = bounded("the ping", heard.next_line()).await.unwrap();
+                let f: Value = serde_json::from_str(&line.expect("the link is up")).unwrap();
+                assert!(f["t"] != "done", "no `done` for a result not on the disk");
+                if f["t"] == "ping" && f["at"] == 9 {
+                    break;
+                }
+            }
+
+            move_store(b, dir.path(), "jobs.db", "other.db");
+            move_store(b, dir.path(), "moved.db", "jobs.db");
+            let (again, _rx) = test_queue_unrestored(b, dir.path(), None, true);
+            let alive = ["xbusy".to_string()].into_iter().collect();
+            bounded("the restore", again.restore_owned(Kept::default(), alive))
+                .await
+                .unwrap();
+            let phase = again.job_on_owner("xa").expect("the job is kept").phase;
+            assert!(phase.ended().is_none(), "no result was taken: {phase:?}");
+            add(&again, "r1", 600);
+            frame(
+                &again,
+                "r1",
+                Frame::HelloOk {
+                    version: PROTO_VERSION,
+                    bundle: String::new(),
+                    hub_id: "h".into(),
+                    runner_id: String::new(),
+                    boot_id: String::new(),
+                    linger: true,
+                    attempts: vec![AttemptInfo {
+                        r: r.clone(),
+                        state: AttemptState::Running,
+                        log_offset: 0,
+                        frozen: None,
+                    }],
+                    missing: vec![],
+                    ceiling_mib: 0,
+                },
+                T0 + 20,
+            );
+            let taken = |out: Vec<Outcome>| {
+                out.iter()
+                    .filter(|o| matches!(o, Outcome::Done { id, .. } if id == "xa"))
+                    .count()
+            };
+            assert_eq!(taken(frame(&again, "r1", result(), T0 + 21)), 1);
+            assert_eq!(taken(frame(&again, "r1", result(), T0 + 22)), 0, "one time");
+            let phase = again.job_on_owner("xa").expect("the job").phase;
+            assert!(phase.ended().is_some(), "{phase:?}");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (the `Starting` phase, test 4's queue half): a placing on a runner is stored as starting; its offer leaves
 // after the ack of that batch, and only then is the job offered. The offer goes once.
 #[test]
