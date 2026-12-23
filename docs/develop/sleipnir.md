@@ -1813,7 +1813,8 @@ attempt ends.
   (`Pool::settle_writable`) takes the folder's `hold`, makes its files and folders writable by their owner
   (`make_writable`, no link followed) and records `settle-end`; its content is as it was. The serve's log names the time
   as `outputs-writable`. A restart leaves a settling folder as it is (the hello runs the walk again), because a walk
-  changes modes only. A layer that merged brings its files with the modes the job's tool gave them, so the merged folder owes the walk too (`Pool::finish_layers` records `settle-begin` after the merge); a dropped layer changed nothing and owes none.
+  changes modes only. The folder of a job that died with its runner had no release, so the restart (`guard::restart`)
+  records `settle-begin` for it. A layer that merged brings its files with the modes the job's tool gave them, so the merged folder owes the walk too (`Pool::finish_layers` records `settle-begin` after the merge); a dropped layer changed nothing and owes none.
 - **Where results are read.** `LaunchReq::pooled` carries the leased `data/` paths; `prepare` mounts them
   (`output_mounts`). The runner reads the build output from the lease, never from the slot. A `mount` output also gets an
   empty mountpoint in the source.
@@ -2622,8 +2623,9 @@ of the hub's process, and the cross-path test runs one gate job through it and t
 An attempt's container has one plan (`serve/platform/container.rs`): what the machine gives each container, the
 attempt's resolved parts, and the container's request. The job, its units listing and the `Fake` all make theirs there,
 so the `Fake` refuses a job that podman's arguments refuse on a real runner (an image that is not pinned by digest,
-`build-net` for a job that builds no artifact), and `Calls.containers` holds the arguments. The `Fake` has no artifact store: an attempt
-that uses or builds an artifact has no container there. A test's image is pinned by digest too (`serve::TESTS_IMAGE`).
+`build-net` for a job that builds no artifact), and `Calls.containers` holds the arguments. The `Fake` has no artifact
+store: an attempt that uses or builds an artifact has no container there. A test's image is pinned by digest too
+(`serve::TESTS_IMAGE`).
 
 **`serve::Hand`** (feature `fake-platform`) is `serve` driven by hand, for the runner model (`testing.md`, "The runner
 model"): `Hand::start(b, cfg, out, platform)`, then `frame`, `tick` and `event` (`HandEvent`: folders or units changed,
