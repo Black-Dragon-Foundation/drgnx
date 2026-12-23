@@ -106,7 +106,8 @@ check` (docs/develop/ci.md, "The real-path row"). The fleet's hub and runners ar
 share its boot id, by which `runner add` refuses the hub's own machine: the row's hub takes `DRGNX_TEST_HUB_BOOT_ID`
 (read by a test-hooks build only) and stands for another machine. Its second row runs a small project with output keys
 (`keys = "output"`) whole, filtered and whole again: the filtered run records nothing. It does not cover a stage's
-`prepare`, cargo's listing of programs or nextest.
+`prepare`, cargo's listing of programs or nextest. Its third row closes the link with `runner bench` and `runner remove`
+on an sshd with `MaxSessions 3`: each step after a close finds the sessions free.
 
 `test` copies the programs of the runner bundle that it finds beside the test's `deps/` into the share and tells the rows
 where the share is (`DRGNX_FLEET_SHARE`); `put FILE...` copies them from any other place. Each `ratatoskr` row installs the
@@ -218,7 +219,7 @@ own checks and the jump-host row of `fleet_link`).
 Each test of a harness row runs alone, with 300 s, and the next one runs after a failure too. The end of the job's log has
 one line for each: `ok`, `FAILED`, `TIME LIMIT`, or `NOT RUN` with the reason. A row that ran no test fails the job. A row
 named more than once runs that many times. A test that failed is followed by what r1's sshd said meanwhile (each
-session's start and close). With a `fleet_drills` row in the list, every row runs with `MaxSessions 3`, else with 10. Some
+session's start and close). With a `fleet_drills` or a `fleet_real_path` row in the list, every row runs with `MaxSessions 3`, else with 10. Some
 tests can't run in this stage, and it says so, never `ok`:
 
 | Test | Why not here |

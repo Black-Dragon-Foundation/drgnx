@@ -190,8 +190,8 @@ if [ $need_fleet = 1 ] || [ $need_up = 1 ]; then
   # (r-fleet1, 2026-12-21: "mount overlay ... lowerdir=/art/fleet-runner-image ... invalid argument"; the artifact's
   # folder is a view of the runner's own, so one more overlay passes the kernel's stacking depth)
   mkdir -p /tmp/fleet-rootfs && cp -a --reflink=auto "$rootfs/." /tmp/fleet-rootfs/
-  # the drills hold the link to 3 sessions on one connection (drills.sh)
-  sessions=(); case " $*" in *" fleet_drills"*) sessions=(--max-sessions 3) ;; esac
+  # the drills hold the link to 3 sessions on one connection (drills.sh), and so does the real path's row for a closed link
+  sessions=(); case " $*" in *" fleet_drills"* | *"::fleet_real_path::"*) sessions=(--max-sessions 3) ;; esac
   if ! $F up --runners 2 ${sessions[@]+"${sessions[@]}"} --base-tar "$base/base.tar" --runner-rootfs /tmp/fleet-rootfs --hub-rootfs /; then
     fail "fleet-up"
   else

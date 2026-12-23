@@ -116,6 +116,8 @@ struct OnR1 {
     /// The runner's base image by digest, and that digest.
     image: String,
     digest: String,
+    /// The runner's folder on r1.
+    runner_root: String,
 }
 
 /// Starts the hub on a root of its own and adds `r1` through the CLI.
@@ -202,6 +204,7 @@ fn on_a_runner(b: &saman::Blocking) -> OnR1 {
         hub,
         image,
         digest,
+        runner_root,
     }
 }
 
@@ -326,6 +329,72 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
         let job = store.jobs().into_iter().find(|j| j.id == ran[0]).unwrap();
         let end = job.phase.ended().expect("the job ended");
         assert_eq!(end.verdict, forseti::Verdict::Pass, "{:?}", job.phase);
+    })
+    .unwrap();
+}
+
+/// The time for the runner's last job (its health check) to end before a `remove`, in seconds.
+const LAST_JOB_S: u64 = 120;
+
+/// [C] A link's close on a real sshd that takes no more sessions than one link has (`MaxSessions 3`): `runner check`,
+/// `runner bench` (which closes the link, runs its own command on the sessions and links again) and `runner remove`
+/// (which closes it for good) each succeed the first time, the folder has one `serve` at a time, and no close reached its
+/// bound. A close that returned before the sessions ended gets "no more sessions" from this sshd.
+#[test]
+#[ignore = "fleet"]
+fn a_step_after_a_closed_link_finds_the_sessions_free() {
+    saman::entry(|b| {
+        let limit = on_r1(b, "cat /etc/ssh/sshd_config.d/50-fleet.conf");
+        assert!(
+            limit.contains("MaxSessions 3\n"),
+            "this row needs `fleet.sh up --max-sessions 3`: {limit}"
+        );
+        let on = on_a_runner(b);
+        let top = on.root.dir.path();
+        // the processes named `sleipnir` alone: the shell that asks has the folder's name in its words too
+        let serves = |b: &saman::Blocking| -> Vec<String> {
+            on_r1(b, "pgrep -a -x sleipnir || true")
+                .lines()
+                .filter(|l| l.contains(" serve ") && l.contains(&on.runner_root))
+                .map(String::from)
+                .collect()
+        };
+        let first = serves(b);
+        assert_eq!(first.len(), 1, "one serve after the add: {first:?}");
+        for step in ["check", "bench"] {
+            let (rc, text) = cli(b, &on.root, &on.bin, top, &["runner", step, "rone"]);
+            assert_eq!(rc, 0, "runner {step}: {text}\n{}", hub_log(b, &on.root));
+        }
+        let second = serves(b);
+        assert_eq!(second.len(), 1, "one serve after the bench: {second:?}");
+        assert_ne!(
+            first, second,
+            "the bench closed the link and made a new one"
+        );
+
+        // the health check that `check` made due is a job there, and a runner with a job is not removed
+        skuld::wait_until("the runner removed", LAST_JOB_S, || {
+            let (rc, text) = cli(
+                b,
+                &on.root,
+                &on.bin,
+                top,
+                &["runner", "remove", "rone", "--yes"],
+            );
+            assert!(
+                rc == 0 || text.contains("job(s) are on rone"),
+                "runner remove: {text}\n{}",
+                hub_log(b, &on.root)
+            );
+            (rc == 0).then_some(())
+        });
+        assert_eq!(serves(b), Vec::<String>::new(), "no serve after the remove");
+        let left = format!("test ! -e {} && echo gone", on.runner_root);
+        assert_eq!(on_r1(b, &left), "gone");
+        // a close at its bound is a warning, and the hub's stderr has each one
+        let warned = on.hub.stderr_text(b);
+        assert!(!warned.contains("did not end within"), "{warned}");
+        on.end(b);
     })
     .unwrap();
 }
