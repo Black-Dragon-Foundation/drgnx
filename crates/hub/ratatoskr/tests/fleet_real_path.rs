@@ -15,7 +15,7 @@
 #![cfg(target_os = "linux")]
 
 use crate::support::{BIN, Hub, Root};
-use ratatoskr::runners::job::{Phase, Site, Store};
+use ratatoskr::runners::job::{Kind, Phase, Site, Store};
 use std::path::{Path, PathBuf};
 
 /// `ssh -F <harness config> r1 SCRIPT`'s stdout; panics when it fails.
@@ -252,7 +252,9 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
         "jobs check: {text}\n{summary}\n{}",
         hub.stderr_text(b)
     );
-    assert_eq!(summary.trim(), "ok rc=0", "{text}");
+    // the stages' results come first, then the lines of their phases' times
+    let results: Vec<&str> = summary.lines().filter(|l| !l.starts_with("phase ")).collect();
+    assert_eq!(results, ["ok rc=0"], "{text}");
     // the line the stage printed on r1 came back in its log
     let log = eitri::fs::read_to_string(b, out.join("ok.log")).unwrap_or_default();
     assert!(
@@ -260,12 +262,14 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
         "the stage's log in {}: {log:?}\n{text}",
         out.display()
     );
-    // the store, once its one writer has gone: the stage's job ended as a pass, and it ran on the runner
+    // the store, once its one writer has gone: the stage's job ended as a pass, and it ran on the runner (the canary of
+    // the runner's health check is a job of the store too, and ran there before it)
     hub.end(b);
     let store = Store::open(b, &root.dir.path().join("s/drgnx/hub/jobs.db")).unwrap();
     let ran: Vec<_> = store
         .jobs()
         .into_iter()
+        .filter(|j| j.kind == Kind::Stage)
         .filter(|j| {
             store.events(&j.id).iter().any(|e| {
                 matches!(e.phase, Phase::Running { .. })

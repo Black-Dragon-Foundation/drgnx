@@ -26,6 +26,14 @@ pub(super) struct Budgeted {
     pub(super) inputs: Arc<Mutex<Vec<(String, usize)>>>,
     /// What the user's `known_hosts` says of the host and what the host presents (none: the host is known).
     pub(super) keys: Arc<Mutex<Option<super::super::hostkey::HostKeys>>>,
+    /// What the next `serve` whose input ends does before it ends too (none: it ends at once).
+    pub(super) serve_end: Arc<Mutex<Option<ServeEnd>>>,
+}
+
+/// A `serve` that takes its time to end: it says that its input ended, and ends once it is let go.
+pub(super) struct ServeEnd {
+    pub(super) input_ended: tokio::sync::oneshot::Sender<()>,
+    pub(super) let_go: tokio::sync::oneshot::Receiver<()>,
 }
 
 impl Transport for Budgeted {
@@ -57,6 +65,7 @@ impl Transport for Budgeted {
                 let fail = saman::lock(&self.sh_fail).clone();
                 let script = r.remote.control.get(2).cloned().unwrap_or_default();
                 let size = script.contains("wc -c");
+                let uname = script.contains("uname -m; uname -s");
                 let gate = self.gate.clone().filter(|_| !size);
                 let part = *saman::lock(&self.part);
                 let inputs = self.inputs.clone();
@@ -70,6 +79,8 @@ impl Transport for Budgeted {
                     let text = match fail {
                         Some(why) => format!("{why}\n{EXIT}1\n"),
                         None if size => format!("{}\n{EXIT}0\n", part.unwrap_or(0)),
+                        // the add's first question: the machine, the kernel and the home
+                        None if uname => format!("x86_64\nLinux\n/home/u\n{EXIT}0\n"),
                         None => format!("\n{EXIT}0\n"),
                     };
                     annall::done(serve_tx.write_all(text.as_bytes()).await, "test sh");
@@ -78,7 +89,7 @@ impl Transport for Budgeted {
             } else {
                 drop(crate::clock::spawn(
                     "test:serve",
-                    fake_serve(serve_rx, serve_tx),
+                    fake_serve(serve_rx, serve_tx, self.serve_end.clone()),
                 ));
             }
             let bulk = |p| {
@@ -108,7 +119,11 @@ impl Transport for Budgeted {
 /// `serve` as the hub sees it, until the hub's end closes: `hello` answered `hello-ok`, the hub's `ping` a `pong`
 /// with the hub's own time (its clock), a
 /// `probe` with a host that passes the contract, an offer admitted, and a started attempt run to a pass.
-async fn fake_serve(rx: tokio::io::DuplexStream, mut tx: tokio::io::DuplexStream) {
+async fn fake_serve(
+    rx: tokio::io::DuplexStream,
+    mut tx: tokio::io::DuplexStream,
+    end: Arc<Mutex<Option<ServeEnd>>>,
+) {
     let mut rx = BufReader::new(Box::new(rx) as Reader);
     while let Ok(Some(f)) = link::read_frame(&mut rx).await {
         let answers = match f {
@@ -169,5 +184,10 @@ async fn fake_serve(rx: tokio::io::DuplexStream, mut tx: tokio::io::DuplexStream
                 return;
             }
         }
+    }
+    let slow = saman::lock(&end).take();
+    if let Some(e) = slow {
+        annall::done(e.input_ended.send(()), "test serve's end");
+        annall::done(e.let_go.await, "test serve's end");
     }
 }

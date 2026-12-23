@@ -722,7 +722,6 @@ impl Registry {
             bulk_in,
             bulk_out,
         } = channels;
-        let _held = (bulk_in, bulk_out, control.err);
         let (mut tx, rx) = (control.tx, control.rx);
         let mut w = FrameWriter::new(Vec::new());
         for f in [
@@ -776,6 +775,8 @@ impl Registry {
                     PROBE.as_secs()
                 ))
             })??;
+        // the next step opens three sessions of its own: these three are over first
+        step::ended(&cfg.name, (tx, Box::new(rx)), [bulk_in, bulk_out]).await?;
         for m in more {
             if !missing.iter().any(|x| x.what == m.what) {
                 missing.push(m);
@@ -2266,6 +2267,7 @@ mod tests {
         inputs: Arc<Mutex<Vec<(String, usize)>>>,
         /// The transport's [`Budgeted::keys`].
         keys: Arc<Mutex<Option<super::super::hostkey::HostKeys>>>,
+        serve_end: Arc<Mutex<Option<super::budgeted::ServeEnd>>>,
         _pump: crate::clock::Spawned<()>,
         _dir: tempfile::TempDir,
         /// The stop tree of the registry's owners; strict, and the last field: the registry's drop asks its owners first.
@@ -2336,6 +2338,7 @@ mod tests {
         let part = Arc::new(Mutex::new(None));
         let inputs = Arc::new(Mutex::new(vec![]));
         let keys = Arc::new(Mutex::new(None));
+        let serve_end = Arc::new(Mutex::new(None));
         let reg = Registry::new(Cfg {
             transport: Arc::new(Budgeted {
                 budget: Arc::new(tokio::sync::Semaphore::new(3)),
@@ -2345,6 +2348,7 @@ mod tests {
                 part: part.clone(),
                 inputs: inputs.clone(),
                 keys: keys.clone(),
+                serve_end: serve_end.clone(),
             }),
             store: store.clone(),
             queue: q.clone(),
@@ -2373,6 +2377,7 @@ mod tests {
             part,
             inputs,
             keys,
+            serve_end,
             _pump: pump,
             _dir: dir,
         }
@@ -2972,6 +2977,7 @@ mod tests {
     mod finish_add;
     mod hostkey;
     mod pause;
+    mod probe_end;
     mod reserve_moves;
     mod role;
 }

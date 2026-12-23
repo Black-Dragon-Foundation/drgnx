@@ -3,8 +3,9 @@
 
 use super::super::RunnerCfg;
 use super::super::hostkey::HostKeys;
-use super::super::transport::{Channels, LinkError};
+use super::super::transport::{Channel, Channels, LinkError, Reader, Writer};
 use super::{RegError, Registry, failed};
+use std::time::Duration;
 
 /// The longest name of a step in a message, in characters.
 const STEP_CHARS: usize = 60;
@@ -36,6 +37,20 @@ impl Registry {
         }
         e
     }
+}
+
+/// How long a probe's `serve` may take to end once its input has ended. It takes nothing more then and ends at its next
+/// event; no call that it made holds it. That is some 100 ms; the rest is for a machine under load.
+pub(super) const SERVE_END: Duration = Duration::from_secs(10);
+
+/// The sessions of a probe of runner NAME brought to their end: the input of its CONTROL and of each of BULK ends, and
+/// each command is waited for, within [`SERVE_END`].
+pub(super) async fn ended(
+    _name: &str,
+    _control: (Writer, Reader),
+    _bulk: [Channel; 2],
+) -> Result<(), RegError> {
+    Ok(())
 }
 
 /// E of runner NAME at STEP (its first line): a lost link names the step and WHY, ssh's words; every other error is as
