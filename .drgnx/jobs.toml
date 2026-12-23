@@ -340,7 +340,7 @@ env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", C
 
 # The macOS code, type-checked only (nothing runs): clippy for each Apple target over the crates that hold macOS code, with
 # every feature, so a change that breaks the Mac runner or the hub's macOS paths is a red here and not a surprise on the
-# first Mac run. The image holds both standard libraries (`test/container/mise.toml`). Never a gate stage; docs/develop/ci.md.
+# first Mac run. The image holds both standard libraries (`test/container/mise.toml`). A gate stage; docs/develop/ci.md.
 [[stage]]
 name = "clippy-macos"
 toolchain = "ci-rust"

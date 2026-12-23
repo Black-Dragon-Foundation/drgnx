@@ -397,7 +397,8 @@ fn root(b: &saman::Blocking, name: &str) -> String {
     root
 }
 
-/// The project of the real path's row: one stage for a Mac, which says where it ran.
+/// The project of the real path's rows: stages for a Mac that pass (saying where they ran), fail, and stay until
+/// stopped.
 const SMALL: &str = r#"jobs = 1
 project = "mac-small"
 
@@ -405,6 +406,18 @@ project = "mac-small"
 name = "unit"
 os = "macos"
 run = ["sh", "-c", "uname -s && cat hello.txt"]
+parser = "exit"
+
+[[stage]]
+name = "red"
+os = "macos"
+run = ["sh", "-c", "echo the red stage ran; exit 3"]
+parser = "exit"
+
+[[stage]]
+name = "slow"
+os = "macos"
+run = ["sh", "-c", "sleep 6571"]
 parser = "exit"
 
 [pipelines]
@@ -460,8 +473,8 @@ impl OnMac {
         mac
     }
 
-    /// `ratatoskr ARGS` in DIR against this hub, which must succeed: its output.
-    fn ok(&self, b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
+    /// `ratatoskr ARGS` in DIR against this hub: its exit code and its output.
+    fn cli(&self, b: &saman::Blocking, dir: &Path, args: &[&str]) -> (i32, String) {
         let out = ratatoskr::proc::Command::new(BIN)
             .args(args)
             .env_clear()
@@ -474,8 +487,15 @@ impl OnMac {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        assert!(
-            out.status.success(),
+        (out.status.code().unwrap_or(-1), text)
+    }
+
+    /// [`Self::cli`] that must succeed: its output.
+    fn ok(&self, b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
+        let (rc, text) = self.cli(b, dir, args);
+        assert_eq!(
+            rc,
+            0,
             "ratatoskr {args:?}: {text}\n{}",
             self.hub.stderr_text(b)
         );
@@ -498,12 +518,12 @@ impl OnMac {
         wt
     }
 
-    /// `jobs check` of WT's STAGE under TAG, which must pass: what it said, its summary and its logs.
-    fn check(&self, b: &saman::Blocking, wt: &Path, tag: &str, stage: &str) -> String {
+    /// `jobs check` of WT's STAGE under TAG to its end: its exit code, and what it said with its summary and logs.
+    fn check(&self, b: &saman::Blocking, wt: &Path, tag: &str, stage: &str) -> (i32, String) {
         let out = self.root.dir.path().join(format!("out-{tag}"));
         let (w, o) = (wt.display().to_string(), out.display().to_string());
         let tag = format!("tag={tag}");
-        let mut text = self.ok(
+        let (rc, mut text) = self.cli(
             b,
             wt,
             &["jobs", "check", &w, &tag, stage, "--wait", "--out", &o],
@@ -511,7 +531,19 @@ impl OnMac {
         for entry in eitri::fs::read_dir(b, &out).into_iter().flatten().flatten() {
             text.push_str(&eitri::fs::read_to_string(b, entry.path()).unwrap_or_default());
         }
-        text
+        (rc, text)
+    }
+
+    /// The project of [`SMALL`], added to the hub.
+    fn small(&self, b: &saman::Blocking) -> PathBuf {
+        self.project(
+            b,
+            "mac-small",
+            &[
+                (".drgnx/jobs.toml", SMALL),
+                ("hello.txt", "hello from the hub\n"),
+            ],
+        )
     }
 }
 
@@ -568,20 +600,64 @@ mod rows {
     fn a_real_hub_checks_a_project_on_this_mac_and_reuses_the_pass() {
         saman::entry(|b| {
             let mac = OnMac::new(b);
-            let wt = mac.project(
-                b,
-                "mac-small",
-                &[
-                    (".drgnx/jobs.toml", SMALL),
-                    ("hello.txt", "hello from the hub\n"),
-                ],
-            );
-            let first = mac.check(b, &wt, "first", "unit");
+            let wt = mac.small(b);
+            let (rc, first) = mac.check(b, &wt, "first", "unit");
+            assert_eq!(rc, 0, "{first}");
             for want in ["Darwin", "hello from the hub"] {
                 assert!(first.contains(want), "{want}: {first}");
             }
-            let again = mac.check(b, &wt, "again", "unit");
+            let (rc, again) = mac.check(b, &wt, "again", "unit");
+            assert_eq!(rc, 0, "{again}");
             assert!(again.contains("reused pass from job"), "{again}");
+            mac.hub.end(b);
+        })
+        .unwrap();
+    }
+
+    /// [C] The real path: a red stage of a Mac ends the check with exit 1, its output in the log, and no pass answers
+    /// it the next time.
+    #[test]
+    #[ignore = "macos-runner"]
+    fn a_red_stage_on_this_mac_fails_the_check_and_is_never_reused() {
+        saman::entry(|b| {
+            let mac = OnMac::new(b);
+            let wt = mac.small(b);
+            for tag in ["red-1", "red-2"] {
+                let (rc, text) = mac.check(b, &wt, tag, "red");
+                assert_eq!(rc, 1, "{text}");
+                assert!(text.contains("the red stage ran"), "{text}");
+                assert!(!text.contains("reused pass"), "{text}");
+            }
+            mac.hub.end(b);
+        })
+        .unwrap();
+    }
+
+    /// [C] The real path: `jobs stop` of a job that runs on this Mac ends its processes there.
+    #[test]
+    #[ignore = "macos-runner"]
+    fn stopping_a_job_on_this_mac_ends_its_processes() {
+        saman::entry(|b| {
+            let mac = OnMac::new(b);
+            let wt = mac.small(b);
+            let w = wt.display().to_string();
+            let said = mac.ok(
+                b,
+                &wt,
+                &["jobs", "check", &w, "tag=slow", "slow", "--detach"],
+            );
+            let id = said
+                .lines()
+                .find_map(|l| l.strip_prefix("slow: job "))
+                .and_then(|l| l.split_whitespace().next())
+                .unwrap_or_else(|| panic!("no job of `slow`: {said}"))
+                .to_string();
+            let running = |b: &saman::Blocking| !sh(b, "pgrep -f 'sleep 6571' || true").is_empty();
+            skuld::wait_until("the job runs on the Mac", WAIT, || running(b).then_some(()));
+            mac.ok(b, &wt, &["jobs", "stop", &id]);
+            skuld::wait_until("the job's processes end", WAIT, || {
+                (!running(b)).then_some(())
+            });
             mac.hub.end(b);
         })
         .unwrap();
