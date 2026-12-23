@@ -10,6 +10,8 @@ use runstav::registry;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use urdr::graph::entity::{self, EntityNew, Origin};
+use urdr::graph::{Class, TxMeta, link};
 
 /// A front over a work.db with its graph, in DIR.
 async fn front_on(dir: &Path) -> Arc<Front> {
@@ -100,30 +102,41 @@ fn the_index_port_says_that_a_sandboxed_job_touched_the_repository() {
 
 #[test]
 fn the_index_port_links_a_commit_to_its_task() {
-    with_front(async |front, dir| {
-        let file = dir.join("work.db");
-        crate::clock::blocking(move |_b| {
-            let c = urdr::open_fixture(&file).unwrap();
-            let add = |id: &str, kind: &str, data: &str| {
-                c.execute(
-                    "insert into entity(id, kind, data, origin, ver, created_tx, updated_tx) \
-                     values (?1, ?2, ?3, 'parsed', 1, 1, 1)",
-                    (id, kind, data),
+    with_front(async |front, _dir| {
+        let meta = TxMeta::new("hub", Class::System, "test");
+        let linked = front.writer.db.write(meta, |tx| {
+            let mut add = |id: &str, kind: &str, data: Value| {
+                entity::create(
+                    tx,
+                    EntityNew {
+                        id: id.into(),
+                        kind: kind.into(),
+                        project: None,
+                        title: None,
+                        status: None,
+                        body: None,
+                        priority: None,
+                        assignee: None,
+                        data,
+                        origin: Origin::Recorded,
+                        source: None,
+                    },
                 )
-                .unwrap();
             };
-            add("task:p.md#1", "task", "{\"parent\": \"plan:p.md\"}");
-            add("commit:aaaa1111", "commit", "{\"session\": \"s-7\"}");
-            c.execute(
-                "insert into link(src, kind, dst, origin, tx_from) \
-                 select c.n, 'implements', t.n, 'recorded', 1 from entity c, entity t \
-                 where c.id = 'commit:aaaa1111' and t.id = 'task:p.md#1'",
-                [],
-            )
-            .unwrap();
-        })
-        .await
-        .unwrap();
+            let task = add("task:p.md#1", "task", json!({"parent": "plan:p.md"}))?;
+            let commit = add("commit:aaaa1111", "commit", json!({"session": "s-7"}))?;
+            link::add(
+                tx,
+                commit.n,
+                "implements",
+                task.n,
+                None,
+                Origin::Recorded,
+                None,
+            )?;
+            Ok(())
+        });
+        linked.await.unwrap();
         let got = Host::commit_links(&*front, vec!["aaaa1111deadbeef".into()]).await;
         let one = got.get("aaaa1111deadbeef").expect("the graph has it");
         assert_eq!(one.task.as_deref(), Some("task:p.md#1"));
