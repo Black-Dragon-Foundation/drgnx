@@ -123,6 +123,7 @@ fn plan(b: &saman::Blocking, f: &Found, role: Role, names: &[&str]) -> Vec<Plann
         now: 0,
         overlay: &[],
         env_stamp: "stamp",
+        image: None,
         project: "p",
         arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
         tree: &tree,
