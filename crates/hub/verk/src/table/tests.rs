@@ -34,8 +34,14 @@ fn every_served_tool_has_one_row() {
     for n in &served {
         let rows = TOOL_TABLE.iter().filter(|r| r.name == n).count();
         // a body that serves many ops (`code`) has one row for each of its ops, and no other body does
-        if n == "code" {
-            assert_eq!(rows, crate::code::OPS.len(), "{n} has {rows} rows");
+        let ops = match n.as_str() {
+            "code" => Some(crate::code::OPS.len()),
+            "change" => Some(crate::change::OPS.len()),
+            "tx" => Some(crate::tx::OPS.len()),
+            _ => None,
+        };
+        if let Some(ops) = ops {
+            assert_eq!(rows, ops, "{n} has {rows} rows");
         } else {
             assert_eq!(rows, 1, "{n} has {rows} rows");
         }

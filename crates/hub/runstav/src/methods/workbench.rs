@@ -6,7 +6,6 @@ use super::method;
 use crate::registry::Method;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// One call of a workbench op for the overlay of one session.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -16,10 +15,40 @@ pub struct WorkbenchParams {
     pub root: String,
     /// The session's key (an outside agent's `ext:KIND:PID-HASH`, or `session:SID`): one overlay for each key and worktree.
     pub session: String,
-    /// The op's arguments, as the tool takes them: `change edit` the `changes`, `change patch` the `patch`, `tx commit` the
-    /// `token` and the `message`.
+    /// `change/edit`: the changes, in order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub args: Option<Value>,
+    pub changes: Option<Vec<ChangeSpec>>,
+    /// `change/patch`: the patch, with context lines and no line numbers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
+    /// `tx/commit`: the token that `tx/check` gave.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    /// `tx/commit`: the message of the git commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// One change of `change/edit`: it names exactly one place (`handle`, or `path` with `lines`, `after` or `create`).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeSpec {
+    /// A handle that a `code` answer gave (it names its own path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// `START-END`: the lines to replace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<String>,
+    /// Insert after this line (0: at the top).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u32>,
+    /// A new file at `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create: Option<bool>,
+    /// The new text.
+    pub new: String,
 }
 
 /// What a workbench op answered: the text the agent reads.

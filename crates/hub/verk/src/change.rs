@@ -30,7 +30,7 @@ impl Tool<Ctx> for Change {
                 "op": {"type": "string", "enum": OPS},
                 "args": {
                     "type": "object",
-                    "description": "edit: the changes (each: a handle, or path with start and end, or path with after, or path as a new file; and `new`). patch: `patch`, the text of a patch with context and no line numbers."
+                    "description": "edit: `changes` (handle, or path with lines, after or create; and new). patch: `patch`."
                 }
             },
             "required": ["op"],
@@ -59,6 +59,12 @@ pub(super) fn call_of<'a>(
             Ok((op, args)) => (op.to_owned(), args),
             Err(e) => return ToolResult::Err(e.to_string()),
         };
+        // the role rule of the op that is called (a chat changes no file), before anything else
+        let writes =
+            super::table::op_row(tool, &op).map_or(super::table::Writes::None, |r| r.writes);
+        if let Err(why) = super::guard::role_with(&ctx.0, &ctx.1, tool, writes).await {
+            return ToolResult::Err(why);
+        }
         let Some(root) = root_of(&ctx.1) else {
             return ToolResult::Err(format!(
                 "{tool} is about the folder you work in, and this call has none"

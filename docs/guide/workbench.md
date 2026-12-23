@@ -72,7 +72,8 @@ session and worktree. The files on the disk stay as they are until a commit.
   of the disk on the same lines keeps the overlay text, and the overlay is `diverged` until the agent changes it.
 - **`tx discard`** ends the overlay and drops its texts. **`tx status`** names its state and its files.
 
-After a commit, the files are reported as the agent's edit, as `report_edit` does, so the Work cockpit shows them.
+After a commit, the files are reported as the agent's edit (the same record that a report of edited files makes), so the Work
+cockpit shows them.
 
 The same ops are open to you from a terminal: `ratatoskr change edit|patch --session KEY FILE` and
 `ratatoskr tx check|commit|discard|rebase|status --session KEY` (the methods `change/edit`, `change/patch`, `tx/check`,

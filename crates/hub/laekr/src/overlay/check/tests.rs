@@ -116,8 +116,8 @@ fn a_set_format_command_runs_and_its_difference_is_a_problem() {
     let v = run_with(
         &files,
         Commands {
-            // the stand-in formatter: it upper-cases the text
-            format: Some("tr a-z A-Z".to_owned()),
+            // the stand-in formatter: it upper-cases the text (the path comes last, as `"$@"`, and it takes none)
+            format: Some("f() { tr a-z A-Z; }; f".to_owned()),
             ..Commands::default()
         },
     );
@@ -128,7 +128,7 @@ fn a_set_format_command_runs_and_its_difference_is_a_problem() {
     let same = run_with(
         &files,
         Commands {
-            format: Some("cat".to_owned()),
+            format: Some("f() { cat; }; f".to_owned()),
             ..Commands::default()
         },
     );

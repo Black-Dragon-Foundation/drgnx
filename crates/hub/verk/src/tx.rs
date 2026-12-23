@@ -29,7 +29,7 @@ impl Tool<Ctx> for Tx {
                 "op": {"type": "string", "enum": OPS},
                 "args": {
                     "type": "object",
-                    "description": "commit: `token` (what check gave) and optional `message` (a git commit of the files)"
+                    "description": "commit: `token` (from check), `message` (optional)"
                 }
             },
             "required": ["op"],

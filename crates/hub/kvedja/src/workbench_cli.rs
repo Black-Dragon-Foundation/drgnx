@@ -125,10 +125,17 @@ impl WorkbenchCommand {
                 args = json!({"patch": text});
             }
         }
-        Ok((
-            format!("{}/{}", self.tool, self.op),
-            json!({"root": cwd.join(&self.root), "session": self.session, "args": args}),
-        ))
+        // the method takes the op's arguments as keys of its own params
+        let root = if self.root.as_os_str().is_empty() {
+            cwd.to_path_buf()
+        } else {
+            cwd.join(&self.root)
+        };
+        let mut params = json!({"root": root, "session": self.session});
+        if let (Some(into), Some(from)) = (params.as_object_mut(), args.as_object()) {
+            into.extend(from.clone());
+        }
+        Ok((format!("{}/{}", self.tool, self.op), params))
     }
 }
 
@@ -193,7 +200,7 @@ mod tests {
             .unwrap();
         assert_eq!(method, "change/edit");
         assert_eq!(params["session"], "ext:claude:1-ab");
-        assert_eq!(params["args"]["changes"][0]["path"], "a.rs");
+        assert_eq!(params["changes"][0]["path"], "a.rs");
         let c = p(
             "tx",
             &["commit", "--session", "s", "--token", "t", "--message", "m"],
@@ -201,7 +208,8 @@ mod tests {
         .unwrap();
         let (method, params) = c.call(std::path::Path::new("/w"), None).unwrap();
         assert_eq!(method, "tx/commit");
-        assert_eq!(params["args"], json!({"token": "t", "message": "m"}));
+        assert_eq!(params["token"], "t");
+        assert_eq!(params["message"], "m");
         assert_eq!(params["root"], "/w");
     }
 

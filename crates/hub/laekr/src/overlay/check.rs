@@ -118,7 +118,8 @@ impl Verdict {
         for part in &self.not_set {
             notes.push_str(&format!("{part}: not set\n"));
         }
-        let mut out = format!("token: {}\n", self.token);
+        // the notes come first, so that the last line is the count of the problems left out
+        let mut out = format!("token: {}\n{notes}", self.token);
         if self.problems.is_empty() {
             out.push_str("no problems\n");
         }
@@ -138,7 +139,6 @@ impl Verdict {
         if left > 0 {
             out.push_str(&format!("… and {left} more problems\n"));
         }
-        out.push_str(&notes);
         out
     }
 }

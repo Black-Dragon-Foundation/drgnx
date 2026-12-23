@@ -6,7 +6,8 @@
 
 use super::*;
 use hefill::apply::Target;
-use spor::overlay::{EndWhy, text_hash};
+use hefill::handle::Handle;
+use spor::overlay::text_hash;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -237,12 +238,9 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
             on_disk(&root, "a.rs").await.as_deref(),
             Some("fn a2() {}\n\nfn b_by_the_user() {}\n")
         );
-        assert_eq!(
-            svc.overlay_state(&s).await.unwrap(),
-            OverlayState::Ended {
-                why: EndWhy::Committed { commit: None }
-            }
-        );
+        // the overlay is over: the key has none now (its row keeps `Ended { Committed }`, which no lookup of a live one finds)
+        assert_eq!(svc.overlay_state(&s).await.unwrap(), OverlayState::Empty);
+        assert!(svc.overlay_files(&s).await.unwrap().is_empty());
     });
 }
 
@@ -283,10 +281,8 @@ fn a_git_commit_that_fails_after_the_write_names_the_files_as_not_committed() {
             on_disk(&root, "a.rs").await.as_deref(),
             Some("fn a2() {}\n")
         );
-        assert!(matches!(
-            svc.overlay_state(&s).await.unwrap(),
-            OverlayState::Ended { .. }
-        ));
+        // the overlay is over: the key has none now
+        assert_eq!(svc.overlay_state(&s).await.unwrap(), OverlayState::Empty);
     });
 }
 
@@ -325,5 +321,51 @@ fn a_session_that_ends_with_an_open_overlay_names_it_and_keeps_it() {
             files[0].after.as_deref(),
             Some("one\ntwo\nTHREE\nfour\nfive\n")
         );
+    });
+}
+
+/// A handle has the hash of the text that the session reads: an edit in the overlay takes it, and refuses the handle of the
+/// disk's lines.
+#[test]
+fn a_handle_given_for_an_overlay_file_is_accepted_by_an_edit_in_that_overlay() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", A).await;
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        // the overlay's lines 2 and 3 are not the disk's
+        svc.overlay_edit(&s, vec![line("a.rs", 2, "TWO\nTWO-B\n")])
+            .await
+            .unwrap();
+        let o = svc
+            .overlay_texts(&s.key, &root)
+            .await
+            .unwrap()
+            .unwrap_or_default();
+        let ranges = vec![("a.rs".to_owned(), 2, 3)];
+        let given = muninn::workbench::hashes_of(&root, &o, ranges.clone()).await;
+        let from_disk = muninn::workbench::hashes_of(&root, &[], ranges).await;
+        let at = |hash: &String| Handle {
+            path: "a.rs".to_owned(),
+            symbol: None,
+            start: 2,
+            end: 3,
+            hash: hash.clone(),
+        };
+        let key = ("a.rs".to_owned(), 2, 3);
+        assert_ne!(given[&key], from_disk[&key]);
+        let stale = Change {
+            at: Target::Handle(at(&from_disk[&key])),
+            new: "X\n".to_owned(),
+        };
+        let out = svc.overlay_edit(&s, vec![stale]).await.unwrap();
+        assert!(matches!(out[0], Outcome::Refused { .. }), "{out:?}");
+        let fresh = Change {
+            at: Target::Handle(at(&given[&key])),
+            new: "X\n".to_owned(),
+        };
+        let out = svc.overlay_edit(&s, vec![fresh]).await.unwrap();
+        assert!(matches!(out[0], Outcome::In { .. }), "{out:?}");
     });
 }

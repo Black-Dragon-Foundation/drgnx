@@ -386,6 +386,74 @@ fn symbols_and_outline_answer_from_the_index() {
     .unwrap();
 }
 
+/// Pattern C. The plan's `commit-then-symbols` case, through a real hub (the conformance harness cannot take the token out of
+/// the text of a `tx/check` answer, as a capture is a whole value). A new file goes into a session's overlay (`change/edit`),
+/// is checked (`tx/check` gives the token) and committed (`tx/commit`); the next `search/symbols` answer finds its definition
+/// at once and says `exact`, through the closure of the files whose parse is owed. Before the commit, the disk has no such file.
+#[test]
+fn after_a_commit_the_next_symbols_answer_is_exact_through_the_owed_closure() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root, "proj");
+        let (hub, mut c) = ready(b, &root);
+        saman::Executor::new(2)
+            .unwrap()
+            .block_on(base_pass_done(b, &root, &proj));
+        let session = "ext:claude:1-ab";
+        let a = call(
+            &mut c,
+            1,
+            "change/edit",
+            json!({"root": proj, "session": session, "changes": [
+                {"path": "src/fresh.rs", "create": true, "new": "pub fn brand_new_fn() -> u32 {\n    7\n}\n"}
+            ]}),
+        );
+        assert_eq!(a["result"]["refused"], false, "{a}");
+        let fresh = proj.join("src/fresh.rs");
+        assert!(
+            eitri::fs::read_to_string(b, &fresh).is_err(),
+            "the disk is not written"
+        );
+        let a = call(
+            &mut c,
+            2,
+            "tx/check",
+            json!({"root": proj, "session": session}),
+        );
+        assert_eq!(a["result"]["refused"], false, "{a}");
+        let text = a["result"]["text"].as_str().unwrap_or_default();
+        let token = text
+            .lines()
+            .find_map(|l| l.strip_prefix("token: "))
+            .unwrap_or_else(|| panic!("no token in {text}"))
+            .trim()
+            .to_owned();
+        let a = call(
+            &mut c,
+            3,
+            "tx/commit",
+            json!({"root": proj, "session": session, "token": token}),
+        );
+        assert_eq!(a["result"]["refused"], false, "{a}");
+        assert_eq!(
+            eitri::fs::read_to_string(b, &fresh).unwrap(),
+            "pub fn brand_new_fn() -> u32 {\n    7\n}\n",
+            "the commit wrote the file"
+        );
+        let a = call(
+            &mut c,
+            4,
+            "search/symbols",
+            json!({"root": proj, "name": "brand_new_fn"}),
+        );
+        let r = &a["result"];
+        assert_eq!(r["matched"], "exact", "{a}");
+        assert_eq!(r["symbols"][0]["path"], "src/fresh.rs", "{a}");
+        hub.end(b);
+    })
+    .unwrap();
+}
+
 /// Pattern C. A file saved just now answers from the bytes on disk through the hub's tools, whether its parse is owed or
 /// done: the first call after the save has the new definition in `symbols` and in `outline`, with no `owed` lag (the
 /// hub's read-time closure, `Project::live_of`, and the lag text of `Hub::fresh`).

@@ -97,7 +97,19 @@ pub async fn wire(
     op: &str,
     p: WorkbenchParams,
 ) -> Result<WorkbenchAnswer, Error> {
-    let args = p.args.unwrap_or_else(|| serde_json::json!({}));
+    // the tool's own arguments: the keys that this op takes
+    let args = match op {
+        "edit" => serde_json::json!({"changes": p.changes.unwrap_or_default()}),
+        "patch" => serde_json::json!({"patch": p.patch.unwrap_or_default()}),
+        "commit" => {
+            let mut a = serde_json::json!({"token": p.token.unwrap_or_default()});
+            if let Some(m) = p.message {
+                a["message"] = serde_json::json!(m);
+            }
+            a
+        }
+        _ => serde_json::json!({}),
+    };
     let root = PathBuf::from(&p.root);
     if !root.is_absolute() {
         return Err(
