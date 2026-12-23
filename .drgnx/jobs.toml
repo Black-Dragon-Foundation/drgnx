@@ -749,6 +749,24 @@ uses = [
 ]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
+# The update from the last release to this tree on the fake fleet (test/runners/README.md, "The update on the fleet"): the
+# release gate's stage, not every gate's. Offline as `fleet` is, with the same feature and images. In no pipeline and not in
+# `[gate]`. Rows: `fleet-update=ROW,ROW` (fleet-update.sh names them).
+[[stage]]
+name = "fleet-update"
+toolchain = "ci-fleet"
+git = "ro"
+features = ["nested-containers"]
+tmp = "disk"
+run = ["bash", "test/runners/fleet-update.sh", "{art:fleet-base}", "{art:fleet-runner-image}", "{rows}"]
+parser = "exit"
+select = "args:{name}"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+uses = [
+  { artifact = "fleet-base", use = "ro" },
+  { artifact = "fleet-runner-image", use = "ro" },
+]
+
 # The row of a job without the feature (sleipnir's `nested_job` `plain::`): its bounding set is empty, no_new_privs is on
 # and a user namespace of many ids is refused. In no pipeline and not in `[gate]`, as `fleet`.
 [[stage]]

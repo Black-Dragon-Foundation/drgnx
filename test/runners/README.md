@@ -222,7 +222,8 @@ fleet.sh up --runners N --base-tar FILE --runner-rootfs DIR --hub-rootfs DIR
   client and the toolchain).
 - The fleet's network is `--internal --disable-dns` then: no uplink, no forwarding, and no name server. The job's root
   has no `/etc/resolv.conf` and is read-only, and the name server (aardvark-dns) does not start without one. Each
-  container gets a fixed address on `10.91.0.0/24` (the hub `.2`, runner N `.(10+N)`) and every fleet name in its
+  container gets a fixed address on `10.91.0.0/24` (`DRGNX_FLEET_NET`: the first three parts of another network; the
+  hub `.2`, runner N `.(10+N)`) and every fleet name in its
   `/etc/hosts` (`--add-host`). `--cloud` needs a name server, so it is refused in this mode.
 - `/dev/fuse` and `/dev/net/tun` are given to a runner only where they exist. A job has neither: the runners then keep
   their podman storage on a volume of the fleet's own folder with the kernel's overlay (no fuse-overlayfs).
@@ -235,6 +236,27 @@ as ambient capabilities (which `no_new_privs` does not block): its user manager 
 `/etc/security/capability.conf`). They are capabilities of the job's own user namespace only. This is in the fake
 runner's image only: a real runner and a normal job change nothing (the user, 2026-12-21). The row
 `rootless_podman_as_runner_maps_many_ids` (sleipnir `runner_host`) proves it.
+
+## The update on the fleet: the `fleet-update` stage
+
+`fleet-update.sh BASE_DIR ROOTFS [ROW...]` is the stage that will test an update from the last release to this tree, on
+a fleet as the `fleet` stage brings it up: the same feature, the same images, no network. It is in no pipeline and not in
+`[gate]`; run it by name: `ratatoskr jobs check WORKTREE fleet-update` (rows: `fleet-update=ROW,ROW`).
+
+The builds it will install are release builds, which read no test variable. So the script gives the fleet what a test
+build gets from `DRGNX_TEST_*`:
+
+- **A boot id for each runner.** `runner add` refuses the hub's own machine by its boot id, and the fleet's containers
+  share one kernel. The script mounts a file over `/proc/sys/kernel/random/boot_id` in each runner's container.
+- **A file host.** `fleet-files.zsh FOLDER PORT` serves the plain files of a folder over HTTP from the hub's container, as
+  `files.fleet.example.org`. It is zsh's own TCP module: the image needs no web server.
+- **A public address for it.** A runner's proxy refuses every address that is not public, so this fleet is on
+  `192.88.99.0/24` (`DRGNX_FLEET_NET`), the retired range of the 6to4 relays (RFC 7526), which no host has. The network is
+  internal: nothing leaves it.
+
+| Row | What it proves |
+|---|---|
+| `up` | the hub and the runners have three boot ids, in a session and in a user unit; no container has a way out of the network (a connect ends with "Network is unreachable"); a runner downloads a file from the file host with the right hash |
 
 ## The file-system matrix
 

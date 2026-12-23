@@ -18,8 +18,9 @@ RUN=${DRGNX_FLEET_RUN:-$(basename "$top" | tr -c 'a-zA-Z0-9' '-' | cut -c1-20 | 
 STATE=${DRGNX_FLEET_DIR:-$top/.claude/tmp/fleet}/$RUN
 NET=fleet-$RUN
 # the offline fleet's subnet (its first three parts): the hub is .2, runner N is .(10+N); the job's own network namespace
-# holds only this one, so a fixed one does not collide
-OFFLINE_NET=10.91.0
+# holds only this one, so a fixed one does not collide. DRGNX_FLEET_NET: another one, for a fleet whose jobs download from
+# a host in it (fleet-update.sh): a runner's proxy refuses every address that is not public, 10.x too
+OFFLINE_NET=${DRGNX_FLEET_NET:-10.91.0}
 # the mock cloud's podman API socket: a socket path has at most 108 bytes, more than $STATE leaves
 PODMAN_SOCK=${XDG_RUNTIME_DIR:-/tmp}/$PREFIX-$RUN-podman.sock
 # tagged by the hash of its Containerfile and what it copies (test/container/image-tag.sh): built once per content
