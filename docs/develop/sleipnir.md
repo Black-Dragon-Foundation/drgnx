@@ -1323,10 +1323,14 @@ attempt ends.
 - **Every wait for a folder is in the hub's queue.** The choice needs the checkout's file list, so the offer does not ask the
   pool: the start does. When the choice says that the job waits (`MergeWaiting` names the folder, `OutputBusy` the output),
   the start gives the job back (`serve::give_back`): it lets go of the slot, closes the attempt (`Release::GivenBack`) and
-  removes its folder, because the next offer has the same attempt number; then the runner sends `refuse`, after its
-  `admit`, and owes one look of the settle. A look reads each folder that a refusal named, after its walks, and says
-  `outputs-free` with the names of those that a job can use now or that are gone: one time each, and also for a folder that
-  came free before the refusal went. The wait ends on that event, with no timer. The hub's hold is the queue's, so a stop
+  sets its folder aside, because the next offer has the same attempt number: one rename to `trash/<n>`, an item of its own
+  (`guard::set_aside`), whose files the guard's class removes after the look (`guard::empty_aside`; a runner start does it
+  too). Then the runner sends `refuse`, after its `admit`, and owes one look of the settle. A look reads each folder
+  that a refusal named, after its walks, and says `outputs-free` with the names of those that a job can use now or that are gone: one time each, and also for a folder that
+  came free before the refusal went. A folder that is free on record but still held by its last job's `job-exec` has a waiter
+  on its `hold` (`Serve::wait_output`), and the end of that process owes the look. A refusal with `OutputBusy` names no
+  folder and ends at the next end of an attempt here; when none is left, that end came before the refusal, and the runner
+  says `outputs-free` with no name. The wait ends on that event, with no timer. The hub's hold is the queue's, so a stop
   ends the waiting job at once, another runner may take it, and a restart of `serve` loses no wait. A given-back attempt
   whose folder stayed (a file error) loses it at the job's next offer (`Ctx::given_back_gone`). Tests:
   `serve::platform_tests::give_back`, `a_job_waits_for_its_shares_folder_that_settles_and_the_settles_end_says_so`.
@@ -1949,7 +1953,7 @@ does not parse.
 | `cancel`, `attach`, `done` | hub → runner | stop the attempt; after a reconnect, stream its log from the hub's offset and its end; the hub has the result, so the attempt's folder may go |
 | `preempting`, `idle` | runner → hub | when; since when (a cloud machine's watchdog said it is idle: the hub's idle stop reads it, runner backends design 3.4) |
 | `ceiling` | runner → hub | `mib`: the machine's ceiling changed after the `hello-ok` (a new `machine` frame); the hub takes it as the runner's ceiling |
-| `outputs-free` | runner → hub | `folders`: the names of pool folders that refusals named and that a job can use now, or that are gone; the hub gives back the jobs it refused for an output folder (`output-busy`, `merge-waiting`) |
+| `outputs-free` | runner → hub | `folders`: the names of pool folders that refusals named and that a job can use now, or that are gone; the hub gives back the jobs whose `merge-waiting` names one of them. No name: no attempt is left on the runner, and the hub gives back the jobs refused `output-busy` |
 | `demand` | hub → runner | `folders`: per pool folder that a held job's `merge-waiting` names, `{folder, priority, dependents, waiting}` (the highest effective priority of the jobs that wait for its merge, the most dependents of one of them, how many wait); the settle scheduler's demand, on change (protocol 21; an empty one only after one that was not) |
 | `settle` | runner → hub | `folders`: the settle scheduler's view, whole: per pool folder that is open or demanded, `{folder, action, reason, words}` (its last decision, `wait` with the budget's reason when none); sent on change and after each `hello-ok`; the hub replaces its copy with each frame and drops it with the link (protocol 21) |
 | `disk` | runner → hub | `forseti::disk::DiskReport`: free and total bytes, what drgnx keeps, the owner's quota, btrfs's unallocated bytes, the use per kind, the items changed since the last report and the ids gone; after `hello-ok` (all items) and after every guard pass |
@@ -2445,8 +2449,13 @@ emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_eviction
   2. Slices, units and containers: the cleanup pass, which stops only what it saw end (its owner is the live map's run
      ids; each name carries the attempt's run id). Not the end step.
   3. Slot leases (`slot::Held`): dropped with the live entry, by `Drop`; the same life, no record of their own.
-  4. Scratch folders (marked `scratch`): let go at the attempt's end; a crash leaves them for `trash_unfinished` at the
-     next start only.
+  4. Scratch folders (marked `scratch`): removed at the attempt's end. One that the job's `job-exec` still holds then
+     (desktop, 2026-12-21 and 22: 26 times; two folders of 17 and 23 GB stayed until the disk guard) goes when that process
+     ends: the call `gone` finds it (`outputs::end_scratches`), one waiter for the folder asks the kernel for its `hold`
+     (`Serve::wait_output`), and the lock's grant owes a look, whose end removes the folder. No timer. A lease takes `hold`
+     before it writes the mark, so the cleanup never takes the folder of a lease that starts; a crash between the two leaves
+     an empty folder that the next cold start takes. A crash of the runner leaves the rest for `trash_unfinished` at the next
+     start. Tests: `serve::platform_tests::give_back`, `sync::outputs::scratch_tests`.
   5. The job folder and its private outputs: the disk register (the job folder's keep); private outputs go at `done`
      (`Serve::drop_private_outputs`, on the guard class). Not the end step.
 

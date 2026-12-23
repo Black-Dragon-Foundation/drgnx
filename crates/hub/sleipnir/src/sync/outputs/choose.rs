@@ -6,6 +6,17 @@ use forseti::disk::folder::{Folder as Record, Op, Phase};
 use super::*;
 use crate::sync::choice::{Decision, Folder, Place, Source, When, decide};
 
+/// Whether a job that waits for a folder still waits, and which event ends the wait ([`Pool::comes_soon`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Soon {
+    /// The job makes its choice again now.
+    Not,
+    /// The end of the folder's merge, prune or walk: this runner's own.
+    Change,
+    /// The end of the `job-exec` that still holds the folder of its ended job: the kernel says it by the folder's `hold`.
+    Held,
+}
+
 /// One folder of the partition, with what a lease of it needs. Its place in the list is that of its [`Folder`].
 struct Candidate {
     n: u32,
@@ -168,16 +179,17 @@ impl Pool {
     /// Whether a job that waits for the folder with register id ID still waits: its merge, its prune or its walk is not
     /// ended, or the job that built it did not let it go yet (the states that [`Pool::read_folder`] reads as soon). A folder
     /// that is gone, or that a job took, ends the wait: the job makes its choice again.
-    pub fn comes_soon(&self, b: &saman::Blocking, id: &str) -> bool {
+    pub fn comes_soon(&self, b: &saman::Blocking, id: &str) -> Soon {
         let Some(rec) = Register::open(b, &self.root)
             .ok()
             .and_then(|reg| reg.folder(id))
         else {
-            return false;
+            return Soon::Not;
         };
+        let change = |yes: bool| if yes { Soon::Change } else { Soon::Not };
         match rec.phase {
-            Phase::Changing(_) | Phase::Settling => true,
-            Phase::Shared => rec.merge_waiting(),
+            Phase::Changing(_) | Phase::Settling => Soon::Change,
+            Phase::Shared => change(rec.merge_waiting()),
             Phase::Free => {
                 let dir = self.dir_of(id);
                 // under the partition's lock: a choice that runs now would read this probe of `hold` as a job's
@@ -185,9 +197,13 @@ impl Pool {
                     .parent()
                     .and_then(|part| eitri::open_lock(b, &part.join("lock"), 0o600).ok())
                     .filter(|f| flock(f, FlockOperation::LockExclusive).is_ok());
-                rec.content.source().is_some() && gate.is_some() && held(b, &dir)
+                if rec.content.source().is_some() && gate.is_some() && held(b, &dir) {
+                    Soon::Held
+                } else {
+                    Soon::Not
+                }
             }
-            Phase::Lent => false,
+            Phase::Lent => Soon::Not,
         }
     }
 
@@ -381,6 +397,11 @@ impl Pool {
         let seed_id = seed.as_ref().map(|s| self.id_of(&s.dir));
         self.register_dir(b, reg, k, &dir, seed_id, epoch_s())?;
         eitri::fs::create_dir_all(b, dir.join("data")).map_err(|e| io_err("a new folder", e))?;
+        // the lock before the mark: the cleanup removes a marked folder that nothing holds, so a folder never has the mark
+        // before its lease holds it ([`scratch::end_scratches`])
+        let hold = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
+            .map_err(|e| io_err("a folder's lock", e))?;
+        flock(&hold, FlockOperation::LockShared).map_err(|e| io_err("a folder's lock", e))?;
         if kind == LeaseKind::Scratch {
             scratch::mark(b, &dir)?;
             #[cfg(test)]
@@ -388,9 +409,6 @@ impl Pool {
                 look(b, &dir)?;
             }
         }
-        let hold = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
-            .map_err(|e| io_err("a folder's lock", e))?;
-        flock(&hold, FlockOperation::LockShared).map_err(|e| io_err("a folder's lock", e))?;
         drop(maker);
         Ok(Chosen::Folder(Picked {
             n,
@@ -405,12 +423,12 @@ impl Pool {
     }
 }
 
-/// Whether someone holds the folder DIR's `hold`. A lock file that can not be read says no: the job's next choice meets the
-/// fault and says it.
-fn held(b: &saman::Blocking, dir: &Path) -> bool {
+/// Whether someone holds the folder DIR's `hold` (a job holds it shared, so the probe asks for it alone). A lock file that
+/// can not be read says no: the job's next choice meets the fault and says it.
+pub(super) fn held(b: &saman::Blocking, dir: &Path) -> bool {
     eitri::open_lock(b, &dir.join("hold"), 0o600)
         .ok()
-        .is_some_and(|f| !try_lock(b, &f, FlockOperation::NonBlockingLockShared).unwrap_or(true))
+        .is_some_and(|f| !try_lock(b, &f, FlockOperation::NonBlockingLockExclusive).unwrap_or(true))
 }
 
 /// Folder C taken in place, by the rule PICK: its `hold` goes from exclusive to shared, and the job's own lock joins it.

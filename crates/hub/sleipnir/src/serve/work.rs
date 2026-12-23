@@ -563,7 +563,7 @@ impl Ctx {
         &self,
         b: &saman::Blocking,
         running: &BTreeMap<String, bool>,
-        mut named: Vec<String>,
+        named: Vec<String>,
     ) -> super::merges::Look {
         use forseti::phase_row::name;
         self.pool(b)
@@ -574,10 +574,18 @@ impl Ctx {
                     .map(|(id, secs)| (name::OUTPUTS_WRITABLE, id, secs))
                     .collect();
                 let (folders, stack_probe, undurable) = pool.settle_facts(b, running);
-                named.retain(|id| !pool.comes_soon(b, id));
+                let (mut free, mut held) = (vec![], vec![]);
+                for id in named {
+                    match pool.comes_soon(b, &id) {
+                        outputs::Soon::Not => free.push(id),
+                        outputs::Soon::Held => held.push(id),
+                        outputs::Soon::Change => {}
+                    }
+                }
                 super::merges::Look {
                     walks,
-                    free: named,
+                    free,
+                    held,
                     folders,
                     stack_probe,
                     undurable,
@@ -603,9 +611,22 @@ impl Ctx {
         outputs::durable::sync_durable(b, &self.cfg.root)
     }
 
-    /// The files of the output pool's finished layers removed ([`outputs::Pool::remove_gone`]); how many layers.
-    pub(super) fn remove_gone(&self, b: &saman::Blocking) -> usize {
-        self.pool(b).map_or(0, |mut pool| pool.remove_gone(b))
+    /// The files of what ended removed: the output pool's finished layers ([`outputs::Pool::remove_gone`]), the folders of
+    /// given-back attempts ([`crate::sync::guard::empty_aside`]) and the scratch folders that no job holds
+    /// ([`outputs::end_scratches`]). How many folders, and the ids of the scratch folders that a job still holds.
+    pub(super) fn remove_gone(&self, b: &saman::Blocking) -> (usize, Vec<String>) {
+        let layers = self.pool(b).map_or(0, |mut pool| pool.remove_gone(b));
+        match Register::open(b, &self.cfg.root) {
+            Ok(mut reg) => {
+                let aside = crate::sync::guard::empty_aside(b, &mut reg);
+                let (scratches, held) = outputs::end_scratches(b, &mut reg);
+                (layers + aside + scratches, held)
+            }
+            Err(e) => {
+                annall::eline!("sleipnir serve: the ended folders stay: {e}");
+                (layers, vec![])
+            }
+        }
     }
 
     /// Ends an attempt that couldn't start: `infra: REASON` (setup, or the pack's refusal), WHY in its log.

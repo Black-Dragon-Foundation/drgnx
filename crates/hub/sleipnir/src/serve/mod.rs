@@ -513,8 +513,7 @@ enum Event {
     Pressure,
     /// The platform's source of presence says the machine's sessions ([`Serve::presence_event`]).
     Presence(presence::Seen),
-    /// The kernel gave the lock of this output folder: the job that still held its ended scratch lease let it go
-    /// ([`Serve::output_let`]).
+    /// The kernel gave the lock of this output folder: the process of an ended job let it go ([`Serve::output_let`]).
     OutputLet(String),
 }
 
@@ -663,6 +662,10 @@ pub struct Serve<W: Write + 'static> {
     presence: presence::Presence,
     /// The items a copy was told busy on and whose one waiter thread has not sent `item-free` yet ([`copies`]).
     item_waits: BTreeSet<String>,
+    /// The output folders that have a waiter ([`Serve::wait_output`]): one each at most.
+    output_waits: BTreeSet<String>,
+    /// A removal of the finished folders was asked while one ran: its end starts the next ([`Serve::remove_gone`]).
+    gone_again: bool,
     /// The lock of the runner folder for this hub, held for this `serve`'s life ([`take_root`]).
     _root_lock: std::fs::File,
 }
@@ -804,6 +807,8 @@ impl<W: Write + 'static> Serve<W> {
             waited: BTreeSet::new(),
             presence: Default::default(),
             item_waits: BTreeSet::new(),
+            output_waits: BTreeSet::new(),
+            gone_again: false,
         };
         if let Some(i) = &s.cfg.island {
             s.platform.island_check(b, i)?;
@@ -1941,9 +1946,6 @@ impl<W: Write + 'static> Serve<W> {
             self.cleanup(b);
         }
     }
-
-    /// Output folder ID was let go by the job that held it after its scratch lease ended.
-    fn output_let(&mut self, _id: &str) {}
 
     /// A frame from the hub: with `--watchdog`, the heartbeat the watchdog reads (`contact` at every frame, `offer` at
     /// every offer), written at most every 5 s unless an offer came.

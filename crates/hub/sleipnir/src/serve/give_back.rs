@@ -1,6 +1,6 @@
 //! A job that must wait for an output folder waits in the hub's queue, never here (docs/develop/sleipnir.md, "The output
-//! pool"). Its start meets the pool's choice after the checkout; when that says "wait", the start call removes the
-//! attempt's folder (the job's next offer has the same attempt number) and the runner answers with `refuse`, after its
+//! pool"). Its start meets the pool's choice after the checkout; when that says "wait", the start call sets the attempt's
+//! folder aside (the job's next offer has the same attempt number) and the runner answers with `refuse`, after its
 //! `admit`. The refusal names the folder, and a look of the settle says `outputs-free` for it when a job can use it.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,7 +60,7 @@ fn words(reason: &WaitReason) -> String {
 }
 
 impl Ctx {
-    /// The attempt in DIR (record META) is given back to the hub: its record is closed, then its folder goes with its
+    /// The attempt in DIR (record META) is given back to the hub: its record is closed, then its folder is set aside with its
     /// register item. One that stays (a file error) is closed at least, and the job's next offer tries again
     /// ([`Ctx::given_back_gone`]).
     pub(super) fn drop_given_back(&self, b: &saman::Blocking, dir: &Path, meta: &Meta) {
@@ -84,24 +84,16 @@ impl Ctx {
         meta.record.phase == given && self.attempt_folder_gone(b, dir)
     }
 
-    /// The attempt folder DIR removed with its register item; whether it is gone.
+    /// The attempt folder DIR set aside, one rename: its name is free, and the guard's class removes its files (it holds a
+    /// whole checkout) at the end of the look that the give-back owes ([`Ctx::remove_gone`]). Whether the name is free.
     fn attempt_folder_gone(&self, b: &saman::Blocking, dir: &Path) -> bool {
         let Ok(rel) = dir.strip_prefix(&self.cfg.root) else {
             return false;
         };
         let id = rel.display().to_string();
-        let evict = forseti::disk::plan::Evict {
-            id: id.clone(),
-            step: 0,
-            why: forseti::disk::plan::Why::Ordered("an attempt given back to the hub".into()),
-            score: None,
-            rule: "given-back".into(),
-        };
         let gone = Register::open(b, &self.cfg.root)
             .map_err(std::io::Error::other)
-            .and_then(|mut reg| {
-                crate::sync::guard::remove_one(b, &mut reg, &id, &evict, &|_| Ok(()))
-            });
+            .and_then(|mut reg| crate::sync::guard::set_aside(b, &mut reg, &id));
         if let Err(e) = gone {
             annall::eline!("sleipnir serve: {id}: a given-back attempt's folder stays: {e}");
         }
@@ -136,11 +128,53 @@ impl<W: std::io::Write + 'static> Serve<W> {
         // what it held is free: the next look at the machine says so
         self.ready_due = true;
         self.settle_due = true;
-        self.send(&Frame::Refuse {
+        // the hub gives a job back that was refused for a full pool at the next end of an attempt here: with none left, that
+        // end came between the choice and this refusal, and the runner says so
+        let past = matches!(reason, WaitReason::OutputBusy { .. }) && self.live.is_empty();
+        let refuse = Frame::Refuse {
             r: r.clone(),
             why,
             reason: Some(reason),
-        })
+        };
+        if self.send(&refuse) == Next::Stop {
+            return Next::Stop;
+        }
+        if past {
+            return self.send(&Frame::OutputsFree { folders: vec![] });
+        }
+        Next::Go
+    }
+
+    /// The one waiter of output folder ID, whose `hold` an ended job's `job-exec` still has: the kernel gives the lock when
+    /// that process ends, and the event starts a look, which says the folder free or removes an ended scratch. No timer and
+    /// no poll. The thread lets the lock go before it sends. It needs no stop: it ends with this process, as the waiter of
+    /// an item does, and a runner start does the cleanup again (`guard::restart`). A `serve` driven by hand has no loop, so
+    /// no waiter.
+    pub(super) fn wait_output(&mut self, id: String) {
+        let Some(events) = self.events.clone() else {
+            return;
+        };
+        if !self.output_waits.insert(id.clone()) {
+            return;
+        }
+        let hold = crate::sync::outputs::hold_of(&self.cfg.root, &id);
+        let waited = id.clone();
+        let started = saman::spawn_thread("output-wait", move |b| {
+            if let Err(e) = eitri::claim::wait_free(b, &hold) {
+                tracing::warn!(folder = %waited, error = %e, "the wait for an output folder's lock failed; a look reads it");
+            }
+            drop(events.send(super::Event::OutputLet(waited)));
+        });
+        if let Err(e) = started {
+            self.output_waits.remove(&id);
+            annall::eline!("sleipnir serve: the waiter of {id}: {e}");
+        }
+    }
+
+    /// The waiter of output folder ID ended ([`Serve::wait_output`]): a look is owed.
+    pub(super) fn output_let(&mut self, id: &str) {
+        self.output_waits.remove(id);
+        self.settle_due = true;
     }
 
     /// The folders FREE of a look: a job can use each now, or it is gone. Each that a refusal named is said to the hub, one

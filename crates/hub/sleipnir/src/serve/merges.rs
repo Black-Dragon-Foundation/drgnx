@@ -24,6 +24,8 @@ pub(super) struct Look {
     pub walks: Vec<(&'static str, String, f64)>,
     /// The folders that refusals named and that a job can use now, or that are gone.
     pub free: Vec<String>,
+    /// The folders that refusals named and that the `job-exec` of an ended job still holds.
+    pub held: Vec<String>,
     pub folders: Vec<fs::FolderFact>,
     pub stack_probe: Option<u32>,
     /// The pool folders no job holds that keep what no sync covered (the reboot rule).

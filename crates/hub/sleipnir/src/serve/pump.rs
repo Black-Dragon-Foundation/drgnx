@@ -975,6 +975,9 @@ impl<W: Write + 'static> Serve<W> {
             }
         };
         let free = std::mem::take(&mut look.free);
+        for id in std::mem::take(&mut look.held) {
+            self.wait_output(id);
+        }
         for (phase, id, secs) in &look.walks {
             annall::eline!("sleipnir serve: {phase}: {id} took {secs:.1} s");
         }
@@ -993,26 +996,51 @@ impl<W: Write + 'static> Serve<W> {
         self.remove_gone()
     }
 
-    /// The files of the output pool's finished layers removed, on the guard's class (the disk's one remover, at the idle
-    /// I/O class). One at a time; a refused or skipped one loses nothing: the files stay, and the next settle's end
-    /// removes them.
+    /// The files of what ended removed ([`Ctx::remove_gone`]), on the guard's class (the disk's one remover, at the idle I/O
+    /// class). One at a time: one asked while it runs starts at its end. One that the class refused owes a look again, after
+    /// a call's end, and that look asks for it. A scratch folder whose job ended and that its `job-exec` still holds gets a
+    /// waiter: the end of that process owes the next look.
     fn remove_gone(&mut self) -> Next {
         if self.running("gone") {
+            self.gone_again = true;
             return Next::Go;
         }
+        self.gone_again = false;
         let ctx = self.ctx();
         self.call(
             &calls::GUARD,
             "gone",
             None,
             move |b| ctx.remove_gone(b),
-            |_, _, done| {
+            |s, _, done| {
                 match done {
-                    Ok(0) => {}
-                    Ok(n) => {
-                        annall::eline!("sleipnir serve: outputs-gone: {n} finished layers removed")
+                    Ok((gone, held)) => {
+                        if gone > 0 {
+                            annall::eline!(
+                                "sleipnir serve: outputs-gone: {gone} finished folders removed"
+                            );
+                        }
+                        // the scratch of a job that runs is held by its lease, whose end owes a look by itself
+                        let leased = |id: &str| {
+                            s.live
+                                .values()
+                                .filter_map(|l| l.pool.as_ref())
+                                .any(|p| p.leases.iter().any(|l| l.id == id))
+                        };
+                        let ended: Vec<String> =
+                            held.into_iter().filter(|id| !leased(id)).collect();
+                        for id in ended {
+                            s.wait_output(id);
+                        }
                     }
-                    Err(e) => annall::eline!("sleipnir serve: the finished layers wait: {e}"),
+                    Err(e) => {
+                        annall::eline!("sleipnir serve: the finished folders wait: {e}");
+                        s.settle_due = true;
+                        s.settle_refused = true;
+                    }
+                }
+                if s.gone_again {
+                    return s.remove_gone();
                 }
                 Next::Go
             },

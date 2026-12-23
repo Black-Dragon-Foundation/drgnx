@@ -196,6 +196,13 @@ fn copy_free(b: &saman::Blocking, dir: &Path) -> villa::Result<bool> {
     Ok(lock_unread(b, dir)?.is_some())
 }
 
+/// The `hold` lock of the pool folder with register id ID, under the runner folder ROOT.
+pub fn hold_of(root: &Path, id: &str) -> PathBuf {
+    root.join(POOL)
+        .join(id.strip_prefix(ID_PREFIX).unwrap_or(id))
+        .join("hold")
+}
+
 /// The folders under DIR, by name.
 fn subdirs(b: &saman::Blocking, dir: &Path) -> Vec<PathBuf> {
     let Ok(rd) = eitri::fs::read_dir(b, dir) else {
@@ -327,11 +334,12 @@ mod writers;
 #[cfg(test)]
 mod writers_tests;
 
+pub use choose::Soon;
 pub use folders::*;
 pub use layer::{End, Ended, Finish, Layer, Pooled, Why, live_layers, sweep_layers, trash_whole};
 #[cfg(test)]
 pub use scratch::MARK;
-pub use scratch::{LeaseKind, trash_unfinished};
+pub use scratch::{LeaseKind, end_scratches, trash_unfinished};
 
 /// A folder `select` chose and holds.
 struct Picked {
