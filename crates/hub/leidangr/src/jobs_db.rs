@@ -372,16 +372,19 @@ pub fn spec(hub_dir: &Path) -> urdr::StoreSpec {
 }
 
 /// Make (or migrate) `jobs.db` in HUB_DIR and close it again, with no thread: the runners' job store
-/// (`leidangr::runners::job::Store`) is the one connection that writes the file afterwards.
-pub fn make(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<()> {
+/// (`leidangr::runners::job::Store`) is the one connection that writes the file afterwards. Whether the file was there.
+pub fn make(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<bool> {
     let spec = spec(hub_dir);
     let path = spec.path.clone();
-    urdr::open_store(b, &spec).map(drop).map_err(|e| match e {
-        urdr::Error::Busy { .. } => {
-            villa::Error::unavailable(format!("cannot open {}: {e}", path.display()))
-        }
-        e => villa::Error::io(format!("cannot open {}: {e}", path.display())),
-    })
+    let was_there = eitri::fs::present(b, &path);
+    urdr::open_store(b, &spec)
+        .map(|_| was_there)
+        .map_err(|e| match e {
+            urdr::Error::Busy { .. } => {
+                villa::Error::unavailable(format!("cannot open {}: {e}", path.display()))
+            }
+            e => villa::Error::io(format!("cannot open {}: {e}", path.display())),
+        })
 }
 
 /// Open (or make) `jobs.db` in HUB_DIR on its own store thread: for a test that reads or writes the file beside the
