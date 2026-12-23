@@ -239,6 +239,12 @@ A copy of a store is urdr's: `urdr::schema` makes the checked copy before a chan
 (`<hub>/records-backup/<date>/work.db`): `VACUUM INTO` through `<file>.tmp`, an integrity check of the copy, then the
 rename (the folder 0700, the copy 0600). No other code copies a store.
 
+The user's own commands, `store reset` and `store restore`, keep the file they replace with `urdr::schema::keep`: the bytes
+of the file, its `-wal` and its `-shm`, under the next free number at `backup/replaced/<path>.<N>`. It is not a `VACUUM INTO`:
+a file that cannot be read must be kept too, and a `-wal` that belongs to another file would be read into the copy. The
+check runs on the copy and only says whether it passes. The rotation of the `pre-<commit>` sets never removes these copies,
+and `update --back` never takes one for its own.
+
 ## Layers
 
 The layers rows keep the UI crates away from the stores: a UI crate may not depend on `rusqlite` or the hub's storage

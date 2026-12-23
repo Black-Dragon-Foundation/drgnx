@@ -262,7 +262,8 @@ user file alone.
   copies of the work database, the records backups, the update's backup sets): `.keep-newest` is the newest daily copies
   (default 7), `.keep-weekly` the Sundays besides them (4), `.keep-sets` the update's sets (3) and `.max` what those sets
   may use together (5 GB, a size in bytes). The disk engine lists the backups and never removes one; the backup code does.
-  An update, which runs while the hub is stopped, uses the built-in numbers.
+  An update, which runs while the hub is stopped, uses the built-in numbers. The files that `ratatoskr store reset` and
+  `restore` replaced (`<data>/backup/replaced/`, [Store files](stores.md)) are in no rotation: you delete them.
 - **Step snapshots and the vector cache.** The disk engine lists the shadow repositories of the step snapshots
   (`shadow-repo`) and Hrafn's vector caches (`vector-cache`) with their sizes and never removes one; their owners keep
   them under `agents.checkpoint-cap` and `search.cache-cap`.
