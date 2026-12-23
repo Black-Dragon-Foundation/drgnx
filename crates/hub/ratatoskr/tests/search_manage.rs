@@ -740,6 +740,12 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
         eitri::fs::write_async(packs.join("0123456789abcdef.vpack"), b"pack").await.unwrap();
         let a_id = a.id().to_owned();
         drop(a);
+        // the change history of a: its file, and its hold of a's vector
+        let history = ratatoskr::search::history::history_path(state.path(), &a_id);
+        eitri::fs::create_dir_all_async(history.parent().unwrap()).await.unwrap();
+        eitri::fs::write_async(&history, b"history").await.unwrap();
+        let holder = ratatoskr::search::history::holder_id(&a_id);
+        cache.hold(&holder, &ra, KeyKind::Chunk, &[only_a], &[], 1).await.unwrap();
         let caches = Caches::shared(state.path());
         let gone = manage::delete_root(&caches, &a_id, Some(&ra))
             .await
@@ -748,6 +754,7 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
             !eitri::fs::present_async(&hrafn::CodeStore::path_of(state.path(), &a_id)).await,
             "the store is gone"
         );
+        assert!(!eitri::fs::present_async(&history).await, "the history is gone");
         assert!(!eitri::fs::present_async(&packs).await, "the packs are gone");
         assert_eq!(gone.packs, 1);
         assert!(gone.bytes > 0);
@@ -794,6 +801,7 @@ fn an_open_takes_the_denied_files_and_only_their_vectors_out() {
             let id = ident("main");
             let permits = Arc::new(Semaphore::new(1000));
             let e = Gated::new(SourceKind::Embed, &id, None);
+            let mains = no_power();
             let open_a = || {
                 open(
                     b,
@@ -801,7 +809,7 @@ fn an_open_takes_the_denied_files_and_only_their_vectors_out() {
                     state.path(),
                     &ra,
                     vec![e.clone()],
-                    &no_power(),
+                    &mains,
                     &permits,
                 )
             };

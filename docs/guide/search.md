@@ -147,7 +147,8 @@ changed lines leave the change history, and its vectors are deleted, unless a fi
 question that comes meanwhile waits for the project. Reading such a file through `code op=read` is refused. A commit that
 changed the file still names it in its list of files, as it does for a file that was on the list from the start. Two
 things stay: a vector pack that you exported earlier, and the index of a project that is not open (the next open cleans
-it before the first answer).
+it before the first answer). When the list names the folder of a whole project, or a folder above it, the project's index
+and its vectors are deleted from the disk, also when the project is not open. The packs in its `.drgnx/packs/` stay.
 
 **When the deny-list has a problem, the search stops.** If the file cannot be read, is not valid JSON or has an entry
 that is not valid, nobody knows all that you keep out. Each search, in every project, then answers with an error that

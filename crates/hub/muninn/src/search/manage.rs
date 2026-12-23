@@ -5,9 +5,10 @@
 //!   answer from what is indexed. **resume** continues with the keys still missing: nothing done is redone.
 //! - **stop** (`search/stop`): the running build is cancelled now and the finished part kept; the watcher stays on, and
 //!   the next change or `search/index` continues from there.
-//! - **delete** (`search/delete`): the root's store and packs go, and its vectors with them, except those another
-//!   root's store still holds; the deletion is recorded with its reason. It asks first (`--yes` skips the question) and
-//!   is the user's only: no MCP tool reaches it.
+//! - **delete** (`search/delete`): the root's stores (its code and its change history) and packs go, and its vectors with
+//!   them, except those another root's store still holds; the deletion is recorded with its reason. It asks first (`--yes`
+//!   skips the question) and is the user's only: no MCP tool reaches it. The index of a root that the user's deny-list
+//!   refuses goes the same way, without its packs.
 //! - **Automatic pauses** (battery, load, the disk floor, no embedder, the engine's wait, a failed pass until its
 //!   retry) hold and clear by themselves, and never clear the user's pause: [`RootState`] says which reason holds, the
 //!   user's first.
@@ -244,8 +245,21 @@ pub struct Deleted {
     pub packs: u64,
 }
 
-/// Deletes the index of the store ID (`<state>/code/<ID>.db`, its base checkout BASE): its holds in every cache of
-/// CACHES (with the vectors only it held), the store's files, and BASE's `.drgnx/packs/`. The project must be closed.
+/// The base checkout of the store ID under STATE, read from its file: none when there is no such store, or it names none.
+pub async fn base_of(state: &Path, id: &str) -> Option<PathBuf> {
+    let db = hrafn::CodeStore::path_of(state, id);
+    crate::clock::blocking(move |_b| {
+        let c = urdr::open_probe(&db).ok()?;
+        urdr::meta(&c, super::project::META_BASE_ROOT).ok()?
+    })
+    .await
+    .ok()?
+    .map(PathBuf::from)
+}
+
+/// Deletes the index of the store ID (`<state>/code/<ID>.db` and `<state>/history/<ID>.db`, its base checkout BASE): its
+/// holds in every cache of CACHES (with the vectors only it held), the files of both stores, and BASE's `.drgnx/packs/`
+/// (none: the packs stay). The project must be closed.
 pub async fn delete_root(caches: &Caches, id: &str, base: Option<&Path>) -> villa::Result<Deleted> {
     // the store first: a cache opened after this registers no hold for it again
     let (state, id_owned, base) = (
@@ -261,12 +275,14 @@ pub async fn delete_root(caches: &Caches, id: &str, base: Option<&Path>) -> vill
             .get(&ident)
             .await
             .map_err(|e| villa::Error::io(e.to_string()))?;
-        gone.vectors += u64::from(
-            cache
-                .drop_holder(id)
-                .await
-                .map_err(|e| villa::Error::invalid(e.to_string()))?,
-        );
+        for holder in [id, &super::history::holder_id(id)] {
+            gone.vectors += u64::from(
+                cache
+                    .drop_holder(holder)
+                    .await
+                    .map_err(|e| villa::Error::invalid(e.to_string()))?,
+            );
+        }
     }
     Ok(gone)
 }
@@ -316,14 +332,16 @@ fn remove_files(
     Ok(gone)
 }
 
-/// The files of store ID under STATE: the database and its WAL and shared-memory files.
+/// The files of the project ID under STATE: the databases of its code and of its change history, each with its WAL and
+/// shared-memory files.
 pub fn store_files(state: &Path, id: &str) -> Vec<PathBuf> {
-    let db = hrafn::CodeStore::path_of(state, id);
-    let mut out = vec![db.clone()];
-    for ext in ["db-wal", "db-shm"] {
-        out.push(db.with_extension(ext));
-    }
-    out
+    [
+        hrafn::CodeStore::path_of(state, id),
+        super::history::history_path(state, id),
+    ]
+    .iter()
+    .flat_map(|db| ["db", "db-wal", "db-shm"].map(|ext| db.with_extension(ext)))
+    .collect()
 }
 
 #[cfg(test)]
@@ -339,8 +357,8 @@ mod remove_tests {
         saman::entry(|b2| {
             let state = tempfile::tempdir().unwrap();
             let files = store_files(state.path(), "p1");
-            eitri::fs::create_dir_all(b2, files[0].parent().unwrap()).unwrap();
             for f in &files {
+                eitri::fs::create_dir_all(b2, f.parent().unwrap()).unwrap();
                 eitri::fs::write(b2, f, b"x").unwrap();
             }
             let shm = files[2].clone();
@@ -362,7 +380,7 @@ mod remove_tests {
             );
             assert_eq!(
                 gone.unwrap().bytes,
-                3,
+                6,
                 "every file that was there counts as freed"
             );
         })

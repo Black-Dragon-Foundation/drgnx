@@ -364,6 +364,61 @@ fn a_file_denied_while_the_hub_was_down_is_not_in_its_first_answer() {
     .unwrap();
 }
 
+/// Pattern C. A project whose root the list refuses leaves nothing on disk: its code index and its change history go, when
+/// the entry comes while the hub is down and when it comes while the project is open. Once the entry is gone, the project is
+/// indexed as a new one.
+#[test]
+fn a_project_whose_root_is_denied_leaves_no_index_on_disk() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root);
+        let sha = head(b, &proj);
+        let (hub, c) = ready(b, &root);
+        let mut asks = Asks::new(c);
+        // the index and the history of the project, made: their files
+        let made = |asks: &mut Asks| -> Vec<PathBuf> {
+            asks.indexed(&proj, "quokka_dig");
+            assert!(asks.line_in_history(&proj, &sha, "quokka_twice"));
+            let list = asks.call("search/list", json!({}));
+            let id = list["result"]["roots"][0]["id"].as_str().unwrap();
+            let state = root.dir.path().join("s/drgnx");
+            let files: Vec<PathBuf> = ["code", "history"]
+                .map(|kind| state.join(format!("{kind}/{id}.db")))
+                .into();
+            for f in &files {
+                assert!(eitri::fs::present(b, f), "{} is not there", f.display());
+            }
+            files
+        };
+        let gone = |files: &[PathBuf]| {
+            skuld::wait_until("the index is deleted", FAILED_AFTER.as_secs(), || {
+                files
+                    .iter()
+                    .all(|f| !eitri::fs::present(b, f))
+                    .then_some(())
+            });
+        };
+        let files = made(&mut asks);
+        hub.end(b);
+
+        deny(b, &root, "folder", &proj);
+        let (hub, c) = ready(b, &root);
+        let mut asks = Asks::new(c);
+        gone(&files);
+
+        deny_all(b, &root, &[]);
+        asks.reload();
+        let files = made(&mut asks);
+        deny(b, &root, "folder", &proj);
+        asks.reload();
+        gone(&files);
+        let list = asks.call("search/list", json!({}));
+        assert_eq!(list["result"]["roots"], json!([]), "{list}");
+        hub.end(b);
+    })
+    .unwrap();
+}
+
 /// Pattern C. A list that cannot be read shows nothing that it named: nobody knows what the user keeps out, so the search
 /// answers with an error that names the list and its problem, until the list is right again. An entry that cannot be read
 /// is the same. The search then works again by itself.

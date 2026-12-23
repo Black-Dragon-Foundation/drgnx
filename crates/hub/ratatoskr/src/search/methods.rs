@@ -2486,10 +2486,30 @@ impl Hub {
                 Some("root"),
             ));
         }
+        let gone = self
+            .delete_index(front, &id, &real, true, "the user's search/delete")
+            .await?;
+        Ok(w::DeleteAnswer {
+            root: real.to_string_lossy().into_owned(),
+            bytes: gone.bytes,
+            vectors: gone.vectors,
+            packs: gone.packs,
+        })
+    }
+
+    /// The index ID of the project REAL deleted, with its PACKS or without them, and recorded with REASON.
+    async fn delete_index(
+        &self,
+        front: &Front,
+        id: &str,
+        real: &Path,
+        packs: bool,
+        reason: &str,
+    ) -> Result<super::manage::Deleted, Error> {
         // closed first: its tier 2 ends with it
-        let slot = self.projects.slot(&id);
+        let slot = self.projects.slot(id);
         let caches = self.dirs()?.caches.clone();
-        let (at, named) = (real.clone(), id.clone());
+        let (at, named) = (real.to_path_buf(), id.to_owned());
         // the project's own turn: its close, its files' removal and nothing else of it run between
         let held = slot.clone();
         let gone = slot
@@ -2507,7 +2527,8 @@ impl Hub {
                     }
                     None => at,
                 };
-                let gone = super::manage::delete_root(&caches, &named, Some(&base))
+                let base = packs.then_some(base.as_path());
+                let gone = super::manage::delete_root(&caches, &named, base)
                     .await
                     .map_err(internal);
                 (None, gone)
@@ -2515,19 +2536,14 @@ impl Hub {
             .await
             .map_err(|e| internal(format!("search: the project's turn: {e}")))??;
         let record = json!({
-            "root": real, "reason": "the user's search/delete", "at": clock::wall_secs() as i64,
+            "root": real, "reason": reason, "at": clock::wall_secs() as i64,
             "bytes": gone.bytes, "vectors": gone.vectors, "packs": gone.packs,
         });
         tracing::info!(root = %real.display(), bytes = gone.bytes, vectors = gone.vectors, "search: an index deleted");
         if let Some(db) = front.gate.runtime_db() {
             crate::gateway::kv_set(&db, &format!("search.deleted.{id}"), &record.to_string()).await;
         }
-        Ok(w::DeleteAnswer {
-            root: real.to_string_lossy().into_owned(),
-            bytes: gone.bytes,
-            vectors: gone.vectors,
-            packs: gone.packs,
-        })
+        Ok(gone)
     }
 
     /// `search/packs-reload`: the lock, `active.toml` and the grammar libraries read again, and the hub's parser set

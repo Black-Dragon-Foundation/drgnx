@@ -12,8 +12,11 @@
 //!   written. The bypass ends with the problem, and then each project opens again, so what the right list names goes out.
 
 use super::{Hub, Open, error};
-use norn::deny::{Broken, DenyList, DenyState, Holds};
+use crate::front::Front;
+use crate::search::project::project_id;
+use norn::deny::{Broken, DenyList, DenyState, Holds, RootVerdict};
 use runstav::methods::search as w;
+use runstav::paths;
 use runstav::wire::{Error, ErrorCode};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -215,7 +218,8 @@ impl Hub {
 
     /// Starts, once, the task that follows the deny-list (when both the front and the folders are there): each open
     /// project is asked for, which opens it again when the change touches it. A list with a problem ends them all; they
-    /// open again when it is right.
+    /// open again when it is right. The index of a project whose root the list refuses is deleted, at the start of the hub
+    /// too: no open comes that could take its rows out.
     pub(super) fn follow_deny(&self) {
         let (Some(weak), Ok(dirs)) = (self.front.get().cloned(), self.dirs()) else {
             return;
@@ -226,6 +230,9 @@ impl Hub {
         let mut changes = dirs.deny.changes();
         self.shots.spawn("search:deny-follow", async move {
             let mut ended: Vec<PathBuf> = Vec::new();
+            if let Some(front) = weak.upgrade() {
+                front.search.delete_refused(&front).await;
+            }
             while changes.changed().await.is_ok() {
                 let Some(front) = weak.upgrade() else {
                     break;
@@ -247,9 +254,56 @@ impl Hub {
                         annall::done(open, "search: a project follows the deny-list");
                     }
                 }
+                hub.delete_refused(&front).await;
             }
         });
     }
+
+    /// Deletes the index of each project whose root the user's list refuses, open or not. Only the list without a problem says
+    /// it. An index that could not be deleted is tried again at the next change of the list and at the next start.
+    async fn delete_refused(&self, front: &Front) {
+        let (Ok(dirs), Ok(list)) = (self.dirs(), self.deny()) else {
+            return;
+        };
+        if list.bypassed().is_some() {
+            return;
+        }
+        let state = paths::state_dir(&dirs.env);
+        let ids = match dirs.caches.stores_async().await {
+            Ok(ids) => ids,
+            Err(e) => {
+                tracing::warn!("search: the indexes on disk are not known: {e}");
+                return;
+            }
+        };
+        for id in ids {
+            let Some(base) = super::super::manage::base_of(&state, &id).await else {
+                continue;
+            };
+            if !refuses(&list, &base).await {
+                continue;
+            }
+            // the base can be another checkout than the project's root, which is the one that an open asks about
+            if let Ok((root, _)) = project_id(&front.door(), &base).await
+                && !refuses(&list, &root).await
+            {
+                continue;
+            }
+            let gone = self
+                .delete_index(front, &id, &base, false, "the user's deny-list")
+                .await;
+            if let Err(e) = gone {
+                tracing::warn!("search: a denied project's index stays: {}", e.message);
+            }
+        }
+    }
+}
+
+/// Whether LIST refuses ROOT as a project's root. A look that failed says no: nothing is deleted on a guess.
+async fn refuses(list: &Arc<DenyList>, root: &Path) -> bool {
+    let (list, root) = (list.clone(), root.to_path_buf());
+    let verdict = crate::clock::blocking(move |b| list.check_root(b, &root)).await;
+    matches!(verdict, Ok(RootVerdict::Denied { .. }))
 }
 
 /// Whether the change from the list that O was opened under to NOW can touch a file of O: its checkout, the checkout of
