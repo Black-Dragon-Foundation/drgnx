@@ -12,7 +12,7 @@ struct Candidate {
     dir: PathBuf,
     id: String,
     /// The folder's `hold`, taken exclusively: no job writes in it. None: a job or a change has it, or layers read it.
-    hold: Option<fs::File>,
+    hold: Option<LockFile>,
     meta: Meta,
     /// Its merge waits: a job that waits for the folder says so on its record.
     merge_waiting: bool,
@@ -22,7 +22,7 @@ struct Candidate {
 
 impl Candidate {
     /// The folder as a lease's, by the rule PICK; LOCK holds it (or its seed) for the lease's life.
-    fn picked(self, hold: fs::File, pick: Pick) -> Picked {
+    fn picked(self, hold: LockFile, pick: Pick) -> Picked {
         Picked {
             n: self.n,
             dir: self.dir,
@@ -36,7 +36,7 @@ impl Candidate {
     }
 
     /// The exclusive `hold` of a folder that takes a job in place.
-    fn take_hold(&mut self) -> Result<fs::File, BorrowError> {
+    fn take_hold(&mut self) -> Result<LockFile, BorrowError> {
         self.hold.take().ok_or_else(|| {
             villa::Error::internal(format!("{}: chosen, and no lock of it", self.id)).into()
         })

@@ -1929,6 +1929,8 @@ impl Queue {
         } else {
             let mut out: Vec<jb::UnitResult> = vec![];
             for (unit, key, tests) in ran {
+                // a run whose tests were counted and that has none of this unit; a stage with no report counts none
+                let empty = tests == 0 && !rows.is_empty();
                 // an output-keyed unit that passed also records its tree key (level 1: the next run skips the build)
                 if let Some(tk) = tree_keys.get(&unit).filter(|tk| **tk != key) {
                     out.push(jb::UnitResult {
@@ -1936,6 +1938,7 @@ impl Queue {
                         key: tk.clone(),
                         passed: true,
                         tests,
+                        empty,
                     });
                 }
                 out.push(jb::UnitResult {
@@ -1943,6 +1946,7 @@ impl Queue {
                     key,
                     passed: true,
                     tests,
+                    empty,
                 });
             }
             // a unit with a pass at its output key did not run: only its tree row is new, and only a job that passed
@@ -1955,6 +1959,7 @@ impl Queue {
                             key: tk.clone(),
                             passed: true,
                             tests: 0,
+                            empty: false,
                         });
                     }
                 }

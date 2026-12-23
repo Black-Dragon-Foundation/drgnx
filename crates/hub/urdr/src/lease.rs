@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 /// The held lease of one file.
 pub(crate) struct Lease {
     /// The lock file; the lease's end unlocks it (none once dropped).
-    lock: Option<std::fs::File>,
+    lock: Option<eitri::LockFile>,
 }
 
 /// The lock file of the file at PATH: `<absolute path>.writer`.
@@ -61,7 +61,7 @@ impl Lease {
 
     /// The lock file holds PID (none: empty), who a refused writer names.
     fn write_holder(&self, pid: Option<u32>) -> Result<()> {
-        let Some(mut f) = self.lock.as_ref() else {
+        let Some(mut f) = self.lock.as_deref() else {
             return Ok(());
         };
         f.set_len(0)?;

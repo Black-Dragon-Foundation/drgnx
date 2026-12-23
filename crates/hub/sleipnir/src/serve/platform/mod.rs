@@ -19,6 +19,8 @@ pub(in crate::serve) const OUTPUTS_DIR: &str = "outputs";
 
 #[cfg(target_os = "linux")]
 mod artifacts;
+#[cfg(target_os = "linux")]
+mod container;
 #[cfg(target_os = "macos")]
 mod darwin;
 #[cfg(any(test, feature = "fake-platform"))]

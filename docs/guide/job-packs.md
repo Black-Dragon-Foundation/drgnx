@@ -354,6 +354,12 @@ that such a stage uses. The other stages of the pack work as before.
 
 ## Recorded keys: `trace` and `facts` (format 2)
 
+**Off until after v1.** A stage or an artifact with `trace = true` is an error of `jobs pack lint`, "recorded keys are off
+until after v1: remove `trace = true`". A check that uses it is refused with the same words; the other stages of the pack
+work. `trace = false` and `facts` stay valid. Remove the line, and give the stage its declared keys if it needs any. An
+older branch whose pack still has the line is refused too: merge the newer pack into the branch, then check it again. This
+section says how recorded keys will work when they are on.
+
 A pack of format 2 (`jobs = 2`) may set two keys on a stage.
 
 - `trace = true`: the runner records the files each unit of the stage reads, and the hub keeps a manifest for each unit
@@ -460,6 +466,9 @@ a stage that writes one names its `dialect` there too. A stage with `split = "un
   X, which the listing does not name". Its verdict does not change, but `jobs green` does not find it green. A unit owns
   the suites whose name is the unit's name, alone or with `::` after it. When the listing names one unit, that unit owns
   every test of the report, whatever its suite is called: one that fails leaves the unit with no record.
+- A unit with no tests is recorded as empty, apart from a unit whose tests passed. `summary.txt` names the empty units and
+  says how many tests ran and how many the records of the other units hold. When only empty units changed, the stage runs
+  the unit with the fewest tests beside them, so that the test tool has a test to run.
 - A stage that lists its units has no `trace = true`: the pack is refused.
 
 - The key of a unit is a hash of the stage and its options, the toolchain's identity, the keys of the artifacts the stage
@@ -537,7 +546,7 @@ are named caches, and the stages are `fmt`, `clippy` (every feature, `--all-feat
 every machine), `build`, `nextest` (the `junit` parser, its report from nextest's
 `ci` profile in `.config/nextest.toml`, and `select = "args:--filterset={?class:binary_id(={class}) & :?}test(={test})"`),
 `doctest`, `deny`, `xtask`, `bundle` (the runner bundle for the musl target, `xtask/runner-bundle.sh --arch x86_64`: a
-change that breaks that build is red; it is in `full`, not in the gate), `ship` (clippy `-D warnings` over the shipped packages for both musl targets), `registry` (the wire registry's test), `workflows` (the workflow files' check, with its tools from the `workflows-tools` fetch) and `measure` (the timing lane). `full` has every stage but `measure`. Every stage that runs cargo names the `cargo` preset, so its
+change that breaks that build is red; it is in `full`, not in the gate), `ship` (clippy `-D warnings` over the shipped packages for both musl targets), `registry` (the wire registry's test), `workflows` (the workflow files' check, with its tools from the `workflows-tools` fetch), `workspaces` (clippy over each workspace of its own below `crates/`: the fuzz targets, the plugin fixtures and the template) and `measure` (the timing lane). `full` has every stage but `measure`. Every stage that runs cargo names the `cargo` preset, so its
 `target` folder is a pooled output that stays warm between runs. No stage but `fmt` has a network: the stages that build
 set `deps = true` and read their crates from the `deps-cargo` fetch; `deny` reads the advisory database from the
 `deny-data` fetch; the grammars are built from the `grammar-sources` fetch (`.gitlinks`, the packs' own pins), and the

@@ -569,6 +569,9 @@ Its socket appears at once (bound under a temporary name, then renamed); then it
 
 ### The recorder and the reducer (`helper::record`, `recorder`, `reduce`, `tables`, `facts`)
 
+Recorded keys are off until after v1. `serve` refuses a job with a `trace` spec (one that an older hub queued) before its
+command runs: `infra: pack`, "recorded keys are off until after v1". This section says how the recorder works when it is on.
+
 A traced container stage (`HelperSpec.record`) has a recorder in its helper (recorded keys). The runner decides that a stage
 is traced in `serve::platform::linux`: the stage has a `trace` spec, no `no_trace` reason, no network and no keys, the
 kernel answers `SECCOMP_GET_NOTIF_SIZES` (`njosn::probe::kernel`), and the job's own podman arguments hold
@@ -1810,7 +1813,8 @@ attempt ends.
   (`Pool::settle_writable`) takes the folder's `hold`, makes its files and folders writable by their owner
   (`make_writable`, no link followed) and records `settle-end`; its content is as it was. The serve's log names the time
   as `outputs-writable`. A restart leaves a settling folder as it is (the hello runs the walk again), because a walk
-  changes modes only. A layer that merged brings its files with the modes the job's tool gave them, so the merged folder owes the walk too (`Pool::finish_layers` records `settle-begin` after the merge); a dropped layer changed nothing and owes none.
+  changes modes only. The folder of a job that died with its runner had no release, so the restart (`guard::restart`)
+  records `settle-begin` for it. A layer that merged brings its files with the modes the job's tool gave them, so the merged folder owes the walk too (`Pool::finish_layers` records `settle-begin` after the merge); a dropped layer changed nothing and owes none.
 - **Where results are read.** `LaunchReq::pooled` carries the leased `data/` paths; `prepare` mounts them
   (`output_mounts`). The runner reads the build output from the lease, never from the slot. A `mount` output also gets an
   empty mountpoint in the source.
@@ -2580,7 +2584,8 @@ emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_eviction
   3. Slot leases (`slot::Held`): dropped with the live entry, by `Drop`; the same life, no record of their own.
   4. Scratch folders (marked `scratch`): removed at the attempt's end. One that the job's `job-exec` still holds then
      (desktop, 2026-12-21 and 22: 26 times; two folders of 17 and 23 GB stayed until the disk guard) goes when that process
-     ends: the call `gone` finds it (`outputs::end_scratches`), one waiter for the folder asks the kernel for its `hold`
+     ends: the call `gone` finds it (`outputs::end_scratches`: one probe of `hold` and `seed` decides, so a folder goes or
+     is named with the lock that is held), one waiter for the folder asks the kernel for that lock
      (`Serve::wait_output`), and the lock's grant owes a look, whose end removes the folder. No timer. A lease takes `hold`
      before it writes the mark, so the cleanup never takes the folder of a lease that starts; a crash between the two leaves
      an empty folder that the next cold start takes. A crash of the runner leaves the rest for `trash_unfinished` at the next
@@ -2614,6 +2619,13 @@ output, make)`** runs the same protocol loop on any reader and writer (a socket 
 `make` builds, so a runner needs no ssh: the hub's LOCAL runner (`hub.md`, "The local runner") is `run_on` on a thread
 of the hub's process, and the cross-path test runs one gate job through it and through a second `serve`, each on a
 `Fake`, and compares the verdict, the units and the history.
+
+An attempt's container has one plan (`serve/platform/container.rs`): what the machine gives each container, the
+attempt's resolved parts, and the container's request. The job, its units listing and the `Fake` all make theirs there,
+so the `Fake` refuses a job that podman's arguments refuse on a real runner (an image that is not pinned by digest,
+`build-net` for a job that builds no artifact), and `Calls.containers` holds the arguments. The `Fake` has no artifact
+store: an attempt that uses or builds an artifact has no container there. A test's image is pinned by digest too
+(`serve::TESTS_IMAGE`).
 
 **`serve::Hand`** (feature `fake-platform`) is `serve` driven by hand, for the runner model (`testing.md`, "The runner
 model"): `Hand::start(b, cfg, out, platform)`, then `frame`, `tick` and `event` (`HandEvent`: folders or units changed,

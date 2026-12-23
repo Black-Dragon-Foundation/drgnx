@@ -145,6 +145,28 @@ fn the_overlays_stage_decides_whether_a_check_is_refused() {
     assert_eq!(refusal(&files("x", "{nope}"), Role::Author, "lint"), None);
 }
 
+// [D] pure: the same for a stage with recorded keys, which are off until after v1: a check that uses it is refused, by its name
+// or through a pipeline, and every other check of the pack goes on
+#[test]
+fn a_check_is_refused_for_recorded_keys_only_when_it_uses_the_stage() {
+    let traced = "[[stage]]\nname = \"bad\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\ntrace = true\nrun = [\"true\"]\n";
+    let files = Files {
+        pack: pack_with(traced).replace("jobs = 1\n", "jobs = 2\n"),
+        overlay: None,
+        presets: vec![],
+    };
+    for role in [Role::Author, Role::Gate] {
+        assert_eq!(refusal(&files, role, "lint"), None);
+        for word in ["bad", "with-bad"] {
+            let e = refusal(&files, role, word).unwrap_or_default();
+            assert!(
+                e.contains("`bad`: recorded keys are off until after v1"),
+                "{word}: {e:?}"
+            );
+        }
+    }
+}
+
 // [D] pure: the same for a preset of the project: its commands count for the stages that name it
 #[test]
 fn a_projects_preset_with_a_brace_refuses_only_its_own_stages() {

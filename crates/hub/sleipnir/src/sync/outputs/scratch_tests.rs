@@ -232,6 +232,33 @@ fn a_restart_leaves_the_scratch_of_a_job_that_is_alive() {
     }
 }
 
+// [D] An ended scratch folder that someone holds, by whichever of its two locks, stays and is named with that lock: its
+// caller waits for it. One that nobody named would stay until a look that no event owes.
+#[test]
+fn an_ended_scratch_folder_that_stays_is_named_with_the_lock_that_is_held() {
+    saman::entry(|b| {
+        for lock in ["hold", "seed"] {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(b, root.path(), 4);
+            let l = follower(b, &mut p, &key(Role::Author, None)).unwrap();
+            let (id, dir) = (l.id.clone(), l.dir.clone());
+            drop(l);
+            let held = eitri::open_lock(b, &dir.join(lock), 0o600).unwrap();
+            held.try_lock_shared().unwrap();
+            let mut reg = Register::open(b, root.path()).unwrap();
+            assert_eq!(
+                super::end_scratches(b, &mut reg),
+                (0, vec![(id, dir.join(lock))]),
+                "{lock}"
+            );
+            drop(held);
+            assert_eq!(super::end_scratches(b, &mut reg), (1, vec![]), "{lock}");
+            assert!(!eitri::fs::present(b, &dir), "{lock}");
+        }
+    })
+    .unwrap();
+}
+
 // [D] (test c) Ten follower runs leave the register as one run does: the same items, the same partition.
 #[test]
 fn ten_follower_runs_leave_the_registers_items_unchanged() {

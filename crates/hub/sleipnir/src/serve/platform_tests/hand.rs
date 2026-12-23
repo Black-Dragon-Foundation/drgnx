@@ -56,7 +56,7 @@ fn offer_of(r: JobRef) -> Frame {
 fn start_of(r: JobRef) -> Frame {
     Frame::Start {
         r,
-        image: Some("img".into()),
+        image: Some(TESTS_IMAGE.into()),
         env: vec![],
         net_hosts: vec![],
         net: vec![],

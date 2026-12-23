@@ -61,7 +61,7 @@ fn start(b: &saman::Blocking, s: &mut Serve<Out>) {
         b,
         Frame::Start {
             r: jr(),
-            image: Some("img".into()),
+            image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
             net: vec![],

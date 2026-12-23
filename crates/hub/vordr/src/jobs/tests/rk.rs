@@ -2,8 +2,56 @@
 
 use super::*;
 
+/// The rows below are of the feature itself, so they read a pack with recorded keys on; [`recorded_keys_are_off`] reads one
+/// as the product does.
+fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
+    load_with_output_keys(text, file)
+}
+
+fn lint(text: &str, file: &str) -> Vec<LintError> {
+    match load(text, file) {
+        Ok(p) => p.refusals.into_iter().map(|r| r.error).collect(),
+        Err(all) => all,
+    }
+}
+
 fn pack(first: &str) -> String {
     format!("{first}\nproject = \"p\"\n\n[[stage]]\nname = \"s\"\nhost = true\nrun = [\"true\"]\n")
+}
+
+// [D] pure: recorded keys are off until after v1: a stage or an artifact with `trace = true` is refused with its name and the
+// reason, and with nothing else (no other rule of a traced stage counts, as the preset it lacks); the pack is read and its
+// other entries work. `trace = false` and `facts` stay right
+#[test]
+fn recorded_keys_are_off() {
+    let text = |trace: bool| {
+        format!(
+            "{}\n[[stage]]\nname = \"other\"\nhost = true\nrun = [\"true\"]\n\n[[artifact]]\nname = \"a\"\nkind = \"command\"\nhost = true\ninputs = [\"src/**\"]\nsteps = [[\"true\"]]\nkeep = {{ from = \"{{build}}\", paths = [\"x\"] }}\ntrace = {trace}\n",
+            with_stage(
+                "jobs = 2",
+                &format!("trace = {trace}\nfacts = [\"kernel\"]")
+            )
+        )
+    };
+    let p = super::super::load(&text(true), "jobs.toml").unwrap_or_else(|e| panic!("{e:?}"));
+    let why = |name: &str| -> Vec<String> {
+        let canon = p.resolve(name).expect("the entry");
+        p.refused(name, &canon)
+            .iter()
+            .map(|e| e.msg.clone())
+            .collect()
+    };
+    for name in ["s", "a"] {
+        assert_eq!(
+            why(name),
+            [format!(
+                "`{name}`: recorded keys are off until after v1: remove `trace = true`"
+            )]
+        );
+    }
+    assert_eq!(why("other"), Vec::<String>::new());
+    assert_eq!(super::super::lint(&text(true), "jobs.toml").len(), 2);
+    assert_eq!(super::super::lint(&text(false), "jobs.toml"), []);
 }
 
 // [D] pure: formats 1 and 2 both load

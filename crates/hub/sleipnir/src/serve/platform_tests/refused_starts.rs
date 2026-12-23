@@ -13,6 +13,8 @@ struct Ended {
     result: Option<ResultJson>,
     log: String,
     launched: usize,
+    /// The podman arguments of each container that the platform was asked for.
+    containers: Vec<Vec<String>>,
 }
 
 /// Starts `jr()` with a tree (one file; TREE false: an empty folder), the listing ASK before it and ENV in the frame, on a
@@ -24,7 +26,7 @@ fn started(
     env: Vec<(String, String)>,
     set: impl FnOnce(&mut Calls),
 ) -> Ended {
-    let job = (super::super::tests_spec(), Some("img"));
+    let job = (super::super::tests_spec(), Some(TESTS_IMAGE));
     started_as(b, job, tree, ask, env, set)
 }
 
@@ -76,9 +78,28 @@ fn started_as(
         parser: String::new(),
     };
     s.handle(b, start);
+    let mut frames = out.take();
+    // a listing that named units waits for the hub's plan: every unit, the job's own command
+    if frames
+        .iter()
+        .any(|f| matches!(f, Frame::Units { text, err: None, .. } if !text.is_empty()))
+    {
+        let plan = Frame::UnitsPlan {
+            r: jr(),
+            why: None,
+            argv: None,
+            skip: false,
+            then: None,
+            views: vec![],
+        };
+        s.handle(b, plan);
+        frames.extend(out.take());
+    }
     let launched = saman::lock(&calls).launched.len();
+    let containers = saman::lock(&calls).containers.clone();
     Ended {
-        frames: out.take(),
+        containers,
+        frames,
         result: ResultJson::read(b, &dir).ok(),
         log: eitri::read_string(b, &dir.join(attempts::LOG), eitri::SMALL_FILE).unwrap_or_default(),
         launched,
@@ -253,6 +274,54 @@ fn a_start_in_another_image_than_the_keys_is_refused() {
     .unwrap();
 }
 
+/// [D] The fake refuses the container that the machine's own platform refuses, for they make it from one plan: an image
+/// that is not pinned by digest starts nothing, neither the listing nor the job.
+#[test]
+fn an_image_that_is_not_pinned_starts_no_container() {
+    saman::entry(|b| {
+        for ask in [None, list()] {
+            let job = (super::super::tests_spec(), Some("img"));
+            let e = started_as(b, job, true, ask, vec![], |c| {
+                c.units = Some("a crates/a\n".into());
+            });
+            assert!(is_setup(&e), "{:?} {:?}", e.result, e.frames);
+            assert!(e.log.contains("not pinned by digest"), "{}", e.log);
+        }
+    })
+    .unwrap();
+}
+
+/// [D] The listing and the job run in one container by name, image and mounts of the project; what the job alone was
+/// given (here its `sandbox`) is not the listing's.
+#[test]
+fn a_listing_has_the_jobs_container_without_its_features() {
+    saman::entry(|b| {
+        let mut spec = super::super::tests_spec();
+        spec.features = vec!["sandbox".into()];
+        let e = started_as(b, (spec, Some(TESTS_IMAGE)), true, list(), vec![], |c| {
+            c.units = Some("a crates/a\n".into());
+        });
+        assert_eq!(e.launched, 1, "{:?} {:?}", e.result, e.frames);
+        let [listing, job] = e.containers.as_slice() else {
+            panic!("two containers, not {:?}", e.containers);
+        };
+        let name = |c: &[String]| {
+            let at = c.iter().position(|w| w == "--name").unwrap();
+            c[at + 1].clone()
+        };
+        assert_eq!(name(listing), name(job));
+        let sandbox = "--security-opt=unmask=ALL".to_string();
+        assert!(job.contains(&sandbox) && !listing.contains(&sandbox));
+        for c in [listing, job] {
+            assert!(c.contains(&TESTS_IMAGE.to_string()), "{c:?}");
+            assert!(c.contains(&"--network=none".to_string()), "{c:?}");
+        }
+        assert_eq!(listing.last().unwrap(), "list");
+        assert_eq!(job.last().unwrap(), "true");
+    })
+    .unwrap();
+}
+
 /// [D] A job on a digest toolchain that a hub before c59 queued: that hub kept no reference, so the `start` names no image.
 /// The runner says so with what to do, and starts nothing; a job with no toolchain is not told to start again.
 #[test]
@@ -302,6 +371,31 @@ fn a_frozen_job_with_output_keys_is_refused() {
         );
         assert!(
             e.log.contains("output keys are off until after v1"),
+            "{}",
+            e.log
+        );
+    })
+    .unwrap();
+}
+
+/// [D] A traced job that an older hub froze is refused with the reason: recorded keys are off until after v1. Its command
+/// does not run, so nothing is recorded.
+#[test]
+fn a_frozen_traced_job_is_refused() {
+    saman::entry(|b| {
+        let mut spec = super::super::tests_spec();
+        spec.derived.trace = Some(Default::default());
+        let e = started_as(b, (spec, Some("img")), true, None, vec![], |_| {});
+        assert_eq!(e.launched, 0);
+        let verdict = e.result.map(|r| r.verdict);
+        assert_eq!(
+            verdict,
+            Some(Verdict::Infra("pack".into())),
+            "{:?}",
+            e.frames
+        );
+        assert!(
+            e.log.contains("recorded keys are off until after v1"),
             "{}",
             e.log
         );

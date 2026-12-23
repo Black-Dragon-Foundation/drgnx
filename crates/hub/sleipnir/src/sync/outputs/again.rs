@@ -165,7 +165,7 @@ mod tests {
         root: &Path,
         dir: &Path,
         layers: bool,
-    ) -> (Pool, Vec<fs::File>) {
+    ) -> (Pool, Vec<LockFile>) {
         let mut p = pool(b, root, 1);
         p.plain_seed = true;
         let k = key(Role::Author, None);

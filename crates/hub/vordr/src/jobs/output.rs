@@ -15,7 +15,8 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
     super::read(text, file, false)
 }
 
-/// [`load`] for the tests of output keys alone: a stage may have `keys = "output"`. No product path calls it.
+/// [`load`] for the tests of output keys and recorded keys alone: a stage may have `keys = "output"` or `trace = true`. No
+/// product path calls it.
 pub fn load_with_output_keys(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
     super::read(text, file, true)
 }

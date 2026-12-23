@@ -232,7 +232,8 @@ impl Ctx {
             .flat_map(|p| p.leases.iter().map(crate::sync::outputs::Lease::pooled))
             .collect();
         let guard_mib = self.guard_mib(b, meta.grant.mem_cap_mib);
-        // what the frames may not ask: a variable (the runner sets its own; the job's are in its spec), and output keys
+        // what the frames may not ask: a variable (the runner sets its own; the job's are in its spec), and output or
+        // recorded keys (a job that an older hub queued)
         let refused = if let Some((name, _)) = ask.env.first() {
             Some((
                 format!("the hub's start brings the variable {name}: the runner sets its own"),
@@ -241,6 +242,11 @@ impl Ctx {
         } else if matches!(&units, Some((_, Some(_)))) && !self.platform.output_keys() {
             Some((
                 "output keys are off until after v1".to_string(),
+                infra::PACK,
+            ))
+        } else if meta.spec.derived.trace.is_some() {
+            Some((
+                "recorded keys are off until after v1: remove `trace = true`".to_string(),
                 infra::PACK,
             ))
         } else {

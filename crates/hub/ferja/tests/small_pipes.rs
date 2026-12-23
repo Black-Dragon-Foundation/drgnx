@@ -38,8 +38,11 @@ const PX: &str = env!("CARGO_BIN_EXE_drgnx-px");
 const STREAMS: usize = 64;
 const EACH: usize = 4 << 20;
 const CHUNK: usize = 64 * 1024;
-/// Only a hang reaches it.
+/// How long a run may move no byte at all: only a hang reaches it. It bounds no run's whole time, which is the machine's
+/// (512 MiB in steps of 4 KiB: about 20 s alone, some minutes beside other work).
 const HANG: Duration = Duration::from_secs(240);
+/// The bytes that came out of the relay so far: what shows that a run is slow and does not hang.
+static MOVED: AtomicUsize = AtomicUsize::new(0);
 const JOB_IP: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 3);
 
 /// A pipe whose buffer is 4096 bytes: (read end, write end).
@@ -159,6 +162,7 @@ async fn pull(r: &mut (impl AsyncRead + Unpin)) -> (usize, Vec<u8>) {
             k => {
                 h.update(&buf[..k]);
                 n += k;
+                MOVED.fetch_add(k, Ordering::Relaxed);
             }
         }
     }
@@ -414,13 +418,18 @@ async fn saturate(px: Px) {
             j.await.expect("a stream's job");
         }
     };
-    match timeout(HANG, all).await {
-        Ok(()) => {}
-        Err(_) => panic!(
-            "a hang: {} of streams 49–64 finished; the owner's log: {}",
-            done.load(Ordering::SeqCst),
-            String::from_utf8_lossy(&owner_log.take())
-        ),
+    let mut all = std::pin::pin!(all);
+    loop {
+        let before = MOVED.load(Ordering::Relaxed);
+        match timeout(HANG, all.as_mut()).await {
+            Ok(()) => break,
+            Err(_) => assert!(
+                MOVED.load(Ordering::Relaxed) != before,
+                "a hang: {} of streams 49–64 finished; the owner's log: {}",
+                done.load(Ordering::SeqCst),
+                String::from_utf8_lossy(&owner_log.take())
+            ),
+        }
     }
     assert!(!owner_end.is_finished(), "the owner's channel is still up");
     if let Some(e) = &shell_end {

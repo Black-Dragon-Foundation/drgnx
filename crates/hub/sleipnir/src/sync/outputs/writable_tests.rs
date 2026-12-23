@@ -128,3 +128,28 @@ fn a_restart_leaves_the_walk_owed() {
     })
     .unwrap();
 }
+
+// [D] (2026-12-23, after an install: a build script copied its vendored file over the read-only copy that a stopped job had
+// left, "Permission denied") A job that died with its runner had no release: the restart owes its folder the same walk, and
+// no job takes the folder before it.
+#[test]
+fn a_restart_owes_the_folder_of_a_dead_job_its_walk() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = pool(b, root.path(), 1);
+        let k = key(Role::Author, None);
+        let l = staged(b, &mut p, &k, "w1", "one");
+        let (id, data) = (l.id.clone(), l.path.clone());
+        write(b, &data, "sub/f.rs", "x");
+        set_mode(b, &data.join("sub/f.rs"), 0o400);
+        drop(l);
+        assert_eq!(phase(b, root.path(), &id), Phase::Lent);
+        let mut reg = Register::open(b, root.path()).unwrap();
+        crate::sync::guard::restart(b, &mut reg);
+        assert_eq!(phase(b, root.path(), &id), Phase::Settling);
+        p.settle_writable(b);
+        assert_eq!(phase(b, root.path(), &id), Phase::Free);
+        assert_eq!(mode(b, &data.join("sub/f.rs")) & 0o200, 0o200);
+    })
+    .unwrap();
+}

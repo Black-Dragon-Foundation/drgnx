@@ -47,7 +47,7 @@ pub struct Journal {
 /// journal again while an older writer of it lives (a restore of an open document): they share the lock. A second process
 /// is refused by the file lock (`flock` belongs to the open file, so another open of the file in this process is refused too,
 /// which is why the share is kept here). Taken and released under the one mutex, so no reopen meets a lock that is closing.
-static HELD: Mutex<BTreeMap<PathBuf, (usize, std::fs::File)>> = Mutex::new(BTreeMap::new());
+static HELD: Mutex<BTreeMap<PathBuf, (usize, eitri::LockFile)>> = Mutex::new(BTreeMap::new());
 
 /// The step of taking a share ([`Held::take`]): the open and the lock of a journal's file, one taker at a time.
 static TAKING: saman::Serial = saman::Serial::new();

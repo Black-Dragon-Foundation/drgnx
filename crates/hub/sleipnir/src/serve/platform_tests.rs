@@ -688,7 +688,7 @@ fn an_attempt_runs_through_the_platform() {
             b,
             Frame::Start {
                 r: jr(),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -766,7 +766,7 @@ fn offer_and_start(b: &saman::Blocking, s: &mut Serve<Out>, out: &Out, spec: &fo
         b,
         Frame::Start {
             r: jr(),
-            image: Some("img".into()),
+            image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
             net: vec![],
@@ -1013,7 +1013,7 @@ fn a_cancel_for_a_listed_attempt_kills_its_unit() {
             b,
             Frame::Start {
                 r: jr(),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -1092,7 +1092,7 @@ fn a_log_chunk_carries_the_runners_read_time() {
             b,
             Frame::Start {
                 r: jr(),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -1224,7 +1224,7 @@ fn offered_with_output(
         b,
         Frame::Start {
             r: jr(),
-            image: Some("img".into()),
+            image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
             net: vec![],
@@ -1501,7 +1501,7 @@ fn the_controller_never_sheds_a_health_canary() {
             b,
             Frame::Start {
                 r: jr(),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -1568,7 +1568,7 @@ fn the_work_slice_moves_off_the_island_and_back() {
             b,
             Frame::Start {
                 r: r.clone(),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -1629,7 +1629,7 @@ fn a_restart_restores_the_work_slices_cpus() {
             b,
             Frame::Start {
                 r,
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -1671,7 +1671,7 @@ fn serve_start_resumes_what_was_paused() {
             b,
             Frame::Start {
                 r: jr(),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -2733,7 +2733,7 @@ fn running_j1(b: &saman::Blocking, d: &Path) -> Started {
         b,
         Frame::Start {
             r: jr(),
-            image: Some("img".into()),
+            image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
             net: vec![],
