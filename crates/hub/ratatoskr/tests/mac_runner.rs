@@ -29,6 +29,9 @@ use tokio::sync::mpsc::UnboundedReceiver;
 /// How long a row waits on any one announced state before it fails.
 const WAIT: u64 = 120;
 
+/// How long a row's real hub may be held before the harness ends the row as hung.
+const MAC_HUB_HELD: std::time::Duration = std::time::Duration::from_secs(600);
+
 fn host() -> String {
     stig::var("DRGNX_TEST_MAC_RUNNER").expect("DRGNX_TEST_MAC_RUNNER: the macOS lane sets it")
 }
@@ -167,9 +170,11 @@ impl Hub {
                 disks: urdr::disk::Disks::default(),
             },
         );
-        // as the hub's start does: a queue that has not restored takes no ask, and `add` then ends as "the job store is
-        // too slow"
-        q.restore_kept_on_owner(Default::default());
+        // as the hub's start does: a queue that has not run its restore holds every ask, and `add` then ends as "the job
+        // store is too slow"
+        q.restore_owned(Default::default(), Default::default())
+            .await
+            .unwrap();
         let owners = saman::tree::Tree::strict("mac-runner-test", saman::tree::Mode::InOrder);
         let reg = Arc::new(Registry::new(Cfg {
             transport: Arc::new(OpensshTransport::new(&run)),
@@ -465,6 +470,9 @@ impl OnMac {
         for f in ["config", "known_hosts"] {
             eitri::fs::copy(b, mine.join(f), ssh.join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
         }
+        // a row on a real Mac adds a runner and runs real jobs on it: one of 3 cores takes longer than the hub of a
+        // row on this machine is given
+        root.hung_after = MAC_HUB_HELD;
         let mut hub = support::Hub::start_from(b, Path::new(BIN), &root, 1, &[]);
         hub.wait_ready(b, &root.socket(b));
         // No CLI child of a row may start a hub of its own, also when the row's hub was killed or the row failed: such a
@@ -600,6 +608,8 @@ mod rows {
                 let mut hub = Hub::new(b, dir.path(), &lane_bundle()).await;
                 let view = hub.add("mac", &root).await;
                 assert!(view.to_string().contains("macos"), "{view}");
+                // Homebrew's packages are offered to the runner's own account, which can't write Homebrew's folder
+                assert!(view.to_string().contains("brew:mise"), "{view}");
                 assert!(!sh(b, &format!("ls '{root}/bin'")).is_empty());
                 let (work, blobs) = project(b, dir.path());
                 hub.submit(job(
