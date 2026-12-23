@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use eitri::LockFile;
 use forseti::disk::plan as fplan;
 use forseti::share::Method;
 use rustix::fs::{FlockOperation, flock};
@@ -180,7 +181,7 @@ pub(super) fn make(b: &saman::Blocking, f: &Path) -> villa::Result<Layer> {
 
 /// The lock of the partition of pool folder DIR, held exclusive (it waits for a holder: each holds it for record steps
 /// only). None when it can not be taken.
-pub(super) fn partition_lock(b: &saman::Blocking, dir: &Path) -> Option<fs::File> {
+pub(super) fn partition_lock(b: &saman::Blocking, dir: &Path) -> Option<LockFile> {
     let gate = eitri::open_lock(b, &dir.parent()?.join("lock"), 0o600).ok()?;
     flock(&gate, FlockOperation::LockExclusive).ok()?;
     Some(gate)
@@ -640,7 +641,7 @@ impl Pool {
         b: &saman::Blocking,
         reg: &mut Register,
         (id, worktree): (&str, &str),
-        gate: fs::File,
+        gate: LockFile,
         stop: &dyn Fn() -> bool,
     ) -> Option<(Finish, forseti::settle::Tally)> {
         use forseti::disk::folder::{LayerState, Op, Phase};

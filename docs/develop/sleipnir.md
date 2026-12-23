@@ -2583,7 +2583,8 @@ emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_eviction
   3. Slot leases (`slot::Held`): dropped with the live entry, by `Drop`; the same life, no record of their own.
   4. Scratch folders (marked `scratch`): removed at the attempt's end. One that the job's `job-exec` still holds then
      (desktop, 2026-12-21 and 22: 26 times; two folders of 17 and 23 GB stayed until the disk guard) goes when that process
-     ends: the call `gone` finds it (`outputs::end_scratches`), one waiter for the folder asks the kernel for its `hold`
+     ends: the call `gone` finds it (`outputs::end_scratches`: one probe of `hold` and `seed` decides, so a folder goes or
+     is named with the lock that is held), one waiter for the folder asks the kernel for that lock
      (`Serve::wait_output`), and the lock's grant owes a look, whose end removes the folder. No timer. A lease takes `hold`
      before it writes the mark, so the cleanup never takes the folder of a lease that starts; a crash between the two leaves
      an empty folder that the next cold start takes. A crash of the runner leaves the rest for `trash_unfinished` at the next

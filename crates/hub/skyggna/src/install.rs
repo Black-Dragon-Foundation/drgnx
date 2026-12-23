@@ -13,7 +13,6 @@ use kanna::install::fetch;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
-use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 pub(crate) use stofn::unpack::unpack_tgz;
@@ -349,8 +348,8 @@ impl Staged {
 }
 
 /// An exclusive `flock` on `.NAME.lock` beside the target: two installs of one adapter (their staging names are the same)
-/// take turns. Released when the file closes, so a crashed install never leaves it held.
-struct Lock(#[allow(dead_code)] File);
+/// take turns. Released when it drops or the process ends, so a crashed install never leaves it held.
+struct Lock(#[allow(dead_code)] eitri::LockFile);
 
 async fn lock_target(tools: &Path, into: &str) -> villa::Result<Lock> {
     use std::os::fd::AsRawFd;

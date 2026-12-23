@@ -598,7 +598,7 @@ pub(crate) fn claim_live(b: &saman::Blocking, reg: &Register, id: &str) -> bool 
 /// `hold`, so no job takes the item meanwhile.
 struct Holds {
     _slot: Vec<Held>,
-    _files: Vec<std::fs::File>,
+    _files: Vec<eitri::LockFile>,
 }
 
 /// Takes what keeps a job off ITEM (kept at REL under ROOT) while it moves, or says why it can't go now.

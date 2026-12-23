@@ -99,16 +99,31 @@ fn drop_folder(b: &saman::Blocking, reg: &mut Register, id: &str) -> bool {
     }
 }
 
-/// Whether no job holds the pool folder DIR: its `hold` and its `seed` lock (a layer's reader) are both free. A job-exec that
-/// outlives its serve holds `hold`, a serve that holds a lease holds `seed`: a view is live while either is held.
-fn idle(b: &saman::Blocking, dir: &Path) -> bool {
-    ["hold", "seed"].iter().all(|name| {
-        eitri::open_lock(b, std::path::Path::new(&dir.join(name)), 0o600)
-            .ok()
-            .is_some_and(|f| {
-                try_lock(b, &f, FlockOperation::NonBlockingLockExclusive).unwrap_or(false)
-            })
-    })
+/// What one look at the locks of a pool folder found.
+enum Look {
+    /// Nobody holds the folder.
+    Free,
+    /// Someone holds this lock file.
+    Held(PathBuf),
+    /// A lock file cannot be read: nothing says who holds it.
+    Unread,
+}
+
+/// Who holds the pool folder DIR: one probe of its `hold` and its `seed` lock (a layer's reader). A job-exec that outlives
+/// its serve holds `hold`, a serve that holds a lease holds `seed`: a view is live while either is held.
+fn look(b: &saman::Blocking, dir: &Path) -> Look {
+    for name in ["hold", "seed"] {
+        let file = dir.join(name);
+        let taken = eitri::open_lock(b, &file, 0o600)
+            .map_err(io::Error::from)
+            .and_then(|f| try_lock(b, &f, FlockOperation::NonBlockingLockExclusive));
+        match taken {
+            Ok(true) => {}
+            Ok(false) => return Look::Held(file),
+            Err(_) => return Look::Unread,
+        }
+    }
+    Look::Free
 }
 
 /// At the runner's start: [`end_scratches`], and how many went.
@@ -135,10 +150,12 @@ pub fn end_scratches(b: &saman::Blocking, reg: &mut Register) -> (usize, Vec<(St
         if !marked(b, &dir) {
             continue;
         }
-        if super::choose::held(b, &dir) {
-            busy.push((id, dir.join("hold")));
-        } else if idle(b, &dir) {
-            gone += usize::from(drop_folder(b, reg, &id));
+        // one look decides: two would let a holder that comes or goes between them leave the folder with nobody to wait for it
+        match look(b, &dir) {
+            Look::Free => gone += usize::from(drop_folder(b, reg, &id)),
+            Look::Held(lock) => busy.push((id, lock)),
+            // the next look reads it again
+            Look::Unread => {}
         }
     }
     (gone, busy)
