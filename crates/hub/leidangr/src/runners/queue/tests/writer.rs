@@ -7,6 +7,7 @@
 
 use super::disk_pins::frames_heard;
 use super::*;
+use sleipnir::proto::{AttemptInfo, AttemptState};
 use std::future::Future;
 use std::task::{Context, Poll};
 
@@ -403,6 +404,7 @@ fn a_replaced_jobs_db_stops_the_queue_and_the_result_is_taken_after_the_restart(
                 q.submit_owned(job("xb", Priority::P4, T0)),
             )
             .await
+            .map(|_| ())
             .expect_err("nothing is written into another file");
             for word in [
                 "jobs.db",
