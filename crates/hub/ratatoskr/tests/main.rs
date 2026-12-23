@@ -38,6 +38,7 @@ mod sandbox_check;
 mod sandbox_inner;
 mod sandbox_run;
 mod search_cache;
+mod search_deny;
 mod search_download;
 mod search_engine;
 mod search_engine_pick;
