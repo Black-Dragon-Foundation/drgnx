@@ -569,6 +569,9 @@ Its socket appears at once (bound under a temporary name, then renamed); then it
 
 ### The recorder and the reducer (`helper::record`, `recorder`, `reduce`, `tables`, `facts`)
 
+Recorded keys are off until after v1. `serve` refuses a job with a `trace` spec (one that an older hub queued) before its
+command runs: `infra: pack`, "recorded keys are off until after v1". This section says how the recorder works when it is on.
+
 A traced container stage (`HelperSpec.record`) has a recorder in its helper (recorded keys). The runner decides that a stage
 is traced in `serve::platform::linux`: the stage has a `trace` spec, no `no_trace` reason, no network and no keys, the
 kernel answers `SECCOMP_GET_NOTIF_SIZES` (`njosn::probe::kernel`), and the job's own podman arguments hold
