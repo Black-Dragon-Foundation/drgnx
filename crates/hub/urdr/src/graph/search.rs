@@ -312,8 +312,24 @@ pub fn vec_put(tx: &mut Tx<'_>, n: i64, model: &str, v: &[f32]) -> Result<(), Wr
     Ok(())
 }
 
+/// The reason of a [`vec_skip`]: the user's deny-list keeps the entity from every provider.
+pub const SKIP_DENIED: &str = "denied";
+
+/// The entities skipped for REASON are judged again, for every model: what gave the reason changed. The embedder is told, as
+/// of a new text.
+pub fn vec_unskip(tx: &mut Tx<'_>, reason: &str) -> Result<(), WriteError> {
+    let gone = tx.sql().execute(
+        "delete from entity_vec_skip where reason = ?1",
+        params![reason],
+    )?;
+    if gone > 0 {
+        tx.put_text();
+    }
+    Ok(())
+}
+
 /// Entity N at version VER is not sent to MODEL, for REASON (`entity_vec_skip`, F6): [`vec_stale`] passes over it
-/// until the entity has another version. The one write of the table (the entity round's).
+/// until the entity has another version, or the reason goes ([`vec_unskip`]).
 pub fn vec_skip(
     tx: &mut Tx<'_>,
     n: i64,

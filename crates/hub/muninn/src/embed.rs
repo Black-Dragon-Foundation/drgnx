@@ -37,7 +37,7 @@ use stund::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use urdr::graph::search::{
-    BoxFuture, EmbedError, Embedder, vec_put, vec_skip, vec_stale, vec_stale_kind,
+    BoxFuture, EmbedError, Embedder, SKIP_DENIED, vec_put, vec_skip, vec_stale, vec_stale_kind,
 };
 use urdr::graph::{Class, TxMeta};
 
@@ -839,7 +839,7 @@ async fn fill_scoped(
             let wrote = db
                 .write(meta(), move |tx| {
                     for (n, ver) in &rows {
-                        vec_skip(tx, *n, &m, *ver, "denied").map_err(CoordError::from)?;
+                        vec_skip(tx, *n, &m, *ver, SKIP_DENIED).map_err(CoordError::from)?;
                     }
                     Ok(())
                 })
@@ -1513,6 +1513,53 @@ pub(crate) mod tests {
                 assert_eq!(bits_of(&db, "task:keep").await, old("kept as it is"));
                 let all = vectors_and_texts(&db).await;
                 assert!(all.iter().all(|(_, _, current)| *current), "{all:?}");
+            })
+        })
+        .unwrap();
+    }
+
+    /// An entity that the user's list kept from the embedder has its vector after the user opts its file in: the change of the
+    /// list is news for the embedder, and the next round judges it again. One that is still denied is never sent.
+    #[test]
+    fn an_entity_skipped_as_denied_is_embedded_after_its_file_is_opted_in() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let db = coord_db(b, dir.path());
+                let org = dir.path().join("home/org");
+                let config = dir.path().join("config");
+                for d in [&org, &config] {
+                    eitri::fs::create_dir_all(b, d).unwrap();
+                }
+                let org = eitri::fs::canonicalize(b, &org).unwrap();
+                for name in ["reading.org", "diary.org"] {
+                    let file = org.join(name);
+                    eitri::replace_file(b, &file, b"* a line\n").unwrap();
+                    let source = format!("spec {}", file.display());
+                    put(&db, &format!("task:{name}"), Some(&source), name, json!({})).await;
+                }
+                let e = Fake::new(false);
+                let none = Outcome::Filled {
+                    embedded: 0,
+                    denied: 2,
+                };
+                assert_eq!(fill(&db, &e, &allow_all(b, dir.path())).await, none);
+                let texts = counts(&db).1;
+
+                let allow = json!({"version": 1, "paths": [org.join("reading.org")]});
+                eitri::replace_file(
+                    b,
+                    &config.join(norn::deny::ALLOW_FILE),
+                    allow.to_string().as_bytes(),
+                )
+                .unwrap();
+                let list = allow_all(b, dir.path());
+                let writer = db.graph_writer().unwrap().clone();
+                norn::privacy::apply(&writer, list.clone()).await.unwrap();
+                assert!(counts(&db).1 > texts, "the embedder is told");
+                fill(&db, &e, &list).await;
+                assert!(bits_of(&db, "task:reading.org").await.is_some());
+                assert!(bits_of(&db, "task:diary.org").await.is_none());
             })
         })
         .unwrap();
