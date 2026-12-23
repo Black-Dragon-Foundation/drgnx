@@ -138,15 +138,10 @@ fn agreed(yes: bool, terminal: bool, question: &str) -> bool {
 /// refuses the change (`ratatoskr stop` first), and no hub starts while the change runs. The lock lets go when the
 /// returned value drops.
 fn hold_hub_lock(b: &saman::Blocking, env: &Env, what: &str) -> Result<crate::lock::Lock, String> {
-    let lock = paths::lock_path(&paths::socket_path(b, env));
-    if let Some(dir) = lock.parent() {
-        paths::private_dir(b, dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    match crate::lock::acquire(b, &lock) {
-        Ok(held) => Ok(held),
-        Err(crate::lock::LockError::Io(e)) => Err(format!("cannot tell whether a hub runs: {e}")),
-        Err(_) => Err(format!("a hub runs: `ratatoskr stop` first, then {what}")),
-    }
+    crate::lock::hold(b, env).map_err(|e| match e {
+        crate::lock::HoldError::Held => format!("a hub runs: `ratatoskr stop` first, then {what}"),
+        e => format!("cannot tell whether a hub runs: {e}"),
+    })
 }
 
 /// Run COMMAND for ENV. TERMINAL is whether the user can be asked. Exit codes: 0 done, 1 refused or failed.
