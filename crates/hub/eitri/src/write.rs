@@ -10,7 +10,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustix::fs::{
-    AtFlags, FileType, Mode, OFlags, RawMode, fsync, openat, renameat, statat, unlinkat,
+    AtFlags, FileType, FlockOperation, Mode, OFlags, RawMode, flock, fsync, openat, renameat,
+    statat, unlinkat,
 };
 use rustix::io::Errno;
 
@@ -57,6 +58,8 @@ pub fn write_regular(
         }
         return done;
     }
+    // the file is `name` now, whose own locks are not this writer's: its lock goes before the sync, which can be long
+    drop(file);
     sync_dir(parent)
 }
 
@@ -750,14 +753,56 @@ fn create_temp(parent: BorrowedFd<'_>, mode: u32) -> Result<(String, OwnedFd), F
     )))
 }
 
-/// Whether the new temporary file FD is this process's until its rename.
-fn own_temp(_fd: &OwnedFd) -> Result<bool, FsError> {
-    Ok(true)
+/// Takes the lock that says that the new temporary file FD has a live writer ([`sweep_temps`]): whether the file still has its
+/// name (a sweep that came between its making and this lock removed it). On a file system with no such lock the file is its
+/// writer's all the same, as a sweep there takes nothing.
+fn own_temp(fd: &OwnedFd) -> Result<bool, FsError> {
+    if let Err(e) = flock(fd, FlockOperation::LockShared) {
+        tracing::debug!(error = %e, "a temporary file takes no lock");
+    }
+    Ok(rustix::fs::fstat(fd)?.st_nlink > 0)
 }
 
-/// The temporary files in DIR that no live writer owns, removed.
-pub fn sweep_temps(_dir: &Path) -> io::Result<usize> {
-    Ok(0)
+/// The temporary files in DIR that no live writer owns, removed; how many. A writer holds the lock of its file from its
+/// making to its rename, and the kernel ends the lock with the process. A name of another form, a link and a folder stay.
+pub fn sweep_temps(dir: &Path) -> io::Result<usize> {
+    let dir = open_dir_fd(dir).map_err(io::Error::from)?;
+    let mut names = vec![];
+    for e in rustix::fs::Dir::read_from(&dir)? {
+        let e = e?;
+        let name = OsStr::from_bytes(e.file_name().to_bytes()).to_os_string();
+        if is_temp_name(&name) {
+            names.push(name);
+        }
+    }
+    let flags =
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
+    let mut gone = 0;
+    for name in names {
+        // a link, or a file whose writer renamed or removed it since the list
+        let Ok(fd) = openat(&dir, &name, flags, Mode::empty()) else {
+            continue;
+        };
+        let file = FileType::from_raw_mode(rustix::fs::fstat(&fd)?.st_mode);
+        if file != FileType::RegularFile
+            || flock(&fd, FlockOperation::NonBlockingLockExclusive).is_err()
+        {
+            continue;
+        }
+        match unlinkat(&dir, &name, AtFlags::empty()) {
+            Ok(()) => gone += 1,
+            Err(Errno::NOENT) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(gone)
+}
+
+/// Whether NAME has the form of [`temp_name`].
+fn is_temp_name(name: &OsStr) -> bool {
+    name.as_bytes()
+        .strip_prefix(b".eitri-")
+        .is_some_and(|hex| hex.len() == 16 && hex.iter().all(u8::is_ascii_hexdigit))
 }
 
 fn write_all(fd: &OwnedFd, mut bytes: &[u8]) -> Result<(), FsError> {

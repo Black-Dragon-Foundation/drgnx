@@ -342,6 +342,9 @@ proptest! {
             let once = transition(&f, &restart(false)).unwrap();
             let twice = transition(&once, &restart(false)).unwrap();
             prop_assert_eq!(&once, &twice);
+            // a reboot leaves a folder that goes, or one of which every file is covered
+            let on = transition(&f, &reboot()).unwrap();
+            prop_assert!(on.is_lost() || (!on.lost_to_reboot() && on.known_durable()), "{f:?}: {on:?}");
             prop_assert!(matches!(once.phase, Phase::Free | Phase::Lent | Phase::Settling | Phase::Shared | Phase::Changing(Op::Merge)));
             if f.phase == Phase::Lent {
                 let stop = Event::Unfinished { worktree: "w".into() };
@@ -886,7 +889,7 @@ fn a_restart_says_what_it_dropped_from_a_folder() {
     let lent = step(&clean, lend());
     assert_eq!(
         said(&lent, restart(false)).as_deref(),
-        Some("the record of its build (the runner stopped while a job held it)")
+        Some("its content is not known now (the runner stopped while a job held it)")
     );
     assert_eq!(said(&lent, restart(true)), None, "its job lives");
     let mut f = step(&clean, synced(&clean));
@@ -905,6 +908,8 @@ fn a_restart_says_what_it_dropped_from_a_folder() {
     );
     assert_eq!(
         said(&clean, reboot()).as_deref(),
-        Some("its files (the machine started again before its files were known durable)")
+        Some(
+            "its content is not known now (the machine started again before its files were known durable)"
+        )
     );
 }

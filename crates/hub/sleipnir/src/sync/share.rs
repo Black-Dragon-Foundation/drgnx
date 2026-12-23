@@ -2,7 +2,7 @@
 //! file-system name ([`forseti::share`] picks the way from the answer).
 
 use forseti::share::ShareFacts;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// How long the overlay probe's tools may make no progress.
 #[cfg(target_os = "linux")]
@@ -117,17 +117,13 @@ static NEXT_PROBE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 
 /// F run in a folder made under DIR for the probe, removed after; none when the folder cannot be made.
 fn in_probe_dir<T>(b: &saman::Blocking, dir: &Path, f: impl FnOnce(&Path) -> T) -> Option<T> {
-    let n = NEXT_PROBE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = dir.join(format!(".share-probe-{}-{n}", std::process::id()));
-    if let Err(e) = eitri::fs::remove_dir_all(b, &tmp)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        annall::eline!("sleipnir: share probe: {}: {e}", tmp.display());
-    }
-    if let Err(e) = eitri::fs::create_dir_all(b, &tmp) {
-        failed(&tmp, &format_args!("its folder: {e}"));
-        return None;
-    }
+    let (tmp, _claim) = match probe_dir(b, dir) {
+        Ok(made) => made,
+        Err(e) => {
+            failed(dir, &format_args!("the probe's folder: {e}"));
+            return None;
+        }
+    };
     let out = f(&tmp);
     if let Err(e) = eitri::fs::remove_dir_all(b, &tmp) {
         annall::eline!("sleipnir: share probe: {}: {e}", tmp.display());
@@ -135,9 +131,60 @@ fn in_probe_dir<T>(b: &saman::Blocking, dir: &Path, f: impl FnOnce(&Path) -> T) 
     Some(out)
 }
 
-/// The probe folders in DIR that no live probe owns, removed: how many went.
-pub(crate) fn sweep_probes(_b: &saman::Blocking, _dir: &Path) -> usize {
-    0
+/// What the name of each probe folder begins with.
+const PROBE_PREFIX: &str = ".share-probe-";
+
+/// A new probe folder in DIR, with the claim that says that its probe lives ([`sweep_probes`]). A name that is taken (a killed
+/// probe of a process with this id) and a folder that a sweep took before its claim give the next name. On a file system with
+/// no locks there is no claim, and a sweep takes nothing there.
+fn probe_dir(
+    b: &saman::Blocking,
+    dir: &Path,
+) -> std::io::Result<(PathBuf, Option<eitri::claim::Claim>)> {
+    eitri::fs::create_dir_all(b, dir)?;
+    for _ in 0..16 {
+        let n = NEXT_PROBE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = dir.join(format!("{PROBE_PREFIX}{}-{n}", std::process::id()));
+        match eitri::fs::create_dir(b, &tmp) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+        match eitri::claim::take(b, &tmp) {
+            Ok(claim) => return Ok((tmp, Some(claim))),
+            Err(eitri::claim::ClaimError::Fs(_)) if eitri::fs::is_dir(b, &tmp) => {
+                return Ok((tmp, None));
+            }
+            Err(_) => {}
+        }
+    }
+    Err(std::io::Error::other("no free name for a probe folder"))
+}
+
+/// The probe folders in DIR that no live probe owns, removed: how many went. A killed overlay probe leaves the kernel's own
+/// work folder with mode 0 in it.
+pub(crate) fn sweep_probes(b: &saman::Blocking, dir: &Path) -> usize {
+    let Ok(all) = eitri::fs::read_dir(b, dir) else {
+        return 0;
+    };
+    let mut gone = 0;
+    for e in all.flatten() {
+        let path = e.path();
+        let ours = e.file_name().to_string_lossy().starts_with(PROBE_PREFIX);
+        if !ours || eitri::fs::is_symlink(b, &path) || !eitri::fs::is_dir(b, &path) {
+            continue;
+        }
+        let Ok(_alone) = eitri::claim::take_alone(b, &path) else {
+            continue;
+        };
+        #[cfg(target_os = "linux")]
+        open_work(b, &path.join("work/work"));
+        match eitri::fs::remove_dir_all(b, &path) {
+            Ok(()) => gone += 1,
+            Err(e) => annall::eline!("sleipnir: share probe: {}: {e}", path.display()),
+        }
+    }
+    gone
 }
 
 /// The depths the stack probe tries, in order: it stops at the first that does not mount.

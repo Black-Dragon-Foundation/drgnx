@@ -274,9 +274,28 @@ impl Folder {
         out
     }
 
-    /// What the restart that made AFTER of this folder dropped from it, in words. None: nothing.
-    pub fn dropped(&self, _after: &Folder) -> Option<String> {
-        None
+    /// What the restart that made AFTER of this folder dropped from it, in words: its content with the reason, and each layer
+    /// that left the record or that closed because its job is gone. None: nothing.
+    pub fn dropped(&self, after: &Folder) -> Option<String> {
+        let mut words = vec![];
+        if let Content::Unknown { why } = &after.content
+            && after.content != self.content
+        {
+            words.push(format!("its content is not known now ({})", why.text()));
+        }
+        for l in &self.layers {
+            let stays = after.layers.iter().find(|a| a.id == l.id);
+            let why = match (&l.state, stays.map(|a| &a.state)) {
+                (LayerState::Open { .. }, None | Some(LayerState::Closed { .. })) => {
+                    "its job is gone"
+                }
+                (LayerState::Closed { good: true, .. }, None) => "no sync covered it",
+                (LayerState::Closed { .. }, None) => "its job did not end well",
+                (_, Some(_)) => continue,
+            };
+            words.push(format!("layer {} ({why})", l.id));
+        }
+        (!words.is_empty()).then(|| words.join(", "))
     }
 
     /// The good closed layers that the merge of layer TOP leaves out: they are not in its chain, and the end of the merge
@@ -331,6 +350,26 @@ impl Folder {
             _ => true,
         });
         data && layers
+    }
+
+    /// After a reboot the folder's own files may be empty or short: a change wrote them (or moved them in from a layer that no
+    /// sync covered) and no sync covered them since, whatever the record says of their content. No job may meet them.
+    pub fn lost_to_reboot(&self) -> bool {
+        let covered = self.changes == 0 || self.durable.data;
+        let moved = self.phase == Phase::Changing(Op::Merge)
+            && self.merge.as_ref().is_some_and(|top| {
+                self.chain(top)
+                    .iter()
+                    .any(|l| !self.durable.layers.contains(l))
+            });
+        // a job of the old boot wrote in it to the end
+        self.phase == Phase::Lent || !covered || moved
+    }
+
+    /// The folder's files went with a reboot ([`Folder::lost_to_reboot`]) and the folder is still there: no job takes it, and
+    /// the guard sets it aside.
+    pub fn is_lost(&self) -> bool {
+        self.content == Content::Unknown { why: Why::Reboot }
     }
 
     /// A pass may plan the folder for removal: no job and no change holds it.
@@ -433,9 +472,10 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
             event_word(e)
         ))
     };
-    // the reboot rule (docs/develop/sleipnir.md, "Known durable"): after a reboot a folder that holds anything no sync
-    // covered goes, whatever its phase (no job of the old boot lives)
-    if matches!(e, Event::Restart { rebooted: true, .. }) && !f.known_durable() {
+    // the reboot rule (docs/develop/sleipnir.md, "Known durable"): after a reboot a folder whose own files no sync covered
+    // goes, whatever its phase (no job of the old boot lives)
+    let rebooted = matches!(e, Event::Restart { rebooted: true, .. });
+    if rebooted && f.lost_to_reboot() {
         return Ok(Folder {
             content: Content::Unknown { why: Why::Reboot },
             owner: f.owner.clone(),
@@ -446,6 +486,17 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
         });
     }
     let mut n = f.clone();
+    // the covered files under a layer that no sync covered stay a build: the layer goes, with the layers over it
+    if rebooted {
+        let uncovered = |id: &String| {
+            f.layers.iter().any(|l| {
+                l.id == *id
+                    && matches!(l.state, LayerState::Closed { good: true, .. })
+                    && !f.durable.layers.contains(id)
+            })
+        };
+        n.layers.retain(|l| !f.chain(&l.id).iter().any(uncovered));
+    }
     let unknown = |why| Content::Unknown { why };
     match (f.phase, e) {
         (Phase::Free, Event::Lend { owner, trim }) => {
