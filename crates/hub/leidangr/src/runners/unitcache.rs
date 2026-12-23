@@ -990,22 +990,26 @@ mod tests {
         );
     }
 
-    /// [D] a filtered stage, an unreadable listing and a lost tree answer none: the job runs as it is.
+    /// [D] a filtered stage, an unreadable listing and a lost tree answer only why: the job runs as it is.
     #[test]
     fn what_cannot_be_keyed_runs_whole_and_records_nothing() {
         let none = |_: &str, _: &str| None;
         let id = sid("nextest");
         assert_eq!(
             answer(&cache(tree(), true), &id, METADATA, false, 1, &none),
-            Answer::off()
+            Answer::off(Unkeyed::Filtered)
         );
-        assert_eq!(
-            answer(&cache(tree(), false), &id, "oneword", false, 1, &none),
-            Answer::off()
-        );
+        let unread = answer(&cache(tree(), false), &id, "oneword", false, 1, &none);
+        let Some(why @ Unkeyed::UnitsUnknown(_)) = unread.off.clone() else {
+            panic!("{unread:?}");
+        };
+        assert_eq!(unread, Answer::off(why));
         let mut lost = cache(tree(), false);
         lost.files = None;
-        assert_eq!(answer(&lost, &id, METADATA, false, 1, &none), Answer::off());
+        assert_eq!(
+            answer(&lost, &id, METADATA, false, 1, &none),
+            Answer::off(Unkeyed::TreeUnknown)
+        );
     }
 
     /// A cache for a stage with `key-paths` ([`claiming`]).
