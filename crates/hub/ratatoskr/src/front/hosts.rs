@@ -707,6 +707,38 @@ impl vaka::host::QueueDump for DumpedQueue {
     }
 }
 
+impl hlid::host::Host for Front {
+    fn gate(&self) -> &hlid::gateway::Gate {
+        &self.gate
+    }
+    fn is_live(&self, sid: &str) -> bool {
+        self.mcp.is_live(sid)
+    }
+    fn session_socket<'a>(
+        &'a self,
+        sid: &'a str,
+        serve: hlid::host::Serve,
+    ) -> Boxed<'a, Result<PathBuf, Error>> {
+        Box::pin(self.mcp.gateway_socket(sid, move |listener, cancel| {
+            self.mcp.serve("gateway", serve(listener, cancel));
+        }))
+    }
+    fn tool_results_cleared<'a>(&'a self, sid: &'a str) -> Boxed<'a, ()> {
+        Box::pin(async move {
+            crate::workbench::tool_results_cleared(&self.mcp, sid).await;
+            // the session's turn core counts the clear cycles; a session with no process has none to count
+            if let Ok(s) = self.core.agents.find_process(sid) {
+                s.tool_results_cleared();
+            }
+        })
+    }
+    fn context_input(&self, sid: &str, tokens: u64, trigger: u32) {
+        if let Ok(s) = self.core.agents.find_process(sid) {
+            s.context_input(tokens, trigger);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -752,34 +784,5 @@ mod tests {
             drop(tx);
             assert_eq!(ends.next().await.map(|d| d.id), Err(EndsGap::Closed));
         });
-    }
-}
-
-impl hlid::host::Host for Front {
-    fn is_live(&self, sid: &str) -> bool {
-        self.mcp.is_live(sid)
-    }
-    fn session_socket<'a>(
-        &'a self,
-        sid: &'a str,
-        serve: hlid::host::Serve,
-    ) -> Boxed<'a, Result<PathBuf, Error>> {
-        Box::pin(self.mcp.gateway_socket(sid, move |listener, cancel| {
-            self.mcp.serve("gateway", serve(listener, cancel));
-        }))
-    }
-    fn tool_results_cleared<'a>(&'a self, sid: &'a str) -> Boxed<'a, ()> {
-        Box::pin(async move {
-            crate::workbench::tool_results_cleared(&self.mcp, sid).await;
-            // the session's turn core counts the clear cycles; a session with no process has none to count
-            if let Ok(s) = self.core.agents.find_process(sid) {
-                s.tool_results_cleared();
-            }
-        })
-    }
-    fn context_input(&self, sid: &str, tokens: u64, trigger: u32) {
-        if let Ok(s) = self.core.agents.find_process(sid) {
-            s.context_input(tokens, trigger);
-        }
     }
 }

@@ -13,6 +13,8 @@ pub type Serve = Box<dyn FnOnce(UnixListener, CancellationToken) -> Boxed<'stati
 
 /// What the gateway asks of the hub.
 pub trait Host: hattr::host::Base {
+    /// The gateway of this hub.
+    fn gate(&self) -> &crate::gateway::Gate;
     /// Whether the hub holds session SID.
     fn is_live(&self, sid: &str) -> bool;
     /// Session SID's `gateway.sock`: bound and handed to SERVE as a task of the session, the first time; its path every
@@ -29,6 +31,9 @@ pub trait Host: hattr::host::Base {
 }
 
 impl<H: Host + ?Sized> Host for Arc<H> {
+    fn gate(&self) -> &crate::gateway::Gate {
+        (**self).gate()
+    }
     fn is_live(&self, sid: &str) -> bool {
         (**self).is_live(sid)
     }

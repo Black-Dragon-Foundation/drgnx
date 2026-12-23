@@ -7,11 +7,48 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# The test-only surfaces that the hub's tests reach, and the recording of a run.
+test-hooks = ["eykt/test-hooks", "stjorn/test-hooks", "muninn/test-hooks", "norn/test-hooks", "urdr/test-hooks"]
+
 [dependencies]
-hattr = { path = "../hattr", version = "0.1.0" }  # the base of the port and its future (`host::Boxed`)
-runstav = { path = "../runstav", version = "0.1.0" }  # the wire's error
+hulda.workspace = true  # the secret types of a token and a key
+verk = { path = "../verk", version = "0.1.0" }  # the tool table: the tools whose results a clear keeps
+bifrost = { path = "../bifrost", version = "0.1.0" }  # the listeners and the forwarding
+muninn = { path = "../muninn", version = "0.1.0" }  # the vectors providers the gate answers
+stjorn = { path = "../stjorn", version = "0.1.0" }  # the nested budgets the gate admits `usd` by
+norn = { path = "../norn", version = "0.1.0" }  # work.db: the spend and a job's budget
+vitni = { path = "../vitni", version = "0.1.0" }  # runtime.db and its kv calls
+spegill = { path = "../spegill", version = "0.1.0" }  # recording and replaying a run
+stofn = { path = "../stofn", version = "0.1.0" }
+eykt = { path = "../eykt", version = "0.1.0" }  # the hub's clock
+hattr = { path = "../hattr", version = "0.1.0" }  # the base of the port, the settings' provider table
+urdr = { path = "../urdr", version = "0.1.0" }
+runstav = { path = "../runstav", version = "0.1.0" }
+draugr = { path = "../draugr", version = "0.1.0" }  # the end of a registration's owner
+annall.workspace = true
+villa.workspace = true
+saman.workspace = true
+secrecy.workspace = true  # the provider keys held in memory
+serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true  # the cancel token of a session
+tracing.workspace = true
+
+[dev-dependencies]
+libc.workspace = true
+stund = { path = "../stund", version = "0.1.0" }
+straumr = { path = "../straumr", version = "0.1.0" }  # the fake hub's bus
+eitri = { path = "../eitri", version = "0.1.0", features = ["test-support"] }
+eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }
+urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks", "test-support"] }
+norn = { path = "../norn", version = "0.1.0", features = ["test-hooks"] }  # `schema::make_file`
+saman = { workspace = true, features = ["test-util"] }
+hrafn-embed = { path = "../hrafn-embed", version = "0.1.0" }  # the models' fingerprints (embed_tests)
+hrafn = { path = "../hrafn", version = "0.1.0" }
+skuld = { path = "../skuld", version = "0.1.0" }  # the built mock server (embed_tests)
+tempfile.workspace = true
 
 [lints]
 workspace = true
