@@ -166,6 +166,97 @@ fn the_hooks_list_follows_the_mirror_rows() {
     })
 }
 
+/// A front in DIR with the graph store, its owners started, and the folders that it reads.
+fn hub_in(b: &saman::Blocking, dir: &Path) -> Arc<crate::front::Front> {
+    for sub in ["hub", "home", "config", "org/docs/plans/x"] {
+        eitri::fs::create_dir_all(b, dir.join(sub)).unwrap();
+    }
+    let front = Arc::new(crate::runner::effects::tests::graph_front_in(b, dir));
+    front.start_owners();
+    front
+}
+
+/// The deny file of DIR with TEXT, in force in FRONT.
+fn deny_file(b: &saman::Blocking, dir: &Path, front: &crate::front::Front, text: &str) {
+    let config = dir.join("config");
+    eitri::replace_file(b, &config.join(norn::deny::DENY_FILE), text.as_bytes()).unwrap();
+    let list = norn::deny::DenyList::load(b, &dir.join("home"), &config);
+    front.tools.graph().unwrap().deny.set(Arc::new(list));
+}
+
+/// How many live tasks hold the user's own words.
+async fn own_words(db: &norn::store::CoordDb) -> i64 {
+    db.read(|c| {
+        Ok(c.query_row(
+            "select count(*) from entity where kind = 'task' and retired_tx is null \
+             and body like '%my own words%'",
+            [],
+            |r| r.get(0),
+        )?)
+    })
+    .await
+    .unwrap()
+}
+
+/// The mirrors' task itself hears that another list is in force: an edit that waited reaches its record with no word of
+/// the OS and no other change of the hub.
+#[test]
+fn the_mirrors_task_hears_another_deny_list() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let front = hub_in(b, dir.path());
+            let dirs = crate::graph::StoreDirs {
+                home: dir.path().join("home"),
+                config: dir.path().join("config"),
+                hub: dir.path().join("hub"),
+            };
+            assert!(front.dirs.set(dirs).is_ok());
+            let db = front.writer.db.clone();
+            let org = dir.path().join("org");
+            let p = org.join("docs/plans/x/w.md");
+            eitri::fs::write(b, &p, PLAN).unwrap();
+            let (lane, one) = (front.records().lane(), std::slice::from_ref(&p));
+            let r = stjorn::records::adopt::adopt(lane, &db, &org, one, false, false);
+            assert!(r.await.unwrap().problems.is_empty());
+            // the edit comes before the task's watch, so the OS never tells of it
+            deny_file(b, dir.path(), &front, "{not json");
+            eitri::fs::write(b, &p, PLAN.replace("- [ ] x", "- [ ] x, my own words")).unwrap();
+
+            let out = Arc::new(crate::conn::Outbox::new(1));
+            front.editors.subscribe(1, out.clone());
+            let next_move = async || {
+                loop {
+                    let line = out.next().await.expect("the connection is open");
+                    out.written(line.len());
+                    if line.contains("mirror-state") {
+                        return;
+                    }
+                }
+            };
+            let user = async {
+                // the task's start looks at the mirror two times: from its row, then as the folder's watch begins
+                next_move().await;
+                next_move().await;
+                assert_eq!(own_words(&db).await, 0);
+                deny_file(b, dir.path(), &front, r#"{"version": 1, "entries": []}"#);
+                while own_words(&db).await == 0 {
+                    next_move().await;
+                }
+            };
+            let bound = std::time::Duration::from_secs(20);
+            tokio::select! {
+                () = run(front.clone()) => panic!("the mirrors' task ended"),
+                r = crate::clock::real_timeout(bound, user) => {
+                    assert!(r.is_ok(), "the task did not look at the mirror again");
+                }
+            }
+            front.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
 /// While the deny file has a problem every mirror waits.  Another list in force makes the mirrors' task look at each one:
 /// first its file (the newer bytes of a held mirror are taken, which a change of its records alone does not do), then its
 /// records; and what has no mirror yet, a decision made in that time, gets its file.
@@ -174,11 +265,7 @@ fn another_deny_list_in_force_looks_at_every_mirror() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            for sub in ["hub", "home", "config", "org/docs/plans/x"] {
-                eitri::fs::create_dir_all(b, dir.path().join(sub)).unwrap();
-            }
-            let front = Arc::new(crate::runner::effects::tests::graph_front_in(b, dir.path()));
-            front.start_owners();
+            let front = hub_in(b, dir.path());
             let (db, records) = (front.writer.db.clone(), front.records().clone());
             let org = dir.path().join("org");
             let (clean, held) = (
@@ -204,16 +291,11 @@ fn another_deny_list_in_force_looks_at_every_mirror() {
             let s = mirror::state(&db, &held).await.unwrap().unwrap();
             assert_eq!(s.reason(), Some("parse"), "{s:?}");
 
-            let deny = front.tools.graph().unwrap().deny.clone();
-            let mut lists = deny.changes();
-            let config = dir.path().join("config");
-            let load = |text: &str| {
-                let file = config.join(norn::deny::DENY_FILE);
-                eitri::replace_file(b, &file, text.as_bytes()).unwrap();
-                let list = norn::deny::DenyList::load(b, &dir.path().join("home"), &config);
-                deny.set(Arc::new(list));
-            };
-            load("{not json");
+            // the folder is watched before: a watch that begins looks at every mirror of its folder by itself
+            let mut watch = Watch::start().unwrap();
+            watch.follow(&worker).await;
+            let mut lists = front.tools.graph().unwrap().deny.changes();
+            deny_file(b, dir.path(), &front, "{not json");
             for p in [&clean, &held] {
                 eitri::fs::write(b, p, PLAN.replace("- [ ] x", "- [ ] x, my own words")).unwrap();
             }
@@ -237,26 +319,13 @@ fn another_deny_list_in_force_looks_at_every_mirror() {
             stjorn::records::pass(&*front).await;
             let decision = org.join("docs/decisions/org/0001-warm-targets.md");
             assert!(!eitri::fs::present_async(&decision).await);
-            let words = async || -> i64 {
-                db.read(|c| {
-                    Ok(c.query_row(
-                        "select count(*) from entity where kind = 'task' and retired_tx is null \
-                         and body like '%my own words%'",
-                        [],
-                        |r| r.get(0),
-                    )?)
-                })
-                .await
-                .unwrap()
-            };
-            assert_eq!(words().await, 0);
+            assert_eq!(own_words(&db).await, 0);
 
-            load(r#"{"version": 1, "entries": []}"#);
-            assert!(lists.has_changed().unwrap(), "the task is told");
             lists.mark_unchanged();
-            let mut watch = Watch::start().unwrap();
+            deny_file(b, dir.path(), &front, r#"{"version": 1, "entries": []}"#);
+            assert!(lists.has_changed().unwrap(), "the task is told");
             on_list(&*front, &worker, &mut watch).await;
-            assert_eq!(words().await, 2);
+            assert_eq!(own_words(&db).await, 2);
             for p in [&clean, &held] {
                 let s = mirror::state(&db, p).await.unwrap().unwrap();
                 assert_eq!(s.word(), "clean", "{s:?}");
