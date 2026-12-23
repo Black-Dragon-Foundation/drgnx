@@ -321,6 +321,61 @@ fn the_folder_of_a_given_back_attempt_moves_at_once_and_its_files_go_later() {
     .unwrap();
 }
 
+/// [D] A refusal with `output-busy` ends at the hub with the next end of an attempt here. When the last one ended between the
+/// choice and the refusal, no such end comes: the runner says after the refusal that nothing holds a folder. While another
+/// attempt lives, its end is the event, and the runner says nothing (or the job would come back at the speed of the link).
+#[test]
+fn a_busy_refusal_with_no_other_attempt_here_says_that_nothing_holds_a_folder() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _calls, _) = serve(b, d.path());
+        let (_, suite) = stages(forseti::OutputsMode::Keep);
+        hello(b, &mut s);
+        out.take();
+        let other = JobRef {
+            job: "j2".into(),
+            ..jr()
+        };
+        for r in [jr(), other.clone()] {
+            s.handle(
+                b,
+                Frame::Job {
+                    r,
+                    spec: Box::new(suite.clone()),
+                    priority: forseti::Priority::P3,
+                    expected: None,
+                    input_key: String::new(),
+                    head: None,
+                    est: Default::default(),
+                },
+            );
+        }
+        assert_eq!(s.live.len(), 2);
+        out.take();
+        let busy = || WaitReason::OutputBusy {
+            output: "target".into(),
+        };
+        let ends = |frames: &[Frame]| -> Vec<usize> {
+            frames
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| matches!(f, Frame::OutputsFree { folders } if folders.is_empty()))
+                .map(|(i, _)| i)
+                .collect()
+        };
+        assert!(s.give_back(&other, busy(), None) == Next::Go);
+        assert!(ends(&out.take()).is_empty(), "j1 lives: its end is said");
+        assert!(s.give_back(&jr(), busy(), None) == Next::Go);
+        let frames = out.take();
+        let refused = frames
+            .iter()
+            .position(|f| matches!(f, Frame::Refuse { .. }))
+            .expect("a refusal");
+        assert_eq!(ends(&frames), [refused + 1], "after the refusal, once");
+    })
+    .unwrap();
+}
+
 /// [D] A job waits for the build of its own tree, whose folder is free on record but still held by the build's `job-exec`.
 /// Nothing else happens on the runner: the end of that process alone says that the folder is free.
 #[test]

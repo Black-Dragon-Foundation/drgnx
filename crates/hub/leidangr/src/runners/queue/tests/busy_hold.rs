@@ -210,6 +210,38 @@ fn a_merge_refusal_ends_only_with_the_folder_it_names() {
     .unwrap();
 }
 
+// [D] pure: a refusal for a pool whose every folder a job holds names no folder: a folder that comes free ends it not, and
+// the runner's word that no attempt is left there (`outputs-free` with no folder) does, as an attempt's end does
+#[test]
+fn an_output_busy_refusal_ends_when_nothing_holds_a_folder_there() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            busy_refused(
+                &q,
+                &forseti::WaitReason::OutputBusy {
+                    output: "target".into(),
+                },
+            );
+            outputs_free(&q, &[2], 106);
+            pull_now(&q, "r1", 107);
+            assert_eq!(placed(&q, 107), None, "a folder of other jobs came free");
+            outputs_free(&q, &[], 108);
+            pull_now(&q, "r1", 109);
+            assert_eq!(
+                placed(&q, 109).as_deref(),
+                Some("r1"),
+                "nothing holds a folder"
+            );
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a job held for its share's folder stops at once when the user stops it, and the settle's end offers it to no
 // runner
 #[test]
