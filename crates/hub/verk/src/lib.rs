@@ -275,6 +275,19 @@ pub trait Hub: Send + Sync {
         Box::pin(async { None })
     }
 
+    /// The op OP of the workbench tool TOOL (`change`, `tx`) with ARGS, for the overlay of SESSION in the project at ROOT, the
+    /// folder the caller works in: the text for the agent, or the refusal's. The default (no hub): refused.
+    fn workbench(
+        &self,
+        _root: PathBuf,
+        _session: Option<String>,
+        _tool: String,
+        _op: String,
+        _args: serde_json::Value,
+    ) -> BoxFuture<'_, mimir::ToolResult> {
+        Box::pin(async { mimir::ToolResult::Err("the workbench is the hub's: none here".into()) })
+    }
+
     /// Whether only the manager writes the loop's records (`work.loop-records-need-manager`), read now. The default (no
     /// hub): no.
     fn loop_records_need_manager(&self) -> bool {
@@ -512,6 +525,8 @@ pub fn tools() -> Vec<Box<dyn mimir::Tool<Ctx>>> {
     all.extend(graph::tools());
     all.extend(settings::tools());
     all.extend(code::tools());
+    all.extend(change::tools());
+    all.extend(tx::tools());
     all
 }
 
@@ -637,6 +652,8 @@ pub fn session_tools(sets: ToolSets, role: norn::matrix::Role) -> Vec<Box<dyn mi
     all.extend(records::conflict_tools());
     all.extend(records::session_area_tools());
     all.extend(code::tools());
+    all.extend(change::tools());
+    all.extend(tx::tools());
     all
 }
 

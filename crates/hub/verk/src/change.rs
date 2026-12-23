@@ -6,6 +6,7 @@ use mimir::{ArgsError, BoxFuture, Tool, ToolResult};
 use serde_json::{Value, json};
 
 use super::Ctx;
+use super::code::{root_of, session_of};
 
 /// The ops of `change`, in the order the schema lists them.
 pub const OPS: [&str; 2] = ["edit", "patch"];
@@ -23,25 +24,77 @@ impl Tool<Ctx> for Change {
     }
 
     fn input_schema(&self) -> Value {
-        json!({})
+        json!({
+            "type": "object",
+            "properties": {
+                "op": {"type": "string", "enum": OPS},
+                "args": {
+                    "type": "object",
+                    "description": "edit: the changes (each: a handle, or path with start and end, or path with after, or path as a new file; and `new`). patch: `patch`, the text of a patch with context and no line numbers."
+                }
+            },
+            "required": ["op"],
+            "additionalProperties": false
+        })
     }
 
     fn check(&self, args: &Value) -> Result<(), ArgsError> {
         parts_of(args, &OPS).map(drop)
     }
 
-    fn call<'a>(&'a self, _ctx: &'a Ctx, _args: Value) -> BoxFuture<'a, ToolResult> {
-        Box::pin(async { ToolResult::Err("not made yet".into()) })
+    fn call<'a>(&'a self, ctx: &'a Ctx, args: Value) -> BoxFuture<'a, ToolResult> {
+        call_of(ctx, args, "change", &OPS)
     }
+}
+
+/// The call of a workbench tool TOOL with the ops OPS: the hub answers for the caller's overlay.
+pub(super) fn call_of<'a>(
+    ctx: &'a Ctx,
+    args: Value,
+    tool: &'static str,
+    ops: &'static [&'static str],
+) -> BoxFuture<'a, ToolResult> {
+    Box::pin(async move {
+        let (op, args) = match parts_of(&args, ops) {
+            Ok((op, args)) => (op.to_owned(), args),
+            Err(e) => return ToolResult::Err(e.to_string()),
+        };
+        let Some(root) = root_of(&ctx.1) else {
+            return ToolResult::Err(format!(
+                "{tool} is about the folder you work in, and this call has none"
+            ));
+        };
+        ctx.0
+            .hub()
+            .workbench(root, session_of(&ctx.1), tool.to_owned(), op, args)
+            .await
+    })
 }
 
 /// The op and the arguments of a call of a tool whose ops are OPS: the op is one of them, `args` is an object (none: an empty
 /// one), and no other key is there.
-pub(super) fn parts_of<'a>(_call: &'a Value, _ops: &[&str]) -> Result<(&'a str, Value), ArgsError> {
-    Err(ArgsError {
-        path: String::new(),
-        message: "not made yet".into(),
-    })
+pub(super) fn parts_of<'a>(call: &'a Value, ops: &[&str]) -> Result<(&'a str, Value), ArgsError> {
+    let err = |path: &str, message: String| ArgsError {
+        path: path.to_string(),
+        message,
+    };
+    let Some(obj) = call.as_object() else {
+        return Err(err("arguments", "an object with an `op`".into()));
+    };
+    if let Some(k) = obj.keys().find(|k| *k != "op" && *k != "args") {
+        return Err(err(k, "unknown key".into()));
+    }
+    let Some(op) = obj.get("op").and_then(Value::as_str) else {
+        return Err(err("op", format!("one of {}", ops.join(", "))));
+    };
+    if !ops.contains(&op) {
+        return Err(err("op", format!("one of {}", ops.join(", "))));
+    }
+    match obj.get("args") {
+        None | Some(Value::Null) => Ok((op, json!({}))),
+        Some(a) if a.is_object() => Ok((op, a.clone())),
+        Some(_) => Err(err("args", "an object".into())),
+    }
 }
 
 /// The `change` tool, for the list of every caller.

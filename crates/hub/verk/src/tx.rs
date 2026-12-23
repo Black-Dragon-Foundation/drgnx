@@ -23,15 +23,26 @@ impl Tool<Ctx> for Tx {
     }
 
     fn input_schema(&self) -> Value {
-        json!({})
+        json!({
+            "type": "object",
+            "properties": {
+                "op": {"type": "string", "enum": OPS},
+                "args": {
+                    "type": "object",
+                    "description": "commit: `token` (what check gave) and optional `message` (a git commit of the files)"
+                }
+            },
+            "required": ["op"],
+            "additionalProperties": false
+        })
     }
 
     fn check(&self, args: &Value) -> Result<(), ArgsError> {
         super::change::parts_of(args, &OPS).map(drop)
     }
 
-    fn call<'a>(&'a self, _ctx: &'a Ctx, _args: Value) -> BoxFuture<'a, ToolResult> {
-        Box::pin(async { ToolResult::Err("not made yet".into()) })
+    fn call<'a>(&'a self, ctx: &'a Ctx, args: Value) -> BoxFuture<'a, ToolResult> {
+        super::change::call_of(ctx, args, "tx", &OPS)
     }
 }
 
