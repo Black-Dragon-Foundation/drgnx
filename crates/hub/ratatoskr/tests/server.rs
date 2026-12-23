@@ -975,7 +975,7 @@ fn every_owner_the_hub_starts_ends_with_the_hub() {
             "idle:run",
             "control:publish",
             "server:backup-copy",
-            "server:embed-round",
+            "server:embed-step",
             "hub-control",
             "terminals",
             "stall-watchdog",

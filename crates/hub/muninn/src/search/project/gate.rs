@@ -7,7 +7,8 @@
 //!   period is for passes nobody waits for. `index.lock` held means git is writing: the last pass answers, and the lag
 //!   says so. With no proof (no watcher, a lost one, a cookie that did not come back) the listing is diffed, as for a
 //!   project with no watches. The passes are waited for within [`Project::set_gate_wait`] too (they queue behind tier 1's
-//!   other work, as after a hub start): past it the answer is of the stored rows and says `BasePass`.
+//!   other work, as after a hub start): past it the answer is of the stored rows and says `BasePass`. After the passes the
+//!   store is asked once more what waits: a file that changed under its pass is named with the same reason.
 //! - **A worktree** is checked against its stamp (`tree.head`, `tree.index_stat`) and the proof. A seeding tree is seeded,
 //!   a stale or unwatched one is re-diffed, a live and watched one with an unchanged stamp and a proof is left. The gate
 //!   waits for the tree's jobs within [`Project::set_gate_wait`] (2 s by default): a seed that has not ended leaves the
@@ -92,6 +93,23 @@ impl Project {
         // one lag of each reason: a failed tick and a failed diff are one lag of the base's pass
         lags.dedup_by(|a, b| a.why == b.why && a.files.is_empty() && b.files.is_empty());
         let owed = inner.store.owed_paths().await?;
+        // what still waits after the gate's passes: a file that changed under its pass, a change that came meanwhile. A file
+        // whose parse is owed has its own lag below
+        if !lags
+            .iter()
+            .any(|l| matches!(l.why, LagWhy::GitLocked | LagWhy::BasePass))
+        {
+            match hrafn::state::due(&inner.store, now_ms(), &NOW, false).await? {
+                Some(Due::All(_)) => lags.push(Lagging::of(LagWhy::BasePass)),
+                Some(Due::Files(mut files)) => {
+                    files.retain(|f| !owed.contains(f));
+                    if !files.is_empty() {
+                        lags.push(Lagging::with_files(LagWhy::BasePass, files));
+                    }
+                }
+                None => {}
+            }
+        }
         // tier 1 is behind when the gate could not bring the base up (git's lock, a failed or unfinished pass) or a save
         // is owed; with the store thread saying its disk is saturated, the answer says that is why
         let behind = !owed.is_empty()
@@ -149,14 +167,21 @@ impl Project {
     /// One listing of the base, diffed against the store.
     async fn diff_pass_once(&self) -> Result<Option<Refresh>, ProjectError> {
         let inner = self.inner.clone();
+        let ticket = hrafn::state::ticket(&inner.store).await?;
         let listed = clock::blocking(move |b| inner.list(b))
             .await
             .map_err(io::Error::other)??;
         let d = hrafn::fresh::diff(&self.inner.store, &listed, DIFF_LIMIT).await?;
-        if d.is_empty() && !hrafn::index::langs_stale(&self.inner.store).await? {
+        // a mark that is older than this listing goes with a pass, also when nothing differs any more: with no watcher
+        // nothing else runs that pass, and the mark would be a lag of every answer
+        let waiting = hrafn::state::due(&self.inner.store, now_ms(), &NOW, false).await?;
+        if d.is_empty()
+            && waiting.is_none()
+            && !hrafn::index::langs_stale(&self.inner.store).await?
+        {
             return Ok(None);
         }
-        Ok(Some(self.refresh_as(None, Some(listed)).await?))
+        Ok(Some(self.refresh_as(None, Some((ticket, listed))).await?))
     }
 }
 
@@ -230,7 +255,7 @@ impl Inner {
         let rows = self.store.trees().await?;
         let row = rows.iter().find(|r| r.id == t);
         let state = row.map_or(hrafn::TreeState::Seeding(hrafn::SeedWhy::New), |r| r.state);
-        let watched = self.live(t, |l| l.watched);
+        let (watched, failed) = self.live(t, |l| (l.watched, l.failed));
         match state {
             hrafn::TreeState::Seeding(_) => {
                 self.start(t, Job::Seed);
@@ -242,7 +267,7 @@ impl Inner {
                     .await
                     .map_err(io::Error::other)?;
                 let same = row.is_some_and(|r| r.head == stamp.head && r.index_stat == stamp.index);
-                if !proved || !same {
+                if !proved || !same || failed {
                     self.start(t, Job::Check);
                 }
             }
@@ -253,8 +278,8 @@ impl Inner {
                 self.start(t, Job::Check);
             }
         }
-        // the answer says "checking" unless the tree was seen idle; we stopped waiting is not "idle"
-        let ended = matches!(self.wait_idle(t).await, Ok(true));
+        // the answer says "checking" unless the tree was seen idle with no failed job; we stopped waiting is not "idle"
+        let ended = matches!(self.wait_idle(t).await, Ok(true)) && !self.live(t, |l| l.failed);
         let row = self.store.trees().await?.into_iter().find(|r| r.id == t);
         let state = row.as_ref().map_or(state, |r| r.state);
         let mut lags = base.lags;
@@ -263,7 +288,7 @@ impl Inner {
                 hrafn::SeedWhy::BaseMoved => LagWhy::SeedBaseMoved,
                 hrafn::SeedWhy::New | hrafn::SeedWhy::Again => LagWhy::Seeding,
             }));
-        } else if !ended {
+        } else if !ended || matches!(state, hrafn::TreeState::Stale(_)) {
             lags.push(Lagging::of(LagWhy::Checking));
         }
         Ok((

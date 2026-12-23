@@ -14,7 +14,7 @@ use crate::chunk::{
 use crate::files::Listed;
 use crate::memo;
 use crate::snapshot::{Applied, Change, Content, content_ids};
-use crate::state::{Cause, IndexState, Pass};
+use crate::state::{Cause, Pass};
 use crate::store::{ChunkIn, CodeStore, FileRow, KeyKind, RefIn, StoreError, SymbolIn, path_text};
 use crate::tree::View;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -348,6 +348,7 @@ pub async fn refresh(
         head: None,
         at: now_secs().saturating_mul(1000),
         mark: u64::MAX,
+        served: crate::state::ticket(store).await?,
     };
     crate::state::apply(store, Ok(listed.to_vec()), read, caches, &pass).await
 }
@@ -409,13 +410,12 @@ async fn refresh_files(
     // the pass parses with one set, and stamps its rows with that set's stamp
     let set = store.parsers().current();
     let stamp = set.stamp().to_owned();
-    let since = pass.at;
     // the pass is `Building` from its first transaction on: a kill from here on resumes it at the next open
     store
-        .apply(vec![Change::IndexState(IndexState::Building { since })])
+        .apply(vec![Change::BeginPass(pass.clone())])
         .await?
         .outcomes()?;
-    let (known, flags, chunker, parse, langs, (dirty, served)) = store
+    let (known, flags, chunker, parse, langs, dirty) = store
         .handle()
         .read(move |c| {
             Ok((
@@ -620,7 +620,7 @@ async fn refresh_files(
             value: h,
         });
     }
-    last.push(Change::EndPass { served, pass: p });
+    last.push(Change::EndPass(p));
     store.apply(last).await?.outcomes()?;
     for cache in caches {
         let n: i64 = store

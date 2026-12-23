@@ -474,6 +474,53 @@ fn a_list_that_cannot_be_read_shows_no_file_that_it_named() {
     .unwrap();
 }
 
+/// Pattern C. The list's file goes away while its project is open, as when an editor removes it and writes it new: nothing
+/// that it named is shown, and the error says how to go on. The search works again when a file is there, also an empty list,
+/// which keeps nothing out.
+#[test]
+fn a_list_that_goes_away_shows_no_file_that_it_named() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root);
+        let named = proj.join("den/burrow.rs");
+        deny(b, &root, "file", &named);
+        let (hub, c) = ready(b, &root);
+        let mut asks = Asks::new(c);
+        asks.indexed(&proj, "wombat_rest");
+
+        eitri::fs::remove_file(b, list_file(&root)).unwrap();
+        asks.reload();
+        assert_eq!(asks.shown_by(&proj, "den/burrow.rs", "quokka_dig"), NONE);
+        let a = asks.call(
+            "search/symbols",
+            json!({"root": proj, "name": "quokka_dig"}),
+        );
+        let said = a["error"]["message"].as_str().unwrap_or_default();
+        for word in [
+            "it had 1 entry",
+            "empty list",
+            "start the hub again",
+            "bypass-deny",
+        ] {
+            assert!(said.contains(word), "{word}: {a}");
+        }
+        assert!(!said.contains("burrow"), "{a}");
+
+        // no reload is asked for: the hub hears of the new file itself
+        deny(b, &root, "file", &named);
+        asks.indexed(&proj, "wombat_rest");
+        assert_eq!(asks.shown_by(&proj, "den/burrow.rs", "quokka_dig"), NONE);
+
+        eitri::fs::remove_file(b, list_file(&root)).unwrap();
+        asks.reload();
+        deny_all(b, &root, &[]);
+        asks.indexed(&proj, "quokka_dig");
+        assert_eq!(asks.shown_by(&proj, "den/burrow.rs", "quokka_dig"), EVERY);
+        hub.end(b);
+    })
+    .unwrap();
+}
+
 /// Pattern C. The user lets the search go on past a problem of the list: the good entries hold, or the last list without a
 /// problem when none can be read, and each answer that shows files says it. It is for the problem that the user saw: a change
 /// of the file ends it, and the old mark starts nothing. When the list is right, what it names is not in the first answer.
