@@ -326,6 +326,8 @@ fn queue_with_r1(
         },
     );
     q.adopt_on_owner("xbusy", Priority::P1, now());
+    // this machine takes light jobs only, but while its heavy mode is on: the rows may place a heavy job here
+    q.local.set_heavy_until(Some(now() + 3600));
     let (channels, child) = serve(b, "r1", root, prefix, hub);
     let session = Session::start(
         "r1",
@@ -473,12 +475,18 @@ mod health {
                 assert_eq!(r1.strikes, 2);
                 q.release_on_owner("xbusy");
                 q.submit_on_owner(heavy_job("xgood", Some(&img)), now());
+                // placed, or still waiting after many looks: the row then says why it waits
+                let mut looks = 0;
                 let row = drive(
                     &q,
                     &mut events,
                     &mut outcomes,
                     "the next job placed",
-                    |q, _| q.row_on_owner("xgood").filter(|r| r.machine.is_some()),
+                    |q, _| {
+                        looks += 1;
+                        q.row_on_owner("xgood")
+                            .filter(|r| r.machine.is_some() || looks > 1000)
+                    },
                 )
                 .await;
                 assert_eq!(row.machine.as_deref(), Some("local"), "{row:?}");
@@ -536,7 +544,12 @@ mod health {
                 )
                 .await;
                 let state = r1.state.text();
-                assert!(state.contains("clock is -5.0 s off the hub's"), "{state}");
+                // the reading has the link's own error in it, so it is about 5 s
+                let off = state
+                    .split_once("clock is ")
+                    .and_then(|(_, t)| t.split_once(" s off the hub's"))
+                    .and_then(|(n, _)| n.parse::<f64>().ok());
+                assert!(off.is_some_and(|s| (-5.5..=-4.5).contains(&s)), "{state}");
                 assert_eq!(r1.strikes, 0, "{r1:?}");
             })
         })

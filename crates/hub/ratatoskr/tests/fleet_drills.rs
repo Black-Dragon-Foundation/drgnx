@@ -1264,12 +1264,12 @@ mod drill {
         .unwrap()
     }
 
-    /// [C] §4.8 on a real runner: two idle build dirs past their age in the runner's register, reported at hello. On
+    /// [C] §4.8 on a real runner: two idle mirrors past their `max-age` in the runner's register, reported at hello. On
     /// the user's `reclaim` the hub orders the one not pinned removed; the runner re-checks it, removes it and answers,
     /// and it leaves the hub's register. The one the user pinned stays, and so does a folder the register doesn't hold.
     #[test]
     #[ignore = "fleet"]
-    fn fleet_guard_evicts_an_idle_build_dir_on_order() {
+    fn fleet_guard_evicts_an_idle_mirror_on_order() {
         if !row_in_own_home!() {
             return;
         }
@@ -1277,7 +1277,7 @@ mod drill {
             let mut d = Drill::new(b, "guard", "r1", "dedicated");
             let item = |sid: &str| {
                 format!(
-                    r#"{{"item": {{"id": "build:{sid}", "kind": "build-dir", "owner": "p", "machine": "", "bytes": 1000000, "last_used": 1, "created": 1, "name": null, "budget_bytes": null, "trust": "Private"}}, "rel": "slots-target/{sid}", "measured": 0}}"#
+                    r#"{{"item": {{"id": "mirror:{sid}", "kind": "mirror", "owner": "p", "machine": "", "bytes": 1000000, "last_used": 1, "created": 1, "name": null, "budget_bytes": null, "trust": "Private"}}, "rel": "git/{sid}", "measured": 0}}"#
                 )
             };
             let reg = format!(
@@ -1289,8 +1289,8 @@ mod drill {
                 b,
                 "r1",
                 &format!(
-                    "mkdir -p {r}/slots-target/sx {r}/slots-target/sy {r}/stray && echo x > {r}/slots-target/sx/f \
-                     && echo y > {r}/slots-target/sy/f && printf %s '{reg}' > {r}/register.json",
+                    "mkdir -p {r}/git/sx {r}/git/sy {r}/stray && echo x > {r}/git/sx/f \
+                     && echo y > {r}/git/sy/f && printf %s '{reg}' > {r}/register.json",
                     r = d.root
                 ),
             );
@@ -1302,7 +1302,7 @@ mod drill {
                     .map(|_| ())
             })
             .await;
-            d.q.disk_pin_on_owner("r1", "build:sy", true).unwrap();
+            d.q.disk_pin_on_owner("r1", "mirror:sy", true).unwrap();
             let mut rx = d.q.disk_reclaim_on_owner("r1", false).unwrap();
             // the answer is a frame of the link, and the row feeds the link's frames to the queue
             let plan = d
@@ -1313,18 +1313,18 @@ mod drill {
                 .await;
             assert_eq!(
                 plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
-                vec!["build:sx"]
+                vec!["mirror:sx"]
             );
-            d.drive("build:sx evicted", |q, _, _| {
+            d.drive("mirror:sx evicted", |q, _, _| {
                 let v = q.disk_view_on_owner(Some("r1"), 0);
-                (!v[0].items.iter().any(|(i, _)| i.id == "build:sx")).then_some(())
+                (!v[0].items.iter().any(|(i, _)| i.id == "mirror:sx")).then_some(())
             })
             .await;
             let left = sh(
                 b,
                 "r1",
                 &format!(
-                    "ls {r}/slots-target; test -d {r}/stray && echo stray",
+                    "ls {r}/git; test -d {r}/stray && echo stray",
                     r = d.root
                 ),
             );
@@ -2203,12 +2203,13 @@ mod artifact_rows {
     }).unwrap();
     }
 
-    /// [C] A job whose image digest the project's allow-list lacks waits with the command that allows it, and no build of
-    /// the image is entered; once the user allows it the runner pulls by that digest (here the registry is a name that does
-    /// not resolve, so the pull fails and the consumer ends as infra naming the artifact).
+    /// [C] A job whose image digest the project's allow-list lacks may run on no machine: it ends at once as infra, with
+    /// the command that allows the digest, and no build of the image is entered. Once the user allows it, the next job's
+    /// image is pulled by that digest on the runner (here the registry is a name that does not resolve, so the pull fails
+    /// and the job ends as infra naming the artifact).
     #[test]
     #[ignore = "fleet"]
-    fn an_image_digest_waits_not_allowed_until_the_user_allows_it() {
+    fn an_image_digest_is_pulled_only_once_the_user_allows_it() {
         if !row_in_own_home!() {
             return;
         }
@@ -2218,10 +2219,14 @@ mod artifact_rows {
                 d.link().await;
                 let digest = format!("sha256:{}", "d".repeat(64));
                 let k = key('4');
-                let mut spec = d.job("xbuild", "true", &[]).spec;
-                spec.derived.build = Some(image_build(&k, Some(&digest)));
-                let mut c = d.job("xal1", "true", &[]);
-                c.spec.artifacts = vec![uses("ci", "image", "image", &k, spec)].into();
+                let consumer = |d: &Drill, id: &str| {
+                    let mut spec = d.job("xbuild", "true", &[]).spec;
+                    spec.derived.build = Some(image_build(&k, Some(&digest)));
+                    let mut c = d.job(id, "true", &[]);
+                    c.spec.artifacts = vec![uses("ci", "image", "image", &k, spec)].into();
+                    c
+                };
+                let c = consumer(&d, "xal1");
                 let project = c.spec.project.clone();
                 d.submit(c);
                 // the image would be made on r1, the one runner
@@ -2231,19 +2236,24 @@ mod artifact_rows {
                     forseti::artifact::variant_of("image", Role::Author),
                     "r1",
                 );
-                let why = d
-                    .drive("the job waits for the digest's allow", |q, _, _| {
-                        q.row_on_owner("xal1")
-                            .and_then(|r| r.waiting)
-                            .filter(|w| w.contains("jobs allow p image"))
-                    })
-                    .await;
-                assert!(why.contains(&digest), "{why}");
-                assert!(d.q.row_on_owner(&build).is_none(), "no build is entered");
+                let (_, refused) = d.done("xal1").await;
+                let why = refused["verdict"]["Infra"].as_str().unwrap_or_default();
+                let command = format!("ratatoskr jobs allow p image {digest}");
+                assert!(why.contains(&command), "{refused}");
+                assert!(
+                    d.q.job_on_owner(&build).is_none(),
+                    "a build is entered for a digest that is not allowed"
+                );
                 d.q.set_allow_on_owner(&"p".into(), "image", &digest, true)
                     .unwrap();
-                let (_, result) = d.done("xal1").await;
-                assert!(result["verdict"].get("Infra").is_some(), "{result}");
+                let again = consumer(&d, "xal2");
+                d.submit(again);
+                let (_, result) = d.done("xal2").await;
+                let why = result["verdict"]["Infra"].as_str().unwrap_or_default();
+                assert!(
+                    !why.is_empty() && !why.contains(&command),
+                    "the pull fails, not the allow: {result}"
+                );
                 d.end(b).await;
             })
         })

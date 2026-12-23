@@ -744,6 +744,24 @@ mod pool_rows {
         s
     }
 
+    /// S with the ids of the lock files that its outputs are reused by, from the tree it is frozen from, as the hub's plan
+    /// of a stage fills them.
+    fn with_locks(b: &saman::Blocking, mut s: Submit) -> Submit {
+        let frozen = s.inputs.as_ref().expect("a pooled job has a tree");
+        let files = ratatoskr::runners::frozen::FrozenFiles::new(b, frozen).unwrap();
+        let listing: Vec<(String, String)> = files
+            .files()
+            .iter()
+            .map(|f| (f.path.clone(), f.blob.clone()))
+            .collect();
+        s.spec.derived.lock_blobs = forseti::outputs::lock_blobs(&s.spec.derived.outputs, &listing);
+        assert!(
+            !s.spec.derived.lock_blobs.is_empty(),
+            "the tree has the lock file"
+        );
+        s
+    }
+
     /// Submits S and waits for its result: the verdict.
     async fn run(
         b: &saman::Blocking,
@@ -896,6 +914,7 @@ mod pool_rows {
                 p.commit(b, "lock.txt", "v1\n");
                 let install = "[ ! -e $OUT/installed ] && echo yes > $OUT/installed";
                 let first = pooled("xpl3a", install, p.freeze(b, false), &img, "/src/a", lock());
+                let first = with_locks(b, first);
                 assert_eq!(run(b, &q, &mut events, &mut outcomes, first).await, "Pass");
                 // the same lock (another file changed): nothing to install, the folder is reused
                 p.commit(b, "other.txt", "x\n");
@@ -907,10 +926,12 @@ mod pool_rows {
                     "/src/b",
                     lock(),
                 );
+                let same = with_locks(b, same);
                 assert_eq!(run(b, &q, &mut events, &mut outcomes, same).await, "Pass");
                 // a changed lock: a folder of its own, empty
                 p.commit(b, "lock.txt", "v2\n");
                 let other = pooled("xpl3c", install, p.freeze(b, false), &img, "/src/c", lock());
+                let other = with_locks(b, other);
                 assert_eq!(run(b, &q, &mut events, &mut outcomes, other).await, "Pass");
             })
         })
