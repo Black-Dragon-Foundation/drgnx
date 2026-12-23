@@ -24,7 +24,6 @@
 
 pub mod own;
 
-use leidangr::runners::queue::Queue;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -86,8 +85,19 @@ fn accept_text() -> String {
 
 // ---- the sources the hub gives once it has them ----
 
+/// What the dump asks the runners queue. Each answer comes from atomics or a lock of its own, never from the queue's owner
+/// thread, so it comes while that thread is stuck.
+pub trait QueueDump: Send + Sync {
+    /// What the owner thread does now, and its mailbox.
+    fn owner_report(&self) -> saman::owner::ReportNow;
+    /// The message the owner thread has in hand, and the kinds of message it spent most time on.
+    fn owner_kinds(&self) -> String;
+    /// The last frames the queue was given, oldest first: text without bytes, and never a key.
+    fn recent_frames(&self) -> Vec<String>;
+}
+
 /// The runners queue, once the hub's runner is open.
-type QueueSource = Arc<dyn Fn() -> Option<Arc<Queue>> + Send + Sync>;
+type QueueSource = Arc<dyn Fn() -> Option<Arc<dyn QueueDump>> + Send + Sync>;
 
 static QUEUE: OnceLock<QueueSource> = OnceLock::new();
 static RUNTIME: OnceLock<saman::Handle> = OnceLock::new();
@@ -100,7 +110,7 @@ pub fn set_queue(source: QueueSource) {
     }
 }
 
-fn queue() -> Option<Arc<Queue>> {
+fn queue() -> Option<Arc<dyn QueueDump>> {
     QUEUE.get().and_then(|f| f())
 }
 
@@ -424,14 +434,15 @@ pub fn render(b2: &saman::Blocking, header: &str, parts: &[Part], wait: Duration
     out
 }
 
-/// The dump made now into DIR, as `stacks-<unix ms>.txt`: its path.
+/// The dump of build COMMIT made now into DIR, as `stacks-<unix ms>.txt`: its path.
 pub fn dump_to(
     b: &saman::Blocking,
     dir: &Path,
+    commit: &str,
     parts: &[Part],
     wait: Duration,
 ) -> villa::Result<PathBuf> {
-    dump_at(b, dir, wall_ms(), parts, wait)
+    dump_at(b, dir, commit, wall_ms(), parts, wait)
 }
 
 /// The path of the dump made at unix time NOW (ms) in DIR.
@@ -443,14 +454,14 @@ fn dump_path(dir: &Path, now: u64) -> PathBuf {
 fn dump_at(
     b: &saman::Blocking,
     dir: &Path,
+    commit: &str,
     now: u64,
     parts: &[Part],
     wait: Duration,
 ) -> villa::Result<PathBuf> {
     let header = format!(
-        "ratatoskr stacks dump: pid {}, build {}, unix ms {now}",
-        std::process::id(),
-        crate::version::commit()
+        "ratatoskr stacks dump: pid {}, build {commit}, unix ms {now}",
+        std::process::id()
     );
     let text = render(b, &header, parts, wait);
     let path = dump_path(dir, now);
@@ -565,8 +576,8 @@ fn pipe() -> std::io::Result<(i32, i32)> {
 }
 
 /// The hub's dump: the signal caught, and the thread that writes into DIR started. Call once, early (before the runtime
-/// has anything to stall): RUNTIME is the hub's runtime, for the task dump.
-pub fn install(dir: PathBuf, runtime: saman::Handle) -> villa::Result<()> {
+/// has anything to stall): RUNTIME is the hub's runtime, for the task dump; COMMIT is the hub's build, for the header.
+pub fn install(dir: PathBuf, runtime: saman::Handle, commit: &'static str) -> villa::Result<()> {
     if RUNTIME.set(runtime).is_err() {
         tracing::debug!("stacks: the runtime was already set");
     }
@@ -607,7 +618,7 @@ pub fn install(dir: PathBuf, runtime: saman::Handle) -> villa::Result<()> {
                 asked => asked,
             };
             THIS_DUMP_IS_USERS.store(USER_ASKED.swap(false, Ordering::AcqRel), Ordering::Relaxed);
-            let made = dump_at(b, &dir, at, &parts(), PART_WAIT);
+            let made = dump_at(b, &dir, commit, at, &parts(), PART_WAIT);
             THIS_DUMP_IS_USERS.store(true, Ordering::Relaxed);
             match made {
                 Ok(path) => tracing::warn!("stacks dump written: {}", path.display()),

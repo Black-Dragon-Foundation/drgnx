@@ -38,10 +38,18 @@ fn the_dump_is_one_file_with_every_part_and_no_secret() {
         let held = hulda::Secret::new("sk-held-in-the-hub-0123456789".to_string());
         let dir = tempfile::tempdir().unwrap();
         let _serving = accepted();
-        let path = dump_to(b, dir.path(), &parts(), Duration::from_secs(5)).unwrap();
+        let path = dump_to(
+            b,
+            dir.path(),
+            "test-build",
+            &parts(),
+            Duration::from_secs(5),
+        )
+        .unwrap();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         assert!(name.starts_with(PREFIX) && name.ends_with(SUFFIX), "{name}");
         let text = eitri::fs::read_to_string(b, &path).unwrap();
+        assert!(text.contains(", build test-build, "), "{text}");
         for title in [
             "threads",
             "accept loop",
@@ -251,7 +259,7 @@ fn a_signal_makes_a_dump_on_a_thread_of_its_own() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let rt = saman::Executor::tuned(1, |_| {}).unwrap();
-        install(dir.path().to_path_buf(), rt.handle()).unwrap();
+        install(dir.path().to_path_buf(), rt.handle(), "test-build").unwrap();
         // SAFETY: kill(2) of this process with the signal the handler is installed for.
         assert_eq!(unsafe { libc::kill(libc::getpid(), SIGNAL) }, 0);
         // the dump's own thread writes it; nothing announces it

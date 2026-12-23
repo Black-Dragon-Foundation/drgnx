@@ -276,7 +276,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the socket (a hub that stops answering is why it exists); a hub without it still serves
     match saman::Handle::current() {
         Ok(handle) => {
-            if let Err(e) = crate::stacks::install(log_dir.clone(), handle) {
+            let commit = crate::version::commit();
+            if let Err(e) = crate::stacks::install(log_dir.clone(), handle, commit) {
                 tracing::warn!("`debug stacks` is off: {e}");
             }
         }
@@ -539,7 +540,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     {
         let weak = Arc::downgrade(&front);
         crate::stacks::set_queue(Arc::new(move || {
-            weak.upgrade().and_then(|f| f.core.exec.queue())
+            let queue = weak.upgrade()?.core.exec.queue()?;
+            Some(Arc::new(DumpedQueue(queue)))
         }));
     }
     // `debug stacks` names the reads that hold their snapshot too long, from the front's facts
@@ -1143,6 +1145,23 @@ pub fn harden() -> villa::Result<()> {
         tracing::warn!("{why}: provider keys are refused");
     }
     r
+}
+
+/// The runners queue as the dump of `debug stacks` reads it.
+struct DumpedQueue(Arc<leidangr::runners::queue::Queue>);
+
+impl crate::stacks::QueueDump for DumpedQueue {
+    fn owner_report(&self) -> saman::owner::ReportNow {
+        self.0.owner_report()
+    }
+
+    fn owner_kinds(&self) -> String {
+        self.0.owner_kinds()
+    }
+
+    fn recent_frames(&self) -> Vec<String> {
+        self.0.recent_frames()
+    }
 }
 
 /// One round of `control:publish`: the queue's depth and the session count go to `status`. A locked session table keeps
@@ -2061,6 +2080,61 @@ mod tests {
             assert!(ends.iter().all(|(_, e)| e.is_clean()), "{ends:?}");
             assert_eq!(Arc::strong_count(&held), 1, "the task is gone");
         })
+    }
+
+    /// The dump knows the runners queue through its port only: what a real queue's owner does, and the frames the queue
+    /// was given, are in the dump's file.
+    #[test]
+    fn the_dump_reads_the_queue_through_its_port() {
+        use leidangr::runners::link::LinkEvent;
+        use leidangr::runners::local::{Admission, LocalRunner};
+        use leidangr::runners::queue::{Queue, QueueCfg};
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let (queue, _events) = Queue::for_test(
+                b,
+                QueueCfg {
+                    hub_id: "hub".into(),
+                    exec_root: dir.path().join("exec"),
+                    local: LocalRunner::new(b, Admission::Fixed(1), dir.path()),
+                    store: dir.path().join("jobs.db"),
+                    disks: urdr::disk::Disks::default(),
+                },
+            );
+            saman::block_on_current(async {
+                queue
+                    .restore_owned(Default::default(), Default::default())
+                    .await
+                    .unwrap();
+            });
+            queue.on_link(
+                LinkEvent::Frame {
+                    runner: "r1".into(),
+                    link: 1,
+                    frame: sleipnir::proto::Frame::ItemFree {
+                        item: "import:for-the-dump".into(),
+                    },
+                },
+                100,
+            );
+            let source = (*queue).clone();
+            crate::stacks::set_queue(Arc::new(move || {
+                Some(Arc::new(DumpedQueue(source.clone())))
+            }));
+            let path = crate::stacks::dump_to(
+                b,
+                dir.path(),
+                "test-build",
+                &crate::stacks::parts(),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            let text = eitri::fs::read_to_string(b, &path).unwrap();
+            assert!(text.contains("messages waiting: 0"), "{text}");
+            assert!(text.contains("in hand: "), "{text}");
+            assert!(text.contains("import:for-the-dump"), "{text}");
+        })
+        .unwrap();
     }
 
     #[test]
