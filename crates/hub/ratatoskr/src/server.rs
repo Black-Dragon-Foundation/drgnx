@@ -24,9 +24,8 @@
 
 use crate::cli::{AgentSocket, ServeArgs, Supervisor};
 use crate::conn;
-use crate::control;
 use crate::coord;
-use crate::front::Front;
+use crate::front::{DumpedQueue, Front};
 use crate::gateway;
 use crate::hello::Socket;
 use crate::idle;
@@ -224,8 +223,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     );
     // the control plane: its own thread and socket, started right after the lock so a hub that stalls while it starts is
     // watched too (docs/develop/hub.md, "The control plane")
-    let stop = Arc::new(crate::control::Stop::new());
-    let published = crate::control::Published::new(crate::version::commit());
+    let stop = Arc::new(vaka::control::Stop::new());
+    let published = vaka::control::Published::new(crate::version::commit());
     let launchd = args.supervisor == Supervisor::Launchd;
     let control = {
         let (at, dir, st, p) = (
@@ -234,7 +233,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             stop.clone(),
             published.clone(),
         );
-        match step(move |b| crate::control::start(b, &at, &dir, st, p, launchd)).await {
+        match step(move |b| vaka::control::start(b, &at, &dir, st, p, launchd)).await {
             Ok(c) => c,
             Err(e) => {
                 tracing::error!("cannot start: the control socket: {e}");
@@ -277,7 +276,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     match saman::Handle::current() {
         Ok(handle) => {
             let commit = crate::version::commit();
-            if let Err(e) = crate::stacks::install(log_dir.clone(), handle, commit) {
+            if let Err(e) = vaka::stacks::install(log_dir.clone(), handle, commit) {
                 tracing::warn!("`debug stacks` is off: {e}");
             }
         }
@@ -493,7 +492,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     );
     // the forced end drains the same threads: its one list is the tree's
     for (name, stopper) in tree.take_forced() {
-        control.add_drain(control::Drain { name, stopper });
+        control.add_drain(vaka::control::Drain { name, stopper });
     }
     let front = Arc::new(
         Front::with_graph(
@@ -539,7 +538,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // `debug stacks` reads the runners queue from here on (once the runner is open; a dump before says so)
     {
         let weak = Arc::downgrade(&front);
-        crate::stacks::set_queue(Arc::new(move || {
+        vaka::stacks::set_queue(Arc::new(move || {
             let queue = weak.upgrade()?.core.exec.queue()?;
             Some(Arc::new(DumpedQueue(queue)))
         }));
@@ -547,7 +546,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // `debug stacks` names the reads that hold their snapshot too long, from the front's facts
     {
         let weak = Arc::downgrade(&front);
-        crate::stacks::set_readers(Arc::new(move || {
+        vaka::stacks::set_readers(Arc::new(move || {
             weak.upgrade()
                 .map(|f| f.held_readers_status())
                 .unwrap_or_default()
@@ -984,7 +983,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
                 Ok((stream, _)) => {
                     crate::stall::spawn(
                         "conn",
-                        crate::stacks::counted(conn::serve(stream, front.clone(), Socket::Main)),
+                        vaka::stacks::counted(conn::serve(stream, front.clone(), Socket::Main)),
                     );
                 }
                 Err(e) => {
@@ -1147,26 +1146,9 @@ pub fn harden() -> villa::Result<()> {
     r
 }
 
-/// The runners queue as the dump of `debug stacks` reads it.
-struct DumpedQueue(Arc<leidangr::runners::queue::Queue>);
-
-impl crate::stacks::QueueDump for DumpedQueue {
-    fn owner_report(&self) -> saman::owner::ReportNow {
-        self.0.owner_report()
-    }
-
-    fn owner_kinds(&self) -> String {
-        self.0.owner_kinds()
-    }
-
-    fn recent_frames(&self) -> Vec<String> {
-        self.0.recent_frames()
-    }
-}
-
 /// One round of `control:publish`: the queue's depth and the session count go to `status`. A locked session table keeps
 /// the last count in SESSIONS: this runtime worker never waits for the lock's holder.
-pub(crate) fn publish_once(f: &Front, p: &crate::control::Published, sessions: &mut usize) {
+pub(crate) fn publish_once(f: &Front, p: &vaka::control::Published, sessions: &mut usize) {
     let report = f.core.exec.queue().map(|q| q.owner_report());
     let depth = report.map_or(0, |r| r.depth);
     *sessions = f.mcp.sessions_now().unwrap_or(*sessions);
@@ -1418,7 +1400,7 @@ async fn accept(listener: UnixListener, front: Arc<Front>, socket: Socket) {
             Ok((stream, _)) => {
                 crate::stall::spawn(
                     "conn",
-                    crate::stacks::counted(conn::serve(stream, front.clone(), socket.clone())),
+                    vaka::stacks::counted(conn::serve(stream, front.clone(), socket.clone())),
                 );
             }
             Err(e) => {
@@ -2116,14 +2098,14 @@ mod tests {
                 100,
             );
             let source = (*queue).clone();
-            crate::stacks::set_queue(Arc::new(move || {
+            vaka::stacks::set_queue(Arc::new(move || {
                 Some(Arc::new(DumpedQueue(source.clone())))
             }));
-            let path = crate::stacks::dump_to(
+            let path = vaka::stacks::dump_to(
                 b,
                 dir.path(),
                 "test-build",
-                &crate::stacks::parts(),
+                &vaka::stacks::parts(),
                 Duration::from_secs(5),
             )
             .unwrap();

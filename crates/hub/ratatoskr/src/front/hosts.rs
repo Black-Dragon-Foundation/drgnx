@@ -1,7 +1,7 @@
 //! The front as the moved crates' host: `stjorn`'s [`Host`] and its ports (the sessions, the timeline, the edit
 //! history, the jobs), `starf`'s host and `einherjar`'s (with its ports: the sessions' MCP sockets, the edit history),
-//! so a `&Front` is a `&dyn Host` of each at every call. The jobs port is the hub's runner (`leidangr`): no crate
-//! below the hub reaches it but through [`Jobs`].
+//! so a `&Front` is a `&dyn Host` of each at every call; and `vaka`'s port to the runners queue. The jobs port is the
+//! hub's runner (`leidangr`): no crate below the hub reaches it but through [`Jobs`].
 
 use super::Front;
 use crate::agents::session;
@@ -581,6 +581,24 @@ impl JobEnds for RunnerEnds {
                 }
             }
         })
+    }
+}
+
+/// The runners queue as the dump of `debug stacks` reads it (`vaka`'s port). The queue and not the front, so that the dump
+/// takes nothing of the front's.
+pub(crate) struct DumpedQueue(pub(crate) Arc<leidangr::runners::queue::Queue>);
+
+impl vaka::host::QueueDump for DumpedQueue {
+    fn owner_report(&self) -> saman::owner::ReportNow {
+        self.0.owner_report()
+    }
+
+    fn owner_kinds(&self) -> String {
+        self.0.owner_kinds()
+    }
+
+    fn recent_frames(&self) -> Vec<String> {
+        self.0.recent_frames()
     }
 }
 

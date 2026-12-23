@@ -6109,6 +6109,7 @@ dependencies = [
  "tracing-subscriber",
  "tree-sitter",
  "urdr",
+ "vaka",
  "vegvisir",
  "verk",
  "villa",
@@ -8663,6 +8664,34 @@ dependencies = [
  "serde",
  "serde_json",
  "stund",
+]
+
+[[package]]
+name = "vaka"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "draugr",
+ "eitri",
+ "eykt",
+ "hulda",
+ "kvedja",
+ "libc",
+ "raun",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde_json",
+ "skuld",
+ "stig",
+ "stofn",
+ "stund",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "urdr",
+ "villa",
+ "vitni",
 ]
 
 [[package]]

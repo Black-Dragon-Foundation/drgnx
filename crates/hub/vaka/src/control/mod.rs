@@ -15,10 +15,8 @@
 //! its own log through a lossy channel ([`Log`]). A panic in its loop ends the process with 70: a hub without its
 //! control plane is not one that systemd should keep.
 
-pub use kvedja::control::client;
 pub mod forced;
 pub mod hangs;
-pub use kvedja::control::mcp;
 pub mod notify;
 pub mod serve;
 pub mod watch;
@@ -250,9 +248,9 @@ impl Log {
     /// Waits until the log thread has passed every line sent so far to `tracing` (the wait is for its tell of each line;
     /// its bound only holds a thread that does not answer). The forced end calls this before the process ends.
     pub fn drain(&self, b: &saman::Blocking) {
-        let end = crate::clock::real_now() + annall::daily::FLUSH_WITHIN;
+        let end = eykt::clock::real_now() + annall::daily::FLUSH_WITHIN;
         while self.passed.load(Ordering::SeqCst) < self.sent.load(Ordering::SeqCst) {
-            let left = end.saturating_duration_since(crate::clock::real_now());
+            let left = end.saturating_duration_since(eykt::clock::real_now());
             if left.is_zero() {
                 break;
             }

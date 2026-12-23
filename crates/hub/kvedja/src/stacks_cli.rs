@@ -1,4 +1,4 @@
-//! `ratatoskr debug stacks`: asks the running hub for a dump of its own state (`ratatoskr::stacks`) and says where the file
+//! `ratatoskr debug stacks`: asks the running hub for a dump of its own state (`vaka::stacks`) and says where the file
 //! is. It never uses the hub's socket: a hub that stopped answering has a full accept queue, and that is the case this
 //! command is for. It finds the hub by the lock (`hub-HASH.sock.lock` names the pid and its start time), checks that the
 //! process still has that start time, and sends `SIGUSR2`; the hub's dump thread writes `stacks-<unix ms>.txt` into the hub's

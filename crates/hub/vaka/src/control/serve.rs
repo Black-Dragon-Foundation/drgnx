@@ -318,7 +318,7 @@ impl Server {
         self.clients.push(Client {
             stream: s,
             buf: Vec::new(),
-            since: stund::Pace::sent_at(crate::clock::now()),
+            since: stund::Pace::sent_at(eykt::clock::now()),
         });
     }
 
@@ -327,7 +327,7 @@ impl Server {
         for mut c in clients {
             match read_line(&mut c) {
                 Read1::More => {
-                    if c.since.since(crate::clock::now()) < LINE_WITHIN {
+                    if c.since.since(eykt::clock::now()) < LINE_WITHIN {
                         self.clients.push(c);
                     }
                 }

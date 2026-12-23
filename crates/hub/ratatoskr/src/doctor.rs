@@ -740,7 +740,7 @@ pub fn status(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
     }
     // the control socket first (it answers while the hub's runtime is blocked): a hub it says is stalled is told at once,
     // with the beats, instead of after the main socket's timeout
-    if let Some(c) = crate::control::client::try_ask(b, &socket, "status", Duration::from_secs(1))
+    if let Some(c) = kvedja::control::client::try_ask(b, &socket, "status", Duration::from_secs(1))
         && c["stalled"] == json!(true)
     {
         let late = stalled_beats(&c);
@@ -1231,7 +1231,7 @@ fn keys_refused_line(gateway: &Value) -> String {
 pub fn restart(b: &saman::Blocking, env: &Env) -> i32 {
     // the control socket first: it answers while the hub's runtime is blocked, and ends the hub even then
     let socket = paths::socket_path(b, env);
-    if crate::control::client::try_ask(b, &socket, "restart", Duration::from_secs(2)).is_some() {
+    if kvedja::control::client::try_ask(b, &socket, "restart", Duration::from_secs(2)).is_some() {
         annall::out_line("restarting");
         return 0;
     }

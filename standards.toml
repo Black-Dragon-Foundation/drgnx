@@ -73,6 +73,7 @@ draugr = { clean = true, state = true, state_later = ["no-poll"] }
 ratatoskr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 stofn = { clean = true, state = true }
 kvedja = { clean = true, state = true, lean = true }
+vaka = { clean = true, state = true, lean = true }
 eykt = { clean = true, state = true, lean = true }
 vitni = { clean = true, state = true }
 hattr = { clean = true, state = true }
@@ -1210,13 +1211,20 @@ may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 # dev-dependency back-edge is one too. Each wave adds its crate's row.
 [[layer]]
 crate = "stofn"
-may_not_depend = ["ratatoskr", "eykt", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "vaka", "eykt", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
 dev = true
 
 [[layer]]
 crate = "eykt"
-may_not_depend = ["ratatoskr", "norn", "verk", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
+may_not_depend = ["ratatoskr", "vaka", "norn", "verk", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar"]
 dev = true
+
+# vaka (the control thread, the watchdog, the forced end, the dump) answers while the hub's services do not, so it names
+# none of them: the server gives it a port. Its tests use the control socket's client (kvedja) and a real store (vitni),
+# so the row does not count dev-dependencies.
+[[layer]]
+crate = "vaka"
+may_not_depend = ["ratatoskr", "norn", "verk", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "hefill", "einherjar", "kvedja"]
 
 # norn and eykt are apart (the project of a folder is `norn::project::folder`, beside its door): norn never depends on a
 # split crate, and eykt never on norn.

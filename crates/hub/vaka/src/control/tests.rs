@@ -1,7 +1,8 @@
 use super::hangs::{self, Hangs};
 use super::notify::Notifier;
 use super::watch::{Act, Watch};
-use super::{Published, Stop, client};
+use super::{Published, Stop};
+use kvedja::control::client;
 use saman::beat::{BeatNow, Health, State};
 use std::os::unix::net::UnixDatagram;
 use std::sync::Arc;
@@ -527,7 +528,7 @@ fn a_store_thread_past_its_budget_makes_one_dump() {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let at = dir.path().to_owned();
-            let (store, h) = crate::clock::blocking(move |b| vitni::runtime_db::open(b, &at))
+            let (store, h) = eykt::clock::blocking(move |b| vitni::runtime_db::open(b, &at))
                 .await
                 .unwrap()
                 .unwrap();

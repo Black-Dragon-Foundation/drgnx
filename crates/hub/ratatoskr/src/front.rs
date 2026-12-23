@@ -37,6 +37,7 @@ use std::time::Duration;
 use stofn::exit::Exit;
 
 mod hosts;
+pub(crate) use hosts::DumpedQueue;
 
 /// What `status` and the doctor say of agents: every session starts in the job sandbox (`agents::launch`), and a host
 /// that cannot give one refuses to start the session.
@@ -125,7 +126,7 @@ pub struct Front {
     /// work.db's `meta.instance` and `meta.reset` at the last look (`status.store`).
     store_marks: Mutex<(Option<String>, Option<String>)>,
     /// The hub's one stop request, shared with the control thread (`control::Stop`).
-    stop: Arc<crate::control::Stop>,
+    stop: Arc<vaka::control::Stop>,
     next_conn: AtomicU64,
     /// Every connection served now, on any socket: what [`Front::end_connections`] closes.
     conns: Mutex<HashMap<u64, Arc<Outbox>>>,
@@ -293,7 +294,7 @@ impl Front {
             refusals: Mutex::new(Refusals::default()),
             schema: AtomicU32::new(0),
             store_marks: Mutex::new((None, None)),
-            stop: Arc::new(crate::control::Stop::new()),
+            stop: Arc::new(vaka::control::Stop::new()),
             next_conn: AtomicU64::new(1),
             conns: Mutex::new(HashMap::new()),
             stalls: Arc::default(),
@@ -395,7 +396,7 @@ impl Front {
     }
 
     /// The hub's one stop request (what asks for the forced end holds it).
-    pub fn stop_request(&self) -> Arc<crate::control::Stop> {
+    pub fn stop_request(&self) -> Arc<vaka::control::Stop> {
         self.stop.clone()
     }
 
@@ -429,7 +430,7 @@ impl Front {
     }
 
     /// The front's stop request is STOP, the one the control thread watches (the server's start, before any connection).
-    pub fn with_stop(mut self, stop: Arc<crate::control::Stop>) -> Front {
+    pub fn with_stop(mut self, stop: Arc<vaka::control::Stop>) -> Front {
         self.stop = stop;
         self
     }

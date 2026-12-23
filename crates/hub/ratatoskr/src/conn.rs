@@ -842,7 +842,7 @@ mod block_workers {
         let seen = req.params["until_dump"]
             .as_bool()
             .unwrap_or(false)
-            .then(crate::stacks::dumps_written);
+            .then(vaka::stacks::dumps_written);
         for _ in 0..WORKERS {
             // a named task: the stall check and the dump name the task that holds the worker
             eykt::stall::spawn("test:block", async move {
@@ -850,7 +850,7 @@ mod block_workers {
                 stund::real::sleep(Duration::from_millis(100)).await;
                 match seen {
                     Some(seen) => {
-                        crate::stacks::hold_until_dump(seen, Duration::from_millis(ms));
+                        vaka::stacks::hold_until_dump(seen, Duration::from_millis(ms));
                     }
                     None => stund::real::sleep_blocking(Duration::from_millis(ms)),
                 }
@@ -879,7 +879,7 @@ mod dump_hold {
         if req.method != "__test_dump_hold" {
             return false;
         }
-        crate::stacks::hold_next_task_dump(req.params["ms"].as_u64().unwrap_or(1000));
+        vaka::stacks::hold_next_task_dump(req.params["ms"].as_u64().unwrap_or(1000));
         if let Some(id) = req.id {
             super::hook_answer(out, &req.method, id, json!(true));
         }

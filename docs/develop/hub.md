@@ -20,6 +20,7 @@ runner's unit helpers (`SessionUnits`).
 | `stofn` | the standards shims (`fsio`, `proc`), `shell_env`, the wire error helpers, `Origin` and `HoldSource`, `Caller` and `peer_allowed`, a socket peer's process (`peer`), a socket only its owner may connect to (`socket`), a checkout's git folders (`gitdirs`), the running executable's path (`exe`), a debug session's port blocks (`ports`), the archive unpacker (`unpack`), what a caller may see and ask by class (`shape`); nothing that needs a clock | `annall`, `draugr`, `eitri`, `runstav`, `saman`, `stig`, `villa` |
 | `verk` | the coordination tools on `mimir` (the 16 tools, the `work` and `memory` facades, the memory and research ops, the tool lists per tier, the `Hub` port the hub implements); it owns no store: every write goes through `norn`'s writers, and who calls is `norn::identity::Identity`. No crate on the runner side depends on it (`[[layer]]`), so a change in a tool rebuilds only the tools' users | `draugr`, `eitri`, `mimir`, `norn`, `runstav`, `saman`, `schemars`, `stig`, `stund`, `urdr`, `villa`, `vordr` |
 | `eykt` | the clock (virtual in a test build, one per process; every crate reaches it as `eykt::clock`), the stall watchdog, stage timestamps, the ordered disk writer (`disk`), the step snapshots (`snapshot`); the project of a folder is `norn::project::folder`, beside its door | `eitri`, `gleipnir`, `saman`, `stofn`, `stund`, `urdr`, `villa` |
+| `vaka` | the hub's watch over itself, which works while the runtime does not: the control thread with its own socket, the watchdog, the hang count and the forced end (`control`), the dump of the hub's own state (`stacks`). It names no service: the server gives it the runners queue as a port (`host::QueueDump`, implemented in `front/hosts.rs`) and the stores' readers as a closure; the socket's client is `kvedja::control` | `annall`, `draugr`, `eitri`, `eykt`, `runstav`, `saman`, `stig`, `stofn`, `stund`, `urdr`, `villa` |
 | `vitni` | the hub's log (`log`: JSON lines, the stderr layer, `rfc3339`, `parse_rfc3339`), `runtime.db` (`runtime_db`: its schema as data and its opener) and the key-value calls on it (`kv`: `kv_get`, `kv_set`, `kv_del`), and the writer of work.db (`coord`: `Writer`, what a write wakes, `Signals`, the `tx` row of a write, `tx_meta`, and a writer's error as a method answers it, `fail`; the hub reaches it as `coord`, whose broadcaster and housekeeping stay in `ratatoskr`) | `eitri`, `eykt`, `mimir`, `norn`, `runstav`, `saman`, `stofn`, `tokio`, `urdr`, `villa` |
 | `hattr` | the settings the hub reads itself (`settings.toml` and the shipped defaults as data, the runtime settings, their checks and fallbacks, the per-scope overrides, the container caps, an agent profile by name and its gateway chain) | `eitri`, `eykt`, `hrafn`, `norn`, `runstav`, `saman`, `sleipnir`, `stofn`, `urdr`, `villa`, `vitni` |
 | `kall` | the hub's call to the editors: a client's outbox (`conn::Outbox` and its pure core), the editors the agents' settings tools ask (`settings::agents::Editors`), where an event goes (`debug::{Sink, Delivery}`), `event_line`, and what the agents' entries look like on the wire to an editor (`agents::{wire, markdown, tool_output, attention}`) | `eykt`, `runstav`, `saman`, `stofn`, `villa` |
@@ -334,7 +335,7 @@ restarts, with one WARN in the log and one `notice` event
 A hub that has stopped answering cannot say why through its socket, so it can write its state on request.
 `ratatoskr debug stacks` finds the hub's pid (the lock holder), checks its start time, and sends it `SIGUSR2` (a pidfd
 on Linux, so the pid cannot be another process by then). The hub handles the signal on a thread of its own (`hub-stacks`,
-`ratatoskr::stacks`) that reads a self-pipe, so the dump never waits for the socket, the accept loop or the runtime. The
+`vaka::stacks`) that reads a self-pipe, so the dump never waits for the socket, the accept loop or the runtime. The
 dump is one text file, `stacks-<time>.txt` in the hub's log folder, written atomically through `eitri`; the command
 waits 15 s for a new file and prints its path. Each part runs on a thread of its own with a shared 2 s limit: a part
 that does not answer is named ("no answer within N ms"), and the other parts are written. Parts:
@@ -400,7 +401,7 @@ operation, on any thread (the session table: `Sessions::unbind_all`, run by the 
 watchdog does not see, removes its sockets after the table's look).
 
 No secret is in the dump: frames are named by their `loggable` form, `Key` frames are "key (not shown)" and the hub's
-keys never reach a part (tested: `ratatoskr::stacks::tests::the_dump_is_one_file_with_every_part_and_no_secret`).
+keys never reach a part (tested: `vaka::stacks::tests::the_dump_is_one_file_with_every_part_and_no_secret`).
 
 **The tokio task dump needs an unstable cfg.** tokio's `Handle::dump` is behind `--cfg tokio_unstable` (and its
 `taskdump` feature, which `saman` turns on for Linux). `.cargo/config.toml` sets `--cfg tokio_unstable` for every Linux
@@ -1075,7 +1076,7 @@ gateway's methods, `gateway/{register,unregister,keys,set-budget}` and `spend`, 
 ## The control plane
 
 The hub has a second socket, `hub-HASH.ctl.sock` (mode 0600, in the private folder), served by one thread of its own
-(`hub-control`, `crates/hub/ratatoskr/src/control/`). It uses `poll` and no runtime, so it answers while every worker of
+(`hub-control`, `crates/hub/vaka/src/control/`). It uses `poll` and no runtime, so it answers while every worker of
 the main runtime is blocked. It takes at most 8 clients, one request line of at most 4 KiB each, and a client has 2 s to
 send its line. It checks the peer's uid. There is no `hello`. The table is the contract (`runstav::control`); the main
 socket never serves these methods, and the registry lists the main socket's methods only.

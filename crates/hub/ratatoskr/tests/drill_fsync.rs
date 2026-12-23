@@ -8,7 +8,7 @@
 
 use crate::control::{Bridge, tool_text};
 use crate::support::{Client, Hub, Root};
-use ratatoskr::control::client::{ask, ctl_of};
+use kvedja::control::client::{ask, ctl_of};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
