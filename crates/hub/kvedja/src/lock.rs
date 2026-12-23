@@ -182,6 +182,53 @@ pub fn acquire(b: &saman::Blocking, path: &Path) -> Result<Lock, LockError> {
     })
 }
 
+/// Why [`hold`] did not take the hub's lock.
+#[derive(Debug)]
+pub enum HoldError {
+    /// A hub, or another change to the store files, holds it.
+    Held,
+    /// The folder of the lock is not there and cannot be made, or it is not this user's private one.
+    Folder(PathBuf, io::Error),
+    /// The lock file cannot be opened or locked; nobody is known to hold it.
+    File(PathBuf, io::Error),
+}
+
+impl std::fmt::Display for HoldError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HoldError::Held => f.write_str("the hub's lock is still held"),
+            HoldError::Folder(dir, e) => {
+                write!(
+                    f,
+                    "the folder of the hub's lock cannot be made: {}: {e}",
+                    dir.display()
+                )
+            }
+            HoldError::File(path, e) => {
+                write!(
+                    f,
+                    "the hub's lock file cannot be opened: {}: {e}",
+                    path.display()
+                )
+            }
+        }
+    }
+}
+
+/// Take the lock of ENV's hub in the place of a hub: the caller is the store files' one writer until the lock drops. The
+/// folder is made first, as the hub makes it at its start: no hub has made it on a new machine, and a restart of the
+/// machine empties the runtime folder.
+pub fn hold(b: &saman::Blocking, env: &runstav::paths::Env) -> Result<Lock, HoldError> {
+    let path = runstav::paths::lock_path(&runstav::paths::socket_path(b, env));
+    if let Some(dir) = path.parent() {
+        runstav::paths::private_dir(b, dir).map_err(|e| HoldError::Folder(dir.to_path_buf(), e))?;
+    }
+    acquire(b, &path).map_err(|e| match e {
+        LockError::Held => HoldError::Held,
+        LockError::Io(e) => HoldError::File(path, e),
+    })
+}
+
 /// What holds the lock at a path, seen from another process (`ensure`, `stop`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Holder {

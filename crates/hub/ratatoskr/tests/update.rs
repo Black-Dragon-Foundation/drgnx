@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use ratatoskr::lock::HoldError;
 use ratatoskr::update::host::RealHost;
 use ratatoskr::update::kits::KitDrift;
 use ratatoskr::update::manifest::{self, Manifest};
@@ -353,11 +354,14 @@ impl Host for Fake {
         })
     }
 
-    fn lock_free(&self, b: &saman::Blocking) -> bool {
+    fn hold_lock(&self, b: &saman::Blocking) -> Result<(), HoldError> {
         let held = self.lock_held.get();
         if held > 0 {
             self.lock_held.set(held - 1);
-            return false;
+            return Err(HoldError::Held);
+        }
+        if self.real_lock.get() {
+            RealHost::new(&self.env, false).hold_lock(b)?;
         }
         // what the engine had written when the lock came free
         let snap = urdr::schema::snapshot_path(
@@ -369,14 +373,7 @@ impl Host for Fake {
             "lock-free snapshot={}",
             eitri::fs::present(b, &snap)
         ));
-        true
-    }
-
-    fn hold_lock(&self, b: &saman::Blocking) -> villa::Result<()> {
         self.note("hold-lock");
-        if self.real_lock.get() {
-            RealHost::new(&self.env, false).hold_lock(b)?;
-        }
         self.holding.set(true);
         Ok(())
     }

@@ -13,6 +13,7 @@ use super::plan::{Applied, StorePlan};
 use super::swap::Layout;
 use super::{Args, Checked, Host, HubNow, Step, UpdateEnd};
 use crate::client::Client;
+use crate::lock::HoldError;
 
 /// How long one quick call to the hub may take.
 const CALL: Duration = Duration::from_secs(10);
@@ -45,6 +46,15 @@ impl<'a> RealHost<'a> {
             json,
             held: Default::default(),
         }
+    }
+
+    /// Whether the hub's lock stands free (no hub process holds it).
+    fn lock_free(&self, b: &saman::Blocking) -> bool {
+        let lock = paths::lock_path(&paths::socket_path(b, self.env));
+        matches!(
+            crate::lock::holder(b, &lock),
+            Ok(crate::lock::Holder::Nobody)
+        )
     }
 
     /// The binary that asks the hub things: the install's stable path when it is there, else this one.
@@ -288,11 +298,8 @@ impl Host for RealHost<'_> {
         serde_json::from_value(v).map_err(|e| villa::Error::invalid(format!("store apply: {e}")))
     }
 
-    fn hold_lock(&self, b: &saman::Blocking) -> villa::Result<()> {
-        let path = paths::lock_path(&paths::socket_path(b, self.env));
-        let lock = crate::lock::acquire(b, &path)
-            .map_err(|e| villa::Error::invalid(format!("the hub's lock cannot be taken: {e:?}")))?;
-        *saman::lock(&self.held) = Some(lock);
+    fn hold_lock(&self, b: &saman::Blocking) -> Result<(), HoldError> {
+        *saman::lock(&self.held) = Some(crate::lock::hold(b, self.env)?);
         Ok(())
     }
 
@@ -334,14 +341,6 @@ impl Host for RealHost<'_> {
             Ok(done) => done,
             Err(_) => Ok(()),
         }
-    }
-
-    fn lock_free(&self, b: &saman::Blocking) -> bool {
-        let lock = paths::lock_path(&paths::socket_path(b, self.env));
-        matches!(
-            crate::lock::holder(b, &lock),
-            Ok(crate::lock::Holder::Nobody)
-        )
     }
 
     fn stop(&self, b: &saman::Blocking) -> villa::Result<()> {
