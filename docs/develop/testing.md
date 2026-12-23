@@ -200,7 +200,8 @@ in `forseti::passkey` (pure: keys, plans, which units a run may record) and `rat
   the run records nothing, its row says `not recorded (WHY)`, and `jobs why` names the suites. Its verdict stays its own.
 - `recordable` turns a finished run into records: a pass records every unit asked for; a red run records nothing, unless
   its stage says `keep-going = true` (its command runs every test also after a failure). Then it records only the units
-  that have rows and whose rows all passed (`unit_rows` groups rows by the text before `::`).
+  that have rows and whose rows all passed (`unit_rows` groups rows by the text before `::`; the one unit of a listing of
+  one owns every row), and none when a red row has no owner.
 - `Records::put` refuses a record from a machine that is not the user's own; `lookup` counts a hit; `prune` drops what
   was unused for `PRUNE_DAYS`. The queue's `record_units` records only for a `Pass` or `Red` verdict (never a timeout,
   an out-of-memory kill, a crash, an eviction or an infra stop: their rows are half written) and returns at once when
