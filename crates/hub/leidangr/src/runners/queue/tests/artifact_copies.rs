@@ -1367,7 +1367,7 @@ fn a_committed_frame_releases_the_consumers_held_for_it_without_a_tick() {
 
 // [D] pure (batch 10, item 3b; proof run ipf5: a 6 GB image copied to `local` on battery, which then refused the job): a
 // plan that adds a copy of an input to a machine first passes that machine's "can take this job now" check; `local` on
-// battery makes no copy, and the job goes to the runner that holds the input
+// battery, with the user's pause for it, makes no copy, and the job goes to the runner that holds the input
 #[test]
 fn no_copy_goes_to_a_machine_that_cannot_take_the_job() {
     saman::entry(|b2| {
@@ -1376,6 +1376,7 @@ fn no_copy_goes_to_a_machine_that_cannot_take_the_job() {
             let (q, _rx) = test_queue(b2, dir.path(), None, true);
             up(&q, "r1");
             local_runner(&q, &["podman"]);
+            q.set_battery_pause_on_owner(LOCAL, true);
             super::canary_hold::ready_battery(&q, LOCAL, true, 100);
             let v = Variant::Any;
             ensure(&q, row('i', v, "fetch"));
@@ -1511,6 +1512,35 @@ fn an_artifact_that_cannot_start_now_is_queued_at_once() {
             let copy = copy_on(&q, 'm', v, "r1");
             assert!(matches!(copy, Some(CopyState::Building { .. })), "{copy:?}");
             assert!(matches!(phase(&q, "x2"), Phase::Held(Held::Needs(_))));
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: `jobs why` of a stage that is held for its build says what the build waits for, in the words of `jobs --once`
+#[test]
+fn why_of_a_held_stage_says_what_its_build_waits_for() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            // the stage's build (g) waits for an input of its own (d)
+            up(&q, "r1");
+            let mut stage = nested(64);
+            stage.spec.needs = vec![];
+            let v = variant_of(&stage, "command");
+            q.submit_on_owner(stage, 100);
+            q.tick(100);
+            assert!(
+                matches!(phase(&q, "x2"), Phase::Held(Held::Inputs { .. })),
+                "{:?}",
+                phase(&q, "x2")
+            );
+            let build = building(&q, 'g', v, "r1");
+            let row = q.row_on_owner("x2").unwrap().waiting.unwrap_or_default();
+            assert!(row.contains(&format!("its build {build} waits: ")), "{row}");
+            let why = q.why("x2").await.unwrap();
+            assert!(why[0].text.contains(&row), "{why:?} does not say: {row}");
         })
     })
     .unwrap();

@@ -225,27 +225,35 @@ fn a_light_stage_goes_to_the_runner_while_this_machines_runner_is_benched() {
     .unwrap();
 }
 
-// [D] pure: the same with this machine on battery and `--battery-ok off`; with `--battery-ok on` the light stage stays
-// here
+// [D] pure: the same with this machine on battery and its pause set (`--battery-ok off`); by default this machine takes
+// jobs on battery, so the light stage stays here
 #[test]
-fn a_light_stage_goes_to_the_runner_while_this_machine_is_on_battery() {
+fn a_light_stage_goes_to_the_runner_while_this_machine_pauses_on_battery() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
+            let pause = |on: bool| SwitchParams {
+                battery_ok: Some(!on),
+                ..SwitchParams::default()
+            };
             let q = two_machines(b, dir.path());
+            q.switches_on_owner(pause(true), 100);
             ready_battery(&q, LOCAL, true, 100);
             light_stage(&q);
             q.tick(100);
             let row = q.row_on_owner("x1").unwrap();
             assert_eq!(row.machine.as_deref(), Some("r1"), "{:?}", row.waiting);
-            // battery-ok on: this machine takes jobs on battery, so the light stage stays here
-            q.switches_on_owner(
-                SwitchParams {
-                    battery_ok: Some(true),
-                    ..SwitchParams::default()
-                },
-                101,
-            );
+            // a job for this machine only waits, and its reason names the battery
+            let mut here = stage_job("x3", Priority::P3, 64);
+            here.place.machine = Machine::Local;
+            q.submit_on_owner(here, 100);
+            q.tick(100);
+            let why = q.row_on_owner("x3").unwrap().waiting.unwrap_or_default();
+            assert!(why.contains("battery"), "{why}");
+
+            let dir = tempfile::tempdir().unwrap();
+            let q = two_machines(b, dir.path());
+            ready_battery(&q, LOCAL, true, 101);
             let mut s = stage_job("x2", Priority::P3, 64);
             s.place.send = SendMode::Heavy;
             s.spec.weight = forseti::Weight::Light;

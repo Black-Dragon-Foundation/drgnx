@@ -14,7 +14,8 @@ ratatoskr runner resume NAME     # NAME takes jobs again
 
 A paused runner gets no new job and no build or copy of an artifact. The jobs that run on it when you pause it run to
 their end. Its health checks wait too, and `resume` makes the next one due at once. A job that only the paused runner can
-take waits, and `ratatoskr jobs why J` says `NAME: paused by user (ratatoskr runner resume NAME)`. `ratatoskr runner
+take waits, and `ratatoskr jobs why J` says `NAME: paused by user (ratatoskr runner resume NAME)`. A job that may not go
+to the paused runner (you fixed it to another machine, for example) does not wait for the `resume`. `ratatoskr runner
 list` shows `paused by user: no new job (ratatoskr runner resume NAME)` under the runner. For this machine,
 `runner pause local` is the same as `runner switch --jobs off` ([jobs](jobs.md), "This machine's switches").
 
@@ -168,6 +169,9 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   `ratatoskr runner profile NAME --io-pct N` sets it (1 to 100; without it, the role's). IO priority needs the
   `io.cost` controller: `sleipnir setup io --root <runner folder>`, as root, turns it on, and the runner says when the
   disk has none.
+- **On battery.** A runner takes jobs on battery too. `ratatoskr runner profile NAME --battery-ok off` pauses that: no
+  job starts there until mains power is back, and `jobs why J` names the battery. It applies at once, stays over a
+  restart and an update, and `--battery-ok on` ends it. For this machine use `ratatoskr runner switch --battery-ok off`.
 - **A role and a reserve for you.** A runner is `dedicated` (only jobs run there) or `shared` (a person works at it too,
   and the jobs give way). A machine added with `runner add` is `shared`; one that drgnx starts in your cloud is
   `dedicated`; `--role dedicated|shared` sets it, and `ratatoskr runner profile NAME --role shared` changes it at

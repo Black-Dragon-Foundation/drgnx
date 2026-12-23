@@ -812,6 +812,13 @@ impl Queue {
             .await
     }
 
+    /// Runner NAME's battery pause set (ON) or not, as the registry's record says.
+    pub async fn set_battery_pause(&self, name: &str, on: bool) -> villa::Result<()> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.set_battery_pause_in(st, &name, on))
+            .await
+    }
+
     /// This machine's opt-in features, per project.
     pub async fn local_features(&self) -> villa::Result<BTreeSet<(Feature, ProjectId)>> {
         self.ask_owner(|_, q, st| q.local_features_in(st)).await

@@ -35,7 +35,9 @@ eitri::replace_file(&stig::state().join("session.json"), &bytes)?;
 - `eitri::claim` (`take`, `probe`): the one way a maker or reader shows that it lives. `take(path)` holds a shared
   `flock` on a file or a folder (made with `0600` when a file is missing) and checks that the path still names the locked
   inode (`ClaimError::Replaced`); `probe(path)` is a non-blocking exclusive lock let go at once: `Live`, `Dead` or `Gone`.
-  The kernel ends a lock with its process, so no pid, no heartbeat and no timer. The claim paths of the runner's items are
+  The kernel ends a lock with its process, so no pid, no heartbeat and no timer. The end of a claim unlocks the file, not
+  only closes it: a child between its start and its `exec` has a copy of the descriptor, which would keep the lock
+  (`Claim::keep_on_exec` keeps a claim through an `exec` of its own process). The claim paths of the runner's items are
   `sleipnir::sync::guard::claim_path`. `hold(path)` is the exclusive lock that waits until every other holder lets go:
   the one writer of what the path names (a runner's mirror, `sleipnir::sync::mirror::Mirror::writer`).
 - `eitri::replace_file_mode(abs, bytes, mode)` is `replace_file` for a private file (a token, a key): the new file has

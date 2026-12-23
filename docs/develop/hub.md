@@ -179,7 +179,9 @@ newest `<state>/hub/log/*.jsonl` (a day roll is followed) from the size the file
 lines of an older start never count. A write to the log wakes the wait (`OsWake::with_log`). There is no stall credit:
 a phase that is silent for the whole bound fails the wait. Every wait here (for an update, for a lock, for the started hub, for a stopping hub) wakes on an event, not on
 a clock: the end of the process that holds the lock or that was started (a pidfd), or a file made in the folder of the
-hub's socket (inotify) or a write to the hub's log, through `kvedja::supervise::Wake`. The watches are armed once before the first look (`Wake::arm`) and kept for the whole wait, so a word that comes between a look and the next wake is kept, not lost. Each wake writes an `ensure wait:` row to the log, so a slow start shows which wait ran and why it woke. The timeout is the one deadline (for the lock and update
+hub's socket (inotify) or a write to the hub's log, through `kvedja::supervise::Wake`. The watches are armed once before the first look (`Wake::arm`) and kept for the whole wait, so a word that comes between a look and the next wake is kept, not lost. On a machine where no hub has run yet, `ensure`
+makes the socket's folder and the log's folder first (mode 0700, as the hub does): a folder that is not there has no
+watch. Each wake writes an `ensure wait:` row to the log, so a slow start shows which wait ran and why it woke. The timeout is the one deadline (for the lock and update
 waits the total time, for the started hub the silence): the command's own bound, which no event says. Each wake is followed by a look at the lock and the socket, so a missed word costs the wait up to
 its bound and never a wrong answer. Where the OS has neither pidfd nor inotify, the wait is a short bound. A hub that has stopped serving but still writes its store (its lock marked `stopping`, below) is waited for
 first, within the same timeout: no second hub opens that store until the first has ended, and one that was killed
@@ -484,7 +486,10 @@ User page: `docs/guide/update.md`. Code: `crates/hub/ratatoskr/src/update/`.
 - **Layout** (`update::swap::Layout`, under the data folder): `versions/<commit>-<build_id>/{bin/, bundle/<arch>/,
   manifest.json}`, the links `current` and `previous`, `bin/ratatoskr -> ../current/bin/ratatoskr`, `backup/pre-<commit>/`
   `update.lock`, and `update.gate` (`update::gate`: the update holds it exclusive for its run, and a client's `ensure`
-  holds it shared from its first look until it returns, so no hub start falls in an update's window). A swap renames a new link over `current` (and the old target over `previous`); nothing else changes
+  holds it shared from its first look until it returns, so no hub start falls in an update's window). A lock is believed only in a private folder
+  (`paths::trusted_dir`), so the update and `ensure` make the data folder 0700 first (`Layout::make_private`, by
+  `paths::private_dir`). An unreadable lock is `Updating::Unread`, never "no update", and `supervise::pass_update` has
+  a wait between any two of its looks. A swap renames a new link over `current` (and the old target over `previous`); nothing else changes
   an install.
 - **Manifest** (`update::manifest::Manifest`): the commit, build id, hub and runner protocol, record count, each store's
   schema number, and a sha256 per file. `ratatoskr version --manifest DIR` writes it; `xtask/runner-bundle.sh --install`
@@ -503,7 +508,10 @@ User page: `docs/guide/update.md`. Code: `crates/hub/ratatoskr/src/update/`.
 - **`store apply`** is run by the new binary after the backup and before the swap, so the migration is the new build's
   own code. `HubStatus.busy` lists the sessions in a turn, for the idle wait.
 - **The hub's lock** is held by the update itself from the moment the stopped hub lets it go (`Host::hold_lock`) to
-  the next `start`: across the backup, the apply, the swap and a restore, so no `ensure` starts a hub meanwhile. The
+  the next `start`: across the backup, the apply, the swap and a restore, so no `ensure` starts a hub meanwhile.
+  `lock::hold` takes it, for the update and for the `store` commands: it makes the lock's folder first (a new machine, or
+  one that started again, has none), and its error says which of three things is wrong: a hub holds the lock (the update
+  waits up to 60 s for that one only), the folder cannot be made, or the lock file cannot be opened. The
   update gives the held lock to `store apply` as an inherited descriptor (`--held-lock-fd N`, hidden; the number is
   3). The child takes no lock and lets none go; it refuses when that descriptor is not the open hub lock file
   (same device and inode as the lock path), when nothing holds the lock, or when the descriptor's open file is not the
@@ -5200,7 +5208,8 @@ A supervisor restarts the thread when `run_on` returns (after `Redial::delay(n)`
 `Hooks.platform` (the machine's own, `platform::native`; a test's, `exec::fake_platform(&[features])`). Its probe
 `features` are what this machine has: whether it has podman is read from them (`Queue::local_podman`, none until the
 probe is `Ready`, then a wait as `Transient`), never from a probe of the hub's own. The switches (`battery_ok`,
-`heavy_until`) are sent as a `rules` frame at its `hello` and on each change. The per-job ceiling is no switch: it is the
+`heavy_until`) are sent as a `rules` frame at its `hello` and on each change; another machine's runner gets the same frame
+with its own `battery_ok`. The per-job ceiling is no switch: it is the
 machine's `jobs.sizing` key `max-job-mib`, which only `serve` reads (allocator design 5.8.7).
 
 **Which jobs may be placed where** (`queue/place.rs`): a job of an in-place kind (a session's, a sealed one, a keyed
@@ -5300,8 +5309,11 @@ reaches jobs already waiting. The method is the user's connection only, except r
 default on) is the pause of the runner `local` (`runners/pause`, "Runners: the registry"): `Queue::local_refusal` refuses
 every job first with `WaitReason::PausedByUser` and `Class::NeedsUser("ratatoskr runner resume local")`, no input is
 built or copied here (`cost_on`'s machines, `make_inputs`'s held jobs), and a job whose only other refusals are not
-transient waits with no deadline (`Why::awaits_switch`). The one store of the three switches (`jobs`, `battery-ok`,
-`heavy-until`) is this machine's registry record (`Record::paused` and `Record::local`, the name `local`),
+transient waits with no deadline (`Why::awaits_switch`). A machine that the job may not go to (its pin, trust, the OS,
+the send mode, the matrix, its floor) is `Class::Never` whether it is paused or not (`Queue::for_job`), so its pause
+holds no job: a job fixed to `r1` that `r1` refuses for good ends with `r1`'s reason. The one store of the three
+switches (`jobs`, `battery-ok`, `heavy-until`) is this machine's registry record (`Record::paused`,
+`Record::battery_pause` and `Record::local`, the name `local`),
 written only by `Registry::switch` and `Registry::pause` through `Store::put` in a registry turn; then the queue gets
 its copy (`Queue::switches`, `Queue::set_paused`), and the local runner's atomics are that copy, which admission reads.
 At the hub's start the record is read before the queue opens (`Hooks::local`, `registry::seed_local`), so a paused
@@ -5323,7 +5335,7 @@ lists holders. Wire: `runners/graph`, `runners/why`, `runners/uses`. Gaps: the l
 the queue knows them (a lease from a wait's text), and `evicts` edges are not filled yet.
 
 Tests: `runners::waits::`, `runners::graph::`, `runners::local::a_setting_change_reaches_jobs_already_waiting`,
-`forseti::admit::{battery_ok_…, heavy_until_expires, a_grant_over_the_ceiling_is_clamped}`,
+`forseti::admit::{a_run_on_battery_is_flagged, heavy_until_expires, a_grant_over_the_ceiling_is_clamped}`,
 `forseti::place::why_names_the_missing_device_per_runner`, `jobs_cli::tests` (golden frames) [D];
 `test/conformance/runners/graph-why-names-the-blocker.jsonl`, `runners/switch-is-user-only.jsonl` [B].
 
@@ -5720,8 +5732,13 @@ graph's own door is shut to every other class (`write::runners::an_agent_write_o
 seam: `UrdrStore` in the hub, `MemStore` in tests.
 
 The record is the one store of every runner fact the user sets (`registry/pause.rs`). The hub's own machine has a record
-too, the name `local` (`Record::local`: `battery_ok`, `heavy_until`, and its per-project features in
-`enabled`); it has no host and is never linked, so `Registry::runners` lists the store without it. `Record::paused`
+too, the name `local` (`Record::local`: `heavy_until`; its per-project features are in
+`enabled`); it has no host and is never linked, so `Registry::runners` lists the store without it.
+`Record::battery_pause` is the user's battery pause of a runner, off by default (`runners/switch` for `local`,
+`runners/set` for another; the queue's copy is `LocalRunner`'s `battery_ok` or a name in `Core::battery_paused`, and the
+runner hears it in a `rules` frame). A record of an older hub has `local.battery_ok`, whose off was the default: nobody
+reads it (`only_a_pause_that_the_user_sets_stops_this_machines_jobs_on_battery`). It stays in the record for the hub that
+`update --back` starts: as that hub left it, until `runner switch --battery-ok` writes both. `Record::paused`
 (`Paused { by, at }`) is the user's pause: `runners/pause` and `runners/resume` (`Registry::pause`, `Registry::resume`;
 the matrix row `runner.switch`) write it through `Store::put` in a registry turn, and then give the queue its
 write-through copy (`Queue::set_paused`: a name in `Core::paused`, or `LocalRunner::jobs_on` for `local`). A second

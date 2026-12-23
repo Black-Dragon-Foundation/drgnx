@@ -19,10 +19,12 @@ pub struct Paused {
     pub at: u64,
 }
 
-/// This machine's switches as the user set them (`runner switch`); the default is each switch off.
+/// The switches that only this machine has, as the user set them (`runner switch`). Its battery pause is
+/// [`Record::battery_pause`], as every runner's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalSwitches {
-    /// Jobs may start while the machine is on battery.
+    /// An older hub's battery switch, for that hub alone after `update --back` (this build reads
+    /// [`Record::battery_pause`]): as that hub left it, until the user sets the pause here.
     #[serde(default)]
     pub battery_ok: bool,
     /// The end of the laptop-only mode, unix seconds.
@@ -33,12 +35,9 @@ pub struct LocalSwitches {
 /// LOCAL given this machine's record REC (none: the defaults), before its queue opens: a paused machine starts no job
 /// in the time before the registry's start reads the records.
 pub fn seed_local(rec: Option<&Record>, local: &LocalRunner) {
-    let (paused, s) = rec.map_or((false, LocalSwitches::default()), |r| {
-        (r.paused.is_some(), r.local)
-    });
-    local.set_jobs_on(!paused);
-    local.set_battery_ok(s.battery_ok);
-    local.set_heavy_until(s.heavy_until);
+    local.set_jobs_on(!rec.is_some_and(|r| r.paused.is_some()));
+    local.set_battery_ok(!rec.is_some_and(|r| r.battery_pause));
+    local.set_heavy_until(rec.and_then(|r| r.local.heavy_until));
 }
 
 /// This machine's record in STORE (none: the user set nothing on it yet): what [`seed_local`] reads at a hub's start.
@@ -72,6 +71,7 @@ fn local_default() -> Record {
         enabled: BTreeSet::new(),
         host_keys: vec![],
         paused: None,
+        battery_pause: false,
         local: LocalSwitches::default(),
     }
 }
@@ -171,6 +171,7 @@ impl Registry {
             if sets {
                 let mut rec = me.local_stored().await?;
                 if let Some(b) = p.battery_ok {
+                    rec.battery_pause = !b;
                     rec.local.battery_ok = b;
                 }
                 if let Some(m) = p.heavy_for_min {
@@ -214,7 +215,7 @@ impl Registry {
     }
 
     /// What the user set on runner NAME, from its record to the queue's copy, as the hub starts (in NAME's turn, so a
-    /// `pause` or `resume` that comes meanwhile is never undone by an older read): its pause, and for this machine its
+    /// `pause` or `resume` that comes meanwhile is never undone by an older read): its pauses, and for this machine its
     /// opt-ins (its switches were given before the queue opened, [`seed_local`]).
     pub(super) async fn seed_queue(&self, name: &str) -> Result<(), RegError> {
         let all = self.cfg.store.list().await.map_err(failed)?;
@@ -225,6 +226,13 @@ impl Registry {
             self.cfg
                 .queue
                 .set_paused(&rec.name, true)
+                .await
+                .map_err(owner)?;
+        }
+        if rec.battery_pause {
+            self.cfg
+                .queue
+                .set_battery_pause(&rec.name, true)
                 .await
                 .map_err(owner)?;
         }

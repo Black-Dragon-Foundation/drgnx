@@ -53,6 +53,9 @@ The steps, in order:
    look until it returns. So the update first waits for the starts already under way, and none begins while it runs:
    an `ensure` that looked before the update began can no longer start the old build after the update's stop. After its
    start the update checks that the hub that answers is the staged build; another one rolls the update back.
+   Both files are in your data folder, which must be yours alone (mode 700). The update and `ensure` correct its mode
+   when others can read it, and print one line. The folders above it keep theirs. A lock that cannot be read ends
+   `ensure` at once with exit 1 and the reason: it starts no hub beside an update that may run.
 2. Choose the commit. The default is the one your tree is on. You may type it short (`--commit c1ce9b465`) or in full:
    the build's manifest holds the full id, the update compares it with what the hub says, and refuses (exit 2) a
    build that is of another commit than the one you typed. A commit with no green record is refused (exit 2)
@@ -153,6 +156,14 @@ The steps, in order:
   the current one.
 - **One owner while an update runs.** See step 1: the update lock and its gate are what `ensure` waits on; the update
   keeps no other flag.
+
+## Jobs on battery after this update
+
+Jobs now run on battery by default, on this machine and on each runner. Before, a `shared` machine waited for mains
+power. Who wants the pause switches it on once after the update: `ratatoskr runner switch --battery-ok off` for this
+machine, `ratatoskr runner profile NAME --battery-ok off` for a runner. The old setting does not move: its "off" was the
+default, so it does not say what you chose. After `update --back`, the older hub reads its old setting again: this
+machine runs jobs on battery if you had allowed that, there or since the update with `--battery-ok on`; else it pauses.
 
 ## Your agents after an update
 

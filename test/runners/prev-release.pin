@@ -1,0 +1,6 @@
+# The last release: the commit that the `fleet-update` stage updates from (its full id; the `prev-src` fetch of
+# .drgnx/jobs.toml gets it). Before the first tag it is the installed hub's commit. A new commit here is a new key for its
+# source and its build.
+# This release's update does not make the folder of the hub's lock, so `make_lock_folder` in fleet-update.sh makes it, for
+# this commit only. A later commit has the fix: with it, delete these lines and that function.
+9e04732e1d130ea4ffd6a216433fd41b6319a029

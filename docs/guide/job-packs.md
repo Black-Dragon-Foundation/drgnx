@@ -160,6 +160,9 @@ commit's index, its tags, and the runner's mirror of the repository for the obje
 Cost: a few small files for each job; no objects are copied. drgnx's own pack sets it on every stage, as its
 `drgnx-check.sh` tree has the history.
 
+Only a stage may set `git`. An artifact's build gets no git dir, and a pack that sets `git` on an artifact is refused with
+its line. A build that needs another commit's source uses a `fetch` artifact that gets it.
+
 ## Stages that change the tree or make files
 
 A job's tree is read-only. Two stage fields say what comes back from the job:

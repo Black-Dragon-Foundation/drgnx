@@ -132,8 +132,7 @@ long it has been idle: `output pool/…: 2048 MiB, idle 3d`). A job that runs in
 session's, a sealed or keyed one, a server) starts only when this machine's runner `local` has room for it by its
 controller's last state, the same room that runner gives its own jobs; while it waits, `jobs why J` names what the
 controller says (its state, or the memory the job needs and the memory free for jobs). The laptop's own rules hold
-(light jobs only, no jobs on battery). `jobs why J` says when a job started on battery because
-`battery_ok` allowed it.
+(light jobs only, and no job on battery when you set that pause). `jobs why J` says when a job started on battery.
 
 Your servers (a job you start with no time box, as the editor's language servers are) run on this machine at once and
 take none of its job slots. They are jobs like any other: they show in the jobs list as running, waiting on you ("the
@@ -182,7 +181,7 @@ it opened or whose stages ended.
 
 ```
 ratatoskr runner switch                                   # show them
-ratatoskr runner switch --battery-ok on|off               # jobs may start on battery (flagged in their records); off pauses (the default)
+ratatoskr runner switch --battery-ok on|off               # on (the default): jobs start on battery too (flagged in their records); off: they wait for mains power
 ratatoskr runner profile local --heavy-until 2h           # laptop-only mode: heavy jobs may run here for 2 h (a day at most); 0 ends it now
 ratatoskr runner switch --jobs on|off                     # off: this machine takes no job at all; on is the default
 ```
@@ -192,6 +191,11 @@ The most memory one job is given here is no switch: it is the machine's key `job
 
 Your own connection changes them. An agent's session is judged by the permissions matrix row `runner.switch`, which is never for every agent by default (the `agents.matrix` setting can allow it for a role); `runner bench` and `runner unbench` use the row `runner.bench` in the same way, and the hub logs a WARN line that names who did it. The laptop keeps its 2 GiB for you in
 laptop-only mode, and every try reads the current switches, so a change reaches jobs already waiting.
+
+With `--battery-ok off` no job starts here while the machine is on battery, and `jobs why J` names the battery as the
+reason of the wait. The pause stays over a restart and an update, until you switch it back. An older hub paused
+by default: who wants the pause switches it on once after the update. For another machine the same
+option is `ratatoskr runner profile NAME --battery-ok on|off`.
 
 With `--jobs off` every job goes to a runner, and no build or copy of an artifact is made here. That includes a light
 job of a project whose send mode is `heavy` (the default), which stays on this machine only while this machine can take

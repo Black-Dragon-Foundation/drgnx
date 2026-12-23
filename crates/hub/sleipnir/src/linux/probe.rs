@@ -939,7 +939,8 @@ pub struct Power {
 }
 
 /// The power supplies under SYS_ROOT (`/sys`): whether one is a battery, and whether the machine is on mains power
-/// (true with no supply at all, as a desktop is).
+/// (true with no supply at all, as a desktop is). A supply whose `scope` is `Device` powers a device, not the machine (a
+/// wireless mouse's battery): it counts as neither.
 pub fn power_at(b: &saman::Blocking, sys_root: &std::path::Path) -> Power {
     let mut p = Power {
         battery: false,
@@ -959,6 +960,9 @@ pub fn power_at(b: &saman::Blocking, sys_root: &std::path::Path) -> Power {
             )
             .map(|s| s.trim().to_string())
         };
+        if read("scope").is_ok_and(|s| s == "Device") {
+            continue;
+        }
         match read("type").as_deref() {
             Ok("Battery") => p.battery = true,
             Ok("Mains") | Ok("USB") => mains_online |= read("online").is_ok_and(|s| s == "1"),
@@ -1715,6 +1719,73 @@ mod tests {
 
     // [D] pure (a fixture /dev and /sys): `kvm` for /dev/kvm, `gpu` for a render node of a real driver or NVIDIA's
     // control device with a card; a vgem or vkms node, NVIDIA's control device alone, or nothing gives none
+    /// The power that supplies give, each a name and its files in a stand-in `/sys`.
+    fn power_of(b: &saman::Blocking, supplies: &[(&str, &[(&str, &str)])]) -> Power {
+        let sys = tempfile::tempdir().unwrap();
+        for (name, files) in supplies {
+            let dir = sys.path().join("class/power_supply").join(name);
+            eitri::fs::create_dir_all(b, &dir).unwrap();
+            for (file, text) in *files {
+                eitri::fs::write(b, dir.join(file), format!("{text}\n")).unwrap();
+            }
+        }
+        power_at(b, sys.path())
+    }
+
+    /// The battery of a wireless mouse, as the desktop's kernel shows it (measured 2026-12-23).
+    const MOUSE: (&str, &[(&str, &str)]) = (
+        "hidpp_battery_0",
+        &[("type", "Battery"), ("scope", "Device"), ("online", "0")],
+    );
+
+    const MAINS_POWER: Power = Power {
+        battery: false,
+        on_ac: true,
+    };
+
+    const ON_BATTERY: Power = Power {
+        battery: true,
+        on_ac: false,
+    };
+
+    // [D] (the fleet's canary of 2026-12-23): the battery of a device is not the machine's, so a desktop with a wireless
+    // mouse is on mains power
+    #[test]
+    fn a_devices_battery_is_not_the_machines() {
+        saman::entry(|b| assert_eq!(power_of(b, &[MOUSE]), MAINS_POWER)).unwrap();
+    }
+
+    // [D]: nor is a device's supply the machine's mains: a laptop on battery stays so beside a mouse in its charger
+    #[test]
+    fn a_devices_supply_is_not_the_machines_mains() {
+        saman::entry(|b| {
+            let own: (&str, &[(&str, &str)]) =
+                ("BAT0", &[("type", "Battery"), ("scope", "System")]);
+            let charger: (&str, &[(&str, &str)]) = (
+                "mouse_charger",
+                &[("type", "USB"), ("scope", "Device"), ("online", "1")],
+            );
+            assert_eq!(power_of(b, &[MOUSE, own, charger]), ON_BATTERY);
+        })
+        .unwrap();
+    }
+
+    // [D]: a battery that says no scope, or `System`, is the machine's (most laptops have no `scope` file)
+    #[test]
+    fn a_battery_with_no_scope_is_the_machines() {
+        saman::entry(|b| {
+            assert_eq!(
+                power_of(b, &[MOUSE, ("BAT0", &[("type", "Battery")])]),
+                ON_BATTERY
+            );
+            assert_eq!(
+                power_of(b, &[("BAT0", &[("type", "Battery"), ("scope", "System")])]),
+                ON_BATTERY
+            );
+        })
+        .unwrap();
+    }
+
     /// [D] (perf-exclusive.sh) A user slice without the cpuset controller refuses an island with the reason and the
     /// fix; one with it is fine.
     #[test]

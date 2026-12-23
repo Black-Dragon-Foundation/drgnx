@@ -699,7 +699,7 @@ impl Queue {
         }
         let (battery_ok, until) = self.local.switches();
         if p.battery_ok.is_some() || p.heavy_for_min.is_some() || p.jobs.is_some() {
-            self.send_rules(st);
+            self.send_rules(st, LOCAL);
             // the switches are the local runner's atomics, which no fingerprint of the state sees
             st.ask_place();
         }
@@ -721,13 +721,18 @@ impl Queue {
         }
     }
 
-    /// The switches as they stand, to this machine's own runner (a `rules` frame: its admission follows them as the
-    /// in-place path's does). A change of the switches is a change of that runner's state: what it refused for a
-    /// reason that did not end by itself is offered to it again ([`Queue::never_may_end`]).
-    pub(super) fn send_rules(&self, st: &mut Core) {
-        let (battery_ok, heavy_until) = self.local.switches();
-        Self::never_may_end(st, LOCAL);
-        if let Some(r) = st.runners.get(LOCAL) {
+    /// The switches of runner NAME as they stand, to its `serve` (a `rules` frame: its admission follows them, as the
+    /// in-place path's does here): its battery pause, and for this machine the laptop-only mode's end. A change of the
+    /// switches is a change of that runner's state: what it refused for a reason that did not end by itself is offered
+    /// to it again ([`Queue::never_may_end`]).
+    pub(super) fn send_rules(&self, st: &mut Core, name: &str) {
+        let (battery_ok, heavy_until) = if name == LOCAL {
+            self.local.switches()
+        } else {
+            (!st.battery_paused.contains(name), None)
+        };
+        Self::never_may_end(st, name);
+        if let Some(r) = st.runners.get(name) {
             r.session.send(Frame::Rules {
                 battery_ok,
                 heavy_until,
@@ -860,7 +865,7 @@ impl Queue {
             let machine = q.phase.site().map(|s| s.name().to_string());
             let text = match (&machine, needs.first()) {
                 (None, Some(n)) => format!("waits for job {n}"),
-                (None, None) => waits(&q.phase),
+                (None, None) => Self::wait_words(st, &q),
                 (Some(m), _) => format!("runs on {m}"),
             };
             let joined = q

@@ -578,9 +578,9 @@ fn a_light_serve_holds_heavy_jobs_and_keeps_the_users_reserve() {
 }
 
 /// [D] The hub's `rules` change a light `serve`'s admission from the next offer: the laptop-only mode's end lets the
-/// heavy offer in, and the battery switch reaches its limits; another runner ignores them.
+/// heavy offer in, and the battery switch reaches its limits. Another runner takes the battery switch only.
 #[test]
-fn rules_change_a_light_serves_admission_and_no_others() {
+fn rules_change_a_light_serves_admission_and_the_battery_of_every_serve() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out) = serve_tweaked(b, d.path(), |c| c.light = true);
@@ -623,11 +623,11 @@ fn rules_change_a_light_serves_admission_and_no_others() {
         s.handle(
             b,
             Frame::Rules {
-                battery_ok: true,
+                battery_ok: false,
                 heavy_until: Some(now_s() + 3600),
             },
         );
-        assert_eq!(s.limits, before);
+        assert_eq!(s.limits, before.with_battery_ok(false));
     })
     .unwrap();
 }

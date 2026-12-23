@@ -25,6 +25,7 @@ use std::time::Duration;
 use runstav::paths::Env;
 use serde_json::Value;
 
+use crate::lock::HoldError;
 use forseti::phase_row::name;
 use plan::{Act, Row, StorePlan};
 use swap::Layout;
@@ -239,12 +240,10 @@ pub trait Host {
     ) -> villa::Result<Vec<plan::Applied>>;
     /// The running hub; none when no hub runs.
     fn hub(&self, b: &saman::Blocking) -> Option<HubNow>;
-    /// Whether the hub's lock stands free (no hub process holds it).
-    fn lock_free(&self, b: &saman::Blocking) -> bool;
-    /// Take the hub's lock, once [`Host::lock_free`] saw it free, and keep it until the next [`Host::start`]: the update is
-    /// the store files' one writer meanwhile, so no `ensure` starts a hub between the backup, the apply, the swap and a
-    /// restore. [`Host::apply`] passes the held lock to the build's `store apply`.
-    fn hold_lock(&self, b: &saman::Blocking) -> villa::Result<()>;
+    /// Take the hub's lock, once, with no wait, and keep it until the next [`Host::start`]: the update is the store files'
+    /// one writer meanwhile, so no `ensure` starts a hub between the backup, the apply, the swap and a restore.
+    /// [`Host::apply`] passes the held lock to the build's `store apply`.
+    fn hold_lock(&self, b: &saman::Blocking) -> Result<(), HoldError>;
     /// Wait until the hub is idle: no session in a turn, no job that has not ended (`status.busy`). The wait is on the hub's
     /// events ([`busy`]), and WAIT is its one deadline. `Err` holds what the hub was still busy with when WAIT was used up.
     /// TOLD hears the busy set once, when it is first not empty. No hub is idle.
@@ -484,7 +483,7 @@ fn run_with(
     args: &Args,
     ph: &phases::Phases,
 ) -> UpdateEnd {
-    if let Err(e) = eitri::fs::create_dir_all(b, &layout.root) {
+    if let Err(e) = layout.make_private(b, &|line| host.say(line)) {
         return refused(Step::Lock, 1, format!("{}: {e}", layout.root.display()));
     }
     // step 1: one update at a time; the kernel drops the lock with the process
@@ -743,8 +742,8 @@ fn forward(
         commit: &commit,
         was_running,
     };
-    if !wait_lock_free(b, host) {
-        return after.unwind(b, Step::Stop, 1, "the hub's lock is still held");
+    if let Err(e) = take_lock(b, host) {
+        return after.unwind(b, Step::Stop, 1, &e.to_string());
     }
     // step 9: back up, then let the new build open every file (a migration, or the rebuild the user accepted)
     match ph.time(name::STORE_KEEP, || {
@@ -916,23 +915,19 @@ fn wait_idle(b: &saman::Blocking, host: &dyn Host, wait: Duration) -> Option<Upd
     }
 }
 
-/// Wait until the hub's lock is free, then take it ([`Host::hold_lock`]; it stays held until the next `start`): `stop`
-/// returns when the hub serves no more, but the hub holds the lock while its store threads write what is queued, and a
-/// backup of a file that is still written is no backup. False when the lock does not come free, or cannot be taken.
-fn wait_lock_free(b: &saman::Blocking, host: &dyn Host) -> bool {
+/// Take the hub's lock when it comes free ([`Host::hold_lock`]; it stays held until the next `start`): `stop` returns
+/// when the hub serves no more, but the hub holds the lock while its store threads write what is queued, and a backup of
+/// a file that is still written is no backup. Only a held lock is waited for: a lock that cannot be taken for another
+/// reason ends the wait at once, with that reason.
+fn take_lock(b: &saman::Blocking, host: &dyn Host) -> Result<(), HoldError> {
     let mut waited = Duration::ZERO;
-    while !host.lock_free(b) {
-        if waited >= LOCK_WAIT {
-            return false;
-        }
-        host.pause(LOCK_LOOK);
-        waited += LOCK_LOOK;
-    }
-    match host.hold_lock(b) {
-        Ok(()) => true,
-        Err(e) => {
-            host.say(&format!("update: {e}"));
-            false
+    loop {
+        match host.hold_lock(b) {
+            Err(HoldError::Held) if waited < LOCK_WAIT => {
+                host.pause(LOCK_LOOK);
+                waited += LOCK_LOOK;
+            }
+            end => return end,
         }
     }
 }
@@ -977,12 +972,8 @@ impl After<'_> {
         {
             host.say(&format!("WARNING: the new hub did not stop: {e}"));
         }
-        if !wait_lock_free(b, host) {
-            return refused(
-                Step::RollBack,
-                1,
-                format!("{why}; and the new hub's lock is still held"),
-            );
+        if let Err(e) = take_lock(b, host) {
+            return refused(Step::RollBack, 1, format!("{why}; and {e}"));
         }
         if old_id.is_none() {
             return refused(
@@ -1217,8 +1208,8 @@ fn back(
     if was_running && let Err(e) = ph.time(name::HUB_STOP, || host.stop(b)) {
         return refused(Step::Stop, 1, format!("the hub did not stop: {e}"));
     }
-    if !wait_lock_free(b, host) {
-        return refused(Step::Stop, 1, "the hub's lock is still held");
+    if let Err(e) = take_lock(b, host) {
+        return refused(Step::Stop, 1, e.to_string());
     }
     match restore_all(b, &plan, layout, &cur_m.commit) {
         Ok(lines) => lines.iter().for_each(|l| host.say(l)),

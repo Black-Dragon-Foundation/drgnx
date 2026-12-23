@@ -21,6 +21,26 @@ impl Layout {
         }
     }
 
+    /// Makes the install's folder private ([`runstav::paths::private_dir`]; made when it is not there): the update's lock is
+    /// in it, and a reader believes a lock only in a private folder. SAY is told when the mode of a folder that was there
+    /// changes. Only the folder itself is corrected, never one above it.
+    pub fn make_private(&self, b: &saman::Blocking, say: &dyn Fn(&str)) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        // with no "/" at its end, so that a link is refused and not followed
+        let root: PathBuf = self.root.components().collect();
+        let was = eitri::fs::symlink_metadata(b, &root)
+            .ok()
+            .map(|m| m.permissions().mode() & 0o777);
+        runstav::paths::private_dir(b, &root)?;
+        if let Some(was) = was.filter(|m| *m != 0o700) {
+            say(&format!(
+                "{} is now private (mode 700, it was {was:o})",
+                root.display()
+            ));
+        }
+        Ok(())
+    }
+
     pub fn versions(&self) -> PathBuf {
         self.root.join("versions")
     }

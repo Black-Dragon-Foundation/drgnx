@@ -749,6 +749,82 @@ uses = [
 ]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
+# The source of the last release, the commit of prev-release.pin, for the build that `fleet-update` updates from. An
+# artifact's build has no git history, so it comes from the public repository. git checks each object against the commit's
+# id. The whole command is here and not in a script: the network grant covers this entry, so also the address it names.
+[[artifact]]
+name = "prev-src"
+kind = "fetch"
+toolchain = "ci-rust"
+key-toolchain = false
+pins = ["test/runners/prev-release.pin"]
+hosts = ["github.com:443"]
+preset = "git"
+steps = [["sh", "-c", '''
+set -eu
+commit=$(grep -v "^#" test/runners/prev-release.pin)
+git init -q --bare "$0/git"
+git -C "$0/git" fetch -q --depth 1 https://github.com/Black-Dragon-Foundation/drgnx.git "$commit"
+mkdir "$0/src"
+git -C "$0/git" archive -o "$0/src.tar" "$commit"
+tar -x -f "$0/src.tar" -C "$0/src"
+rm -r "$0/git" "$0/src.tar"
+''', "{out}"]]
+
+# The two builds of `fleet-update`, as `ratatoskr update --from DIR` takes them (test/runners/fleet-bundle.sh): the last
+# release, once per pin, and this tree. An artifact cannot read the tree's commit, so this tree's build has a fixed id. The
+# last release's crates are this tree's `deps-cargo` while the two locks are equal; `--locked` offline fails when they are
+# not. This tree's build has the bundle of each architecture a release ships, the last release's only the fleet's own.
+[[artifact]]
+name = "bundle-prev"
+kind = "command"
+toolchain = "ci-rust"
+inputs = ["test/runners/prev-release.pin", "test/runners/fleet-bundle.sh"]
+uses = [
+  { artifact = "prev-src", use = "ro" },
+  { artifact = "deps-cargo", use = "cow" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
+]
+steps = [["sh", "-c", 'CARGO_BUILD_JOBS={jobs} exec bash test/runners/fleet-bundle.sh "$0/src" "$(grep -v "^#" test/runners/prev-release.pin)" x86_64 "$1" "$2"', "{art:prev-src}", "{build}", "{art:deps-cargo}"]]
+keep = { from = "install", paths = ["**"] }
+caches = ["sccache"]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+[[artifact]]
+name = "bundle-next"
+kind = "command"
+toolchain = "ci-rust"
+inputs = ["**"]
+key-ignore = ["docs/**", "*.md", "crates/*/*.md", "test/runners/**", ".drgnx/**"]
+uses = [
+  { artifact = "deps-cargo", use = "cow" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
+]
+steps = [["sh", "-c", 'CARGO_BUILD_JOBS={jobs} exec bash test/runners/fleet-bundle.sh . 00000000000000000000000000000000000f1ee7 x86_64,aarch64 "$0" "$1"', "{build}", "{art:deps-cargo}"]]
+keep = { from = "install", paths = ["**"] }
+caches = ["sccache"]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The update from the last release to this tree on the fake fleet (test/runners/README.md, "The update on the fleet"): the
+# release gate's stage, not every gate's. Offline as `fleet` is, with the same feature and images. In no pipeline and not in
+# `[gate]`. `fleet-update=ROW` runs the path up to that row (fleet-update.sh names them).
+[[stage]]
+name = "fleet-update"
+toolchain = "ci-fleet"
+git = "ro"
+features = ["nested-containers"]
+tmp = "disk"
+run = ["bash", "test/runners/fleet-update.sh", "{art:fleet-base}", "{art:fleet-runner-image}", "{art:bundle-prev}", "{art:bundle-next}", "{rows}"]
+parser = "exit"
+select = "args:{name}"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+uses = [
+  { artifact = "fleet-base", use = "ro" },
+  { artifact = "fleet-runner-image", use = "ro" },
+  { artifact = "bundle-prev", use = "ro" },
+  { artifact = "bundle-next", use = "ro" },
+]
+
 # The row of a job without the feature (sleipnir's `nested_job` `plain::`): its bounding set is empty, no_new_privs is on
 # and a user namespace of many ids is refused. In no pipeline and not in `[gate]`, as `fleet`.
 [[stage]]
