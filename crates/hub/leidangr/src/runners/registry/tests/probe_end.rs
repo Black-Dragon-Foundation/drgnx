@@ -78,6 +78,35 @@ fn a_probe_ends_the_input_of_its_sessions_as_a_pipe_ends() {
     .unwrap();
 }
 
+// a command that reads its input to the end gets that end: the hub drops its side of the pipe and only then waits for the
+// output (the played shell reads its whole input first)
+#[test]
+fn a_command_that_reads_its_whole_input_ends() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b).await;
+            let cfg = r.reg.record_cfg(&r.rec);
+            let mut run = std::pin::pin!(r.reg.sh(&cfg, "cat", b"words", PROBE));
+            // every task of the command runs on this runtime: turns bound it, no clock
+            for _ in 0..10_000 {
+                let ended = tokio::select! {
+                    biased;
+                    out = &mut run => Some(out.map(|o| o.code)),
+                    () = tokio::task::yield_now() => None,
+                };
+                if let Some(code) = ended {
+                    assert!(matches!(code, Ok(0)), "the command failed");
+                    let read = saman::lock(&r.inputs).last().map(|(_, n)| *n);
+                    assert_eq!(read, Some(5), "the command read another input");
+                    return;
+                }
+            }
+            panic!("the command never got the end of its input");
+        })
+    })
+    .unwrap();
+}
+
 // a `serve` that does not end: the add ends at the bound and says what did not end; no record is kept, and the next add
 // of the same name works
 #[test]

@@ -644,7 +644,8 @@ impl Registry {
         let run = async {
             let write = async {
                 annall::done(tx.write_all(stdin).await, "registry");
-                annall::done(tx.shutdown().await, "registry");
+                // the drop ends the command's input: over ssh it is a pipe, whose `shutdown` closes nothing
+                drop(tx);
             };
             let read = async {
                 let mut out = Vec::new();
