@@ -83,6 +83,27 @@ fn a_listing_with_a_pipe_fails_when_its_first_program_does() {
     assert_eq!(piped, ["clippy", "build", "nextest"]);
 }
 
+/// [D] pure: a stage that claims `keep-going` (a red run records the units that passed) has a program that runs every test
+/// after a failure: `nextest.sh` gives nextest `--no-fail-fast`. Only the `nextest` stage may claim it.
+#[test]
+fn the_stage_that_keeps_going_does_so() {
+    let p = pack();
+    let claims: Vec<_> = p
+        .stages
+        .iter()
+        .filter(|s| {
+            p.resolve(&s.name).unwrap().get("keep-going") == Some(&forseti::Canon::Bool(true))
+        })
+        .map(|s| s.name.as_str())
+        .collect();
+    assert!(claims.iter().all(|c| *c == "nextest"), "{claims:?}");
+    let run = format!("{:?}", p.resolve("nextest").unwrap().get("run"));
+    assert!(run.contains("test/jobs/nextest.sh"), "{run}");
+    let script = include_str!("../../test/jobs/nextest.sh");
+    assert_eq!(script.matches("cargo nextest run").count(), 1);
+    assert!(script.contains(" --no-fail-fast "));
+}
+
 /// [D] pure (unit keys, batch 7): the build step and the run step of an output-keyed `nextest` stage are two scripts. The
 /// build step only builds the test programs (no test runs, no trace tables); the run step runs nextest from the binary
 /// list and the metadata that the preset's `executables` command writes, and builds nothing; the files it reads are the

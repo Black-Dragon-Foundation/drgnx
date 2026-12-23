@@ -33,6 +33,19 @@ fn output_keys_are_off() {
     assert!(super::super::load(&pack("keys = \"declared\"", ""), "jobs.toml").is_ok());
 }
 
+// [D] pure: `keep-going` is a claim of the stage, `true` or `false`: another word is refused by the stage's name
+#[test]
+fn keep_going_is_true_or_false() {
+    let of = |v: &str| super::super::load(&pack(&format!("keep-going = {v}"), ""), "jobs.toml");
+    assert!(of("true").is_ok() && of("false").is_ok());
+    let e = of("\"yes\"").unwrap_err();
+    assert!(
+        e.iter()
+            .any(|e| e.msg == "`keep-going` in `s` is `true` or `false`"),
+        "{e:?}"
+    );
+}
+
 fn pack(stage_extra: &str, tail: &str) -> String {
     format!(
         "jobs = 2\nproject = \"p\"\n\n[[stage]]\nname = \"s\"\nhost = true\nrun = [\"true\"]\n{stage_extra}\n{tail}"

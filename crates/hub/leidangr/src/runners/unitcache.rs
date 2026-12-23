@@ -32,6 +32,9 @@ pub struct UnitCache {
     /// The selector dialect that renders a selection of units (none: the stage runs whole).
     pub dialect: Option<String>,
     pub select_all: bool,
+    /// The stage's claim (`keep-going = true`) that its command runs every test also after a failure.
+    #[serde(default)]
+    pub keep_going: bool,
     pub max_age: Option<u64>,
     /// The job's command with `{rows}` kept where a selection goes.
     pub template: Vec<String>,
@@ -74,6 +77,8 @@ pub struct Run {
     pub whole: Option<String>,
     /// A traced stage: the fixed part the lookup used (every unit's key is this one value); none: none was made.
     pub fixed: Option<String>,
+    /// [`UnitCache::keep_going`]: whether a red run may record the units that passed.
+    pub keep_going: bool,
 }
 
 /// The hub's answer to `units`: the command to run (none: the job as it is) and what to keep for the job's end.
@@ -181,6 +186,7 @@ impl UnitCache {
             reader,
             dialect,
             select_all: str_of("split-select").as_deref() == Some("all"),
+            keep_going: matches!(canon.get("keep-going"), Some(Canon::Bool(true))),
             max_age: None,
             template: template.to_vec(),
             filtered,
@@ -848,9 +854,10 @@ pub fn unlisted(run: &Run, rows: &[Row]) -> Vec<String> {
 }
 
 /// The units RUN records for a job that ended as PASSED, from its ROWS: each unit's key and test count. A report with a
-/// suite that no unit owns ([`unlisted`]) records nothing: the listing is short, so what its keys cover is not known.
+/// suite that no unit owns ([`unlisted`]) records nothing: the listing is short, so what its keys cover is not known. A red
+/// run records nothing unless its stage keeps going: a unit with passed rows alone may have tests that never started.
 pub fn recordable(run: &Run, rows: &[Row], passed: bool) -> Vec<(String, String, u32)> {
-    if !unlisted(run, rows).is_empty() {
+    if !unlisted(run, rows).is_empty() || !(passed || run.keep_going) {
         return vec![];
     }
     let by_unit = passkey::unit_rows(rows, &run.units);
@@ -1278,6 +1285,10 @@ mod tests {
                 .count(),
             1
         );
+        let run = Run {
+            keep_going: true,
+            ..run
+        };
         let got = recordable(&run, &rows, false);
         assert!(got.iter().any(|(u, _, _)| *u == a), "{got:?}");
         assert!(!got.iter().any(|(u, _, _)| *u == b), "{got:?}");
@@ -1375,6 +1386,10 @@ mod tests {
         let rows = vec![Row::pass(&format!("{a}::t"))];
         let got = recordable(&run, &rows, true);
         assert_eq!(got.len(), run.units.len());
+        let run = Run {
+            keep_going: true,
+            ..run
+        };
         let red = vec![
             Row::pass(&format!("{a}::t")),
             Row::fail(
@@ -1383,7 +1398,15 @@ mod tests {
             ),
         ];
         let got = recordable(&run, &red, false);
-        assert!(got.iter().any(|(u, _, n)| *u == a && *n == 1));
-        assert!(!got.iter().any(|(u, _, _)| *u == run.units[1].name));
+        // the failed unit is not there, and no unit without a row is (its test program may not have started)
+        assert!(run.units.len() > 2);
+        let units: Vec<_> = got.iter().map(|(u, _, n)| (u.clone(), *n)).collect();
+        assert_eq!(units, [(a, 1)]);
+        // a stage that does not claim to keep going: the run may have stopped at the failure, so nothing is recorded
+        let stops = Run {
+            keep_going: false,
+            ..run
+        };
+        assert_eq!(recordable(&stops, &red, false), vec![]);
     }
 }

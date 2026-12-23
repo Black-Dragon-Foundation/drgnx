@@ -45,6 +45,33 @@ fn ended(q: &Queue, r: &JobRef, verdict: &str, more: Value) {
     frame(q, "r1", f, 110);
 }
 
+// [D] a red run of a stage that does not claim to run every test after a failure records nothing: a unit with passed rows
+// may have tests that never started. With `keep-going` it records the unit that passed, and never the one with no row.
+#[test]
+fn a_red_run_records_a_unit_only_when_its_stage_keeps_going() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for (keep_going, rows, want) in [
+                (false, json!([{"name": "u1::t", "verdict": "pass"}, {"name": "u2::t", "verdict": "fail"}]), 0),
+                (true, json!([{"name": "u1::t", "verdict": "pass"}, {"name": "u2::t", "verdict": "fail"}]), 1),
+                (true, json!([{"name": "u2::t", "verdict": "fail"}]), 0),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let (q, _rx) = test_queue(b, dir.path(), None, true);
+                let (mut heard, _link) = up(&q);
+                let mut s = unit_job_as("x1", forseti::Role::Author);
+                let pack = s.place.pack.as_mut().unwrap();
+                pack.units.as_mut().unwrap().keep_going = keep_going;
+                let (r, _) = listed_plan_of(b, &q, &mut heard, s, UNITS, None, 1).await;
+                ended(&q, &r, "red", json!({ "rows": rows }));
+                let kept = q.core(|st| st.store.pass_count());
+                assert_eq!(kept, want, "keep-going {keep_going}: {rows}");
+            }
+        })
+    })
+    .unwrap();
+}
+
 // [D] a report with the tests of a unit that the listing does not name records nothing, and the check and `jobs why` say
 // which unit; the next run of the same tree finds no record and is whole again, and its verdict was its own
 #[test]

@@ -37,6 +37,10 @@ impl JobPack {
                     msg,
                 })
             };
+            // what a red run may record is the pack's claim, so a word that is no claim is refused, not read as `false`
+            if !matches!(merged.get("keep-going"), None | Some(Canon::Bool(_))) {
+                bad(format!("`keep-going` in `{}` is `true` or `false`", e.name));
+            }
             if e.preset.is_none()
                 && str_of_canon(&merged, "split") == Some("units")
                 && let Err(why) = crate::preset::split_units(&e.name, merged.get("units"), None)

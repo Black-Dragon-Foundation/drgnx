@@ -213,6 +213,12 @@ pub fn expand(pack: &JobPack, words: &[Word]) -> villa::Result<Vec<Word>> {
     let mut out = vec![];
     for w in words {
         if let Some(p) = pack.pipelines.iter().find(|p| p.name == w.stage) {
+            if p.stages.is_empty() {
+                return Err(villa::Error::invalid(format!(
+                    "the pipeline `{}` has no stage: nothing would run",
+                    p.name
+                )));
+            }
             // a pipeline's selector goes to every stage of it (`conformance=GLOB` to each shard); a stage that takes no
             // selection refuses it at its plan, by name. The stages it needs get none.
             for s in &p.stages {
@@ -1048,7 +1054,8 @@ fn count_dependents(planned: &mut [Planned]) {
     }
 }
 
-/// The check's verdict: the worst of its stages (infra over fail over stopped over pass); a check without stages passes.
+/// The check's verdict: the worst of its stages (infra over fail over stopped over pass). A check without stages ran
+/// nothing, so it has no result (infra), never a pass.
 pub fn worst(stages: &[Verdict]) -> Verdict {
     let rank = |v: &Verdict| match v {
         Verdict::Pass => 0,
@@ -1060,7 +1067,7 @@ pub fn worst(stages: &[Verdict]) -> Verdict {
         .iter()
         .copied()
         .max_by_key(rank)
-        .unwrap_or(Verdict::Pass)
+        .unwrap_or(Verdict::Infra)
 }
 
 /// A job's wire verdict from the scheduler's.
@@ -1639,6 +1646,30 @@ run = ["true"]
         .unwrap();
     }
 
+    /// [D] pure: `keep-going = true` of a stage reaches its unit cache; a stage that does not say it does not claim it.
+    #[test]
+    fn a_stage_says_that_a_red_run_runs_every_test() {
+        saman::entry(|b| {
+            let stage = |name: &str, more: &str| {
+                format!(
+                    "[[stage]]\nname = \"{name}\"\npreset = \"go\"\ntoolchain = \"gcc\"\nrun = [\"t\", \"{{rows}}\"]\nsplit = \"units\"\n{more}\n"
+                )
+            };
+            let stages = [
+                stage("goes-on", "keep-going = true"),
+                stage("stops", "keep-going = false"),
+                stage("silent", ""),
+            ]
+            .concat();
+            for (word, want) in [("goes-on", true), ("stops", false), ("silent", false)] {
+                let p = plan_added(b, &stages, &[word]).unwrap();
+                let units = p[0].job.units.as_ref().unwrap();
+                assert_eq!(units.keep_going, want, "{word}");
+            }
+        })
+        .unwrap();
+    }
+
     /// [D] pure: a traced stage that lists units is refused by name: its key does not hold the set of the listed units, so a
     /// listing that lost a unit would pass. A traced stage with no listing is as it was.
     #[test]
@@ -1849,6 +1880,23 @@ run = ["true"]
             let stages: Vec<&str> = got.iter().map(|w| w.stage.as_str()).collect();
             // `after` needs `lint`; `lint` is named again and runs once
             assert_eq!(stages, ["lint", "after", "unit", "perf"]);
+        })
+        .unwrap();
+    }
+
+    /// [D] pure: a pipeline with no stage is refused by its name: a check of it would run nothing.
+    #[test]
+    fn a_pipeline_with_no_stage_is_refused() {
+        saman::entry(|b| {
+            let mut f = found(b, D);
+            for p in f.pack.pipelines.iter_mut().filter(|p| p.name == "quick") {
+                p.stages.clear();
+            }
+            let e = expand(&f.pack, &words(&["lint", "quick"])).map_err(|e| e.to_string());
+            assert_eq!(
+                e.unwrap_err(),
+                "the pipeline `quick` has no stage: nothing would run"
+            );
         })
         .unwrap();
     }
@@ -2389,7 +2437,7 @@ run = ["true"]
     #[test]
     fn the_worst_verdict_wins() {
         use Verdict::*;
-        assert_eq!(worst(&[]), Pass);
+        assert_eq!(worst(&[]), Infra, "nothing ran: no result, never a pass");
         assert_eq!(worst(&[Pass, Pass]), Pass);
         assert_eq!(worst(&[Pass, Stopped]), Stopped);
         assert_eq!(worst(&[Stopped, Fail]), Fail);

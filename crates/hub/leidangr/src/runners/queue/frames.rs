@@ -1868,6 +1868,7 @@ impl Queue {
             cached: vec![],
             whole: listed.whole,
             fixed: lookup.clone(),
+            keep_going: pack.units.as_ref().is_some_and(|u| u.keep_going),
             ..Default::default()
         };
         let rows = super::unitcache::rows_of(result);

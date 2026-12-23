@@ -198,8 +198,9 @@ in `forseti::passkey` (pure: keys, plans, which units a run may record) and `rat
   never skips and never records; `--fresh` runs everything and records.
 - `unitcache::unlisted`: the suites of a run's report that no listed unit owns. When there is one, the listing was short:
   the run records nothing, its row says `not recorded (WHY)`, and `jobs why` names the suites. Its verdict stays its own.
-- `recordable` turns a finished run into records: a pass records every unit asked for; a red run records only the units
-  whose rows all passed (`unit_rows` groups rows by the text before `::`).
+- `recordable` turns a finished run into records: a pass records every unit asked for; a red run records nothing, unless
+  its stage says `keep-going = true` (its command runs every test also after a failure). Then it records only the units
+  that have rows and whose rows all passed (`unit_rows` groups rows by the text before `::`).
 - `Records::put` refuses a record from a machine that is not the user's own; `lookup` counts a hit; `prune` drops what
   was unused for `PRUNE_DAYS`. The queue's `record_units` records only for a `Pass` or `Red` verdict (never a timeout,
   an out-of-memory kill, a crash, an eviction or an infra stop: their rows are half written) and returns at once when

@@ -635,6 +635,15 @@ fn the_summary_has_the_phase_rows_after_the_rc_lines() {
     assert_eq!(summary_of(&plain).0, "build rc=0\n");
 }
 
+/// [D] A check with no stage ran nothing: it has no result (exit 75) and the summary says why, never an empty pass.
+#[test]
+fn a_check_with_no_stage_has_no_result() {
+    assert_eq!(
+        summary_of(&state(&[])),
+        ("the check has no stage: nothing ran\n".to_string(), 75)
+    );
+}
+
 /// [D] What the hub says of a stage (its listing failed, its report has a unit that the listing lacks, no test matched the
 /// filter) is in `summary.txt`, each line once, after the `rc=` lines and before the phase rows.
 #[test]

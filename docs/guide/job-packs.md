@@ -393,6 +393,8 @@ a stage that writes one names its `dialect` there too. A stage with `split = "un
 - A listing that fails, or that names no unit, makes the stage red: `summary.txt` says `STAGE: listing failed: WHY` with
   the command's error output, and the stage's command does not run. In a listing that is a pipe, set `pipefail`: without
   it a first program that fails gives an empty or short list, and its exit code is lost.
+- A listing has no network, also when its stage has `hosts`: it runs in the stage's container with the network off. Only
+  the listing of a host stage runs on the machine itself. A command that must download something to list fails there.
 - The key of each unit holds the set of the listed units. A unit that a listing loses makes the stage run again.
 - When no unit has a record, the stage runs whole, with no selection of units.
 - When the report has tests of a suite that no listed unit owns, the run records nothing and says "the report has tests of
@@ -422,7 +424,15 @@ a stage that writes one names its `dialect` there too. A stage with `split = "un
   runner that makes no views uses the tree record only.
 - Only units without a record run. A stage whose units have no selection `dialect`, whose `run` has no `{rows}`, or that
   sets `split-select = "all"` (cargo's clippy and build: feature unification), runs whole and records every unit that had
-  none when it passes. A red run still records the units whose tests all passed.
+  none when it passes.
+- A red run records nothing, because many tools stop at the first failure: a unit whose rows all passed may have tests
+  that never started. `keep-going = true` on the stage says that its command runs every test also after a failure. Then a
+  red run records the units that have passed tests and no failed one. It never records a unit with no row.
+  **Nobody checks this claim.** If it is false, a unit gets a record although some of its tests did not run, and later
+  checks skip it: a fault in one of those tests stays hidden until the unit's files change. The tools:
+  - nextest stops at the first failure by default: give it `--no-fail-fast` before you set `keep-going`;
+  - `cargo test` stops after the first test program that fails: give it `--no-fail-fast` too;
+  - `go test` runs on after a failure, unless you give it `-failfast` (then it starts no new test).
 - Records are written only when the job ran to its end, a pass or a red (never after a timeout, an out-of-memory kill, a
   crash, an eviction or an infra stop), and only from rows your own runners gave: a job whose result holds a row from
   a shared or cloud runner (its first attempt, lost before the rest reran on yours) records nothing. A

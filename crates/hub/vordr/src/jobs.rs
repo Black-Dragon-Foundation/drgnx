@@ -88,6 +88,7 @@ pub(crate) const STAGE_ONLY: &[&str] = &[
     "outputs-share",
     "tmp",
     "split-select",
+    "keep-going",
     "scope-from",
     "scope-features",
     "units",
