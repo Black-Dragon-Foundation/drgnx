@@ -1183,18 +1183,20 @@ mod tests {
         assert!(f.health().read_only);
     }
 
-    /// [D] pure: what admission reads of the work disk: btrfs's unallocated bytes, the network flag, the ro flip.
+    /// [D] pure: what admission reads of the work disk: the ro flip, and nothing of the two rules that do not act yet
+    /// ([`SPACE_RULES_ACT`]).
     #[test]
-    fn health_carries_what_admission_reads() {
+    fn health_carries_the_read_only_flip_and_no_rule_that_is_off() {
         let mut f = fs(500);
         f.btrfs = Some(btrfs(3));
         f.network = true;
+        f.read_only = true;
         assert_eq!(
             f.health(),
             DiskHealth {
-                unallocated: Some(3 * GIB),
-                network: true,
-                read_only: false
+                unallocated: None,
+                network: false,
+                read_only: true
             }
         );
     }

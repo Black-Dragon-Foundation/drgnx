@@ -604,6 +604,25 @@ mod tests {
         .unwrap();
     }
 
+    /// A real folder of this machine gives one reading, and a folder behind a link is read where it really is: a
+    /// read-only root with `/home` as a link must not read as a read-only runner folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_real_folder_gives_one_reading_and_a_link_is_followed() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let got = machine_readings(b, &[d.path().to_path_buf()]);
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert!(got[0].total > 0, "{got:?}");
+            let link = d.path().join("link");
+            eitri::fs::symlink(b, "/proc", &link).unwrap();
+            let got = machine_readings(b, &[link]);
+            let mounts: Vec<&str> = got.iter().map(|r| r.mount.as_str()).collect();
+            assert_eq!(mounts, ["/proc"]);
+        })
+        .unwrap();
+    }
+
     /// [D] a read-only flip: `statvfs`'s flag, or `ro` in the mount's options, reads as read-only.
     #[test]
     fn a_remount_ro_flip_reads_as_read_only() {
