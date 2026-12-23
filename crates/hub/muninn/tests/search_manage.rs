@@ -72,9 +72,35 @@ struct Gated {
     up: std::sync::atomic::AtomicBool,
     /// Whether it fails the texts it is sent, though its probe answers.
     refuses: std::sync::atomic::AtomicBool,
-    /// Probes begun; and while there is a gate, each probe waits for one permit of it.
+    /// Probes begun; and while there is a gate, each probe comes to it.
     probes: tokio::sync::watch::Sender<usize>,
-    probe_gate: Mutex<Option<Arc<Semaphore>>>,
+    probe_gate: Mutex<Option<Arc<ProbeGate>>>,
+}
+
+/// Where the probes of a source wait: each one takes one permit. It counts those that came to it. The count of the probes
+/// begun does not tell that: a look of an earlier wake can begin its probe beside the row, which then does not know whether
+/// its own count has that probe.
+struct ProbeGate {
+    came: tokio::sync::watch::Sender<usize>,
+    permits: Semaphore,
+}
+
+impl ProbeGate {
+    fn add_permits(&self, n: usize) {
+        self.permits.add_permits(n);
+    }
+    async fn pass(&self) {
+        self.came.send_modify(|n| *n += 1);
+        self.permits.acquire().await.unwrap().forget();
+    }
+    /// Until N probes came. With N - 1 permits given, the last of them waits, and what asked with the others went on.
+    async fn until_came(&self, n: usize) {
+        let mut rx = self.came.subscribe();
+        stund::real::timeout(SOON, rx.wait_for(|c| *c >= n))
+            .await
+            .unwrap_or_else(|_| panic!("{} probes came to the gate, not {n}", *self.came.borrow()))
+            .unwrap();
+    }
 }
 
 impl Gated {
@@ -101,10 +127,13 @@ impl Gated {
             probe_gate: Mutex::new(None),
         })
     }
-    /// The probes wait for permits of the gate given back, from now on; none: they do not wait.
-    fn gate_probes(&self, on: bool) -> Arc<Semaphore> {
-        let gate = Arc::new(Semaphore::new(0));
-        *saman::lock(&self.probe_gate) = on.then(|| gate.clone());
+    /// The probes wait at the gate given back, from now on.
+    fn gate_probes(&self) -> Arc<ProbeGate> {
+        let gate = Arc::new(ProbeGate {
+            came: tokio::sync::watch::channel(0).0,
+            permits: Semaphore::new(0),
+        });
+        *saman::lock(&self.probe_gate) = Some(gate.clone());
         gate
     }
     fn probes(&self) -> usize {
@@ -171,7 +200,7 @@ impl Source for Gated {
         let gate = saman::lock(&self.probe_gate).clone();
         Box::pin(async move {
             if let Some(g) = gate {
-                g.acquire().await.unwrap().forget();
+                g.pass().await;
             }
             if self.up.load(std::sync::atomic::Ordering::SeqCst) {
                 Ok(self.ident.clone())
@@ -266,15 +295,6 @@ async fn open_judged(
     p.refresh_now().await.unwrap();
     p.add_sources(sources);
     p
-}
-
-/// Until the source has begun N probes.
-async fn until_probes(s: &Gated, n: usize) {
-    let mut rx = s.probes.subscribe();
-    stund::real::timeout(SOON, rx.wait_for(|c| *c >= n))
-        .await
-        .unwrap_or_else(|_| panic!("the source got {} probes, not {n}", s.probes()))
-        .unwrap();
 }
 
 /// Until P's store keeps the user's state as WANT.
@@ -2313,14 +2333,14 @@ fn an_index_now_during_a_look_outlives_the_look() {
     on_battery_with(vec![e.clone()], async |p, _| {
         p.start_tier2();
         until(p, "idle", |t| *t == Tier2::Idle).await;
-        let (gate, before) = (e.gate_probes(true), e.probes());
+        let gate = e.gate_probes();
         p.index_now().await.unwrap();
-        until_probes(&e, before + 1).await;
+        gate.until_came(1).await;
         // the look waits in its probe; the user asks again
         p.index_now().await.unwrap();
         gate.add_permits(1);
         // the second ask's look waits in its probe: the first look has ended
-        until_probes(&e, before + 2).await;
+        gate.until_came(2).await;
         assert_eq!(
             kept(p).await.as_deref(),
             Some("on now"),
@@ -2341,13 +2361,13 @@ fn index_now_waits_for_tier_1() {
         p.start_tier2();
         until(p, "idle", |t| *t == Tier2::Idle).await;
         hrafn::reset(p.store()).await.unwrap();
-        let before = e.probes();
+        let gate = e.gate_probes();
         p.index_now().await.unwrap();
-        until_probes(&e, before + 1).await;
-        // a change of the user's state runs after the end of the look, if there is one
-        let gate = e.gate_probes(true);
+        gate.until_came(1).await;
+        gate.add_permits(1);
+        // the next probe comes after the look has ended; the wake gives one also when that look ended `index now`
         p.set_battery_engine(true);
-        until_probes(&e, before + 2).await;
+        gate.until_came(2).await;
         assert_eq!(
             kept(p).await.as_deref(),
             Some("on now"),
@@ -2366,11 +2386,12 @@ fn index_now_waits_for_tier_1() {
         )
         .await
         .unwrap();
-        let (gate, before) = (e.gate_probes(true), e.probes());
+        // the pass before left a wake: its look may be the first at the gate, and it finds the same
+        let gate = e.gate_probes();
         p.index_now().await.unwrap();
-        until_probes(&e, before + 1).await;
+        gate.until_came(1).await;
         gate.add_permits(1);
-        until_probes(&e, before + 2).await;
+        gate.until_came(2).await;
         assert_eq!(
             kept(p).await.as_deref(),
             Some("on now"),
@@ -2503,11 +2524,10 @@ fn a_source_whose_deadline_passes_in_a_round_is_the_next_rounds() {
             hold.reached(1).await;
             // the wake of `index_now`, stored from before the start, ends the first wait: its look probes `near` once, then
             // the second round passes `far` by and stops at its own probe of `near`
-            let seen = other.probes();
-            let gate = other.gate_probes(true);
+            let gate = other.gate_probes();
             gate.add_permits(1);
             hold.let_go();
-            until_probes(&other, seen + 2).await;
+            gate.until_came(2).await;
             assert_eq!(e.probes(), 1, "in its backoff: the round did not ask it");
             e.set_up(true);
             clock::advance(PROBE_BACKOFF.first).await;
