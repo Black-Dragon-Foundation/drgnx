@@ -1,7 +1,7 @@
 //! The registry's test transport: one runner whose sessions take places in a budget, and a `serve` played in the test.
 
 use super::super::link::tests::Held;
-use super::super::transport::{Channel, Reader};
+use super::super::transport::{Channel, Reader, Writer};
 use super::*;
 use mimir::BoxFuture;
 
@@ -34,6 +34,34 @@ pub(super) struct Budgeted {
 pub(super) struct ServeEnd {
     pub(super) input_ended: tokio::sync::oneshot::Sender<()>,
     pub(super) let_go: tokio::sync::oneshot::Receiver<()>,
+}
+
+/// The input of a remote command as ssh's is, a pipe: `shutdown` answers and closes nothing, only a drop ends it (tokio's
+/// `net::unix::pipe::Sender`). A duplex's own `shutdown` closes, so a row over it alone misses an end that never comes.
+struct Pipe(tokio::io::DuplexStream);
+
+impl tokio::io::AsyncWrite for Pipe {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
 }
 
 impl Transport for Budgeted {
@@ -92,14 +120,25 @@ impl Transport for Budgeted {
                     fake_serve(serve_rx, serve_tx, self.serve_end.clone()),
                 ));
             }
+            let shell = r.remote.control.first().is_some_and(|c| c == "sh");
+            // beside a shell: `true`, over at once; beside a `serve`: `cat`, over when its input is
             let bulk = |p| {
-                Channel::new(
-                    Box::new(tokio::io::sink()),
-                    Box::new(Held::new(tokio::io::empty(), p)),
-                )
+                if shell {
+                    return Channel::new(
+                        Box::new(tokio::io::sink()),
+                        Box::new(Held::new(tokio::io::empty(), p)),
+                    );
+                }
+                let (tx, rx) = tokio::io::duplex(1 << 16);
+                Channel::new(Box::new(Pipe(tx)), Box::new(Held::new(rx, p)))
+            };
+            let hub_tx: Writer = if shell {
+                Box::new(hub_tx)
+            } else {
+                Box::new(Pipe(hub_tx))
             };
             Ok(Channels {
-                control: Channel::new(Box::new(hub_tx), Box::new(Held::new(hub_rx, p1))),
+                control: Channel::new(hub_tx, Box::new(Held::new(hub_rx, p1))),
                 bulk_in: bulk(p2),
                 bulk_out: bulk(p),
             })

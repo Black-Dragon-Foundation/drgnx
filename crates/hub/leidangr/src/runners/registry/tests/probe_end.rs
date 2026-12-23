@@ -52,6 +52,32 @@ fn a_probe_returns_only_once_its_serve_has_ended() {
     .unwrap();
 }
 
+// the input of a remote command is a pipe that only a drop closes: a probe that shuts it down and keeps it waits for an
+// end that never comes, on every host over ssh (the fleet, 2026-12-23)
+#[test]
+fn a_probe_ends_the_input_of_its_sessions_as_a_pipe_ends() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b).await;
+            let mut probe = std::pin::pin!(r.reg.probe_serve(&r.rec));
+            // every task of the probe and of its played `serve` runs on this runtime: turns bound it, no clock
+            for _ in 0..10_000 {
+                let ended = tokio::select! {
+                    biased;
+                    p = &mut probe => Some(p.is_ok()),
+                    () = tokio::task::yield_now() => None,
+                };
+                if let Some(ok) = ended {
+                    assert!(ok, "the probe failed");
+                    return;
+                }
+            }
+            panic!("the probe's commands never got the end of their input");
+        })
+    })
+    .unwrap();
+}
+
 // a `serve` that does not end: the add ends at the bound and says what did not end; no record is kept, and the next add
 // of the same name works
 #[test]
@@ -77,6 +103,10 @@ fn an_add_whose_probe_does_not_end_keeps_nothing_and_the_next_one_works() {
                 biased;
                 a = &mut add => panic!("the add ended before its probe: {:?}", a.err()),
                 _ = &mut asked => {}
+                // real time, only for a failure: the add reads the bundle and asks the queue on threads of their own
+                () = stund::real::sleep(std::time::Duration::from_secs(20)) => {
+                    panic!("the probe's serve never got the end of its input")
+                }
             }
             // the turn runs in a task of its own: it is at its wait once a timer of the bound's length waits
             for _ in 0..10_000 {
