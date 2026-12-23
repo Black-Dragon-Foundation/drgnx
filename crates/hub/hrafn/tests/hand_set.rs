@@ -30,17 +30,18 @@ fn the_hand_set_is_fifty_questions_whose_answers_are_files_of_the_tree() {
         assert_eq!(ids.len(), hand::COUNT, "every id once");
         let queries: BTreeSet<&str> = rows.iter().map(|r| r.query.as_str()).collect();
         assert_eq!(queries.len(), hand::COUNT, "every question once");
+        // every missing file in one failure: a move of a folder takes the answers of several questions along
+        let mut missing = Vec::new();
         for r in &rows {
             assert_eq!(r.stratum, hand::STRATUM, "{}", r.id);
             assert_eq!(r.targets.len(), 1, "{}", r.id);
             let path = &r.targets[0].0;
-            assert!(
-                eitri::fs::is_file(b, tree().join(path)),
-                "{}: no file {path}",
-                r.id
-            );
+            if !eitri::fs::is_file(b, tree().join(path)) {
+                missing.push(format!("{}: no file {path}", r.id));
+            }
             assert!(!r.query.trim().is_empty(), "{}", r.id);
         }
+        assert!(missing.is_empty(), "{}", missing.join("\n"));
         assert_eq!(
             rows.iter().filter(|r| r.half == "dev").count(),
             hand::COUNT / 2
