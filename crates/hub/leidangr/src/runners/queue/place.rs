@@ -976,7 +976,7 @@ impl Queue {
         crate::runners::local::below_floor(job.spec.mem_mib.min, r.ceiling_mib)
     }
 
-    /// ROW, a machine's refusal for its own state (a pause, a battery, a lost link), as it holds for JOB (QJOB in the
+    /// ROW, a machine's refusal for its own state (a pause, a battery), as it holds for JOB (QJOB in the
     /// store): a machine that the job may not go to (its pin, trust, the OS, the send mode, the matrix, its floor) refuses
     /// it for good, so the end of that state could not start the job and the job does not wait for it. SEND and AHEAD are
     /// the placement filter's.
@@ -985,7 +985,7 @@ impl Queue {
         job: &Job,
         q: &QJob,
         row: Refusal,
-        send: forseti::Send,
+        send: forseti::place::Send,
         ahead: u32,
     ) -> Refusal {
         if row.class == Class::Never {
@@ -1100,7 +1100,7 @@ impl Queue {
         // the runner its artifact is on, gone, and any other machine kept off
         for o in off {
             if !each.iter().any(|e| e.machine == o.machine) {
-                each.push(o.clone());
+                each.push(o);
             }
         }
         // this machine's own runner is no other machine to send a job to
