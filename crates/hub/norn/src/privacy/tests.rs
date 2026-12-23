@@ -448,6 +448,34 @@ fn a_change_by_anything_raises_a_notice() {
     .unwrap();
 }
 
+/// A list that could not be read and is repaired by its permissions alone has the same bytes and the same mtime: its stamp
+/// is another one all the same, so the tick reads it again.
+#[test]
+fn a_change_of_the_permissions_alone_is_a_change_of_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("list.json");
+        eitri::fs::write(b, &file, "{}").unwrap();
+        let mode = |m| {
+            eitri::fs::set_permissions(b, &file, std::fs::Permissions::from_mode(m)).unwrap();
+            stamp(b, &file).unwrap()
+        };
+        let mut seen = mode(0o600);
+        // the clock of the file system ticks: a change in the same tick has the same time
+        skuld::wait_until("the change time moves", 10, || {
+            let last = std::mem::replace(&mut seen, mode(0o600));
+            assert_eq!(
+                (last.0, last.1),
+                (seen.0, seen.1),
+                "the content is the same"
+            );
+            (last != seen).then_some(())
+        });
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_change_while_the_hub_was_down_is_applied_at_start() {
     saman::entry(|b| {

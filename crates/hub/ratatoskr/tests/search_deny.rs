@@ -356,7 +356,8 @@ fn a_file_denied_while_the_hub_was_down_is_not_in_its_first_answer() {
 }
 
 /// Pattern C. A list that cannot be read shows nothing that it named: nobody knows what the user keeps out, so the search
-/// answers with an error that names the list, until the list is right again. An entry that cannot be read is the same.
+/// answers with an error that names the list and its problem, until the list is right again. An entry that cannot be read
+/// is the same. The search then works again by itself.
 #[test]
 fn a_list_that_cannot_be_read_shows_no_file_that_it_named() {
     saman::entry(|b| {
@@ -369,9 +370,12 @@ fn a_list_that_cannot_be_read_shows_no_file_that_it_named() {
         asks.indexed(&proj, "wombat_rest");
         assert_eq!(asks.shown_by(&proj, "den/burrow.rs", "quokka_dig"), NONE);
 
-        for broken in [
-            "{\"version\": 1, \"entries\": [".to_string(),
-            json!({"version": 1, "entries": [{"kind": "flie", "path": named}]}).to_string(),
+        for (broken, says) in [
+            ("{\"version\": 1, \"entries\": [".to_string(), "not JSON"),
+            (
+                json!({"version": 1, "entries": [{"kind": "flie", "path": named}]}).to_string(),
+                "entry 1: the kind is not file, folder or glob",
+            ),
         ] {
             eitri::fs::write(b, list_file(&root), &broken).unwrap();
             asks.reload();
@@ -387,13 +391,13 @@ fn a_list_that_cannot_be_read_shows_no_file_that_it_named() {
             assert!(
                 a["error"]["message"]
                     .as_str()
-                    .is_some_and(|m| m.contains("personal-notes-deny.json")),
+                    .is_some_and(|m| m.contains("personal-notes-deny.json") && m.contains(says)),
                 "{broken}: {a}"
             );
         }
 
+        // no reload is asked for: the hub hears of the repair itself
         deny(b, &root, "file", &named);
-        asks.reload();
         asks.indexed(&proj, "wombat_rest");
         assert_eq!(asks.shown_by(&proj, "den/burrow.rs", "quokka_dig"), NONE);
         hub.end(b);

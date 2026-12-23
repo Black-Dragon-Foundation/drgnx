@@ -255,6 +255,8 @@ pub struct ProjectSpec {
 pub enum ProjectError {
     /// The deny-list refuses the root.
     Denied(String),
+    /// The user's deny file has a problem: no project opens until it is right.
+    NoDenyList(norn::deny::Broken),
     Io(io::Error),
     Store(StoreError),
 }
@@ -263,6 +265,7 @@ impl std::fmt::Display for ProjectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ProjectError::Denied(why) => write!(f, "the project root is refused: {why}"),
+            ProjectError::NoDenyList(why) => write!(f, "{why}"),
             ProjectError::Io(e) => write!(f, "{e}"),
             ProjectError::Store(e) => write!(f, "{e}"),
         }
@@ -622,7 +625,7 @@ impl Project {
     /// Opens (creating) the project's store; refuses a root the deny-list refuses, before anything is listed.
     pub async fn open(spec: ProjectSpec) -> Result<Project, ProjectError> {
         // one list for the whole open; the hub opens the project again when the list moves
-        let list = spec.deny.now();
+        let list = spec.deny.search().map_err(ProjectError::NoDenyList)?;
         let refused = async |root: PathBuf| {
             let list = list.clone();
             match saman::blocking::FS
@@ -1498,9 +1501,10 @@ impl Inner {
         self.allowed_at(b, &self.base, rel)
     }
 
-    /// Whether the deny-list in force lets REL under ROOT in.
+    /// Whether the deny-list in force lets REL under ROOT in. A pass that still runs when the user's file gets a problem
+    /// holds to the last list that had none, until the hub ends the project.
     fn allowed_at(&self, b: &saman::Blocking, root: &Path, rel: &str) -> bool {
-        self.deny.now().check(b, &root.join(rel)) == Verdict::Allowed
+        self.deny.last_whole().check(b, &root.join(rel)) == Verdict::Allowed
     }
 
     /// The file list (blocking: git and a read of every file).

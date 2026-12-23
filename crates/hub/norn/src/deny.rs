@@ -16,14 +16,50 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 /// The hub's current list, the one that every door of the hub reads: replaced whole by a reload (Task 9b), read as a
-/// snapshot ([`SharedDeny::now`]), and a change of it is an event ([`SharedDeny::changes`]). Whoever keeps a snapshot
-/// works by an old list from the next [`SharedDeny::set`] on.
+/// snapshot, and a change of it is an event ([`SharedDeny::changes`]). Whoever keeps a snapshot works by an old list from
+/// the next [`SharedDeny::set`] on. The search asks for a list that says all that the user keeps out
+/// ([`SharedDeny::search`]); the work graph takes the list as it is ([`SharedDeny::now`]).
 #[derive(Clone, Debug)]
-pub struct SharedDeny(Arc<watch::Sender<Arc<DenyList>>>);
+pub struct SharedDeny(Arc<watch::Sender<InForce>>);
+
+/// What [`SharedDeny`] holds.
+#[derive(Clone, Debug)]
+pub struct InForce {
+    now: Arc<DenyList>,
+    /// The last list that was not [`Broken`], since the hub started.
+    whole: Option<Arc<DenyList>>,
+}
+
+/// `personal-notes-deny.json` has a problem, so nobody knows all that the user keeps out. WHY names no path (an entry by its
+/// place in the file), so it may be shown to an agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Broken {
+    why: String,
+}
+
+impl std::fmt::Display for Broken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{DENY_FILE}: {}", self.why)
+    }
+}
+
+impl InForce {
+    fn of(now: Arc<DenyList>) -> InForce {
+        let whole = now.broken.is_none().then(|| now.clone());
+        InForce { now, whole }
+    }
+
+    fn search(&self) -> Result<Arc<DenyList>, Broken> {
+        match &self.now.broken {
+            None => Ok(self.now.clone()),
+            Some(broken) => Err(broken.clone()),
+        }
+    }
+}
 
 impl SharedDeny {
     pub fn new(list: impl Into<Arc<DenyList>>) -> SharedDeny {
-        SharedDeny(Arc::new(watch::Sender::new(list.into())))
+        SharedDeny(Arc::new(watch::Sender::new(InForce::of(list.into()))))
     }
 
     /// The list of HOME and CONFIG_DIR as it is now ([`DenyList::load`]), shared from here on.
@@ -31,25 +67,40 @@ impl SharedDeny {
         SharedDeny::new(DenyList::load(b, home, config_dir))
     }
 
-    /// The list in force. Two reads give the same `Arc` when no list came between them.
+    /// The list in force, as much of it as could be read ([`DenyList::load`]).
     pub fn now(&self) -> Arc<DenyList> {
-        self.0.borrow().clone()
+        self.0.borrow().now.clone()
+    }
+
+    /// The list in force, for a door that must know all that the user keeps out: an error while the user's file has a
+    /// problem. Two reads give the same `Arc` when no list came between them.
+    pub fn search(&self) -> Result<Arc<DenyList>, Broken> {
+        self.0.borrow().search()
+    }
+
+    /// The list for work that runs on while the user's file has a problem, until it is stopped: the last whole one.
+    pub fn last_whole(&self) -> Arc<DenyList> {
+        let held = self.0.borrow();
+        held.whole.as_ref().unwrap_or(&held.now).clone()
     }
 
     /// LIST is in force from now on, and every follower hears of it; a list that says the same as the one in force
     /// changes nothing.
     pub fn set(&self, list: Arc<DenyList>) {
-        self.0.send_if_modified(|now| {
-            let other = !now.same(&list);
+        self.0.send_if_modified(|held| {
+            let other = !held.now.same(&list);
             if other {
-                *now = list;
+                if list.broken.is_none() {
+                    held.whole = Some(list.clone());
+                }
+                held.now = list;
             }
             other
         });
     }
 
     /// Changes each time another list comes in force.
-    pub fn changes(&self) -> watch::Receiver<Arc<DenyList>> {
+    pub fn changes(&self) -> watch::Receiver<InForce> {
         self.0.subscribe()
     }
 }
@@ -67,6 +118,9 @@ pub const DENY_FILE: &str = "personal-notes-deny.json";
 
 /// Either file larger than this is refused unread.
 const MAX_FILE: u64 = 1 << 20;
+
+/// The bad entries that [`Broken`] names one by one; it counts the rest.
+const BAD_NAMED: usize = 3;
 
 /// Links followed while resolving one path (Linux's own limit).
 const MAX_LINKS: u32 = 40;
@@ -185,6 +239,8 @@ pub struct DenyList {
     /// The other agent CLIs' session folders ([`cli_session_dirs`]): hard tier, never indexed or carried.
     sessions: Vec<PathBuf>,
     warnings: Vec<String>,
+    /// The deny file's problem: the entries of the user that this list has are not all of them.
+    broken: Option<Broken>,
 }
 
 /// The folders where Claude Code, Codex and Gemini CLI keep every past session, the user's own words: Claude's
@@ -222,7 +278,8 @@ impl DenyList {
     ///   kept (it opens nothing) with a warning.
     /// - The deny file: unreadable or malformed means the built-ins only; group/other-writable still applies its
     ///   entries; a bad entry is ignored. Each of these warns and also drops every opt-in (fail closed: what the user
-    ///   meant to keep out is not known).
+    ///   meant to keep out is not known). A file or an entry that cannot be read makes the list [`Broken`] too, which
+    ///   stops the search ([`SharedDeny::search`]).
     pub fn load(b: &saman::Blocking, home: &Path, config_dir: &Path) -> DenyList {
         let literal = home.join("org");
         let org = resolve(b, &literal).unwrap_or(literal);
@@ -234,6 +291,7 @@ impl DenyList {
             user: Vec::new(),
             sessions: cli_session_dirs(b, home, stig::var),
             warnings: Vec::new(),
+            broken: None,
         };
         if list.load_user_entries(b, home, config_dir) {
             if eitri::fs::present(b, config_dir.join(ALLOW_FILE)) {
@@ -343,6 +401,12 @@ impl DenyList {
             && self.user == other.user
             && self.sessions == other.sessions
             && self.warnings == other.warnings
+            && self.broken == other.broken
+    }
+
+    /// The problem of the user's deny file, when it has one.
+    pub fn broken(&self) -> Option<&Broken> {
+        self.broken.as_ref()
     }
 
     /// Why PATH is denied; none when it is not (allowed, the board, or opted in).
@@ -442,6 +506,7 @@ impl DenyList {
                 self.warnings.push(format!(
                     "{DENY_FILE}: {why}; only the built-in list applies"
                 ));
+                self.broken = Some(Broken { why });
                 return true;
             }
             Config::Read { json, loose } => (json, loose),
@@ -456,13 +521,16 @@ impl DenyList {
         let entries = match versioned(&json, "entries") {
             Some(entries) => entries,
             None => {
+                let why = "not {\"version\": 1, \"entries\": [...]}".to_string();
                 self.warnings.push(format!(
-                    "{DENY_FILE}: not {{\"version\": 1, \"entries\": [...]}}; only the built-in list applies"
+                    "{DENY_FILE}: {why}; only the built-in list applies"
                 ));
+                self.broken = Some(Broken { why });
                 return true;
             }
         };
-        for value in entries {
+        let mut bad = Vec::new();
+        for (at, value) in entries.iter().enumerate() {
             match user_entry(b, home, value) {
                 Ok((entry, warning)) => {
                     if let Some(warning) = warning {
@@ -473,11 +541,23 @@ impl DenyList {
                         self.user.push(entry);
                     }
                 }
-                Err(why) => {
-                    self.warnings.push(format!("{DENY_FILE}: {why}: ignored"));
+                Err((what, why)) => {
+                    self.warnings
+                        .push(format!("{DENY_FILE}: {what}: {why}: ignored"));
+                    bad.push(format!("entry {}: {why}", at + 1));
                     trouble = true;
                 }
             }
+        }
+        if !bad.is_empty() {
+            let more = bad.len().saturating_sub(BAD_NAMED);
+            bad.truncate(BAD_NAMED);
+            if more > 0 {
+                bad.push(format!("and {more} more"));
+            }
+            self.broken = Some(Broken {
+                why: bad.join("; "),
+            });
         }
         trouble
     }
@@ -754,41 +834,43 @@ fn expand(home: &Path, raw: &str) -> PathBuf {
     }
 }
 
-/// One entry of DENY_FILE, with a warning for an entry kept as it stands (fail closed).
+/// One entry of DENY_FILE, with a warning for an entry kept as it stands (fail closed). The error is the entry as written
+/// and its problem, which names no path.
 fn user_entry(
     b: &saman::Blocking,
     home: &Path,
     value: &Value,
-) -> Result<(UserEntry, Option<String>), String> {
+) -> Result<(UserEntry, Option<String>), (String, &'static str)> {
     let kind = match value.get("kind").and_then(Value::as_str) {
         Some("file") => EntryKind::File,
         Some("folder") => EntryKind::Folder,
         Some("glob") => EntryKind::Glob,
-        _ => return Err(format!("{value}: the kind is not file, folder or glob")),
+        _ => return Err((value.to_string(), "the kind is not file, folder or glob")),
     };
     let Some(raw) = value.get("path").and_then(Value::as_str) else {
-        return Err(format!("{value}: no path"));
+        return Err((value.to_string(), "no path"));
     };
+    let bad = |why| (raw.to_string(), why);
     let path = expand(home, raw);
     if !path.is_absolute() {
-        return Err(format!("{raw}: not an absolute or ~ path"));
+        return Err(bad("not an absolute or ~ path"));
     }
     if kind == EntryKind::Glob {
         if raw.contains(['[', ']', '{', '}']) {
-            return Err(format!("{raw}: only * and ? are wildcards"));
+            return Err(bad("only * and ? are wildcards"));
         }
         let (Some(dir), Some(pattern)) = (path.parent(), path.file_name()) else {
-            return Err(format!("{raw}: no folder and pattern"));
+            return Err(bad("no folder and pattern"));
         };
         if dir.to_string_lossy().contains(['*', '?']) {
-            return Err(format!("{raw}: wildcards only in the last part"));
+            return Err(bad("wildcards only in the last part"));
         }
-        let dir = resolve(b, dir).ok_or_else(|| format!("{raw}: the folder cannot be resolved"))?;
+        let dir = resolve(b, dir).ok_or_else(|| bad("the folder cannot be resolved"))?;
         let path = dir.join(pattern);
         return Ok((UserEntry { kind, path }, None));
     }
     if raw.contains(['*', '?']) {
-        return Err(format!("{raw}: a wildcard outside a glob entry"));
+        return Err(bad("a wildcard outside a glob entry"));
     }
     let Some(real) = resolve(b, &path) else {
         let warning = format!("{raw}: cannot be resolved; kept as written");
@@ -1449,6 +1531,47 @@ mod tests {
             shared.set(Arc::new(h.load(b)));
             assert!(changes.has_changed().unwrap());
             assert!(shared.now().refusal(b, &h.path("$HOME/a/x.md")).is_some());
+        })
+        .unwrap();
+    }
+
+    /// A deny file that cannot be read, or one bad entry of it, is an error for the search, which names no path; work that
+    /// runs on keeps the last whole list. A missing file, a file that others may write and an entry kept as written are none.
+    #[test]
+    fn a_deny_file_with_a_problem_is_an_error_for_the_search_until_it_is_right() {
+        saman::entry(|b| {
+            let h = Home::new(b);
+            h.file(b, "a/x.md");
+            let shared = SharedDeny::new(h.load(b));
+            assert!(shared.search().is_ok(), "no file");
+            let entry = json!({"kind": "file", "path": "~/a/x.md"});
+            h.deny(b, json!([entry, {"kind": "file", "path": "~/gone/y.md"}]));
+            shared.set(Arc::new(h.load(b)));
+            let whole = shared.search().unwrap();
+            let named = h.path("$HOME/a/x.md");
+            assert!(whole.refusal(b, &named).is_some());
+
+            let bad = json!({"kind": "flie", "path": "~/a/x.md"});
+            let one = json!({"version": 1, "entries": [entry, bad]}).to_string();
+            let five = json!({"version": 1, "entries": [bad, bad, bad, bad, bad]}).to_string();
+            for (text, says) in [
+                ("{not json", "not JSON"),
+                (r#"{"version": 2, "entries": []}"#, "not {\"version\": 1"),
+                (&*one, "entry 2: the kind is not file, folder or glob"),
+                (&*five, "; and 2 more"),
+            ] {
+                h.config_file(b, DENY_FILE, text, 0o600);
+                shared.set(Arc::new(h.load(b)));
+                let e = shared.search().unwrap_err().to_string();
+                assert!(e.starts_with(DENY_FILE) && e.contains(says), "{e}");
+                assert!(!e.contains("x.md"), "{e}");
+                assert!(Arc::ptr_eq(&shared.last_whole(), &whole), "{text}");
+            }
+
+            let text = json!({"version": 1, "entries": [entry]}).to_string();
+            h.config_file(b, DENY_FILE, &text, 0o666);
+            shared.set(Arc::new(h.load(b)));
+            assert!(shared.search().unwrap().refusal(b, &named).is_some());
         })
         .unwrap();
     }

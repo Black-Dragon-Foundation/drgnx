@@ -149,6 +149,12 @@ changed the file still names it in its list of files, as it does for a file that
 things stay: a vector pack that you exported earlier, and the index of a project that is not open (the next open cleans
 it before the first answer).
 
+**When the deny-list has a problem, the search stops.** If the file cannot be read, is not valid JSON or has an entry
+that is not valid, nobody knows all that you keep out. Each search, in every project, then answers with an error that
+names the file and the problem (a bad entry by its place in the list, never by its path). No file is indexed and
+nothing leaves an index in that time. Repair the file: the search works again by itself, with no restart. A file that
+is not there is no problem: you keep nothing out.
+
 The text and regex modes read only the files that can hold a match: an index of short byte sequences (sparse n-grams)
 names them, and a file the index does not hold yet (one you just saved) is always read. The index only narrows, so the
 answer is the one a search of every file gives; it is built with the rest of the index and rebuilt with it.

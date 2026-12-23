@@ -15,7 +15,7 @@ pub(super) mod tests;
 
 impl Hub {
     /// The roots of the open projects now (a project whose turn runs is not in it: it is being opened or closed).
-    pub(super) fn open_roots(&self) -> Vec<PathBuf> {
+    fn open_roots(&self) -> Vec<PathBuf> {
         self.projects
             .all()
             .iter()

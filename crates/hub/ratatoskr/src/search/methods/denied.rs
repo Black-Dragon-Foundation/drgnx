@@ -5,9 +5,11 @@
 //!   the list too ([`Hub::open_project`]), so an answer is never of rows that the list took out.
 //! - **The projects** ([`Hub::follow_deny`]). A change of the list closes and opens again each open project that it touches
 //!   (the open takes out what the list names now); a project that it does not touch stays open.
+//! - **A file with a problem** ([`stopped`]). Nobody knows all that the user keeps out, so each question is an error that
+//!   names the file and the problem, and every project ends: nothing is indexed, and nothing leaves an index either.
 
 use super::{Hub, Open, error};
-use norn::deny::DenyList;
+use norn::deny::{Broken, DenyList};
 use runstav::wire::{Error, ErrorCode};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -39,10 +41,22 @@ where
     ))
 }
 
+/// The search's one answer while the user's deny file has the problem WHY.
+pub(super) fn stopped(why: &Broken) -> Error {
+    error(
+        ErrorCode::NotAllowed,
+        format!(
+            "the search is stopped: {why}. Nobody knows which files you keep out, so no file is shown or indexed. Repair \
+             the file: the search then works again by itself"
+        ),
+        None,
+    )
+}
+
 impl Hub {
-    /// The deny-list in force.
+    /// The deny-list in force; an error while the user's file has a problem.
     pub(super) fn deny(&self) -> Result<Arc<DenyList>, Error> {
-        Ok(self.dirs()?.deny.now())
+        self.dirs()?.deny.search().map_err(|why| stopped(&why))
     }
 
     /// ASK's answer, asked again when the deny-list moved meanwhile. Every answer of the search that shows a file goes
@@ -71,8 +85,32 @@ impl Hub {
         }
     }
 
+    /// The root of each open project, taken in a turn of its slot, so a project that is being opened is in it; with END each
+    /// of them is ended.
+    async fn each_open(&self, end: bool) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        for slot in self.projects.all() {
+            let root = slot
+                .turn(move |open| async move {
+                    let root = open.as_ref().map(|o| o.project.root().to_path_buf());
+                    match open {
+                        Some(o) if end => {
+                            o.project.close().await;
+                            (None, root)
+                        }
+                        open => (open, root),
+                    }
+                })
+                .await;
+            // the owner of the turns has ended: the hub stops
+            roots.extend(root.ok().flatten());
+        }
+        roots
+    }
+
     /// Starts, once, the task that follows the deny-list (when both the front and the folders are there): each open
-    /// project is asked for, which opens it again when the change touches it.
+    /// project is asked for, which opens it again when the change touches it. A list with a problem ends them all; they
+    /// open again when it is right.
     pub(super) fn follow_deny(&self) {
         let (Some(weak), Ok(dirs)) = (self.front.get().cloned(), self.dirs()) else {
             return;
@@ -82,16 +120,27 @@ impl Hub {
         }
         let mut changes = dirs.deny.changes();
         self.shots.spawn("search:deny-follow", async move {
+            let mut ended: Vec<PathBuf> = Vec::new();
             while changes.changed().await.is_ok() {
                 let Some(front) = weak.upgrade() else {
                     break;
                 };
-                for root in front.search.open_roots() {
+                let hub = &front.search;
+                let stops = hub.deny().is_err();
+                let mut roots = hub.each_open(stops).await;
+                if stops {
+                    ended.append(&mut roots);
+                    continue;
+                }
+                roots.append(&mut ended);
+                for root in roots {
                     // a root that the list refuses now is closed, and the error is the next question's
-                    annall::done(
-                        front.search.project(&front, &root).await,
-                        "search: a project follows the deny-list",
-                    );
+                    let open = hub.project(&front, &root).await;
+                    if open.is_err() && hub.deny().is_err() {
+                        ended.push(root);
+                    } else {
+                        annall::done(open, "search: a project follows the deny-list");
+                    }
                 }
             }
         });

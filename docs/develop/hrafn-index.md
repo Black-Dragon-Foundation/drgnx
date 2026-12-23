@@ -128,6 +128,11 @@ other questions wait. `Project::open` first takes out what the list names (`proj
 of each worktree, the hunks of the history, then the vectors that no other holder has. A mark in the store
 (`deny.forget-vectors`), set in the same transaction as the rows, lets an open that was cut end the work the next time.
 
+While the user's deny file has a problem, `SharedDeny::search` is an error, so the door answers nothing and no project
+opens. The task that follows the list ends each open project, keeps their roots in memory, and opens them again when the
+file is right. A pass that still runs before that end holds to the last list that had no problem
+(`SharedDeny::last_whole`).
+
 **A store under pressure and the answer.** Tier 1 never pauses for the pressure of its disk: an answer is exact or says
 that it lags. When the code store's reading is `saturated` (fresh) and tier 1 is behind (files owed, or a git or base
 pass that waits), the answer's lag carries `store-busy` (`LagWhy::StoreBusy`) with the owed files. The pressure of each

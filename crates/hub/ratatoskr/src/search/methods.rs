@@ -250,6 +250,7 @@ fn project_error(e: ProjectError) -> Error {
             format!("the project root is refused: {why}"),
             Some("root"),
         ),
+        ProjectError::NoDenyList(why) => denied::stopped(&why),
         other => internal(other),
     }
 }
