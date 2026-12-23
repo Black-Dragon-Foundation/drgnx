@@ -1344,7 +1344,7 @@ mod pool_rows {
                     b,
                     "r1",
                     &format!(
-                        "cd {}/pool && find . -path '*/target/o*/hold' -not -path '*/layers/*'",
+                        "cd {}/pool && find . -name layers -prune -o -path '*/target/o*/hold' -print",
                         self.root
                     ),
                 );
@@ -1392,7 +1392,8 @@ mod pool_rows {
 
             /// A build of the first tree makes the folder, then a build of the second tree ends in a layer over it while the
             /// row holds the folder's lock: the folder merges and then owes a walk that cannot run. Three scratches of the
-            /// second tree arrive: XW1 at the build's end, the others when the merge ended. Each is refused and waits.
+            /// second tree arrive after the merge's end, the first alone (before that end a scratch stacks on the closed layer
+            /// and starts at once). Each is refused and waits.
             async fn three_wait(&mut self, b: &saman::Blocking) -> (String, Held) {
                 let keep = forseti::OutputsMode::Keep;
                 self.project.commit(b, "u1", "one\n");
@@ -1408,8 +1409,6 @@ mod pool_rows {
                 let held = Held::take(b, &format!("{dir}/hold")).await;
                 self.go(b, "xb");
                 self.passed(b, "xb").await;
-                self.scratch(b, "xw1");
-                self.refused(&["xw1"], 1, &folder).await;
                 // the merge's end renames each layer folder `lN` to `gone-…`; the folder `layers` stays
                 let layers = format!("find '{dir}/layers' -maxdepth 1 -name 'l[0-9]*' | wc -l");
                 assert_eq!(
@@ -1420,6 +1419,8 @@ mod pool_rows {
                     (r.look(b, &layers) == "0").then_some(())
                 })
                 .await;
+                self.scratch(b, "xw1");
+                self.refused(&["xw1"], 1, &folder).await;
                 self.scratch(b, "xw2");
                 self.scratch(b, "xw3");
                 self.refused(&["xw1", "xw2", "xw3"], 1, &folder).await;
