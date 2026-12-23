@@ -844,11 +844,6 @@ async fn fill_scoped(
                 refused.push((r.n, r.ver));
             }
         }
-        for n in &todo {
-            if !send.iter().any(|r| r.n == *n) {
-                skipped.insert(*n);
-            }
-        }
         if !refused.is_empty() {
             let (m, rows) = (embedders[first].model(), refused.clone());
             let (lists, judge) = (deny.clone(), Arc::clone(&list));
@@ -856,21 +851,30 @@ async fn fill_scoped(
                 .write(meta(), move |tx| {
                     // under another list by now: `privacy::apply` took the old list's skips away, and none comes after
                     if !still(&lists, &judge) {
-                        return Ok(());
+                        return Ok(false);
                     }
                     for (n, ver) in &rows {
                         vec_skip(tx, *n, &m, *ver, SKIP_DENIED).map_err(CoordError::from)?;
                     }
-                    Ok(())
+                    Ok(true)
                 })
                 .await;
-            if let Err(e) = wrote {
-                return Outcome::Stopped {
-                    embedded,
-                    why: e.to_string(),
-                };
+            match wrote {
+                Ok(true) => denied += refused.len(),
+                // judged again under the list of now
+                Ok(false) => continue 'batch,
+                Err(e) => {
+                    return Outcome::Stopped {
+                        embedded,
+                        why: e.to_string(),
+                    };
+                }
             }
-            denied += refused.len();
+        }
+        for n in &todo {
+            if !send.iter().any(|r| r.n == *n) {
+                skipped.insert(*n);
+            }
         }
         if send.is_empty() {
             continue;
