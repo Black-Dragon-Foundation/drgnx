@@ -31,7 +31,12 @@ Your records (`work.db`) and your edit histories are never made again by the hub
 - `ratatoskr store reset work.db` backs the file up, then makes it again. The records are read again from the documents
   in your project folders; what only the file held is in the backup.
 - `ratatoskr store restore work.db FILE` backs the file up, then puts the copy FILE in its place (a backup from the folder
-  above, or a copy you made).
+  above, or a copy you made). FILE must pass a full check, or nothing changes.
+
+Each time, both commands keep the file they replace in a new file under `<data>/backup/replaced/`: `work.db.1`, then
+`work.db.2`, and for a file of the state folder its path too (`drgnx/hub/jobs.db.1`). The file is kept as it was, with its
+`-wal` and `-shm`, also when it cannot be read; `store restore` then says "not checked". No update and no later command
+removes these files: delete them yourself when you do not need them.
 
 Both commands, and `ratatoskr store apply`, hold the hub's lock for the whole change: they refuse while a hub runs
 (`ratatoskr stop` first), and no hub starts until they end. They ask once, on a terminal; off a terminal they need `--yes`.
@@ -56,9 +61,9 @@ saved is not lost: its runner keeps it and sends it again after the restart.
 
 - **You moved the file:** put the moved file back at its path, then `ratatoskr stop` and `ratatoskr ensure`. Take the moved
   file and not an older copy, because the hub's writes between the move and the stop of the runners are in the moved file.
-- **The file is lost:** `ratatoskr stop`, move any other file away from that path, `ratatoskr store restore jobs.db FILE`
-  with your last backup, then `ratatoskr ensure`. If a client started the hub again in between, `store restore` refuses and
-  changes nothing: stop the hub and give the command again.
+- **The file is lost:** `ratatoskr stop`, `ratatoskr store restore jobs.db FILE` with your last backup, then
+  `ratatoskr ensure`. Another file at that path is backed up first. If a client started the hub again in between,
+  `store restore` refuses and changes nothing: stop the hub and give the command again.
 
 Use `store restore` for each file that is not the moved one, never a plain copy: the old `jobs.db-wal` can still be at the
 path, and beside another file it damages that file. `store restore` removes it first.

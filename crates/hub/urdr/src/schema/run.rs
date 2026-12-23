@@ -4,8 +4,8 @@
 use super::backup::{self, Backup};
 use super::policy::{self, Decision, Probe};
 use super::{
-    APPLICATION_ID, Cfg, Class, Commit, Install, Opened, RebuildWhy, RefuseWhy, Schema, Up, check,
-    make_on,
+    APPLICATION_ID, By, Cfg, Class, Commit, Install, Opened, RebuildWhy, RefuseWhy, Schema, Up,
+    check, make_on,
 };
 use crate::{Connection, Error, Result, open_readonly};
 use rusqlite::{OpenFlags, TransactionBehavior};
@@ -476,7 +476,9 @@ fn rebuild(b: &saman::Blocking, c: &Ctx, again: Again) -> Result<Done> {
     } = again;
     let mut kept = existing;
     if backup && kept.is_none() {
-        let made = if aside {
+        let made = if install.by == By::StoreReset {
+            backup::keep(b, path, install).map(|k| k.backup)
+        } else if aside {
             backup::move_aside(b, path, install, from)
         } else {
             snapshot(b, path, install)
