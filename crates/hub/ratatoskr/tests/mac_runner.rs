@@ -162,6 +162,9 @@ impl Hub {
                 disks: urdr::disk::Disks::default(),
             },
         );
+        // as the hub's start does: a queue that has not restored takes no ask, and `add` then ends as "the job store is
+        // too slow"
+        q.restore_kept_on_owner(Default::default());
         let owners = saman::tree::Tree::strict("mac-runner-test", saman::tree::Mode::InOrder);
         let reg = Arc::new(Registry::new(Cfg {
             transport: Arc::new(OpensshTransport::new(&run)),
