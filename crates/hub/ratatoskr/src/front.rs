@@ -539,9 +539,20 @@ impl Front {
     }
 
     /// `status.degraded`: each part that is reduced and still answers, read from the part's own state (the search
-    /// embedder on the CPU path, this machine's job admission by count). A part that works has no row.
+    /// embedder on the CPU path, the runners that are down, this machine's job admission by count). A part that works has
+    /// no row.
     fn degraded_status(&self) -> Vec<runstav::methods::hub::Degraded> {
         let mut rows = self.search.degraded();
+        rows.extend(
+            self.core
+                .exec
+                .down()
+                .map(|why| runstav::methods::hub::Degraded {
+                    part: "runners".into(),
+                    kind: "down".into(),
+                    why: why.into(),
+                }),
+        );
         if let Ok(q) = crate::exec::queue(self) {
             rows.extend(q.local_degraded());
         }

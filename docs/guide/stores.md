@@ -46,3 +46,19 @@ artifact stays pinned.
 Two numbers are the exception, the `epoch` and the version of the store. When one of them cannot be read, the hub starts and
 its runners stay down. Each command for them says the reason and the two ways back: `ratatoskr update --back`, or
 `ratatoskr store restore jobs.db FILE` with your last backup from the folder above.
+
+## `jobs.db` moved or replaced while the hub runs
+
+Do not move or replace a store file while the hub runs. If it occurs with `jobs.db`, the hub sees it at its next write to
+the file. It then writes nothing more, does not touch the file that is at the path now, and makes no new one. The hub goes
+on, and its runners stay down: each command for them, and `ratatoskr status`, says the reason. A job result that was not
+saved is not lost: its runner keeps it and sends it again after the restart.
+
+- **You moved the file:** put the moved file back at its path, then `ratatoskr stop` and `ratatoskr ensure`. Take the moved
+  file and not an older copy, because the hub's writes between the move and the stop of the runners are in the moved file.
+- **The file is lost:** `ratatoskr stop`, move any other file away from that path, `ratatoskr store restore jobs.db FILE`
+  with your last backup, then `ratatoskr ensure`. If a client started the hub again in between, `store restore` refuses and
+  changes nothing: stop the hub and give the command again.
+
+Use `store restore` for each file that is not the moved one, never a plain copy: the old `jobs.db-wal` can still be at the
+path, and beside another file it damages that file. `store restore` removes it first.

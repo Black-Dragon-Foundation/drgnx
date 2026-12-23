@@ -265,7 +265,8 @@ running: {commit, pid}?, gateway: {port, registrations, providers, keys_held, wa
 says whether container jobs can run here: refused first for a confined `user_u` login, `sleipnir::linux::confined`,
 then without podman, then by `podman info`'s checks; `gateway` is the running hub's: the providers named in `keys_held`, never a key;
 `keys_refused` only from a hub that could not be hardened, above). `exe_mode` (the text's `files run after writing:` line) says how a file the hub writes or copies and then runs is kept from ETXTBSY: `private-table` (the writing on a thread with its own file table), `lock` (where `unshare` is refused, as Docker's default seccomp profile does: a process-wide lock held shared by each write and exclusively by each spawn through draugr; a raw spawn elsewhere is outside it) or `direct` (not Linux). `ratatoskr restart` calls `restart`. `status.degraded` (and `doctor --json`'s `degraded`) is `[{part, kind, why}]`: each part
-that is reduced and still answers, read from the part's own state when asked (`runners/local`: `jobs-off`, the user's pause keeps every
+that is down, or reduced and still answers, read from the part's own state when asked (`runners`: `down`, the job store did
+not open or it ended while the hub ran; `runners/local`: `jobs-off`, the user's pause keeps every
 job off it; `search/embed`: `cpu-fallback`); a part that works has no row. A `search/query` answer carries `notices:
 [{kind, detail}]` (`no-model`, `embed-down`, `rerank`, `cpu-fallback`); `jobs/list` and `jobs/status` are an error, not an empty list,
 when the job store cannot be read or the runners are down.
@@ -4897,7 +4898,9 @@ the reason names the table, the key, the value and the ways back.
   - The urdr store's thread (`urdr:jobs.db`) owns the one writing connection, on the hub's disks. It commits up to 64
     waiting batches in one transaction (`OnFail::EndStore`, `Commit::Durable`: `synchronous = FULL`). A failure aborts
     the whole group: nothing of it is acknowledged, the store ends (`Ended(Failed)`), and the owner ends. The restart
-    reads the file as the last ack left it.
+    reads the file as the last ack left it. A `jobs.db` that was moved or replaced ends the store in the same way
+    (`Ended(FileChanged)`). An owner that ends by itself writes the reason once (`Queue::down`) before it drops what
+    waits; each ask, `Runner::down` and `status.degraded` read it there.
   - After a commit the store's publish hook puts each batch's change on the bus and runs the batches' reads (so what
     they send is there when the owner hears the ack); then the store's acks move and its
     wake (`Writes.on_acks`) wakes the owner (`Msg::Acked`, a tell: it needs no permit, so a full mailbox does not stop
@@ -4942,7 +4945,7 @@ the reason names the table, the key, the value and the ways back.
     waits now.
 - **The commit path's state** is the urdr store's one state (`urdr::StoreState`, `Store::store_state`): `Ready`,
   `Stuck {since_ms, call}` (the close bound, `CLOSE_BOUND`, 20 s on the hub's clock, passed and its thread is still
-  alive in `call`, the code place of its request) or `Ended(Closed | Failed | Panicked | StuckClose)`. A panic of the
+  alive in `call`, the code place of its request) or `Ended(Closed | Failed | FileChanged | Panicked | StuckClose)`. A panic of the
   store thread is `Ended(Panicked)` at once. `Store::close(bound)` asks the thread to end and waits on the hub's clock
   until it has ended or the bound passed: `Ended` or `Stuck`, never a bool. `Store::join_writer` waits for a stuck one
   with no bound (after the forced end) and gives the thread's own end; a thread that gave none is `StuckClose`, never
