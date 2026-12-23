@@ -516,7 +516,7 @@ async fn decide_session_job(
 }
 
 pub async fn start(f: &Front, c: &Caller, p: StartParams) -> Result<Started, Error> {
-    // boxed: the start holds a whole job spec across its awaits, over the dispatch arm's bound (`agent_core::ARM_MAX`)
+    // boxed: the start holds a whole job spec across its awaits, over the dispatch arm's bound (`stofn::arm::ARM_MAX`)
     Box::pin(start_as(f, c, p, None)).await
 }
 

@@ -17,7 +17,7 @@ runner's unit helpers (`SessionUnits`).
 
 | Crate | What | Depends on |
 |---|---|---|
-| `stofn` | the standards shims (`fsio`, `proc`), `shell_env`, the wire error helpers, `Origin` and `HoldSource`, `Caller` and `peer_allowed`, a socket peer's process (`peer`), a socket only its owner may connect to (`socket`), a checkout's git folders (`gitdirs`), the running executable's path (`exe`), a debug session's port blocks (`ports`), the archive unpacker (`unpack`), what a caller may see and ask by class (`shape`); nothing that needs a clock | `annall`, `draugr`, `eitri`, `runstav`, `saman`, `stig`, `villa` |
+| `stofn` | the standards shims (`fsio`, `proc`), `shell_env`, `arm!` (a dispatcher arm's future on the heap), the wire error helpers, `Origin` and `HoldSource`, `Caller` and `peer_allowed`, a socket peer's process (`peer`), a socket only its owner may connect to (`socket`), a checkout's git folders (`gitdirs`), the running executable's path (`exe`), a debug session's port blocks (`ports`), the archive unpacker (`unpack`), what a caller may see and ask by class (`shape`); nothing that needs a clock | `annall`, `draugr`, `eitri`, `runstav`, `saman`, `stig`, `villa` |
 | `verk` | the coordination tools on `mimir` (the 16 tools, the `work` and `memory` facades, the memory and research ops, the tool lists per tier, the `Hub` port the hub implements); it owns no store: every write goes through `norn`'s writers, and who calls is `norn::identity::Identity`. No crate on the runner side depends on it (`[[layer]]`), so a change in a tool rebuilds only the tools' users | `draugr`, `eitri`, `mimir`, `norn`, `runstav`, `saman`, `schemars`, `stig`, `stund`, `urdr`, `villa`, `vordr` |
 | `eykt` | the clock (virtual in a test build, one per process; every crate reaches it as `eykt::clock`), the stall watchdog, stage timestamps, the ordered disk writer (`disk`), the step snapshots (`snapshot`); the project of a folder is `norn::project::folder`, beside its door | `eitri`, `gleipnir`, `saman`, `stofn`, `stund`, `urdr`, `villa` |
 | `vitni` | the hub's log (`log`: JSON lines, the stderr layer, `rfc3339`, `parse_rfc3339`), `runtime.db` (`runtime_db`: its schema as data and its opener) and the key-value calls on it (`kv`: `kv_get`, `kv_set`, `kv_del`), and the writer of work.db (`coord`: `Writer`, what a write wakes, `Signals`, the `tx` row of a write, `tx_meta`, and a writer's error as a method answers it, `fail`, and `SCHEMA_TICK`, the pace work.db's schema is read at; the hub reaches it as `coord`, whose broadcaster and housekeeping stay in `ratatoskr`) | `eitri`, `eykt`, `mimir`, `norn`, `runstav`, `saman`, `stofn`, `tokio`, `urdr`, `villa` |
@@ -1125,8 +1125,8 @@ calls every method that takes empty params).
 **A dispatcher's stack.** A request may be served inside its connection's task, under every dispatcher on the way
 (the front's, the agent core's, the search, debug, graph and coordination servers). In a debug build each `.await` in a
 `match` gets a stack slot of its own for its future, and the slots of all the arms add up. So every arm that awaits
-is an `arm!` (`agent_core::boxed`): its future is made on the heap in a frame that is gone before it runs. An arm's
-future is at most `agent_core::ARM_MAX` (48 KiB): a larger one does not build, and the error names the arm ("in this
+is an `arm!` (`stofn::arm`): its future is made on the heap in a frame that is gone before it runs. An arm's
+future is at most `stofn::arm::ARM_MAX` (48 KiB): a larger one does not build, and the error names the arm ("in this
 macro invocation"). A step that would make an arm larger is boxed inside it (`jobs/green` boxes the check it may
 start). `front::tests::every_method_is_served_within_a_small_stack` serves every method with empty params on a 512 KiB
 stack.

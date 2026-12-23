@@ -208,7 +208,7 @@ pub(crate) async fn green(
     let mut ran = vec![];
     if p.run && !g.missing.is_empty() {
         let names = crate::runners::green::run_stages(&g);
-        // on the heap: `start`'s future (48 KB) inline would more than double green's (agent_core::ARM_MAX)
+        // on the heap: `start`'s future (48 KB) inline would more than double green's (stofn::arm::ARM_MAX)
         let started = Box::pin(start(
             f,
             c,

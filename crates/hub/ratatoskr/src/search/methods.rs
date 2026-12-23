@@ -2779,7 +2779,7 @@ pub async fn serve(
     _caller: &Caller,
     p: Params,
 ) -> Result<Result<Value, Error>, Box<Params>> {
-    use crate::agent_core::arm;
+    use stofn::arm;
     let hub = &front.search;
     Ok(match p {
         Params::SearchQuery(q) => arm!(hub.query(front, &q).await.map(|a| json!(a))),
