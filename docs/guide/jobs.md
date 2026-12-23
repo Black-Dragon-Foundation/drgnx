@@ -123,7 +123,7 @@ machine it waits for (the machine whose refusal holds it), and the head's need i
 list and the scheduler use one order. `ratatoskr jobs why J` of a job that waits for a merge of an output folder says
 what the runner's settle scheduler decided for that folder, and why (`the merge of F on R: wait (4 merge(s) run,
 the most at once (max))`). Under a machine it shows its notes: the btrfs
-allocation with an alarm line when under 4 GiB is unallocated (a heavy job then waits; `runner disk` shows the balance
+allocation with an alarm line when under 4 GiB is unallocated (`runner disk` shows the balance
 command). A job that waits for disk space says "the disk is below its
 floor"; while a disk pass runs, it adds the step of the pass and how much it frees (`step 2, freeing 12.5 GB`).
 

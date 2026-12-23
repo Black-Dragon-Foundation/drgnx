@@ -9,7 +9,8 @@ use forseti::disk::{Btrfs, FsReading};
 use super::{Ctx, Mount};
 
 /// The allocation of the btrfs whose device is DEV (a name under `/sys/class/block`), read under SYS
-/// (`/sys`). None when no btrfs there lists the device. A file the kernel lacks reads as unknown.
+/// (`/sys`). None when no btrfs there lists the device, or when a device's size does not read. A file the kernel lacks
+/// reads as unknown.
 pub fn allocation(b: &saman::Blocking, sys: &Path, dev: &str) -> Option<Btrfs> {
     let fs = eitri::fs::read_dir(b, sys.join("fs/btrfs"))
         .ok()?
@@ -17,7 +18,8 @@ pub fn allocation(b: &saman::Blocking, sys: &Path, dev: &str) -> Option<Btrfs> {
         .map(|e| e.path())
         .find(|p| eitri::fs::present(b, p.join("devices").join(dev)))?;
     let num = |p: PathBuf| -> Option<u64> {
-        eitri::read_string(b, std::path::Path::new(&p), eitri::SMALL_FILE)
+        // a device in `devices/` is a link into `/sys/devices`
+        eitri::fs::read_sys_to_string(b, sys, p)
             .ok()?
             .trim()
             .parse()
@@ -27,8 +29,8 @@ pub fn allocation(b: &saman::Blocking, sys: &Path, dev: &str) -> Option<Btrfs> {
     let devices: u64 = eitri::fs::read_dir(b, fs.join("devices"))
         .ok()?
         .filter_map(|e| e.ok())
-        .filter_map(|e| num(e.path().join("size")))
-        .sum::<u64>()
+        .map(|e| num(e.path().join("size")))
+        .sum::<Option<u64>>()?
         * 512;
     let class = |c: &str, file: &str| num(fs.join("allocation").join(c).join(file));
     let held: u64 = ["data", "metadata", "system"]

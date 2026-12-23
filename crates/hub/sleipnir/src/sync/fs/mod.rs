@@ -327,17 +327,31 @@ pub fn machine_readings(b: &saman::Blocking, roots: &[PathBuf]) -> Vec<FsReading
         quota: &quota,
         tool: &tool,
     };
-    let mounts = match eitri::read_string(
-        b,
-        std::path::Path::new(&rt.proc.join("self/mountinfo")),
-        eitri::SMALL_FILE,
-    ) {
-        Ok(text) => parse_mountinfo(&text),
-        Err(_) => tool("mount", &[])
+    let mounts = if cfg!(target_os = "macos") {
+        tool("mount", &[])
             .map(|t| parse_mount_output(&t))
-            .unwrap_or_default(),
+            .unwrap_or_default()
+    } else {
+        // `/proc/self` is a link, which only the kernel-file reader follows
+        match eitri::fs::read_sys_to_string(b, &rt.proc, rt.proc.join("self/mountinfo")) {
+            Ok(text) => parse_mountinfo(&text),
+            Err(e) => {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    annall::eline!(
+                        "sleipnir: /proc/self/mountinfo: {e}: the runner's file systems are not read"
+                    );
+                });
+                Vec::new()
+            }
+        }
     };
-    read_roots(b, roots, &mounts, &ctx)
+    // where each folder really is: behind a link, the mount that holds the name is not the one that is written
+    let real: Vec<PathBuf> = roots
+        .iter()
+        .map(|r| eitri::fs::canonicalize(b, r).unwrap_or_else(|_| r.clone()))
+        .collect();
+    read_roots(b, &real, &mounts, &ctx)
 }
 
 #[cfg(test)]
