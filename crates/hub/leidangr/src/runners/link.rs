@@ -1174,8 +1174,9 @@ pub(super) mod tests {
                 assert!(s.ended(), "a link that closes takes nothing more");
                 let mut w = FrameWriter::new(Vec::new());
                 w.write(&Frame::ItemFree { item: "x".into() }).unwrap();
-                let said = outputs[0].as_mut().unwrap().write_all(&w.into_inner());
-                said.await.unwrap();
+                let said = w.into_inner();
+                let out = outputs[0].as_mut().unwrap();
+                out.write_all(&said).await.unwrap();
                 for i in (0..3).filter(|i| *i != last) {
                     outputs[i] = None;
                 }
