@@ -1367,7 +1367,7 @@ fn a_committed_frame_releases_the_consumers_held_for_it_without_a_tick() {
 
 // [D] pure (batch 10, item 3b; proof run ipf5: a 6 GB image copied to `local` on battery, which then refused the job): a
 // plan that adds a copy of an input to a machine first passes that machine's "can take this job now" check; `local` on
-// battery makes no copy, and the job goes to the runner that holds the input
+// battery, with the user's pause for it, makes no copy, and the job goes to the runner that holds the input
 #[test]
 fn no_copy_goes_to_a_machine_that_cannot_take_the_job() {
     saman::entry(|b2| {
@@ -1376,6 +1376,7 @@ fn no_copy_goes_to_a_machine_that_cannot_take_the_job() {
             let (q, _rx) = test_queue(b2, dir.path(), None, true);
             up(&q, "r1");
             local_runner(&q, &["podman"]);
+            q.set_battery_pause_on_owner(LOCAL, true);
             super::canary_hold::ready_battery(&q, LOCAL, true, 100);
             let v = Variant::Any;
             ensure(&q, row('i', v, "fetch"));
