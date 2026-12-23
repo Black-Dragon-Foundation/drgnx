@@ -164,6 +164,42 @@ fn only_a_pause_that_the_user_sets_stops_this_machines_jobs_on_battery() {
     .unwrap();
 }
 
+// [D] the rig: the older hub that `update --back` starts reads `local.battery_ok` in this machine's record. A hub of this
+// build that writes the record again leaves it as the older hub wrote it, until the user sets the pause here: then it
+// says that choice
+#[test]
+fn the_way_back_to_an_older_hub_keeps_this_machines_battery_switch() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b).await;
+            r.reg.pause(LOCAL, "user").await.unwrap();
+            let kept = record_of(&r, LOCAL).await.unwrap();
+            let older_reads = async |r: &Rig| {
+                let rec = record_of(r, LOCAL).await.unwrap();
+                serde_json::to_value(&rec).unwrap()["local"]["battery_ok"].as_bool()
+            };
+            for old in [false, true] {
+                let mut json = serde_json::to_value(&kept).unwrap();
+                json.as_object_mut().unwrap().remove("battery_pause");
+                json["local"] = serde_json::json!({"battery_ok": old, "heavy_until": null});
+                let rec: Record = serde_json::from_value(json).unwrap();
+                r.store.put(&rec).await.unwrap();
+                r.reg.resume(LOCAL).await.unwrap();
+                assert_eq!(older_reads(&r).await, Some(old), "written again");
+            }
+            for set in [false, true] {
+                let p = SwitchParams {
+                    battery_ok: Some(set),
+                    ..SwitchParams::default()
+                };
+                r.reg.switch(p, "user", NOW).await.unwrap();
+                assert_eq!(older_reads(&r).await, Some(set), "set here");
+            }
+        })
+    })
+    .unwrap();
+}
+
 // [D] the rig: `runner profile r1 --battery-ok off` keeps the pause in r1's record and gives it to the queue; another
 // change of the profile leaves it, a hub's start gives it to the queue again, and `on` takes it away
 #[test]
