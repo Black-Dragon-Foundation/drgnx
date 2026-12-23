@@ -262,6 +262,31 @@ mod tests {
         a.set(&p("drgnx"), "tool", "sha256:aa", true).unwrap();
     }
 
+    // [D] pure: `any` allows every image of its project and of no other, the list shows it, `--rm` ends it and leaves the
+    // digests; the refusal of a bad entry names it
+    #[test]
+    fn any_allows_every_image_of_its_project_until_it_is_removed() {
+        let mut a = Allow::default();
+        let e = a.set(&p("drgnx"), "image", "all", true).unwrap_err();
+        assert!(e.message().contains("`any`"), "{e}");
+        a.set(&p("drgnx"), "image", &dg('a'), true).unwrap();
+        assert_eq!(
+            a.set(&p("drgnx"), "image", "any", true).unwrap(),
+            ["any".to_string(), dg('a')]
+        );
+        assert!(a.image_allowed(&p("drgnx"), &dg('b'), None));
+        assert!(!a.image_allowed(&p("other"), &dg('b'), None));
+        assert_eq!(
+            a.set(&p("drgnx"), "image", "any", false).unwrap(),
+            [dg('a')]
+        );
+        assert!(!a.image_allowed(&p("drgnx"), &dg('b'), None));
+        assert!(a.image_allowed(&p("drgnx"), &dg('a'), None));
+        // it opens the images alone: `any` is no value of the other classes that check theirs
+        assert!(a.set(&p("drgnx"), "build-net", "any", true).is_err());
+        assert!(a.set(&p("drgnx"), "net", "any", true).is_err());
+    }
+
     // [D] pure
     #[test]
     fn a_list_round_trips_through_the_stores_rows() {

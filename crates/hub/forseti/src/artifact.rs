@@ -532,6 +532,20 @@ mod tests {
         assert!(image_allowed(on, &plat, None));
     }
 
+    // [D] pure (the user, 2026-12-23: a way past the image permission): the one entry `any` allows every digest; no other
+    // word does, and a list without it allows only its digests
+    #[test]
+    fn the_entry_any_allows_every_digest() {
+        let plat = format!("sha256:{}", "a".repeat(64));
+        assert!(image_entry_ok("any"));
+        for bad in ["Any", "all", "*", "", "any ", "registry.example/any"] {
+            assert!(!image_entry_ok(bad), "{bad:?} was taken");
+        }
+        assert!(image_allowed(|e| e == "any", &plat, None));
+        assert!(!image_allowed(|e| e == "all", &plat, None));
+        assert!(!image_allowed(|_| false, &plat, Some(&plat)));
+    }
+
     fn pl(kv: &[(&str, Canon)]) -> Canon {
         Canon::Plist(kv.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
     }
