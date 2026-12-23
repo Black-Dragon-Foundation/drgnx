@@ -2619,6 +2619,12 @@ output, make)`** runs the same protocol loop on any reader and writer (a socket 
 of the hub's process, and the cross-path test runs one gate job through it and through a second `serve`, each on a
 `Fake`, and compares the verdict, the units and the history.
 
+An attempt's container has one plan (`serve/platform/container.rs`): what the machine gives each container, the
+attempt's resolved parts, and the container's request. The job, its units listing and the `Fake` all make theirs there,
+so the `Fake` refuses a job that podman's arguments refuse on a real runner (an image that is not pinned by digest,
+`build-net` for a job that builds no artifact), and `Calls.containers` holds the arguments. The `Fake` has no artifact store: an attempt
+that uses or builds an artifact has no container there. A test's image is pinned by digest too (`serve::TESTS_IMAGE`).
+
 **`serve::Hand`** (feature `fake-platform`) is `serve` driven by hand, for the runner model (`testing.md`, "The runner
 model"): `Hand::start(b, cfg, out, platform)`, then `frame`, `tick` and `event` (`HandEvent`: folders or units changed,
 the writer drained, a pressure trigger, presence) run the loop's own steps without its thread, its link or its classes;

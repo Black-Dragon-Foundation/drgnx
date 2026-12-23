@@ -123,6 +123,9 @@ pub struct Calls {
     pub view_tables: Vec<Option<PathBuf>>,
     /// The command each launched attempt ran with, in order.
     pub commands: Vec<Vec<String>>,
+    /// The podman arguments of each container it was asked for (a units command's, a job's), in order, as the real
+    /// platform makes them. An attempt with no container, or with an artifact (the fake has no store), adds none.
+    pub containers: Vec<Vec<String>>,
     /// How many times the image store's `df` was asked for.
     pub podman_dfs: usize,
     /// The folder of each launched attempt, in order.

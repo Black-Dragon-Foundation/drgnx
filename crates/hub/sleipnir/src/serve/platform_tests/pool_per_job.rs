@@ -51,7 +51,7 @@ fn start_job(
         b,
         Frame::Start {
             r,
-            image: Some("img".into()),
+            image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
             net: vec![],
