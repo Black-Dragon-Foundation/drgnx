@@ -975,8 +975,18 @@ impl<W: Write + 'static> Serve<W> {
             }
         };
         let free = std::mem::take(&mut look.free);
+        // the layer of a job that runs is held by its lease, whose end owes a look by itself; a lock whose start still runs is
+        // in no attempt yet, so it gets a waiter, and that costs one look more at the job's end
+        let leased: Vec<PathBuf> = self
+            .live
+            .values()
+            .filter_map(|l| l.pool.as_ref())
+            .flat_map(|p| p.leases.iter().map(crate::sync::outputs::Lease::hold_path))
+            .collect();
         for lock in std::mem::take(&mut look.held) {
-            self.wait_output(lock);
+            if !leased.contains(&lock) {
+                self.wait_output(lock);
+            }
         }
         for (phase, id, secs) in &look.walks {
             annall::eline!("sleipnir serve: {phase}: {id} took {secs:.1} s");

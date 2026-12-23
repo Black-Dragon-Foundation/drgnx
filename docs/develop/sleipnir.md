@@ -1450,7 +1450,10 @@ attempt ends.
     of `live_layers`, which the restart uses too) closes as not good, and the folder's layers then merge or drop as above.
     A drop also makes the folder lendable, so the next look says `outputs-free` for it when a refusal named it. The settle is
     owed whenever an attempt leaves the live map (`Serve::forget`, the one way out of it) and whenever a job is given back;
-    a settle with nothing to end says nothing, so this never loops. Tests:
+    a settle with nothing to end says nothing, so this never loops. A layer whose lock a process holds and that no lease
+    here owns (the job's `job-exec` outlived the lease, or a restart did not take the attempt up) has one waiter on its lock
+    file (`Serve::wait_output`): the end of that process owes the look that closes the layer. Tests:
+    `a_layer_with_no_lease_here_ends_when_its_job_lets_go`,
     `a_dropped_leases_layer_closes_at_the_settle_and_the_waiting_merge_runs`,
     `a_layer_held_by_its_job_stays_open_and_closes_at_the_settle_after_the_job_ends`,
     `a_layer_just_opened_is_held_before_it_is_on_record`.

@@ -826,13 +826,13 @@ impl Pool {
     /// an attempt a restarted `serve` took back with no lease). A layer's owner is its `lock`: the lease holds it, and the
     /// job's `job-exec` holds it too, and the kernel lets it go at every end, so no end kind is missed. The lock is taken
     /// before the layer is on record ([`Pool::layered`]), under the same partition lock, so a layer that is opening is
-    /// never read as gone. Returns how many it closed.
-    fn close_gone_layers(&self, b: &saman::Blocking, reg: &mut Register, id: &str) -> usize {
+    /// never read as gone. Returns the locks of the layers that stay open: the end of each one's process closes it.
+    fn close_gone_layers(&self, b: &saman::Blocking, reg: &mut Register, id: &str) -> Vec<PathBuf> {
         let Some(rec) = reg.folder(id) else {
-            return 0;
+            return vec![];
         };
         if !rec.layer_open() {
-            return 0;
+            return vec![];
         }
         let live = live_layers(b, &self.root, id, &rec);
         // the stacks of the views it closes go first: no mount stays over a layer the merge moves
@@ -844,7 +844,6 @@ impl Pool {
             .map(|l| l.id.clone())
             .filter(|l| !live.contains(l))
             .collect();
-        let mut closed = 0;
         for lid in gone {
             let name = lid.clone();
             match reg.folder_event(b, id, None, |_| Event::LayerClose {
@@ -854,13 +853,13 @@ impl Pool {
                 entries: 0,
             }) {
                 Ok(()) => {
-                    annall::eline!("the output pool: {id}: layer {lid}: its job is gone: closed");
-                    closed += 1;
+                    annall::eline!("the output pool: {id}: layer {lid}: its job is gone: closed")
                 }
                 Err(e) => annall::eline!("the output pool: {id}: layer {lid}: not closed: {e}"),
             }
         }
-        closed
+        let layers = self.dir_of(id).join(LAYERS);
+        live.iter().map(|l| layers.join(l).join("lock")).collect()
     }
 
     /// The layers that end now: in each `Shared` folder, the open layers whose job is gone are closed
@@ -978,8 +977,9 @@ impl Pool {
                         if rec.layer_open()
                             && let Some(gate) = partition_lock(b, &self.dir_of(&id))
                         {
-                            self.close_gone_layers(b, &mut reg, &id);
+                            let held = self.close_gone_layers(b, &mut reg, &id);
                             drop(gate);
+                            self.left.held.extend(held);
                         }
                         match reg.folder(&id) {
                             Some(r) if r.layer_open() => Kind::Busy,
