@@ -93,6 +93,36 @@ fn a_start_number_that_is_no_number_stops_the_start_with_the_way_back() {
     .unwrap();
 }
 
+// [D] pure: the same through the store thread, as the hub opens the file: the open ends with the reason. An open that waits
+// for the start of a store that ended would hold the hub's own start, and nobody would hear why
+#[test]
+fn a_start_that_fails_on_the_store_thread_ends_the_open_with_its_reason() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        harm(
+            &mut store(b, dir.path()),
+            "update meta set value = 'x7' where key = 'epoch'",
+        );
+        let path = dir.path().join("jobs.db");
+        let (tx, rx) = std::sync::mpsc::channel();
+        // not joined: with the fault the thread waits for ever, and the bound below fails the test
+        let open = saman::spawn_thread("leidangr-test-open", move |b| {
+            let e = Store::open_writer(b, &path)
+                .err()
+                .map(|e| e.message().to_string());
+            saman::delivered(tx.send(e), "test: the open's end");
+        });
+        assert!(open.is_ok(), "the thread starts");
+        let e = saman::recv_timeout(b, &rx, std::time::Duration::from_secs(20))
+            .expect("the open ends")
+            .expect("the open is refused");
+        for word in ["meta", "epoch", "x7", "update --back"] {
+            assert!(e.contains(word), "{e:?} does not say {word:?}");
+        }
+    })
+    .unwrap();
+}
+
 // [D] pure: a kept answer that cannot be read: the command was made, so its repeat is refused with the reason and never
 // carried out a second time; another command goes through
 #[test]

@@ -1765,7 +1765,9 @@ fn update_back_carries_the_good_lists_and_names_the_bad_one() {
                 .next_back()
                 .is_some_and(|l| l.contains("WARNING")
                     && l.contains("`runner_allow`")
-                    && l.contains("p/net")),
+                    && l.contains("p/net")
+                    // the backup that still holds the older list, by its path
+                    && l.contains("/pre-")),
             "{said}"
         );
         assert!(said.contains("allow-lists kept: 1"), "{said}");

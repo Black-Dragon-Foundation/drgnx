@@ -181,6 +181,41 @@ fn end_store_acks_none_of_a_failed_group() {
     .unwrap();
 }
 
+// a read after commit that the thread takes after its write ended the store (it always comes behind that write in the
+// queue): the write never commits, so the read is answered with what ended the store, and one with no answer is dropped
+// unrun. Its caller waits on that drop (the job store's start), and would wait for ever
+#[test]
+fn a_read_after_the_write_that_ended_the_store_is_answered() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let writes = Writes {
+            on_fail: OnFail::EndStore,
+            ..Writes::default()
+        };
+        let (store, h) = open(b, &dir.path().join("g.db"), writes).unwrap();
+        let release = saman::block_on_current(hold(&h));
+        let seq = h.enqueue(|_| Err(Error::Aborted)).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        h.after_commit_post(seq, move |_| {
+            saman::delivered(tx.send(()), "test: the read of a write that failed");
+        })
+        .unwrap();
+        release.send(()).unwrap();
+        let bound = std::time::Duration::from_secs(10);
+        assert_eq!(
+            saman::recv_timeout(b, &rx, bound),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
+            "the read is dropped unrun"
+        );
+        let asked = saman::block_on_current(async {
+            stund::real::timeout(bound, h.after_commit(seq, |_| Ok(()))).await
+        });
+        assert!(matches!(asked, Ok(Err(Error::Ended(_)))), "{asked:?}");
+        store.shutdown();
+    })
+    .unwrap();
+}
+
 // `Isolate`: a write that fails rolls back only itself; the acks reach the last write of the group
 #[test]
 fn isolate_answers_each_write_its_own_outcome_and_acks_the_group() {
