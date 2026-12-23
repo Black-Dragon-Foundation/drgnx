@@ -426,6 +426,7 @@ async fn placement(
         machines_cell,
         cell_unasked: c.sid.is_some() && !could_leave,
         image,
+        images: Default::default(),
         weight,
         visibility,
         shared_overlay,

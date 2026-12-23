@@ -454,6 +454,20 @@ impl JobSpec {
     pub fn heavy(&self) -> bool {
         self.weight == Weight::Heavy
     }
+
+    /// The digest (`sha256:…`) of the image that the job's own container runs in, as the job's key names it: its
+    /// toolchain's. The hub sends this image and the runner starts no other, so a pass is of the image its key names.
+    /// None: the job names no toolchain, its image is an image artifact (run by its image ID and label), or no container
+    /// of its own runs it (a `host` stage, an image build).
+    pub fn image_digest(&self) -> Option<&str> {
+        let d = &self.derived;
+        let no_container = d.host || d.build.as_ref().is_some_and(|b| b.kind == "image");
+        let by_id = self
+            .artifacts
+            .iter()
+            .any(|u| u.kind == "image" && matches!(u.use_.as_str(), "image" | "toolchain"));
+        d.toolchain.as_deref().filter(|_| !no_container && !by_id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1083,6 +1097,51 @@ mod tests {
         assert!(Priority::P1 > Priority::P2);
         assert_eq!(Priority::P3.max(Priority::P5), Priority::P3);
         assert_eq!(Priority::from_number(4).number(), 4);
+    }
+
+    // [D] pure: the one rule that the hub sends an image by and the runner refuses one by: a stage's and a build's is the
+    // digest of the key; an image artifact, a `host` stage, an image build and a job with no toolchain have none
+    #[test]
+    fn the_image_of_a_job_is_its_toolchains_digest() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let mut stage = crate::testkit::spec("s");
+        stage.derived.toolchain = Some(digest.clone());
+        let build = |kind: &str| {
+            let mut s = stage.clone();
+            s.derived.build = Some(crate::artifact::ArtifactBuild {
+                kind: kind.into(),
+                key: crate::artifact::ArtifactKey("k".into()),
+                name: "n".into(),
+                steps: vec![],
+                keep: None,
+                image: None,
+            });
+            s
+        };
+        assert_eq!(stage.image_digest(), Some(digest.as_str()));
+        assert_eq!(build("command").image_digest(), Some(digest.as_str()));
+        assert_eq!(build("image").image_digest(), None);
+        let mut host = stage.clone();
+        host.derived.host = true;
+        assert_eq!(host.image_digest(), None);
+        let uses = |kind: &str, how: &str| {
+            let mut s = stage.clone();
+            s.artifacts = vec![ArtifactUse {
+                name: "a".into(),
+                kind: kind.into(),
+                use_: how.into(),
+                at: None,
+                key: crate::artifact::ArtifactKey("k".into()),
+                route: None,
+                build: None,
+            }]
+            .into();
+            s.image_digest().is_some()
+        };
+        assert!(!uses("image", "image") && !uses("image", "toolchain"));
+        assert!(uses("image", "ro") && uses("command", "ro"));
+        stage.derived.toolchain = None;
+        assert_eq!(stage.image_digest(), None);
     }
 
     #[test]

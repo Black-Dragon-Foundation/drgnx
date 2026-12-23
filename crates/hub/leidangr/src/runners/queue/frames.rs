@@ -2021,14 +2021,15 @@ impl Queue {
         }
     }
 
-    /// The `start` of attempt R on RUNNER: the job's image (a health check's canary's: the runner's own), the hosts its
+    /// The `start` of attempt R on RUNNER: the job's image ([`Placement::image_of`]; a canary's: the runner's own), the hosts its
     /// network grant reaches (its proxy there allows those), and the row parser of its suite.
     pub(super) fn start_frame(st: &Core, runner: &str, r: &JobRef) -> Frame {
         let j = st.job(&r.job);
         let image = if is_canary(&r.job) {
             st.runners.get(runner).and_then(|rr| rr.r.image.clone())
         } else {
-            j.as_ref().and_then(|j| j.place.image.clone())
+            j.as_ref()
+                .and_then(|j| j.place.image_of(&j.spec).map(String::from))
         };
         // a test job's rows come back as `row` frames when its suite names their parser
         let parser = j
