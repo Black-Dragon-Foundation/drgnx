@@ -5723,7 +5723,8 @@ too, the name `local` (`Record::local`: `heavy_until`; its per-project features 
 `Record::battery_pause` is the user's battery pause of a runner, off by default (`runners/switch` for `local`,
 `runners/set` for another; the queue's copy is `LocalRunner`'s `battery_ok` or a name in `Core::battery_paused`, and the
 runner hears it in a `rules` frame). A record of an older hub has `local.battery_ok`, whose off was the default: nobody
-reads it (`only_a_pause_that_the_user_sets_stops_this_machines_jobs_on_battery`). `Record::paused`
+reads it (`only_a_pause_that_the_user_sets_stops_this_machines_jobs_on_battery`). It stays in the record for the hub that
+`update --back` starts: as that hub left it, until `runner switch --battery-ok` writes both. `Record::paused`
 (`Paused { by, at }`) is the user's pause: `runners/pause` and `runners/resume` (`Registry::pause`, `Registry::resume`;
 the matrix row `runner.switch`) write it through `Store::put` in a registry turn, and then give the queue its
 write-through copy (`Queue::set_paused`: a name in `Core::paused`, or `LocalRunner::jobs_on` for `local`). A second
