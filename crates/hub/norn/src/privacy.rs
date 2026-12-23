@@ -70,10 +70,10 @@ pub struct PrivacyReport {
 /// The opt-in files as last seen by [`tick`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Watch {
-    /// `personal-notes-allow.json`'s `(mtime, size)`.
-    pub seen: Option<(SystemTime, u64)>,
-    /// `personal-notes-deny.json`'s `(mtime, size)`.
-    pub deny_seen: Option<(SystemTime, u64)>,
+    /// `personal-notes-allow.json`'s.
+    pub seen: Option<Stamp>,
+    /// `personal-notes-deny.json`'s.
+    pub deny_seen: Option<Stamp>,
     /// The first tick has applied (at the hub's start, against the applied state in `meta`).
     pub started: bool,
     /// The last failure said, so a store that stays unready is said once.
@@ -491,14 +491,28 @@ pub fn delete_copies(b: &saman::Blocking, work_db: &Path, wanted: &[PathBuf]) ->
     gone
 }
 
-/// FILE's `(mtime, size)`; `None` when it is missing or cannot be read.
-fn stamp(b: &saman::Blocking, file: &Path) -> Option<(SystemTime, u64)> {
+/// A file's mtime, its size, and the change time of its inode: a repair by its permissions alone moves only that one.
+pub type Stamp = (SystemTime, u64, (i64, i64));
+
+/// FILE's stamp; `None` when it is missing or its folder cannot be read.
+pub(crate) fn stamp(b: &saman::Blocking, file: &Path) -> Option<Stamp> {
     let meta = eitri::fs::metadata(b, file).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
+    Some((meta.modified().ok()?, meta.len(), changed(&meta)))
+}
+
+#[cfg(unix)]
+fn changed(meta: &std::fs::Metadata) -> (i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.ctime(), meta.ctime_nsec())
+}
+
+#[cfg(not(unix))]
+fn changed(_: &std::fs::Metadata) -> (i64, i64) {
+    (0, 0)
 }
 
 /// The hub's tick: at the first one, and whenever `CONFIG_DIR/personal-notes-allow.json` or
-/// `personal-notes-deny.json` moved (`(mtime, size)`), reload the list into DENY (in force at once) and [`apply`] it.
+/// `personal-notes-deny.json` moved ([`Stamp`]), reload the list into DENY (in force at once) and [`apply`] it.
 /// The report when it changed something; a failure (a store not ready yet) is tried again at the next tick.
 pub async fn tick(
     watch: &mut Watch,
@@ -523,7 +537,7 @@ pub async fn tick(
             .await
             .ok()?,
     );
-    *deny.write().unwrap_or_else(|e| e.into_inner()) = Arc::clone(&list);
+    deny.set(Arc::clone(&list));
     match apply(writer, list).await {
         Ok(r) => {
             (watch.seen, watch.deny_seen) = now;
