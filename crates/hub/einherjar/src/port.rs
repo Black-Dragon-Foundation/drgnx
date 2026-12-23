@@ -2,13 +2,13 @@
 
 use crate::session::Session;
 use hattr::host::Boxed;
-use runstav::methods::agents::{DoParams, Entry, SessionStatus, Snapshot};
+use runstav::methods::agents::{DoParams, SessionStatus, Snapshot};
 use runstav::methods::matrix::Role;
 use runstav::wire::Error;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use stjorn::host::AgentSession;
+use stjorn::host::{AgentSession, NumberedEntry};
 use stofn::origin::{HoldSource, Origin};
 
 /// A session the hub holds, as stjorn's port.
@@ -63,8 +63,12 @@ impl AgentSession for Held {
     fn snapshot(&self) -> Snapshot {
         self.0.snapshot()
     }
-    fn entries_for(&self, mids: &HashSet<String>, cap: usize) -> Vec<(u64, Entry)> {
-        self.0.entries_for(mids, cap)
+    fn entries_for(&self, mids: &HashSet<String>, cap: usize) -> Vec<NumberedEntry> {
+        let entries = self.0.entries_for(mids, cap);
+        entries
+            .into_iter()
+            .map(|(number, entry)| NumberedEntry { number, entry })
+            .collect()
     }
     fn prompt(&self, text: String, origin: Origin) -> Result<(), Error> {
         self.0.prompt(text, origin)

@@ -241,6 +241,12 @@ pub trait Agents: Send + Sync {
     fn recorded(&self) -> Boxed<'_, Vec<Recorded>>;
 }
 
+/// A transcript entry with its number in the transcript.
+pub struct NumberedEntry {
+    pub number: u64,
+    pub entry: Entry,
+}
+
 /// One session (`agents::session::Session`).
 pub trait AgentSession: Send + Sync {
     fn id(&self) -> &str;
@@ -255,7 +261,7 @@ pub trait AgentSession: Send + Sync {
     fn current_step(&self) -> Option<i64>;
     fn observe(&self) -> crate::supervisor::Obs;
     fn snapshot(&self) -> Snapshot;
-    fn entries_for(&self, mids: &HashSet<String>, cap: usize) -> Vec<(u64, Entry)>;
+    fn entries_for(&self, mids: &HashSet<String>, cap: usize) -> Vec<NumberedEntry>;
     fn prompt(&self, text: String, origin: Origin) -> Result<(), Error>;
     fn prompt_keyed(&self, text: String, origin: Origin, key: Option<String>) -> Result<(), Error>;
     fn steer_in(&self, text: String);
