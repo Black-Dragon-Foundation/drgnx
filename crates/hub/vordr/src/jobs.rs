@@ -2286,6 +2286,34 @@ max-age = { everything = "24h" }
         assert!(refused(&add("run = [\"sh\", \"-c\", \"echo ${HOME} {rows}\"]")).is_empty());
     }
 
+    /// [D] pure: the pack is refused where the runner would refuse the job, by the runner's own rule for what a placeholder
+    /// is: also after a `$`, and also in the command that lists a stage's units. The words say how to write the braces, and
+    /// text that the runner leaves alone passes
+    #[test]
+    fn a_brace_of_another_language_is_refused_with_the_way_to_write_it() {
+        let add = |extra: &str| hello_c() + &format!("\n[[stage]]\nname = \"p\"\n{extra}\n");
+        for extra in [
+            "run = [\"sh\", \"-c\", \"echo ${name}\"]",
+            "run = [\"sh\", \"-c\", \"{ echo {name}; }\"]",
+            "run = [\"true\"]\nenv = { T = \"${name}\" }",
+            "run = [\"true\"]\nsplit = \"units\"\nunits = { command = [\"node\", \"-e\", \"${name}\"], reader = \"lines\" }",
+        ] {
+            let e = refused(&add(extra));
+            assert_eq!(e.len(), 1, "{extra}: {e:?}");
+            assert!(e[0].msg.contains("`{{name}}`"), "{extra}: {e:?}");
+            assert!(e[0].line >= 46, "{extra}: the stage's own line: {e:?}");
+        }
+        let e = refused(&add("run = [\"sh\", \"-c\", \"echo ${out}\"]"));
+        assert!(e.len() == 1 && e[0].msg.contains("{out:NAME}"), "{e:?}");
+        for extra in [
+            "run = [\"sh\", \"-c\", \"echo ${{name}} {{.Dir}} ${NAME} {1,2} { x }\"]",
+            "run = [\"sh\", \"-c\", \"echo {foo_bar}\"]",
+        ] {
+            let e = refused(&add(extra));
+            assert!(e.is_empty(), "{extra}: {e:?}");
+        }
+    }
+
     /// [D] pure: only an artifact build has a build folder and an output: a stage that names `{build}` or `{out}` (in
     /// its `run` or its `env`) is refused at its line, pointing at its preset's outputs; `{out:NAME}` stays allowed, and
     /// the artifact's own `{build}` (hello-c's) passes

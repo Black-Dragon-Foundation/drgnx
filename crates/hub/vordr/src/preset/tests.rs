@@ -369,6 +369,27 @@ fn lines_reader_reads_name_dir_deps() {
     );
 }
 
+/// [D] pure: a project's own preset is refused for a command that the runner would refuse, with the way to write the brace;
+/// `{art}` in `prepare`, which the pack reader replaces, passes there and nowhere else
+#[test]
+fn a_presets_command_with_an_unknown_placeholder_is_refused() {
+    for text in [
+        "[units]\nreader = \"lines\"\ncommand = [\"node\", \"-e\", \"`${name}`\"]\n",
+        "used-report = \"echo ${name}\"\n",
+        "[fetch]\nsteps = [[\"sh\", \"-c\", \"echo ${name}\"]]\n",
+        "[fetch]\nprepare = [[\"sh\", \"-c\", \"echo ${name}\", \"{art}\"]]\n",
+        "[unit-keys]\nexecutables = [\"sh\", \"-c\", \"echo ${name}\"]\n",
+        "[trace]\nexec-units = [\"sh\", \"-c\", \"echo ${name}\"]\n",
+    ] {
+        let e = parse(text, "p.toml", "p").expect_err(text);
+        let named: Vec<_> = e.iter().filter(|e| e.msg.contains("{name}")).collect();
+        assert_eq!(named.len(), 1, "{text}: {e:?}");
+        assert!(named[0].msg.contains("`{{name}}`"), "{text}: {e:?}");
+    }
+    let text = "[units]\nreader = \"lines\"\ncommand = [\"ls\", \"{art}\"]\n";
+    assert!(parse(text, "p.toml", "p").is_err());
+}
+
 /// (Task B4) The only reader is `lines`: every built-in preset that lists units says so, and the tool-named readers
 /// are refused with the generic replacement.
 #[test]
