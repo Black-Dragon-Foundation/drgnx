@@ -135,6 +135,19 @@ runners_are() {
   done
 }
 
+# both runners are ready: `runner add` ends before the health check does. The command line has no event for its end, so this
+# looks once in 2 s, for 180 s at most
+runners_ready() {
+  local states end=$((SECONDS + 180))
+  while :; do
+    states=$(drgnx 30 runner list --json | jq -r '.runners[] | select(.name != "local") | "\(.name) \(.state.kind)"' | sort)
+    [ "$states" != "${NAMES[1]} ready"$'\n'"${NAMES[2]} ready" ] || return 0
+    [ "$SECONDS" -lt "$end" ] ||
+      no "the runners are not ready after 180 s: [$states] $(drgnx 30 runner list 2>&1)" || return 1
+    sleep 2
+  done
+}
+
 # the update's own words, in $state/update.txt: both runners got the bundle and passed their health check. (An update
 # whose runner failed ends with 0 and a warning.)
 runners_passed() {
@@ -208,7 +221,7 @@ copy_build() {
 }
 
 # In a home and a runtime folder of its own, apart from the other rows': no hub has run there, so the runtime folder holds
-# no folder of a hub. A machine that started again is the same for an update. (The update's lock is in that folder.)
+# no folder of a hub. A machine that started again is the same for an update. (The hub's lock is in that folder.)
 row_first_install() {
   copy_build "$next_build" next
   local build=$state/next
@@ -246,12 +259,14 @@ row_install() {
   image=registry.fedoraproject.org/fedora@$digest
   must 30 settings set runners.image "$image" --level user || return 1
   for i in 1 2; do
-    # `runner add` ends with the health check's verdict: a refusal is its words, at once
-    must 180 runner add "r$i" --trust mine --name "${NAMES[$i]}" --root "$RUNNER_ROOT" || return 1
+    # dedicated, as a build machine is: a shared runner takes no job on battery, and a container sees the supplies of the
+    # machine that this test runs on (the last release takes the battery of a wireless mouse for the machine's)
+    must 180 runner add "r$i" --trust mine --role dedicated --name "${NAMES[$i]}" --root "$RUNNER_ROOT" || return 1
   done
   # the hub's machine takes no job here: each runs on a runner
   must 30 runner pause local || return 1
   runners_are "$state/prev" || return 1
+  runners_ready || return 1
   echo "install: the hub and two runners are the last release"
 }
 

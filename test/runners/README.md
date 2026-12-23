@@ -272,7 +272,7 @@ The rows are one path, each on the state that the row before it left. The first 
 |---|---|
 | `up` | the hub and the runners have three boot ids, in a session and in a user unit; no container has a way out of the network (a connect ends with "Network is unreachable"); a runner downloads a file from the file host with the right hash |
 | `first-install` | this tree's build installs in an empty home and with an empty runtime folder, where no hub has run: a new machine, and for the update also a machine that started again |
-| `install` | the last release installs in an empty home; two runners named `alder` and `birch` join; each runs the release's own `sleipnir` (the hash of the running program) |
+| `install` | the last release installs in an empty home; two runners named `alder` and `birch` join, as dedicated machines (a shared one takes no job on battery, and a container sees the supplies of the machine that the test runs on), and become ready; each runs the release's own `sleipnir` (the hash of the running program) |
 | `kits` | `agents setup` writes the last release's kit beside a server of the user's own |
 | `update-broken` | a build with a file that is not its manifest's is refused, and the hub and the runners stay as they were |
 | `update` | exit 0; the hub says the manifest's commit; an `ensure` made during the update brings no other build; both runners pass their health check and run the new `sleipnir`; every installed file has the manifest's hash (for arm64 this is all: the fleet has no arm64 runner); the user's agent files are as they were |
