@@ -1188,63 +1188,54 @@ pub(super) mod tests {
         })
     }
 
-    // [D] a command that hangs holds a close for a bound, and the close names it
+    // [D] virtual clock: a command that hangs holds a close for a bound, and the close names it
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn a_close_names_the_command_that_did_not_end_at_its_bound() {
-        saman::block_on_current(async move {
+        crate::clock::on_virtual(async {
             for (hangs, name) in [
                 (0, "its control session (`serve`)"),
                 (1, "its bulk session to the runner"),
                 (2, "its bulk session from the runner"),
             ] {
-                let clock = stund::Manual::default();
-                let _on = clock.on_this_thread();
                 let Far { s, mut outputs, .. } = far();
-                let mut close = std::pin::pin!(s.close());
-                waits(
-                    close.as_mut(),
-                    "a close returned with three commands at work",
-                )
-                .await;
+                let close = crate::clock::spawn("test:close", async move { s.close().await });
+                crate::clock::barrier().await;
+                assert!(
+                    !close.is_finished(),
+                    "a close returned with three commands at work"
+                );
                 for i in (0..3).filter(|i| *i != hangs) {
                     outputs[i] = None;
                 }
-                waits(close.as_mut(), "a close returned before its bound").await;
-                clock.advance(SERVE_END);
-                assert_eq!(close.await, Closed::StillOpen(vec![name]));
+                let last = Duration::from_millis(1);
+                crate::clock::advance(SERVE_END - last).await;
+                assert!(!close.is_finished(), "a close returned before its bound");
+                crate::clock::advance(last).await;
+                assert_eq!(close.await.unwrap(), Closed::StillOpen(vec![name]));
             }
         })
     }
 
-    // [D] a runner that went silent may be gone, so no end of its commands comes: after such a loss a close waits for none
+    // [D] virtual clock: a runner that went silent may be gone, so no end of its commands comes: after such a loss a close
+    // waits for none
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn a_close_after_a_silent_loss_waits_for_nothing() {
-        saman::block_on_current(async move {
-            let clock = stund::Manual::default();
-            let _on = clock.on_this_thread();
+        crate::clock::on_virtual(async {
             let mut f = far();
-            let lost = forseti::sizing::Link::default().sane().lost();
-            // the reader is at its wait once it has taken its first turns
-            for _ in 0..100 {
-                tokio::task::yield_now().await;
-            }
-            clock.advance(lost);
+            crate::clock::barrier().await;
+            crate::clock::advance(forseti::sizing::Link::default().sane().lost()).await;
             let ev = f.events.recv().await;
             assert!(matches!(ev, Some(LinkEvent::Lost { .. })), "{ev:?}");
-            let closed = tokio::select! {
-                biased;
-                c = f.s.close() => Some(c),
-                () = async {
-                    for _ in 0..1000 {
-                        tokio::task::yield_now().await;
-                    }
-                } => None,
-            };
-            assert_eq!(
-                closed,
-                Some(Closed::Ended),
+            let s = f.s.clone();
+            let close = crate::clock::spawn("test:close", async move { s.close().await });
+            crate::clock::barrier().await;
+            assert!(
+                close.is_finished(),
                 "the close waits for a runner that is gone"
             );
+            assert_eq!(close.await.unwrap(), Closed::Ended);
         })
     }
 

@@ -4,8 +4,18 @@
 //! registry over its fake transport, whose `serve` ends when the test lets it go, and a clock that the test moves.
 
 use super::*;
-use crate::runners::link::SERVE_END;
 use crate::runners::registry::budgeted::ServeEnd;
+
+/// The end of the input that ASKED tells of has come.
+#[cfg(feature = "test-hooks")]
+pub(super) async fn input_ended(asked: tokio::sync::oneshot::Receiver<()>) {
+    // real time, only for a failure
+    let told = stund::real::timeout(std::time::Duration::from_secs(20), asked).await;
+    assert!(
+        matches!(told, Ok(Ok(()))),
+        "the serve never got the end of its input"
+    );
+}
 
 /// R's next `serve` ends only when the test lets it go: what says that its input ended, and what lets it go.
 pub(super) fn slow_end(
@@ -108,14 +118,13 @@ fn a_command_that_reads_its_whole_input_ends() {
 }
 
 // a `serve` that does not end: the add ends at the bound and says what did not end; no record is kept, and the next add
-// of the same name works
+// of the same name works (virtual clock)
+#[cfg(feature = "test-hooks")]
 #[test]
 fn an_add_whose_probe_does_not_end_keeps_nothing_and_the_next_one_works() {
     saman::entry(|b| {
-        saman::block_on_current(async move {
+        crate::clock::on_virtual(async {
             let r = rig_with(b, Some(b"sleipnir"), None).await;
-            let clock = stund::Manual::default();
-            let _on = clock.on_this_thread();
             let params = || -> AddParams {
                 serde_json::from_value(serde_json::json!({
                     "host": "h2", "name": "r2", "trust": "mine"
@@ -126,26 +135,14 @@ fn an_add_whose_probe_does_not_end_keeps_nothing_and_the_next_one_works() {
                 let all = r.store.list().await.unwrap();
                 all.into_iter().map(|x| x.name).collect::<Vec<_>>()
             };
-            let (mut asked, _never) = slow_end(&r);
-            let mut add = std::pin::pin!(r.reg.add(params()));
-            tokio::select! {
-                biased;
-                a = &mut add => panic!("the add ended before its probe: {:?}", a.err()),
-                _ = &mut asked => {}
-                // real time, only for a failure: the add reads the bundle and asks the queue on threads of their own
-                () = stund::real::sleep(std::time::Duration::from_secs(20)) => {
-                    panic!("the probe's serve never got the end of its input")
-                }
-            }
-            // the turn runs in a task of its own: it is at its wait once a timer of the bound's length waits
-            for _ in 0..10_000 {
-                if clock.sleepers() > 0 {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-            clock.advance(SERVE_END);
-            match add.await {
+            let (asked, _never) = slow_end(&r);
+            let (reg, first) = (r.reg.clone(), params());
+            let add = crate::clock::spawn("test:add", async move { reg.add(first).await });
+            input_ended(asked).await;
+            crate::clock::barrier().await;
+            assert!(!add.is_finished(), "the add ended before its probe");
+            crate::clock::advance(crate::runners::link::SERVE_END).await;
+            match add.await.unwrap() {
                 Ok(_) => panic!("the add went on while the serve of its probe still ran"),
                 Err(e) => {
                     let e = e.to_string();

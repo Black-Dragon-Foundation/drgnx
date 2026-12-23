@@ -3,11 +3,13 @@
 //! test-pattern: [D] the rig's registry over its fake transport, whose `serve` ends when the test lets it go, and a clock
 //! that the test moves.
 
+#[cfg(feature = "test-hooks")]
+use super::probe_end::input_ended;
 use super::probe_end::slow_end;
 use super::*;
-use crate::runners::link::SERVE_END;
 
 /// The words of an open of r1's sessions, which are refused.
+#[cfg(feature = "test-hooks")]
 async fn refusal(r: &Rig) -> String {
     match r.reg.open_for(&r.reg.record_cfg(&r.rec), "true").await {
         Ok(_) => panic!("the sessions are free"),
@@ -59,27 +61,31 @@ fn a_step_after_a_link_waits_for_the_end_of_its_serve() {
 }
 
 // a `serve` that hangs: the step goes on at the bound, and while no open has worked since, a refused one names the close.
-// An open that works ends that
+// An open that works ends that (virtual clock)
+#[cfg(feature = "test-hooks")]
 #[test]
 fn a_refused_open_names_the_close_that_did_not_see_the_end() {
     saman::entry(|b| {
-        saman::block_on_current(async move {
+        crate::clock::on_virtual(async {
             let r = rig(b).await;
             r.reg.connect(&r.rec).await.unwrap();
             let session = r.q.session("r1").await.unwrap().expect("a link");
             let plain = refusal(&r).await;
-            let clock = stund::Manual::default();
-            let _on = clock.on_this_thread();
-            let (mut asked, _never) = slow_end(&r);
-            let mut close = std::pin::pin!(r.reg.close_link("r1", &session));
-            let early = tokio::select! {
-                biased;
-                () = &mut close => true,
-                _ = &mut asked => false,
-            };
-            assert!(!early, "the close returned while the serve still ran");
-            clock.advance(SERVE_END);
-            close.await;
+            let (asked, _never) = slow_end(&r);
+            let reg = r.reg.clone();
+            let close =
+                crate::clock::spawn(
+                    "test:close",
+                    async move { reg.close_link("r1", &session).await },
+                );
+            input_ended(asked).await;
+            crate::clock::barrier().await;
+            assert!(
+                !close.is_finished(),
+                "the close returned while the serve still ran"
+            );
+            crate::clock::advance(crate::runners::link::SERVE_END).await;
+            close.await.unwrap();
             // the sessions are free here: the first open of a step takes them, and another one is refused
             let cfg = r.reg.record_cfg(&r.rec);
             saman::lock(&r.refuse).replace("no more sessions".into());
