@@ -5580,7 +5580,9 @@ hub's:
   `Inner::put_back`) on the queue's file thread, and decides the end on the owner after it (`Queue::end_there`). So a
   reader that sees the stage ended (`jobs/check-state`, the check's `ended`) sees its patch applied or kept with its card
   and its outputs unpacked; `jobs check --wait` returns after them. Without the hook (a test) `Outcome::Done` carries the
-  `Back`, as below.
+  `Back`, as below. Only the attempt that ends the job writes in the worktree: one that goes back to the queue (shed,
+  `oom`, stalled; `Store::goes_back` asks the store's own transition) puts nothing back, and the next attempt's start
+  removes what it returned. A job that ends red puts its patch back, as one that passes.
 - **At the verdict.** `Queue::apply` gives `Outcome::Done` a `Back` (the job's `writes`, the frozen inputs' worktree,
   the attempt's `JobRef` with its nonce, the runner and its trust) when the job declared `writes` or `outputs`. The
   job layer (`exec::Inner::take_back`, off the runtime's threads) asks `history::revert::patch_returned` first (a

@@ -1415,6 +1415,13 @@ impl Queue {
             self.carry(b, st, fx, None, now, out);
             return;
         }
+        // what an attempt before it returned (it was shed, or its runner was lost) is not this one's to put back
+        if attempt > 1 && !(q.place.writes.is_empty() && q.spec.outputs.is_empty()) {
+            let dir = self.exec_root.join(&id);
+            for what in ["patch", "outputs"] {
+                forget_returned(b, &dir, what);
+            }
+        }
         let rr = st
             .runners
             .get_mut(name)

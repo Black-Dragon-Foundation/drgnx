@@ -333,8 +333,32 @@ impl Store {
         oom: Option<super::transition::OomRun>,
         ctx: &Ctx,
     ) -> villa::Result<Vec<(String, Effect)>> {
+        let event = Self::end_event(verdict, ev, oom);
+        Ok(self
+            .apply_cmd(id, event, ctx, None, None, Some(ev))?
+            .effects)
+    }
+
+    /// Whether [`Store::apply_ended`] with the same words would send job ID back to the queue: the one transition's own
+    /// answer, with nothing written.
+    pub fn goes_back(
+        &self,
+        id: &str,
+        verdict: Verdict,
+        ev: &Evidence,
+        oom: Option<super::transition::OomRun>,
+        ctx: &Ctx,
+    ) -> bool {
+        let event = Self::end_event(verdict, ev, oom);
+        self.get(id)
+            .and_then(|j| super::transition::transition(&j, &event, ctx).ok())
+            .is_some_and(|(phase, _)| phase.ended().is_none())
+    }
+
+    /// The event of an attempt that ended VERDICT with the evidence EV and, for an `oom`, its re-run facts.
+    fn end_event(verdict: Verdict, ev: &Evidence, oom: Option<super::transition::OomRun>) -> Event {
         // an `oom` with its re-run facts is the re-run rule's event: back to the queue larger, or ended for its reason
-        let event = match (&verdict, oom, &ev.evict) {
+        match (&verdict, oom, &ev.evict) {
             (Verdict::Oom, Some(run), _) => Event::Oom(run),
             // an eviction with its facts is the eviction rule's event: back to the queue, counted, or ended `evicted`
             (Verdict::Shed | Verdict::ContentionOom, _, Some(run)) => Event::Evicted(run.clone()),
@@ -345,10 +369,7 @@ impl Store {
                 cache: ev.cache,
                 phases: ev.phases.clone(),
             },
-        };
-        Ok(self
-            .apply_cmd(id, event, ctx, None, None, Some(ev))?
-            .effects)
+        }
     }
 
     /// Keeps the unit list job JOB's stage listed (`NAME DIR DEP…`), beside its row.
