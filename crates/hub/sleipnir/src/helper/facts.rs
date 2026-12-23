@@ -181,7 +181,7 @@ mod tests {
     fn the_gpu_fact_reads_a_card_behind_its_links() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let root = d.path().canonicalize().unwrap();
+            let root = eitri::fs::canonicalize(b, d.path()).unwrap();
             let drm = root.join("class/drm");
             assert_eq!(gpus(b, &drm).as_deref(), Some(""), "no card");
             let pci = root.join("devices/pci0/0000:01:00.0");

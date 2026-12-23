@@ -491,7 +491,7 @@ fn a_listing_with_a_bad_line_is_no_listing() {
 }
 
 /// [D] The job's time covers its build: a build that is not done when that time is used is killed, and the attempt ends as
-/// a timeout that says so. One second before, it goes on.
+/// a timeout that says so. A build that has a minute left goes on.
 #[test]
 fn a_build_that_takes_the_jobs_time_ends_as_a_timeout() {
     use super::super::phase::{After, Phase};
@@ -502,7 +502,7 @@ fn a_build_that_takes_the_jobs_time_ends_as_a_timeout() {
         // the fake's build ends at once, so the row puts the attempt into the build by hand
         let building = |s: &mut Serve<Out>, begun: u64| {
             let key = ("j1".to_string(), 1);
-            let (Some(Phase::ParkedListed { prep, .. } | Phase::Building { prep, .. })) =
+            let Some(Phase::ParkedListed { prep, .. } | Phase::Building { prep, .. }) =
                 s.parked.remove(&key)
             else {
                 panic!("the attempt waits");
