@@ -503,7 +503,10 @@ User page: `docs/guide/update.md`. Code: `crates/hub/ratatoskr/src/update/`.
 - **`store apply`** is run by the new binary after the backup and before the swap, so the migration is the new build's
   own code. `HubStatus.busy` lists the sessions in a turn, for the idle wait.
 - **The hub's lock** is held by the update itself from the moment the stopped hub lets it go (`Host::hold_lock`) to
-  the next `start`: across the backup, the apply, the swap and a restore, so no `ensure` starts a hub meanwhile. The
+  the next `start`: across the backup, the apply, the swap and a restore, so no `ensure` starts a hub meanwhile.
+  `lock::hold` takes it, for the update and for the `store` commands: it makes the lock's folder first (a new machine, or
+  one that started again, has none), and its error says which of three things is wrong: a hub holds the lock (the update
+  waits up to 60 s for that one only), the folder cannot be made, or the lock file cannot be opened. The
   update gives the held lock to `store apply` as an inherited descriptor (`--held-lock-fd N`, hidden; the number is
   3). The child takes no lock and lets none go; it refuses when that descriptor is not the open hub lock file
   (same device and inode as the lock path), when nothing holds the lock, or when the descriptor's open file is not the
