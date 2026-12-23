@@ -10,13 +10,13 @@
 //! failure only, on real time (`real_bound`).
 #![cfg(feature = "test-hooks")]
 
+use eykt::clock;
 use hrafn::{KeyKind, QuantRow, Query, Scope, WatchEvent};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use muninn::search::project::{Fault, FreshWhy, Project, ProjectSpec, Status, Tier2, Wait};
 use muninn::search::sources::{Item, Source, SourceKind};
 use muninn::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use norn::deny::SharedDeny;
-use ratatoskr::clock;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -194,7 +194,7 @@ impl hrafn::Watch for Feed {
 }
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
-    let st = ratatoskr::proc::Command::new("git")
+    let st = stofn::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -300,7 +300,7 @@ async fn open_at(
         caches: muninn::search::caches::Caches::new(state),
         state: state.to_path_buf(),
         deny,
-        parsers: ratatoskr::parse_worker::test_parsers(b),
+        parsers: muninn::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: power_root.to_path_buf(),

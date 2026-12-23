@@ -92,7 +92,7 @@ impl Repo {
     /// `git ARGS` in the repo with its dates at AT (seconds); whether it succeeded.
     fn git_at(&self, b: &saman::Blocking, at: u64, args: &[&str]) -> bool {
         let when = format!("{at} +0000");
-        let st = ratatoskr::proc::Command::new("git")
+        let st = stofn::proc::Command::new("git")
             .arg("-C")
             .arg(&self.root)
             .args(["-c", "user.name=Tess", "-c", "user.email=t@example.invalid"])
@@ -123,7 +123,7 @@ impl Repo {
     }
 
     fn head(&self, b: &saman::Blocking) -> String {
-        let out = ratatoskr::proc::Command::new("git")
+        let out = stofn::proc::Command::new("git")
             .arg("-C")
             .arg(&self.root)
             .args(["rev-parse", "HEAD"])
@@ -161,7 +161,7 @@ fn open_history(b: &saman::Blocking, r: &Repo, state: &Path) -> History {
         b,
         &state.join("history.db"),
         &r.root,
-        ratatoskr::parse_worker::test_parsers(b),
+        muninn::parse_worker::test_parsers(b),
     )
     .unwrap()
 }
@@ -565,7 +565,7 @@ fn a_cherry_pick_reuses_the_hunk_vector() {
             )];
             loop {
                 let b = h
-                    .backfill(&mut slots, ratatoskr::clock::now(), 64)
+                    .backfill(&mut slots, eykt::clock::now(), 64)
                     .await
                     .unwrap();
                 if b.embedded == 0 {
@@ -998,7 +998,7 @@ fn a_history_hit_names_its_task_when_the_graph_has_the_commit() {
 // ----- the project's side: the backfill under the file index's gates -----
 
 fn git_plain(b: &saman::Blocking, dir: &Path, args: &[&str]) {
-    let st = ratatoskr::proc::Command::new("git")
+    let st = stofn::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -1053,7 +1053,7 @@ async fn project_judged(
         caches: Caches::shared(state),
         state: state.to_path_buf(),
         deny: SharedDeny::load(b, home, &home.join(".config/drgnx")),
-        parsers: ratatoskr::parse_worker::test_parsers(b),
+        parsers: muninn::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: power.to_path_buf(),
@@ -1458,7 +1458,7 @@ fn an_imported_pack_drops_unknown_shas() {
                 b,
                 &sb.path().join("history.db"),
                 &clone,
-                ratatoskr::parse_worker::test_parsers(b),
+                muninn::parse_worker::test_parsers(b),
             )
             .unwrap();
             let fb = Filter::read(
@@ -1546,7 +1546,7 @@ fn a_released_history_holds_its_keys_again_at_its_next_report() {
             // the checkout is away: released
             let away = r.root.with_extension("away");
             let mv = |from: &Path, to: &Path| {
-                let st = ratatoskr::proc::Command::new("mv")
+                let st = stofn::proc::Command::new("mv")
                     .arg(from)
                     .arg(to)
                     .status(b)

@@ -4902,6 +4902,7 @@ dependencies = [
  "lexopt",
  "libc",
  "norn",
+ "proptest",
  "rcgen",
  "ring",
  "runstav",

@@ -649,7 +649,7 @@ fn the_built_in_model_keeps_off_the_gpu_on_battery_when_the_settings_say_so() {
         (false, None, false),
         (false, Some("dgpu"), false),
     ] {
-        let mut v = ratatoskr::settings::defaults().values.clone();
+        let mut v = hattr::defaults().values.clone();
         v.search_battery_engine = engine;
         v.search_battery_gpu = gpu.map(str::to_string);
         assert_eq!(builtin_gpu_on_battery(&v), want, "{engine} {gpu:?}");

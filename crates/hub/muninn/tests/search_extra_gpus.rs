@@ -3,14 +3,14 @@
 //!
 //! test-pattern: pure (D). Device lists and settings in, notice values and overrides out.
 
+use hattr::RuntimeValues;
+use hattr::overrides::{Override, from_json};
 use muninn::search::engine_notice::{
     Answer, DISMISS_COMMAND, NOTICE_ID, Offer, USE_COMMAND, answer_overrides, clear_notice,
     gpu_set_key,
 };
 use muninn::search::engine_pick::{EngineDevice, GpuSet};
 use muninn::search::engine_setup::{EngineSettings, more_gpus};
-use ratatoskr::settings::RuntimeValues;
-use ratatoskr::settings::overrides::{Override, from_json};
 use serde_json::json;
 
 fn dev(id: &str, name: &str) -> EngineDevice {

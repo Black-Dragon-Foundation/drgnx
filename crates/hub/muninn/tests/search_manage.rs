@@ -8,11 +8,11 @@
 //! test; each wait is on the published status, never a sleep.
 #![cfg(feature = "test-hooks")]
 
+use eykt::clock;
 use hrafn::{KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use muninn::search::caches::Caches;
 use norn::deny::SharedDeny;
-use ratatoskr::clock;
 /// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
 /// any test holds it (the hub holds its own, [`Caches::new`]).
 mod shared_caches {
@@ -183,7 +183,7 @@ impl Source for Gated {
 }
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
-    let st = ratatoskr::proc::Command::new("git")
+    let st = stofn::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -253,7 +253,7 @@ async fn open_judged(
         caches: Caches::shared(state),
         state: state.to_path_buf(),
         deny: SharedDeny::load(b, home, &home.join(".config/drgnx")),
-        parsers: ratatoskr::parse_worker::test_parsers(b),
+        parsers: muninn::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: power.to_path_buf(),

@@ -8,6 +8,7 @@
 
 #![cfg(feature = "test-hooks")]
 
+use eykt::clock;
 use hrafn_embed::fingerprint::{FingerprintRecord, Pooling};
 use muninn::search::engine::{
     EngineSpec, EngineState, KeepWarm, LocalEngine, REFUSED_RETRY, REPORT_EVERY, Refusal,
@@ -15,7 +16,6 @@ use muninn::search::engine::{
 };
 use muninn::search::engine_pool::{DOWN_FOR, MemberState};
 use norn::deny::SharedDeny;
-use ratatoskr::clock;
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -919,7 +919,7 @@ fn a_project_beside_the_engine_pool_hears_its_first_pass_under_the_real_pressure
             let root = home.path().join("src/p");
             eitri::fs::create_dir_all_async(&root).await.unwrap();
             let git = |args: &[&str]| {
-                let st = ratatoskr::proc::Command::new("git")
+                let st = stofn::proc::Command::new("git")
                     .arg("-C")
                     .arg(&root)
                     .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -941,7 +941,7 @@ fn a_project_beside_the_engine_pool_hears_its_first_pass_under_the_real_pressure
                 caches: muninn::search::caches::Caches::new(state.path()),
                 state: state.path().to_path_buf(),
                 deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
-                parsers: ratatoskr::parse_worker::test_parsers(b),
+                parsers: muninn::parse_worker::test_parsers(b),
                 config: hrafn::Config::default(),
                 embedders: Vec::new(),
                 power_root: PathBuf::from("/nonexistent"),
@@ -1002,7 +1002,7 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
             let root = home.path().join("src/p");
             eitri::fs::create_dir_all_async(&root).await.unwrap();
             let git = |args: &[&str]| {
-                let st = ratatoskr::proc::Command::new("git")
+                let st = stofn::proc::Command::new("git")
                     .arg("-C")
                     .arg(&root)
                     .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -1025,7 +1025,7 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
                 caches: muninn::search::caches::Caches::new(state.path()),
                 state: state.path().to_path_buf(),
                 deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
-                parsers: ratatoskr::parse_worker::test_parsers(b),
+                parsers: muninn::parse_worker::test_parsers(b),
                 config: hrafn::Config::default(),
                 embedders: Vec::new(),
                 power_root: power.path().to_path_buf(),
