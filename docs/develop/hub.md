@@ -5580,7 +5580,9 @@ hub's:
   `Inner::put_back`) on the queue's file thread, and decides the end on the owner after it (`Queue::end_there`). So a
   reader that sees the stage ended (`jobs/check-state`, the check's `ended`) sees its patch applied or kept with its card
   and its outputs unpacked; `jobs check --wait` returns after them. Without the hook (a test) `Outcome::Done` carries the
-  `Back`, as below.
+  `Back`, as below. Only the attempt that ends the job writes in the worktree: one that goes back to the queue (shed,
+  `oom`, stalled; `Store::goes_back` asks the store's own transition) puts nothing back, and the next attempt's start
+  removes what it returned. A job that ends red puts its patch back, as one that passes.
 - **At the verdict.** `Queue::apply` gives `Outcome::Done` a `Back` (the job's `writes`, the frozen inputs' worktree,
   the attempt's `JobRef` with its nonce, the runner and its trust) when the job declared `writes` or `outputs`. The
   job layer (`exec::Inner::take_back`, off the runtime's threads) asks `history::revert::patch_returned` first (a
@@ -6816,6 +6818,10 @@ builds and copies start when placement holds the consumer on a machine.
   build the hub lost at a restart ends with it (the store's restart story). A build job's id is fixed per `(project,
   key, variant, machine)` (`art<key12><variant><machine><project>`, `queue::artifact_build_id`): entering it again clears
   its old end, so the rebuild's end is the one that counts.
+- **A build that ended red is not built again for the same tree.** An artifact's key does not hold every file that its
+  build may read, so the job keeps its red ends by the inputs it ran on (`Job::red_ends`: one for each tree, at most
+  `RED_ENDS`, in the job's own row). A consumer with the same inputs is refused there with the build's job and its last
+  error; one from another tree starts the build again.
 - **Where a container job runs** is placement's decision alone (`Queue::no_podman_here`): a job whose
   `derived.container` is set (exec sets it from the request's container) never takes this machine without podman
   (`set_local_podman`, from exec's hooks at open); it goes to a runner (a proven one ran its canary in podman), or, when

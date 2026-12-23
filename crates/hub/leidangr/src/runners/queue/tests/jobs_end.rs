@@ -434,6 +434,125 @@ fn a_runners_returned_data_is_put_back_before_its_job_ends() {
     .unwrap();
 }
 
+/// A worktree with `a.txt` and `b.txt` (`old`), and a job `w1` that writes both, with the job layer's own way to put back.
+fn patching(q: &Arc<Queue>, b: &saman::Blocking, dir: &std::path::Path) -> PathBuf {
+    let tree = dir.join("tree");
+    eitri::fs::create_dir_all(b, &tree).unwrap();
+    for f in ["a.txt", "b.txt"] {
+        eitri::fs::write(b, tree.join(f), "old\n").unwrap();
+    }
+    let root = dir.to_path_buf();
+    q.on_returned(Arc::new(move |b, j, back| {
+        let record = |_: &std::path::Path, _: &crate::runners::returned::Writes| Ok(());
+        crate::runners::returned::take_back(b, &root.join(&j.id), &back, false, &record);
+    }));
+    add(q, "r1", 600);
+    hello(q, "r1", true, 100);
+    ready(q, "r1", 8000, &[], &[], 100);
+    let mut s = job("w1", Priority::P3, 64);
+    s.place.writes = vec!["*.txt".into()];
+    s.spec.restartable = true;
+    let mut inputs = frozen("K", 0);
+    inputs.worktree.clone_from(&tree);
+    s.inputs = Some(inputs);
+    q.submit_on_owner(s, 100);
+    q.tick(100);
+    tree
+}
+
+/// The attempt of `w1` that r1 has returns a patch that makes each of FILES `new` (none: it returns nothing), then ends
+/// VERDICT at NOW.
+fn attempt_ends(q: &Arc<Queue>, b: &saman::Blocking, files: &[&str], verdict: &str, now: u64) {
+    use sha2::Digest;
+    let r = current(q, "w1");
+    admitted(q, "r1", &r, 256, now);
+    sync_done(q, "r1", &r, now);
+    started(q, "r1", &r, now);
+    let blob = |t: &str| sleipnir::sync::returned::blob_id(t.as_bytes());
+    let (old, new) = (blob("old\n"), blob("new\n"));
+    let of = |f: &&str| {
+        format!(
+            "diff --git a/{f} b/{f}\nindex {old}..{new} 100644\n--- a/{f}\n+++ b/{f}\n@@ -1 +1 @@\n-old\n+new\n"
+        )
+    };
+    let patch = files.iter().map(of).collect::<String>().into_bytes();
+    if !patch.is_empty() {
+        let piece = Frame::Returned {
+            r: r.clone(),
+            what: "patch".into(),
+            offset: 0,
+            total: patch.len() as u64,
+            sha256: Sha256(sha2::Sha256::digest(&patch).into()),
+            left: vec![],
+            kept: false,
+            bytes: patch,
+        };
+        frame(q, "r1", piece, now);
+    }
+    let result = json!({ "verdict": verdict });
+    frame(q, "r1", Frame::Finished { r, result }, now);
+    q.settle(b);
+    q.tick(now + 1);
+}
+
+/// The texts of `a.txt` and `b.txt` in TREE.
+fn texts(b: &saman::Blocking, tree: &std::path::Path) -> [String; 2] {
+    ["a.txt", "b.txt"].map(|f| eitri::fs::read_to_string(b, tree.join(f)).unwrap())
+}
+
+// [D] tmpfs: an attempt that its runner shed goes back to the queue, so nothing it returned is written in the worktree. The
+// next attempt's patch then meets the files it was made from, and all of it is applied.
+#[test]
+fn a_shed_attempt_writes_nothing_and_the_next_ones_patch_is_applied() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let tree = patching(&q, b, dir.path());
+            attempt_ends(&q, b, &["a.txt"], "Shed", 101);
+            assert_eq!(texts(b, &tree), ["old\n", "old\n"], "a half result");
+            assert!(stored(&q, "w1").await.phase.ended().is_none());
+            attempt_ends(&q, b, &["a.txt", "b.txt"], "Pass", 110);
+            assert_eq!(texts(b, &tree), ["new\n", "new\n"]);
+            assert!(stored(&q, "w1").await.phase.ended().is_some());
+        })
+    })
+    .unwrap();
+}
+
+// [D] tmpfs: the next attempt returns nothing: what the shed one returned is not taken for its own.
+#[test]
+fn a_shed_attempts_patch_is_never_the_next_ones() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let tree = patching(&q, b, dir.path());
+            attempt_ends(&q, b, &["a.txt"], "Shed", 101);
+            attempt_ends(&q, b, &[], "Pass", 110);
+            assert!(stored(&q, "w1").await.phase.ended().is_some());
+            assert_eq!(texts(b, &tree), ["old\n", "old\n"]);
+        })
+    })
+    .unwrap();
+}
+
+// [D] tmpfs: a job that ends red puts its patch back, as one that passes: `fix` needs it.
+#[test]
+fn a_red_end_puts_its_patch_back() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let tree = patching(&q, b, dir.path());
+            attempt_ends(&q, b, &["a.txt"], "Red", 101);
+            assert!(stored(&q, "w1").await.phase.ended().is_some());
+            assert_eq!(texts(b, &tree), ["new\n", "old\n"]);
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a reconnect (`hello-ok`) is the one event that ends, as lost with its typed reason, the attempts the runner
 // does not name; an attempt it names stays
 #[test]

@@ -820,7 +820,7 @@ impl Queue {
             });
         }
         // each candidate waits for its inputs to be made present there, or is refused where they can't be
-        self.cost_inputs(st, job, at, &mut cands, &mut off);
+        self.cost_inputs(st, q, at, &mut cands, &mut off);
         // a move off a frozen runner prefers the runner that has room, for the next attempt only: while that runner can
         // take the job it is the only candidate, and when it can't (down, refused, full) the job goes where it may
         if let Some(t) = &q.place.try_first
@@ -1414,6 +1414,13 @@ impl Queue {
         {
             self.carry(b, st, fx, None, now, out);
             return;
+        }
+        // what an attempt before it returned (it was shed, or its runner was lost) is not this one's to put back
+        if attempt > 1 && !(q.place.writes.is_empty() && q.spec.outputs.is_empty()) {
+            let dir = self.exec_root.join(&id);
+            for what in ["patch", "outputs"] {
+                forget_returned(b, &dir, what);
+            }
         }
         let rr = st
             .runners
