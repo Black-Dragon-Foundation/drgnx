@@ -2171,7 +2171,9 @@ hub's clock) without one, and started again, once, when it dies inside a request
   source, each source answered, each cache opened, tier 1 has no work (`hrafn::state::tier1_waits`: the base is built and no
   file is dirty), and no key of the files or of the history is missing. A source that is down, or in its backoff, is
   `Unknown`, and `index now` stays on. The next look comes from an event (`set_sources`, the engine's snapshot, a file, the
-  user), or at the probe deadline of a remote source, which sends no event (`PROBE_BACKOFF`, 30 s and more). Each ask counts
+  user), or at the probe deadline of a remote source, which sends no event (`PROBE_BACKOFF`, 30 s and more). A deadline
+  that passes in the middle of a round is over at the round's end, so the next round asks that source at once, also when
+  the look found its work. Each ask counts
   `Inner::now_asks` up, in memory; the look reads the number before it begins and the end names it, so an ask that is newer
   than the look stays. The two parts have one writer (`Inner::change_user`, `search/project/user.rs`): the
   changes take turns in an ordered owner, and each reads the value, computes the new one from it, writes the store and
