@@ -214,18 +214,35 @@ fn log_text(b: &saman::Blocking, log: &Path) -> String {
         .join("\n")
 }
 
-/// Waits until the hub's own runner `local` has passed its check (the hub's log says it), so that its start-up frames are
-/// not in the minute. The look ends after 3000 looks (30 s) and then says what the log and the hub's stderr held.
+/// Whether each attempt under JOBS, the runner's jobs, is closed in its record: the runner writes that when the hub has
+/// its result, which is after the hub's word that the check passed. It is the record's last write.
+fn attempts_closed(b: &saman::Blocking, jobs: &Path) -> bool {
+    eitri::fs::read_dir(b, jobs)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| eitri::fs::read_to_string(b, e.path().join("attempt.json")).ok())
+        .all(|t| {
+            serde_json::from_str::<serde_json::Value>(&t)
+                .is_ok_and(|v| v["record"]["phase"].get("Closed").is_some())
+        })
+}
+
+/// Waits until the hub's own runner `local` has passed its check (the hub's log says it) and has closed its attempt, so
+/// that its start-up frames and writes are not in the minute. The look ends after 3000 looks (30 s) and then says what the
+/// log and the hub's stderr held.
 fn wait_local_runner(b: &saman::Blocking, log: &Path, dir: &Path) {
+    let jobs = dir.join("s/drgnx/hub/runner/jobs");
     let mut looks = 0;
     let passed = skuld::wait_until("the local runner's check", 60, || {
         looks += 1;
-        let seen = log_text(b, log).contains("local: the health check passed");
+        let seen = log_text(b, log).contains("local: the health check passed")
+            && attempts_closed(b, &jobs);
         (seen || looks >= 3000).then_some(seen)
     });
     assert!(
         passed,
-        "the hub's own runner `local` did not pass its check before the minute (hub stderr: {})",
+        "the hub's own runner `local` did not pass its check and close its attempt before the minute (hub stderr: {})",
         eitri::fs::read_to_string(b, dir.join("hub-1.err")).unwrap_or_default()
     );
 }
