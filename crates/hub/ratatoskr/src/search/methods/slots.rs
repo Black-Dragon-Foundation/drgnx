@@ -11,6 +11,41 @@ use std::sync::{Arc, Mutex};
 pub(super) struct Slot<T> {
     state: Mutex<Option<T>>,
     turns: saman::ordered::Ordered,
+    line: Mutex<Line>,
+    /// Counts the turns asked for, so a test can wait for a call to come to its turn.
+    #[cfg(test)]
+    pub(super) asked: tokio::sync::watch::Sender<u64>,
+    /// What the turns said that they do ([`Slot::doing`]), in order.
+    #[cfg(test)]
+    pub(super) said: Mutex<Vec<&'static str>>,
+}
+
+/// The turns of one slot that are queued or run.
+#[derive(Default)]
+struct Line {
+    turns: usize,
+    /// What the turn that runs said that it does ([`Slot::doing`]).
+    work: Option<&'static str>,
+}
+
+/// One turn's place in its slot's line, from the time it is asked for to its end (or to its drop, unrun).
+struct Place<T>(Arc<Slot<T>>);
+
+impl<T> Place<T> {
+    /// A place in SLOT's line, and what the turns before it do (none: there is none before it).
+    fn of(slot: &Arc<Slot<T>>) -> (Option<&'static str>, Place<T>) {
+        let mut line = saman::lock(&slot.line);
+        let ahead = (line.turns > 0).then(|| line.work.unwrap_or("another call on it runs"));
+        line.turns += 1;
+        drop(line);
+        (ahead, Place(slot.clone()))
+    }
+}
+
+impl<T> Drop for Place<T> {
+    fn drop(&mut self) {
+        saman::lock(&self.0.line).turns -= 1;
+    }
 }
 
 impl<T: Send + 'static> Slot<T> {
@@ -24,15 +59,46 @@ impl<T: Send + 'static> Slot<T> {
         R: Send + 'static,
         Fut: Future<Output = (Option<T>, R)> + Send + 'static,
     {
-        let slot = self.clone();
-        self.turns
-            .run(async move {
-                let held = saman::lock(&slot.state).take();
-                let (next, out) = f(held).await;
-                *saman::lock(&slot.state) = next;
-                out
-            })
-            .await
+        self.ask(f).1.await
+    }
+
+    /// [`Slot::turn`] in two parts: what the turn waits for (none when no other turn is queued or runs now), and the turn,
+    /// which is queued when it is first polled.
+    pub(super) fn ask<R, Fut>(
+        self: &Arc<Self>,
+        f: impl FnOnce(Option<T>) -> Fut + Send + 'static,
+    ) -> (
+        Option<&'static str>,
+        impl Future<Output = villa::Result<R>> + Send,
+    )
+    where
+        R: Send + 'static,
+        Fut: Future<Output = (Option<T>, R)> + Send + 'static,
+    {
+        #[cfg(test)]
+        self.asked.send_modify(|n| *n += 1);
+        let (ahead, place) = Place::of(self);
+        let turn = async move {
+            self.turns
+                .run(async move {
+                    let slot = &place.0;
+                    saman::lock(&slot.line).work = None;
+                    let held = saman::lock(&slot.state).take();
+                    let (next, out) = f(held).await;
+                    *saman::lock(&slot.state) = next;
+                    out
+                })
+                .await
+        };
+        (ahead, turn)
+    }
+
+    /// The turn that runs now does WORK, which can take long ("the project opens"): a call that waits for it can say so.
+    /// Only for the code of a turn.
+    pub(super) fn doing(&self, work: &'static str) {
+        #[cfg(test)]
+        saman::lock(&self.said).push(work);
+        saman::lock(&self.line).work = Some(work);
     }
 
     /// F on the state, when no turn works on it now (none while one runs: its state is out of the slot).
@@ -67,6 +133,11 @@ impl<T: Send + 'static> Slots<T> {
                 Arc::new(Slot {
                     state: Mutex::new(None),
                     turns,
+                    line: Mutex::new(Line::default()),
+                    #[cfg(test)]
+                    asked: tokio::sync::watch::Sender::new(0),
+                    #[cfg(test)]
+                    said: Mutex::new(Vec::new()),
                 })
             })
             .clone()

@@ -1098,6 +1098,16 @@ impl Project {
         Ok(())
     }
 
+    /// `search/index` goes on from a stop. A pause holds until [`resume`](Self::resume), also one that comes while this
+    /// call is on its way: the look and the change are one step.
+    pub async fn go_on(&self) -> Result<(), ProjectError> {
+        if self.inner.lift_stop().await? {
+            self.start_tier2();
+            self.inner.wake.notify_one();
+        }
+        Ok(())
+    }
+
     /// `search/stop`: the running build is cancelled now; what it finished stays. The watcher stays on: the next change
     /// or `search/index` goes on from there.
     pub async fn stop(&self) -> Result<(), ProjectError> {

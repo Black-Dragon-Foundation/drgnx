@@ -396,8 +396,9 @@ async fn hold_all(
     Ok(())
 }
 
-/// The sweep ends the store it opened; one another holds (a project opened meanwhile) stays open. True when it ended it.
-async fn end_if_sole(store: Arc<CodeStore>) -> Result<bool, PackError> {
+/// Ends the store that its caller opened (the sweep, a closed root's change); one another holds (a project opened
+/// meanwhile) stays open. True when it ended it.
+pub(super) async fn end_if_sole(store: Arc<CodeStore>) -> Result<bool, PackError> {
     match Arc::try_unwrap(store) {
         Ok(only) => {
             joined(crate::clock::blocking(move |_b| only.shutdown()).await)?;

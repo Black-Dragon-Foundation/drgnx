@@ -49,6 +49,17 @@ impl Inner {
         .await
     }
 
+    /// The state is on again when it is a stop at the moment of the change (a pause stays). Whether it changed.
+    pub(super) async fn lift_stop(self: &Arc<Self>) -> Result<bool, ProjectError> {
+        self.change_user(|was| {
+            (was.state == UserState::Stopped).then_some(UserSet {
+                state: UserState::On,
+                ..was
+            })
+        })
+        .await
+    }
+
     /// The one writer of what the user set: CHANGE gets the value of the moment and gives the new one (none: nothing to
     /// write), then the store has it, then the value, then tier 2's state. Whether something was written.
     ///

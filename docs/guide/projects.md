@@ -48,6 +48,9 @@ says why: no project is open, or the hub link is not ready and says what it wait
 | `index.stop` | Stops the index until the next change of a file. |
 | `index.delete` | Asks, then deletes the index. The files of the project stay. |
 
+A pause, a resume or a stop is done when its answer comes. While the project still opens (the first open of a large
+folder takes some time), the command waits, and a notice says for which project and for what.
+
 The editor starts a hub when none runs. `drgnx --no-ensure` does not: the editor then uses a hub that already runs, and
 waits for one while none does.
 
