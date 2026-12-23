@@ -148,6 +148,10 @@ its summary is written, and a hub that starts again writes the summary of every 
 one. A job whose runner cannot be heard shows `runner unreachable since 14:02Z`: its attempt runs on until the
 runner's grace ends, then the job ends as `runner lost`.
 
+When the saved data of one job is damaged, the hub still starts and the other jobs go on. The damaged job is not in the
+list. `jobs why J` says `set aside`, with the reason, for that job and for a job that waits for it; the hub's log says it too.
+The hub does not delete the damaged data. Stop a job that waits for it, because the wait does not end.
+
 A running job whose stage names a test reader (`progress = "nextest"`, see "Rows and parsers" in the job packs guide)
 shows how far its tests are: `120/400 tests, 2 failed`. `jobs why J` adds the tests that run slow, with `slow`, and the
 ones on a retry, with `retry N`. Only tests that nextest calls slow show as running: it prints no line when a test

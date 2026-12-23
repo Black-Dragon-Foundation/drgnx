@@ -4,7 +4,7 @@
 //! and a restart reads each list once. The reference form is the file's own: a [`Job`] in memory is whole.
 
 use super::phase::Job;
-use super::store::{db, decode};
+use super::store::{bad_row, db, decode};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -98,7 +98,13 @@ fn list_of(
             [digest],
             |r| r.get(0),
         )
-        .map_err(db)?;
+        .map_err(|e| match e {
+            // the job's row is bad, the file is not
+            urdr::SqliteError::QueryReturnedNoRows => {
+                villa::Error::invalid(format!("its list {digest} is not in `job_blob`"))
+            }
+            e => db(e),
+        })?;
     let list: Arc<Vec<forseti::ArtifactUse>> = Arc::new(decode(&text)?);
     cache.insert(digest.to_string(), list.clone());
     Ok(list)
@@ -114,7 +120,8 @@ fn take_ref(v: &mut Value, path: &[&str]) -> Option<String> {
 }
 
 /// The job that BODY is, its references read from C (CACHE: the lists read so far). The lists of its spec and its pack
-/// are the cache's own `Arc`s: the same list is one list in memory for every job and both places.
+/// are the cache's own `Arc`s: the same list is one list in memory for every job and both places. A body that is no job,
+/// or that names a list that is not kept, is [`villa::Kind::Invalid`]; a file that cannot be read is not.
 pub fn decode_job(c: &urdr::Connection, body: &str, cache: &mut Lists) -> villa::Result<Job> {
     let mut v: Value = decode(body)?;
     let spec = take_ref(&mut v, PATHS[0]);
@@ -123,7 +130,7 @@ pub fn decode_job(c: &urdr::Connection, body: &str, cache: &mut Lists) -> villa:
     join(&mut v, &mut |digest| {
         serde_json::to_value(&*list_of(c, digest, cache)?).map_err(db)
     })?;
-    let mut job: Job = serde_json::from_value(v).map_err(db)?;
+    let mut job: Job = serde_json::from_value(v).map_err(bad_row)?;
     if let Some(d) = spec {
         job.spec.artifacts = list_of(c, &d, cache)?;
     }
