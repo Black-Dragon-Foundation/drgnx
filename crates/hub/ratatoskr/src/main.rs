@@ -7,10 +7,11 @@
 //! needs the hub's own crates: `serve`, `status`, `doctor`, `restart`, the sandbox helpers and Hrafn's workers.
 
 use ratatoskr::cli::{self, Command, Supervisor};
-use ratatoskr::{Exit, doctor, idle, server, version};
+use ratatoskr::{doctor, idle, server, version};
 use runstav::paths::Env;
 use std::process::ExitCode;
 use std::time::Duration;
+use stofn::exit::Exit;
 
 fn code(c: i32) -> ExitCode {
     ExitCode::from(u8::try_from(c).unwrap_or(1))

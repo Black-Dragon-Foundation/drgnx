@@ -104,13 +104,13 @@ pub struct Saved {
 pub struct Reverts {
     running: Mutex<HashSet<PathBuf>>,
     /// The test hook: the next revert parks after a step.
-    #[cfg(any(test, feature = "test-hooks"))]
+    #[cfg(any(test, feature = "revert-park"))]
     pub park: Mutex<Option<Park>>,
 }
 
 /// Where the next revert parks (test-only): after step AFTER it says so on REACHED and waits for GO, true to go on,
 /// false (or the sender dropped) to end there as a hub that dies does.
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(any(test, feature = "revert-park"))]
 pub struct Park {
     pub after: RevertStep,
     pub reached: tokio::sync::oneshot::Sender<()>,
@@ -118,7 +118,7 @@ pub struct Park {
 }
 
 /// Whether a revert goes on after step AT (test-only): the parked hook's answer, or true.
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(any(test, feature = "revert-park"))]
 async fn goes_on(f: &dyn Host, at: RevertStep) -> bool {
     let park = {
         let mut g = lock(&f.reverts().park);
@@ -1175,7 +1175,7 @@ async fn steps(
                 continue;
             }
         };
-        #[cfg(any(test, feature = "test-hooks"))]
+        #[cfg(any(test, feature = "revert-park"))]
         if let V::Done(at) = &ev
             && !goes_on(f, *at).await
         {

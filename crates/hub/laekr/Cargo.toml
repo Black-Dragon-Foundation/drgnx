@@ -8,8 +8,11 @@ license.workspace = true
 publish = false
 
 [features]
-# The test-only surfaces that the hub's tests reach, and the revert's parking seam.
-test-hooks = ["eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "leidangr/test-hooks", "stjorn/test-hooks", "starf/test-hooks", "einherjar/test-hooks", "muninn/test-hooks", "norn/test-hooks", "urdr/test-hooks"]
+# The test-only surfaces that the hub's tests reach.
+# `revert-park`: the revert's parking seam alone.  It turns on no other crate's hooks, so the hub's dev-dependency on
+# it leaves the features of the crates below as the build chose them (the `clippy-lean` stage).
+revert-park = []
+test-hooks = ["revert-park", "eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "leidangr/test-hooks", "stjorn/test-hooks", "starf/test-hooks", "einherjar/test-hooks", "muninn/test-hooks", "norn/test-hooks", "urdr/test-hooks"]
 
 [dependencies]
 einherjar = { path = "../einherjar", version = "0.1.0" }  # the sessions an undo stops, prompts and rewinds

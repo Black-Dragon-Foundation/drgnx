@@ -5,10 +5,11 @@
 //!
 //! test-pattern: handshake (C): the hold is put in place and seen held (every asked sync thread waits in it) before the
 //! first request; each answer has a real-time bound that fails the row in seconds.
+#![cfg(feature = "test-hooks")]
 
 use crate::control::{Bridge, tool_text};
 use crate::support::{Client, Hub, Root};
-use ratatoskr::control::client::{ask, ctl_of};
+use kvedja::control::client::{ask, ctl_of};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;

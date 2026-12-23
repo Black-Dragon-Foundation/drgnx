@@ -5319,6 +5319,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "urdr",
+ "vaka",
  "vegvisir",
  "verk",
  "villa",
@@ -7263,6 +7264,28 @@ dependencies = [
  "js-sys",
  "serde_core",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "vaka"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "draugr",
+ "eitri",
+ "eykt",
+ "libc",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde_json",
+ "stig",
+ "stofn",
+ "stund",
+ "tokio",
+ "tracing",
+ "urdr",
+ "villa",
 ]
 
 [[package]]

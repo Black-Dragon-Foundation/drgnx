@@ -1,11 +1,13 @@
 use super::hangs::{self, Hangs};
 use super::notify::Notifier;
 use super::watch::{Act, Watch};
-use super::{Published, Stop, client};
+use super::{Published, Stop};
+use kvedja::control::client;
 use saman::beat::{BeatNow, Health, State};
 use std::os::unix::net::UnixDatagram;
 use std::sync::Arc;
 use std::time::Duration;
+use stofn::exit::Exit;
 use stund::real::Instant;
 
 const BUDGET: Duration = Duration::from_millis(250);
@@ -76,6 +78,91 @@ fn the_forced_end_leaves_a_jobs_group_alone() {
         forget(parent);
         assert!(ends.contains(&me), "{ends:?}");
         assert!(!ends.contains(&parent), "{ends:?}");
+    })
+    .unwrap();
+}
+
+/// A drain NAME over a thread that ends once it is asked, or (STUCK) only once its sender is dropped. Gives what it ended
+/// with to the test: the thread's owner, the sender, and whether it was asked.
+fn drain_of(
+    name: &'static str,
+    stuck: bool,
+) -> (
+    super::Drain,
+    saman::owner::ThreadEnd,
+    std::sync::mpsc::Sender<()>,
+    Arc<std::sync::atomic::AtomicBool>,
+) {
+    let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let (mark, ask) = (asked.clone(), tx.clone());
+    let thread = saman::owner::ThreadEnd::start(
+        name,
+        move || {
+            mark.store(true, std::sync::atomic::Ordering::SeqCst);
+            if !stuck {
+                saman::delivered(ask.send(()), "test: the ask");
+            }
+        },
+        move |b| {
+            saman::delivered(saman::recv(b, &rx), "test: the end");
+        },
+    )
+    .unwrap();
+    let stopper = thread.stopper();
+    (super::Drain { name, stopper }, thread, tx, asked)
+}
+
+// the forced end waits on the threads' own end signals: it returns when the last one has ended, long before its limit
+#[test]
+fn the_drain_returns_when_the_threads_have_ended() {
+    saman::entry(|b| {
+        let (one, mut t1, _tx1, _) = drain_of("one", false);
+        let (two, mut t2, _tx2, _) = drain_of("two", false);
+        let begun = stund::real::instant();
+        let open = super::forced::drain(b, &[one, two], Duration::from_secs(600));
+        assert_eq!(open, Vec::<&str>::new());
+        assert!(begun.elapsed() < Duration::from_secs(300));
+        t1.wait_blocking();
+        t2.wait_blocking();
+    })
+    .unwrap();
+}
+
+// a thread that never ends uses the limit and no more: the drain names it alone, and the thread after it was asked and
+// has ended
+#[test]
+fn a_stuck_thread_ends_the_drain_at_its_limit_and_the_others_are_drained() {
+    saman::entry(|b| {
+        let (stuck, mut t1, tx1, asked1) = drain_of("stuck", true);
+        let (good, mut t2, _tx2, asked2) = drain_of("good", false);
+        // the forced end's own limit, in real time
+        let within = super::forced::DRAIN_WITHIN;
+        let begun = stund::real::instant();
+        let open = super::forced::drain(b, &[stuck, good], within);
+        let took = begun.elapsed();
+        assert_eq!(open, vec!["stuck"]);
+        assert!(took >= within, "it waits for the whole limit: {took:?}");
+        assert!(took < Duration::from_secs(60), "and ends at it: {took:?}");
+        for asked in [asked1, asked2] {
+            assert!(asked.load(std::sync::atomic::Ordering::SeqCst));
+        }
+        tx1.send(()).unwrap();
+        t1.wait_blocking();
+        t2.wait_blocking();
+    })
+    .unwrap();
+}
+
+// an end before the wait begins is not missed: with no time left at all, the drain still sees it
+#[test]
+fn a_thread_that_ended_before_the_drain_is_not_waited_for() {
+    saman::entry(|b| {
+        let (gone, mut thread, tx, _) = drain_of("gone", true);
+        tx.send(()).unwrap();
+        thread.wait_blocking();
+        let open = super::forced::drain(b, &[gone], Duration::ZERO);
+        assert_eq!(open, Vec::<&str>::new());
     })
     .unwrap();
 }
@@ -403,7 +490,7 @@ fn macos_hang_ends_with_75_at_the_hang_limit() {
     let at = acts.iter().find(|(_, a)| ended(a)).map(|(k, _)| *k);
     assert_eq!(count(&acts, ended), 1, "{acts:?}");
     assert!(
-        acts.contains(&(at.unwrap(), Act::ForcedEnd(crate::Exit::Restart))),
+        acts.contains(&(at.unwrap(), Act::ForcedEnd(Exit::Restart))),
         "{acts:?}"
     );
     // 60 s of stall, and the stall was found at its third look
@@ -441,7 +528,7 @@ fn a_store_thread_past_its_budget_makes_one_dump() {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let at = dir.path().to_owned();
-            let (store, h) = crate::clock::blocking(move |b| vitni::runtime_db::open(b, &at))
+            let (store, h) = eykt::clock::blocking(move |b| vitni::runtime_db::open(b, &at))
                 .await
                 .unwrap()
                 .unwrap();
