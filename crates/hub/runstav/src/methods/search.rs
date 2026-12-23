@@ -200,7 +200,7 @@ impl QueryViewLag {
             "seed-base-moved" => {
                 "the worktree's seed gave up: the base kept moving under it; the base answers"
             }
-            "checking" => "the worktree's check has not ended, its stored rows answer",
+            "checking" => "the worktree's check has not ended or it failed, its stored rows answer",
             "git-locked" => "git is writing the index, the last pass answered",
             "base-pass" => "the base's pass has not ended, the last pass answered",
             "store-busy" => "the store's disk is saturated, so tier 1 is behind",
