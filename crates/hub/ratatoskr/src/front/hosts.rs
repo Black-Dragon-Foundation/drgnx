@@ -234,6 +234,12 @@ impl einherjar::host::Host for Front {
             unit_name: leidangr::exec::unit::session_unit_name,
         }
     }
+    fn past(&self) -> &Arc<einherjar::past::History> {
+        &self.core.past
+    }
+    fn past_disks(&self) -> urdr::disk::Disks {
+        self.search.disks()
+    }
 }
 
 impl einherjar::host::Mcp for crate::sessions::McpHandle {

@@ -56,6 +56,7 @@ pub mod history;
 pub mod host;
 pub mod net;
 pub mod pair;
+pub mod past;
 pub mod port;
 pub mod probe;
 pub mod rewind;
@@ -145,6 +146,11 @@ impl Hub {
     /// Session SID's grant is no more (its resume did not start).
     pub fn drop_grant(&self, sid: &str) {
         lock(&self.grants).remove(sid);
+    }
+
+    /// The sessions that hold a past session's grant.
+    pub fn granted(&self) -> Vec<String> {
+        lock(&self.grants).keys().cloned().collect()
     }
 
     /// The grant of session SID, when it resumes a past session.

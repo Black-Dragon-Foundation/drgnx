@@ -1,6 +1,6 @@
 //! The agent sessions live in `einherjar` (re-exported here, so every `crate::agents::…` path still holds); what
-//! goes with a session in `fylgja`.  The past sessions' `agents/history/*` handlers stay here ([`past`]), and the
-//! session tests that build a front ([`session`], [`handoff`], [`rewind`], [`wake`]).
+//! goes with a session in `fylgja`.  Only the tests that build a front stay here ([`session`], [`handoff`], [`rewind`],
+//! [`wake`], and the past sessions' rows).
 
 pub use dromi::launch;
 pub use einherjar::*;
@@ -9,6 +9,8 @@ pub use kall::{attention, markdown, tool_output, wire};
 pub use las as lock;
 
 pub mod handoff;
+#[cfg(test)]
+mod past_tests;
 pub mod rewind;
 pub mod session;
 pub mod wake;

@@ -1,10 +1,11 @@
-//! Other agent CLIs' past sessions: the index is `fylgja::past` (re-exported here); the `agents/history/*` methods,
-//! which read the hub's settings and start the resumed session, stay here.
+//! Other agent CLIs' past sessions: the index is `fylgja::past` (re-exported here); the `agents/history/*` methods
+//! read the hub's settings and start the resumed session.  A resume reads only a regular file under its CLI's own root,
+//! by its real path ([`checked_file`]).
 
 pub use fylgja::past::*;
 
 use crate::dispatch::Caller;
-use crate::front::Front;
+use crate::host::Host;
 use eitri::watch::{Kinds, Spec, Watch as OsWatch, watch_with};
 use runstav::methods::past::{
     PastHits, PastOpened, PastProvider, PastRef, PastResume, PastResumed, PastScanned, PastSearch,
@@ -26,14 +27,14 @@ pub use dromi::{Grant, checked_file};
 /// The hub's index and roots as the settings have them: `<state>/hub/history.db` and the home's CLIs that
 /// `agents.history-providers` lists; with `agents.history` off the index is deleted and the answer is
 /// false.
-async fn ready(f: &Front) -> Result<bool, Error> {
+async fn ready(f: &dyn Host) -> Result<bool, Error> {
     let dirs = f
-        .dirs
+        .dirs()
         .get()
         .ok_or_else(|| internal("the store is not open"))?;
     let db = dirs.hub.join(DB);
     let roots = {
-        let cur = f.settings.current();
+        let cur = f.settings().current();
         let v = &cur.loaded.values;
         if v.agents_history {
             Some(
@@ -46,15 +47,15 @@ async fn ready(f: &Front) -> Result<bool, Error> {
         }
     };
     let Some(roots) = roots else {
-        let me = f.core.past.clone();
+        let me = f.past().clone();
         crate::clock::blocking(move |b| me.off(b, &db))
             .await
             .map_err(|e| internal(format!("past sessions off: {e}")))?;
         return Ok(false);
     };
-    if f.core.past.roots().as_ref() != Some(&roots) {
+    if f.past().roots().as_ref() != Some(&roots) {
         // the index's store joins the hub's disks: a scan waits while the disk is saturated
-        f.core.past.configure_on(db, roots, Some(f.search.disks()));
+        f.past().configure_on(db, roots, Some(f.past_disks()));
     }
     Ok(true)
 }
@@ -65,11 +66,11 @@ fn off() -> Error {
 }
 
 /// Scan on a blocking thread.
-pub async fn scan_now(f: &Front) -> Result<u64, Error> {
+pub async fn scan_now(f: &dyn Host) -> Result<u64, Error> {
     if !ready(f).await? {
         return Ok(0);
     }
-    let me = f.core.past.clone();
+    let me = f.past().clone();
     let (n, _changed) = crate::clock::blocking(move |b| me.scan_changed(b))
         .await
         .map_err(|e| internal(format!("the scan: {e}")))?
@@ -78,11 +79,11 @@ pub async fn scan_now(f: &Front) -> Result<u64, Error> {
 }
 
 /// Scan the folders of PATHS (what the OS named) on a blocking thread.
-async fn scan_named(f: &Front, paths: Vec<PathBuf>) -> Result<u64, Error> {
+async fn scan_named(f: &dyn Host, paths: Vec<PathBuf>) -> Result<u64, Error> {
     if !ready(f).await? {
         return Ok(0);
     }
-    let me = f.core.past.clone();
+    let me = f.past().clone();
     let (n, _changed) = crate::clock::blocking(move |b| me.scan_touched(b, &paths))
         .await
         .map_err(|e| internal(format!("the scan: {e}")))?
@@ -182,7 +183,7 @@ impl Watch {
 /// The hub keeps the index current: a full scan at the start and when the OS lost events (or the settings changed),
 /// and for each session file the OS names a scan of its folder, after the quiet of a burst of writes. Nothing looks on
 /// a timer.
-pub async fn follow(f: Arc<Front>) {
+pub async fn follow(f: Arc<dyn Host>) {
     let (tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
     let mut watch = match Watch::start(tx) {
         Ok(w) => Some(w),
@@ -192,7 +193,7 @@ pub async fn follow(f: Arc<Front>) {
         }
     };
     // the settings decide whether sessions are read, and from which CLIs: a change is a full scan
-    let bus = f.bus.bus();
+    let bus = f.bus();
     let mut settings = bus.subscribe(
         bus.heads()
             .into_iter()
@@ -202,10 +203,10 @@ pub async fn follow(f: Arc<Front>) {
     let mut all = true;
     let mut named: Vec<PathBuf> = Vec::new();
     loop {
-        if f.dirs.get().is_some() {
-            match ready(&f).await {
+        if f.dirs().get().is_some() {
+            match ready(&*f).await {
                 Ok(true) => {
-                    if let Some(roots) = f.core.past.roots()
+                    if let Some(roots) = f.past().roots()
                         && let Some(mut w) = watch.take()
                     {
                         let hop = saman::blocking::FS
@@ -223,9 +224,9 @@ pub async fn follow(f: Arc<Front>) {
                         }
                     }
                     let done = if all {
-                        scan_now(&f).await
+                        scan_now(&*f).await
                     } else {
-                        scan_named(&f, std::mem::take(&mut named)).await
+                        scan_named(&*f, std::mem::take(&mut named)).await
                     };
                     annall::done(done, "past scan");
                 }
@@ -260,7 +261,7 @@ pub async fn follow(f: Arc<Front>) {
     }
 }
 
-pub async fn search(f: &Front, _: &Caller, p: PastSearch) -> Result<PastHits, Error> {
+pub async fn search(f: &dyn Host, _: &Caller, p: PastSearch) -> Result<PastHits, Error> {
     let scope = format!("agents/history/search|{}", p.query.0);
     let page = runstav::page::Page::resolve(
         p.limit,
@@ -272,7 +273,7 @@ pub async fn search(f: &Front, _: &Caller, p: PastSearch) -> Result<PastHits, Er
     if !ready(f).await? {
         return Err(off());
     }
-    let me = f.core.past.clone();
+    let me = f.past().clone();
     let query = p.query.0;
     let hits = crate::clock::blocking(move |b| me.search(b, &query))
         .await
@@ -288,15 +289,15 @@ pub async fn search(f: &Front, _: &Caller, p: PastSearch) -> Result<PastHits, Er
 }
 
 /// The session of REF and its file, read from the index on a blocking thread.
-async fn found(f: &Front, p: PastProvider, id: String) -> Result<(PastSession, PathBuf), Error> {
-    let me = f.core.past.clone();
+async fn found(f: &dyn Host, p: PastProvider, id: String) -> Result<(PastSession, PathBuf), Error> {
+    let me = f.past().clone();
     crate::clock::blocking(move |b| me.find(b, p, &id))
         .await
         .map_err(|e| internal(format!("the session: {e}")))?
         .map_err(err)
 }
 
-pub async fn open(f: &Front, _: &Caller, p: PastRef) -> Result<PastOpened, Error> {
+pub async fn open(f: &dyn Host, _: &Caller, p: PastRef) -> Result<PastOpened, Error> {
     if !ready(f).await? {
         return Err(off());
     }
@@ -313,13 +314,13 @@ pub async fn open(f: &Front, _: &Caller, p: PastRef) -> Result<PastOpened, Error
 
 /// The agent profile a provider's sessions resume on: the first (the user's, then the built-in ones) whose provider
 /// it is.
-pub fn profile_for(f: &Front, p: PastProvider) -> Option<String> {
+pub fn profile_for(f: &dyn Host, p: PastProvider) -> Option<String> {
     use crate::settings::profiles::Provider as P;
     let want = match p {
         PastProvider::Claude => P::Claude,
         PastProvider::Codex => P::Codex,
     };
-    let cur = f.settings.current();
+    let cur = f.settings().current();
     cur.loaded
         .values
         .agents_profiles
@@ -330,7 +331,7 @@ pub fn profile_for(f: &Front, p: PastProvider) -> Option<String> {
 }
 
 pub async fn rescan(
-    f: &Front,
+    f: &dyn Host,
     _: &Caller,
     _: runstav::methods::Empty,
 ) -> Result<PastScanned, Error> {
@@ -341,7 +342,7 @@ pub async fn rescan(
 
 /// Whether past sessions are on, how many are indexed, and the CLIs whose files drift from the formats read.
 pub async fn status(
-    f: &Front,
+    f: &dyn Host,
     _: &Caller,
     _: runstav::methods::Empty,
 ) -> Result<PastStatus, Error> {
@@ -352,25 +353,25 @@ pub async fn status(
             drift: Vec::new(),
         });
     }
-    let me = f.core.past.clone();
+    let me = f.past().clone();
     let drift = crate::clock::blocking(move |b| me.drift(b))
         .await
         .map_err(|e| internal(format!("the status: {e}")))?
         .map_err(internal)?;
     Ok(PastStatus {
         on: true,
-        sessions: f.core.past.count() as u64,
+        sessions: f.past().count() as u64,
         drift,
     })
 }
 
-pub async fn resume(f: &Front, c: &Caller, p: PastResume) -> Result<PastResumed, Error> {
+pub async fn resume(f: &dyn Host, c: &Caller, p: PastResume) -> Result<PastResumed, Error> {
     if !ready(f).await? {
         return Err(off());
     }
     let (session, path) = found(f, p.provider, p.id.0).await?;
     let provider = provider_of(p.provider);
-    let roots = f.core.past.roots().unwrap_or_default();
+    let roots = f.past().roots().unwrap_or_default();
     let root = roots
         .root(provider)
         .ok_or_else(|| err("that CLI's folder is not known"))?
@@ -389,8 +390,8 @@ pub async fn resume(f: &Front, c: &Caller, p: PastResume) -> Result<PastResumed,
         None => profile_for(f, p.provider)
             .ok_or_else(|| err("no agent profile for that CLI: Resume in terminal"))?,
     };
-    let sid = crate::agents::session::new_sid()?;
-    f.core.agents.put_grant(
+    let sid = crate::session::new_sid()?;
+    f.agent_hub().put_grant(
         &sid,
         Grant {
             provider,
@@ -402,24 +403,21 @@ pub async fn resume(f: &Front, c: &Caller, p: PastResume) -> Result<PastResumed,
     let start: runstav::methods::agents::StartParams =
         serde_json::from_value(json!({"profile": profile, "cwd": cwd}))
             .map_err(|e| err(format!("the session's start: {e}")))?;
-    let (started, _) = crate::agents::session::open_with(
-        &f.core.agents,
+    let (started, _) = crate::session::open_with(
+        f.agent_hub(),
         f,
         start,
         c,
         None,
         Some(sid.clone()),
-        &crate::agents::session::Attach::Resume(session.id.clone()),
+        &crate::session::Attach::Resume(session.id.clone()),
     )
     .await
     .inspect_err(|_| {
-        f.core.agents.drop_grant(&sid);
+        f.agent_hub().drop_grant(&sid);
     })?;
     Ok(PastResumed {
         session: started.id,
         route: p.route,
     })
 }
-
-#[cfg(test)]
-mod tests;

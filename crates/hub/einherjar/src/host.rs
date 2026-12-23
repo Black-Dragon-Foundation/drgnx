@@ -60,6 +60,10 @@ pub trait Host: starf::host::Host {
     fn unregister_gateway<'a>(&'a self, token: &'a str) -> Boxed<'a, Result<bool, Error>>;
     /// How a session's sandbox runs in a systemd scope of its own (the job runner's unit helpers).
     fn session_units(&self) -> SessionUnits;
+    /// The other CLIs' past sessions: the one writer of their index.
+    fn past(&self) -> &Arc<fylgja::past::History>;
+    /// The hub's disks, so that the index's scan waits while one is saturated.
+    fn past_disks(&self) -> urdr::disk::Disks;
 }
 
 /// The job runner's unit helpers a session's launch uses ([`Host::session_units`]): plain functions, so a launch takes
@@ -120,6 +124,12 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn session_units(&self) -> SessionUnits {
         (**self).session_units()
+    }
+    fn past(&self) -> &Arc<fylgja::past::History> {
+        (**self).past()
+    }
+    fn past_disks(&self) -> urdr::disk::Disks {
+        (**self).past_disks()
     }
 }
 
