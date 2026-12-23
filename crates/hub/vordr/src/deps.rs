@@ -245,6 +245,7 @@ fn artifact(w: &Wanted) -> Entry {
         refresh,
         pinned: none.then(|| "none".to_string()),
         closure: vec![],
+        wrapped: 0,
         raw: Canon::Plist(raw),
         line: w.line,
     }
@@ -427,6 +428,7 @@ pub(crate) fn expand(cx: &mut Cx, stages: &mut [Entry], artifacts: &mut Vec<Entr
                     set(kv, PREPARE, Canon::List(before.clone()));
                 }
                 if let Some((_, Canon::List(run))) = kv.iter_mut().find(|(k, _)| k == "run") {
+                    s.wrapped += before.len();
                     run.splice(0..0, before);
                 }
             }

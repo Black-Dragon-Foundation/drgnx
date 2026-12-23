@@ -345,6 +345,75 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
     .unwrap();
 }
 
+/// [C] What a preset gives a stage, on a real runner: the same stage twice, on two presets that differ in one program. With
+/// the programs that the image has, the look passes and the command runs with the preset's cache mounted where its variable
+/// says; with one more, the job ends before the command, and its log names the program, the image and the line to write.
+#[test]
+#[ignore = "fleet"]
+fn a_presets_tools_and_cache_reach_a_stage_on_a_real_runner() {
+    saman::entry(|b| {
+        let on = on_a_runner(b);
+        let preset = |tools: &str| {
+            format!(
+                "tools = [{tools}]\n\n[caches.things]\nkind = \"other\"\nenv = {{ THINGS = \"{{cache:things}}\" }}\n"
+            )
+        };
+        let stage = |name: &str| {
+            format!(
+                "[[stage]]\nname = \"{name}\"\ntoolchain = \"base\"\npreset = \"{name}\"\ncaches = [\"things\"]\n\
+                 run = [\"sh\", \"look.sh\"]\ninputs = [\"look.sh\"]\n\n"
+            )
+        };
+        let pack = format!(
+            "jobs = 1\nproject = \"preset-fields\"\n\n[toolchains.base]\nimage = \"{}\"\n\n{}{}",
+            on.image,
+            stage("has"),
+            stage("lacks")
+        );
+        // field 5 of a line of mountinfo is the place of the mount
+        let look = "set -eu\necho 'the command ran'\nwhile read -r _ _ _ _ at _; do\n\
+                    [ \"$at\" != \"$THINGS\" ] || echo 'the cache is mounted'\ndone < /proc/self/mountinfo\n\
+                    echo one > \"$THINGS/one\"\n";
+        let wt = on.project(
+            b,
+            "preset-fields",
+            &[
+                (".drgnx/jobs.toml", &pack),
+                (".drgnx/presets/has.toml", &preset("\"sh\"")),
+                (
+                    ".drgnx/presets/lacks.toml",
+                    &preset("\"sh\", \"no-such-tool\""),
+                ),
+                ("look.sh", look),
+            ],
+        );
+        let run = |stage: &str| {
+            let (out, rc, text) = on.try_check(b, &wt, stage, &[stage]);
+            let log = eitri::fs::read_to_string(b, out.join(format!("{stage}.log")))
+                .unwrap_or_else(|e| format!("no log: {e}"));
+            (rc, format!("{text}\n{stage}.log:\n{log}"))
+        };
+        let (has, passed) = run("has");
+        let (lacks, ended) = run("lacks");
+        let all = format!("{passed}\n{ended}\n{}", hub_log(b, &on.root));
+        // its hex digits: the runner writes the algorithm with another sign after it
+        let digest = on.digest.rsplit(':').next().unwrap().to_string();
+        on.end(b);
+        assert_eq!(has, 0, "{all}");
+        assert!(passed.contains("the cache is mounted"), "{all}");
+        assert_ne!(lacks, 0, "{all}");
+        for words in [
+            "toolcheck: the image has no no-such-tool",
+            "tools = [...]",
+            &digest,
+        ] {
+            assert!(ended.contains(words), "no {words:?}: {all}");
+        }
+        assert!(!ended.contains("the command ran"), "{all}");
+    })
+    .unwrap();
+}
+
 /// The time for the runner's last job (its health check) to end before a `remove`, in seconds.
 const LAST_JOB_S: u64 = 120;
 
@@ -579,14 +648,133 @@ fn a_filtered_run_of_an_output_keyed_stage_records_nothing() {
     .unwrap();
 }
 
-/// The rows that a run of [`RUN`] says passed.
+/// The run step of the declared-key row: says which units it was given (none: all), and passes the one test of each.
+const RUN_UNITS: &str = r#"set -eu
+echo "the command ran for: ${*:-all}"
+[ $# != 0 ] || set -- a b c
+for u in "$@"; do read -r _ < "$u/data"; echo "PASS $u::reads"; done
+"#;
+
+/// [C] A stage that lists its units, on a real runner with the declared keys (docs/guide/job-packs.md, "Pass records"). The
+/// listing is a script that the stage's `inputs` do not name, so a change of it alone moves no file of a unit's key:
+/// - a listing of three units runs them all, and the same tree again is answered by their records with no job;
+/// - a tree that differs only in the script's comment lists again and runs nothing: the records stand;
+/// - a change in `b` runs `b` alone;
+/// - a listing that fails is red with its words, and the command does not run, although each unit has a record;
+/// - a listing that loses `b` runs whole, and the check says why nothing is recorded (two units stay in the list: a
+///   project of one unit owns every row of its report).
+///
+/// Not in it: cargo's own listing, and a listing on the machine of a host stage.
+#[test]
+#[ignore = "fleet"]
+fn a_stage_lists_its_units_on_a_real_runner() {
+    saman::entry(|b| {
+        let on = on_a_runner(b);
+        let pack = format!(
+            "jobs = 1\nproject = \"unit-listing\"\ndefault-pipeline = \"all\"\n\n[toolchains.base]\nimage = \"{}\"\n\n\
+             [[stage]]\nname = \"u\"\ntoolchain = \"base\"\nsplit = \"units\"\n\
+             units = {{ command = [\"sh\", \"list.sh\"], reader = \"lines\", dialect = \"args:{{name}}\" }}\n\
+             run = [\"sh\", \"run.sh\", \"{{rows}}\"]\nselect = \"args:{{name}}\"\n\
+             parser = 'regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>\\S+)'\n\
+             inputs = [\"a/**\", \"b/**\", \"c/**\", \"run.sh\"]\n\n\
+             [pipelines]\nall = [\"u\"]\n",
+            on.image
+        );
+        let units = "echo 'a a'\necho 'b b'\necho 'c c'\n";
+        let wt = on.project(
+            b,
+            "unit-listing",
+            &[
+                (".drgnx/jobs.toml", &pack),
+                ("list.sh", units),
+                ("run.sh", RUN_UNITS),
+                ("a/data", "a one\n"),
+                ("b/data", "b one\n"),
+                ("c/data", "c one\n"),
+            ],
+        );
+        // each check goes on whatever the one before it did: a failure below prints what all of them left
+        let run = |tag: &str, change: Option<(&str, &str)>| -> Ran {
+            if let Some((path, text)) = change {
+                eitri::fs::write(b, wt.join(path), text).unwrap();
+            }
+            let (out, rc, text) = on.try_check(b, &wt, tag, &[]);
+            Ran::read(b, tag, &out, rc, text)
+        };
+        let whole = run("whole", None);
+        let same = run("same", None);
+        let commented = format!("# the units\n{units}");
+        let listed = run("listed", Some(("list.sh", &commented)));
+        let part = run("part", Some(("b/data", "b two\n")));
+        let broken = "echo 'no such project' >&2\nexit 3\n";
+        let failed = run("failed", Some(("list.sh", broken)));
+        let short = run("short", Some(("list.sh", "echo 'a a'\necho 'c c'\n")));
+        let (root, _store, ran) = on.end(b);
+
+        let left: Vec<String> = [&whole, &same, &listed, &part, &failed, &short]
+            .map(Ran::text)
+            .to_vec();
+        let all = format!(
+            "{}\nthe jobs that ran on the runner: {ran:?}\n{}",
+            left.join("\n"),
+            hub_log(b, &root)
+        );
+        const COMMAND: &str = "the command ran for:";
+        const REUSED: &str = "reused pass from job";
+        const EACH: &[&str] = &["a::reads", "b::reads", "c::reads"];
+        for (r, command, want) in [
+            (&whole, "all", EACH),
+            (&part, "b", &["b::reads"]),
+            (&short, "all", EACH),
+        ] {
+            assert_eq!(r.rc, 0, "{}: {all}", r.tag);
+            let log = r.log.as_deref().unwrap_or_else(|e| panic!("{}: {e}\n{all}", r.tag));
+            assert!(
+                log.contains(&format!("{COMMAND} {command}\n")),
+                "{}: {all}",
+                r.tag
+            );
+            assert_eq!(rows(log), want, "{}: {all}", r.tag);
+        }
+        // the records of all the units answer the same tree, and the check says so
+        // (its folder has the log of the job that made them); three jobs ran a command: `whole`, `part` and `short`
+        assert_eq!(same.rc, 0, "{all}");
+        assert_eq!(ran.len(), 3, "{all}");
+        assert!(
+            same.text.contains(&format!("{REUSED} {}", ran[0])),
+            "{all}"
+        );
+        // another tree has a job of its own, which lists the units and finds their records
+        assert_eq!(listed.rc, 0, "{all}");
+        assert!(!listed.text.contains(REUSED), "{all}");
+        assert!(!listed.text().contains(COMMAND), "{all}");
+        // a failed listing is a red of the stage (1), not a fault of the runner (75)
+        assert_eq!(failed.rc, 1, "{all}");
+        for words in ["u: listing failed: exit 3", "no such project"] {
+            assert!(failed.summary.contains(words), "no {words:?}: {all}");
+        }
+        assert!(!failed.text().contains(COMMAND), "{all}");
+        assert!(
+            short
+                .summary
+                .contains("the report has tests of b, which the listing does not name"),
+            "{all}"
+        );
+        for r in [&whole, &listed, &part] {
+            assert!(!r.summary.contains("warning:"), "{}: {all}", r.tag);
+        }
+    })
+    .unwrap();
+}
+
+/// The rows that a run of [`RUN`] or [`RUN_UNITS`] says passed.
 fn rows(log: &str) -> Vec<String> {
     log.lines()
         .filter_map(|l| l.split_once("PASS ").map(|(_, row)| row.trim().to_string()))
         .collect()
 }
 
-/// What one `jobs check` of the output-keyed row left in its folder.
+/// What one `jobs check` of a row whose stage is `u` left in its folder.
 struct Ran {
     tag: String,
     rc: i32,

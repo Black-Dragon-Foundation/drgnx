@@ -1,5 +1,6 @@
 # Gradle: build/ and .gradle/ per module, hashed inputs (no mtime trust).
-tools = ["gradle"]
+# not `gradle`: a project with `./gradlew` has none in its image
+tools = ["java"]
 
 [outputs.build]
 path = "build"
@@ -16,16 +17,16 @@ reuse = "always"
 [caches.gradle-home]
 kind = "packages"
 env = { GRADLE_USER_HOME = "{cache:gradle-home}" }
+# Gradle locks its user home between processes that can reach each other, which two containers cannot
+sharing = "locked"
 
 [units]
 reader = "lines"
 dialect = "args::{name}:test"
-name = "the module"
 
 [results]
 parser = "junit"
 report = "build/test-results"
-unit = "module"
 
 # The dependencies a stage resolves, offline (`deps = true`): a `dependencies` run fills a Gradle user home; the stage
 # mounts it `cow` and works offline. Gradle checks the files against `gradle/verification-metadata.xml`.

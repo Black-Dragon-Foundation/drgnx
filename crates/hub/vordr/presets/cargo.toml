@@ -1,5 +1,5 @@
 # The Rust toolchain: one reused `target` folder, cargo's registry as a packages cache, sccache as the compiler cache.
-tools = ["cargo", "rustc", "jq"]
+tools = ["cargo"]
 # the memory peaks name a rustc by its crate and kind: `hrafn:lib`
 unit-from-argv = '--crate-name (\S+)(?:.* --crate-type (\S+))?'
 jobs-env = "CARGO_BUILD_JOBS"
@@ -67,6 +67,8 @@ kind = "compiler"
 env = { RUSTC_WRAPPER = "sccache", SCCACHE_DIR = "{cache:sccache}" }
 # sccache keeps itself at the cache's share (the runner sets it, `<MiB>M`) and trims at write time
 size-env = "SCCACHE_CACHE_SIZE"
+# the variable above makes sccache the compiler's wrapper: with none in the image every build fails
+tool = "sccache"
 
 [units]
 # the workspace members, one unit a line: NAME DIR DEP… (the deps are the members it names by path, of any kind)
@@ -79,12 +81,10 @@ command = ["sh", "-c", 'm=$(cargo metadata --no-deps --format-version 1) && prin
 ''']
 reader = "lines"
 dialect = "args:--package={name}"
-name = "the suite name before ::"
 
 [results]
 parser = "junit"
 report = "target/nextest/ci/junit.xml"
-unit = "suite"
 
 # The crates a stage builds with, offline (`deps = true`): `cargo vendor` writes every locked crate unpacked beside a
 # `vendor-config.toml`; a stage reads them as a `cow` CARGO_HOME, whose `config.toml` (written by `prepare`, with the

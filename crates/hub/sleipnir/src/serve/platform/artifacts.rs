@@ -489,11 +489,14 @@ pub(super) fn prepare(
     // now (the pack's, or a units plan's)
     let argv = match build {
         Some(b) => command::container_argv(&b.steps, &ctx)?,
-        None if spec.derived.expand => forseti::toolcheck::argv(
-            &spec.derived.tools,
-            expand::expand(&command_of(spec), &ctx)?,
-        ),
-        None => forseti::toolcheck::argv(&spec.derived.tools, spec.command.clone()),
+        None => {
+            let command = if spec.derived.expand {
+                expand::expand(&command_of(spec), &ctx)?
+            } else {
+                spec.command.clone()
+            };
+            forseti::toolcheck::argv(&spec.derived.tools, image_name(spec), command)
+        }
     };
     let mut pairs: Vec<(String, String)> = vec![];
     for c in &spec.derived.caches {
@@ -535,6 +538,17 @@ fn command_of(spec: &JobSpec) -> Vec<String> {
     } else {
         spec.command.clone()
     }
+}
+
+/// The image that SPEC's job runs in, for a person: the image artifact, else the digest of its key (`Ctx::start` starts it
+/// in no other), else the runners' own.
+fn image_name(spec: &JobSpec) -> &str {
+    spec.artifacts
+        .iter()
+        .find(|u| u.kind == "image" && matches!(u.use_.as_str(), "image" | "toolchain"))
+        .map(|u| u.name.as_str())
+        .or(spec.derived.toolchain.as_deref())
+        .unwrap_or("the runners' own, runners.image")
 }
 
 /// A `host` stage's command: expanded with the host's own folders (the source, the output folders and caches the
@@ -1922,6 +1936,16 @@ mod tests {
         .unwrap();
     }
 
+    // [D] pure: the look for a job's tools names the image that runs: the artifact, the digest of the key (the runner starts
+    // no other), and the setting for a job whose key names none
+    #[test]
+    fn the_toolcheck_names_the_image_that_runs() {
+        let mut spec = crate::serve::tests_spec();
+        assert!(image_name(&spec).contains("runners.image"));
+        spec.derived.toolchain = Some("sha256:0a1b".into());
+        assert_eq!(image_name(&spec), "sha256:0a1b");
+    }
+
     /// [D] tmpfs root. A runner-placed stage whose image lacks a tool its project file names ends before its command,
     /// saying which, even when its command is the one a units plan put in place of the pack's (w5f step 9, and v8's
     /// item 3: the plan's template had no toolcheck, so the runner ran `gotestsum` and failed with no reason).
@@ -1939,6 +1963,7 @@ mod tests {
             }
             let mut spec = crate::serve::tests_spec();
             spec.derived.tools = vec!["gotestsum".into()];
+            spec.derived.toolchain = Some("sha256-0a1b".into());
             // the units plan's command, in place of the pack's
             spec.command = vec!["gotestsum".into(), "--".into(), "./one".into()];
             let plan = prepare(
@@ -1980,7 +2005,10 @@ mod tests {
             };
             assert!(
                 said.contains("Some(127)")
-                    && said.contains("toolcheck: the image has no gotestsum"),
+                    && said.contains("toolcheck: the image has no gotestsum")
+                    // the image, and the line to write
+                    && said.contains("the image: sha256-0a1b")
+                    && said.contains("tools = [...]"),
                 "{:?}: {said}",
                 r.argv
             );

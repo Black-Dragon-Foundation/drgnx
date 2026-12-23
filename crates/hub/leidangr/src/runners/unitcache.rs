@@ -153,11 +153,12 @@ fn pairs(c: Option<&Canon>) -> Vec<(String, String)> {
 impl UnitCache {
     /// The cache of the stage CANON resolves to: its `units` table's command and reader, or none for a stage that lists
     /// no units (its one unit is the project). `None` only for a `units` table without a reader. TEMPLATE is the
-    /// stage's command with `{rows}` kept; FILES the frozen tree's listing under TREE_KEY. The key material is the
-    /// stage's identity's ([`key_cfg`]), not kept here.
+    /// stage's command with `{rows}` kept; KEEP_GOING the stage's claim as `ResolvedStage` has it; FILES the frozen
+    /// tree's listing under TREE_KEY. The key material is the stage's identity's ([`key_cfg`]), not kept here.
     pub fn of(
         canon: &Canon,
         template: &[String],
+        keep_going: bool,
         filtered: bool,
         tree_key: &str,
         files: Arc<Vec<TreeFile>>,
@@ -186,7 +187,7 @@ impl UnitCache {
             reader,
             dialect,
             select_all: str_of("split-select").as_deref() == Some("all"),
-            keep_going: matches!(canon.get("keep-going"), Some(Canon::Bool(true))),
+            keep_going,
             max_age: None,
             template: template.to_vec(),
             filtered,
@@ -839,10 +840,11 @@ pub fn view_failures(result: &serde_json::Value) -> BTreeMap<String, Unkeyed> {
         .collect()
 }
 
-/// The suites (the text before the first `::` of a row's name) of ROWS that no unit of RUN's listing owns, sorted. None for
-/// a project of one unit, which owns every row; a row that names no suite says nothing.
+/// The suites (the text before the first `::` of a row's name) of ROWS that no unit of RUN's listing owns
+/// ([`passkey::unit_of`]: the one unit of a project of one owns them all), sorted. None for a stage that lists no units; a
+/// row that names no suite says nothing.
 pub fn unlisted(run: &Run, rows: &[Row]) -> Vec<String> {
-    if run.units.len() < 2 {
+    if run.units.is_empty() {
         return vec![];
     }
     let suites: BTreeSet<&str> = rows
@@ -858,6 +860,12 @@ pub fn unlisted(run: &Run, rows: &[Row]) -> Vec<String> {
 /// run records nothing unless its stage keeps going: a unit with passed rows alone may have tests that never started.
 pub fn recordable(run: &Run, rows: &[Row], passed: bool) -> Vec<(String, String, u32)> {
     if !unlisted(run, rows).is_empty() || !(passed || run.keep_going) {
+        return vec![];
+    }
+    // a red row that names no suite may be no listed unit's: no unit would run again for it, so none is recorded
+    let lost =
+        |r: &Row| r.verdict == RowVerdict::Fail && passkey::unit_of(&r.name, &run.units).is_none();
+    if !passed && rows.iter().any(lost) {
         return vec![];
     }
     let by_unit = passkey::unit_rows(rows, &run.units);
@@ -1158,7 +1166,36 @@ mod tests {
             .unwrap();
         let rows = passes(&["any::t"]);
         assert_eq!(unlisted(&run, &rows), Vec::<String>::new());
-        assert_eq!(recordable(&run, &rows, true).len(), 1);
+        // its record is the project's, whatever the unit is called
+        let got = recordable(&run, &rows, true);
+        assert!(
+            matches!(got.as_slice(), [(u, _, _)] if u == passkey::PROJECT),
+            "{got:?}"
+        );
+    }
+
+    /// [D] pure: a red row that no unit owns leaves a red run with no record, also of a stage that keeps going: no unit would
+    /// run again for that row, so the next check would be green over it.
+    #[test]
+    fn a_red_row_with_no_owner_leaves_no_record() {
+        let (short, uc) = lost_n("n1");
+        let none = |_: &str, _: &str| None;
+        let run = Run {
+            keep_going: true,
+            ..answer(&uc, &sid("nextest"), short, false, 10, &none)
+                .run
+                .unwrap()
+        };
+        let mut rows = passes(&["outer::t", "other::t"]);
+        rows.push(Row::fail("plain", forseti::RowClass::Assert));
+        assert_eq!(recordable(&run, &rows, false), vec![]);
+        // a red row with an owner keeps only its own unit from a record
+        rows[2] = Row::fail("other::u", forseti::RowClass::Assert);
+        let got = recordable(&run, &rows, false);
+        assert!(
+            matches!(got.as_slice(), [(u, _, 1)] if u == "outer"),
+            "{got:?}"
+        );
     }
 
     /// A cache for a stage with `key-paths` ([`claiming`]).

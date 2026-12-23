@@ -67,10 +67,10 @@ controller's table value. `control::Targets::with_io_pct` puts it in the dedicat
 `IoFullSystem` share (M1 of the audit, the manager's call).
 
 **The toolcheck** (`toolcheck`): `Derived::tools` are the programs a job's image must have (its project file's
-`tools`). They are the job's, not its command's: each executor runs the job's final command through
-`toolcheck::argv(tools, argv)`, in `serve::platform::artifacts::prepare` (every stage runs through a runner, this
+`tools`, or its preset's, and those of its caches). They are the job's, not its command's: each executor runs the job's
+final command through `toolcheck::argv(tools, image, argv)`, in `serve::platform::artifacts::prepare` (every stage runs through a runner, this
 machine's own included; the hub's launch of an in-place job has no toolcheck). So a command a units plan put in place of the pack's is checked too, and a
-missing tool ends the job with 127 and `toolcheck: the image has no NAME`
+missing tool ends the job with 127 and `toolcheck: the image has no NAME`, with the image and the line to write
 (`a_runner_stage_whose_image_lacks_a_tool_ends_with_the_toolcheck`).
 
 ## The disk (`disk`)

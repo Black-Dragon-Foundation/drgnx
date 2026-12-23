@@ -103,6 +103,40 @@ fn a_report_with_an_unlisted_unit_records_nothing_and_says_so() {
     .unwrap();
 }
 
+// [D] a listing of one unit is keyed as the project (`forseti::passkey::PROJECT`), and no row has that name: a red run,
+// also one of a stage that keeps going, never records it, whatever the suite of the red row is called, so the next check
+// of the same tree runs again. A green run records it, and the next check runs nothing
+#[test]
+fn a_listing_of_one_unit_has_a_record_only_from_a_green_run() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for (verdict, foreign, kept) in [("Red", "fail", 0), ("Pass", "pass", 1)] {
+                let dir = tempfile::tempdir().unwrap();
+                let (q, _rx) = test_queue(b, dir.path(), None, true);
+                let (mut heard, _link) = up(&q);
+                let job = |id: &str| {
+                    let mut s = unit_job_as(id, forseti::Role::Author);
+                    let pack = s.place.pack.as_mut().unwrap();
+                    pack.units.as_mut().unwrap().keep_going = true;
+                    s
+                };
+                let one = "u1 u1\n";
+                let (r, _) = listed_plan_of(b, &q, &mut heard, job("x1"), one, None, 1).await;
+                let rows = json!([{"name": "u1::t", "verdict": "pass"}, {"name": "n::x", "verdict": foreign}]);
+                ended(&q, &r, verdict, json!({ "rows": rows }));
+                let records = q.core(|st| st.store.pass_count());
+                let (_, plan) = listed_plan_of(b, &q, &mut heard, job("x2"), one, None, 2).await;
+                assert_eq!(
+                    (records, &plan["skip"]),
+                    (kept, &json!(kept == 1)),
+                    "{verdict}: {plan}"
+                );
+            }
+        })
+    })
+    .unwrap();
+}
+
 // [D] a stage whose listing failed is red with the words "listing failed", so that nobody looks for a failed test; a red
 // with a step of its own says nothing here
 #[test]

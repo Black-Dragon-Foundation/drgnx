@@ -2,12 +2,11 @@
 
 use forseti::Canon;
 use forseti::recorded::{Fact, TraceTables};
-use vordr::preset;
 
 use super::super::trace_spec;
 
-fn cargo() -> preset::Preset {
-    preset::builtin("cargo").unwrap()
+fn cargo() -> TraceTables {
+    vordr::preset::builtin("cargo").unwrap().trace.unwrap()
 }
 
 fn canon(kv: &[(&str, Canon)]) -> Canon {
@@ -32,8 +31,7 @@ fn a_traced_stage_puts_its_trace_spec_into_the_job_spec() {
     let p = cargo();
     let spec = trace_spec(&c, Some(&p), false).expect("a traced stage has a spec");
     assert_eq!(spec.facts, [Fact::Kernel, Fact::Gpu]);
-    let tables: &TraceTables = p.trace.as_ref().unwrap();
-    assert_eq!(&spec.tables, tables);
+    assert_eq!(spec.tables, p);
 }
 
 // [D] pure: a stage without `trace`, with `trace = false`, a timing stage, or a preset without tables has no spec

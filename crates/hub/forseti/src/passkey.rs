@@ -535,8 +535,12 @@ pub struct UnitRows {
 }
 
 /// The unit a row belongs to: the text before the first `::` of its name, when a unit has that name or that
-/// directory.
+/// directory. The one unit of a project of one owns every row, whatever its suite is called: a tool may name the suites
+/// after files, and a red row must never be nobody's.
 pub fn unit_of(row: &str, units: &[UnitDef]) -> Option<String> {
+    if let [only] = units {
+        return Some(only.name.clone());
+    }
     let (head, _) = row.split_once("::")?;
     units
         .iter()
@@ -1384,6 +1388,31 @@ mod tests {
                     failed: 0
                 },
             ]
+        );
+    }
+
+    // [D] pure: a project of one unit owns every row, also of a suite with another name and of none: a red one is its own
+    #[test]
+    fn a_project_of_one_unit_owns_every_row() {
+        let one = [unit("a", &[])];
+        for name in ["a::t", "n::x", "plain"] {
+            assert_eq!(unit_of(name, &one).as_deref(), Some("a"), "{name}");
+        }
+        let rows = unit_rows(
+            &[
+                row("a::t", RowVerdict::Pass),
+                row("n::x", RowVerdict::Fail),
+                row("plain", RowVerdict::Pass),
+            ],
+            &one,
+        );
+        assert_eq!(
+            rows,
+            [UnitRows {
+                unit: "a".into(),
+                passed: 2,
+                failed: 1
+            }]
         );
     }
 

@@ -101,9 +101,11 @@ gets no stats.
 
 - `default-pipeline = "quick"` (top level) names the pipeline `jobs check` runs when no stage word is given.
 - `tools = ["sh", "cargo"]` (top level for every stage, and on a stage for its own) lists programs the stage's image must
-  have. Whichever machine runs the stage (this one or a runner) looks each up in the stage's image before its command
-  starts, whatever command that is (a stage split into units runs only the units that need it); a missing one ends
-  the job with 127 and `toolcheck: the image has no cargo` in its log, not a confusing failure later.
+  have. A stage that writes no `tools` has its preset's; its own list replaces them (`tools = []`: none). A cache that needs
+  a program (`sccache`) adds it. Whichever machine runs the stage (this one or a runner) looks each up in the stage's image
+  before its command starts, whatever command that is (a stage split into units runs only the units that need it); a missing
+  one ends the job with 127 and `toolcheck: the image has no cargo` in its log, with the image and the line to write, not a
+  confusing failure later.
 - `wall-min = 60` is a stage's wall-clock limit in minutes (a stage's `timebox` wins when both are set). It is
   scheduling-only: it never changes a key.
 - `priority = "gate"` (`gate`, `author` or `background`; also in `[defaults]`) is how soon a stage goes when the request
@@ -196,6 +198,29 @@ podman (this machine's own list says whether it has): with none it ends at once 
 session's, a sealed, a keyed or a progress-watched job and your servers run on this machine outside a runner; they never
 go to another.
 
+## The image of a stage
+
+A stage runs in the image that its key names, and so does the build of an artifact:
+
+- `toolchain = NAME` where NAME is an image by digest (`image = "REPO@sha256:HEX"`): the stage runs in that image. The
+  digest must be on the project's `image` list: `ratatoskr jobs allow PROJECT image sha256:HEX`. Until then the stage
+  waits, `jobs why` names the command, and `jobs check` ends with exit 1 and "waits for you". The entry is per project and
+  per digest, so a stage with a new image waits again.
+- `toolchain = NAME` where NAME is an `image` artifact: the stage runs in the image that the runner built or copied. Its
+  own list entry is for its base image only.
+- No toolchain: the stage runs in the runners' own image, the setting `runners.image`. That image needs no list entry. Name
+  it by digest: the digest is then in the stage's key, and a new image makes the stage run again. With only a tag, drgnx
+  does not know which image ran, so the stage runs, records no pass, and the check says why; `jobs green` does not find
+  such a stage green.
+
+An artifact may name another toolchain than the stage that uses it; its build then runs in its own image. A runner refuses a
+start in another image than the one the job's key names (`infra: setup`, with both names).
+
+**A runner pulls no image for a stage.** When the runner does not have it, the stage ends `infra: setup`, never as a test
+failure, and records nothing. The text names the image, the runner and the two ways to get it there: run `podman pull
+REPO@sha256:HEX` on that machine as the runner's user, or make the toolchain an `image` artifact whose Containerfile begins
+with `FROM REPO@sha256:HEX` (the runner gets the base of an image build itself).
+
 ## Stages on the host
 
 A stage with `host = true` runs on the runner's machine with no container (a benchmark that needs the real hardware).
@@ -228,22 +253,47 @@ default: one of several that got the same filter (a shard may have no test of it
 units (a unit may have no tests). With `exit` the tool's exit code must say it. A preset cannot make an exit code for "no
 tests" a pass: `pass-exits` is refused. A stage that names no preset uses `plain`, which adds nothing.
 
-A preset file may also hold `tools`, `jobs-env`, `jobs-flag`, `unit-from-argv`, `point = { flag = [...] }`, the `kind` and
-`env` of a `[caches.NAME]`, and `unit` of `[results]`. They are part of the stage's key, or only read by
-the pack lint, but **they do nothing for the job**: write in the stage what it needs. Name the commands in the stage's (or
-the pack's) `tools`, declare the caches in the pack and name them in `caches`, write `{jobs}` in `run` where the tool
-takes it, and write an output folder that the tool gets by a flag as `{out:NAME}` in `run`.
+A preset also gives:
+
+- **`tools`**: the programs that every stage of the preset needs in its image (see "Defaults, tools and wall time").
+- **`[caches.NAME]`**: `kind`, `env`, `sharing` (`locked`: one job at a time) and `tool` (the program that the cache needs in
+  the image). A stage's `caches` replaces the preset's list (`caches = []`: none), and may name a cache that only the preset
+  declares. When the pack declares it too, the pack's fields win, and `env` merges variable by variable. **A stage that
+  writes no `caches` gets only the preset's caches that need nothing of the image**: `gocache`, `ccache` and `zig-global`,
+  and not one whose variables the stage sets itself. Two kinds are left out until the stage names them, and
+  `jobs pack show` lists them with the line to write:
+  - `sccache` (`tool = "sccache"`): it is the compiler's wrapper, so with no `sccache` in the image every build fails. Write
+    `caches = ["sccache"]` when the image has it.
+  - a `packages` cache (`cargo-home`, `npm`, `pnpm`, `yarn`, `gomodcache`, `uv`, `pip`, `gradle-home`, `m2`): its folder
+    takes the place of the image's own packages, and a job with no network cannot fill it. Name it only for a stage that
+    does not need the packages of its image; to fetch packages, use `deps = true` ("Fetching what a stage needs").
+- **`jobs-env`** (a variable, or a list) and **`jobs-flag`** (words): how the tool gets the job's count of cores. They are
+  used when neither the stage's `run` nor its `env` names `{jobs}`, and a variable that the stage or its toolchain sets is
+  left as it is. A preset with `jobserver = true` (`cargo`) gives no count: the tool follows the machine's jobserver.
+- **`point = { flag = [...] }`**: words that name an output folder (`{dir}`) to the tool, used when `run` does not name
+  `{out:NAME}`. These words and those of `jobs-flag` go after the stage's own words, before a lone `--`, and only when the
+  stage's first word is one of the preset's `tools`. For any other command, such as a script, the stage is refused with the
+  words to write. No built-in preset uses a flag.
+- **`unit-from-argv`**: how the memory peaks name a process.
+
+`name` in `[units]` (or in a stage's `units`) and `unit` in `[results]` do nothing: a row's unit is always the text before
+`::` in its name. They are still accepted, with a note in the hub's log, `jobs pack lint` and `jobs pack show`; a later
+release refuses them.
 
 Built in (one file each, shipped with the hub):
 
 - `cargo`: one reused `target` folder through an env var; units from the workspace's path dependencies.
 - `npm`, `pnpm`, `yarn`: a reused `node_modules` (a bind mount), only when the lockfile's hash matches; units from the
   workspaces.
-- `go`: no output folder (the build cache is the output); units from the package list.
-- `python`: a reused virtual environment, reused only for the same lock files.
-- `gradle`, `maven`: the build folders per module, no mtime trust; the project is one unit.
-- `cmake`: a reused build folder (`-B {out:NAME}` in `run`).
-- `zig`: two reused folders, for the cache and the output (`{out:NAME}` in `run`).
+- `go`: no output folder (the build cache is the output); the count in `GOMAXPROCS`; units from the package list.
+- `python`: a reused virtual environment, reused only for the same lock files. The count is in
+  `PYTEST_XDIST_AUTO_NUM_WORKERS`, which pytest-xdist reads only for `-n auto`: write `-n auto` in `run`, or pytest uses one
+  process.
+- `gradle`, `maven`: the build folders per module, no mtime trust; the project is one unit. The image needs `java`, not
+  `gradle` or `mvn`, so `./gradlew` and `./mvnw` work.
+- `cmake`: a reused build folder, mounted at `build` (write `cmake -B build`); the count in `CMAKE_BUILD_PARALLEL_LEVEL` and
+  `CTEST_PARALLEL_LEVEL`.
+- `zig`: two reused folders, mounted at `.zig-cache` and `zig-out`, where zig writes with no flag.
 - `plain`: nothing, results by exit status.
 - `dotnet`, `git`, `files`: no output folder and no stage defaults; they exist for their `[fetch]` table (see "Fetching
   what a stage needs").
@@ -399,7 +449,8 @@ a stage that writes one names its `dialect` there too. A stage with `split = "un
 - When no unit has a record, the stage runs whole, with no selection of units.
 - When the report has tests of a suite that no listed unit owns, the run records nothing and says "the report has tests of
   X, which the listing does not name". Its verdict does not change, but `jobs green` does not find it green. A unit owns
-  the suites whose name is the unit's name, alone or with `::` after it.
+  the suites whose name is the unit's name, alone or with `::` after it. When the listing names one unit, that unit owns
+  every test of the report, whatever its suite is called: one that fails leaves the unit with no record.
 - A stage that lists its units has no `trace = true`: the pack is refused.
 
 - The key of a unit is a hash of the stage and its options, the toolchain's identity, the keys of the artifacts the stage
@@ -427,7 +478,8 @@ a stage that writes one names its `dialect` there too. A stage with `split = "un
   none when it passes.
 - A red run records nothing, because many tools stop at the first failure: a unit whose rows all passed may have tests
   that never started. `keep-going = true` on the stage says that its command runs every test also after a failure. Then a
-  red run records the units that have passed tests and no failed one. It never records a unit with no row.
+  red run records the units that have passed tests and no failed one. It never records a unit with no row, and it records
+  nothing when a test failed that no listed unit owns.
   **Nobody checks this claim.** If it is false, a unit gets a record although some of its tests did not run, and later
   checks skip it: a fault in one of those tests stays hidden until the unit's files change. The tools:
   - nextest stops at the first failure by default: give it `--no-fail-fast` before you set `keep-going`;

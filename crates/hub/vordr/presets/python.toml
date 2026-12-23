@@ -1,6 +1,7 @@
 # Python: the venv is the output, reused when the lock files match.
 tools = ["python3"]
-jobs-flag = ["-n", "{jobs}"]
+# pytest-xdist reads it for `-n auto` (or `-n logical`) only: a stage that wants more than one worker writes `-n auto`
+jobs-env = "PYTEST_XDIST_AUTO_NUM_WORKERS"
 
 [outputs.venv]
 path = ".venv"
@@ -18,12 +19,10 @@ env = { PIP_CACHE_DIR = "{cache:pip}" }
 
 [units]
 reader = "lines"
-name = "the unit the project lists"
 
 [results]
 parser = "junit"
 report = "junit.xml"
-unit = "file"
 
 # The wheels a stage installs, offline (`deps = true`): `pip download` of each requirements file with its hashes, wheels
 # only (a source distribution runs its own code to make its metadata). A stage installs with `--no-index`.
