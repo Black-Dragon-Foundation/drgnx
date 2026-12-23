@@ -21,6 +21,7 @@ mod infra_requeue;
 mod job_controls;
 mod jobs_end;
 mod jobs_off;
+mod late_cancel;
 mod link_health;
 mod live_facts;
 mod live_update;
