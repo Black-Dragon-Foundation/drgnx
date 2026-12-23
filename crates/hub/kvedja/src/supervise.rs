@@ -758,37 +758,25 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         .and_then(|p| p.parse::<u32>().ok());
     let mut wake = OsWake::new(b, socket.parent().unwrap_or(Path::new("/")))
         .with_log(crate::start_wait::log_dir(env));
-    let update_runs = |pid: Option<u32>| {
-        annall::err_line(&format!(
-            "ratatoskr ensure: an update runs (pid {}) and owns the hub until it ends: try again then",
-            pid.map_or_else(|| "unknown".to_string(), |p| p.to_string())
-        ));
-        1
-    };
-    let _gate = loop {
-        if let Err(pid) = wait_update(
-            &mut || lock::holder(b, &update_lock),
-            own,
-            deadline,
-            &mut wake,
-        ) {
-            return update_runs(pid);
+    let _gate = match pass_update(
+        &mut || lock::holder(b, &update_lock),
+        &mut || crate::update::gate::shared(b, &layout.gate()),
+        own,
+        deadline,
+        &clock::real_now,
+        &mut wake,
+    ) {
+        Ok(gate) => gate,
+        Err(Updating::Runs(pid)) => {
+            annall::err_line(&format!(
+                "ratatoskr ensure: an update runs (pid {}) and owns the hub until it ends: try again then",
+                pid.map_or_else(|| "unknown".to_string(), |p| p.to_string())
+            ));
+            return 1;
         }
-        if own.is_some() {
-            break None;
-        }
-        match crate::update::gate::shared(b, &layout.gate()) {
-            Ok(Some(g)) => break Some(g),
-            // no update has ever made the install's folder: none runs
-            Err(e) if e.kind() == io::ErrorKind::NotFound => break None,
-            Err(e) => {
-                annall::err_line(&format!(
-                    "ratatoskr ensure: the update gate cannot be read: {e}"
-                ));
-                return 1;
-            }
-            Ok(None) if clock::real_now() >= deadline => return update_runs(None),
-            Ok(None) => {}
+        Err(Updating::Unread(why)) => {
+            annall::err_line(&format!("ratatoskr ensure: {why}"));
+            return 1;
         }
     };
     // the update's last step started the hub
@@ -1027,8 +1015,9 @@ fn wait_update(
     look: &mut dyn FnMut() -> io::Result<Holder>,
     own: Option<u32>,
     deadline: stund::real::Instant,
+    now: &dyn Fn() -> stund::real::Instant,
     wake: &mut dyn Wake,
-) -> Result<(), Option<u32>> {
+) -> Result<(), Updating> {
     loop {
         // a lock that nobody holds, or that does not read, is no update that is known to run
         let Ok(Holder::Ratatoskr { pid, .. }) = look() else {
@@ -1037,10 +1026,50 @@ fn wait_update(
         if own.is_some() && own == pid {
             return Ok(());
         }
-        if clock::real_now() >= deadline {
-            return Err(pid);
+        let at = now();
+        if at >= deadline {
+            return Err(Updating::Runs(pid));
         }
-        wake.wake(pid, left(deadline));
+        wake.wake(pid, deadline.saturating_duration_since(at));
+    }
+}
+
+/// Why an `ensure` starts no hub.
+#[derive(Debug, PartialEq, Eq)]
+enum Updating {
+    /// An update ran still at the deadline: its pid, when its lock names one.
+    Runs(Option<u32>),
+    /// Whether an update runs cannot be read: what is wrong.
+    Unread(String),
+}
+
+/// Wait until DEADLINE for the update that runs, then take its gate: LOOK is the lock's holder, GATE the gate taken shared
+/// without a wait (none: an update holds it). No gate for the update's OWN `ensure`, and none where no update has ever
+/// made the install's folder. NOW is the clock.
+fn pass_update<G>(
+    look: &mut dyn FnMut() -> io::Result<Holder>,
+    gate: &mut dyn FnMut() -> io::Result<Option<G>>,
+    own: Option<u32>,
+    deadline: stund::real::Instant,
+    now: &dyn Fn() -> stund::real::Instant,
+    wake: &mut dyn Wake,
+) -> Result<Option<G>, Updating> {
+    loop {
+        wait_update(look, own, deadline, now, wake)?;
+        if own.is_some() {
+            return Ok(None);
+        }
+        match gate() {
+            Ok(Some(g)) => return Ok(Some(g)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(Updating::Unread(format!(
+                    "the update gate cannot be read: {e}"
+                )));
+            }
+            Ok(None) if now() >= deadline => return Err(Updating::Runs(None)),
+            Ok(None) => {}
+        }
     }
 }
 
@@ -1770,6 +1799,7 @@ mod tests {
             &mut looks(vec![update_holds(9), update_holds(9), Ok(Holder::Nobody)]),
             None,
             later(),
+            &stund::real::instant,
             &mut rec,
         );
         assert_eq!(r, Ok(()));
@@ -1787,31 +1817,114 @@ mod tests {
             &mut looks(vec![update_holds(9)]),
             None,
             stund::real::instant(),
+            &stund::real::instant,
             &mut Rec::default(),
         );
-        assert_eq!(r, Err(Some(9)));
+        assert_eq!(r, Err(Updating::Runs(Some(9))));
     }
 
-    // [D] pure: the `ensure` that the update runs itself (it says its pid) never waits for the update, and a lock that does
-    // not read is no update known
+    // [D] pure: the `ensure` that the update runs itself (it says its pid) never waits for the update
     #[test]
-    fn the_update_own_ensure_and_an_unreadable_lock_do_not_wait() {
+    fn the_update_own_ensure_does_not_wait() {
         let mut rec = Rec::default();
         let own = wait_update(
             &mut looks(vec![update_holds(9)]),
             Some(9),
             stund::real::instant(),
+            &stund::real::instant,
             &mut rec,
         );
         assert_eq!(own, Ok(()));
-        let unread = wait_update(
+        assert!(rec.0.is_empty());
+    }
+
+    // [D] pure (the fleet's update row of 2026-12-23): a lock that does not read says nothing of an update, so no hub
+    // starts beside one: the `ensure` ends at once, with the reason, and asks no gate
+    #[test]
+    fn an_unreadable_update_lock_ends_the_ensure_with_its_own_words() {
+        let mut rec = Rec::default();
+        let mut gates = 0;
+        let r = pass_update(
             &mut looks(vec![Err(io::Error::from(io::ErrorKind::PermissionDenied))]),
+            &mut || {
+                gates += 1;
+                Ok(Some(()))
+            },
             None,
-            stund::real::instant(),
+            later(),
+            &stund::real::instant,
             &mut rec,
         );
-        assert_eq!(unread, Ok(()));
-        assert!(rec.0.is_empty());
+        assert!(
+            matches!(&r, Err(Updating::Unread(why)) if why.contains("the update's lock cannot be read")),
+            "{r:?}"
+        );
+        assert_eq!(gates, 0);
+        assert!(rec.0.is_empty(), "it waited for nothing");
+    }
+
+    /// A clock that only the wake moves, by the time each wake was given.
+    struct Moves<'a>(&'a std::cell::Cell<Duration>);
+
+    impl Wake for Moves<'_> {
+        fn wake(&mut self, _pid: Option<u32>, within: Duration) -> bool {
+            self.0.set(self.0.get() + within);
+            false
+        }
+    }
+
+    /// The wake of a process that has ended: each wake on it answers at once, and only a wake on no process waits.
+    struct Ended<'a>(Moves<'a>);
+
+    impl Wake for Ended<'_> {
+        fn wake(&mut self, pid: Option<u32>, within: Duration) -> bool {
+            pid.is_some() || self.0.wake(None, within)
+        }
+    }
+
+    // [D] pure: a lock that is held still after the process it names has ended (a child has its file open) is looked at with
+    // a wait between the looks too
+    #[test]
+    fn a_lock_whose_process_has_ended_is_not_looked_at_without_a_wait() {
+        let at = std::cell::Cell::new(Duration::ZERO);
+        let start = stund::real::instant();
+        let mut looks_at_lock = 0;
+        let r = wait_update(
+            &mut || {
+                looks_at_lock += 1;
+                assert!(looks_at_lock < 1000, "it looks again with no wait");
+                update_holds(9)
+            },
+            None,
+            start + Duration::from_secs(10),
+            &|| start + at.get(),
+            &mut Ended(Moves(&at)),
+        );
+        assert_eq!(r, Err(Updating::Runs(Some(9))));
+    }
+
+    // [D] pure (the same row: an `ensure` used a whole core for 280 s): a gate that is taken while nobody holds the lock is
+    // looked at with a wait between the looks. In 10 s of the test's clock that is a number of looks, not a loop
+    #[test]
+    fn a_taken_gate_is_not_looked_at_without_a_wait() {
+        let at = std::cell::Cell::new(Duration::ZERO);
+        let start = stund::real::instant();
+        let mut looks_at_gate = 0;
+        let r = pass_update(
+            &mut looks(vec![Ok(Holder::Nobody)]),
+            &mut || {
+                looks_at_gate += 1;
+                assert!(looks_at_gate < 1000, "it looks again with no wait");
+                Ok(None::<()>)
+            },
+            None,
+            start + Duration::from_secs(10),
+            &|| start + at.get(),
+            &mut Moves(&at),
+        );
+        assert_eq!(r, Err(Updating::Runs(None)));
+        assert!(looks_at_gate >= 2, "it looked again: {looks_at_gate}");
+        assert_eq!(at.get(), Duration::from_secs(10), "to its deadline");
     }
 
     // [D] pure (the idle-minute rule): `stop` waits for the hub to let go of its lock by waking on the hub's process, and the

@@ -1025,6 +1025,68 @@ fn cli(b: &saman::Blocking, root: &Root, args: &[&str]) -> ratatoskr::proc::Outp
         .unwrap()
 }
 
+/// `ensure` in ROOT, then `stop` of the hub it started (none: nothing to stop): what `ensure` answered.
+#[cfg(feature = "test-hooks")]
+fn ensure_then_stop(b: &saman::Blocking, root: &Root) -> ratatoskr::proc::Output {
+    let budget = FAILED_AFTER.as_secs().to_string();
+    let out = cli(b, root, &["ensure", "--timeout", &budget]);
+    let stopped = cli(b, root, &["stop", "--timeout", &budget]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    out
+}
+
+// [D] the real binary (the fleet's update row of 2026-12-23): a data folder that others can read is one in which the
+// update's lock is not believed. An `ensure` makes it private, says so, and starts the hub; the next one says nothing. The
+// folder above it keeps its mode
+#[cfg(feature = "test-hooks")]
+#[test]
+fn an_ensure_makes_a_data_folder_that_others_can_read_private() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let data = root.dir.path().join("d");
+        let open = std::fs::Permissions::from_mode(0o755);
+        eitri::fs::set_permissions(b, &data, open.clone()).unwrap();
+        eitri::fs::set_permissions(b, root.dir.path(), open).unwrap();
+        let out = ensure_then_stop(b, &root);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(0), "{said}");
+        assert_eq!(mode(b, &data), 0o700, "{said}");
+        assert_eq!(mode(b, root.dir.path()), 0o755, "not the folder above it");
+        let line = format!("{} is now private (mode 700, it was 755)", data.display());
+        assert_eq!(said.matches(&line).count(), 1, "{said}");
+        let out = ensure_then_stop(b, &root);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{said}");
+        assert!(!said.contains("is now private"), "{said}");
+    })
+    .unwrap();
+}
+
+// [D] the real binary: an update's lock that cannot be read ends the `ensure` with its own words, and no hub starts beside
+// an update that may run
+#[cfg(feature = "test-hooks")]
+#[test]
+fn an_ensure_that_cannot_read_the_updates_lock_starts_no_hub() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let data = root.dir.path().join("d");
+        paths::private_dir(b, &data).unwrap();
+        // a link is never followed to a lock
+        let elsewhere = root.dir.path().join("elsewhere");
+        eitri::fs::write(b, &elsewhere, "").unwrap();
+        eitri::fs::symlink(b, &elsewhere, data.join("update.lock")).unwrap();
+        let out = ensure_then_stop(b, &root);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(said.contains("the update's lock cannot be read"), "{said}");
+        assert!(
+            !eitri::fs::present(b, data.join(urdr::graph::WORK_DB)),
+            "a hub started"
+        );
+    })
+    .unwrap();
+}
+
 #[cfg(feature = "test-hooks")]
 #[test]
 fn stop_answers_when_the_hub_stopped_serving_and_its_store_finishes_under_the_lock() {
