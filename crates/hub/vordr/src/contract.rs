@@ -156,7 +156,7 @@ pub fn install_contract(text: &str, stage: &str, prior: &PackSchema) -> Vec<Stri
         let mut all = vec![];
         strings(item, &mut all);
         for s in all {
-            for n in jobs::placeholder_names(s) {
+            for n in forseti::placeholder::names(s) {
                 let head = n.split([':', '.']).next().unwrap_or(n);
                 if !has(&prior.placeholders, head) {
                     out.push(format!(

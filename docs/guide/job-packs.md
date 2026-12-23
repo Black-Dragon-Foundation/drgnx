@@ -346,7 +346,8 @@ counts against the runner.
 A command in a language with braces of its own (JavaScript, a shell, Go's templates) can hold text that reads as a
 placeholder: a lower-case word in braces, also after a `$` (`${name}`). Write each literal brace twice there: `${{name}}`
 gives the command `${name}`, and `{{{{.Dir}}}}` gives `{{.Dir}}`. `${HOME}` and `{1,2}` are no placeholders and stay as they
-are.
+are. A word that is no placeholder of drgnx is refused with its line when the pack is read (`jobs pack lint` too), in every
+command and variable of a stage, an artifact and a preset of your own: a runner could not start such a job.
 
 ## Recorded keys: `trace` and `facts` (format 2)
 

@@ -8,12 +8,12 @@
 //!
 //! - An unknown or unset placeholder is an error that names it; nothing expands to an empty string. The error is the
 //!   pack's refusal (its detail is `infra::PACK`): the attempt ends `infra: pack`, which never strikes the runner.
-//! - `{{` and `}}` are a literal brace. A brace pair that is not a lowercase word (`{}`, `${HOME}`, `{1,2}`) is literal
-//!   text and stays.
+//! - What a placeholder is, and what is literal text, is [`forseti::placeholder`]'s rule, which the pack reader has too.
 //! - **A key's value never gets here.** `{key:NAME}` is the whole value of an environment entry, and what comes back is
 //!   the key's name and the variable it goes to ([`Expanded::keys`], the pairs `drgnx-key exec NAME=VAR` takes): the
 //!   value is read by `drgnx-key` inside the container, so it is in no argv, stamp, evidence or log.
 
+use forseti::placeholder::{Part, literal_way, parts};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What the placeholders stand for on this runner (paths as the job sees them, inside its container).
@@ -45,64 +45,6 @@ pub struct Ctx {
 pub struct Expanded {
     pub vars: Vec<(String, String)>,
     pub keys: Vec<(String, String)>,
-}
-
-/// Which placeholder a brace pair is.
-enum Part<'a> {
-    Text(String),
-    Name(&'a str),
-}
-
-/// A brace pair's content is a placeholder word: lowercase letters and `-`, then optionally `:` or `.` and a name.
-fn is_word(s: &str) -> bool {
-    let (head, tail) = match s.find([':', '.']) {
-        Some(i) => (&s[..i], Some(&s[i + 1..])),
-        None => (s, None),
-    };
-    !head.is_empty()
-        && head.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
-        && tail.is_none_or(|t| !t.is_empty())
-}
-
-fn parts(s: &str) -> Vec<Part<'_>> {
-    let mut out: Vec<Part<'_>> = vec![];
-    let mut text = String::new();
-    let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'{' if b.get(i + 1) == Some(&b'{') => {
-                text.push('{');
-                i += 2;
-            }
-            b'}' if b.get(i + 1) == Some(&b'}') => {
-                text.push('}');
-                i += 2;
-            }
-            b'{' => match s[i + 1..].find('}') {
-                Some(n) if is_word(&s[i + 1..i + 1 + n]) => {
-                    if !text.is_empty() {
-                        out.push(Part::Text(std::mem::take(&mut text)));
-                    }
-                    out.push(Part::Name(&s[i + 1..i + 1 + n]));
-                    i += n + 2;
-                }
-                _ => {
-                    text.push('{');
-                    i += 1;
-                }
-            },
-            _ => {
-                let ch = s[i..].chars().next().unwrap_or_default();
-                text.push(ch);
-                i += ch.len_utf8();
-            }
-        }
-    }
-    if !text.is_empty() {
-        out.push(Part::Text(text));
-    }
-    out
 }
 
 fn lookup(name: &str, ctx: &Ctx) -> Result<String, String> {
@@ -153,7 +95,8 @@ fn lookup(name: &str, ctx: &Ctx) -> Result<String, String> {
                 "the placeholder {{{name}}} is a key: it is allowed only as the whole value of an environment variable"
             )),
             _ => Err(format!(
-                "the placeholder {{{name}}} is unknown (write a literal `{{{name}}}` as `{{{{{name}}}}}`)"
+                "the placeholder {{{name}}} is unknown ({})",
+                literal_way(name)
             )),
         },
     }

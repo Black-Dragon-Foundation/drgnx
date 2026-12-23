@@ -500,10 +500,16 @@ pub(crate) fn env_pairs(cx: &mut Cx, item: &Item, what: &str) -> Vec<(String, St
 }
 
 /// A `{name}` in S that the pack may not use: unknown names are refused, the ones that ship later say so. `{key:NAME}`
-/// is allowed only where KEYS_OK (an `env` value), `{prev}` only where PREV_OK (a fetch's `steps`). `${…}` and text that
-/// is no placeholder (`{ }`, `{1,2}`) pass.
-fn placeholders(cx: &mut Cx, span: Option<Range<usize>>, s: &str, keys_ok: bool, prev_ok: bool) {
-    for name in placeholder_names(s) {
+/// is allowed only where KEYS_OK (an `env` value), `{prev}` only where PREV_OK (a fetch's `steps`). What is a placeholder
+/// is the runner's own rule ([`forseti::placeholder`]).
+pub(crate) fn placeholders(
+    cx: &mut Cx,
+    span: Option<Range<usize>>,
+    s: &str,
+    keys_ok: bool,
+    prev_ok: bool,
+) {
+    for name in forseti::placeholder::names(s) {
         let head = name.split([':', '.']).next().unwrap_or("");
         match head {
             "prev" if prev_ok => {}
@@ -518,51 +524,36 @@ fn placeholders(cx: &mut Cx, span: Option<Range<usize>>, s: &str, keys_ok: bool,
             "cell" | "shard" | "shards" | "input" => {
                 cx.err(span.clone(), format!("`{{{name}}}` {LATER}"))
             }
-            _ => cx.err(span.clone(), format!("unknown placeholder `{{{name}}}`")),
+            _ => cx.err(
+                span.clone(),
+                format!(
+                    "unknown placeholder `{{{name}}}` ({})",
+                    forseti::placeholder::literal_way(name)
+                ),
+            ),
         }
     }
 }
 
-/// The NAME of each `{NAME}` placeholder in S, in order: a word that starts with a lower-case letter. `${…}` and text
-/// that is no placeholder (`{ }`, `{1,2}`) are none.
-pub(crate) fn placeholder_names(s: &str) -> Vec<&str> {
-    let b = s.as_bytes();
-    let mut out = vec![];
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'{'
-            && (i == 0 || b[i - 1] != b'$')
-            && let Some(end) = s[i + 1..].find('}')
-        {
-            let name = &s[i + 1..i + 1 + end];
-            let word = name.bytes().next().is_some_and(|c| c.is_ascii_lowercase())
-                && name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b':' | b'_' | b'-'));
-            if word {
-                out.push(name);
-            }
-            i += end + 2;
-            continue;
-        }
-        i += 1;
+/// [`placeholders`] of each string of ITEM, a command that is no `env` value.
+pub(crate) fn command_placeholders(cx: &mut Cx, item: &Item, prev_ok: bool) {
+    let mut all = vec![];
+    collect_strings(item, &mut all);
+    for s in all {
+        placeholders(cx, item.span(), &s, false, prev_ok);
     }
-    out
 }
 
 /// `{build}` and a bare `{out}` in S, a stage's string: only an artifact build has a build folder and an output; the
 /// runner would refuse the job, so the pack is refused here, at the stage's line.
 fn artifact_only(cx: &mut Cx, span: Option<Range<usize>>, s: &str) {
+    let used = forseti::placeholder::names(s);
     for name in ["build", "out"] {
-        let p = format!("{{{name}}}");
-        let used = s
-            .match_indices(&p)
-            .any(|(i, _)| i == 0 || s.as_bytes()[i - 1] != b'$');
-        if used {
+        if used.contains(&name) {
             cx.err(
                 span.clone(),
                 format!(
-                    "`{p}` is an artifact build's folder: a stage writes its build output to the outputs its preset \
+                    "`{{{name}}}` is an artifact build's folder: a stage writes its build output to the outputs its preset \
                      declares (`{{out:NAME}}`, with `preset = \"NAME\"`)"
                 ),
             );
@@ -897,11 +888,7 @@ fn entry(
     let fetch = artifact && kind.as_deref() == Some("fetch");
     for k in ["run", "build", "steps", "dir"] {
         if let Some(v) = t.get(k) {
-            let mut all = vec![];
-            collect_strings(v, &mut all);
-            for s in all {
-                placeholders(cx, v.span(), &s, false, fetch && k == "steps");
-            }
+            command_placeholders(cx, v, fetch && k == "steps");
         }
     }
     let env_item = t.get("env");
@@ -996,6 +983,9 @@ fn entry(
     };
     if let Some(u) = t.get("units").and_then(|u| u.as_table_like()) {
         crate::preset::unread_units_keys(cx, u);
+        if let Some(command) = u.get("command") {
+            command_placeholders(cx, command, false);
+        }
     }
     networked_checks(cx, t, &e, artifact);
     if artifact && let Some((key, _)) = t.get_key_value("git") {
@@ -1172,7 +1162,7 @@ fn networked_checks(cx: &mut Cx, t: &dyn TableLike, e: &Entry, artifact: bool) {
     }
 }
 
-fn collect_strings(item: &Item, out: &mut Vec<String>) {
+pub(crate) fn collect_strings(item: &Item, out: &mut Vec<String>) {
     if let Item::Value(v) = item {
         collect_value(v, out);
     }
