@@ -218,8 +218,8 @@ start in another image than the one the job's key names (`infra: setup`, with bo
 
 **A runner pulls no image for a stage.** When the runner does not have it, the stage ends `infra: setup`, never as a test
 failure, and records nothing. The text names the image, the runner and the two ways to get it there: run `podman pull
-REPO@sha256:HEX` on that machine as the runner's user, or make the toolchain an `image` artifact whose Containerfile begins
-with `FROM REPO@sha256:HEX` (the runner gets the base of an image build itself).
+REPO@sha256:HEX` on that machine as the runner's user and start the job again, or make the toolchain an `image`
+artifact whose Containerfile begins with `FROM REPO@sha256:HEX` (the runner gets the base of an image build itself).
 
 ## Stages on the host
 
@@ -276,9 +276,8 @@ A preset also gives:
   words to write. No built-in preset uses a flag.
 - **`unit-from-argv`**: how the memory peaks name a process.
 
-`name` in `[units]` (or in a stage's `units`) and `unit` in `[results]` do nothing: a row's unit is always the text before
-`::` in its name. They are still accepted, with a note in the hub's log, `jobs pack lint` and `jobs pack show`; a later
-release refuses them.
+`name` in `[units]` (or in a stage's `units`) and `unit` in `[results]` are refused: a row's unit is always the text before
+`::` in its name. Remove them. Only a check that uses that stage or preset is refused; `jobs pack lint` names the line.
 
 Built in (one file each, shipped with the hub):
 
@@ -442,8 +441,8 @@ crates. The stage switches from `keys = "declared"` to `keys = "output"` only af
 
 A stage that sets `split = "units"` has one **pass record** per unit (a crate, a workspace package, a Go
 package): "this unit of this stage passed at this key". The units
-come from the preset's `[units]`, or from the stage's own `units = { command, reader }` (`dialect` and `name` too: how a
-run is limited to some units, and how a result row names its unit). The stage's own table replaces the preset's whole, so
+come from the preset's `[units]`, or from the stage's own `units = { command, reader }` (`dialect` too: how a
+run is limited to some units). The stage's own table replaces the preset's whole, so
 a stage that writes one names its `dialect` there too. A stage with `split = "units"` that has neither is refused. The
 `gradle`, `maven` and `python` presets have no command that lists units, so there the stage writes its own.
 
