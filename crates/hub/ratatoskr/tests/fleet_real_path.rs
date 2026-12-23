@@ -737,9 +737,13 @@ fn a_stage_lists_its_units_on_a_real_runner() {
             assert_eq!(rows(log), want, "{}: {all}", r.tag);
         }
         // the records of all the units answer the same tree, and the check says so
+        // (its folder has the log of the job that made them); three jobs ran a command: `whole`, `part` and `short`
         assert_eq!(same.rc, 0, "{all}");
-        assert!(same.text.contains(REUSED), "{all}");
-        assert!(!same.text().contains(COMMAND), "{all}");
+        assert_eq!(ran.len(), 3, "{all}");
+        assert!(
+            same.text.contains(&format!("{REUSED} {}", ran[0])),
+            "{all}"
+        );
         // another tree has a job of its own, which lists the units and finds their records
         assert_eq!(listed.rc, 0, "{all}");
         assert!(!listed.text.contains(REUSED), "{all}");
