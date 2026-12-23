@@ -905,7 +905,7 @@ fn a_folder_whose_merge_did_not_end_is_never_lent_and_resumes_at_start() {
         let id = p.id_of(&dir);
         let mut reg = Register::open(b, root.path()).unwrap();
         // the layer's own source: what the folder was built from serves
-        let source = reg
+        let built_from = reg
             .folder(&id)
             .and_then(|f| f.content.source().map(str::to_string));
         for e in [
@@ -916,7 +916,7 @@ fn a_folder_whose_merge_did_not_end_is_never_lent_and_resumes_at_start() {
             },
             Ev::LayerClose {
                 id: "l1".into(),
-                source,
+                source: built_from,
                 good: true,
                 entries: 0,
             },

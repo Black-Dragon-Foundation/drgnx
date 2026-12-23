@@ -1734,7 +1734,7 @@ attempt ends.
   container has no right to write over such a file, so the next build in the folder would end `Permission denied`. The
   lend changes no mode (a walk of every entry of a large folder before each job was a cost of every job). A released
   folder (no layer) is owed its walk instead: the serve records `settle-begin` (the folder is `Settling`, lent to no job
-  and busy for `outputs_busy`), and after the job's result is sent and its slot is free, one call on the guard class
+  and a source that comes soon), and after the job's result is sent and its slot is free, one call on the guard class
   (`Pool::settle_writable`) takes the folder's `hold`, makes its files and folders writable by their owner
   (`make_writable`, no link followed) and records `settle-end`; its content is as it was. The serve's log names the time
   as `outputs-writable`. A restart leaves a settling folder as it is (the hello runs the walk again), because a walk
