@@ -169,7 +169,7 @@ impl Machines {
 
 /// The local pool as slots: one per agent-job slot, the busy ones held by "a job" (the pool does not say which).
 async fn local_slots(f: &dyn Host) -> Vec<Slot> {
-    let Some((total, free)) = f.jobs().slot_counts().await else {
+    let Some(stjorn::host::SlotCounts { total, free }) = f.jobs().slot_counts().await else {
         return Vec::new();
     };
     (0..total)

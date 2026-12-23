@@ -6,11 +6,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use hattr::host::Boxed;
 use serde_json::{Value, json};
 use stjorn::host::Host as _;
-use stjorn::recall::{
-    Boxed, BriefQuery, RecallQuery, Search, Tier, brief, recall, research_recall,
-};
+use stjorn::recall::{BriefQuery, RecallQuery, Search, Tier, brief, recall, research_recall};
 use stjorn::records::memories::{memory_root, mirror_kind_of};
 
 use crate::front::Front;

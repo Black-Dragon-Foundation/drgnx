@@ -11,10 +11,9 @@
 //!   never enter the brief.
 
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 
+use hattr::host::Boxed;
 use norn::store::{CoordDb, CoordError};
 use norn::write::memory::{self as mem, Authority, MemType, Memory, Scope};
 use norn::write::research::{self as res, FindingRec, Grade};
@@ -29,9 +28,6 @@ fn vil(e: CoordError) -> villa::Error {
 
 /// RRF's constant, as Hrafn's history fuses its routes.
 const RRF_K: f64 = 60.0;
-
-/// The answer of a search: boxed, so the trait is object-safe.
-pub type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// What the meaning route answered: the memories nearest the question, and why it did not (fully) answer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

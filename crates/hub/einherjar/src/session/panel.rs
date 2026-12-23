@@ -444,7 +444,7 @@ pub async fn explain(f: &dyn Host, _: &Caller, p: ExplainParams) -> Result<Expla
     let s = f.agent_hub().find_process(p.id.as_str())?;
     let profile = super::find_profile(f, &s.profile);
     let snap = s.snapshot();
-    let (up, failed) = f.mcp().served(p.id.as_str());
+    let served = f.mcp().served(p.id.as_str());
     let inputs = Inputs {
         role: serde_json::to_value(s.role())
             .ok()
@@ -475,11 +475,15 @@ pub async fn explain(f: &dyn Host, _: &Caller, p: ExplainParams) -> Result<Expla
             .capabilities
             .as_ref()
             .and_then(|c| c.get("mcpCapabilities").cloned()),
-        mcp_servers: up
+        mcp_servers: served
+            .up
             .into_iter()
-            .map(|(name, tools)| McpServerFacts { name, tools })
+            .map(|s| McpServerFacts {
+                name: s.name,
+                tools: s.tools,
+            })
             .collect(),
-        mcp_failed: failed,
+        mcp_failed: served.failed.into_iter().map(|s| (s.name, s.why)).collect(),
     };
     Ok(Explained {
         item: p.item,

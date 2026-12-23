@@ -779,7 +779,7 @@ impl Live {
         }
         let ids: Vec<String> = sessions
             .iter()
-            .map(|(s, _)| format!("session:{s}"))
+            .map(|r| format!("session:{}", r.sid))
             .collect();
         let rows = front
             .writer()
@@ -812,7 +812,8 @@ impl Live {
             })
             .await
             .unwrap_or_default();
-        let dirs: BTreeMap<String, PathBuf> = sessions.into_iter().collect();
+        let dirs: BTreeMap<String, PathBuf> =
+            sessions.into_iter().map(|r| (r.sid, r.worktree)).collect();
         // the details' paths are looked up on a file thread, never on the caller's worker
         let (steps, details) = saman::blocking::FS
             .run("presence:rebuild", move |b| {

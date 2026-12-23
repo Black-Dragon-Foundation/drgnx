@@ -27,6 +27,7 @@ use crate::conn::peer_allowed;
 use crate::front::Front;
 use crate::hello::Session;
 use crate::peer;
+use einherjar::host::{Served, ServerDown, ServerUp};
 use mimir::{Limits, ServerInfo, Tool};
 use norn::identity::Identity;
 use runstav::methods::hub::McpStatus;
@@ -315,9 +316,6 @@ struct Store {
     socket: PathBuf,
     db: urdr::Handle,
 }
-
-/// The servers a session has (name, tool count) and the ones it should have and has not (name, why).
-pub type Served = (Vec<(String, Option<usize>)>, Vec<(String, String)>);
 
 /// A session whose socket is bound.
 struct Live {
@@ -1490,30 +1488,37 @@ impl Sessions {
     pub fn served(&self, sid: &str) -> Served {
         let live = saman::lock(&self.live);
         let Some(l) = live.get(sid) else {
-            return (
-                Vec::new(),
-                vec![(
-                    "drgnx".into(),
-                    "the coordination tools are not bound: the session has none of the hub's tools"
+            return Served {
+                up: Vec::new(),
+                failed: vec![ServerDown {
+                    name: "drgnx".into(),
+                    why: "the coordination tools are not bound: the session has none of the hub's tools"
                         .into(),
-                )],
-            );
+                }],
+            };
         };
         // the tools it lists now, as the one owner of what a caller is served says
         let listed = verk::surface::Surface::of(&l.caller.borrow())
             .listed()
             .len();
-        let mut up = vec![("drgnx".to_owned(), Some(listed))];
+        let server = |name: &str, tools| ServerUp {
+            name: name.into(),
+            tools,
+        };
+        let mut up = vec![server("drgnx", Some(listed))];
         if l.search.is_some() {
-            up.push((
-                "drgnx-search".into(),
+            up.push(server(
+                "drgnx-search",
                 self.search_tools.get().map(|t| t.len()),
             ));
         }
         if l.plugins.is_some() {
-            up.push(("drgnx-plugins".into(), None));
+            up.push(server("drgnx-plugins", None));
         }
-        (up, Vec::new())
+        Served {
+            up,
+            failed: Vec::new(),
+        }
     }
 
     /// Whether session SID's socket is bound now.

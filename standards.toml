@@ -1074,6 +1074,12 @@ backoff_later = [
     "crates/ui/tafl/src/wire.rs",
 ]
 
+# The hub's connections to its crates (rule `host-port`, docs/develop/hub.md "Crates of the hub"): the traits that
+# `impls` implements keep the shape of a `Host` or a port; `base` holds the trait `Base`.
+[ports]
+impls = ["crates/hub/ratatoskr/src/front/hosts.rs"]
+base = "crates/hub/hattr/src/host.rs"
+
 # The control plane (rule `no-blocking-on-plane`, docs/develop/standards/concurrency.md "The control plane"): the files of
 # the threads that answer the runners and the user call none of `apis` but in a closure given to one of `classes`. The
 # runtime half: each thread marks itself (`saman::plane::enter`) and the primitives ask `saman::plane::check`.

@@ -19,6 +19,7 @@
 
 pub mod containers;
 pub mod disk;
+pub mod host;
 pub mod load;
 pub mod matrix;
 pub mod overrides;

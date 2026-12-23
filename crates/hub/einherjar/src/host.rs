@@ -2,15 +2,31 @@
 //! ports for what stays above it ([`Mcp`], the sessions' MCP sockets; the edit history, [`crate::history`]).
 //! `ratatoskr::Front` implements them.  Each port method returns owned values or `Arc`s, never a guard.
 
+use hattr::host::Boxed;
 use runstav::methods::mcp::{SessionAnswer, SessionParams};
 use runstav::wire::Error;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock, Weak};
-use stjorn::host::Boxed;
 
 /// The servers a session's MCP socket serves (name, tools) and those it should serve and does not (name, why).
-pub type Served = (Vec<(String, Option<usize>)>, Vec<(String, String)>);
+/// The MCP servers of a session: those it has, and those it should have and has not.
+pub struct Served {
+    pub up: Vec<ServerUp>,
+    pub failed: Vec<ServerDown>,
+}
+
+/// A server, with its tool count where it is fixed.
+pub struct ServerUp {
+    pub name: String,
+    pub tools: Option<usize>,
+}
+
+/// A server that is missing, and why.
+pub struct ServerDown {
+    pub name: String,
+    pub why: String,
+}
 
 /// The hub as the sessions see it.
 pub trait Host: starf::host::Host {

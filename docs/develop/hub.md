@@ -15,13 +15,37 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`). The hub's j
 `starf` and `einherjar` name no type of the job runner (`leidangr`); `einherjar`'s host gives a session's launch the
 runner's unit helpers (`SessionUnits`).
 
+**The shape of a connection.** A crate of the hub reads the hub through one trait, `Host`, in its `host.rs`. `Front` implements each of these traits
+in `front/hosts.rs`. A port is a call that goes up the layer order: the crate defines the trait and gets it from a
+method of its `Host` (`Agents`, `History`, `Jobs`, `Mcp`, `Timeline`).
+
+- Each `Host` extends `hattr::host::Base` (`settings`, `bus`, `broadcast`), directly or through the `Host` below it. It
+  does not declare these methods again. A port does not extend `Base`.
+- For a `Host` and for a port:
+  - The trait is in a `host.rs`.
+  - A method gives an owned value or an `Arc`, never a guard.
+  - A return type names its types: no tuple, also not inside `Option`, `Vec` or `Result`.
+  - A future is `hattr::host::Boxed`.
+  - A key is a `hulda::Secret`.
+- For a part that another service owns, the method is narrow: it gives what the caller needs, not the service.
+- A crate may give a reference to its own part that the hub holds (`stjorn`: `fn queue(&self) -> &Queue`). The crate
+  owns the type and the hub only keeps it.
+
+```rust
+pub trait Host: hattr::host::Base {
+    fn provider_base(&self, id: &str) -> Option<String>;
+}
+```
+
+`cargo xtask standards` checks the traits that `front/hosts.rs` implements (rule `host-port`).
+
 | Crate | What | Depends on |
 |---|---|---|
 | `stofn` | the standards shims (`fsio`, `proc`), `shell_env`, the wire error helpers, `Origin` and `HoldSource`, `Caller` and `peer_allowed`, a socket peer's process (`peer`), a socket only its owner may connect to (`socket`), a checkout's git folders (`gitdirs`), the running executable's path (`exe`), a debug session's port blocks (`ports`), the archive unpacker (`unpack`), what a caller may see and ask by class (`shape`); nothing that needs a clock | `annall`, `draugr`, `eitri`, `runstav`, `saman`, `stig`, `villa` |
 | `verk` | the coordination tools on `mimir` (the 16 tools, the `work` and `memory` facades, the memory and research ops, the tool lists per tier, the `Hub` port the hub implements); it owns no store: every write goes through `norn`'s writers, and who calls is `norn::identity::Identity`. No crate on the runner side depends on it (`[[layer]]`), so a change in a tool rebuilds only the tools' users | `draugr`, `eitri`, `mimir`, `norn`, `runstav`, `saman`, `schemars`, `stig`, `stund`, `urdr`, `villa`, `vordr` |
 | `eykt` | the clock (virtual in a test build, one per process; every crate reaches it as `eykt::clock`), the stall watchdog, stage timestamps, the ordered disk writer (`disk`), the step snapshots (`snapshot`); the project of a folder is `norn::project::folder`, beside its door | `eitri`, `gleipnir`, `saman`, `stofn`, `stund`, `urdr`, `villa` |
 | `vitni` | the hub's log (`log`: JSON lines, the stderr layer, `rfc3339`, `parse_rfc3339`), `runtime.db` (`runtime_db`: its schema as data and its opener) and the key-value calls on it (`kv`: `kv_get`, `kv_set`, `kv_del`), and the writer of work.db (`coord`: `Writer`, what a write wakes, `Signals`, the `tx` row of a write, `tx_meta`, and a writer's error as a method answers it, `fail`; the hub reaches it as `coord`, whose broadcaster and housekeeping stay in `ratatoskr`) | `eitri`, `eykt`, `mimir`, `norn`, `runstav`, `saman`, `stofn`, `tokio`, `urdr`, `villa` |
-| `hattr` | the settings the hub reads itself (`settings.toml` and the shipped defaults as data, the runtime settings, their checks and fallbacks, the per-scope overrides, the container caps, an agent profile by name and its gateway chain) | `eitri`, `eykt`, `hrafn`, `norn`, `runstav`, `saman`, `sleipnir`, `stofn`, `urdr`, `villa`, `vitni` |
+| `hattr` | the settings the hub reads itself (`settings.toml` and the shipped defaults as data, the runtime settings, their checks and fallbacks, the per-scope overrides, the container caps, an agent profile by name and its gateway chain) and the base of the hub's connections (`host`) | `eitri`, `eykt`, `hrafn`, `norn`, `runstav`, `saman`, `sleipnir`, `stofn`, `straumr`, `urdr`, `villa`, `vitni` |
 | `kall` | the hub's call to the editors: a client's outbox (`conn::Outbox` and its pure core), the editors the agents' settings tools ask (`settings::agents::Editors`), where an event goes (`debug::{Sink, Delivery}`), `event_line`, and what the agents' entries look like on the wire to an editor (`agents::{wire, markdown, tool_output, attention}`) | `eykt`, `runstav`, `saman`, `stofn`, `villa` |
 | `safn` | the Extensions view's catalog: the sources, the cache, the ranking, the language packs and the installed plugins as rows (`extensions` less its methods) | `runstav`, `skald`, `villa` |
 | `spegill` | recording a run and replaying one (`DRGNX_RECORD`, `DRGNX_REPLAY`: the gateway's tap, the agents' line taps, the MCP calls, the worktree's changes; the replayer and the provider substitution); the hub passes in its build's commit; `recording_cli` stays in `ratatoskr` | `bifrost`, `draugr`, `eykt`, `hattr`, `hermod`, `mimir`, `runstav`, `saman`, `stofn`, `stund`, `villa`, `vitni` |

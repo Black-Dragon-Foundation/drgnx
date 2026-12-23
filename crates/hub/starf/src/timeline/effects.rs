@@ -180,7 +180,7 @@ async fn jobs(front: &dyn Host, sid: &str) -> Vec<String> {
         .jobs()
         .places(sid)
         .into_iter()
-        .map(|(id, at)| format!("{id} ({at})"))
+        .map(|p| format!("{} ({})", p.id, p.at))
         .collect()
 }
 
