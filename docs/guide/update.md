@@ -154,6 +154,13 @@ The steps, in order:
 - **One owner while an update runs.** See step 1: the update lock and its gate are what `ensure` waits on; the update
   keeps no other flag.
 
+## Jobs on battery after this update
+
+Jobs now run on battery by default, on this machine and on each runner. Before, a `shared` machine waited for mains
+power. Who wants the pause switches it on once after the update: `ratatoskr runner switch --battery-ok off` for this
+machine, `ratatoskr runner profile NAME --battery-ok off` for a runner. The old setting does not move: its "off" was the
+default, so it does not say what you chose. After `update --back`, the older hub pauses this machine on battery again.
+
 ## Your agents after an update
 
 An agent CLI starts its MCP servers once and keeps them. After step 6 the hub of the new build runs, and the servers

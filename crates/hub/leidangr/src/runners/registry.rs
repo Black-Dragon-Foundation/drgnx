@@ -184,6 +184,11 @@ pub struct Record {
     /// paused. The queue holds a copy, written in the turn that writes this ([`Registry::pause`]).
     #[serde(default)]
     pub paused: Option<Paused>,
+    /// The user's battery pause (`--battery-ok off`): no job starts there on battery. Off unless the user sets it. The
+    /// queue holds a copy, written in the turn that writes this. A record of an older hub says `local.battery_ok`, whose
+    /// off was the default and no choice: it is not read.
+    #[serde(default)]
+    pub battery_pause: bool,
     /// This machine's switches (`runner switch`): only the record of `local` has others than the defaults.
     #[serde(default)]
     pub local: LocalSwitches,
@@ -1221,6 +1226,7 @@ impl Registry {
                 .map(|k| format!("{} {}", k.algo, super::cloud::b64(&k.blob)))
                 .collect(),
             paused: None,
+            battery_pause: false,
             local: LocalSwitches::default(),
         };
         let probe = self.probe_serve(&rec).await?;
@@ -1716,6 +1722,7 @@ impl Registry {
         rec.io_pct = io_pct;
         rec.island = island;
         rec.accept = p.accept.unwrap_or(rec.accept);
+        rec.battery_pause = p.battery_ok.map_or(rec.battery_pause, |ok| !ok);
         self.cfg.store.put(&rec).await.map_err(failed)?;
         // the setting is written once the record is kept (a write that fails puts the old record back), before the start
         // that reads it
@@ -1738,6 +1745,13 @@ impl Registry {
             .set_machine(&rec.name, forseti_role(rec.role))
             .await
             .map_err(owner)?;
+        if rec.battery_pause != old.battery_pause {
+            self.cfg
+                .queue
+                .set_battery_pause(&rec.name, rec.battery_pause)
+                .await
+                .map_err(owner)?;
+        }
         if relink {
             self.connect(&rec).await?;
         }

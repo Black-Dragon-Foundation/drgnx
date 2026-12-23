@@ -907,7 +907,7 @@ impl Queue {
     }
 
     /// Whether this machine can take a job now: its jobs are on, its own runner (if it has one) is `Ready`, and it is
-    /// not on battery unless the user allowed that (`runner switch --battery-ok on`). Send mode `heavy` keeps a light
+    /// not on battery with the user's pause (`runner switch --battery-ok off`). Send mode `heavy` keeps a light
     /// job here only while this holds ([`SendMode::forseti`]); the same facts are read at every try, never kept.
     pub(super) fn local_takes_jobs(&self, st: &Core) -> bool {
         if !self.local.jobs_on() {
@@ -934,7 +934,7 @@ impl Queue {
         }
         // a plan that adds a copy of an input to this machine must first pass the check the job itself passes (batch 10,
         // item 3b): a job placed here holds for its inputs, and a copy of an image takes minutes of two machines. On battery
-        // without `--battery-ok`, or a heavy job on the light-only machine, the job is never placed here; a forced job
+        // with `--battery-ok off`, or a heavy job on the light-only machine, the job is never placed here; a forced job
         // passes the battery only.
         let on_battery = st
             .runners

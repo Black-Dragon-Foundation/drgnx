@@ -129,7 +129,7 @@ impl Ctx {
     }
 
     /// The limits and the ceiling for ROLE under SIZING, read from the machine: the platform's limits for the role, the
-    /// reserves, the IO limit, and what a light runner's hub switches set (they stay over a change of role).
+    /// reserves, the IO limit, and what the hub's switches set (they stay over a change of role).
     pub(super) fn limits_for(
         &self,
         b: &saman::Blocking,
@@ -141,10 +141,8 @@ impl Ctx {
             base = base.light_runner();
         }
         let mut next = self.cfg.limits(base, sizing)?;
-        if self.cfg.light {
-            next.no_jobs_on_battery = self.limits.no_jobs_on_battery;
-            next.heavy_until = self.limits.heavy_until;
-        }
+        next.no_jobs_on_battery = self.limits.no_jobs_on_battery;
+        next.heavy_until = self.limits.heavy_until;
         let ceiling = match self.platform.machine(b, now_s(), &next) {
             Ok(m) => ceiling_of(&next, sizing, m.mem_total_mib),
             Err(_) => 0,

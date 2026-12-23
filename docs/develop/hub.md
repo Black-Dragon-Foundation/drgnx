@@ -5200,7 +5200,8 @@ A supervisor restarts the thread when `run_on` returns (after `Redial::delay(n)`
 `Hooks.platform` (the machine's own, `platform::native`; a test's, `exec::fake_platform(&[features])`). Its probe
 `features` are what this machine has: whether it has podman is read from them (`Queue::local_podman`, none until the
 probe is `Ready`, then a wait as `Transient`), never from a probe of the hub's own. The switches (`battery_ok`,
-`heavy_until`) are sent as a `rules` frame at its `hello` and on each change. The per-job ceiling is no switch: it is the
+`heavy_until`) are sent as a `rules` frame at its `hello` and on each change; another machine's runner gets the same frame
+with its own `battery_ok`. The per-job ceiling is no switch: it is the
 machine's `jobs.sizing` key `max-job-mib`, which only `serve` reads (allocator design 5.8.7).
 
 **Which jobs may be placed where** (`queue/place.rs`): a job of an in-place kind (a session's, a sealed one, a keyed
@@ -5301,7 +5302,7 @@ default on) is the pause of the runner `local` (`runners/pause`, "Runners: the r
 every job first with `WaitReason::PausedByUser` and `Class::NeedsUser("ratatoskr runner resume local")`, no input is
 built or copied here (`cost_on`'s machines, `make_inputs`'s held jobs), and a job whose only other refusals are not
 transient waits with no deadline (`Why::awaits_switch`). The one store of the three switches (`jobs`, `battery-ok`,
-`heavy-until`) is this machine's registry record (`Record::paused` and `Record::local`, the name `local`),
+`heavy-until`) is this machine's registry record (`Record::paused`, `Record::battery_pause` and `Record::local`, the name `local`),
 written only by `Registry::switch` and `Registry::pause` through `Store::put` in a registry turn; then the queue gets
 its copy (`Queue::switches`, `Queue::set_paused`), and the local runner's atomics are that copy, which admission reads.
 At the hub's start the record is read before the queue opens (`Hooks::local`, `registry::seed_local`), so a paused
@@ -5323,7 +5324,7 @@ lists holders. Wire: `runners/graph`, `runners/why`, `runners/uses`. Gaps: the l
 the queue knows them (a lease from a wait's text), and `evicts` edges are not filled yet.
 
 Tests: `runners::waits::`, `runners::graph::`, `runners::local::a_setting_change_reaches_jobs_already_waiting`,
-`forseti::admit::{battery_ok_…, heavy_until_expires, a_grant_over_the_ceiling_is_clamped}`,
+`forseti::admit::{a_run_on_battery_is_flagged, heavy_until_expires, a_grant_over_the_ceiling_is_clamped}`,
 `forseti::place::why_names_the_missing_device_per_runner`, `jobs_cli::tests` (golden frames) [D];
 `test/conformance/runners/graph-why-names-the-blocker.jsonl`, `runners/switch-is-user-only.jsonl` [B].
 
@@ -5720,8 +5721,12 @@ graph's own door is shut to every other class (`write::runners::an_agent_write_o
 seam: `UrdrStore` in the hub, `MemStore` in tests.
 
 The record is the one store of every runner fact the user sets (`registry/pause.rs`). The hub's own machine has a record
-too, the name `local` (`Record::local`: `battery_ok`, `heavy_until`, and its per-project features in
-`enabled`); it has no host and is never linked, so `Registry::runners` lists the store without it. `Record::paused`
+too, the name `local` (`Record::local`: `heavy_until`; its per-project features are in
+`enabled`); it has no host and is never linked, so `Registry::runners` lists the store without it.
+`Record::battery_pause` is the user's battery pause of a runner, off by default (`runners/switch` for `local`,
+`runners/set` for another; the queue's copy is `LocalRunner`'s `battery_ok` or a name in `Core::battery_paused`, and the
+runner hears it in a `rules` frame). A record of an older hub has `local.battery_ok`, whose off was the default: nobody
+reads it (`only_a_pause_that_the_user_sets_stops_this_machines_jobs_on_battery`). `Record::paused`
 (`Paused { by, at }`) is the user's pause: `runners/pause` and `runners/resume` (`Registry::pause`, `Registry::resume`;
 the matrix row `runner.switch`) write it through `Store::put` in a registry turn, and then give the queue its
 write-through copy (`Queue::set_paused`: a name in `Core::paused`, or `LocalRunner::jobs_on` for `local`). A second

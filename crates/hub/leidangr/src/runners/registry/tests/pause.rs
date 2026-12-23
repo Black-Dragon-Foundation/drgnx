@@ -57,7 +57,7 @@ fn this_machines_switches_are_kept_in_its_record_and_seed_a_new_hub() {
                 .switch(
                     SwitchParams {
                         jobs: Some(false),
-                        battery_ok: Some(true),
+                        battery_ok: Some(false),
                         heavy_for_min: Some(90),
                     },
                     "user",
@@ -65,10 +65,10 @@ fn this_machines_switches_are_kept_in_its_record_and_seed_a_new_hub() {
                 )
                 .await
                 .unwrap();
-            assert!(!s.jobs && s.battery_ok, "{s:?}");
+            assert!(!s.jobs && !s.battery_ok, "{s:?}");
             let local = record_of(&r, LOCAL).await.expect("a record for local");
             assert_eq!(local.paused.as_ref().map(|p| p.by.as_str()), Some("user"));
-            assert!(local.local.battery_ok);
+            assert!(local.battery_pause, "{local:?}");
             assert_eq!(local.local.heavy_until, Some(NOW + 90 * 60));
             let names: Vec<String> = r
                 .reg
@@ -85,7 +85,7 @@ fn this_machines_switches_are_kept_in_its_record_and_seed_a_new_hub() {
             assert!(!fresh.jobs_on(), "paused after the restart");
             assert_eq!(
                 fresh.switches(),
-                (true, Some(NOW + 90 * 60)),
+                (false, Some(NOW + 90 * 60)),
                 "as set, after the restart"
             );
             let row = r.reg.resume(LOCAL).await.unwrap();
@@ -107,6 +107,94 @@ fn this_machines_switches_are_kept_in_its_record_and_seed_a_new_hub() {
             let defaults = LocalRunner::new(b, Admission::Fixed(1), dir.path());
             seed_local(None, &defaults);
             assert!(defaults.jobs_on(), "no record: the defaults");
+        })
+    })
+    .unwrap();
+}
+
+// [D] the rig (the user, 2026-12-23: jobs run on battery unless the pause is switched on): the record of an older hub
+// never pauses, as its off was the default and no choice; the pause that the user sets now stays off in a new hub, after
+// an update too, until the user takes it back
+#[test]
+fn only_a_pause_that_the_user_sets_stops_this_machines_jobs_on_battery() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b).await;
+            let dir = tempfile::tempdir().unwrap();
+            // what a hub that starts over REC does with a job on battery
+            let runs_on_battery = |rec: Option<&Record>| {
+                let local = LocalRunner::new(b, Admission::Fixed(1), dir.path());
+                seed_local(rec, &local);
+                local.switches().0
+            };
+            assert!(runs_on_battery(None), "no record");
+            let battery = |on: bool| SwitchParams {
+                battery_ok: Some(on),
+                ..SwitchParams::default()
+            };
+            r.reg.switch(battery(true), "user", NOW).await.unwrap();
+            let kept = record_of(&r, LOCAL).await.unwrap();
+            assert!(runs_on_battery(Some(&kept)), "switched on");
+            for old in [true, false] {
+                let mut json = serde_json::to_value(&kept).unwrap();
+                json.as_object_mut().unwrap().remove("battery_pause");
+                json["local"] = serde_json::json!({"battery_ok": old, "heavy_until": null});
+                let rec: Record = serde_json::from_value(json).unwrap();
+                assert!(runs_on_battery(Some(&rec)), "an older hub's {old}");
+            }
+            r.reg.switch(battery(false), "user", NOW).await.unwrap();
+            let kept = record_of(&r, LOCAL).await.unwrap();
+            assert!(!runs_on_battery(Some(&kept)), "the pause stays");
+            // another switch leaves it
+            r.reg
+                .switch(
+                    SwitchParams {
+                        heavy_for_min: Some(5),
+                        ..SwitchParams::default()
+                    },
+                    "user",
+                    NOW,
+                )
+                .await
+                .unwrap();
+            let kept = record_of(&r, LOCAL).await.unwrap();
+            assert!(!runs_on_battery(Some(&kept)), "and over another switch");
+        })
+    })
+    .unwrap();
+}
+
+// [D] the rig: `runner profile r1 --battery-ok off` keeps the pause in r1's record and gives it to the queue; another
+// change of the profile leaves it, a hub's start gives it to the queue again, and `on` takes it away
+#[test]
+fn a_runners_battery_pause_is_kept_in_its_record_and_seeds_the_queue() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b).await;
+            r.reg.connect(&r.rec).await.unwrap();
+            until_ready(&r.q).await;
+            let set =
+                |v: serde_json::Value| -> wire::SetParams { serde_json::from_value(v).unwrap() };
+            assert!(!r.q.battery_paused_on_owner("r1"), "the default");
+            r.reg
+                .set(set(serde_json::json!({"name": "r1", "battery_ok": false})))
+                .await
+                .unwrap();
+            r.reg
+                .set(set(serde_json::json!({"name": "r1", "accept": "all"})))
+                .await
+                .unwrap();
+            assert!(record_of(&r, "r1").await.unwrap().battery_pause);
+            assert!(r.q.battery_paused_on_owner("r1"));
+            r.q.set_battery_pause_on_owner("r1", false);
+            r.reg.seed_queue("r1").await.unwrap();
+            assert!(r.q.battery_paused_on_owner("r1"), "a hub's start");
+            r.reg
+                .set(set(serde_json::json!({"name": "r1", "battery_ok": true})))
+                .await
+                .unwrap();
+            assert!(!record_of(&r, "r1").await.unwrap().battery_pause);
+            assert!(!r.q.battery_paused_on_owner("r1"));
         })
     })
     .unwrap();

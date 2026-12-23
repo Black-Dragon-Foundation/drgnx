@@ -162,6 +162,10 @@ pub struct SetParams {
     /// The IO gate's limit, percent (`--io-pct`, 1 to 100); a change reconnects the runner, so it applies at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub io_pct: Option<u64>,
+    /// Jobs may start there on battery (`--battery-ok on|off`; true is the default); false pauses them until mains power.
+    /// It goes to the linked runner in a `rules` frame, so it applies at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery_ok: Option<bool>,
 }
 
 /// `runners/feature`'s params: an opt-in container feature (`sandbox`, `udmabuf`, `render`, `kvm`) switched on or off
@@ -1553,7 +1557,7 @@ pub struct RunnerUses {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SwitchParams {
-    /// Jobs may start on battery (their runs are flagged); false is the product default, pause.
+    /// Jobs may start on battery (their runs are flagged); true is the product default, false pauses them until mains power.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub battery_ok: Option<bool>,
     /// The laptop-only mode: heavy jobs may run here for this many minutes (at most 1440); 0 ends it now.

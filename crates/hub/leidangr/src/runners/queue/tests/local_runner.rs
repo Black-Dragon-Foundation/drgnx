@@ -129,9 +129,10 @@ fn the_laptops_switches_reach_its_runner_as_rules() {
             let first = heard_of(&q, LOCAL, &mut heard, 1, "rules").await;
             assert_eq!(first.len(), 1, "{first:?}");
             assert!(first[0]["heavy_until"].is_null(), "{first:?}");
+            assert_eq!(first[0]["battery_ok"], true, "the default: {first:?}");
             q.switches_on_owner(
                 SwitchParams {
-                    battery_ok: Some(true),
+                    battery_ok: Some(false),
                     heavy_for_min: Some(30),
                     ..SwitchParams::default()
                 },
@@ -139,7 +140,7 @@ fn the_laptops_switches_reach_its_runner_as_rules() {
             );
             let then = heard_of(&q, LOCAL, &mut heard, 2, "rules").await;
             assert_eq!(then.len(), 1, "{then:?}");
-            assert_eq!(then[0]["battery_ok"], true, "{then:?}");
+            assert_eq!(then[0]["battery_ok"], false, "{then:?}");
             assert_eq!(then[0]["heavy_until"], 100 + 30 * 60, "{then:?}");
             assert!(
                 then[0].get("max_job_mib").is_none(),
@@ -151,6 +152,41 @@ fn the_laptops_switches_reach_its_runner_as_rules() {
                 heard_of(&q, LOCAL, &mut heard, 3, "rules").await.is_empty(),
                 "a read sent rules"
             );
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (the user, 2026-12-23): another machine's runner hears its battery pause in a `rules` frame too: at its hello,
+// at every change, and at the hello of its next link; the laptop-only mode is this machine's and is never in it
+#[test]
+fn a_runners_battery_pause_reaches_it_as_rules() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, false);
+            let (mut heard, _answer) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            let rules = heard_of(&q, "r1", &mut heard, 1, "rules").await;
+            assert_eq!(rules.len(), 1, "{rules:?}");
+            assert_eq!(rules[0]["battery_ok"], true, "the default: {rules:?}");
+            q.set_battery_pause_on_owner("r1", true);
+            let rules = heard_of(&q, "r1", &mut heard, 2, "rules").await;
+            assert_eq!(rules.len(), 1, "{rules:?}");
+            assert_eq!(rules[0]["battery_ok"], false, "{rules:?}");
+            // this machine's switches are not for it
+            q.switches_on_owner(
+                SwitchParams {
+                    heavy_for_min: Some(30),
+                    ..SwitchParams::default()
+                },
+                100,
+            );
+            hello(&q, "r1", true, 101);
+            let rules = heard_of(&q, "r1", &mut heard, 3, "rules").await;
+            assert_eq!(rules.len(), 1, "{rules:?}");
+            assert_eq!(rules[0]["battery_ok"], false, "{rules:?}");
+            assert!(rules[0]["heavy_until"].is_null(), "{rules:?}");
         })
     })
     .unwrap();

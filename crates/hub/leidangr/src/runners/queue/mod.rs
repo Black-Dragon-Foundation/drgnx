@@ -2205,6 +2205,19 @@ impl Queue {
         }
     }
 
+    /// Runner NAME takes no job on battery (ON), or does: its `serve` hears it at once.
+    pub(super) fn set_battery_pause_in(&self, st: &mut Core, name: &str, on: bool) {
+        if name == LOCAL {
+            self.local.set_battery_ok(!on);
+        } else if on {
+            st.battery_paused.insert(name.to_string());
+        } else {
+            st.battery_paused.remove(name);
+        }
+        self.send_rules(st, name);
+        st.ask_place();
+    }
+
     /// Whether runner NAME is paused ([`Self::set_paused_in`]).
     pub(super) fn paused_in(&self, st: &Core, name: &str) -> bool {
         if name == LOCAL {
@@ -2450,6 +2463,7 @@ impl Queue {
         st.runners.remove(name);
         // its record goes with it: a runner added again by the name is not paused
         st.paused.remove(name);
+        st.battery_paused.remove(name);
         // its copies are gone with it; a copy from or to it ends
         let now = crate::clock::wall_secs() as u64;
         self.copies_removed(b, st, name, now);

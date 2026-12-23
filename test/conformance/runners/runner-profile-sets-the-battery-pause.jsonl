@@ -1,0 +1,11 @@
+{"scenario": "runners/runner-profile-sets-the-battery-pause", "requires": ["v1", "test-hooks"], "doc": "[B] Jobs run on battery on every runner unless the user sets its pause. The hub says it to the runner in a `rules` frame after each `hello-ok`: `battery_ok` true by default. `runners/set` with `battery_ok` false changes it at once, in one more `rules` frame on the same link; `heavy_until` is only for the hub's own machine and stays absent or null."}
+{"do": "root"}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "shared", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 32768, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "version": "$capture:proto", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": [], "ceiling_mib": 26112}}
+{"do": "expect", "conn": "r1", "json": {"t": "rules", "battery_ok": true}, "within_ms": 10000}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/set", "params": {"name": "r1", "battery_ok": false}}, "expect": {"id": 1, "result": {"name": "r1"}}, "within_ms": 10000}
+{"do": "expect", "conn": "r1", "json": {"t": "rules", "battery_ok": false}, "within_ms": 10000}
