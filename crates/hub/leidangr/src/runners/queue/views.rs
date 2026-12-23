@@ -865,7 +865,7 @@ impl Queue {
             let machine = q.phase.site().map(|s| s.name().to_string());
             let text = match (&machine, needs.first()) {
                 (None, Some(n)) => format!("waits for job {n}"),
-                (None, None) => waits(&q.phase),
+                (None, None) => Self::wait_words(st, &q),
                 (Some(m), _) => format!("runs on {m}"),
             };
             let joined = q
