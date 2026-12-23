@@ -327,6 +327,8 @@ pub enum Wait {
     /// holds it even for `index now`. It ends when the thread's reading moves, or when the reading is older than
     /// [`urdr::pressure::STALE`].
     StoreSlow(urdr::pressure::PressureWhy),
+    /// The user bypasses a problem of the deny-list ([`norn::deny::SharedDeny::bypass`]).
+    DenyList,
     /// No source answers its probe (none set up, or none that answers now); the engine's reason when it has one.
     NoSource(Option<String>),
 }
@@ -1505,6 +1507,12 @@ impl Inner {
     /// holds to the last list that had none, until the hub ends the project.
     fn allowed_at(&self, b: &saman::Blocking, root: &Path, rel: &str) -> bool {
         self.deny.last_whole().check(b, &root.join(rel)) == Verdict::Allowed
+    }
+
+    /// Whether the user bypasses a problem of the deny-list. Nothing gets a vector then: a text that the right list denies
+    /// would have been given to an engine, and that cannot be taken back.
+    fn deny_bypassed(&self) -> bool {
+        self.deny.last_whole().bypassed().is_some()
     }
 
     /// The file list (blocking: git and a read of every file).

@@ -7,9 +7,13 @@
 //!   (the open takes out what the list names now); a project that it does not touch stays open.
 //! - **A file with a problem** ([`stopped`]). Nobody knows all that the user keeps out, so each question is an error that
 //!   names the file and the problem, and every project ends: nothing is indexed, and nothing leaves an index either.
+//! - **The user's bypass** ([`Hub::bypass_deny`]). The user lets the search go on past the problem that they saw, with what
+//!   can still be known of the list. Each answer that shows files says it ([`Told`]), nothing gets a vector and no pack is
+//!   written. The bypass ends with the problem, and then each project opens again, so what the right list names goes out.
 
 use super::{Hub, Open, error};
-use norn::deny::{Broken, DenyList};
+use norn::deny::{Broken, DenyList, DenyState, Holds};
+use runstav::methods::search as w;
 use runstav::wire::{Error, ErrorCode};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,12 +21,46 @@ use std::sync::Arc;
 /// How often a question is asked while the list moves under it.
 const ASKS: usize = 3;
 
-/// ASK's answer under one list: NOW gives the list in force, before and after each try. A list that moves at every try is
-/// an error, never an answer of the list before.
+/// An answer that shows the user's files, and so says that the user bypasses a problem of the deny-list.
+pub(super) trait Told {
+    fn tell(&mut self, notice: String);
+}
+
+macro_rules! told {
+    ($($answer:ident)*) => {
+        $(impl Told for w::$answer {
+            fn tell(&mut self, notice: String) {
+                self.notice = Some(notice);
+            }
+        })*
+    };
+}
+
+told! { SymbolAt SymbolsAnswer OutlineAnswer WhyAnswer MapAnswer UsagesAnswer CommitsAnswer CommitAnswer FilesAnswer }
+
+impl Told for w::QueryAnswer {
+    fn tell(&mut self, notice: String) {
+        self.notices.push(w::QueryNotice {
+            kind: "deny-list".into(),
+            detail: notice,
+        });
+    }
+}
+
+/// What an answer under LIST says when the user bypasses a problem of the file.
+fn notice(list: &DenyList) -> Option<String> {
+    let (why, _) = list.bypassed()?;
+    Some(format!(
+        "the user bypasses a problem of the deny-list ({why}): this can show a file that the user keeps out"
+    ))
+}
+
+/// ASK's answer under one list, and that list: NOW gives the list in force, before and after each try. A list that moves at
+/// every try is an error, never an answer of the list before.
 async fn steady<T, L, F>(
     now: impl Fn() -> Result<Arc<L>, Error>,
     ask: impl Fn() -> F,
-) -> Result<T, Error>
+) -> Result<(T, Arc<L>), Error>
 where
     F: Future<Output = Result<T, Error>>,
 {
@@ -31,7 +69,7 @@ where
         // an error is asked again too: a project that the list closed under the question answers one
         let answer = ask().await;
         if Arc::ptr_eq(&list, &now()?) {
-            return answer;
+            return answer.map(|a| (a, list));
         }
     }
     Err(error(
@@ -47,10 +85,30 @@ pub(super) fn stopped(why: &Broken) -> Error {
         ErrorCode::NotAllowed,
         format!(
             "the search is stopped: {why}. Nobody knows which files you keep out, so no file is shown or indexed. Repair \
-             the file: the search then works again by itself"
+             the file: the search then works again by itself. Until then, only you can let it go on: `ratatoskr search \
+             bypass-deny`"
         ),
         None,
     )
+}
+
+/// STATE on the wire.
+fn wire_state(state: &DenyState) -> w::DenyListStatus {
+    let (state, of) = match state {
+        DenyState::InForce => (w::DenyListState::InForce, None),
+        DenyState::Stopped(why, holds) => (w::DenyListState::Stopped, Some((why, holds))),
+        DenyState::Bypassed(why, holds) => (w::DenyListState::Bypassed, Some((why, holds))),
+    };
+    w::DenyListStatus {
+        state,
+        problem: of.map(|(why, _)| why.to_string()),
+        mark: of.map(|(why, _)| why.mark().to_owned()),
+        holds: of.map(|(_, holds)| match holds {
+            Holds::GoodEntries => w::DenyListHolds::GoodEntries,
+            Holds::LastWhole => w::DenyListHolds::LastWhole,
+            Holds::BuiltIns => w::DenyListHolds::BuiltIns,
+        }),
+    }
 }
 
 impl Hub {
@@ -65,18 +123,65 @@ impl Hub {
     where
         F: Future<Output = Result<T, Error>>,
     {
-        steady(|| self.deny(), ask).await
+        Ok(steady(|| self.deny(), ask).await?.0)
+    }
+
+    /// [`Hub::steady`] for an answer that shows files: during a bypass it says so.
+    pub(super) async fn told<T, F>(&self, ask: impl Fn() -> F) -> Result<T, Error>
+    where
+        T: Told,
+        F: Future<Output = Result<T, Error>>,
+    {
+        let (mut answer, list) = steady(|| self.deny(), ask).await?;
+        if let Some(notice) = notice(&list) {
+            answer.tell(notice);
+        }
+        Ok(answer)
+    }
+
+    /// `search/bypass-deny`: starts or ends the user's bypass, and says what is so then. A mark of a problem that the file no
+    /// longer has starts nothing, and the answer is the problem of now.
+    pub(super) fn bypass_deny(&self, p: &w::BypassDenyParams) -> Result<w::DenyListStatus, Error> {
+        let deny = &self.dirs()?.deny;
+        match (&p.accept, p.off == Some(true)) {
+            (Some(_), true) => {
+                return Err(error(
+                    ErrorCode::InvalidParams,
+                    "accept or off, not both",
+                    Some("off"),
+                ));
+            }
+            (Some(mark), false) => {
+                if deny.bypass(mark) {
+                    tracing::warn!("search: the user bypasses a problem of the deny-list");
+                }
+            }
+            (None, true) => deny.end_bypass(),
+            (None, false) => {}
+        }
+        Ok(wire_state(&deny.state()))
+    }
+
+    /// `status.deny_list`: none while the user's file is right (and before the hub has its folders).
+    pub fn deny_status(&self) -> Option<w::DenyListStatus> {
+        let state = self.dirs().ok()?.deny.state();
+        (state != DenyState::InForce).then(|| wire_state(&state))
     }
 
     /// An error that names the deny-list when it keeps PATH out: the file is not read for anybody. FIELD is the parameter
-    /// that named it.
-    pub(crate) async fn refuse_denied(&self, path: PathBuf, field: &str) -> Result<(), Error> {
+    /// that named it. Else what the answer about the file says of a bypass.
+    pub(crate) async fn refuse_denied(
+        &self,
+        path: PathBuf,
+        field: &str,
+    ) -> Result<Option<String>, Error> {
         let list = self.deny()?;
+        let notice = notice(&list);
         let why = crate::clock::blocking(move |b| list.refusal(b, &path))
             .await
             .map_err(super::internal)?;
         match why {
-            None => Ok(()),
+            None => Ok(notice),
             Some(why) => Err(error(
                 ErrorCode::NotAllowed,
                 format!("the file is on the deny-list ({why}): its text is not shown"),
@@ -189,7 +294,7 @@ mod tests {
                 async move { Ok(under) }
             },
         ));
-        (answer, asks.get())
+        (answer.map(|(under, _)| under), asks.get())
     }
 
     /// Pattern D. An answer that was on its way when the list changed is not given: the question is asked again under the

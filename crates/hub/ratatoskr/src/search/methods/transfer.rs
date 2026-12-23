@@ -29,6 +29,13 @@ impl Hub {
         }
         let root = PathBuf::from(p.root.as_str());
         let list = self.deny()?;
+        if list.bypassed().is_some() {
+            return Err(error(
+                ErrorCode::NotAllowed,
+                "no pack is written while you bypass a problem of the deny-list: it can hold a file that you keep out",
+                None,
+            ));
+        }
         let (project, of) = self.view_of(front, &root, false).await?;
         let scope = if all {
             hrafn::ExportScope::AllTrees

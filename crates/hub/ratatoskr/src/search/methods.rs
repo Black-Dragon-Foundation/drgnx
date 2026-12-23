@@ -1227,7 +1227,7 @@ impl Hub {
     /// alone. Every answer carries the epoch it was read at, and is complete only when its exact group is the view's
     /// whole answer (a seeding worktree's is not).
     pub async fn query(&self, front: &Front, q: &w::QueryParams) -> Result<w::QueryAnswer, Error> {
-        self.steady(|| self.query_once(front, q)).await
+        self.told(|| self.query_once(front, q)).await
     }
 
     async fn query_once(&self, front: &Front, q: &w::QueryParams) -> Result<w::QueryAnswer, Error> {
@@ -1760,6 +1760,7 @@ impl Hub {
                 symbols: g.symbols,
                 by_name: None,
                 fresh,
+                notice: None,
             });
         }
         Ok(w::SymbolsAnswer {
@@ -1767,6 +1768,7 @@ impl Hub {
             symbols: groups.iter().flat_map(|g| g.symbols.clone()).collect(),
             by_name: Some(groups),
             fresh,
+            notice: None,
         })
     }
 
@@ -1793,6 +1795,7 @@ impl Hub {
                 })
                 .collect(),
             fresh: self.fresh(&p, &of, &live).await?,
+            notice: None,
         })
     }
 
@@ -1841,6 +1844,7 @@ impl Hub {
                 List::Default => w::WhyList::Default,
             },
             rule: d.rule,
+            notice: None,
         })
     }
 
@@ -1904,6 +1908,7 @@ impl Hub {
             files_total: m.files_total as u32,
             // the map is the index's ranking: the owed files are the lag it says, none of them closed
             fresh: self.fresh(&p, &of, &hrafn::live::Live::default()).await?,
+            notice: None,
         })
     }
 
@@ -2002,6 +2007,7 @@ impl Hub {
                 by_name: None,
                 fresh,
                 next,
+                notice: None,
             });
         }
         // each group holds its own `defined` and `usages`: a flat copy of them all would be a list with no page
@@ -2011,6 +2017,7 @@ impl Hub {
             by_name: Some(groups),
             fresh,
             next: None,
+            notice: None,
         })
     }
 
@@ -2165,6 +2172,7 @@ impl Hub {
                 missing: st.missing,
                 waiting: st.waiting,
             },
+            notice: None,
         })
     }
 
@@ -2204,6 +2212,7 @@ impl Hub {
                 })
                 .collect(),
             hunks: c.hunks.into_iter().map(wire_hunk).collect(),
+            notice: None,
         })
     }
 
@@ -2577,6 +2586,7 @@ fn tier2_name(t: &Tier2) -> &'static str {
         Tier2::Waiting(Wait::Load) => "load",
         Tier2::Waiting(Wait::DiskFloor) => "disk-floor",
         Tier2::Waiting(Wait::StoreSlow(_)) => "store-slow",
+        Tier2::Waiting(Wait::DenyList) => "deny-list",
         Tier2::Waiting(Wait::NoSource(_)) => "no-source",
         Tier2::Failed { .. } => "failed",
     }
@@ -2631,7 +2641,7 @@ async fn symbol_at(
     })
     .await
     .unwrap_or(None);
-    Ok(w::SymbolAt { name })
+    Ok(w::SymbolAt { name, notice: None })
 }
 
 /// The paths `search/files` answers when the call does not say, and the most it answers.
@@ -2696,6 +2706,7 @@ async fn files(
                 // a link to a denied file is near no entry by its own name
                 .filter(|name| deny.refusal(b, &real.join(name)).is_none())
                 .collect(),
+            notice: None,
         })
     })
     .await
@@ -2802,11 +2813,15 @@ pub async fn serve(
 pub(crate) async fn answer(front: &Front, p: Params) -> Result<Result<Value, Error>, Box<Params>> {
     use crate::agent_core::arm;
     let hub = &front.search;
-    /// A question: its answer is of one deny-list.
+    /// A question: its answer is of one deny-list, and an answer that shows files (`ask!`) says when the user bypasses a
+    /// problem of the list.
     macro_rules! ask {
         ($a:ident => $ask:expr) => {
+            ask!(told, $a => $ask)
+        };
+        ($door:ident, $a:ident => $ask:expr) => {
             arm!(
-                hub.steady(|| {
+                hub.$door(|| {
                     let $a = $a.clone();
                     $ask
                 })
@@ -2817,8 +2832,8 @@ pub(crate) async fn answer(front: &Front, p: Params) -> Result<Result<Value, Err
     }
     Ok(match p {
         Params::SearchQuery(q) => arm!(hub.query(front, &q).await.map(|a| json!(a))),
-        // its lag names files
-        Params::SearchStatus(r) => ask!(r => async move {
+        // its lag names files; its state says the bypass
+        Params::SearchStatus(r) => ask!(steady, r => async move {
             hub.status(front, Path::new(r.root.as_str())).await
         }),
         Params::SearchIndex(i) => arm!(hub.index(front, i).await.map(|s| json!(s))),
@@ -2884,7 +2899,7 @@ pub(crate) async fn answer(front: &Front, p: Params) -> Result<Result<Value, Err
         }),
         Params::SearchScopeBases(r) => arm!(hub.scope_bases(&r).await.map(|b| json!(b))),
         Params::SearchFiles(p) => ask!(p => async move { files(hub.deny()?, p).await }),
-        Params::SearchExport(p) => ask!(p => hub.export(front, p)),
+        Params::SearchExport(p) => ask!(steady, p => hub.export(front, p)),
         Params::SearchImport(p) => arm!(hub.import(front, p).await.map(|a| json!(a))),
         Params::SearchTyping(_) => arm!({
             hub.typing().await;
@@ -2893,6 +2908,7 @@ pub(crate) async fn answer(front: &Front, p: Params) -> Result<Result<Value, Err
         Params::SearchList(_) => arm!(hub.list().await.map(|a| json!(a))),
         Params::SearchPause(p) => arm!(hub.manage(front, "pause", p).await.map(|a| json!(a))),
         Params::SearchExtraGpus(p) => arm!(hub.extra_gpus(front, p).await.map(|a| json!(a))),
+        Params::SearchBypassDeny(p) => hub.bypass_deny(&p).map(|a| json!(a)),
         Params::SearchResume(p) => arm!(hub.manage(front, "resume", p).await.map(|a| json!(a))),
         Params::SearchStop(p) => arm!(hub.manage(front, "stop", p).await.map(|a| json!(a))),
         Params::SearchDelete(p) => arm!(hub.delete(front, p).await.map(|a| json!(a))),

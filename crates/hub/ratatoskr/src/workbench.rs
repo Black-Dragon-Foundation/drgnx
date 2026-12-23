@@ -89,7 +89,8 @@ pub async fn read(f: &Front, p: ReadParams) -> Result<ReadAnswer, Error> {
         .await
         .map_err(|e| invalid("path", e));
     // after the read, so the list that decides is the one in force when the text is there
-    f.search
+    let notice = f
+        .search
         .refuse_denied(root.join(&target.path), "path")
         .await?;
     let file = file?;
@@ -121,7 +122,7 @@ pub async fn read(f: &Front, p: ReadParams) -> Result<ReadAnswer, Error> {
                 hefill::read::Failure::Store(e) => internal(e),
             })?,
     };
-    Ok(ReadAnswer { text })
+    Ok(ReadAnswer { text, notice })
 }
 
 /// The lines a read of P is about, and the most it answers when P names no lines and no symbol.

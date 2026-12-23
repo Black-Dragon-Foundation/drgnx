@@ -221,9 +221,18 @@ fn list_file(root: &Root) -> PathBuf {
 
 /// The user's own list names PATH as a KIND.
 fn deny(b: &saman::Blocking, root: &Root, kind: &str, path: &Path) {
+    deny_all(b, root, &[(kind, path)]);
+}
+
+/// The user's own list has ENTRIES, each a kind and a path.
+fn deny_all(b: &saman::Blocking, root: &Root, entries: &[(&str, &Path)]) {
     let file = list_file(root);
     eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
-    let list = json!({"version": 1, "entries": [{"kind": kind, "path": path}]});
+    let entries: Vec<Value> = entries
+        .iter()
+        .map(|(kind, path)| json!({"kind": kind, "path": path}))
+        .collect();
+    let list = json!({"version": 1, "entries": entries});
     eitri::fs::write(b, file, list.to_string()).unwrap();
 }
 
@@ -400,6 +409,95 @@ fn a_list_that_cannot_be_read_shows_no_file_that_it_named() {
         deny(b, &root, "file", &named);
         asks.indexed(&proj, "wombat_rest");
         assert_eq!(asks.shown_by(&proj, "den/burrow.rs", "quokka_dig"), NONE);
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// Pattern C. The user lets the search go on past a problem of the list: the good entries hold, or the last list without a
+/// problem when none can be read, and each answer that shows files says it. It is for the problem that the user saw: a change
+/// of the file ends it, and the old mark starts nothing. When the list is right, what it names is not in the first answer.
+#[test]
+fn a_bypass_keeps_what_it_can_of_the_list_and_ends_with_the_problem() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root);
+        let (burrow, nest) = (proj.join("den/burrow.rs"), proj.join("den/nest.rs"));
+        deny(b, &root, "file", &burrow);
+        let (hub, c) = ready(b, &root);
+        let mut asks = Asks::new(c);
+        asks.indexed(&proj, "wombat_rest");
+        let bypass = |asks: &mut Asks, params: Value| {
+            asks.call("search/bypass-deny", params)["result"].clone()
+        };
+
+        deny_all(b, &root, &[("file", &burrow), ("flie", &nest)]);
+        asks.reload();
+        let first = bypass(&mut asks, json!({}));
+        assert_eq!(
+            (&first["state"], &first["holds"]),
+            (&json!("stopped"), &json!("good-entries")),
+            "{first}"
+        );
+        assert_eq!(asks.shown_by(&proj, "den/nest.rs", "wombat_rest"), NONE);
+        let on = bypass(&mut asks, json!({"accept": first["mark"]}));
+        assert_eq!(on["state"], "bypassed", "{on}");
+        asks.indexed(&proj, "wombat_rest");
+        assert_eq!(asks.shown_by(&proj, "den/nest.rs", "wombat_rest"), EVERY);
+        assert_eq!(asks.shown_by(&proj, "den/burrow.rs", "quokka_dig"), NONE);
+        for (method, params) in [
+            ("search/symbols", json!({"name": "wombat_rest"})),
+            ("search/outline", json!({"path": "den/nest.rs"})),
+            ("search/why", json!({"path": "den/nest.rs"})),
+            ("search/map", json!({})),
+            ("search/usages", json!({"name": "wombat_rest"})),
+            ("search/files", json!({"query": "den"})),
+            ("search/read", json!({"path": "den/nest.rs"})),
+            (
+                "search/symbol-at",
+                json!({"file": "den/nest.rs", "line": 2}),
+            ),
+            ("search/commits", json!({"query": "wombat_rest"})),
+            ("search/commit", json!({"sha": head(b, &proj)})),
+        ] {
+            let mut params = params;
+            params["root"] = json!(proj);
+            let a = asks.call(method, params);
+            assert!(
+                a["result"]["notice"]
+                    .as_str()
+                    .is_some_and(|n| n.contains("entry 2")),
+                "{method}: {a}"
+            );
+        }
+
+        // another problem: stopped again, and the mark of the first one starts nothing
+        eitri::fs::write(b, list_file(&root), "{\"version\": 1, \"entries\": [").unwrap();
+        asks.reload();
+        let second = bypass(&mut asks, json!({"accept": first["mark"]}));
+        assert_eq!(
+            (&second["state"], &second["holds"]),
+            (&json!("stopped"), &json!("last-whole")),
+            "{second}"
+        );
+        assert_eq!(asks.shown_by(&proj, "den/nest.rs", "wombat_rest"), NONE);
+        bypass(&mut asks, json!({"accept": second["mark"]}));
+        asks.indexed(&proj, "wombat_rest");
+        assert_eq!(asks.shown_by(&proj, "den/nest.rs", "wombat_rest"), EVERY);
+        assert_eq!(asks.shown_by(&proj, "den/burrow.rs", "quokka_dig"), NONE);
+
+        // the list is right, and names a file that the bypass showed
+        deny_all(b, &root, &[("file", &burrow), ("file", &nest)]);
+        asks.reload();
+        let a = asks.call(
+            "search/symbols",
+            json!({"root": proj, "name": "wombat_rest"}),
+        );
+        assert_eq!(a["result"]["symbols"], json!([]), "{a}");
+        assert!(a["result"].get("notice").is_none(), "{a}");
+        assert_eq!(asks.shown_by(&proj, "den/nest.rs", "wombat_rest"), NONE);
+        assert_eq!(asks.shown_by(&proj, "src/den_open.rs", "heron_stay"), EVERY);
+        assert_eq!(bypass(&mut asks, json!({}))["state"], "in-force");
         hub.end(b);
     })
     .unwrap();

@@ -495,7 +495,7 @@ pub fn delete_copies(b: &saman::Blocking, work_db: &Path, wanted: &[PathBuf]) ->
 pub type Stamp = (SystemTime, u64, (i64, i64));
 
 /// FILE's stamp; `None` when it is missing or its folder cannot be read.
-fn stamp(b: &saman::Blocking, file: &Path) -> Option<Stamp> {
+pub(crate) fn stamp(b: &saman::Blocking, file: &Path) -> Option<Stamp> {
     let meta = eitri::fs::metadata(b, file).ok()?;
     Some((meta.modified().ok()?, meta.len(), changed(&meta)))
 }

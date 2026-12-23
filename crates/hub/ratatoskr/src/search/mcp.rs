@@ -93,6 +93,7 @@ mod tests {
             "search/resume",
             "search/stop",
             "search/delete",
+            "search/bypass-deny",
         ] {
             let e = rt.block_on(hub.call(method, json!({}))).expect_err(method);
             assert!(e.contains("not for an MCP tool"), "{method}: {e}");

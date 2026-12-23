@@ -62,6 +62,8 @@ pub struct Host {
 #[derive(Clone, Debug)]
 pub struct Facts {
     pub user: UserSet,
+    /// The user bypasses a problem of the deny-list: no new vectors until the file is right.
+    pub deny_bypassed: bool,
     /// The typing hold's end, while one runs.
     pub typing_until: Option<Instant>,
     /// An edit's dirty set waits: tier 2 goes on past typing and the hold of the local sources.
@@ -97,6 +99,10 @@ pub fn decide(f: &Facts, now: Instant) -> Decision {
     // the user's pause first: no automatic reason lifts it, only `resume`
     if f.user.state != UserState::On {
         return block(Wait::User, None);
+    }
+    // even for `index now`; the project is opened again when the bypass ends, so the wait needs no event of its own
+    if f.deny_bypassed {
+        return block(Wait::DenyList, None);
     }
     // typing holds the backlog only: an edit's dirty set goes on
     if let Some(until) = f.typing_until
@@ -255,6 +261,7 @@ mod tests {
     fn clear() -> Facts {
         Facts {
             user: on(),
+            deny_bypassed: false,
             typing_until: None,
             fresh: false,
             host: Host::default(),
@@ -322,6 +329,22 @@ mod tests {
         assert_eq!(decide(&f, at(1)).block, None, "an edit goes on past typing");
         f.fresh = false;
         assert_eq!(decide(&f, at(3)).block, None, "the deadline ended the hold");
+    }
+
+    #[test]
+    fn a_bypass_of_the_deny_list_blocks_even_index_now_and_fresh_edits() {
+        let mut f = clear();
+        f.user.now = true;
+        f.fresh = true;
+        f.deny_bypassed = true;
+        let d = decide(&f, at(0));
+        assert_eq!((d.block, d.wake_at), (Some(Wait::DenyList), None));
+        f.user.state = UserState::Paused;
+        assert_eq!(
+            decide(&f, at(0)).block,
+            Some(Wait::User),
+            "the user's own word is first"
+        );
     }
 
     #[test]
@@ -521,6 +544,8 @@ mod tests {
     fn first_block(f: &Facts, now: Instant) -> Option<&'static str> {
         if f.user.state != UserState::On {
             Some("user")
+        } else if f.deny_bypassed {
+            Some("deny")
         } else if f.typing_until.is_some_and(|t| t > now) && !f.fresh {
             Some("typing")
         } else if f.host.below_floor {
@@ -580,6 +605,7 @@ mod tests {
                         assert_eq!(core, again, "a restart twice is a restart once");
                         assert_eq!(core, Core::new(), "a restart keeps nothing (seed {seed})");
                     }
+                    14 => f.deny_bypassed = !f.deny_bypassed,
                     _ => {
                         let d = decide(&f, now);
                         let w = core.wake_at(now, &d, watched);
@@ -590,6 +616,7 @@ mod tests {
                 // 1. every block has a reason, in the order of the design
                 match first_block(&f, now) {
                     Some("user") => assert_eq!(d.block, Some(Wait::User), "seed {seed}"),
+                    Some("deny") => assert_eq!(d.block, Some(Wait::DenyList), "seed {seed}"),
                     Some("typing") => assert_eq!(d.block, Some(Wait::Typing), "seed {seed}"),
                     Some("floor") => assert_eq!(d.block, Some(Wait::DiskFloor), "seed {seed}"),
                     _ => {}

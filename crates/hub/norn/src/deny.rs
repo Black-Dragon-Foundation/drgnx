@@ -13,6 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value;
+use sha1::{Digest, Sha1};
 use tokio::sync::watch;
 
 /// The hub's current list, the one that every door of the hub reads: replaced whole by a reload (Task 9b), read as a
@@ -28,6 +29,9 @@ pub struct InForce {
     now: Arc<DenyList>,
     /// The last list that was not [`Broken`], since the hub started.
     whole: Option<Arc<DenyList>>,
+    /// The user lets the search go on past the problem of `now` ([`SharedDeny::bypass`]): the list that holds meanwhile. In
+    /// memory only, so a restart of the hub ends it.
+    bypass: Option<Arc<DenyList>>,
 }
 
 /// `personal-notes-deny.json` has a problem, so nobody knows all that the user keeps out. WHY names no path (an entry by its
@@ -35,6 +39,46 @@ pub struct InForce {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Broken {
     why: String,
+    /// A hash of the file as read (of its stamp when its bytes cannot be read) and of WHY.
+    mark: String,
+    /// The file has a list of entries, and only some of them are bad.
+    entries: bool,
+}
+
+impl Broken {
+    fn new(why: String, as_read: &[u8], entries: bool) -> Broken {
+        let mut hash = Sha1::new();
+        hash.update(as_read);
+        hash.update([0]);
+        hash.update(why.as_bytes());
+        let mark = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        Broken { why, mark, entries }
+    }
+
+    /// Says which problem of which bytes this is, for [`SharedDeny::bypass`].
+    pub fn mark(&self) -> &str {
+        &self.mark
+    }
+}
+
+/// What still holds of the user's list while the search goes on past a problem of its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holds {
+    /// The entries of the file that are right.
+    GoodEntries,
+    /// The last list of this hub that had no problem.
+    LastWhole,
+    /// Nothing of the user's: the built-in entries.
+    BuiltIns,
+}
+
+/// Whether the search has a list to hold to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DenyState {
+    InForce,
+    /// The search is stopped; HOLDS is what a bypass would hold to.
+    Stopped(Broken, Holds),
+    Bypassed(Broken, Holds),
 }
 
 impl std::fmt::Display for Broken {
@@ -46,13 +90,52 @@ impl std::fmt::Display for Broken {
 impl InForce {
     fn of(now: Arc<DenyList>) -> InForce {
         let whole = now.broken.is_none().then(|| now.clone());
-        InForce { now, whole }
+        InForce {
+            now,
+            whole,
+            bypass: None,
+        }
     }
 
     fn search(&self) -> Result<Arc<DenyList>, Broken> {
-        match &self.now.broken {
-            None => Ok(self.now.clone()),
-            Some(broken) => Err(broken.clone()),
+        match (&self.now.broken, &self.bypass) {
+            (None, _) => Ok(self.now.clone()),
+            (Some(_), Some(list)) => Ok(list.clone()),
+            (Some(broken), None) => Err(broken.clone()),
+        }
+    }
+
+    /// What a bypass of BROKEN, the problem of `now`, holds to.
+    fn holds(&self, broken: &Broken) -> Holds {
+        match (broken.entries, &self.whole) {
+            (true, _) => Holds::GoodEntries,
+            (false, Some(_)) => Holds::LastWhole,
+            (false, None) => Holds::BuiltIns,
+        }
+    }
+
+    /// The bypass of the problem of `now`; false when it has none.
+    fn go_past(&mut self) -> bool {
+        let Some(broken) = &self.now.broken else {
+            return false;
+        };
+        let holds = self.holds(broken);
+        let of = match (holds, &self.whole) {
+            (Holds::LastWhole, Some(whole)) => whole,
+            _ => &self.now,
+        };
+        self.bypass = Some(Arc::new(of.past(broken, holds)));
+        true
+    }
+
+    fn state(&self) -> DenyState {
+        match (&self.now.broken, &self.bypass) {
+            (None, _) => DenyState::InForce,
+            (Some(broken), None) => DenyState::Stopped(broken.clone(), self.holds(broken)),
+            (Some(broken), Some(list)) => DenyState::Bypassed(
+                broken.clone(),
+                list.bypassed.unwrap_or_else(|| self.holds(broken)),
+            ),
         }
     }
 }
@@ -73,7 +156,7 @@ impl SharedDeny {
     }
 
     /// The list in force, for a door that must know all that the user keeps out: an error while the user's file has a
-    /// problem. Two reads give the same `Arc` when no list came between them.
+    /// problem that the user does not bypass. Two reads give the same `Arc` when no list came between them.
     pub fn search(&self) -> Result<Arc<DenyList>, Broken> {
         self.0.borrow().search()
     }
@@ -81,7 +164,30 @@ impl SharedDeny {
     /// The list for work that runs on while the user's file has a problem, until it is stopped: the last whole one.
     pub fn last_whole(&self) -> Arc<DenyList> {
         let held = self.0.borrow();
-        held.whole.as_ref().unwrap_or(&held.now).clone()
+        let whole = || held.whole.as_ref().unwrap_or(&held.now).clone();
+        held.search().unwrap_or_else(|_| whole())
+    }
+
+    pub fn state(&self) -> DenyState {
+        self.0.borrow().state()
+    }
+
+    /// The search goes on past the problem that has MARK, until the file is another one, [`SharedDeny::end_bypass`], or a
+    /// restart of the hub. Only for the user's own word. False, and nothing changes, when the file has another problem now or
+    /// none: the user has not seen that one.
+    pub fn bypass(&self, mark: &str) -> bool {
+        let mut done = false;
+        self.0.send_if_modified(|held| {
+            let seen = held.now.broken.as_ref().is_some_and(|b| b.mark == mark);
+            done = seen;
+            seen && held.bypass.is_none() && held.go_past()
+        });
+        done
+    }
+
+    /// The search is stopped again, when the user bypassed a problem.
+    pub fn end_bypass(&self) {
+        self.0.send_if_modified(|held| held.bypass.take().is_some());
     }
 
     /// LIST is in force from now on, and every follower hears of it; a list that says the same as the one in force
@@ -93,7 +199,13 @@ impl SharedDeny {
                 if list.broken.is_none() {
                     held.whole = Some(list.clone());
                 }
+                let mark = |l: &DenyList| l.broken.as_ref().map(|b| b.mark.clone());
+                // the same bytes with the same problem (another file beside it moved): the user has seen it
+                let seen = held.bypass.take().is_some() && mark(&held.now) == mark(&list);
                 held.now = list;
+                if seen {
+                    held.go_past();
+                }
             }
             other
         });
@@ -241,6 +353,8 @@ pub struct DenyList {
     warnings: Vec<String>,
     /// The deny file's problem: the entries of the user that this list has are not all of them.
     broken: Option<Broken>,
+    /// The user lets the search go on past `broken`, with this much of the list ([`SharedDeny::bypass`]).
+    bypassed: Option<Holds>,
 }
 
 /// The folders where Claude Code, Codex and Gemini CLI keep every past session, the user's own words: Claude's
@@ -292,6 +406,7 @@ impl DenyList {
             sessions: cli_session_dirs(b, home, stig::var),
             warnings: Vec::new(),
             broken: None,
+            bypassed: None,
         };
         if list.load_user_entries(b, home, config_dir) {
             if eitri::fs::present(b, config_dir.join(ALLOW_FILE)) {
@@ -404,9 +519,24 @@ impl DenyList {
             && self.broken == other.broken
     }
 
-    /// The problem of the user's deny file, when it has one.
-    pub fn broken(&self) -> Option<&Broken> {
-        self.broken.as_ref()
+    /// The problem that the user lets the search go on past, and what of the list holds: some only for the list of a bypass.
+    pub fn bypassed(&self) -> Option<(&Broken, Holds)> {
+        self.broken.as_ref().zip(self.bypassed)
+    }
+
+    /// This list for a search that goes on past BROKEN, with HOLDS of the user's entries. The opt-ins stay dropped.
+    fn past(&self, broken: &Broken, holds: Holds) -> DenyList {
+        DenyList {
+            org: self.org.clone(),
+            board: self.board.clone(),
+            notes: self.notes.clone(),
+            opt_ins: Vec::new(),
+            user: self.user.clone(),
+            sessions: self.sessions.clone(),
+            warnings: self.warnings.clone(),
+            broken: Some(broken.clone()),
+            bypassed: Some(holds),
+        }
     }
 
     /// Why PATH is denied; none when it is not (allowed, the board, or opted in).
@@ -426,7 +556,8 @@ impl DenyList {
     }
 
     /// Whether OLD and this list may differ about being [`Verdict::Allowed`] for a path under ROOT, canonical. The opt-ins
-    /// do not count: a file that needs one is not `Allowed` with it either.
+    /// do not count: a file that needs one is not `Allowed` with it either. A bypass that began or ended counts everywhere:
+    /// it holds more than files (no new vectors).
     pub fn moved_under(&self, old: &DenyList, root: &Path) -> bool {
         let only_in = |a: &DenyList, b: &DenyList| {
             a.user
@@ -437,6 +568,7 @@ impl DenyList {
             || only_in(old, self)
             || (self.org != old.org && (overlap(&self.org, root) || overlap(&old.org, root)))
             || self.sessions != old.sessions
+            || self.bypassed.is_some() != old.bypassed.is_some()
     }
 
     /// The opt-ins kept, canonical (a kept hard-tier entry opens nothing; its warning says so).
@@ -500,16 +632,20 @@ impl DenyList {
 
     /// Reads DENY_FILE; true when it has a problem (opt-ins are then dropped).
     fn load_user_entries(&mut self, b: &saman::Blocking, home: &Path, config_dir: &Path) -> bool {
-        let (json, loose) = match read_json(b, &config_dir.join(DENY_FILE)) {
+        let (json, as_read, loose) = match read_json(b, &config_dir.join(DENY_FILE)) {
             Config::Missing => return false,
-            Config::Bad(why) => {
+            Config::Bad { why, as_read } => {
                 self.warnings.push(format!(
                     "{DENY_FILE}: {why}; only the built-in list applies"
                 ));
-                self.broken = Some(Broken { why });
+                self.broken = Some(Broken::new(why, &as_read, false));
                 return true;
             }
-            Config::Read { json, loose } => (json, loose),
+            Config::Read {
+                json,
+                as_read,
+                loose,
+            } => (json, as_read, loose),
         };
         let mut trouble = false;
         if loose {
@@ -525,7 +661,7 @@ impl DenyList {
                 self.warnings.push(format!(
                     "{DENY_FILE}: {why}; only the built-in list applies"
                 ));
-                self.broken = Some(Broken { why });
+                self.broken = Some(Broken::new(why, &as_read, false));
                 return true;
             }
         };
@@ -555,9 +691,7 @@ impl DenyList {
             if more > 0 {
                 bad.push(format!("and {more} more"));
             }
-            self.broken = Some(Broken {
-                why: bad.join("; "),
-            });
+            self.broken = Some(Broken::new(bad.join("; "), &as_read, true));
         }
         trouble
     }
@@ -566,7 +700,7 @@ impl DenyList {
     fn load_opt_ins(&mut self, b: &saman::Blocking, home: &Path, config_dir: &Path) {
         let json = match read_json(b, &config_dir.join(ALLOW_FILE)) {
             Config::Missing => return,
-            Config::Bad(why) => {
+            Config::Bad { why, .. } => {
                 self.warnings
                     .push(format!("{ALLOW_FILE}: {why}; no file is opened"));
                 return;
@@ -927,44 +1061,59 @@ fn wildcard(pattern: &str, name: &str) -> bool {
 /// A config file as read.
 enum Config {
     Missing,
-    Bad(String),
+    /// AS_READ: what the file is with this problem ([`Broken::mark`]).
+    Bad {
+        why: String,
+        as_read: Vec<u8>,
+    },
     /// LOOSE: group- or other-writable.
     Read {
         json: Value,
+        as_read: Vec<u8>,
         loose: bool,
     },
 }
 
 fn read_json(b: &saman::Blocking, path: &Path) -> Config {
+    // a file whose bytes are not read is known by its stamp
+    let unread = |why: String| Config::Bad {
+        why,
+        as_read: format!("{:?}", crate::privacy::stamp(b, path)).into_bytes(),
+    };
+    let failed = |e: std::io::Error| unread(format!("cannot be read ({e})"));
     // Checked before opening, so a FIFO in its place never blocks the hub.
     match eitri::fs::metadata(b, path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Config::Missing,
-        Err(e) => return Config::Bad(format!("cannot be read ({e})")),
-        Ok(meta) if !meta.is_file() => return Config::Bad("not a regular file".into()),
+        Err(e) => return failed(e),
+        Ok(meta) if !meta.is_file() => return unread("not a regular file".into()),
         Ok(_) => {}
     }
     let file = match eitri::fs::open(b, path) {
         Ok(file) => file,
-        Err(e) => return Config::Bad(format!("cannot be read ({e})")),
+        Err(e) => return failed(e),
     };
     let meta = match file.metadata() {
         Ok(meta) if meta.is_file() => meta,
-        Ok(_) => return Config::Bad("not a regular file".into()),
-        Err(e) => return Config::Bad(format!("cannot be read ({e})")),
+        Ok(_) => return unread("not a regular file".into()),
+        Err(e) => return failed(e),
     };
-    let mut text = String::new();
-    if let Err(e) = file.take(MAX_FILE + 1).read_to_string(&mut text) {
-        return Config::Bad(format!("cannot be read ({e})"));
+    let mut as_read = Vec::new();
+    if let Err(e) = file.take(MAX_FILE + 1).read_to_end(&mut as_read) {
+        return failed(e);
     }
-    if text.len() as u64 > MAX_FILE {
-        return Config::Bad("larger than 1 MiB".into());
+    if as_read.len() as u64 > MAX_FILE {
+        return unread("larger than 1 MiB".into());
     }
-    match serde_json::from_str(&text) {
+    match serde_json::from_slice(&as_read) {
         Ok(json) => Config::Read {
             json,
+            as_read,
             loose: loose_mode(&meta),
         },
-        Err(e) => Config::Bad(format!("not JSON ({e})")),
+        Err(e) => Config::Bad {
+            why: format!("not JSON ({e})"),
+            as_read,
+        },
     }
 }
 
@@ -1572,6 +1721,81 @@ mod tests {
             h.config_file(b, DENY_FILE, &text, 0o666);
             shared.set(Arc::new(h.load(b)));
             assert!(shared.search().unwrap().refusal(b, &named).is_some());
+        })
+        .unwrap();
+    }
+
+    /// The user's bypass opens as little as it can: the good entries hold, else the last whole list, else the built-ins; the
+    /// opt-ins stay dropped. It is for the one problem that the user saw, and it ends with it.
+    #[test]
+    fn a_bypass_is_for_the_problem_that_the_user_saw_and_keeps_what_it_can() {
+        saman::entry(|b| {
+            let h = Home::new(b);
+            for rel in ["a/x.md", "a/y.md", "org/reading.org", "org/notes.org"] {
+                h.file(b, rel);
+            }
+            h.allow(b, &["$HOME/org/reading.org"]);
+            let entry = |name: &str| json!({"kind": "file", "path": format!("~/a/{name}")});
+            let bad = json!({"kind": "flie", "path": "~/a/y.md"});
+            let denies = |list: &DenyList, rel: &str| {
+                list.refusal(b, &h.path(&format!("$HOME/{rel}"))).is_some()
+            };
+            let broken = |shared: &SharedDeny, text: &str| {
+                h.config_file(b, DENY_FILE, text, 0o600);
+                shared.set(Arc::new(h.load(b)));
+                shared.search().unwrap_err().mark().to_string()
+            };
+
+            // no list without a problem yet: the built-ins
+            let shared = SharedDeny::new(h.load(b));
+            h.config_file(b, DENY_FILE, "{", 0o600);
+            let none = SharedDeny::new(h.load(b));
+            assert!(none.bypass(none.search().unwrap_err().mark()));
+            let list = none.search().unwrap();
+            assert_eq!(list.bypassed().unwrap().1, Holds::BuiltIns);
+            assert!(!denies(&list, "a/x.md") && denies(&list, "org/notes.org"));
+
+            h.deny(b, json!([entry("x.md")]));
+            shared.set(Arc::new(h.load(b)));
+            assert!(!denies(&shared.search().unwrap(), "org/reading.org"));
+
+            // the file cannot be parsed: the last whole list, less the opt-ins
+            let first = broken(&shared, "{");
+            let changes = shared.changes();
+            assert!(!shared.bypass("another") && !changes.has_changed().unwrap());
+            assert!(shared.bypass(&first) && changes.has_changed().unwrap());
+            let list = shared.search().unwrap();
+            assert_eq!(list.bypassed().unwrap().1, Holds::LastWhole);
+            assert!(denies(&list, "a/x.md") && denies(&list, "org/reading.org"));
+            assert!(list.moved_under(&shared.now(), &h.path("$HOME/a")));
+
+            // another file moved and the problem is the same one: it goes on
+            h.allow(b, &[]);
+            shared.set(Arc::new(h.load(b)));
+            assert!(matches!(shared.state(), DenyState::Bypassed(..)));
+
+            // another problem: stopped, and the old mark starts nothing
+            let text = json!({"version": 1, "entries": [entry("x.md"), bad]}).to_string();
+            let second = broken(&shared, &text);
+            assert!(!shared.bypass(&first));
+            assert!(matches!(
+                shared.state(),
+                DenyState::Stopped(_, Holds::GoodEntries)
+            ));
+            assert!(shared.bypass(&second));
+            let list = shared.search().unwrap();
+            assert!(denies(&list, "a/x.md") && !denies(&list, "a/y.md"));
+            assert!(Arc::ptr_eq(&shared.last_whole(), &list));
+            shared.end_bypass();
+            assert!(shared.search().is_err());
+
+            // the file is right: no bypass is left, and none can start
+            assert!(shared.bypass(&second));
+            h.deny(b, json!([entry("x.md"), entry("y.md")]));
+            shared.set(Arc::new(h.load(b)));
+            assert_eq!(shared.state(), DenyState::InForce);
+            assert!(denies(&shared.search().unwrap(), "a/y.md"));
+            assert!(!shared.bypass(&second));
         })
         .unwrap();
     }

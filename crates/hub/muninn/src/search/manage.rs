@@ -34,6 +34,8 @@ pub enum PauseWhy {
     DiskFloor,
     /// A store's disk is slow: its thread's pressure holds tier 2 (the reason is the thread's own).
     StoreSlow(urdr::pressure::PressureWhy),
+    /// The user bypasses a problem of the deny-list.
+    DenyList,
     /// No source answers.
     NoEmbedder,
     /// The `embed` chain names the local engine, and it waits (on battery, no GPU, not installed): its own reason.
@@ -50,6 +52,7 @@ impl PauseWhy {
             PauseWhy::Load => "load",
             PauseWhy::DiskFloor => "disk-floor",
             PauseWhy::StoreSlow(_) => "store-slow",
+            PauseWhy::DenyList => "deny-list",
             PauseWhy::NoEmbedder => "no-embedder",
             PauseWhy::Engine(_) => "engine",
             PauseWhy::Failed(_) => "failed",
@@ -68,6 +71,10 @@ impl PauseWhy {
                     "a store's disk is slow ({}): waits until it clears",
                     why.text()
                 )
+            }
+            PauseWhy::DenyList => {
+                "you bypass a problem of the deny-list: no new vectors until the file is right"
+                    .into()
             }
             PauseWhy::NoEmbedder => "no embedder answers: waits for one".into(),
             PauseWhy::Engine(why) => format!("waits for the engine: {why}"),
@@ -117,6 +124,7 @@ impl From<&PauseWhy> for runstav::methods::search::PauseWhy {
             PauseWhy::Load => Wire::Load,
             PauseWhy::DiskFloor => Wire::DiskFloor,
             PauseWhy::StoreSlow(_) => Wire::StoreSlow,
+            PauseWhy::DenyList => Wire::DenyList,
             PauseWhy::NoEmbedder => Wire::NoEmbedder,
             PauseWhy::Engine(_) => Wire::Engine,
             PauseWhy::Failed(_) => Wire::Failed,
@@ -380,6 +388,7 @@ mod tests {
                 PauseWhy::StoreSlow(urdr::pressure::PressureWhy::BackgroundFull),
                 Wire::StoreSlow,
             ),
+            (PauseWhy::DenyList, Wire::DenyList),
             (PauseWhy::NoEmbedder, Wire::NoEmbedder),
             (PauseWhy::Engine("not installed".into()), Wire::Engine),
             (PauseWhy::Failed("no disk".into()), Wire::Failed),
