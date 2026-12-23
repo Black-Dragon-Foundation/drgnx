@@ -13,8 +13,8 @@ use leidangr::runners::disk_policy::policy_for;
 use stjorn::host::Host;
 
 use crate::front::Front;
+use crate::models_disk::ModelsSource;
 use crate::reported_disk::{ShadowReposSource, VectorCachesSource};
-use crate::search::models_disk::ModelsSource;
 
 /// The settings are the policy's one source: each pass and each runner report reads the stack as it is now.
 pub fn start(front: &Arc<Front>) {

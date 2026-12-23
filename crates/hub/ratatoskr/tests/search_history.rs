@@ -12,12 +12,12 @@
 
 use hrafn::{KeyKind, QuantRow};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
+use muninn::search::caches::Caches;
 use norn::deny::SharedDeny;
-use ratatoskr::search::caches::Caches;
 /// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
 /// any test holds it (the hub holds its own, [`Caches::new`]).
 mod shared_caches {
-    use ratatoskr::search::caches::{CacheSet, Caches};
+    use muninn::search::caches::{CacheSet, Caches};
     use std::path::Path;
     use std::sync::{Arc, LazyLock};
 
@@ -33,13 +33,13 @@ mod shared_caches {
         }
     }
 }
-use ratatoskr::search::history::{
+use muninn::search::history::{
     CommitsQuery, Filter, GRACE_SECS, History, Target, Treat, WIDE_KEEP,
 };
-use ratatoskr::search::manage::{PauseWhy, RootState};
-use ratatoskr::search::project::{Project, ProjectSpec, Tier2, Wait};
-use ratatoskr::search::sources::{Item, Slot, Source, SourceChain, SourceKind};
-use ratatoskr::search::{EMBED_TEXT_VERSION, TEST_TINY};
+use muninn::search::manage::{PauseWhy, RootState};
+use muninn::search::project::{Project, ProjectSpec, Tier2, Wait};
+use muninn::search::sources::{Item, Slot, Source, SourceChain, SourceKind};
+use muninn::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use shared_caches::Shared as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -953,7 +953,7 @@ fn an_exact_symbol_history_caps_at_fifty() {
 /// 27d. A hit whose sha the work graph has as a `commit` record names its task and plan.
 #[test]
 fn a_history_hit_names_its_task_when_the_graph_has_the_commit() {
-    use ratatoskr::search::history::graph::links;
+    use muninn::search::history::graph::links;
     let c = urdr::open_memory().unwrap();
     c.execute_batch(urdr::graph::schema::GRAPH_DDL).unwrap();
     let add = |id: &str, kind: &str, data: &str| {
@@ -1114,11 +1114,11 @@ fn history_backfill_waits_with_the_file_index() {
             .await;
             let why = "the engine is not installed".to_string();
             let (_owner, view) = tokio::sync::watch::channel(std::sync::Arc::new(
-                ratatoskr::search::engine_owner::Snapshot {
+                muninn::search::engine_owner::Snapshot {
                     version: 1,
                     machine: None,
-                    state: ratatoskr::search::engine_owner::EngineState::Off {
-                        why: ratatoskr::search::engine_owner::OffWhy::NotInstalled,
+                    state: muninn::search::engine_owner::EngineState::Off {
+                        why: muninn::search::engine_owner::OffWhy::NotInstalled,
                     },
                     extra: Vec::new(),
                     bulk_hold: None,
@@ -1363,7 +1363,7 @@ async fn one_file_store(b: &saman::Blocking, state: &Path, caches: &Caches) -> h
 /// 27e. A pack holds the history's rows and vectors only when asked (`--history`): without, it has neither.
 #[test]
 fn history_is_out_of_a_pack_unless_asked() {
-    use ratatoskr::search::packs;
+    use muninn::search::packs;
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().drive(async move {
             let state = tempfile::tempdir().unwrap();
@@ -1418,7 +1418,7 @@ fn history_is_out_of_a_pack_unless_asked() {
 /// commit it has are kept.
 #[test]
 fn an_imported_pack_drops_unknown_shas() {
-    use ratatoskr::search::packs;
+    use muninn::search::packs;
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().drive(async move {
             let (sa, sb) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

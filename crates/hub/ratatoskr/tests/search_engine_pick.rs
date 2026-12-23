@@ -6,13 +6,13 @@
 //! list (`resolve`).
 
 use hrafn_embed::{ENGINES, engine_of};
-use ratatoskr::search::engine_limits::{self, Limits};
-use ratatoskr::search::engine_pick::{
+use muninn::search::engine_limits::{self, Limits};
+use muninn::search::engine_pick::{
     BatteryGpu, Config, EngineDevice, GpuSet, HostGpu, Machine, NoGpu, Pin, Plan, Rates, Vendor,
     Visible, assets_to_install, gfx_name, parse_battery_gpu, parse_devices, parse_gpu_set,
     parse_no_gpu, pin_key, plan, vendor_picks, visible,
 };
-use ratatoskr::search::engine_setup::{EngineSettings, consent_text, resolve};
+use muninn::search::engine_setup::{EngineSettings, consent_text, resolve};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -159,7 +159,7 @@ fn an_nvidia_gpu_whose_driver_does_not_answer_waits_for_cuda() {
     assert_eq!(picks[0].wait, None);
     // a failing nvidia-smi's first line, from its output, else its error stream; none when it answered
     assert_eq!(
-        ratatoskr::search::engine_pick::smi_failure(
+        muninn::search::engine_pick::smi_failure(
             false,
             "Failed to initialize NVML: Driver/library version mismatch\nNVML library version: 620.73\n",
             ""
@@ -168,12 +168,11 @@ fn an_nvidia_gpu_whose_driver_does_not_answer_waits_for_cuda() {
         Some("Failed to initialize NVML: Driver/library version mismatch")
     );
     assert_eq!(
-        ratatoskr::search::engine_pick::smi_failure(false, "\n", "NVIDIA-SMI has failed\n")
-            .as_deref(),
+        muninn::search::engine_pick::smi_failure(false, "\n", "NVIDIA-SMI has failed\n").as_deref(),
         Some("NVIDIA-SMI has failed")
     );
     assert_eq!(
-        ratatoskr::search::engine_pick::smi_failure(true, "NVIDIA RTX, 24564, 620.73.04\n", ""),
+        muninn::search::engine_pick::smi_failure(true, "NVIDIA RTX, 24564, 620.73.04\n", ""),
         None
     );
 }
@@ -407,7 +406,7 @@ fn dev(id: &str, name: &str, mib: u64) -> EngineDevice {
     }
 }
 
-fn picks_of(m: &Machine) -> Vec<ratatoskr::search::engine_pick::VendorPick> {
+fn picks_of(m: &Machine) -> Vec<muninn::search::engine_pick::VendorPick> {
     vendor_picks(m, &no_vis())
 }
 
@@ -641,7 +640,7 @@ fn a_software_rasteriser_is_no_gpu() {
 /// there: a value that the user set to keep it asleep goes on doing so.
 #[test]
 fn the_built_in_model_keeps_off_the_gpu_on_battery_when_the_settings_say_so() {
-    use ratatoskr::search::engine_setup::builtin_gpu_on_battery;
+    use muninn::search::engine_setup::builtin_gpu_on_battery;
     for (engine, gpu, want) in [
         (true, None, true),
         (true, Some("dgpu"), true),
@@ -661,7 +660,7 @@ fn the_built_in_model_keeps_off_the_gpu_on_battery_when_the_settings_say_so() {
 /// `pause` holds bulk work, and says why.
 #[test]
 fn a_question_on_battery_plans_as_on_ac_in_pause_mode_and_bulk_work_waits() {
-    use ratatoskr::search::engine_pick::{BATTERY_BULK_WHY, bulk_hold, question_on_battery};
+    use muninn::search::engine_pick::{BATTERY_BULK_WHY, bulk_hold, question_on_battery};
     let cfg = |b: BatteryGpu| Config {
         battery: b,
         ..Config::default()
@@ -990,7 +989,7 @@ fn the_consent_names_every_asset_the_total_and_the_command() {
 }
 
 fn fake_engine(b: &saman::Blocking, cache: &Path, asset: &hrafn_embed::EngineAsset, devices: &str) {
-    let dir = ratatoskr::search::engine_install::dir_for(cache, asset);
+    let dir = muninn::search::engine_install::dir_for(cache, asset);
     let exe = dir.join("bin").join(asset.binary);
     eitri::fs::create_dir_all(b, exe.parent().unwrap()).unwrap();
     eitri::fs::write(b,
@@ -1001,7 +1000,7 @@ fn fake_engine(b: &saman::Blocking, cache: &Path, asset: &hrafn_embed::EngineAss
     eitri::fs::set_permissions(b, &exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     eitri::fs::write(
         b,
-        dir.join(ratatoskr::search::engine_install::MARKER),
+        dir.join(muninn::search::engine_install::MARKER),
         asset.sha256,
     )
     .unwrap();

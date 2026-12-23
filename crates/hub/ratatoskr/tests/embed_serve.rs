@@ -12,13 +12,13 @@ use crate::search_prefer::{Server, gate, tei, tei_chain};
 use bifrost::engine::{Ledger, SpendRow};
 use hrafn::{KeyKind, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
+use muninn::search::caches::Caches;
+use muninn::search::{DocEmbedder, EMBED_TEXT_VERSION, TEST_TINY};
 use ratatoskr::embed_serve::{self, CacheServe, Running, ServeSpec, key_hex};
-use ratatoskr::search::caches::Caches;
-use ratatoskr::search::{DocEmbedder, EMBED_TEXT_VERSION, TEST_TINY};
 /// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
 /// any test holds it (the hub holds its own, [`Caches::new`]).
 mod shared_caches {
-    use ratatoskr::search::caches::{CacheSet, Caches};
+    use muninn::search::caches::{CacheSet, Caches};
     use std::path::Path;
     use std::sync::{Arc, LazyLock};
 
@@ -34,8 +34,8 @@ mod shared_caches {
         }
     }
 }
-use ratatoskr::search::remote::{CHANGED_CERT, MemPins, RemoteSpec, RemoteVectors};
-use ratatoskr::search::sources::{FillOutcome, Item, Source, SourceChain, SourceKind};
+use muninn::search::remote::{CHANGED_CERT, MemPins, RemoteSpec, RemoteVectors};
+use muninn::search::sources::{FillOutcome, Item, Source, SourceChain, SourceKind};
 use serde_json::{Value, json};
 use shared_caches::Shared as _;
 use std::net::{IpAddr, SocketAddr};

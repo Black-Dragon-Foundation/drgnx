@@ -7,9 +7,9 @@
 //! before it, with no clock and no timeout.
 #![cfg(feature = "test-hooks")]
 
+use muninn::search::caches::Caches;
+use muninn::search::project::{Project, ProjectSpec};
 use norn::deny::SharedDeny;
-use ratatoskr::search::caches::Caches;
-use ratatoskr::search::project::{Project, ProjectSpec};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

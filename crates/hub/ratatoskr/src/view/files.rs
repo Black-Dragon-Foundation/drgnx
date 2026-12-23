@@ -258,7 +258,7 @@ fn invalid(path: &str, message: &str) -> Error {
 /// line takes nothing back here: a name list only drops what a glob names). The built-in defaults are left out of
 /// it: Quick Open still finds a licence text or an image by name.
 fn excludes(f: &Front, root: &std::path::Path) -> Vec<String> {
-    let mut globs = crate::search::methods::config_file(root)
+    let mut globs = muninn::search::methods::config_file(root)
         .map(|c| c.ignore)
         .unwrap_or_default();
     let setting: Vec<String> = f

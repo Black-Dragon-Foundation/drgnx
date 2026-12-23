@@ -1346,7 +1346,7 @@ mod tests {
     }
 
     /// Task 23b. No MCP tool pauses, resumes, stops or deletes: an agent gets the index's list and status only. (The
-    /// hub's backend refuses the methods too: `ratatoskr::search::mcp`.)
+    /// hub's backend refuses the methods too: `ratatoskr::search_mcp`.)
     #[test]
     fn mcp_has_no_pause_stop_or_delete() {
         use crate::mcp::{mcp_may_call, tools};

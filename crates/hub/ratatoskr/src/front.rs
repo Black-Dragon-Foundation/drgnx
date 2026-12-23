@@ -87,8 +87,8 @@ pub struct Front {
     pub pair: Arc<crate::pair::door::Door>,
     /// The follow feed: where each followed session is, to the follow views ([`crate::editor::follow`]).
     pub follows: Arc<crate::editor::follow::Follows>,
-    /// Hrafn: the built-in model's worker, the open projects, the `search/*` methods ([`crate::search::methods`]).
-    pub search: Arc<crate::search::Hub>,
+    /// Hrafn: the built-in model's worker, the open projects, the `search/*` methods ([`muninn::search::methods`]).
+    pub search: Arc<muninn::search::Hub>,
     /// The Extensions view's catalog, the lock and the module table, merged in memory ([`crate::extensions`]).
     pub extensions: crate::extensions::Hub,
     /// The runs the orchestration gates started, in flight ([`crate::orch::gates`]).
@@ -255,7 +255,7 @@ impl Front {
             editors,
             pair,
             follows,
-            search: crate::search::Hub::new(&tree),
+            search: muninn::search::Hub::new(&tree),
             extensions: crate::extensions::Hub::default(),
             orch: crate::orch::gates::Runs::default(),
             queue: crate::orch::queue::Queue::default(),
@@ -1494,7 +1494,7 @@ impl Front {
             | Params::EmbedServeStop(_)
             | Params::EmbedServeToken(_)
             | Params::SearchTyping(_)) => arm!(
-                crate::search::methods::serve(&self.search, self, &caller, p)
+                muninn::search::methods::serve(&self.search, self, &caller, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))
             ),

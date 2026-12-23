@@ -9,13 +9,13 @@
 #![cfg(feature = "test-hooks")]
 
 use hrafn_embed::fingerprint::{FingerprintRecord, Pooling};
-use norn::deny::SharedDeny;
-use ratatoskr::clock;
-use ratatoskr::search::engine::{
+use muninn::search::engine::{
     EngineSpec, EngineState, KeepWarm, LocalEngine, REFUSED_RETRY, REPORT_EVERY, Refusal,
     SelfCheck, as_caller,
 };
-use ratatoskr::search::engine_pool::{DOWN_FOR, MemberState};
+use muninn::search::engine_pool::{DOWN_FOR, MemberState};
+use norn::deny::SharedDeny;
+use ratatoskr::clock;
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -110,7 +110,7 @@ impl Rig {
             idle: IDLE,
             selfcheck: None,
             device: None,
-            limits: ratatoskr::search::engine_limits::Limits::default(),
+            limits: muninn::search::engine_limits::Limits::default(),
             systemd: None,
             hold: None,
             free: None,
@@ -499,8 +499,8 @@ fn a_dropped_document_wait_is_no_longer_counted() {
 #[test]
 fn a_document_request_is_one_physical_batch() {
     assert_eq!(
-        ratatoskr::search::engine::DOC_REQUEST_TOKENS,
-        ratatoskr::search::engine::PHYSICAL_BATCH
+        muninn::search::engine::DOC_REQUEST_TOKENS,
+        muninn::search::engine::PHYSICAL_BATCH
     );
 }
 
@@ -535,7 +535,7 @@ fn a_question_behind_a_long_background_request_answers_within_its_wait() {
             skuld::wait_until("the question came", 30, || {
                 r.arrivals(b).iter().any(|b| b[0] == question).then_some(())
             });
-            clock::advance(ratatoskr::search::engine::QUESTION_WAIT).await;
+            clock::advance(muninn::search::engine::QUESTION_WAIT).await;
             skuld::wait_until("the question answered within its wait", 30, || {
                 q.is_finished().then_some(())
             });
@@ -723,7 +723,7 @@ fn a_kept_warm_engine_rests_on_battery_until_the_charger_comes() {
 /// setting alone.
 #[test]
 fn the_pools_label_follows_the_engines_own_state() {
-    use ratatoskr::search::engine_pool::{EnginePool, Lane};
+    use muninn::search::engine_pool::{EnginePool, Lane};
     use std::sync::Arc;
     saman::entry(|b| {
         on_hub_runtime(async {
@@ -831,7 +831,7 @@ fn engine_counts_tokens_for_the_chunker() {
 #[test]
 fn the_reranking_lane_starts_on_its_gpu_with_the_rank_flags_and_scores() {
     use hrafn::rerank::Reranker;
-    use ratatoskr::search::engine::{RerankEngine, RerankSpec};
+    use muninn::search::engine::{RerankEngine, RerankSpec};
     saman::entry(|b| {
         on_hub_runtime(async {
             let rig = Rig::new(b, &[]);
@@ -840,7 +840,7 @@ fn the_reranking_lane_starts_on_its_gpu_with_the_rank_flags_and_scores() {
                 exe: rig.exe.clone(),
                 gguf: rig.dir.path().join("reranker.gguf"),
                 device: Some("ROCm0".into()),
-                limits: ratatoskr::search::engine_limits::Limits::default(),
+                limits: muninn::search::engine_limits::Limits::default(),
                 systemd: None,
                 owners: owners.clone(),
             });
@@ -880,7 +880,7 @@ fn the_reranking_lane_starts_on_its_gpu_with_the_rank_flags_and_scores() {
 #[test]
 fn the_reranking_lane_refuses_a_machine_without_a_gpu() {
     use hrafn::rerank::Reranker;
-    use ratatoskr::search::engine::{RerankEngine, RerankSpec};
+    use muninn::search::engine::{RerankEngine, RerankSpec};
     saman::entry(|b| {
         on_hub_runtime(async {
             let rig = Rig::new(b, &[]);
@@ -890,7 +890,7 @@ fn the_reranking_lane_refuses_a_machine_without_a_gpu() {
                     exe: rig.exe.clone(),
                     gguf: rig.dir.path().join("reranker.gguf"),
                     device,
-                    limits: ratatoskr::search::engine_limits::Limits::default(),
+                    limits: muninn::search::engine_limits::Limits::default(),
                     systemd: None,
                     owners: owners.clone(),
                 });
@@ -912,7 +912,7 @@ fn the_reranking_lane_refuses_a_machine_without_a_gpu() {
 /// test limits), has its store's gauge hear its first pass (the reading is the disk's, never asserted).
 #[test]
 fn a_project_beside_the_engine_pool_hears_its_first_pass_under_the_real_pressure_gauge() {
-    use ratatoskr::search::project::{Project, ProjectSpec};
+    use muninn::search::project::{Project, ProjectSpec};
     saman::entry(|b| {
         on_hub_runtime(async {
             let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -938,7 +938,7 @@ fn a_project_beside_the_engine_pool_hears_its_first_pass_under_the_real_pressure
             let p = Project::open(ProjectSpec {
                 door: norn::project::Door::in_dir(b, state.path()),
                 root: root.clone(),
-                caches: ratatoskr::search::caches::Caches::new(state.path()),
+                caches: muninn::search::caches::Caches::new(state.path()),
                 state: state.path().to_path_buf(),
                 deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
                 parsers: ratatoskr::parse_worker::test_parsers(b),
@@ -969,8 +969,8 @@ fn a_project_beside_the_engine_pool_hears_its_first_pass_under_the_real_pressure
 /// the embedding request adds), asking the engine only for the chunks its bytes do not prove fit.
 #[test]
 fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
-    use ratatoskr::search::engine_pool::{EnginePool, Lane, PoolTokens};
-    use ratatoskr::search::project::{Project, ProjectSpec};
+    use muninn::search::engine_pool::{EnginePool, Lane, PoolTokens};
+    use muninn::search::project::{Project, ProjectSpec};
     saman::entry(|b| {
         on_hub_runtime(async {
             let rig = Rig::new(b, &[]);
@@ -1022,7 +1022,7 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
             let p = Project::open(ProjectSpec {
                 door: norn::project::Door::in_dir(b, state.path()),
                 root: root.clone(),
-                caches: ratatoskr::search::caches::Caches::new(state.path()),
+                caches: muninn::search::caches::Caches::new(state.path()),
                 state: state.path().to_path_buf(),
                 deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
                 parsers: ratatoskr::parse_worker::test_parsers(b),
@@ -1283,8 +1283,8 @@ fn batches_sorted_by_length() {
 fn the_engine_takes_a_wide_batch() {
     saman::entry(|b| {
         let rig = Rig::new(b, &[]);
-        let batch = ratatoskr::search::DocEmbedder::max_batch(&rig.engine());
-        assert_eq!(batch, ratatoskr::search::engine::ENGINE_BATCH);
+        let batch = muninn::search::DocEmbedder::max_batch(&rig.engine());
+        assert_eq!(batch, muninn::search::engine::ENGINE_BATCH);
         assert!(batch >= 32, "{batch}");
     })
     .unwrap();
@@ -1343,7 +1343,7 @@ fn the_engine_is_pinned_to_its_device_with_no_split() {
 /// pool llama.cpp sizes (the layers computed on the CPU need it); the user's own thread limit always holds.
 #[test]
 fn the_cpu_pool_shrinks_only_when_every_layer_is_on_the_gpu() {
-    use ratatoskr::search::engine::{ALL_LAYERS, pool_args};
+    use muninn::search::engine::{ALL_LAYERS, pool_args};
     let args = |ngl, t| -> Vec<String> {
         pool_args(ngl, t)
             .into_iter()
@@ -1462,7 +1462,7 @@ impl Fake {
     }
 }
 
-impl ratatoskr::search::engine_pool::Lane for Fake {
+impl muninn::search::engine_pool::Lane for Fake {
     fn embed<'a>(
         &'a self,
         t: &'a [String],
@@ -1472,7 +1472,7 @@ impl ratatoskr::search::engine_pool::Lane for Fake {
             if self.too_long.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(urdr::graph::search::EmbedError(format!(
                     "{}: a text of 9000 tokens",
-                    ratatoskr::search::engine::TOO_LONG
+                    muninn::search::engine::TOO_LONG
                 )));
             }
             if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1498,9 +1498,9 @@ impl ratatoskr::search::engine_pool::Lane for Fake {
 fn pool_of(
     b: &saman::Blocking,
     lanes: &[(&str, &std::sync::Arc<Fake>, f64)],
-) -> ratatoskr::search::engine_pool::EnginePool {
+) -> muninn::search::engine_pool::EnginePool {
     let identity = Rig::new(b, &[]).engine().identity();
-    ratatoskr::search::engine_pool::EnginePool::new(
+    muninn::search::engine_pool::EnginePool::new(
         lanes
             .iter()
             .map(|(id, f, rate)| {
@@ -1508,7 +1508,7 @@ fn pool_of(
                     id.to_string(),
                     {
                         let own: std::sync::Arc<Fake> = std::sync::Arc::clone(*f);
-                        let lane: std::sync::Arc<dyn ratatoskr::search::engine_pool::Lane> = own;
+                        let lane: std::sync::Arc<dyn muninn::search::engine_pool::Lane> = own;
                         lane
                     },
                     *rate,
@@ -1530,7 +1530,7 @@ fn in_order(v: &[Vec<f32>]) -> bool {
 
 #[test]
 fn weighted_splits_sum_to_the_whole_and_follow_the_weights() {
-    use ratatoskr::search::engine_pool::split_weighted;
+    use muninn::search::engine_pool::split_weighted;
     assert_eq!(split_weighted(8, &[3.0, 1.0]), [6, 2]);
     assert_eq!(
         split_weighted(10, &[1.0, 1.0, 1.0]),
@@ -1673,7 +1673,7 @@ fn a_game_on_the_device_pauses_the_engine_after_its_batch_and_says_why() {
             );
             assert!(!run.is_finished());
             game.store(false, Ordering::SeqCst);
-            clock::advance(ratatoskr::search::engine_hold::HOLD_POLL).await;
+            clock::advance(muninn::search::engine_hold::HOLD_POLL).await;
             let out = run.await.unwrap().unwrap();
             assert_eq!(out.len(), 5, "every text got its vector");
             assert!(r.embeds(b).len() > 1);
@@ -1716,7 +1716,7 @@ fn video_memory_taken_by_another_program_pauses_the_engine_until_it_is_back() {
                 "nothing was sent while it was short"
             );
             eitri::fs::write_async(&devices, ROCM_ONE).await.unwrap();
-            clock::advance(ratatoskr::search::engine_hold::HOLD_POLL).await;
+            clock::advance(muninn::search::engine_hold::HOLD_POLL).await;
             assert_eq!(run.await.unwrap().unwrap().len(), 5);
             assert_eq!(e.holding(), None);
             e.close().await;
@@ -1727,8 +1727,8 @@ fn video_memory_taken_by_another_program_pauses_the_engine_until_it_is_back() {
 
 #[test]
 fn a_held_engine_shows_as_held_with_its_reason_in_the_chain_status() {
-    use ratatoskr::search::DocEmbedder;
-    use ratatoskr::search::sources::{DocSource, Source, SourceChain};
+    use muninn::search::DocEmbedder;
+    use muninn::search::sources::{DocSource, Source, SourceChain};
     use std::sync::Arc;
     saman::entry(|b| {
         on_hub_runtime(async {
@@ -1817,7 +1817,7 @@ fn f3a_a_refused_engine_is_tried_again_after_its_wait() {
                     reason: Refusal::Cosine(c),
                     retry_at,
                 } => {
-                    assert!(c < ratatoskr::search::engine::SELFCHECK_MIN, "{c}");
+                    assert!(c < muninn::search::engine::SELFCHECK_MIN, "{c}");
                     assert!(retry_at > clock::now(), "a wait with an end");
                 }
                 other => panic!("refused, with the cosine: {other:?}"),
@@ -1888,7 +1888,7 @@ fn f3c_a_question_during_a_start_answers_within_its_wait() {
                 let e = e.clone();
                 async move { e.embed_query("a question", None).await }
             });
-            clock::advance(ratatoskr::search::engine::QUESTION_WAIT).await;
+            clock::advance(muninn::search::engine::QUESTION_WAIT).await;
             let got = clock::real_timeout(Duration::from_secs(10), q)
                 .await
                 .expect("the question answers within its wait")
@@ -2014,7 +2014,7 @@ fn f4_a_text_over_the_tokens_takes_no_member_down() {
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             let p = pool_of(b, &[("CUDA0", &first, 1.0), ("CUDA1", &second, 1.0)]);
             let err = p.embed_docs(&numbered(4)).await.unwrap_err();
-            assert!(ratatoskr::search::engine::too_long(&err), "{}", err.0);
+            assert!(muninn::search::engine::too_long(&err), "{}", err.0);
             assert!(
                 p.members().iter().all(|(_, s)| *s == MemberState::Live),
                 "{:?}",
@@ -2128,7 +2128,7 @@ fn n_concurrent_reads_of_a_device_start_at_most_one_probe() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     const N: usize = 8;
     on_hub_runtime(async {
-        let devices = Arc::new(ratatoskr::search::engine_hold::Devices::default());
+        let devices = Arc::new(muninn::search::engine_hold::Devices::default());
         let probes = Arc::new(AtomicUsize::new(0));
         let (go, wait) = std::sync::mpsc::channel::<()>();
         let wait = Arc::new(Mutex::new(wait));
@@ -2171,7 +2171,7 @@ fn soft_recv(b: &saman::Blocking, rx: &Mutex<std::sync::mpsc::Receiver<()>>) {
 fn free_read(
     rig: &std::sync::Arc<Rig>,
     foreign: &std::sync::Arc<std::sync::atomic::AtomicU64>,
-) -> ratatoskr::search::engine_hold::FreeFn {
+) -> muninn::search::engine_hold::FreeFn {
     let (rig, foreign) = (rig.clone(), foreign.clone());
     std::sync::Arc::new(move |b: &saman::Blocking, _: &str| {
         Some(
@@ -2189,7 +2189,7 @@ fn two_of_ours(
 ) -> (std::sync::Arc<LocalEngine>, std::sync::Arc<LocalEngine>) {
     // the hub's one `Devices` (`Search::devices`), which every engine of it shares: an engine counts the memory of the
     // others there as ours, never as another program's
-    let devices = std::sync::Arc::new(ratatoskr::search::engine_hold::Devices::default());
+    let devices = std::sync::Arc::new(muninn::search::engine_hold::Devices::default());
     let spec = || {
         let mut s = r.spec();
         s.devices = devices.clone();
@@ -2207,7 +2207,7 @@ fn two_of_ours(
 /// The video memory the hub counts for engine E (its need at its context).
 fn need_of(e: &LocalEngine) -> u64 {
     match e.state() {
-        EngineState::Ready { ctx, .. } => ratatoskr::search::engine_limits::vram_need_mib(0, ctx),
+        EngineState::Ready { ctx, .. } => muninn::search::engine_limits::vram_need_mib(0, ctx),
         other => panic!("ready: {other:?}"),
     }
 }
@@ -2321,7 +2321,7 @@ fn the_hold_ends_when_the_other_program_goes_with_our_second_engine_up() {
                     .await;
             assert!(why.contains("taken"), "{why}");
             foreign.store(0, Ordering::SeqCst);
-            clock::advance(ratatoskr::search::engine_hold::HOLD_POLL).await;
+            clock::advance(muninn::search::engine_hold::HOLD_POLL).await;
             let out = clock::real_timeout(Duration::from_secs(10), run)
                 .await
                 .expect("the hold ended with the other program");

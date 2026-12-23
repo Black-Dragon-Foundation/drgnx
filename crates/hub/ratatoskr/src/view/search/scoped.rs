@@ -2,7 +2,7 @@
 //! path), what the run's end says of them, and with "changed lines only" (`±`) each file's added lines, which keep a
 //! match.
 
-use crate::search::scope::{self, Added, ScopeError};
+use muninn::search::scope::{self, Added, ScopeError};
 use hrafn::grep::Match;
 use runstav::methods::search::{ScopeDone, ScopeKind};
 use std::collections::HashMap;

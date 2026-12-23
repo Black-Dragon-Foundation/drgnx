@@ -4,11 +4,11 @@
 //! test-pattern: pure (D): the worker's lines are values; no process runs.
 
 use hrafn::NoticeKind;
-use ratatoskr::search::engine_pick::{
+use muninn::search::engine_pick::{
     Machine, NoGpu, PlannedGpu, Visible, embedder_plan, planned_gpu,
 };
-use ratatoskr::search::methods::{cpu_fallback_notice, embedder_of, embedder_of_plan};
-use ratatoskr::search::worker::WorkerFacts;
+use muninn::search::methods::{cpu_fallback_notice, embedder_of, embedder_of_plan};
+use muninn::search::worker::WorkerFacts;
 use runstav::methods::hub::EmbedderState;
 use serde_json::json;
 

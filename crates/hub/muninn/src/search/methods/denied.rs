@@ -12,8 +12,8 @@
 //!   written. The bypass ends with the problem, and then each project opens again, so what the right list names goes out.
 
 use super::{Hub, Open, error};
+use crate::host::Host;
 use crate::search::project::project_id;
-use muninn::host::Host;
 use norn::deny::{Broken, DenyList, DenyState, Holds, RootVerdict};
 use runstav::methods::search as w;
 use runstav::paths;

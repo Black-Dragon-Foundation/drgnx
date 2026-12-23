@@ -134,7 +134,7 @@ impl Layout {
         let mut ms = vec![0; f.ms.len()];
         if by_sym {
             // the definitions in the order of their first match, the top level last
-            let mut order: Vec<Option<&Arc<crate::search::context::Def>>> = Vec::new();
+            let mut order: Vec<Option<&Arc<muninn::search::context::Def>>> = Vec::new();
             let mut of: Vec<usize> = Vec::with_capacity(f.ms.len());
             for j in 0..f.ms.len() {
                 let d = f.ctx.get(j).and_then(Option::as_ref);

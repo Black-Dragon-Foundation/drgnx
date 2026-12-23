@@ -1,9 +1,9 @@
-//! The reranking client (`ratatoskr::search::rerank::LlamaRerank`) against a stand-in for `llama-server --reranking`:
+//! The reranking client (`muninn::search::rerank::LlamaRerank`) against a stand-in for `llama-server --reranking`:
 //! its `POST /v1/rerank` answers each document's `relevance_score` by `index`, best first. The model and the engine are
 //! the user's to start; this holds the request and the reading of the answer.
 
 use hrafn::rerank::{Reranker, check_installable};
-use ratatoskr::search::rerank::LlamaRerank;
+use muninn::search::rerank::LlamaRerank;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;

@@ -34,7 +34,7 @@ urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks", "test-su
 # `test-hooks`: `scope::testkit`, the policy's fixtures
 norn = { path = "../norn", version = "0.1.0", features = ["test-hooks"] }
 # tests/canary.rs: the hub's entity embedder (door 4) over the canary store (a dev-dependency cycle cargo allows)
-ratatoskr = { path = "../ratatoskr", version = "0.1.0" }
+muninn = { path = "../muninn", version = "0.1.0" }
 brokkr = { path = "../brokkr", version = "0.1.0" }  # tests/tracker_tools.rs: a tool's output against its schema
 tempfile.workspace = true
 annall.workspace = true  # the tests that print do it through `cli_out` / `cli_err`

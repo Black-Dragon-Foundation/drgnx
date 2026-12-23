@@ -1840,8 +1840,8 @@ fn folders_join_chains_and_count_their_matches() {
 }
 
 /// A definition of NAME over bytes START..END.
-fn def(name: &str, start: u32, end: u32) -> Arc<crate::search::context::Def> {
-    Arc::new(crate::search::context::Def {
+fn def(name: &str, start: u32, end: u32) -> Arc<muninn::search::context::Def> {
+    Arc::new(muninn::search::context::Def {
         name: name.into(),
         kind: "function".into(),
         line_start: 1,

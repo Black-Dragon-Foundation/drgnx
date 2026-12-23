@@ -2,10 +2,10 @@
 //! reads the hub's state as the other methods do.
 
 use super::{Hub, check_rel, error, internal, project_error};
+use crate::host::Host;
 use crate::search::DocEmbedder;
 use crate::search::project::Project;
 use hrafn::VectorCache;
-use muninn::host::Host;
 use runstav::methods::search as w;
 use runstav::wire::{Error, ErrorCode};
 use std::path::Path;

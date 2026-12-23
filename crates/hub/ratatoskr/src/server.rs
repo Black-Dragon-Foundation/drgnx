@@ -364,7 +364,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     };
     // Hrafn's kept decisions (the consents, the install rows, the server pins): a source store beside runtime.db, which
     // an update that changes its schema makes again; the first start takes the rows runtime.db's `kv` held
-    let (kept_store, kept) = match crate::search::kept::open(&hub_dir, &runtime, &disks).await {
+    let (kept_store, kept) = match muninn::search::kept::open(&hub_dir, &runtime, &disks).await {
         Ok(x) => x,
         Err(e) => {
             tracing::error!("cannot start: {e}");
@@ -1613,8 +1613,8 @@ async fn until(secs: Option<u64>) {
     }
 }
 
-/// The entity embedder (`embed`): the owner of [`crate::embed::Driver`]. It sleeps until an event or the driver's one
-/// deadline ([`crate::embed::Driver::next_in`]), and runs one step at a time. A text only starts the quiet minute over; a
+/// The entity embedder (`embed`): the owner of [`muninn::embed::Driver`]. It sleeps until an event or the driver's one
+/// deadline ([`muninn::embed::Driver::next_in`]), and runs one step at a time. A text only starts the quiet minute over; a
 /// step is for a chain that may have moved, Retry now, a round that is due or a down embedder whose wait is over.
 async fn embed_step(front: Arc<Front>) {
     let Some((writer, deny)) = front
@@ -1627,7 +1627,7 @@ async fn embed_step(front: Arc<Front>) {
     let shared = front.search.embed.clone();
     let (mut state, mut texts) = (writer.state_watch(), writer.texts_watch());
     let mut lists = deny.changes();
-    let mut driver = crate::embed::Driver::new(crate::clock::now());
+    let mut driver = muninn::embed::Driver::new(crate::clock::now());
     match shared.idle_ms.load(std::sync::atomic::Ordering::SeqCst) {
         0 => {}
         ms => driver = driver.with_idle(Duration::from_millis(ms)),
@@ -1682,13 +1682,13 @@ async fn embed_due(left: Option<Duration>) {
 /// The id of the embedder's Notices row.
 const EMBED_NOTICE: &str = "embed-chain";
 
-/// The embed role's chain as it is now, in the user's order ([`crate::embed::ordered`]): each server of the role that
+/// The embed role's chain as it is now, in the user's order ([`muninn::embed::ordered`]): each server of the role that
 /// answers on this machine (each states its model first), the local engine when the role names it and it may run, and the
 /// built-in model. The entity rounds and the memory recall's meaning route read the same chain; nothing falls back to
 /// the CPU that the user's chain does not name.
 pub(crate) async fn embed_entries(
     front: &Arc<Front>,
-) -> Vec<(crate::embed::Label, Arc<dyn urdr::graph::search::Embedder>)> {
+) -> Vec<(muninn::embed::Label, Arc<dyn urdr::graph::search::Embedder>)> {
     let current = front.settings.current();
     let steps = crate::settings::providers::role_chain(
         &current.loaded.values.ai_roles,
@@ -1706,8 +1706,8 @@ pub(crate) async fn embed_entries(
     // is built, and one that does not answer stays `unprobed:<provider>` (it embeds nothing)
     for p in &providers {
         annall::done(
-            crate::search::DocEmbedder::probe(p).await,
-            "crate::search::DocEmbedder::probe",
+            muninn::search::DocEmbedder::probe(p).await,
+            "muninn::search::DocEmbedder::probe",
         );
     }
     // the local engine, when the role names it and it may run (its download consented and in place)
@@ -1717,18 +1717,18 @@ pub(crate) async fn embed_entries(
         .await
         .map(|(id, e)| (id, e as Arc<dyn urdr::graph::search::Embedder>));
     let engine = engine.as_ref().map(|(id, e)| (id.as_str(), e.clone()));
-    crate::embed::ordered(&steps, providers, engine, builtin, search_builtin)
+    muninn::embed::ordered(&steps, providers, engine, builtin, search_builtin)
 }
 
-/// One step of DRIVER over the embed role's chain in the user's order ([`crate::embed::ordered`]), with TEXTS the store's
+/// One step of DRIVER over the embed role's chain in the user's order ([`muninn::embed::ordered`]), with TEXTS the store's
 /// count of texts: it probes the down embedders whose backoff is over and runs a round after a quiet minute while one
 /// answers.  Each change of state is one log line, and the Notices row follows the chain.  It never starts a provider;
 /// the local engine (MP-17), a process of the hub's own, starts when the chain asks it for vectors, once its download was
 /// consented.
 async fn embed_round(
     front: &Arc<Front>,
-    shared: &crate::embed::Shared,
-    driver: &mut crate::embed::Driver,
+    shared: &muninn::embed::Shared,
+    driver: &mut muninn::embed::Driver,
     deny: &norn::deny::SharedDeny,
     texts: u64,
 ) {
@@ -1740,31 +1740,31 @@ async fn embed_round(
     }
     let each: Vec<&dyn urdr::graph::search::Embedder> =
         entries.iter().map(|(_, e)| e.as_ref()).collect();
-    let labels: Vec<crate::embed::Label> = entries.iter().map(|(l, _)| l.clone()).collect();
+    let labels: Vec<muninn::embed::Label> = entries.iter().map(|(l, _)| l.clone()).collect();
     // the engine counts what this round asks under the entities' name
-    let step = crate::search::engine::as_caller(
+    let step = muninn::search::engine::as_caller(
         "entities",
         driver.step(&front.writer.db, &each, deny, texts, now),
     )
     .await;
     for c in &step.changes {
         match c {
-            crate::embed::Change::Down { model, why } => {
+            muninn::embed::Change::Down { model, why } => {
                 tracing::warn!(model, "the embedder is down, backing off: {why}");
             }
-            crate::embed::Change::Up { model } => {
+            muninn::embed::Change::Up { model } => {
                 tracing::info!(model, "the embedder answers again");
             }
         }
     }
     match &step.outcome {
-        Some(crate::embed::Outcome::Filled { embedded, denied }) => {
+        Some(muninn::embed::Outcome::Filled { embedded, denied }) => {
             tracing::info!(embedded, denied, "entity vectors made");
         }
-        Some(crate::embed::Outcome::Stopped { embedded, why }) => {
+        Some(muninn::embed::Outcome::Stopped { embedded, why }) => {
             tracing::warn!(embedded, "an entity round stopped: {why}");
         }
-        Some(crate::embed::Outcome::Nothing) | None => {}
+        Some(muninn::embed::Outcome::Nothing) | None => {}
     }
     let chain = driver.chain();
     {

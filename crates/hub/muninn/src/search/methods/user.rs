@@ -15,9 +15,9 @@
 //!   same slot ([`Hub::project`], [`Hub::manage`]): it would wait for ever.
 
 use super::{Hub, Open, error, internal, project_error, project_id};
+use crate::host::Host;
 use crate::search::manage::{self, UserState};
 use crate::search::project::{META_BASE_ROOT, Project};
-use muninn::host::Host;
 use runstav::methods::search as w;
 use runstav::paths;
 use runstav::wire::{Error, ErrorCode};

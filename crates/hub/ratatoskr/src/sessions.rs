@@ -396,7 +396,7 @@ pub struct Sessions {
     /// The owner of every socket's accept loop in the hub's stop tree, given at construction.
     sockets: crate::clock::Shots,
     /// The tools of a `search.sock`.
-    search_tools: OnceLock<Arc<[Box<dyn Tool<crate::search::mcp::SearchCtx>>]>>,
+    search_tools: OnceLock<Arc<[Box<dyn Tool<crate::search_mcp::SearchCtx>>]>>,
     /// The agent sessions whose process the hub waits for now (`crate::workbench`): one wait for each, whatever
     /// the number of bridges the agent has.
     pub(crate) agent_watch: Arc<Mutex<BTreeSet<String>>>,
@@ -1451,16 +1451,16 @@ impl Sessions {
                 return None;
             }
         };
-        let ctx = Arc::new(crate::search::mcp::SearchCtx {
+        let ctx = Arc::new(crate::search_mcp::SearchCtx {
             root: PathBuf::from(cwd),
             home: None,
-            backend: Arc::new(crate::search::mcp::HubBackend(front)),
+            backend: Arc::new(crate::search_mcp::HubBackend(front)),
             handles: false,
             session: None,
         });
         let list = self
             .search_tools
-            .get_or_init(crate::search::mcp::tools)
+            .get_or_init(crate::search_mcp::tools)
             .clone();
         self.serve(
             "sessions:search",

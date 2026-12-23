@@ -10,13 +10,13 @@
 
 use hrafn::{KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
+use muninn::search::caches::Caches;
 use norn::deny::SharedDeny;
 use ratatoskr::clock;
-use ratatoskr::search::caches::Caches;
 /// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
 /// any test holds it (the hub holds its own, [`Caches::new`]).
 mod shared_caches {
-    use ratatoskr::search::caches::{CacheSet, Caches};
+    use muninn::search::caches::{CacheSet, Caches};
     use std::path::Path;
     use std::sync::{Arc, LazyLock};
 
@@ -32,14 +32,14 @@ mod shared_caches {
         }
     }
 }
-use ratatoskr::search::engine_owner::{EngineState, EngineView, OffWhy, Snapshot, WaitWhy};
-use ratatoskr::search::engine_pick::WaitCause;
-use ratatoskr::search::engine_pool::EnginePool;
-use ratatoskr::search::manage::{self, PauseWhy, RootState};
-use ratatoskr::search::project::tier2::PROBE_BACKOFF;
-use ratatoskr::search::project::{Project, ProjectSpec, Tier2, Wait};
-use ratatoskr::search::sources::{Item, Source, SourceKind};
-use ratatoskr::search::{EMBED_TEXT_VERSION, TEST_TINY};
+use muninn::search::engine_owner::{EngineState, EngineView, OffWhy, Snapshot, WaitWhy};
+use muninn::search::engine_pick::WaitCause;
+use muninn::search::engine_pool::EnginePool;
+use muninn::search::manage::{self, PauseWhy, RootState};
+use muninn::search::project::tier2::PROBE_BACKOFF;
+use muninn::search::project::{Project, ProjectSpec, Tier2, Wait};
+use muninn::search::sources::{Item, Source, SourceKind};
+use muninn::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use shared_caches::Shared as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -741,10 +741,10 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
         let a_id = a.id().to_owned();
         drop(a);
         // the change history of a: its file, and its hold of a's vector
-        let history = ratatoskr::search::history::history_path(state.path(), &a_id);
+        let history = muninn::search::history::history_path(state.path(), &a_id);
         eitri::fs::create_dir_all_async(history.parent().unwrap()).await.unwrap();
         eitri::fs::write_async(&history, b"history").await.unwrap();
-        let holder = ratatoskr::search::history::holder_id(&a_id);
+        let holder = muninn::search::history::holder_id(&a_id);
         cache.hold(&holder, &ra, KeyKind::Chunk, &[only_a], &[], 1).await.unwrap();
         let caches = Caches::shared(state.path());
         let gone = manage::delete_root(&caches, &a_id, Some(&ra))
@@ -1044,9 +1044,9 @@ fn a_project_follows_the_engines_snapshots_with_no_new_open() {
 /// the reason of its probe.
 #[test]
 fn the_no_vectors_notice_names_the_engine_wait() {
-    use ratatoskr::search::engine_owner::{Reason, WaitWhy};
-    use ratatoskr::search::engine_pick::WaitCause;
-    use ratatoskr::search::methods::no_vectors_reason;
+    use muninn::search::engine_owner::{Reason, WaitWhy};
+    use muninn::search::engine_pick::WaitCause;
+    use muninn::search::methods::no_vectors_reason;
     let why = "on battery: bulk indexing waits for AC";
     let engine = Reason::Wait(WaitWhy {
         cause: WaitCause::OnBattery,

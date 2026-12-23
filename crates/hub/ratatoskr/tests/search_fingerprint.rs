@@ -9,10 +9,10 @@
 
 use crate::search_prefer::{Server, gate, ollama, tei, tei_chain};
 use hrafn_embed::fingerprint::{Fingerprint, Pooling};
+use muninn::embed::{record_from_ollama, record_from_tei};
+use muninn::search::DocEmbedder;
+use muninn::search::project::{Project, ProjectSpec, Tier2};
 use norn::deny::SharedDeny;
-use ratatoskr::embed::{record_from_ollama, record_from_tei};
-use ratatoskr::search::DocEmbedder;
-use ratatoskr::search::project::{Project, ProjectSpec, Tier2};
 use ratatoskr::settings::providers::ChainStep;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -165,7 +165,7 @@ async fn project_judged(
         Project::open(ProjectSpec {
             door: norn::project::Door::in_dir(b, state.path()),
             root: root.clone(),
-            caches: ratatoskr::search::caches::Caches::new(state.path()),
+            caches: muninn::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
             deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
             parsers: ratatoskr::parse_worker::test_parsers(b),

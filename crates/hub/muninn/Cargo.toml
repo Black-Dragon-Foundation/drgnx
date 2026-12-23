@@ -16,6 +16,7 @@ test-hooks = ["eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "hra
 stofn = { path = "../stofn", version = "0.1.0" }
 eykt = { path = "../eykt", version = "0.1.0" }
 vitni = { path = "../vitni", version = "0.1.0" }  # runtime.db and its kv (the consents, the remote pins)
+hefill = { path = "../hefill", version = "0.1.0" }  # the seen ledger of a read (`workbench`)
 hattr = { path = "../hattr", version = "0.1.0" }  # the settings the index and the embedder read (the embed chain)
 dromi = { path = "../dromi", version = "0.1.0" }  # the parse worker's sandbox
 runstav = { path = "../runstav", version = "0.1.0" }

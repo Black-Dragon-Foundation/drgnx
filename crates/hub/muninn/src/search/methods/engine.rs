@@ -3,9 +3,9 @@
 //! child of [`super`] so it reads the hub's state as the other methods do.
 
 use super::Hub;
+use crate::host::Host;
 use crate::search::engine_owner::{Access, EngineView, Purpose};
 use crate::search::engine_pool::EnginePool;
-use muninn::host::Host;
 use runstav::methods::gateway::ProviderKind;
 use std::path::PathBuf;
 use std::sync::Arc;

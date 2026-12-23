@@ -39,12 +39,12 @@ use super::worker::WorkerEmbedder;
 use super::{DocEmbedder, Search, download, power, prefer, saved, scope};
 use crate::clock;
 use crate::embed::ProviderEmbedder;
+use crate::host::Host;
 use embedder::{device_of, text_of};
 pub use embedder::{embedder_of, embedder_of_plan};
 use hrafn::{Config, Lag, Query, Scope};
 use hrafn_embed::default_model;
 use hrafn_embed::fingerprint::{Fingerprint, Identity};
-use muninn::host::Host;
 use runstav::methods::Params;
 use runstav::methods::search as w;
 use runstav::page::{Page, after_key, cursor_after};
@@ -62,7 +62,7 @@ struct Dirs {
     env: Env,
     /// The hub's deny-list, the one its doors share: read at each question, and followed ([`Hub::follow_deny`]).
     deny: norn::deny::SharedDeny,
-    /// `search.db`: the user's consents, the install rows and the server pins (`muninn::search::kept`).
+    /// `search.db`: the user's consents, the install rows and the server pins (`crate::search::kept`).
     kept: urdr::Handle,
     /// The state's vector caches, shared by every project and the embed server.
     caches: Arc<super::caches::Caches>,
@@ -192,7 +192,7 @@ struct OpenWith {
     sources_sig: String,
     tokens: Option<Arc<dyn hrafn::TokenCount>>,
     embedders: Vec<Arc<dyn DocEmbedder>>,
-    remotes: Vec<muninn::host::VectorsProvider>,
+    remotes: Vec<crate::host::VectorsProvider>,
     /// The `embed` chain names the local engine.
     names_engine: bool,
 }
@@ -582,7 +582,7 @@ impl Hub {
     /// `search.db`'s handle (test-hooks): the door of `__test_sql` into that store while the hub runs, through its one
     /// writer. None before [`Methods::configure`].
     #[cfg(feature = "test-hooks")]
-    pub(crate) fn kept(&self) -> Option<urdr::Handle> {
+    pub fn kept(&self) -> Option<urdr::Handle> {
         self.dirs.get().map(|d| d.kept.clone())
     }
 
@@ -889,14 +889,14 @@ impl Hub {
         &self,
         host: &dyn Host,
         embedders: Vec<Arc<dyn DocEmbedder>>,
-        remotes: Vec<muninn::host::VectorsProvider>,
+        remotes: Vec<crate::host::VectorsProvider>,
     ) -> Vec<Arc<dyn super::sources::Source>> {
         let db = self.dirs().ok().map(|d| d.kept.clone());
         let docs = embedders.into_iter().map(|e| {
             Arc::new(super::sources::DocSource::new(e)) as Arc<dyn super::sources::Source>
         });
         let remote = remotes.into_iter().map(|v| {
-            let muninn::host::VectorsProvider {
+            let crate::host::VectorsProvider {
                 id,
                 url,
                 token,
@@ -2404,7 +2404,7 @@ impl Hub {
 /// The notice of an answer the built-in worker's vectors took part in, when that worker lost its GPU and runs on the CPU
 /// path ([`WorkerFacts::fallback`]): none while it runs on the device it chose.
 pub fn cpu_fallback_notice(
-    facts: &muninn::search::worker::WorkerFacts,
+    facts: &crate::search::worker::WorkerFacts,
 ) -> Option<hrafn::VectorsWhy> {
     let reason = facts.fallback_reason()?;
     Some(hrafn::VectorsWhy::CpuFallback { reason })
@@ -2657,7 +2657,7 @@ pub async fn serve(
 
 /// [`serve`] for the wire and for the MCP tools of the hub: one place, so each question that shows a file goes through
 /// the door of the deny-list ([`Hub::steady`]) whoever asks it.
-pub(crate) async fn answer(
+pub async fn answer(
     hub: &Arc<Hub>,
     host: &dyn Host,
     p: Params,

@@ -2,8 +2,8 @@
 //! [`super`] so it reads the hub's state as the other methods do.
 
 use super::{Hub, error, internal};
+use crate::host::Host;
 use crate::search::DocEmbedder;
-use muninn::host::Host;
 use runstav::methods::search as w;
 use runstav::paths;
 use runstav::wire::{Error, ErrorCode};

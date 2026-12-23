@@ -2,8 +2,8 @@
 //! runtime database. What the service broadcasts is kept, and there is no gateway: no server, no vector provider.
 
 use super::Hub;
+use crate::host::{Host, VectorsProvider};
 use hattr::host::{Base, Boxed};
-use muninn::host::{Host, VectorsProvider};
 use runstav::paths::{self, Env};
 use runstav::wire::Error;
 use serde_json::Value;

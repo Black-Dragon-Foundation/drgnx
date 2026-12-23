@@ -1,10 +1,10 @@
 //! The entity embedder through the hub's gateway (`muninn::embed`'s other rows need none): the provider is never
 //! started, a denied source is never sent, and stale vectors fill in batches.
 
-use super::*;
 use crate::gateway::Gate;
 use draugr::StdChild as Child;
 use hrafn_embed::fingerprint::{FingerprintRecord, Identity, Pooling};
+use muninn::embed::*;
 use norn::deny::SharedDeny;
 use norn::store::CoordDb;
 use runstav::methods::gateway::ProviderConfig;
@@ -121,7 +121,7 @@ async fn tei(dir: &Path, port: u16) -> (Gate, ProviderEmbedder, saman::tree::Tre
             max_tokens: 512,
             doc_prefix: String::new(),
             query_template: QUERY_TEMPLATE.into(),
-            embed_text_version: crate::search::EMBED_TEXT_VERSION,
+            embed_text_version: muninn::search::EMBED_TEXT_VERSION,
         },
         "scripted",
     ));

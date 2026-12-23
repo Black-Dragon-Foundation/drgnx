@@ -94,7 +94,7 @@ fn socket_dir(b: &saman::Blocking, socket: &Path, uid: u32) -> Value {
 /// the bytes its download costs), the plan (the pinned devices, or why none runs and the user's options), the limits
 /// and any setting that is refused.
 fn engine_section(b: &saman::Blocking, env: &Env) -> Value {
-    use crate::search::{engine_doctor, engine_pick, engine_setup};
+    use muninn::search::{engine_doctor, engine_pick, engine_setup};
     let values = crate::settings::Settings::load(
         b,
         &paths::config_dir(env),
@@ -103,17 +103,17 @@ fn engine_section(b: &saman::Blocking, env: &Env) -> Value {
     .values;
     let st = engine_setup::EngineSettings::from_values(&values);
     let machine = engine_pick::Machine::read(b);
-    let on_battery = crate::search::power::on_battery(b, Path::new(crate::search::power::SYS));
+    let on_battery = muninn::search::power::on_battery(b, Path::new(muninn::search::power::SYS));
     let cache = paths::cache_dir(env);
     // the doctor runs without the hub, so it checks what is unpacked on disk (the hub runs only what its install row
     // names)
     let on_disk: Vec<String> = hrafn_embed::models::ENGINES
         .iter()
         .filter(|a| {
-            crate::search::engine_install::installed(
+            muninn::search::engine_install::installed(
                 b,
                 a,
-                &crate::search::engine_install::dir_for(&cache, a),
+                &muninn::search::engine_install::dir_for(&cache, a),
             )
             .is_some()
         })
@@ -243,9 +243,9 @@ pub fn report(
         "exe_mode": hlaup::mode().name(),
         "sandbox": sandbox_section(sandbox),
         "engine": engine_section(b, env),
-        "tei": crate::search::tei_support::section(
-            &crate::search::engine_pick::Machine::read(b),
-            &crate::search::engine_pick::nvidia_compute_caps(b),
+        "tei": muninn::search::tei_support::section(
+            &muninn::search::engine_pick::Machine::read(b),
+            &muninn::search::engine_pick::nvidia_compute_caps(b),
         ),
         "packs": packs_section(b, env),
         "commands": commands_section(b, env),
@@ -1127,10 +1127,10 @@ fn text(v: &Value, sandbox: &Check) -> String {
         t(&v["container_net"])
     ));
     if v["engine"].is_object() {
-        out.push_str(&crate::search::engine_doctor::section_lines(&v["engine"]));
+        out.push_str(&muninn::search::engine_doctor::section_lines(&v["engine"]));
     }
     if v["tei"].is_object() {
-        out.push_str(&crate::search::tei_support::section_lines(&v["tei"]));
+        out.push_str(&muninn::search::tei_support::section_lines(&v["tei"]));
     }
     out.push_str(&deny_list_line(&v["deny_list"]));
     out.push_str(&watch_lines(&v["watch"]));

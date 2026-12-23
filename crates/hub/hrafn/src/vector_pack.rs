@@ -1,5 +1,5 @@
 //! Vector packs (Hrafn redesign §9): an index's vectors as one file, to be exported on one machine and imported on
-//! another (`ratatoskr search export` and `import`; the hub's side is `ratatoskr::search::packs`).
+//! another (`ratatoskr search export` and `import`; the hub's side is `muninn::search::packs`).
 //!
 //! - **What is in it.** A SQLite file of two tables: `meta(key, value)`, the header (the format, the fingerprint's
 //!   record as JSON, when and by which tool it was made, and optionally the repo's URL and commit, for display only), and

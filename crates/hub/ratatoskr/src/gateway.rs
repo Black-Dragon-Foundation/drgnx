@@ -435,7 +435,7 @@ impl Gate {
     pub fn embedders(
         &self,
         chain: &[crate::settings::ChainStep],
-    ) -> Result<Vec<crate::embed::ProviderEmbedder>, Error> {
+    ) -> Result<Vec<muninn::embed::ProviderEmbedder>, Error> {
         let (_, port) = self.engine()?;
         if crate::recording::replaying() {
             return Ok(Vec::new());
@@ -459,7 +459,7 @@ impl Gate {
             let marked = trusted.contains(&id);
             match kind {
                 Kind::Tei => out.push(
-                    crate::embed::ProviderEmbedder::tei(*port, token.clone(), &id, &base)
+                    muninn::embed::ProviderEmbedder::tei(*port, token.clone(), &id, &base)
                         .marked_trusted(marked),
                 ),
                 _ => {
@@ -469,7 +469,7 @@ impl Gate {
                         .and_then(|s| s.model.as_deref())
                     {
                         out.push(
-                            crate::embed::ProviderEmbedder::ollama(
+                            muninn::embed::ProviderEmbedder::ollama(
                                 *port,
                                 token.clone(),
                                 &id,
@@ -1631,6 +1631,8 @@ pub async fn watch(front: Arc<Front>) {
     }
 }
 
+#[cfg(test)]
+mod embed_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
