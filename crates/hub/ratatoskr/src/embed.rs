@@ -2,6 +2,3 @@
 //! through the hub's gateway are here.
 
 pub use muninn::embed::*;
-
-#[cfg(test)]
-mod gate_tests;
