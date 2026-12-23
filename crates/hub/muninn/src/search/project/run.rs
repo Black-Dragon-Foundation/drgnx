@@ -427,8 +427,11 @@ impl Inner {
                         probe_due: saman::lock(&self.probes).due(now),
                     },
                 );
+                // the instant, worked out before the state is said: a time left that is read before the clock moves and
+                // turned into a deadline after it ends that much too late
+                let due = settled.due.map(|d| now + d);
+                let due = [due, ask_again].into_iter().flatten().min();
                 self.publish(settled.state);
-                let due = [settled.due, ask_again].into_iter().flatten().min();
                 self.until_missing(due).await;
                 // the retry: running again until the pass says otherwise
                 if matches!(*saman::lock(&self.pass), Tier2::Failed { .. }) {
@@ -460,30 +463,29 @@ impl Inner {
     /// A watched project's saves are its own to settle here (Hrafn Task 35): the watcher's events are taken as they
     /// arrive, and a save that has settled (its quiet period run, [`Inner::quiet_in`]) is refreshed at once (its keys
     /// are the dirty set), with no tick from outside.
-    pub(super) async fn until_missing(self: &Arc<Self>, due: Option<Duration>) {
-        let end = due.map(|d| clock::now() + d);
+    pub(super) async fn until_missing(self: &Arc<Self>, due: Option<stund::Instant>) {
         let mut arrivals = self.arrived.subscribe();
         loop {
             // read twice: here only to choose how long to wait, after the wait for whether to take events (a watcher
             // set while this waited has events a wake's round must take)
             let watching = saman::lock(&self.events).is_some();
-            let left = end.map(|e| e.saturating_duration_since(clock::now()));
-            if left.is_some_and(|l| l.is_zero()) {
+            if due.is_some_and(|at| at <= clock::now()) {
                 return;
             }
             // the watcher's event wakes it; by time alone only the quiet period a taken event still has to run, and DUE
             let quiet = if watching {
-                self.quiet_in().await.ok().flatten()
+                let quiet = self.quiet_in().await.ok().flatten();
+                quiet.map(|d| clock::now() + d)
             } else {
                 None
             };
-            let timer = [left, quiet].into_iter().flatten().min();
+            let timer = [due, quiet].into_iter().flatten().min();
             let woken = tokio::select! {
                 () = self.wake.notified() => true,
                 () = async {
                     match timer {
                         // timer: deadline — the due time of the next pass and the quiet period of a taken event; no event says a burst is over
-                        Some(d) => clock::sleep(d).await,
+                        Some(at) => clock::sleep_until(at).await,
                         None => std::future::pending().await,
                     }
                 } => false,
@@ -572,7 +574,7 @@ impl Inner {
 
     /// The end of a pass that sent nothing: `index now` ends when a look finds the index complete. What it could not see
     /// keeps it on; then the answer is when a source that did not answer is asked again (none: an event says so).
-    async fn settle_now(self: &Arc<Self>) -> Option<Duration> {
+    async fn settle_now(self: &Arc<Self>) -> Option<stund::Instant> {
         if !self.user_set().now {
             return None;
         }
@@ -585,7 +587,8 @@ impl Inner {
                     "search: `index now` of {} goes on: {why}",
                     self.root.display()
                 );
-                return saman::lock(&self.probes).due(clock::now());
+                let now = clock::now();
+                return saman::lock(&self.probes).due(now).map(|d| now + d);
             }
         }
         None
@@ -618,7 +621,7 @@ async fn sleep_to(at: Option<stund::Instant>) {
     match at {
         // timer: deadline — the one clock tier2.rs arms for a wait: a deadline a fact carries (typing's end, a reading's
         // going stale) or a hold that no event ends
-        Some(t) => clock::sleep(t.saturating_duration_since(clock::now())).await,
+        Some(t) => clock::sleep_until(t).await,
         None => std::future::pending().await,
     }
 }
