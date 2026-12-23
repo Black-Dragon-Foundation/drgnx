@@ -41,6 +41,7 @@ cannot_run() {
   case $1 in
     fleet::fleet_fixtures::*) echo "it builds images: it needs a hub with podman and a network" ;;
     fleet_cloud | fleet_cloud::*) echo "it needs the mock cloud and a name server: the offline fleet has none" ;;
+    fleet::fleet_runners::watchdog::a_spot_notice_*) echo "it needs the mock cloud: the offline fleet has none" ;;
     fleet_drills::*::a_set_spreads_*) echo "a timing test: it needs a quiet machine (drills.sh --timing)" ;;
   esac
 }

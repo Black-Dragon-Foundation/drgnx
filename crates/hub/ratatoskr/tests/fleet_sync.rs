@@ -715,7 +715,8 @@ mod pool_rows {
     use super::*;
     use forseti::{Derived, OutputDecl, Point, Reuse, TrimDecl};
 
-    /// A job like [`job`] on worktree TREE whose stage declares the output `target` (REUSE) at `$OUT`.
+    /// A job like [`job`] on worktree TREE whose stage declares the output `target` (REUSE) at `$OUT`. Every such job is
+    /// of one stage, as two checks of one project are: the pool gives a job a filled folder of its own stage only.
     fn pooled(
         id: &str,
         script: &str,
@@ -725,6 +726,7 @@ mod pool_rows {
         reuse: Reuse,
     ) -> Submit {
         let mut s = job(id, script, frozen, image);
+        s.spec.name = "pooled".into();
         s.spec.tree = PathBuf::from(tree);
         s.spec.derived = Derived {
             outputs: vec![OutputDecl {

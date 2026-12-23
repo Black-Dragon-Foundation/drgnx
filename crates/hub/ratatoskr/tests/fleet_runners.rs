@@ -371,42 +371,40 @@ fn heavy_job(id: &str, image: Option<&str>) -> Submit {
     }
 }
 
-/// Benches r1: two jobs it can't start (`infra: setup`, its strikes); waits for both verdicts.
+/// Benches r1, which is ready: one program of its bundle in ROOT is moved away, so two health checks fail, a strike each.
 async fn bench_r1(
+    b: &saman::Blocking,
     q: &Queue,
     events: &mut UnboundedReceiver<LinkEvent>,
     outcomes: &mut Vec<Outcome>,
+    root: &str,
 ) {
-    for id in ["xbad1", "xbad2"] {
-        q.submit_on_owner(heavy_job(id, None), now());
-    }
-    drive(q, events, outcomes, "both jobs' verdicts", |_, o| {
-        let done = o
-            .iter()
-            .filter(|o| matches!(o, Outcome::Done { id, .. } if id.starts_with("xbad")))
-            .count();
-        (done == 2).then_some(())
+    drive(q, events, outcomes, "r1 ready", |q, _| {
+        q.runner_on_owner("r1").filter(|r| r.state.is_ready())
     })
     .await;
-    for o in outcomes.iter() {
-        if let Outcome::Done { id, result, .. } = o {
-            assert_eq!(
-                result["verdict"],
-                json!({"Infra": "setup"}),
-                "{id}: {result}"
-            );
-        }
+    sh(
+        b,
+        "r1",
+        &format!("mv {root}/bin/test/drgnx-view {root}/drgnx-view.away"),
+    );
+    for n in 1..=2 {
+        q.check_now_on_owner("r1");
+        drive(q, events, outcomes, &format!("strike {n}"), |q, _| {
+            q.runner_on_owner("r1").filter(|r| r.strikes >= n)
+        })
+        .await;
     }
 }
 
 mod health {
     use super::*;
 
-    /// [C] Two jobs r1 can't start (no image to run them in: `infra: setup`, a strike each) bench it; with this machine
-    /// free again the next heavy job runs here, never on the benched runner.
+    /// [C] Two jobs with no image to run them in end `infra: setup`, each after its counted tries, and bench no healthy
+    /// runner: the health check that each such end makes due passes and clears the strike.
     #[test]
     #[ignore = "fleet"]
-    fn a_broken_image_twice_benches_and_jobs_run_elsewhere() {
+    fn a_broken_image_ends_its_jobs_and_benches_no_healthy_runner() {
         saman::entry(|b| {
             saman::block_on_current(async move {
                 let (prefix, hub) = ("flbench", "hubbench");
@@ -416,31 +414,45 @@ mod health {
                 let (q, mut events, _child) =
                     queue_with_r1(b, dir.path(), &root, prefix, hub, &img);
                 let mut outcomes = vec![];
-                bench_r1(&q, &mut events, &mut outcomes).await;
-                let r1 = q.runner_on_owner("r1").expect("r1");
-                assert!(
-                    r1.state.text().starts_with("benched: infra: setup ("),
-                    "{r1:?}"
-                );
-                assert_eq!(r1.strikes, 2);
-                q.release_on_owner("xbusy");
-                q.submit_on_owner(heavy_job("xgood", Some(&img)), now());
-                let row = drive(
+                for id in ["xbad1", "xbad2"] {
+                    q.submit_on_owner(heavy_job(id, None), now());
+                }
+                drive(
                     &q,
                     &mut events,
                     &mut outcomes,
-                    "the next job placed",
-                    |q, _| q.row_on_owner("xgood").filter(|r| r.machine.is_some()),
+                    "both jobs ended and r1 in rotation with no strike",
+                    |q, o| {
+                        let r1 = q.runner_on_owner("r1")?;
+                        assert!(!r1.state.text().starts_with("benched"), "{r1:?}");
+                        let done = o
+                            .iter()
+                            .filter(
+                                |o| matches!(o, Outcome::Done { id, .. } if id.starts_with("xbad")),
+                            )
+                            .count();
+                        (done == 2 && r1.state.is_ready() && r1.strikes == 0).then_some(())
+                    },
                 )
                 .await;
-                assert_eq!(row.machine.as_deref(), Some("local"), "{row:?}");
+                for o in &outcomes {
+                    if let Outcome::Done { id, result, .. } = o {
+                        assert_eq!(
+                            result["verdict"],
+                            json!({"Infra": "setup"}),
+                            "{id}: {result}"
+                        );
+                    }
+                }
             })
         })
         .unwrap()
     }
 
-    /// [C] A benched runner whose health check passes (the probe and the contract, the canary `true` in its image under
-    /// the caps, disk above the guard, its clock within 2 s) is back in rotation with no strikes.
+    /// [C] Two failed health checks (a program of its bundle is gone) bench a runner, and the next heavy job runs on this
+    /// machine, never there. Once the program is back, a health check that passes (the probe and the contract, the canary
+    /// `true` in its image under the caps, disk above the guard, its clock within 2 s) returns it to rotation with no
+    /// strikes.
     #[test]
     #[ignore = "fleet"]
     fn a_passing_check_returns_with_zero_strikes() {
@@ -453,13 +465,27 @@ mod health {
                 let (q, mut events, _child) =
                     queue_with_r1(b, dir.path(), &root, prefix, hub, &img);
                 let mut outcomes = vec![];
-                bench_r1(&q, &mut events, &mut outcomes).await;
-                assert!(
-                    q.runner_on_owner("r1")
-                        .unwrap()
-                        .state
-                        .text()
-                        .starts_with("benched")
+                bench_r1(b, &q, &mut events, &mut outcomes, &root).await;
+                let r1 = q.runner_on_owner("r1").expect("r1");
+                let state = r1.state.text();
+                assert!(state.starts_with("benched: health check: "), "{r1:?}");
+                assert!(state.contains("lacks `drgnx-view`"), "{r1:?}");
+                assert_eq!(r1.strikes, 2);
+                q.release_on_owner("xbusy");
+                q.submit_on_owner(heavy_job("xgood", Some(&img)), now());
+                let row = drive(
+                    &q,
+                    &mut events,
+                    &mut outcomes,
+                    "the next job placed",
+                    |q, _| q.row_on_owner("xgood").filter(|r| r.machine.is_some()),
+                )
+                .await;
+                assert_eq!(row.machine.as_deref(), Some("local"), "{row:?}");
+                sh(
+                    b,
+                    "r1",
+                    &format!("mv {root}/drgnx-view.away {root}/bin/test/drgnx-view"),
                 );
                 q.check_now_on_owner("r1");
                 // judged: back in rotation, or a third strike naming what failed
@@ -481,7 +507,8 @@ mod health {
         .unwrap()
     }
 
-    /// [C] A runner whose clock is more than 2 s off the hub's fails its health check: a strike, saying so.
+    /// [C] A runner whose clock is more than 2 s off the hub's fails its first health check, so it takes no job, and its
+    /// state says why. No strike: it was in no rotation yet.
     #[test]
     #[ignore = "fleet"]
     fn clock_skew_over_2s_fails_the_check() {
@@ -494,7 +521,6 @@ mod health {
                 let (q, mut events, _child) =
                     queue_with_r1(b, dir.path(), &root, prefix, hub, &img);
                 let mut outcomes = vec![];
-                q.check_now_on_owner("r1");
                 // the hub's clock 5 s ahead of the runner's
                 let r1 = drive_at(
                     &q,
@@ -502,12 +528,16 @@ mod health {
                     &mut outcomes,
                     "r1's check judged",
                     5,
-                    |q, _| q.runner_on_owner("r1").filter(|r| r.strikes > 0),
+                    |q, _| {
+                        q.runner_on_owner("r1").filter(|r| {
+                            r.state.is_ready() || r.state.text().contains("health check failed")
+                        })
+                    },
                 )
                 .await;
-                assert_eq!(r1.strikes, 1, "{r1:?}");
-                let last = r1.last.unwrap_or_default();
-                assert!(last.contains("clock is -5.0 s off the hub's"), "{last}");
+                let state = r1.state.text();
+                assert!(state.contains("clock is -5.0 s off the hub's"), "{state}");
+                assert_eq!(r1.strikes, 0, "{r1:?}");
             })
         })
         .unwrap()
@@ -690,6 +720,10 @@ mod drill {
                     },
                 );
                 q.adopt_on_owner("xbusy", Priority::P1, now());
+                // restored, as the hub's queue is: the owner takes the end of its file work (the rows of attempt 1) only then
+                q.restore_owned(Default::default(), ["xbusy".to_string()].into())
+                    .await
+                    .unwrap();
                 let runner = |name: &str, grace_s: u64| RemoteRunner {
                     os: Default::default(),
                     name: name.into(),

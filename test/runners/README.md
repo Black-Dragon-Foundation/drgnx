@@ -221,6 +221,7 @@ tests can't run in this stage, and it says so, never `ok`:
 |---|---|
 | `fleet::fleet_fixtures::` | it builds images: it needs a hub with podman and a network |
 | `fleet_cloud` | it needs the mock cloud and a name server, and the offline fleet has none |
+| `fleet::fleet_runners::watchdog::a_spot_notice_…` | it needs the mock cloud, and the offline fleet has none |
 | the drills' `a_set_spreads_…` | a timing test: `drills.sh --timing`, on a quiet machine |
 
 The rows of `ratatoskr`: `fleet=fleet::fleet_sync::pool_rows::,fleet::fleet_runners::,fleet::fleet_keys::,fleet::fleet_real_path::,fleet_drills::`

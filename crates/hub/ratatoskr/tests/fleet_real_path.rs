@@ -92,6 +92,22 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     );
 }
 
+/// The end of the log of ROOT's hub (`hub-DAY.jsonl`), for a failure's words: its stderr has only the warnings.
+fn hub_log(b: &saman::Blocking, root: &Root) -> String {
+    let dir = root.dir.path().join("s/drgnx/hub/log");
+    let mut lines: Vec<String> = eitri::fs::read_dir(b, &dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .filter_map(|p| eitri::fs::read_to_string(b, p).ok())
+        .flat_map(|t| t.lines().map(String::from).collect::<Vec<_>>())
+        .collect();
+    let shown = lines.split_off(lines.len().saturating_sub(120));
+    format!("the hub's log in {}:\n{}", dir.display(), shown.join("\n"))
+}
+
 /// What the row's stage prints on the runner.
 const RAN: &str = "the real path ran on r1";
 
@@ -148,7 +164,7 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
         ],
     );
     let runner_root = format!("{}/real-path", on_r1(b, crate::fleet_root::BASE));
-    ok(b,
+    let (rc, text) = cli(b,
         &root,
         &bin,
         top,
@@ -163,6 +179,13 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
             "--root",
             &runner_root,
         ],
+    );
+    assert_eq!(
+        rc,
+        0,
+        "runner add: {text}\n{}\n{}",
+        hub.stderr_text(b),
+        hub_log(b, &root)
     );
     // the project: one stage that needs no tool, in the runner's base image
     let wt = top.join("p");
