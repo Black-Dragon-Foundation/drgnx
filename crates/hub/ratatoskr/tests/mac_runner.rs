@@ -123,6 +123,13 @@ fn now() -> u64 {
         .as_secs()
 }
 
+/// A temporary folder by its real path: macOS's one is reached through the link `/var`, and the stores write through no
+/// link.
+fn real_tempdir(b: &saman::Blocking) -> tempfile::TempDir {
+    let tmp = eitri::fs::canonicalize(b, std::env::temp_dir()).unwrap();
+    tempfile::Builder::new().tempdir_in(tmp).unwrap()
+}
+
 /// The hub of a row: a registry and its queue on DIR, the bundle from the lane, and the queue's link events.
 struct Hub {
     _owners: saman::tree::Tree,
@@ -452,6 +459,11 @@ impl OnMac {
         }
         let mut hub = support::Hub::start_from(b, Path::new(BIN), &root, 1, &[]);
         hub.wait_ready(b, &root.socket(b));
+        // No CLI child of a row may start a hub of its own, also when the row's hub was killed or the row failed: such a
+        // hub stays linked to the Mac and fails the next row. `ensure` starts none while the update's lock cannot be
+        // read, and a link is never followed to a lock.
+        let data = root.dir.path().join("d");
+        eitri::fs::symlink(b, data.join("no-lock"), data.join("update.lock")).unwrap();
         let mac = OnMac { root, hub };
         let top = mac.root.dir.path().to_path_buf();
         let runner = host();
@@ -558,7 +570,7 @@ mod rows {
     fn add_a_host_job_and_remove() {
         saman::entry(|b| {
             saman::block_on_current(async move {
-                let dir = tempfile::tempdir().unwrap();
+                let dir = real_tempdir(b);
                 let root = root(b, "e2e");
                 let mut hub = Hub::new(b, dir.path());
                 let view = hub.add("mac", &root).await;
@@ -671,7 +683,7 @@ mod rows {
     fn the_watchdog_kills_a_job_past_its_grant_and_its_escapee() {
         saman::entry(|b| {
             saman::block_on_current(async move {
-                let dir = tempfile::tempdir().unwrap();
+                let dir = real_tempdir(b);
                 let root = root(b, "oom");
                 let mut hub = Hub::new(b, dir.path());
                 hub.add("mac", &root).await;
@@ -698,7 +710,7 @@ mod rows {
     #[ignore = "macos-runner"]
     fn a_job_survives_the_link_stopped_and_serve_killed() {
         saman::entry(|b| saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = real_tempdir(b);
             let root = root(b, "link");
             let mut hub = Hub::new(b, dir.path());
             hub.add("mac", &root).await;
@@ -765,7 +777,7 @@ mod rows {
     fn a_networked_job_reaches_only_its_hosts() {
         saman::entry(|b| {
             saman::block_on_current(async move {
-                let dir = tempfile::tempdir().unwrap();
+                let dir = real_tempdir(b);
                 let root = root(b, "net");
                 let mut hub = Hub::new(b, dir.path());
                 hub.add("mac", &root).await;
