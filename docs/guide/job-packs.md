@@ -205,7 +205,8 @@ A stage runs in the image that its key names, and so does the build of an artifa
 - `toolchain = NAME` where NAME is an image by digest (`image = "REPO@sha256:HEX"`): the stage runs in that image. The
   digest must be on the project's `image` list: `ratatoskr jobs allow PROJECT image sha256:HEX`. Until then the stage
   waits, `jobs why` names the command, and `jobs check` ends with exit 1 and "waits for you". The entry is per project and
-  per digest, so a stage with a new image waits again.
+  per digest, so a stage with a new image waits again. For a project whose pack you trust, `ratatoskr jobs allow PROJECT
+  image any` allows every image at once ([jobs](jobs.md)).
 - `toolchain = NAME` where NAME is an `image` artifact: the stage runs in the image that the runner built or copied. Its
   own list entry is for its base image only.
 - No toolchain: the stage runs in the runners' own image, the setting `runners.image`. That image needs no list entry. Name

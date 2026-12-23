@@ -197,6 +197,37 @@ fn a_stages_image_not_on_the_list_waits_with_the_command() {
     .unwrap();
 }
 
+// [D] pure: the wait names the exact command first and `image any` as the second way, and the command a person must run
+// stays the exact one. With `any` the stage goes, in the image of its key and no other
+#[test]
+fn a_waiting_stage_names_image_any_as_the_second_way_and_it_works() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = with_r1(b, dir.path(), &[]);
+            q.submit_on_owner(on_digest("x1", 'a'), 101);
+            assert_eq!(placed(&q, 101), None, "it was placed");
+            let exact = format!("ratatoskr jobs allow p image {}", digest('a'));
+            let why = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
+            let any = why.find("`ratatoskr jobs allow p image any`");
+            assert!(any.is_some() && why.find(&exact) < any, "{why}");
+            assert!(
+                matches!(needs_user(&q, "x1").as_slice(), [NeedsUser::Allow { command, .. }] if *command == exact),
+                "the exact command"
+            );
+            q.set_allow_on_owner(&ProjectId::from("other"), "image", "any", true)
+                .unwrap();
+            assert_eq!(placed(&q, 102), None, "another project's list");
+            q.set_allow_on_owner(&ProjectId::from(P), "image", "any", true)
+                .unwrap();
+            tick_pulling(&q, "r1", 103, 3);
+            assert_eq!(placed(&q, 104).as_deref(), Some("r1"));
+            assert_eq!(started_in(&q, "x1"), Some(reference('a')));
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a pull that waited for the user goes to the runner with the list as it is at the offer, not as it was when the
 // check was planned: the runner checks the same list again, and with the old one it refused what the user had allowed
 #[test]

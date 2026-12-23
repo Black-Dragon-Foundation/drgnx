@@ -1854,6 +1854,18 @@ fn a_pull_is_allowed_by_its_digest_or_its_index_on_the_hubs_list() {
     );
 }
 
+// [D] pure: the entry `any` opens the permission only: the runner still pulls by digest, never by tag
+#[test]
+fn any_on_the_list_allows_a_pull_by_digest_and_no_tag() {
+    let any = ["any".to_string()];
+    let d = "a".repeat(64);
+    check_pull(&format!("registry.example/img@sha256:{d}"), None, &any).unwrap();
+    for bad in ["registry.example/img:45", "registry.example/img", "any"] {
+        let e = check_pull(bad, None, &any).unwrap_err();
+        assert!(e.to_string().contains("by digest only"), "{bad}: {e}");
+    }
+}
+
 // [D] pure
 #[test]
 fn pulls_take_digests_from_the_allow_list_only() {

@@ -1105,6 +1105,9 @@ fn a_base_not_allowed_names_the_allow_command() {
                 "{w}"
             );
             assert_eq!(copy_on(&q, 'c', v, "r1"), None, "no pull off the list");
+            // and the second way, after the exact one
+            let any = w.find("`ratatoskr jobs allow p image any`");
+            assert!(any.is_some() && w.find(&digest) < any, "{w}");
         })
     })
     .unwrap();

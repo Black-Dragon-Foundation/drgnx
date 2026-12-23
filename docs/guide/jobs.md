@@ -543,6 +543,14 @@ An `image` entry is one digest, `sha256:<64 hex>`: the image's platform digest, 
 (which allows every platform it lists). A repository or a tag is refused. The hub checks a job's image against the list
 before it places the job, and the runner checks the same list again before it pulls.
 
+`ratatoskr jobs allow PROJECT image any` allows every image of PROJECT: the ones its stages run in and the ones its
+artifacts pull. No job of PROJECT waits for an image permission then, also when a branch or a later change of the job pack
+names a new image, so use it only for a project whose pack you trust. The command warns you once, `jobs allow PROJECT
+image` lists the entry, and `ratatoskr jobs allow PROJECT image any --rm` ends it (the digests on the list stay). Only you
+can add it: a project's file, an agent and a job cannot. It opens the permission and nothing else: an image is still named
+by its digest, a job still runs in the image of its key and no other, and a stage whose image has only a tag records no
+pass.
+
 A `net` entry is `host:port`, `*.suffix:port` or `NAME@HASH`. A suffix entry covers the names under it and never the
 bare name: `*.huggingface.co:443` lets `cdn-lfs.huggingface.co:443` through, not `huggingface.co:443`; add the bare
 name as its own entry. `NAME@HASH` is your approval of a changed networked entry NAME of the job pack. When you add
