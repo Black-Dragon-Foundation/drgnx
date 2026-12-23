@@ -1147,7 +1147,13 @@ impl Store {
         }
         // a job id is content-keyed: the same job submitted again is the same id, and a runner keeps the folder of each
         // attempt it ran, so the number only goes up (an offer of attempt 1 again was refused there)
-        job.attempt = self.entry(&job.id).map_or(0, |e| e.job.attempt);
+        // (and a build keeps on which trees it ended red)
+        if let Some(e) = self.entry(&job.id) {
+            job.attempt = e.job.attempt;
+            job.reds = e.job.red_ends();
+        } else {
+            job.attempt = 0;
+        }
         job.submitted = ctx.now;
         job.input = inputs.map(|f| f.input_key.clone());
         let mut fx = vec![];

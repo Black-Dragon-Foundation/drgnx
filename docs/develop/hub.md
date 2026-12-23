@@ -6816,6 +6816,10 @@ builds and copies start when placement holds the consumer on a machine.
   build the hub lost at a restart ends with it (the store's restart story). A build job's id is fixed per `(project,
   key, variant, machine)` (`art<key12><variant><machine><project>`, `queue::artifact_build_id`): entering it again clears
   its old end, so the rebuild's end is the one that counts.
+- **A build that ended red is not built again for the same tree.** An artifact's key does not hold every file that its
+  build may read, so the job keeps its red ends by the inputs it ran on (`Job::red_ends`: one for each tree, at most
+  `RED_ENDS`, in the job's own row). A consumer with the same inputs is refused there with the build's job and its last
+  error; one from another tree starts the build again.
 - **Where a container job runs** is placement's decision alone (`Queue::no_podman_here`): a job whose
   `derived.container` is set (exec sets it from the request's container) never takes this machine without podman
   (`set_local_podman`, from exec's hooks at open); it goes to a runner (a proven one ran its canary in podman), or, when

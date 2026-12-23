@@ -312,6 +312,21 @@ pub struct End {
     pub phases: Vec<forseti::phase_row::PhaseRow>,
 }
 
+impl End {
+    /// The last non-empty line of the output kept for its failure (a fetch's or a step's tail).
+    pub fn last_line(&self) -> Option<&str> {
+        let tail = match self.failure.as_ref()? {
+            Failure::Fetch { tail, .. } | Failure::Step { tail, .. } => tail.as_slice(),
+            Failure::Infra { detail, .. } => std::slice::from_ref(detail),
+            _ => return None,
+        };
+        tail.iter()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .map(String::as_str)
+    }
+}
+
 /// What a job's compiler cache did for it ([`End::cache`]); the runner's own type, as its `result.json` carries it.
 pub use sleipnir::linux::cachestats::CacheStats;
 
@@ -707,6 +722,19 @@ impl Job {
     /// The red ends of this build, the one it is at now with those before it: at most [`RED_ENDS`], one for each tree,
     /// oldest first.
     pub fn red_ends(&self) -> Vec<RedEnd> {
-        self.reds.clone()
+        let mut reds = self.reds.clone();
+        if let Phase::Ended(end) = &self.phase
+            && self.kind == Kind::Build
+            && end.verdict == Verdict::Red
+        {
+            reds.retain(|r| r.input != self.input);
+            reds.push(RedEnd {
+                input: self.input.clone(),
+                error: end.last_line().unwrap_or("red").to_owned(),
+            });
+            let over = reds.len().saturating_sub(RED_ENDS);
+            reds.drain(..over);
+        }
+        reds
     }
 }
