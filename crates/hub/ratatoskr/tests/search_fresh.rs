@@ -1328,6 +1328,30 @@ fn f1b_an_edit_while_the_hub_was_down_is_caught_up_at_open() {
     .unwrap()
 }
 
+/// Pattern B. The listing of the open fails (git cannot read its index then), so the open does not know what changed while
+/// the hub was down: a pass over everything is due, and the first answer has the edit. With nothing due and a watcher that
+/// proves its events, the answer was of the old rows and said that it is exact.
+#[test]
+fn an_open_that_cannot_list_the_files_answers_with_the_edit() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+            let index = fx.root.join(".git/index");
+            let good = eitri::fs::read(b, &index).unwrap();
+            let fx = reopen(b, fx, Vec::new(), Path::new("/nonexistent"), 0, |root| {
+                append(b, root, "core/alpha.el", SUITCASE);
+                eitri::fs::write(b, root.join(".git/index"), "no index").unwrap();
+            })
+            .await;
+            eitri::fs::write(b, &index, good).unwrap();
+            assert!(dirty(&fx.p).await.is_empty(), "the open's listing failed");
+            let _tx = watched_proved(b, &fx.p);
+            answers_with_the_save(&fx).await;
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern B. F1c: a fresh edit whose pass filled nothing (the source did not answer) stays fresh: once the source is
 /// back it is embedded on battery, where only fresh edits go (the set was cleared on "nothing filled", and the edit
 /// waited with the backlog).
