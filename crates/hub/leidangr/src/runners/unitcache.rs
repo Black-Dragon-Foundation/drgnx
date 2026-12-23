@@ -862,6 +862,12 @@ pub fn recordable(run: &Run, rows: &[Row], passed: bool) -> Vec<(String, String,
     if !unlisted(run, rows).is_empty() || !(passed || run.keep_going) {
         return vec![];
     }
+    // a red row that names no suite may be no listed unit's: no unit would run again for it, so none is recorded
+    let lost =
+        |r: &Row| r.verdict == RowVerdict::Fail && passkey::unit_of(&r.name, &run.units).is_none();
+    if !passed && rows.iter().any(lost) {
+        return vec![];
+    }
     let by_unit = passkey::unit_rows(rows, &run.units);
     let got = passkey::recordable(
         &run.record,
