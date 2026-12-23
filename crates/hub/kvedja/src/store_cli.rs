@@ -376,13 +376,8 @@ mod tests {
                 false,
             );
             assert_eq!(code, 0);
-            let backups: Vec<_> =
-                eitri::fs::read_dir(b, runstav::paths::data_dir(&env).join("backup"))
-                    .unwrap()
-                    .flatten()
-                    .collect();
-            assert_eq!(backups.len(), 1, "one snapshot folder");
-            let copy = backups[0].path().join("work.db");
+            let copy = runstav::paths::data_dir(&env).join("backup/replaced/work.db.1");
+            assert!(eitri::fs::present(b, &copy), "the old file is kept");
             let old = urdr::open_readonly(&copy).unwrap();
             let n: i64 = old
                 .query_row("select count(*) from event", [], |r| r.get(0))
@@ -703,6 +698,114 @@ mod tests {
                 .query_row("select v from t", [], |r| r.get(0))
                 .unwrap();
             assert_eq!(v, "copy");
+        })
+        .unwrap();
+    }
+
+    /// A restore or a reset of the store file NAME, agreed to.
+    fn change(b: &saman::Blocking, env: &Env, name: &str, from: Option<&std::path::Path>) -> i32 {
+        let (name, yes) = (name.to_string(), true);
+        let command = match from {
+            Some(file) => StoreCommand::Restore {
+                name,
+                file: file.into(),
+                yes,
+            },
+            None => StoreCommand::Reset { name, yes },
+        };
+        run_with(b, env, &command, false)
+    }
+
+    /// Every restore and every reset keeps the file it replaces, also the second one of a version: each in a file of its
+    /// own, and none in the place of the update's snapshot, which `update --back` puts back.
+    #[test]
+    fn each_restore_and_reset_keeps_the_file_it_replaces() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let env = data_env(d.path());
+            let file = work_db_at_19(b, &env);
+            let copy = d.path().join("copy.db");
+            eitri::fs::copy(b, &file, &copy).unwrap();
+            let root = runstav::paths::data_dir(&env).join("backup");
+            let update = urdr::schema::snapshot_path(&file, &root, crate::version::commit());
+            eitri::fs::create_dir_all(b, update.parent().unwrap()).unwrap();
+            eitri::fs::copy(b, &copy, &update).unwrap();
+            let snapshot = eitri::fs::read(b, &update).unwrap();
+            for (kind, from) in [("one", Some(&copy)), ("two", Some(&copy)), ("three", None)] {
+                let c = urdr::open_fixture(&file).unwrap();
+                c.execute("insert into event (at, kind) values (2.0, ?1)", [kind])
+                    .unwrap();
+                drop(c);
+                assert_eq!(change(b, &env, "work.db", from.map(|f| &**f)), 0, "{kind}");
+            }
+            for (n, kind) in [(1, "one"), (2, "two"), (3, "three")] {
+                let kept = root.join(format!("replaced/work.db.{n}"));
+                assert!(eitri::fs::present(b, &kept), "the backup of {kind:?}");
+                let last: String = urdr::open_readonly(&kept)
+                    .unwrap()
+                    .query_row("select kind from event where at = 2.0", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(last, kind);
+            }
+            assert!(
+                eitri::fs::read(b, &update).unwrap() == snapshot,
+                "the update's snapshot is untouched"
+            );
+        })
+        .unwrap();
+    }
+
+    /// A file that cannot be read is what a user wants to replace: a restore keeps it as it was, with its `-wal`, and goes
+    /// on. So does one over another file that stands beside the `-wal` of a lost one. The copy that comes in is checked.
+    #[test]
+    fn a_restore_keeps_a_file_that_fails_its_check_and_goes_on() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let env = data_env(d.path());
+            let (_, live) = locate(&env, "jobs.db").unwrap();
+            eitri::fs::create_dir_all(b, live.parent().unwrap()).unwrap();
+            let beside = |p: &std::path::Path| PathBuf::from(format!("{}-wal", p.display()));
+            let make = |name: &str| {
+                let file = d.path().join(name);
+                let c = urdr::open_fixture(&file).unwrap();
+                // the log holds the row's page and not the first one
+                c.execute_batch(&format!(
+                    "pragma journal_mode = wal; create table {name} (v text); pragma wal_checkpoint(truncate); \
+                     insert into {name} values ('{name}');"
+                ))
+                .unwrap();
+                (file, c)
+            };
+            let (copy, closed) = make("copy");
+            drop(closed);
+            let (lost, _open) = make("lost");
+            let (other, closed) = make("other");
+            drop(closed);
+            let bad = d.path().join("bad");
+            eitri::fs::write(b, &bad, "this is no database, and it is longer than a header is").unwrap();
+            let holds = || {
+                urdr::open_readonly(&live)
+                    .unwrap()
+                    .query_row("select v from copy", [], |r| r.get::<_, String>(0))
+                    .unwrap()
+            };
+            let same = |a: &std::path::Path, z: &std::path::Path| {
+                eitri::fs::read(b, a).unwrap() == eitri::fs::read(b, z).unwrap()
+            };
+            for (n, at_path) in [(1, &bad), (2, &other)] {
+                eitri::fs::copy(b, at_path, &live).unwrap();
+                eitri::fs::copy(b, beside(&lost), beside(&live)).unwrap();
+                assert_eq!(change(b, &env, "jobs.db", Some(&copy)), 0, "{at_path:?}");
+                assert_eq!(holds(), "copy", "{at_path:?}");
+                let kept = runstav::paths::data_dir(&env)
+                    .join(format!("backup/replaced/drgnx/hub/jobs.db.{n}"));
+                assert!(eitri::fs::present(b, &kept), "{at_path:?} is kept");
+                assert!(same(&kept, at_path), "{at_path:?} as it was");
+                assert!(same(&beside(&kept), &beside(&lost)), "with the log");
+            }
+
+            assert_eq!(change(b, &env, "jobs.db", Some(&bad)), 1, "a bad copy");
+            assert_eq!(holds(), "copy", "a bad copy replaces nothing");
         })
         .unwrap();
     }
