@@ -1137,7 +1137,11 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   and no digest is recorded (a share that stopped between a link and its rename may leave a side name that the hash
   did not read). A serve killed in a share leaves a side name `<file>.drgnx-link` in the part; the resumed commit
   removes each such name whose `<file>` is beside it (`blobs::clear_dead_sides`) before it reads the tree, so neither
-  the artifact nor its digest holds one, and a job's own file of that suffix with no file beside it stays. The store is one `Blobs` item of the register (id `blobs`): sized by its walk,
+  the artifact nor its digest holds one, and a job's own file of that suffix with no file beside it stays.
+  The runner's own names leave no trace in the times of a job's folders: after each link, each removal of a side name
+  and the write of a fetch's record, the folder has its modified time back (`blobs::keeping_time`). A tool that reads a
+  folder's time (cargo's `rerun-if-changed` on a vendored folder) then sees no change. Times are no part of the digest.
+  A linked file has the time of its blob, which is the time of the first artifact that held it. The store is one `Blobs` item of the register (id `blobs`): sized by its walk,
   pinned, `Style::Never`, never removed by age or budget. A blob goes only by the removal event: `guard::empty` of an
   `Artifact` item, and the guard's restart, call `sweep`, which removes each store entry with link count 1 (a part
   that an artifact file holds has count 2, so a sweep never breaks a commit in progress). Each byte is sized once, at the
@@ -1814,7 +1818,10 @@ attempt ends.
   (`make_writable`, no link followed) and records `settle-end`; its content is as it was. The serve's log names the time
   as `outputs-writable`. A restart leaves a settling folder as it is (the hello runs the walk again), because a walk
   changes modes only. The folder of a job that died with its runner had no release, so the restart (`guard::restart`)
-  records `settle-begin` for it. A layer that merged brings its files with the modes the job's tool gave them, so the merged folder owes the walk too (`Pool::finish_layers` records `settle-begin` after the merge); a dropped layer changed nothing and owes none.
+  records `settle-begin` for it. A layer that merged brings its files with the modes they have in the layer (one that an earlier runner closed can hold read-only copies), so the merged folder owes the walk too (`Pool::finish_layers` records `settle-begin` after the merge); a dropped layer changed nothing and owes none.
+  A job can stack on a closed layer before that merge and its walk, so the release of a good layer makes the layer's own
+  files writable first (`Pool::release_layer`): a layer holds only what its job wrote, no link of a file outside it. The
+  walk changes files and folders only, never the overlay's record of a removed file.
 - **Where results are read.** `LaunchReq::pooled` carries the leased `data/` paths; `prepare` mounts them
   (`output_mounts`). The runner reads the build output from the lease, never from the slot. A `mount` output also gets an
   empty mountpoint in the source.

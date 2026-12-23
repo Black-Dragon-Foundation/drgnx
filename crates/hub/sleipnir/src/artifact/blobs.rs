@@ -97,10 +97,13 @@ pub(crate) fn share(
             }
             Ok(_) => {
                 let side = with_suffix(&path, SIDE);
-                remove_if_there(b, &side)?;
-                eitri::fs::hard_link(b, &blob, &side).map_err(|e| io_err("linking", &side, e))?;
-                eitri::rename_file_unsynced(b, &side, &path)
-                    .map_err(|e| io_err("renaming", &side, e.into()))?;
+                keeping_time(b, path.parent().unwrap_or(tree), || {
+                    remove_if_there(b, &side)?;
+                    eitri::fs::hard_link(b, &blob, &side)
+                        .map_err(|e| io_err("linking", &side, e))?;
+                    eitri::rename_file_unsynced(b, &side, &path)
+                        .map_err(|e| io_err("renaming", &side, e.into()))
+                })?;
                 done.linked += 1;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -183,11 +186,31 @@ pub(crate) fn clear_dead_sides(b: &saman::Blocking, tree: &Path) -> villa::Resul
             continue;
         };
         if eitri::fs::is_file(b, base) {
-            remove_if_there(b, &path)?;
+            keeping_time(b, path.parent().unwrap_or(tree), || {
+                remove_if_there(b, &path)
+            })?;
             gone += 1;
         }
     }
     Ok(gone)
+}
+
+/// CHANGE made to the names in the folder DIR, whose modified time is then as it was, also after an error: the runner's
+/// own names in a job's tree leave no trace that a tool reads as a change of the tree (cargo's `rerun-if-changed` of a
+/// folder). The time is set back at once, not at the end of the walk, so a death leaves at most one folder changed.
+pub(super) fn keeping_time(
+    b: &saman::Blocking,
+    dir: &Path,
+    change: impl FnOnce() -> villa::Result<()>,
+) -> villa::Result<()> {
+    let when = eitri::fs::symlink_metadata(b, dir)
+        .and_then(|m| m.modified())
+        .map_err(|e| io_err("reading the time of", dir, e))?;
+    let done = change();
+    let back = eitri::fs::open(b, dir)
+        .and_then(|d| d.set_times(std::fs::FileTimes::new().set_modified(when)))
+        .map_err(|e| io_err("setting the time of", dir, e));
+    done.and(back)
 }
 
 /// The data of the file at P is on disk: its own pages only (`fdatasync`), never the file system's.
@@ -462,6 +485,63 @@ mod tests {
                 before,
                 "a directory was synced for a file of the tree"
             );
+        })
+        .unwrap();
+    }
+
+    /// Sets the modified time of folder P to the epoch, as a pack that writes a tree with no times of its own does.
+    fn age(b: &saman::Blocking, p: &Path) {
+        eitri::fs::open(b, p)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+            .unwrap();
+    }
+
+    /// Two parts that hold the same file `src/a.c`, the first committed; the second (key `b`) with its folder `src` aged.
+    fn second_part(
+        b: &saman::Blocking,
+        root: &Path,
+        reg: &mut Register,
+    ) -> crate::artifact::store::PartDir {
+        commit(b, root, reg, 'a', &[("src/a.c", b"int a;", 0o444)]);
+        let part = Store::at(root)
+            .begin(b, "p", Variant::Gate, "fetch", &key('b'))
+            .unwrap()
+            .part()
+            .unwrap();
+        file(b, &part.path().join("src/a.c"), b"int a;", 0o444);
+        age(b, &part.path().join("src"));
+        part
+    }
+
+    // [D] tmpfs root (the desktop, 2026-12-24: each new deps artifact had its folders at the time of its commit, so the
+    // crates that name a folder in cargo's `rerun-if-changed` were built again): a commit that replaces a file with a link
+    // of its blob leaves the file's folder with the time the job gave it.
+    #[test]
+    fn a_commit_keeps_the_time_of_a_folder_whose_files_the_store_holds() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let part = second_part(b, t.path(), &mut reg);
+            let done = part.commit(b, &mut reg, 6).unwrap();
+            assert_eq!(links(b, &done.join("src/a.c")), 3, "the file is shared");
+            assert_eq!(meta(b, &done.join("src")).mtime(), 0, "the folder's time");
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root: the side name of a share that died goes with no change of its folder's time.
+    #[test]
+    fn the_removal_of_a_dead_side_name_keeps_its_folders_time() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let tree = t.path().join("tree");
+            file(b, &tree.join("src/a.c"), b"int a;", 0o444);
+            file(b, &tree.join("src/a.c.drgnx-link"), b"int a;", 0o444);
+            age(b, &tree.join("src"));
+            clear_dead_sides(b, &tree).unwrap();
+            assert!(!eitri::fs::present(b, tree.join("src/a.c.drgnx-link")));
+            assert_eq!(meta(b, &tree.join("src")).mtime(), 0, "the folder's time");
         })
         .unwrap();
     }

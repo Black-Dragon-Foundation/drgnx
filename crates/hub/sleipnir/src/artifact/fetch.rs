@@ -178,8 +178,10 @@ fn write_record(
     };
     let text =
         serde_json::to_vec_pretty(&rec).map_err(|e| villa::Error::internal(e.to_string()))?;
-    eitri::fs::write(b, part.join(RECORD), text)
-        .map_err(|e| villa::Error::io(format!("{RECORD}: {e}")))
+    super::blobs::keeping_time(b, part, || {
+        eitri::fs::write(b, part.join(RECORD), text)
+            .map_err(|e| villa::Error::io(format!("{RECORD}: {e}")))
+    })
 }
 
 /// The folder of the newest committed fetch of PROJECT, VARIANT and the entry NAME in STORE whose key is not NOT_KEY:
@@ -257,6 +259,39 @@ mod tests {
 
     fn sha(bytes: &[u8]) -> String {
         hex(&Sha256::digest(bytes))
+    }
+
+    /// [D] tmpfs root: the record that the runner writes beside a fetch's files leaves the root folder with the time the
+    /// job gave it.
+    #[test]
+    fn the_record_of_a_fetch_keeps_the_root_folders_time() {
+        use std::os::unix::fs::MetadataExt;
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let key = ArtifactKey("c".repeat(64));
+            let part = Store::at(t.path())
+                .begin(b, "p", Variant::Any, "fetch", &key)
+                .unwrap()
+                .part()
+                .unwrap();
+            eitri::fs::write(b, part.path().join("Cargo.lock"), b"lock").unwrap();
+            eitri::fs::open(b, part.path())
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+                .unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let of = FetchOf {
+                key: &key.0,
+                name: "deps-cargo",
+            };
+            let at = finish(b, part, true, of, &[], &mut reg, 5)
+                .unwrap()
+                .expect("committed");
+            assert!(eitri::fs::present(b, at.join(RECORD)));
+            let root = eitri::fs::symlink_metadata(b, &at).unwrap();
+            assert_eq!(root.mtime(), 0, "the root's time");
+        })
+        .unwrap();
     }
 
     /// [D] tmpfs root: the record names every file with its SHA-256, the hosts and the bytes, and its root is the SHA-256

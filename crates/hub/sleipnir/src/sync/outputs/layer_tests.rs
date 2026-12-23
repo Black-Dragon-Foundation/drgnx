@@ -172,8 +172,8 @@ fn mode_of(b: &saman::Blocking, p: &Path) -> u32 {
     eitri::fs::metadata(b, p).unwrap().permissions().mode() & 0o777
 }
 
-// [D] A merged layer brings the files with the modes the job's tool gave them (a copied read-only input is 0444): the folder
-// owes the walk after the merge, is settling until it ends, and its files are writable after it. A dropped layer owes none.
+// [D] A merged layer brings its files with the modes they have in the layer (0444 in one that an earlier runner closed): the
+// folder owes the walk after the merge, is settling until it ends, and its files are writable after it. A dropped one owes none.
 #[test]
 fn a_merged_layer_owes_the_walk_and_a_dropped_one_does_not() {
     use forseti::disk::folder::Phase;
@@ -184,15 +184,16 @@ fn a_merged_layer_owes_the_walk_and_a_dropped_one_does_not() {
         let (l, ty) = at(b, &mut p, &[("a.rs", "2")]);
         let up = l.layer.clone().unwrap();
         put(b, &up.upper, "vendor/f.c", "x");
+        let (id, f) = (l.id.clone(), folder_of(&p, &l));
+        let end = p.release_layer(b, l, &ty, (true, None)).unwrap();
+        assert_eq!(end, End::Closed { good: true });
+        // a layer that an earlier runner closed has the modes its job's tool gave the files
         eitri::fs::set_permissions(
             b,
             up.upper.join("vendor/f.c"),
             std::fs::Permissions::from_mode(0o444),
         )
         .unwrap();
-        let (id, f) = (l.id.clone(), folder_of(&p, &l));
-        let end = p.release_layer(b, l, &ty, (true, None)).unwrap();
-        assert_eq!(end, End::Closed { good: true });
         p.settle_layers(b);
         assert_eq!(phase_of(b, root.path(), &id), Phase::Settling);
         assert_eq!(mode_of(b, &f.join("data/vendor/f.c")), 0o444);
