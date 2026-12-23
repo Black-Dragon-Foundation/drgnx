@@ -17,20 +17,21 @@ pub(super) async fn input_ended(asked: tokio::sync::oneshot::Receiver<()>) {
     );
 }
 
-/// The virtual clock moves by the bound of a `serve`'s end until STEP has ended: the bound counts from the step's own wait,
-/// which may begin after the end of the input was told. No barrier here: in a rig with a link it did not return (a wait in
-/// real time that does not end holds it).
+/// What STEP gives, which waits for a `serve` that does not end: it still waits a moment before the bound, and it ends at
+/// the bound, with no further move of the clock. The bound counts from before the input ended (the wait reads the clock,
+/// then ends the input), so a test that saw that end moves the clock by the bound and no more.
 #[cfg(feature = "test-hooks")]
-pub(super) async fn to_its_bound<T>(step: &crate::clock::Spawned<T>) {
-    let moved = async {
-        while !step.is_finished() {
-            crate::clock::advance(crate::runners::link::SERVE_END).await;
-            tokio::task::yield_now().await;
-        }
-    };
+pub(super) async fn at_its_bound<T>(step: crate::clock::Spawned<T>) -> T {
+    use crate::runners::link::SERVE_END;
+    let moment = std::time::Duration::from_millis(1);
+    crate::clock::advance(SERVE_END - moment).await;
+    assert!(!step.is_finished(), "the step ended before its bound");
+    crate::clock::advance(moment).await;
     // real time, only for a failure
-    let ended = stund::real::timeout(std::time::Duration::from_secs(20), moved).await;
-    assert!(ended.is_ok(), "the step did not end at its bound");
+    match stund::real::timeout(std::time::Duration::from_secs(20), step).await {
+        Ok(given) => given.unwrap(),
+        Err(stund::Elapsed) => panic!("the step did not end at its bound"),
+    }
 }
 
 /// R's next `serve` ends only when the test lets it go: what says that its input ended, and what lets it go.
@@ -156,8 +157,7 @@ fn an_add_whose_probe_does_not_end_keeps_nothing_and_the_next_one_works() {
             let add = crate::clock::spawn("test:add", async move { reg.add(first).await });
             input_ended(asked).await;
             assert!(!add.is_finished(), "the add ended before its probe");
-            to_its_bound(&add).await;
-            match add.await.unwrap() {
+            match at_its_bound(add).await {
                 Ok(_) => panic!("the add went on while the serve of its probe still ran"),
                 Err(e) => {
                     let e = e.to_string();

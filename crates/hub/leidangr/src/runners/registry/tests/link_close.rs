@@ -5,7 +5,7 @@
 
 use super::probe_end::slow_end;
 #[cfg(feature = "test-hooks")]
-use super::probe_end::{input_ended, to_its_bound};
+use super::probe_end::{at_its_bound, input_ended};
 use super::*;
 
 /// The words of an open of r1's sessions, which are refused.
@@ -83,8 +83,7 @@ fn a_refused_open_names_the_close_that_did_not_see_the_end() {
                 !close.is_finished(),
                 "the close returned while the serve still ran"
             );
-            to_its_bound(&close).await;
-            close.await.unwrap();
+            at_its_bound(close).await;
             // the sessions are free here: the first open of a step takes them, and another one is refused
             let cfg = r.reg.record_cfg(&r.rec);
             saman::lock(&r.refuse).replace("no more sessions".into());
