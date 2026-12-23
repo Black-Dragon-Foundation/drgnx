@@ -14,6 +14,7 @@ use norn::deny::{DenyList, SharedDeny};
 use norn::identity::{self, Identity};
 use norn::store::CoordDb;
 
+pub mod change;
 pub mod code;
 pub mod comment;
 pub mod debug;
@@ -42,6 +43,7 @@ pub mod settings;
 pub mod surface;
 pub mod table;
 pub mod tracker;
+pub mod tx;
 
 pub use tracker::{ToolSets, tools_for};
 

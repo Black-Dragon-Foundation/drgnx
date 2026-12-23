@@ -15,6 +15,7 @@
 //! - **Visibility.** A path the hub's deny-list refuses is never read and never named; the bytes are read through a pinned
 //!   root (`eitri`: no link followed), bounded by the index's own file size limit.
 
+use crate::aside::Asides;
 use crate::chunk::{Ref, Symbol};
 use crate::files::Lang;
 use crate::rules::Allow;
@@ -50,10 +51,12 @@ pub struct Live {
     pub files: Vec<LiveFile>,
     /// The owed files past the budget (or unreadable): their stored rows are out of the answer, and the lag names them.
     pub unread: Vec<String>,
+    /// The paths that an aside deletes: their stored rows are out of the answer, and nothing replaces them.
+    pub removed: Vec<String>,
 }
 
 impl Live {
-    /// Whether the stored rows of PATH are out of the answer: the file is owed, read or not.
+    /// Whether the stored rows of PATH are out of the answer: the file is owed, read or not, or an aside deletes it.
     pub fn holds(&self, path: &str) -> bool {
         self.files.iter().any(|f| f.path == path) || self.unread.iter().any(|p| p == path)
     }
@@ -62,6 +65,20 @@ impl Live {
     pub fn file(&self, path: &str) -> Option<&LiveFile> {
         self.files.iter().find(|f| f.path == path)
     }
+}
+
+/// [`read_within`] with the texts that are not on disk ([`Asides`]): each is parsed with its own bytes in place of the
+/// stored rows of its path, a deleted path is held out, and the other files are as [`read`] has them. ASIDES none is
+/// [`read`].
+pub async fn read_asides(
+    store: &CodeStore,
+    view: View,
+    root: &Path,
+    allow: Arc<Allow<'static>>,
+    _asides: Option<&Asides>,
+    budget: Duration,
+) -> Result<Live, StoreError> {
+    read_within(store, view, root, allow, budget).await
 }
 
 /// The owed files of VIEW read under ROOT (the view's checkout), ALLOW saying which paths the hub's deny-list lets in.

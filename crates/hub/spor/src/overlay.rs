@@ -140,6 +140,15 @@ pub fn overlay_hash(_texts: &BTreeMap<String, Option<String>>) -> String {
     hash_text("")
 }
 
+/// The hash that `base` and the token keep of a text: the disk's text when the overlay first touched a path, and each text of
+/// [`overlay_hash`].
+pub fn text_hash(t: &str) -> String {
+    hash_text(t)
+}
+
+/// The `base` hash of a path that was not on the disk when the overlay first touched it (a new file).
+pub const ABSENT: &str = "absent";
+
 fn hash_text(t: &str) -> String {
     let d = Sha256::digest(t.as_bytes());
     d.iter().map(|b| format!("{b:02x}")).collect()

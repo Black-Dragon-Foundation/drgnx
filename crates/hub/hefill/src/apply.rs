@@ -90,5 +90,17 @@ pub fn patch_to_changes(
     Err(villa::Error::invalid("not made yet"))
 }
 
+/// The schema of the `args` of `change op=edit`: the changes, each with its place and its new text. It has no key for the old
+/// text.
+pub fn edit_args_schema() -> serde_json::Value {
+    serde_json::json!({})
+}
+
+/// The changes that the `args` of `change op=edit` name, in the order given. A change names exactly one place (`handle`, or
+/// `path` with `lines`, `after` or `create`) and has its `new` text; any other key is an error that names it.
+pub fn changes_from_args(_args: &serde_json::Value) -> villa::Result<Vec<Change>> {
+    Ok(Vec::new())
+}
+
 #[cfg(test)]
 mod tests;

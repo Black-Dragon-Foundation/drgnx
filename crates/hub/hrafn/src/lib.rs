@@ -6,6 +6,7 @@
 //! state (the dirty set, the pass, fresh, the skipped keys), `fresh` a query's diff of a project with no watches, and
 //! `watch` the file watcher behind a trait.
 
+pub mod aside;
 pub mod cache;
 pub mod chunk;
 pub mod coverage;
@@ -31,6 +32,7 @@ pub mod rank;
 mod reads;
 pub mod refs;
 pub mod rerank;
+pub mod resolve;
 pub mod rules;
 pub mod save;
 pub mod schema;

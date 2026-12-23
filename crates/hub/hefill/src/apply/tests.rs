@@ -289,3 +289,86 @@ fn an_outcome_is_one_line_and_a_refusal_names_the_current_handle() {
     };
     assert_eq!(gone.line(), "refused (range removed by change 1)");
 }
+
+/// The keys that the schema of `change op=edit` names, at every depth.
+fn keys_of(v: &serde_json::Value, out: &mut Vec<String>) {
+    match v {
+        serde_json::Value::Object(m) => {
+            for (k, x) in m {
+                out.push(k.clone());
+                keys_of(x, out);
+            }
+        }
+        serde_json::Value::Array(a) => a.iter().for_each(|x| keys_of(x, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn an_edit_by_handle_sends_no_old_text() {
+    // the schema has the new text and its place, and no key for the old text
+    let mut keys = Vec::new();
+    keys_of(&edit_args_schema(), &mut keys);
+    for want in [
+        "changes", "handle", "path", "lines", "after", "create", "new",
+    ] {
+        assert!(keys.iter().any(|k| k == want), "no `{want}` in {keys:?}");
+    }
+    for old in ["old", "old_string", "old_text", "before", "find"] {
+        assert!(!keys.iter().any(|k| k == old), "`{old}` is in {keys:?}");
+    }
+    // and a request that sends one is refused, by the key
+    let f = file(3);
+    let with_old = serde_json::json!({"changes": [{"handle": h(&f, 1, 1).fmt(), "old": "line 1\n", "new": "x\n"}]});
+    let e = changes_from_args(&with_old).unwrap_err().to_string();
+    assert!(e.contains("old"), "{e}");
+}
+
+#[test]
+fn the_request_of_an_edit_is_the_changes_in_the_order_given() {
+    let f = file(6);
+    let args = serde_json::json!({"changes": [
+        {"handle": h(&f, 2, 3).fmt(), "new": "x\n"},
+        {"path": "a.rs", "lines": "5-6", "new": "y\n"},
+        {"path": "a.rs", "after": 0, "new": "top\n"},
+        {"path": "b.rs", "create": true, "new": "fresh\n"},
+    ]});
+    assert_eq!(
+        changes_from_args(&args).unwrap(),
+        vec![
+            Change {
+                at: Target::Handle(h(&f, 2, 3)),
+                new: "x\n".to_owned()
+            },
+            Change {
+                at: Target::Range {
+                    path: "a.rs".into(),
+                    start: 5,
+                    end: 6
+                },
+                new: "y\n".to_owned()
+            },
+            Change {
+                at: Target::Insert {
+                    path: "a.rs".into(),
+                    after: 0
+                },
+                new: "top\n".to_owned()
+            },
+            Change {
+                at: Target::NewFile {
+                    path: "b.rs".into()
+                },
+                new: "fresh\n".to_owned()
+            },
+        ]
+    );
+    // a change that names no place, or two places, is an error that names its number
+    for bad in [
+        serde_json::json!({"changes": [{"new": "x\n"}]}),
+        serde_json::json!({"changes": [{"handle": h(&f, 1, 1).fmt(), "path": "a.rs", "new": "x\n"}]}),
+        serde_json::json!({"changes": []}),
+    ] {
+        assert!(changes_from_args(&bad).is_err(), "{bad}");
+    }
+}

@@ -1,0 +1,121 @@
+//! `tx check`: the problems of the changed lines only, the unresolved names, the file with no grammar, the token and the
+//! size of the verdict.
+//!
+//! test-pattern: pure (D). Texts in, a verdict out; the tests' grammars parse, nothing waits.
+
+use super::*;
+use hrafn::resolve::Texts;
+
+const ONE: &str = "fn a() {}\n";
+const TWO: &str = "fn a() {}\nfn b() {}\n";
+const THREE: &str = "fn a() {}\nfn c() {}\n";
+
+fn changed(path: &str, before: Option<&str>, after: Option<&str>) -> Changed {
+    Changed {
+        path: path.to_owned(),
+        before: before.map(str::to_owned),
+        after: after.map(str::to_owned),
+    }
+}
+
+fn run(files: &[Changed]) -> Verdict {
+    saman::entry(|b| {
+        let set = muninn::parse_worker::test_set(b);
+        let view = Texts(
+            files
+                .iter()
+                .filter_map(|c| Some((c.path.clone(), c.after.clone()?)))
+                .collect(),
+        );
+        check(b, &set, &view, files, &Commands::default()).unwrap()
+    })
+    .unwrap()
+}
+
+/// The verdict of a change of the one file PATH from BEFORE to AFTER.
+fn one(path: &str, before: &str, after: &str) -> Verdict {
+    run(&[changed(path, Some(before), Some(after))])
+}
+
+/// A file with a fault on line 2 that was there before the change, and one on line 9 that the change made: only the
+/// second is in the verdict.
+#[test]
+fn check_reports_a_parse_error_on_a_changed_line_only() {
+    let before = "fn a() {\n    let x = ;\n}\n\nfn b() {}\n\nfn c() {}\n\nfn d() {}\n";
+    let after = "fn a() {\n    let x = ;\n}\n\nfn b() {}\n\nfn c() {}\n\nfn d( {}\n";
+    let v = one("src/a.rs", before, after);
+    let want = Problem::Parse {
+        path: "src/a.rs".into(),
+        line: 9,
+    };
+    assert_eq!(v.problems, [want], "{v:?}");
+}
+
+#[test]
+fn check_reports_a_name_that_does_not_resolve() {
+    let before = "fn run() {\n    helper();\n}\n\nfn helper() {}\n";
+    let after = "fn run() {\n    helper();\n    missing_fn();\n}\n\nfn helper() {}\n";
+    let v = one("src/a.rs", before, after);
+    let want = Problem::Unresolved {
+        path: "src/a.rs".into(),
+        line: 3,
+        name: "missing_fn".into(),
+    };
+    assert_eq!(v.problems, [want], "{v:?}");
+}
+
+/// A `.jsonl` file has no grammar: it is named in the verdict, it has no problem by parse, and its text is in the token.
+#[test]
+fn a_file_with_no_grammar_is_checked_by_lines_and_named_in_the_verdict() {
+    let v = one("data.jsonl", "{\"a\":1}\n", "{\"a\":2}\n{\"b\":3}\n");
+    assert_eq!(v.no_parser, ["data.jsonl"], "{v:?}");
+    assert!(v.problems.is_empty(), "{v:?}");
+    assert!(!v.token.is_empty(), "{v:?}");
+    let t = v.text();
+    assert!(t.contains("no parser: data.jsonl"), "{t}");
+}
+
+/// The token is the overlay's hash of the texts that the check saw, a deleted file as no text.
+#[test]
+fn the_token_is_the_overlay_hash() {
+    let files = [
+        changed("src/a.rs", Some(ONE), Some(TWO)),
+        changed("src/gone.rs", Some("fn g() {}\n"), None),
+    ];
+    let v = run(&files);
+    let want = BTreeMap::from([
+        ("src/a.rs".to_owned(), Some(TWO.to_owned())),
+        ("src/gone.rs".to_owned(), None),
+    ]);
+    assert_eq!(v.token, spor::overlay::overlay_hash(&want));
+    assert_eq!(v.token, spor::overlay::overlay_hash(&texts_of(&files)));
+    // another text is another token
+    let other = one("src/a.rs", ONE, THREE);
+    assert_ne!(other.token, v.token);
+}
+
+/// A command with no setting says so in the verdict, and the verdict is not clean by silence.
+#[test]
+fn a_check_with_no_format_or_rule_command_says_not_set() {
+    let v = one("src/a.rs", ONE, TWO);
+    assert_eq!(v.not_set, ["format-command", "file-rules-command"], "{v:?}");
+    let t = v.text();
+    assert!(t.contains("format-command: not set"), "{t}");
+    assert!(t.contains("file-rules-command: not set"), "{t}");
+}
+
+/// A file with many faults gives a verdict of at most 2 KB, which ends with the count of the problems it left out.
+#[test]
+fn the_verdict_is_at_most_2_kb_and_ends_with_a_count() {
+    let mut after = String::from("fn run() {\n");
+    for i in 0..200 {
+        after.push_str(&format!("    missing_{i}();\n"));
+    }
+    after.push_str("}\n");
+    let v = one("src/a.rs", "fn run() {\n}\n", &after);
+    assert_eq!(v.problems.len(), 200, "{}", v.problems.len());
+    let text = v.text();
+    assert!(text.len() <= VERDICT_MAX, "{}", text.len());
+    let last = text.lines().last().unwrap_or_default();
+    assert!(last.contains("more problems"), "{last}");
+}
