@@ -70,7 +70,7 @@ fn sh_lossy(b: &saman::Blocking, script: &str) -> String {
 fn clean_runner(b: &saman::Blocking) {
     sh_lossy(
         b,
-        "pkill -9 -f '[s]leipnir|[s]andbox-exec|q\\(a\\) x|[s]leep 6571'; true",
+        "pkill -9 -f '[s]leipnir|[s]andbox-exec|q\\(a\\) x|[s]leep (6571|97)'; true",
     );
 }
 
@@ -454,6 +454,12 @@ os = "macos"
 run = ["sh", "-c", "sleep 6571"]
 parser = "exit"
 
+[[stage]]
+name = "wait"
+os = "macos"
+run = ["sh", "-c", "sleep 97 && echo survived"]
+parser = "exit"
+
 [pipelines]
 default = ["unit"]
 "#;
@@ -731,6 +737,51 @@ mod rows {
                 running(b).is_empty().then_some(())
             });
             at("its processes ended");
+            mac.hub.end(b);
+        })
+        .unwrap();
+    }
+
+    /// [C] The real path: a job that runs on this Mac outlives its hub. The hub ends and a new one starts over the same
+    /// state; the same `jobs check` waits for the same job, which passes with what it printed after the restart.
+    #[test]
+    #[ignore = "macos-runner"]
+    fn a_job_on_this_mac_outlives_a_restart_of_the_hub() {
+        saman::entry(|b| {
+            let mac = OnMac::new(b);
+            let wt = mac.small(b);
+            let w = wt.display().to_string();
+            let at = |step: &str| annall::cli_err(&format!("row {} {step}", now())).unwrap();
+            let said = mac.ok(
+                b,
+                &wt,
+                &["jobs", "check", &w, "tag=wait", "wait", "--detach"],
+            );
+            let id = said
+                .lines()
+                .find_map(|l| l.strip_prefix("wait: job "))
+                .and_then(|l| l.split_whitespace().next())
+                .unwrap_or_else(|| panic!("no job of `wait`: {said}"))
+                .to_string();
+            // the brackets keep the pattern off the `ssh` that asks
+            let running = |b: &saman::Blocking| sh(b, "pgrep -fl '[s]leep 97' || true");
+            skuld::wait_until("the job runs on the Mac", WAIT, || {
+                Some(running(b)).filter(|found| !found.is_empty())
+            });
+            at(&format!("runs: {id}"));
+            let OnMac { root, hub } = mac;
+            hub.end(b);
+            at("the hub ended");
+            assert!(!running(b).is_empty(), "the job ended with its hub");
+            let mut hub = support::Hub::start_from(b, Path::new(BIN), &root, 1, &[]);
+            hub.wait_ready(b, &root.socket(b));
+            at("a new hub is ready");
+            let mac = OnMac { root, hub };
+            let (rc, text) = mac.check(b, &wt, "wait", "wait");
+            at("the check ended");
+            assert_eq!(rc, 0, "{text}");
+            assert!(text.contains("survived"), "{text}");
+            assert!(text.contains(&id), "another job answered, not {id}: {text}");
             mac.hub.end(b);
         })
         .unwrap();
