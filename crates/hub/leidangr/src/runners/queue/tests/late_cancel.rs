@@ -93,8 +93,16 @@ fn runs_on(q: &Queue, runner: &str, now: u64) -> JobRef {
     r
 }
 
-/// The attempts the `cancel` frames on LINES name, up to a mark sent now.
-async fn cancelled(q: &Queue, runner: &str, lines: &mut Heard, mark: u64) -> Vec<u64> {
+/// The attempts the `cancel` frames on LINES name, up to a mark sent now. A frame about a job waits for the ack of the
+/// store's writer and the mark does not: the queue settles first, or the mark could pass a `cancel`.
+async fn cancelled(
+    b: &saman::Blocking,
+    q: &Queue,
+    runner: &str,
+    lines: &mut Heard,
+    mark: u64,
+) -> Vec<u64> {
+    q.settle(b);
     super::disk_pins::frames_heard(q, runner, lines, mark, "cancel")
         .await
         .iter()
@@ -131,7 +139,7 @@ fn a_refused_offer_marks_no_stop_for_the_attempt_that_takes_its_number() {
             lost(&q, "r1", 110);
             let (mut heard, _answer) = up_heard(&q, "r1", &[&r], 120);
             assert_eq!(
-                cancelled(&q, "r1", &mut heard, 1).await,
+                cancelled(b, &q,"r1", &mut heard, 1).await,
                 Vec::<u64>::new(),
                 "the running attempt was told to stop"
             );
@@ -171,13 +179,13 @@ fn the_hello_of_a_runner_that_refused_stops_no_attempt_on_another() {
             assert_eq!(r.attempt, first.attempt);
             lost(&q, "r1", 110);
             let (mut h1, _a1) = up_heard(&q, "r1", &[&first], 120);
-            assert_eq!(cancelled(&q, "r1", &mut h1, 1).await, Vec::<u64>::new());
-            assert_eq!(cancelled(&q, "r2", &mut h2, 2).await, Vec::<u64>::new());
+            assert_eq!(cancelled(b, &q, "r1", &mut h1, 1).await, Vec::<u64>::new());
+            assert_eq!(cancelled(b, &q, "r2", &mut h2, 2).await, Vec::<u64>::new());
             // r2's own link comes back too: its attempt runs on
             lost(&q, "r2", 121);
             let (mut h2, _a2) = up_heard(&q, "r2", &[&r], 122);
             assert_eq!(
-                cancelled(&q, "r2", &mut h2, 3).await,
+                cancelled(b, &q, "r2", &mut h2, 3).await,
                 Vec::<u64>::new(),
                 "the running attempt was told to stop"
             );
@@ -209,7 +217,7 @@ fn a_late_attempt_is_stopped_at_each_hello_that_lists_it() {
             for (at, mark) in [(720, 1), (740, 2)] {
                 let (mut heard, _answer) = up_heard(&q, "r1", &[&r], at);
                 assert_eq!(
-                    cancelled(&q, "r1", &mut heard, mark).await,
+                    cancelled(b, &q, "r1", &mut heard, mark).await,
                     [u64::from(r.attempt)],
                     "at {at}"
                 );
@@ -234,7 +242,7 @@ fn a_late_attempt_is_stopped_after_a_restart_of_the_hub() {
             assert!(super::super::hand::block(q.restore_owned(Kept::default(), alive)).is_ok());
             let (mut heard, _answer) = up_heard(&q, "r1", &[&r], 720);
             assert_eq!(
-                cancelled(&q, "r1", &mut heard, 1).await,
+                cancelled(b, &q, "r1", &mut heard, 1).await,
                 [u64::from(r.attempt)]
             );
         })

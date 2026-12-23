@@ -131,7 +131,8 @@ fn a_hello_names_what_the_hub_holds_and_tells_nothing_of_the_rest() {
                 }],
                 101,
             );
-            // no `done` for the old attempt
+            // no `done` for the old attempt, also not one that waits for the store's ack
+            q.settle(b);
             let told = super::disk_pins::frames_heard(&q, "r1", &mut heard, 1, "done").await;
             assert!(told.is_empty(), "{told:?}");
         })
