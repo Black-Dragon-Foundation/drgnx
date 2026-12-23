@@ -10,7 +10,8 @@
 //! `eykt`, `vitni`, `hattr`, `kall`, `spegill`, `las`, `kanna`, `dromi`, `bok`, `muninn`, `skyggna`, `leidangr`,
 //! `stjorn`, `starf`, `fylgja`, `einherjar`, and `kvedja`: the hub lock, the blocking client, the control socket's
 //! client, `supervise`, `update`, `version`'s numbers and the command files) and is re-exported here under its old path; a
-//! `pub use` below, or the re-export at the top of a module, names where its code is.
+//! `pub use` below, or the re-export at the top of a module, names where its code is. The control plane and the dump of
+//! the hub's state are `vaka`'s, under that name.
 //!
 //! - [`cli`]: the command line (`serve`, `ensure`, `stop`, `status`, `doctor`, `restart`, `version`, `methods`,
 //!   `mcp-bridge`, `store`) and
@@ -103,7 +104,6 @@ pub use kvedja::client;
 pub use muninn::chain;
 pub mod clock;
 pub mod conn;
-pub mod control;
 pub mod coord;
 pub mod debug;
 pub mod dispatch;
@@ -171,9 +171,8 @@ pub mod sessions;
 pub mod settings;
 pub use kvedja::settings_cli;
 pub use kvedja::setups_cli;
-pub use stofn::shape;
-pub mod stacks;
 pub use kvedja::stacks_cli;
+pub use stofn::shape;
 pub mod stages;
 pub mod stall;
 pub mod stalls;
@@ -188,18 +187,3 @@ pub use starf::timeline;
 pub mod version;
 pub mod work;
 pub mod workbench;
-
-/// How the process ends (design 3.2): supervisors restart on 75 and never on 1, 2 or 3.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Exit {
-    /// Asked to stop (SIGTERM, SIGINT, `shutdown`, the parent gone).
-    Stopped = 0,
-    /// Cannot start (SQLite too old, a directory that is not private, a socket that does not bind, ...).
-    CannotStart = 1,
-    /// A command line that does not parse.
-    Usage = 2,
-    /// Another hub serves this data dir (a Ratatoskr holding the lock).
-    AnotherHub = 3,
-    /// A restart was asked for (an update, restart-when-idle).
-    Restart = 75,
-}

@@ -161,7 +161,10 @@ async task has none:
   reports ("dropped without its end") and asks; it never joins. `Tree::blocking` (a closure that asks and joins, for an
   owner that cannot give a `ThreadEnd`) runs on a thread of its own, so a stop that does not return holds no runtime's
   drop (a runtime's drop waits for every task on its blocking pool). `ThreadEnd::detach` lets a test's helper thread go,
-  and `wait_blocking` waits for a thread that ends by itself. The scanner rule `concurrency/join-in-drop` refuses a
+  and `wait_blocking` waits for a thread that ends by itself. `ThreadEnd::stopper()` gives what the forced end of the
+  process needs, with no handle: `ask()`, and `wait_ended(b, bound)`, which waits for the same signal at most `bound`. The
+  signal's lock is held only to set or read the flag, so a stuck thread cannot hold the wait past its bound
+  (`Spec::forced` puts a stopper in the stop tree). The scanner rule `concurrency/join-in-drop` refuses a
   zero-argument `.join()` or a `.blocking_send(..)` in the body of an `impl Drop`: a type with a thread gives an explicit
   `end` and a `Drop` that only reports.
 - **No token made in a drop** (`concurrency/no-token-in-drop`, enforced outside saman). The body of an `impl Drop`

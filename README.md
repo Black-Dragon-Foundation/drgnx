@@ -308,6 +308,7 @@ All crate names are Old Norse, in ASCII and lower case. This table lists the mai
 | `straumr` | The change bus: versioned changes per store, bounded rings and cursors |
 | `hattr` | The hub's settings: the settings files and the shipped defaults |
 | `kvedja` | The command-line client of the hub |
+| `vaka` | The hub's watch: the control thread, the watchdog, the forced end and the dump of the hub's state |
 | `draugr`, `eitri`, `eykt`, `stund` | The hub's process control, file access, clock and time source |
 | `skald` | The language pack format |
 | `spegill` | The hub's mirror: recording a run and replaying it |

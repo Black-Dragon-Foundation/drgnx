@@ -19,7 +19,7 @@ path = "src/main.rs"
 [features]
 # Every test-only surface (the `__test_flood` method, `--agent-socket`, `sandbox run`): off in the binary install.sh
 # builds. The migration's seams too (`DRGNX_TEST_MIGRATE7_FAIL`, `_PAUSE`).
-test-hooks = ["kvedja/test-hooks", "eykt/test-hooks", "kall/test-hooks", "spegill/test-hooks", "kanna/test-hooks", "dromi/test-hooks", "bok/test-hooks", "skyggna/test-hooks", "leidangr/test-hooks", "muninn/test-hooks", "stjorn/test-hooks", "starf/test-hooks", "einherjar/test-hooks", "laekr/test-hooks", "gleipnir/test-hooks", "norn/test-hooks", "urdr/test-hooks", "bifrost/test-hooks", "vor/mock", "vegvisir/fixture"]
+test-hooks = ["kvedja/test-hooks", "vaka/test-hooks", "eykt/test-hooks", "kall/test-hooks", "spegill/test-hooks", "kanna/test-hooks", "dromi/test-hooks", "bok/test-hooks", "skyggna/test-hooks", "leidangr/test-hooks", "muninn/test-hooks", "stjorn/test-hooks", "starf/test-hooks", "einherjar/test-hooks", "laekr/test-hooks", "gleipnir/test-hooks", "norn/test-hooks", "urdr/test-hooks", "bifrost/test-hooks", "vor/mock", "vegvisir/fixture"]
 # The fuzz crate's entry into the session reducer (`agents::session::fuzz_apply`); off everywhere else.
 fuzzing = ["einherjar/fuzzing"]
 # Builds the fleet rows (tests/fleet_link.rs, tests/fleet_runners.rs), which run only inside a fake-runner fleet's
@@ -122,7 +122,8 @@ tracing-appender.workspace = true
 lexopt.workspace = true
 sha2.workspace = true  # the merge gate's diff hashes
 stofn = { path = "../stofn", version = "0.1.0" }  # the process shim (proc), the shell environment, the unpacker and the helpers that need no clock
-kvedja = { path = "../kvedja", version = "0.1.0" }  # the command-line client: the hub lock, the blocking client, the control socket's client (`lock`, `client`, `control::client` re-export it)
+kvedja = { path = "../kvedja", version = "0.1.0" }  # the command-line client: the hub lock, the blocking client, the control socket's client (`lock`, `client` re-export it)
+vaka = { path = "../vaka", version = "0.1.0" }  # the control thread, the watchdog, the forced end, the dump of the hub's state
 eykt = { path = "../eykt", version = "0.1.0" }  # the clock (one virtual clock per process), the stall watchdog, the ordered disk writer, the step snapshots, the project of a folder
 vitni = { path = "../vitni", version = "0.1.0" }  # the hub log, runtime.db (schema and opener) and its kv calls
 hattr = { path = "../hattr", version = "0.1.0" }  # the settings the hub reads itself (`settings` re-exports it)

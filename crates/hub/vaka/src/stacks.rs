@@ -24,17 +24,15 @@
 
 pub mod own;
 
-use leidangr::runners::queue::Queue;
+use crate::host::QueueDump;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use stofn::dump::{PREFIX, SIGNAL, SUFFIX};
 
 /// How long one part may take to answer.
 pub const PART_WAIT: Duration = Duration::from_secs(2);
-
-/// The signal that asks for a dump, and the prefix and suffix of a dump's file name: `kvedja`'s, which asks for it.
-pub use kvedja::stacks_cli::{PREFIX, SIGNAL, SUFFIX};
 
 // ---- the accept loop's counters: written by the accept loop alone, read by the dump ----
 
@@ -89,7 +87,7 @@ fn accept_text() -> String {
 // ---- the sources the hub gives once it has them ----
 
 /// The runners queue, once the hub's runner is open.
-type QueueSource = Arc<dyn Fn() -> Option<Arc<Queue>> + Send + Sync>;
+type QueueSource = Arc<dyn Fn() -> Option<Arc<dyn QueueDump>> + Send + Sync>;
 
 static QUEUE: OnceLock<QueueSource> = OnceLock::new();
 static RUNTIME: OnceLock<saman::Handle> = OnceLock::new();
@@ -102,7 +100,7 @@ pub fn set_queue(source: QueueSource) {
     }
 }
 
-fn queue() -> Option<Arc<Queue>> {
+fn queue() -> Option<Arc<dyn QueueDump>> {
     QUEUE.get().and_then(|f| f())
 }
 
@@ -380,7 +378,7 @@ impl Drop for Running {
 /// PARTS run at once, each on a thread of its own; every one has WAIT from now, so the whole takes WAIT at most. The text:
 /// a header with the pid and the time, then each part under its title, in order. A part that did not answer says so.
 pub fn render(b2: &saman::Blocking, header: &str, parts: &[Part], wait: Duration) -> String {
-    let started = crate::clock::real_now();
+    let started = eykt::clock::real_now();
     let pending: Vec<_> = parts
         .iter()
         .map(|p| {
@@ -426,14 +424,15 @@ pub fn render(b2: &saman::Blocking, header: &str, parts: &[Part], wait: Duration
     out
 }
 
-/// The dump made now into DIR, as `stacks-<unix ms>.txt`: its path.
+/// The dump of build COMMIT made now into DIR, as `stacks-<unix ms>.txt`: its path.
 pub fn dump_to(
     b: &saman::Blocking,
     dir: &Path,
+    commit: &str,
     parts: &[Part],
     wait: Duration,
 ) -> villa::Result<PathBuf> {
-    dump_at(b, dir, wall_ms(), parts, wait)
+    dump_at(b, dir, commit, wall_ms(), parts, wait)
 }
 
 /// The path of the dump made at unix time NOW (ms) in DIR.
@@ -445,14 +444,14 @@ fn dump_path(dir: &Path, now: u64) -> PathBuf {
 fn dump_at(
     b: &saman::Blocking,
     dir: &Path,
+    commit: &str,
     now: u64,
     parts: &[Part],
     wait: Duration,
 ) -> villa::Result<PathBuf> {
     let header = format!(
-        "ratatoskr stacks dump: pid {}, build {}, unix ms {now}",
-        std::process::id(),
-        crate::version::commit()
+        "ratatoskr stacks dump: pid {}, build {commit}, unix ms {now}",
+        std::process::id()
     );
     let text = render(b, &header, parts, wait);
     let path = dump_path(dir, now);
@@ -567,8 +566,8 @@ fn pipe() -> std::io::Result<(i32, i32)> {
 }
 
 /// The hub's dump: the signal caught, and the thread that writes into DIR started. Call once, early (before the runtime
-/// has anything to stall): RUNTIME is the hub's runtime, for the task dump.
-pub fn install(dir: PathBuf, runtime: saman::Handle) -> villa::Result<()> {
+/// has anything to stall): RUNTIME is the hub's runtime, for the task dump; COMMIT is the hub's build, for the header.
+pub fn install(dir: PathBuf, runtime: saman::Handle, commit: &'static str) -> villa::Result<()> {
     if RUNTIME.set(runtime).is_err() {
         tracing::debug!("stacks: the runtime was already set");
     }
@@ -609,7 +608,7 @@ pub fn install(dir: PathBuf, runtime: saman::Handle) -> villa::Result<()> {
                 asked => asked,
             };
             THIS_DUMP_IS_USERS.store(USER_ASKED.swap(false, Ordering::AcqRel), Ordering::Relaxed);
-            let made = dump_at(b, &dir, at, &parts(), PART_WAIT);
+            let made = dump_at(b, &dir, commit, at, &parts(), PART_WAIT);
             THIS_DUMP_IS_USERS.store(true, Ordering::Relaxed);
             match made {
                 Ok(path) => tracing::warn!("stacks dump written: {}", path.display()),

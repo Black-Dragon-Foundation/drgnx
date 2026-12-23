@@ -2271,6 +2271,8 @@ mod tests {
         /// The transport's [`Budgeted::keys`].
         keys: Arc<Mutex<Option<super::super::hostkey::HostKeys>>>,
         serve_end: Arc<Mutex<Option<super::budgeted::ServeEnd>>>,
+        /// The transport's [`Budgeted::refuse`]; only the rows of `link_close` that need the test hooks set it.
+        #[cfg(feature = "test-hooks")]
         refuse: Arc<Mutex<Option<String>>>,
         _pump: crate::clock::Spawned<()>,
         _dir: tempfile::TempDir,
@@ -2378,6 +2380,7 @@ mod tests {
             inputs,
             keys,
             serve_end,
+            #[cfg(feature = "test-hooks")]
             refuse,
             _pump: pump,
             _dir: dir,

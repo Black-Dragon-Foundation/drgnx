@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
+use stofn::exit::Exit;
 use stund::real::Instant;
 
 /// How long one poll waits: the longest a look, a stop's clock or a new beat waits for the thread.
@@ -317,7 +318,7 @@ impl Server {
         self.clients.push(Client {
             stream: s,
             buf: Vec::new(),
-            since: stund::Pace::sent_at(crate::clock::now()),
+            since: stund::Pace::sent_at(eykt::clock::now()),
         });
     }
 
@@ -326,7 +327,7 @@ impl Server {
         for mut c in clients {
             match read_line(&mut c) {
                 Read1::More => {
-                    if c.since.since(crate::clock::now()) < LINE_WITHIN {
+                    if c.since.since(eykt::clock::now()) < LINE_WITHIN {
                         self.clients.push(c);
                     }
                 }
@@ -518,7 +519,7 @@ impl Server {
                 Act::ForcedEnd(exit) => {
                     self.log
                         .error("the stall lasts: launchd has no watchdog, so the hub ends and restarts".into());
-                    forced::end(b, &self.drains, exit == crate::Exit::Restart, &self.log);
+                    forced::end(b, &self.drains, exit == Exit::Restart, &self.log);
                 }
             }
         }

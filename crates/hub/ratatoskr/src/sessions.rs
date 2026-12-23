@@ -2386,7 +2386,7 @@ mod tests {
                     .open(params(json!({"agent": "s-1", "owner": me()})))
                     .await
                     .unwrap();
-                let published = crate::control::Published::new("test");
+                let published = vaka::control::Published::new("test");
                 let mut sessions = 0;
                 crate::server::publish_once(&h.front, &published, &mut sessions);
                 assert_eq!(
