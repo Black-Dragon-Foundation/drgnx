@@ -734,7 +734,8 @@ not through tokio or `std::thread`. With nothing installed they are tokio's own.
 virtual clock (`ratatoskr::clock`, moved by `__test_advance`) installs itself with `serve --test-clock`, and with the
 `test-hooks` feature `stund::Manual` gives a crate's own test a clock it moves by hand (`advance`, `sleepers`) and
 `Manual::scope(future)` runs the code under test on it: only that future's timers read it, so no other test of the process
-sees it (a task it spawns is wrapped in `scope` too). The test waits for the timer
+sees it (a task it spawns is wrapped in `scope` too). A clock that the test moved and that nothing read or waited on panics
+at its end: the code under test has another clock. The test waits for the timer
 it expects (`skuld::wait_until_async` on `sleepers()`), then advances (draugr's kill grace is the exception for real
 processes: `RealSignaller::pause` waits in real time, so a hub on the test clock never parks a kill on a clock that stands
 still; a test's own signaller reads the installed clock): nothing in it depends on how fast the machine is. What a

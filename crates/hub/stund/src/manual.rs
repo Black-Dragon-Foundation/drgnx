@@ -18,10 +18,27 @@ struct State {
     sleepers: BTreeMap<(Duration, u64), Waker>,
     /// the ones an advance has fired
     fired: std::collections::BTreeSet<u64>,
+    /// something read this clock or waited on it
+    used: bool,
+}
+
+impl Drop for State {
+    /// A clock that was moved and that nobody used: the code under test has another clock, so the test proves nothing about
+    /// time (and may wait in real time). It fails here, unless it fails already.
+    fn drop(&mut self) {
+        if !self.elapsed.is_zero() && !self.used && !std::thread::panicking() {
+            panic!(
+                "this clock was moved by {:?} and nothing read it or waited on it: the code under test has another clock \
+                 (run it inside `Manual::scope` or under `on_this_thread`)",
+                self.elapsed
+            );
+        }
+    }
 }
 
 /// A virtual clock: it stands still until [`Manual::advance`] moves it, and a sleeper is ready once it has.  A test runs
-/// the code under test inside [`Manual::scope`]; no other test of the process sees this clock.
+/// the code under test inside [`Manual::scope`]; no other test of the process sees this clock. A clock that was moved
+/// and that nothing read or waited on panics at its end.
 #[derive(Clone, Default)]
 pub struct Manual(Arc<Mutex<State>>);
 
@@ -51,7 +68,9 @@ impl Manual {
 
     /// Virtual time since the clock was made.
     pub fn elapsed(&self) -> Duration {
-        self.state().elapsed
+        let mut st = self.state();
+        st.used = true;
+        st.elapsed
     }
 
     /// How many timers wait on this clock now: a test waits for the one it expects (`skuld::wait_until`) before it
@@ -168,9 +187,12 @@ impl Provider for Manual {
     }
 
     fn wall(&self) -> std::time::SystemTime {
-        let st = self.state();
+        let mut st = self.state();
         match st.wall {
-            Some(w) => w + st.elapsed,
+            Some(w) => {
+                st.used = true;
+                w + st.elapsed
+            }
             None => std::time::SystemTime::now(),
         }
     }
