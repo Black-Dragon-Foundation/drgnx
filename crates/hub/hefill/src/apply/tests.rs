@@ -1,0 +1,291 @@
+//! Ordered changes by handle: what goes in, what is refused and what the later changes of a call are moved by.
+//!
+//! test-pattern: pure (A). Texts and changes in, texts and outcomes out.
+
+use super::*;
+use crate::ledger::{diff, lines};
+
+/// A file of N lines, `line 1` to `line N`.
+fn file(n: u32) -> String {
+    (1..=n).map(|i| format!("line {i}\n")).collect()
+}
+
+/// The handle of lines START to END of TEXT, as an agent that read them has it.
+fn h(text: &str, start: u32, end: u32) -> Handle {
+    Handle::of("a.rs", None, &lines(text, start, end), start, end)
+}
+
+fn texts(text: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([("a.rs".to_owned(), text.to_owned())])
+}
+
+fn no_old(_: &Handle) -> Option<String> {
+    None
+}
+
+#[test]
+fn three_changes_in_one_file_are_one_call_and_move_the_later_handles() {
+    let f = file(10);
+    let mut t = texts(&f);
+    let changes = [
+        Change {
+            at: Target::Handle(h(&f, 2, 3)),
+            new: "two\nmore\nthree\n".to_owned(),
+        },
+        Change {
+            at: Target::Handle(h(&f, 5, 5)),
+            new: "five\nfive b\n".to_owned(),
+        },
+        Change {
+            at: Target::Handle(h(&f, 8, 9)),
+            new: "eight\n".to_owned(),
+        },
+    ];
+    let out = apply(&mut t, &changes, &no_old);
+    assert_eq!(
+        t["a.rs"],
+        "line 1\ntwo\nmore\nthree\nline 4\nfive\nfive b\nline 6\nline 7\neight\nline 10\n"
+    );
+    let at = |start: u32, end: u32, new: &str| Outcome::In {
+        handle: Handle::of("a.rs", None, new, start, end),
+    };
+    // the handles name the lines as the call leaves them
+    assert_eq!(
+        out,
+        vec![
+            at(2, 4, "two\nmore\nthree\n"),
+            at(6, 7, "five\nfive b\n"),
+            at(10, 10, "eight\n"),
+        ]
+    );
+}
+
+#[test]
+fn a_stale_handle_is_refused_with_the_current_handle_and_a_diff_and_the_others_go_in() {
+    let f = file(8);
+    let old = "OLD2\nOLD3\n";
+    let stale = Handle::of("a.rs", None, old, 2, 3);
+    let mut t = texts(&f);
+    let changes = [
+        Change {
+            at: Target::Handle(stale.clone()),
+            new: "x\n".to_owned(),
+        },
+        Change {
+            at: Target::Handle(h(&f, 6, 6)),
+            new: "six\n".to_owned(),
+        },
+    ];
+    let sent = |g: &Handle| (g == &stale).then(|| old.to_owned());
+    let out = apply(&mut t, &changes, &sent);
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert_eq!(
+        out[0],
+        Outcome::Refused {
+            why: RefuseWhy::HashDiffers,
+            current: Some(h(&f, 2, 3)),
+            diff: Some(diff(old, "line 2\nline 3\n", 2)),
+        }
+    );
+    assert!(matches!(out[1], Outcome::In { .. }), "{out:?}");
+    // the refused change is out; the other is in
+    assert_eq!(
+        t["a.rs"],
+        "line 1\nline 2\nline 3\nline 4\nline 5\nsix\nline 7\nline 8\n"
+    );
+}
+
+#[test]
+fn a_later_change_inside_a_range_that_an_earlier_change_removed_is_refused() {
+    let f = file(30);
+    let mut t = texts(&f);
+    let changes = [
+        Change {
+            at: Target::Range {
+                path: "a.rs".to_owned(),
+                start: 10,
+                end: 20,
+            },
+            new: String::new(),
+        },
+        Change {
+            at: Target::Handle(h(&f, 15, 18)),
+            new: "x\n".to_owned(),
+        },
+    ];
+    let out = apply(&mut t, &changes, &no_old);
+    assert!(matches!(out[0], Outcome::In { .. }), "{out:?}");
+    assert_eq!(
+        out[1],
+        Outcome::Refused {
+            why: RefuseWhy::RangeRemovedBy(0),
+            current: None,
+            diff: None,
+        }
+    );
+    let expect: String = (1..=9)
+        .chain(21..=30)
+        .map(|i| format!("line {i}\n"))
+        .collect();
+    assert_eq!(t["a.rs"], expect);
+}
+
+#[test]
+fn a_new_file_a_path_outside_the_worktree_and_a_missing_file_are_refused_by_their_reasons() {
+    let mut t = texts(&file(3));
+    let changes = [
+        Change {
+            at: Target::NewFile {
+                path: "b.rs".to_owned(),
+            },
+            new: "fn b() {}\n".to_owned(),
+        },
+        Change {
+            at: Target::NewFile {
+                path: "a.rs".to_owned(),
+            },
+            new: "x\n".to_owned(),
+        },
+        Change {
+            at: Target::Range {
+                path: "../x.rs".to_owned(),
+                start: 1,
+                end: 1,
+            },
+            new: "x\n".to_owned(),
+        },
+        Change {
+            at: Target::Range {
+                path: "gone.rs".to_owned(),
+                start: 1,
+                end: 1,
+            },
+            new: "x\n".to_owned(),
+        },
+        Change {
+            at: Target::Range {
+                path: "a.rs".to_owned(),
+                start: 3,
+                end: 9,
+            },
+            new: "x\n".to_owned(),
+        },
+    ];
+    let out = apply(&mut t, &changes, &no_old);
+    let why = |o: &Outcome| match o {
+        Outcome::Refused { why, .. } => Some(why.clone()),
+        Outcome::In { .. } => None,
+    };
+    assert_eq!(out.len(), 5, "{out:?}");
+    assert_eq!(why(&out[0]), None);
+    assert_eq!(t["b.rs"], "fn b() {}\n");
+    assert_eq!(why(&out[1]), Some(RefuseWhy::FileExists));
+    assert_eq!(why(&out[2]), Some(RefuseWhy::PathOutsideWorktree));
+    assert_eq!(why(&out[3]), Some(RefuseWhy::NoSuchFile));
+    assert_eq!(why(&out[4]), Some(RefuseWhy::PastEnd));
+    assert_eq!(t["a.rs"], file(3));
+}
+
+#[test]
+fn an_insert_goes_after_its_line_and_two_inserts_at_one_place_keep_the_order_of_the_call() {
+    let f = file(3);
+    let mut t = texts(&f);
+    let ins = |after: u32, new: &str| Change {
+        at: Target::Insert {
+            path: "a.rs".to_owned(),
+            after,
+        },
+        new: new.to_owned(),
+    };
+    let out = apply(
+        &mut t,
+        &[ins(1, "a\n"), ins(1, "b\n"), ins(0, "top\n")],
+        &no_old,
+    );
+    assert!(
+        out.iter().all(|o| matches!(o, Outcome::In { .. })),
+        "{out:?}"
+    );
+    assert_eq!(t["a.rs"], "top\nline 1\na\nb\nline 2\nline 3\n");
+}
+
+#[test]
+fn a_patch_without_line_numbers_applies_by_its_context() {
+    let text = "fn a() {\n    one();\n    two();\n    three();\n}\n";
+    let t = texts(text);
+    let patch = "*** Begin Patch\n*** Update File: a.rs\n@@ fn a()\n     one();\n-    two();\n+    two(2);\n+    two_b();\n     three();\n*** End Patch\n";
+    let changes = patch_to_changes(&t, patch).expect("a patch by its context");
+    // the context is not part of the change: only the lines that differ
+    assert_eq!(
+        changes,
+        vec![Change {
+            at: Target::Range {
+                path: "a.rs".to_owned(),
+                start: 3,
+                end: 3
+            },
+            new: "    two(2);\n    two_b();\n".to_owned()
+        }]
+    );
+    let mut t = t;
+    let out = apply(&mut t, &changes, &no_old);
+    assert!(matches!(out[0], Outcome::In { .. }), "{out:?}");
+    assert_eq!(
+        t["a.rs"],
+        "fn a() {\n    one();\n    two(2);\n    two_b();\n    three();\n}\n"
+    );
+}
+
+#[test]
+fn a_patch_hunk_that_matches_no_place_or_two_places_is_an_error_that_names_it() {
+    let t = texts("x\ny\nx\ny\n");
+    let none = "*** Begin Patch\n*** Update File: a.rs\n@@\n-z\n+w\n*** End Patch\n";
+    let two = "*** Begin Patch\n*** Update File: a.rs\n@@\n x\n-y\n+w\n*** End Patch\n";
+    let e1 = patch_to_changes(&t, none)
+        .expect_err("no place")
+        .to_string();
+    assert!(e1.contains("a.rs") && e1.contains("no place"), "{e1}");
+    let e2 = patch_to_changes(&t, two)
+        .expect_err("two places")
+        .to_string();
+    assert!(e2.contains("a.rs") && e2.contains("more than one"), "{e2}");
+    // a file the patch adds
+    let add = "*** Begin Patch\n*** Add File: n.rs\n+one\n+two\n*** End Patch\n";
+    let changes = patch_to_changes(&t, add).expect("an added file");
+    assert_eq!(
+        changes,
+        vec![Change {
+            at: Target::NewFile {
+                path: "n.rs".to_owned()
+            },
+            new: "one\ntwo\n".to_owned()
+        }]
+    );
+}
+
+#[test]
+fn an_outcome_is_one_line_and_a_refusal_names_the_current_handle() {
+    let f = file(3);
+    let ok = Outcome::In {
+        handle: h(&f, 1, 2),
+    };
+    assert_eq!(ok.line(), format!("in {}", h(&f, 1, 2).fmt()));
+    let refused = Outcome::Refused {
+        why: RefuseWhy::HashDiffers,
+        current: Some(h(&f, 1, 2)),
+        diff: Some("@@ -1,1 +1,1 @@\n-a\n+b\n".to_owned()),
+    };
+    assert_eq!(
+        refused.line(),
+        format!(
+            "refused (hash differs) current {}\n@@ -1,1 +1,1 @@\n-a\n+b\n",
+            h(&f, 1, 2).fmt()
+        )
+    );
+    let gone = Outcome::Refused {
+        why: RefuseWhy::RangeRemovedBy(0),
+        current: None,
+        diff: None,
+    };
+    assert_eq!(gone.line(), "refused (range removed by change 1)");
+}

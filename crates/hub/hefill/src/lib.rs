@@ -12,6 +12,7 @@
 //! - [`read`]: `code op=read`: the answer for a range of a file, given what the session was sent.
 //! - [`seen`]: the seen ledger's store: the ranges sent to each agent, one state type, one `transition`.
 
+pub mod apply;
 pub mod handle;
 pub mod ledger;
 pub mod read;
