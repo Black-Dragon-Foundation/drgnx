@@ -1524,10 +1524,10 @@ fn why_of_a_held_stage_says_what_its_build_waits_for() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
-            // r1 has room for the stage, and none for the stage's build
-            up_small(&q, "r1", 4000);
-            let on = Machine::Runner("r1".into());
-            let stage = build_needs(consumer("x2", 'm', "command", on), 6000);
+            // the stage's build (g) waits for an input of its own (d)
+            up(&q, "r1");
+            let mut stage = nested(64);
+            stage.spec.needs = vec![];
             let v = variant_of(&stage, "command");
             q.submit_on_owner(stage, 100);
             q.tick(100);
@@ -1536,7 +1536,7 @@ fn why_of_a_held_stage_says_what_its_build_waits_for() {
                 "{:?}",
                 phase(&q, "x2")
             );
-            let build = building(&q, 'm', v, "r1");
+            let build = building(&q, 'g', v, "r1");
             let row = q.row_on_owner("x2").unwrap().waiting.unwrap_or_default();
             assert!(row.contains(&format!("its build {build} waits: ")), "{row}");
             let why = q.why("x2").await.unwrap();
