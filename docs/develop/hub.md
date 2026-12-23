@@ -4499,6 +4499,10 @@ Transport`):
   crate's `kind`: `Connect`, `Disconnected`, `RemoteProcessTerminated`, `SshMux`, `ChildIo`, or `Deadline`). A step of
   the registry (`registry/step.rs`: the host key, a script, the probe of `serve`) that meets a lost link names itself and
   these words to the person and in a warning of the log.
+- sshd counts a session until its command has ended, not until the hub has dropped it. So the probe of `serve` (`add`,
+  the update's gate) ends the input of its sessions and waits for their commands (`step::ended`, at most 10 s, then an
+  error that names `serve`; an `add` then keeps no record). The link's own close does not wait for the old `serve`: up to
+  six sessions are open for that moment, below sshd's default `MaxSessions` of 10.
 
 `OpensshTransport` and `effective` are `cfg(all(unix, not(target_os = "android")))`: the `openssh` crate (native mux
 only, no process mux) with `config_file`, `KnownHosts::Strict` and `ControlPersist::IdleFor(600)` on the master's

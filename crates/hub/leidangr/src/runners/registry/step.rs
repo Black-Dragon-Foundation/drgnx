@@ -6,6 +6,7 @@ use super::super::hostkey::HostKeys;
 use super::super::transport::{Channel, Channels, LinkError, Reader, Writer};
 use super::{RegError, Registry, failed};
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 
 /// The longest name of a step in a message, in characters.
 const STEP_CHARS: usize = 60;
@@ -40,17 +41,39 @@ impl Registry {
 }
 
 /// How long a probe's `serve` may take to end once its input has ended. It takes nothing more then and ends at its next
-/// event; no call that it made holds it. That is some 100 ms; the rest is for a machine under load.
+/// event; a call that hangs stays on its own thread and does not hold it. The fleet's took 110 ms (2026-12-23); the rest
+/// is for a machine under load.
 pub(super) const SERVE_END: Duration = Duration::from_secs(10);
 
 /// The sessions of a probe of runner NAME brought to their end: the input of its CONTROL and of each of BULK ends, and
-/// each command is waited for, within [`SERVE_END`].
+/// each command is waited for, within [`SERVE_END`]. sshd counts a session until its command has ended, whoever has let
+/// it go, so the next step's three sessions are refused ("no more sessions") where `MaxSessions` has no room for both.
 pub(super) async fn ended(
-    _name: &str,
-    _control: (Writer, Reader),
-    _bulk: [Channel; 2],
+    name: &str,
+    control: (Writer, Reader),
+    bulk: [Channel; 2],
 ) -> Result<(), RegError> {
-    Ok(())
+    let [a, b] = bulk;
+    // what keeps the bulk sessions open stays here until they have ended
+    let ((a_tx, a_rx, _a_err, _a), (b_tx, b_rx, _b_err, _b)) = (a.split(), b.split());
+    let end = async {
+        let mut sessions = [control, (a_tx, a_rx), (b_tx, b_rx)];
+        for (tx, _) in &mut sessions {
+            annall::done(tx.shutdown().await, "a probe's input");
+        }
+        for (_, rx) in &mut sessions {
+            // what `serve` still says after its answer is for a link, and this is none
+            let said = tokio::io::copy(rx, &mut tokio::io::sink()).await;
+            annall::done(said, "a probe's end");
+        }
+    };
+    // timer: deadline — SERVE_END: a command that hangs on the runner sends no event
+    crate::clock::timeout(SERVE_END, end).await.map_err(|_| {
+        failed(format!(
+            "{name}: `sleipnir serve` answered its probe but did not end within {} s, so its ssh sessions are not free; run the command again, and if this comes back, read serve's log in the `log` folder of the runner's folder",
+            SERVE_END.as_secs()
+        ))
+    })
 }
 
 /// E of runner NAME at STEP (its first line): a lost link names the step and WHY, ssh's words; every other error is as
