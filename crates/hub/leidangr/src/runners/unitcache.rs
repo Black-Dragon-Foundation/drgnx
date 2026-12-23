@@ -840,10 +840,11 @@ pub fn view_failures(result: &serde_json::Value) -> BTreeMap<String, Unkeyed> {
         .collect()
 }
 
-/// The suites (the text before the first `::` of a row's name) of ROWS that no unit of RUN's listing owns, sorted. None for
-/// a project of one unit, which owns every row; a row that names no suite says nothing.
+/// The suites (the text before the first `::` of a row's name) of ROWS that no unit of RUN's listing owns
+/// ([`passkey::unit_of`]: the one unit of a project of one owns them all), sorted. None for a stage that lists no units; a
+/// row that names no suite says nothing.
 pub fn unlisted(run: &Run, rows: &[Row]) -> Vec<String> {
-    if run.units.len() < 2 {
+    if run.units.is_empty() {
         return vec![];
     }
     let suites: BTreeSet<&str> = rows

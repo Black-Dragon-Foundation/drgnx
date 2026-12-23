@@ -535,8 +535,12 @@ pub struct UnitRows {
 }
 
 /// The unit a row belongs to: the text before the first `::` of its name, when a unit has that name or that
-/// directory.
+/// directory. The one unit of a project of one owns every row, whatever its suite is called: a tool may name the suites
+/// after files, and a red row must never be nobody's.
 pub fn unit_of(row: &str, units: &[UnitDef]) -> Option<String> {
+    if let [only] = units {
+        return Some(only.name.clone());
+    }
     let (head, _) = row.split_once("::")?;
     units
         .iter()
