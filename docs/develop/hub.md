@@ -6834,6 +6834,14 @@ builds and copies start when placement holds the consumer on a machine.
   Here, a stage whose toolchain is an image artifact runs in that image (`ContainerJob::artifact`: by ID, only with the
   key's label; a pulled one by its digest), with the worktree as its only mount, under its own layer ("Runners: the tree
   a stage writes").
+- **The image of a stage by digest.** The job's spec holds the digest only (`derived.toolchain`), so the plan gives the
+  references (`Planned::images`, digest to `NAME@sha256:…`, for the stage and the builds of its artifacts) and the queue
+  keeps them beside the job (`Placement::images`; a build gets its consumer's). `Placement::image_of` picks the image of
+  each start: the one of `JobSpec::image_digest`, else `runners.image`. `allowed::not_allowed` holds a job whose digest its
+  project's `image` list lacks, except where it is the user's own `runners.image`. A stage with no toolchain takes the
+  digest of `runners.image` as its toolchain's identity (`check::toolchain_of`), so its key names what ran; with a tag
+  only it has no identity and no units, and records nothing. The key of an artifact on a digest toolchain says `image
+  sha256:…`: the artifacts that a hub up to 0.1.0 built in `runners.image` lie under the plain digest and are not used.
 - **A restart** brings back an artifact build the queue made though it has no job folder (`exec::restorable`: no end,
   and a folder or a `derived.build`); without it the build's row and its stages' rows stayed queued for ever.
 - **Only the user can place it**: refused here (`local_refusal`) and by every runner for a reason only the user ends

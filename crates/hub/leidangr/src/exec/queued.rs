@@ -607,9 +607,9 @@ impl Inner {
     fn placed(&self, id: &str, spec: &ExecSpec, who: &Who) -> Result<Placement, Refusal> {
         let mut place = spec.place.clone();
         place.unregistered = who.1.clone();
-        // a pack job's image is its toolchain's (an artifact the runner builds), never a name of the allow-list
-        if place.image.is_none()
-            && place.pack.is_none()
+        // a job that names an image runs in it, whatever `runners.image` is. A pack job's image is its toolchain's, never a
+        // name of this list: its start names it ([`Placement::image_of`]), and its project's `image` list holds it
+        if place.pack.is_none()
             && let Some(c) = &spec.container
         {
             place.image = Some(container::resolve(&c.caps, &c.image)?.to_string());
