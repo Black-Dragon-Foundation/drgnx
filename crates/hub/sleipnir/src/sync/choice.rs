@@ -15,7 +15,8 @@
 //! - The job starts empty only when no source is there for it, now or soon.
 //! - The kinds differ in the place only. A `Scratch` is dropped at its end and needs none. A `Keep` job that uses a
 //!   folder's files needs its own folder or room for one more; a layer that stacks lives in the folder of its source and
-//!   needs none.
+//!   needs none. A folder that takes a job and holds nothing for it ([`Folder::spare`]) is such room: the copy of the source
+//!   takes its place. With no room at all, and a job in each of its own folders, a `Keep` job is `Busy`.
 
 use super::outputs::{LeaseKind, Pick};
 use std::cmp::Reverse;
@@ -78,6 +79,12 @@ impl Folder {
     pub(crate) fn takes(&self, kind: LeaseKind) -> bool {
         kind == LeaseKind::Keep && self.mine && self.place == Place::Now
     }
+
+    /// Whether the folder takes a job and holds nothing for it: no stage claimed it, or it is the stage's own and nothing says
+    /// what is in it. A new folder may take its place.
+    pub(crate) fn spare(&self) -> bool {
+        self.place == Place::Now && (self.unclaimed || (self.mine && self.sources.is_empty()))
+    }
 }
 
 /// What a job does.
@@ -95,6 +102,7 @@ pub(crate) enum Decision {
 
 /// The choice for a lease of KIND over FOLDERS, every folder of the partition; ROOM: the job's stage may make one more.
 pub(crate) fn decide(kind: LeaseKind, room: bool, folders: &[Folder]) -> Decision {
+    let room = room || folders.iter().any(Folder::spare);
     // whether the job has a place for what it starts from: a scratch needs none, a stack lives in its source's folder
     let has_place = |f: &Folder, s: &Source| {
         kind == LeaseKind::Scratch

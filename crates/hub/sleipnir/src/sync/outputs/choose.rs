@@ -132,8 +132,17 @@ impl Pool {
             facts.push(f);
         }
         let own = facts.iter().filter(|f| f.mine).count() as u32;
-        match decide(kind, own < self.max, &facts) {
+        let room = own < self.max;
+        match decide(kind, room, &facts) {
             Decision::Use { folder, source } => {
+                // the folder whose place a copy takes when there is no room for one more: the stage's own before another
+                let spare = facts
+                    .iter()
+                    .zip(&folders)
+                    .filter(|(f, _)| f.spare())
+                    .min_by_key(|(f, _)| (!f.mine, f.seq))
+                    .map(|(_, c)| c.id.clone())
+                    .filter(|_| kind == LeaseKind::Keep && !room);
                 let mut c = folders.swap_remove(folder);
                 let f = &facts[folder];
                 if f.sources[source].when == When::Stack {
@@ -146,6 +155,12 @@ impl Pool {
                 }
                 if f.takes(kind) {
                     return in_place(c, Pick::Stage);
+                }
+                // this choice holds its `hold`, and no copy reads it: nobody uses the folder that goes. One rename; its
+                // files go later (`guard::empty_aside`)
+                if let Some(id) = spare {
+                    crate::sync::guard::set_aside(b, &mut reg, &id)
+                        .map_err(|e| io_err("a folder that holds nothing for the job", e))?;
                 }
                 self.new_folder(b, k, &mut reg, kind, Some((c, can.facts)))
             }
