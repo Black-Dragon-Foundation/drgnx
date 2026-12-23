@@ -155,6 +155,8 @@ pub trait Pool: Clone + Send + Sync + 'static {
     fn same(&self, other: &Self) -> bool;
     /// Its engines that are kept warm start now; one that is up stays as it is.
     fn warm(&self);
+    /// Its engines end after their idle time, also the ones that are kept warm, until [`Pool::warm`].
+    fn rest(&self);
     /// The pool's processes end.
     fn stop(self) -> BoxFuture<'static, ()>;
 }
@@ -166,6 +168,10 @@ impl Pool for Arc<EnginePool> {
 
     fn warm(&self) {
         EnginePool::warm(self);
+    }
+
+    fn rest(&self) {
+        EnginePool::rest(self);
     }
 
     fn stop(self) -> BoxFuture<'static, ()> {
@@ -438,6 +444,8 @@ pub enum Effect<P> {
     StopPool(P),
     /// The pool's kept-warm engines start before the first question.
     Warm(P),
+    /// On battery: the pool's engines end after their idle time.
+    Rest(P),
     ArmDeadline {
         after: Duration,
         generation: u64,
@@ -517,27 +525,26 @@ impl<P: Pool> Core<P> {
         }
     }
 
-    /// The power is ON_BATTERY now, where it moves at most the bulk hold and never the plan. The charger that ends the hold
-    /// warms the pool.
+    /// The power is ON_BATTERY now, where it moves at most the bulk hold and never the plan. The pool that is
+    /// ready is told ([`Core::warm`]).
     fn power(&mut self, on_battery: bool) -> Vec<Effect<P>> {
-        let held = self.bulk_hold().is_some();
         match self.inputs.as_mut() {
             Some(inputs) if inputs.on_battery != on_battery => inputs.on_battery = on_battery,
             _ => return Vec::new(),
         }
         self.version += 1;
-        if held { self.warm() } else { Vec::new() }
+        self.warm()
     }
 
-    /// The pool that is ready is warmed, except where bulk work waits for AC: on battery in `pause` mode only a question
-    /// wakes the GPU.
+    /// The pool that is ready is warmed on AC. On battery no engine is started before a request asks for it, and none stays up
+    /// past its idle time, in each mode of `search.battery-gpu`.
     fn warm(&self) -> Vec<Effect<P>> {
-        match &self.state {
-            EngineState::Ready { pool, .. } if self.bulk_hold().is_none() => {
-                vec![Effect::Warm(pool.clone())]
-            }
-            _ => Vec::new(),
-        }
+        let EngineState::Ready { pool, .. } = &self.state else {
+            return Vec::new();
+        };
+        let battery = self.inputs.as_ref().is_some_and(|i| i.on_battery);
+        let to = if battery { Effect::Rest } else { Effect::Warm };
+        vec![to(pool.clone())]
     }
 
     fn serving(&self) -> Option<(String, P)> {
@@ -892,6 +899,7 @@ impl<R: Resolver> EngineOwner<R> {
                     }
                     Effect::StopPool(pool) => pool.stop().await,
                     Effect::Warm(pool) => pool.warm(),
+                    Effect::Rest(pool) => pool.rest(),
                     Effect::ArmDeadline { after, generation } => self.arm(after, generation),
                     Effect::DisarmDeadline => self.disarm(),
                 }
@@ -981,6 +989,8 @@ mod tests {
         }
 
         fn warm(&self) {}
+
+        fn rest(&self) {}
 
         fn stop(self) -> BoxFuture<'static, ()> {
             Box::pin(async move {
@@ -1105,11 +1115,11 @@ mod tests {
                         });
                     }
                     Effect::StopPool(p) => self.stops.push(p),
-                    Effect::Warm(p) => {
+                    Effect::Warm(p) | Effect::Rest(p) => {
                         let served = self.core.serving();
                         assert!(
                             served.is_some_and(|(_, s)| s.same(&p)),
-                            "only the pool that serves is warmed"
+                            "only the pool that serves is told"
                         );
                     }
                     Effect::ArmDeadline { after, generation } => {
@@ -1552,7 +1562,7 @@ mod tests {
         // the charger is pulled, as a reader's inputs say it
         let effects = core.transition(now, Event::Inputs(pause(true)));
         assert!(
-            effects.is_empty(),
+            matches!(effects.as_slice(), [Effect::Rest(_)]),
             "a power move alone resolves nothing: {effects:?}"
         );
         let on_battery = core.snapshot();
@@ -1570,37 +1580,52 @@ mod tests {
         );
         assert!(core.snapshot().access(Purpose::Bulk).pool().is_some());
         let effects = core.transition(now, Event::Power(true));
-        assert!(effects.is_empty());
+        assert!(
+            matches!(effects.as_slice(), [Effect::Rest(_)]),
+            "{effects:?}"
+        );
         assert!(core.snapshot().access(Purpose::Bulk).pool().is_none());
         assert!(core.snapshot().access(Purpose::Question).pool().is_some());
     }
 
-    /// The pool is warmed when it is ready, but not on battery in `pause` mode, where nothing but a question wakes the
-    /// GPU: there the charger warms it.
+    /// The pool is warmed when it is ready on AC. On battery it is not, in any mode where it is ready: its engines rest, and the
+    /// charger warms them.
     #[test]
-    fn a_ready_pool_is_warmed_but_on_battery_in_pause_mode_only_when_the_charger_comes() {
+    fn a_ready_pool_is_warmed_on_ac_and_rests_on_battery_until_the_charger_comes() {
         let now = crate::clock::now();
-        for battery in [false, true] {
-            let mut i = inputs(true, true, battery);
-            i.settings.cfg.battery = BatteryGpu::Pause;
-            let mut core: Core<Fake> = Core::new();
-            core.transition(now, Event::Inputs(i));
-            core.transition(now, Event::MachineRead(machine(1)));
-            let effects = core.transition(
-                now,
-                Event::ResolveDone {
-                    generation: core.generation,
-                    outcome: Outcome::Ready {
-                        pool: Fake(1, Arc::new(AtomicU64::new(0))),
-                        devices: "d".into(),
+        for mode in [BatteryGpu::Pause, BatteryGpu::Discrete] {
+            for battery in [false, true] {
+                let mut i = inputs(true, true, battery);
+                i.settings.cfg.battery = mode;
+                let mut core: Core<Fake> = Core::new();
+                core.transition(now, Event::Inputs(i));
+                core.transition(now, Event::MachineRead(machine(1)));
+                let effects = core.transition(
+                    now,
+                    Event::ResolveDone {
+                        generation: core.generation,
+                        outcome: Outcome::Ready {
+                            pool: Fake(1, Arc::new(AtomicU64::new(0))),
+                            devices: "d".into(),
+                        },
+                        extra: Vec::new(),
                     },
-                    extra: Vec::new(),
-                },
-            );
-            let warmed = |e: &[Effect<Fake>]| e.iter().any(|e| matches!(e, Effect::Warm(_)));
-            assert_eq!(warmed(&effects), !battery, "on battery: {battery}");
-            if battery {
-                assert!(warmed(&core.transition(now, Event::Power(false))));
+                );
+                let warmed = |e: &[Effect<Fake>]| e.iter().any(|e| matches!(e, Effect::Warm(_)));
+                let rests = |e: &[Effect<Fake>]| e.iter().any(|e| matches!(e, Effect::Rest(_)));
+                assert_eq!(
+                    (warmed(&effects), rests(&effects)),
+                    (!battery, battery),
+                    "{mode:?}, on battery: {battery}"
+                );
+                for on_battery in [!battery, battery] {
+                    let effects = core.transition(now, Event::Power(on_battery));
+                    assert_eq!(
+                        (warmed(&effects), rests(&effects)),
+                        (!on_battery, on_battery),
+                        "{mode:?}, the power goes to battery: {on_battery}"
+                    );
+                }
             }
         }
     }
@@ -1641,7 +1666,10 @@ mod tests {
             Event::Inputs(dgpu(true)),
         ] {
             let effects = core.transition(now, event);
-            assert!(effects.is_empty(), "{effects:?}");
+            assert!(
+                matches!(effects.as_slice(), [Effect::Warm(_) | Effect::Rest(_)]),
+                "{effects:?}"
+            );
             assert!(core.snapshot().access(Purpose::Bulk).pool().is_some());
             assert!(core.snapshot().access(Purpose::Question).pool().is_some());
         }

@@ -2096,7 +2096,9 @@ hub's clock) without one, and started again, once, when it dies inside a request
   context (about 1.9 GB for the 0.6B model at 8,192 tokens). The engine's label (`EnginePool::identity`) names what its
   process does now (`starting`, `kept warm`, `up`, `stopping`, `refused`, `stopped`), read from the engine's state and
   never from the setting;
-  `on-demand` ends it after five idle minutes. `doctor` prints which.
+  `on-demand` ends it after five idle minutes. On battery `always` is the same as `on-demand`, in each mode of
+  `search.battery-gpu`: the engine's owner says `Effect::Rest` when a pool is ready on battery or the power goes to
+  battery (`LocalEngine::rest`), and `Effect::Warm` when the charger comes. `doctor` prints which.
 - **The query's sign bits (`hrafn/src/memo.rs`).** Read whole once per store; after that a change is followed: a store
   write reads the key index again (keys that went are dropped, keys that came are looked up one probe each), a cache
   commit appends the vectors past the highest `last_used` read (`NEWER_SQL`, by the `last_used` index). A vector the

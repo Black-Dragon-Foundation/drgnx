@@ -673,6 +673,48 @@ fn a_kept_warm_engine_is_started_before_its_first_request() {
     .unwrap();
 }
 
+/// On battery a kept-warm engine ends after its idle time and is not started again before a request asks; the charger starts
+/// it again, and it stays. Its label says `up` meanwhile, not `kept warm`.
+#[test]
+fn a_kept_warm_engine_rests_on_battery_until_the_charger_comes() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let r = Rig::new(b, &[]);
+            let mut spec = r.spec();
+            spec.keep_warm = KeepWarm::Always;
+            let e = LocalEngine::new(spec);
+            e.embed_docs(&texts(&["a"])).await.unwrap();
+            let pid = e.pid().expect("running");
+            e.rest();
+            skuld::wait_until("the engine rests", 30, || {
+                (e.warmth() == "up").then_some(())
+            });
+            assert!(alive(pid), "not before its idle time");
+            clock::advance(IDLE).await;
+            skuld::wait_until("the engine exits after its idle time", 30, || {
+                (!alive(pid)).then_some(())
+            });
+            assert_eq!(r.starts(b).len(), 1, "no request, no start");
+
+            // a request starts it, and it rests again
+            e.embed_docs(&texts(&["b"])).await.unwrap();
+            assert_eq!(r.starts(b).len(), 2);
+            assert_eq!(e.warmth(), "up");
+
+            e.warm();
+            skuld::wait_until("the engine is kept warm", 30, || {
+                (e.warmth() == "kept warm").then_some(())
+            });
+            let pid = e.pid().expect("running");
+            clock::advance(IDLE * 3).await;
+            assert!(alive(pid), "still up after three idle times");
+            assert_eq!(r.starts(b).len(), 2);
+            e.close().await;
+        })
+    })
+    .unwrap();
+}
+
 /// The pool's label says what the engine's process does now, from its state: `stopped` before the warm-up, `starting`
 /// while the process starts (held here by the mock), `kept warm` once it is up. It never says `kept warm` from the
 /// setting alone.

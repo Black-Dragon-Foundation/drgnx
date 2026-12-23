@@ -1,7 +1,7 @@
 //! The local engine (MP-8): `llama-server` of a pinned llama.cpp release ([`super::engine_install`]), a process the hub
 //! starts when a request needs it and ends after [`IDLE`] without one, like the built-in model's worker; with
 //! `search.engine.keep-warm = "always"` ([`KeepWarm::Always`]) it is started when the hub chooses it
-//! ([`LocalEngine::warm`]) and stays up until the hub stops.
+//! ([`LocalEngine::warm`]) and stays up until the hub stops, except on battery ([`LocalEngine::rest`]).
 //!
 //! - **One owner.** Each engine is one task (its owner) that holds the process, the refusal, the queue and the hold;
 //!   callers send it requests and read its state ([`EngineState`], written by the owner alone). A caller that gives up
@@ -358,6 +358,8 @@ struct Seen {
     held: Option<String>,
     /// The engine's place under the supervisor ([`LocalEngine::child_state`]).
     child: saman::supervise::ChildState,
+    /// It stays up between requests: kept warm, and not on battery ([`LocalEngine::rest`]).
+    stay: bool,
 }
 
 /// What the engine's handle and its owner share: the owner writes both.
@@ -397,6 +399,8 @@ enum Cmd {
     },
     /// The engine is started now, with no request, so that the first question finds it up ([`LocalEngine::warm`]).
     Warm,
+    /// The engine ends after its idle time from now on ([`LocalEngine::rest`]).
+    Rest,
 }
 
 /// Where a job's answer goes.
@@ -1174,6 +1178,7 @@ impl Owner {
                     self.questions.push_back(job);
                 }
                 Woke::Cmd(Some(Cmd::Warm)) => {
+                    self.publish(|s| s.stay = true);
                     // a self-check is the smallest job that needs the process: it starts it (with the spec's whole
                     // context when the device allows) and ends at once when it is up already
                     let (reply, rx) = oneshot::channel();
@@ -1186,6 +1191,7 @@ impl Owner {
                         self.spec.ubatch,
                     ));
                 }
+                Woke::Cmd(Some(Cmd::Rest)) => self.publish(|s| s.stay = false),
                 Woke::Cmd(Some(Cmd::Count {
                     text,
                     caller,
@@ -1276,14 +1282,14 @@ impl Owner {
         }
     }
 
-    /// When an on-demand engine with nothing to do ends; none while it works or stays warm.
+    /// When an engine with nothing to do ends; none while it works or stays warm.
     fn idle_wait(&self, w: &Slots) -> Option<stund::Instant> {
         let quiet = w.start.is_none()
             && w.doc.is_none()
             && w.ask.is_none()
             && self.questions.is_empty()
             && saman::lock(&self.shared.docs).is_empty();
-        (self.spec.keep_warm == KeepWarm::OnDemand && self.running.is_some() && quiet)
+        (!self.shared.seen.borrow().stay && self.running.is_some() && quiet)
             .then(|| self.last_use + self.spec.idle)
     }
 
@@ -1729,6 +1735,7 @@ impl LocalEngine {
                     state: EngineState::Absent,
                     held: None,
                     child: saman::supervise::ChildState::Starting,
+                    stay: spec.keep_warm == KeepWarm::Always,
                 }),
                 docs: Mutex::new(VecDeque::new()),
                 callers: Mutex::new(None),
@@ -1912,13 +1919,21 @@ impl LocalEngine {
         }
     }
 
+    /// The machine is on battery: a kept-warm engine ends after its idle time, as an on-demand one, and starts again with
+    /// a request, until [`LocalEngine::warm`].
+    pub fn rest(&self) {
+        if self.spec.keep_warm == KeepWarm::Always {
+            self.send(Cmd::Rest);
+        }
+    }
+
     /// What the engine's process does now, in a word, from the owner's state (never from the setting alone):
     /// `starting`, `kept warm` (up, and set to stay up), `up` (up, and ended after idle time), `stopping`, `refused`,
     /// `stopped`.
     pub fn warmth(&self) -> &'static str {
         match self.state() {
             EngineState::Starting { .. } | EngineState::SelfChecking { .. } => "starting",
-            EngineState::Ready { .. } if self.spec.keep_warm == KeepWarm::Always => "kept warm",
+            EngineState::Ready { .. } if self.shared.seen.borrow().stay => "kept warm",
             EngineState::Ready { .. } => "up",
             EngineState::Draining => "stopping",
             EngineState::Refused { .. } => "refused",
@@ -2020,6 +2035,10 @@ impl super::engine_pool::Lane for LocalEngine {
 
     fn warm(&self) {
         LocalEngine::warm(self);
+    }
+
+    fn rest(&self) {
+        LocalEngine::rest(self);
     }
 
     fn stop(&self) -> BoxFuture<'_, ()> {

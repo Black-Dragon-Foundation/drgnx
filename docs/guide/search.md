@@ -163,9 +163,9 @@ starts while the file is away knows of no list, so then you keep nothing out unt
 **To search before you repair the deny-list**, run `ratatoskr search bypass-deny` in a terminal. It shows the problem, what
 still holds and what can show, and asks you. There is no `--yes`, and no agent can do it.
 
-- The built-in entries always hold. If only some entries are bad, all the good ones hold. If no entry can be read, or the file is gone, your last
-  list that had no problem holds; a hub that started with the problem has no such list, so then only the built-in entries
-  hold. Files that you opted in are not opened.
+- The built-in entries always hold. If only some entries are bad, all the good ones hold. If no entry can be read, or the
+  file is gone, your last list that had no problem holds; a hub that started with the problem has no such list, so then
+  only the built-in entries hold. Files that you opted in are not opened.
 - Other files that you keep out can show in answers, also to agents. What an agent reads now cannot be taken back.
 - Each answer that shows files says that a bypass is on, and `ratatoskr doctor` says it too.
 - No text gets a new vector, and no vector pack is exported.
@@ -316,6 +316,9 @@ Two settings change it:
 
 A value that you set stays as you set it.
 
+On battery, no mode starts the engine before a question or an index run needs it, and an engine that is kept warm stops after
+five idle minutes. The charger starts it again.
+
 The built-in model runs on the device that was the fastest when it was measured. That choice is kept. One that was measured on
 battery counts only on battery: the first start on AC measures again and keeps the new choice.
 
@@ -363,7 +366,7 @@ With no project open, the hub's `status` names the embedder as `embedder` from t
 
 The engine starts when the hub chooses it and stays up between requests (`search.engine.keep-warm`, `"always"` by
 default), so even the first question costs milliseconds, not a start: a start measured 0.5 s on an RX 7900 XTX and 1.7 s
-on an RTX 2060. On battery with `search.battery-gpu = "pause"` only a question or the charger starts it. With the default model
+on an RTX 2060. On battery it stops after five idle minutes, and only work or the charger starts it. With the default model
 at its whole context (8,192 tokens) it holds about 1.9 GB of video memory while it's up, or less where less is free
 (it then starts at a smaller context). `"on-demand"` stops it after five idle minutes. `ratatoskr doctor` and `search status`
 say which one runs.

@@ -35,6 +35,9 @@ pub trait Lane: Send + Sync + 'static {
     }
     /// Its process starts now when it is kept warm. A lane with none has nothing to start.
     fn warm(&self) {}
+    /// On battery: its process ends after its idle time also when it is kept warm, until [`Lane::warm`]. A lane with none has
+    /// nothing to end.
+    fn rest(&self) {}
     /// The lane ends for good (the hub's stop): a process it runs ends, and so does its owner. A lane with none has
     /// nothing to end.
     fn stop(&self) -> BoxFuture<'_, ()> {
@@ -197,6 +200,13 @@ impl EnginePool {
     pub fn warm(&self) {
         for m in &self.members {
             m.lane.warm();
+        }
+    }
+
+    /// Every member ends after its idle time, also one that is kept warm ([`Lane::rest`]).
+    pub fn rest(&self) {
+        for m in &self.members {
+            m.lane.rest();
         }
     }
 
