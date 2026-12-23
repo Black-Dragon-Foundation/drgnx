@@ -2013,7 +2013,14 @@ mod tests {
     fn the_fronts_start_runs_the_owner_of_every_part_and_its_end_ends_them() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front_on(dir.path()).await;
+            let at = dir.path().to_path_buf();
+            // with the graph store: the records' owners start only with its deny list
+            let f = crate::clock::blocking(move |b| {
+                eitri::fs::create_dir_all(b, at.join("hub")).unwrap();
+                crate::runner::effects::tests::graph_front_in(b, &at)
+            })
+            .await
+            .unwrap();
             f.start_owners();
             let ends = f.end(&saman::Cancel::new()).await;
             for part in [

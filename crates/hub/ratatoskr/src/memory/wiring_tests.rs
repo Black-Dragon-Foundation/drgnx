@@ -11,7 +11,7 @@ use stjorn::host::Host as _;
 
 use crate::dispatch::Caller;
 use crate::front::Front;
-use crate::runner::effects::tests::front;
+use crate::runner::effects::tests::graph_front_in;
 
 const FACT: &str = "---\nname: desktop-builder\ndescription: The desktop builds and tests; the laptop never does\nmetadata:\n  node_type: memory\n  type: reference\n---\nThe desktop is reached over a slow link. Checks run there through the slot queue.\n";
 const RULE: &str = "---\nname: merge-after-green\ndescription: \"Fast-forward main after every green check, without asking\"\nmetadata:\n  node_type: memory\n  type: feedback\n---\n\nThe user said: \"merge things into main\".\n";
@@ -29,7 +29,11 @@ fn user() -> Caller {
 async fn world(dir: &Path) -> (Arc<Front>, PathBuf) {
     let hub = dir.join("hub");
     eitri::fs::create_dir_all_async(&hub).await.unwrap();
-    let f = Arc::new(front(&hub).await);
+    let at = dir.to_path_buf();
+    let f = crate::clock::blocking(move |b| Arc::new(graph_front_in(b, &at)))
+        .await
+        .unwrap();
+    f.start_owners();
     let root = dir.join("org");
     let file = root.join("kb/memory/desktop-builder.md");
     eitri::fs::create_dir_all_async(file.parent().unwrap())

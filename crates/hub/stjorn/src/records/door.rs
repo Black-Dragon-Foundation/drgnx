@@ -1,5 +1,5 @@
 //! What the user's deny list lets the hub do with a record file (`docs/develop/store.md`, "The doors of the work graph"):
-//! the question each reader of a file asks before it reads.  A mirror's moves ask [`super::mirror::Lane::door`].
+//! the question each reader of a file asks before it reads.  A mirror's moves ask [`super::mirror::Lane::refusal`].
 
 use super::mirror::{self, MirrorLane};
 use super::{err, on_fs, structure};

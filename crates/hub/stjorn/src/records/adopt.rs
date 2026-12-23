@@ -65,7 +65,8 @@ pub(super) fn problems(kind: RecordKind, path: &Path, text: &str) -> Vec<ParsePr
 }
 
 /// PATHS (plans, specs and decision records under ROOT, the org folder) adopted; DRY_RUN reads and reports, writes
-/// nothing.  A `*.ledger.md` is refused by its name unless LEDGERS asks for ledgers.
+/// nothing.  A `*.ledger.md` is refused by its name unless LEDGERS asks for ledgers.  A file that the deny list keeps out
+/// is refused unread, with the reason: the mirrors' worker adopts too, and it does not ask before.
 pub async fn adopt(
     lane: &super::mirror::MirrorLane,
     db: &CoordDb,
@@ -80,6 +81,10 @@ pub async fn adopt(
             report
                 .problems
                 .push(whole(path, format!("not under {}", root.display())));
+            continue;
+        }
+        if let Some(why) = lane.refusal(path).await? {
+            report.problems.push(whole(path, why));
             continue;
         }
         let ledger_name = path

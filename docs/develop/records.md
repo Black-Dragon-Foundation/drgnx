@@ -255,8 +255,20 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   `mirror::apply_privacy` ends the mirror (`detached`, `forgot`) in one turn of the mirrors' queue, and only then does
   `norn::privacy::apply` retire the records. A save that a render displaced, and that is not back in the file, goes back
   into it first: from the swap file (`rendering`, after a crash) or from its stored edit (`applying`, `held`). It goes
-  back only when the file holds exactly the last render. When the user saved a newer text, that text stays, the swap
-  file stays too, and the log names it. A list with a fault ends no mirror.
+  back only when the file holds exactly the last render. When the user saved a newer text, that text stays, the save stays
+  beside it in the swap file, and the log names both. Then the stored edits of the file (`mirror_edit`) go too, also the
+  discarded ones, and also those of a mirror that ended before. A save that can be written neither into the file nor
+  beside it (a full disk, a folder with no write permission) is not lost: the mirror and its edits stay, the notice says
+  that a save waits, and the next list, or the next start of the hub, tries again. A denied file is not made a mirror
+  again: the pass over the decisions and the research leaves it out, and `records/adopt` names the reason.
+- **A mirror waits while the deny-list has a problem.** Each move asks `Lane::refusal` before it reads or writes the file.
+  While the user's file is broken (and not bypassed), a move does nothing: the row, the edit in the file and the changes of
+  the records stay as they are, and `records/resolve` is refused with the problem in words. When another list comes in
+  force (`SharedDeny::changes`, an event), the mirrors' task looks at every mirror: first its file, then its records. So
+  an edit that waited is taken as any edit, and a record that the user and an agent both changed is a `piece-conflict`.
+  A claim that ends in that time ends with no look at the file, and none begins, so the change is nobody's: a field that
+  only the user may set still asks the user. The mirror of an opted-in file that is not there now waits in the same way,
+  and works again when the file is back and the list is loaded.
 - **A mirror whose records are all gone** (a revert of the transaction that made them) ends at its next render, and the
   file keeps its text. An empty file with no record is no such case.
 - **Outside agents.** The hub writes the mirrors list `<hub state>/records/mirrors.json` (`{mirrors: [PATH…]}`,

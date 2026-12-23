@@ -312,7 +312,8 @@ pub enum FileDoor {
     Open,
     /// The user keeps the file out: it counts as a file that is not there.
     Denied,
-    /// A fault of the user's files keeps it out, no decision of the user: it is not read, and its records stay.
+    /// No decision of the user keeps it out, but a fault of the user's files, or it is an opted-in file that is not there
+    /// now ([`DenyList::keeps`]): it is not read, and its records stay.
     Waits,
 }
 
@@ -510,7 +511,9 @@ impl DenyList {
     /// Whether the record file at PATH is read: the one question of each reader.
     pub fn file(&self, b: &saman::Blocking, path: &Path) -> FileDoor {
         match self.check(b, path) {
-            Verdict::Denied { .. } if self.waits().is_some() => FileDoor::Waits,
+            Verdict::Denied { .. } if self.waits().is_some() || self.keeps(b, path) => {
+                FileDoor::Waits
+            }
             Verdict::Denied { .. } => FileDoor::Denied,
             Verdict::Allowed | Verdict::Board | Verdict::OptedIn => FileDoor::Open,
         }
