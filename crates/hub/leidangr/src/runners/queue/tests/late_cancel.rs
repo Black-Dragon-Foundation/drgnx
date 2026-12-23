@@ -324,8 +324,9 @@ fn a_late_attempt_is_stopped_after_the_user_stopped_its_job() {
     .unwrap();
 }
 
-// [D] the ended job's record is pruned before r1 is heard from: nothing can use the attempt, so r1's hello stops it, and
-// its end is taken as a late one, so its runner lets its folder go
+// [D] the ended job's record is pruned before r1 is heard from: nothing can use the attempt, so r1's hello stops it and the
+// hub forgets it. With no attach r1 sends no result, so the next hello's list, which does not name the attempt, is what
+// lets its folder go there
 #[test]
 fn a_late_attempt_is_stopped_after_its_jobs_record_was_pruned() {
     saman::entry(|b| {
@@ -341,19 +342,15 @@ fn a_late_attempt_is_stopped_after_its_jobs_record_was_pruned() {
                 cancelled(b, &q, "r1", &mut heard, 1).await,
                 [u64::from(r.attempt)]
             );
-            let result = json!({ "verdict": "Cancelled" });
-            let out = frame(&q, "r1", Frame::Finished { r, result }, 721);
-            assert!(
-                matches!(&out[..], [Outcome::Late { id, .. }] if id == "x1"),
-                "{out:?}"
-            );
+            lost(&q, "r1", 725);
+            let (mut heard, _answer) = up_heard(&q, "r1", &[&r], 730);
             q.settle(b);
+            let named = super::disk_pins::frames_heard(&q, "r1", &mut heard, 2, "named").await;
+            assert_eq!(named.len(), 1, "{named:?}");
             assert_eq!(
-                super::disk_pins::frames_heard(&q, "r1", &mut heard, 2, "done")
-                    .await
-                    .len(),
-                1,
-                "r1 may let the attempt's folder go"
+                named[0]["attempts"],
+                json!([]),
+                "r1 keeps the attempt's folder for a hub that has no record of its job"
             );
         })
     })
@@ -453,20 +450,39 @@ fn the_log_of_a_late_attempt_with_no_record_is_not_taken_in() {
             assert!(q.core(|st| st.store.get("x1").is_none()), "x1 is pruned");
             let (mut heard, _answer) = up_heard(&q, "r1", &[&r], 720);
             assert_eq!(told(b, &q, "r1", &mut heard, 1).await, ["cancel"]);
-            assert!(q.core(|st| st.attempts.named("r1").is_empty()));
-            // a look at its routes with no record: it may have keys
-            q.core(|st| st.refresh_routes("x1"));
-            let wrote = q
-                .route()
-                .write_log(b, "r1", &r, 0, 0, b"a key in the log\n");
-            assert!(wrote.is_none(), "{wrote:?}");
-            assert!(
-                !eitri::fs::present(b, log_file(&q.exec_root, &r, true)),
-                "the hub's copy holds a late log with no redaction"
-            );
+            no_late_log(b, &q, &r);
         })
     })
     .unwrap();
+}
+
+// [D] the routes of a job are made again while its record is pruned and r1 is not heard from yet: no record is no word that
+// the job has no keys, so a chunk of its late attempt goes through a redactor, and with none it is not kept
+#[test]
+fn a_route_made_with_no_record_says_that_the_log_may_hold_keys() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = ended_on_r2(b, &q, rows_job()).await;
+            q.core(|st| st.store.prune(1000).unwrap());
+            q.settle(b);
+            q.core(|st| st.refresh_routes("x1"));
+            assert!(q.routes.find("r1", &r).is_some(), "attempt 1's route");
+            no_late_log(b, &q, &r);
+        })
+    })
+    .unwrap();
+}
+
+/// A chunk of late attempt R's log from r1 is not taken into the hub's copy.
+fn no_late_log(b: &saman::Blocking, q: &Queue, r: &JobRef) {
+    let wrote = q.route().write_log(b, "r1", r, 0, 0, b"a key in the log\n");
+    assert!(wrote.is_none(), "{wrote:?}");
+    assert!(
+        !eitri::fs::present(b, log_file(&q.exec_root, r, true)),
+        "the hub's copy holds a late log with no redaction"
+    );
 }
 
 /// RUNNER gives a pass for each row of NAMES, as rows of attempt R, at NOW.
