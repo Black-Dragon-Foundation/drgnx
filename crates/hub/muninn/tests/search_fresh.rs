@@ -1642,6 +1642,8 @@ fn f5_index_now_survives_a_restart() {
             let fx = fixture(b, vec![m.clone()], bat.path(), 1000).await;
             fx.p.index_now().await.unwrap();
             let fx = reopen(b, fx, vec![m.clone()], bat.path(), 1000, |_| {}).await;
+            // `index now` does not end while the open's pass is due
+            fx.p.run_due().await.unwrap().expect("the open's pass");
             fx.p.start_tier2();
             until("the backlog filled on battery", || {
                 m.texts().iter().any(|t| t.contains("gamma-run"))
