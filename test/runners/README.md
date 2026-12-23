@@ -239,12 +239,22 @@ runner's image only: a real runner and a normal job change nothing (the user, 20
 
 ## The update on the fleet: the `fleet-update` stage
 
-`fleet-update.sh BASE_DIR ROOTFS [ROW...]` is the stage that will test an update from the last release to this tree, on
-a fleet as the `fleet` stage brings it up: the same feature, the same images, no network. It is in no pipeline and not in
-`[gate]`; run it by name: `ratatoskr jobs check WORKTREE fleet-update` (rows: `fleet-update=ROW,ROW`).
+`fleet-update.sh BASE_DIR ROOTFS PREV_BUILD NEXT_BUILD [ROW]` updates from the last release to this tree, on a fleet as
+the `fleet` stage brings it up: the same feature, the same images, no network. It is in no pipeline and not in `[gate]`;
+run it by name: `ratatoskr jobs check WORKTREE fleet-update` (`fleet-update=ROW`: the path up to that row).
 
-The builds it will install are release builds, which read no test variable. So the script gives the fleet what a test
-build gets from `DRGNX_TEST_*`:
+| Artifact | What it is |
+|---|---|
+| `prev-src` | the source of the last release, the commit of `prev-release.pin`, from the public repository. A fetch: allow it once (`ratatoskr jobs allow drgnx net prev-src@HASH`; the check that waits for it prints the line). The hash covers the command and the address, not the pin's commit |
+| `bundle-prev` | its build (`fleet-bundle.sh`), once per pin |
+| `bundle-next` | the build of this tree, with the runner bundles of x86_64 and arm64. An artifact cannot read the tree's commit, so it says a fixed one |
+
+**The pin.** Before the first tag, the last release is the installed hub: write its full commit id into
+`prev-release.pin` after each install. The two builds share this tree's `deps-cargo`, so the last release's `Cargo.lock`
+must name no crate that this tree's locks do not: `bundle-prev` fails offline otherwise.
+
+The two builds are release builds, which read no test variable. So the script gives the fleet what a test build gets from
+`DRGNX_TEST_*`:
 
 - **A boot id for each runner.** `runner add` refuses the hub's own machine by its boot id, and the fleet's containers
   share one kernel. The script mounts a file over `/proc/sys/kernel/random/boot_id` in each runner's container.
@@ -254,9 +264,17 @@ build gets from `DRGNX_TEST_*`:
   `192.88.99.0/24` (`DRGNX_FLEET_NET`), the retired range of the 6to4 relays (RFC 7526), which no host has. The network is
   internal: nothing leaves it.
 
+The rows are one path, each on the state that the row before it left. The first that fails ends the run.
+
 | Row | What it proves |
 |---|---|
 | `up` | the hub and the runners have three boot ids, in a session and in a user unit; no container has a way out of the network (a connect ends with "Network is unreachable"); a runner downloads a file from the file host with the right hash |
+| `install` | the last release installs in an empty home; two runners named `alder` and `birch` join; each runs the release's own `sleipnir` (the hash of the running program) |
+| `kits` | `agents setup` writes the last release's kit beside a server of the user's own |
+| `update-broken` | a build with a file that is not its manifest's is refused, and the hub and the runners stay as they were |
+| `update` | exit 0; the hub says the manifest's commit; an `ensure` made during the update brings no other build; both runners pass their health check and run the new `sleipnir`; every installed file has the manifest's hash (for arm64 this is all: the fleet has no arm64 runner); the user's agent files are as they were |
+| `kinds` | on the new build, a stage, a `command`, an `image`, a `fetch` and a `files` artifact each run on a runner |
+| `back` | `update --back`: the last release's hub and runners, the agent files as they were, and the five kinds again |
 
 ## The file-system matrix
 
