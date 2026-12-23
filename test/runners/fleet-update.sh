@@ -65,10 +65,12 @@ on() { local i=$1; shift; podman exec -e HOME="$state/home" "$hub" timeout 20 ss
 
 # A runner refuses to be the hub's own machine by its boot id, and the fleet's containers share one kernel. A release
 # build has no test variable for that, so each runner gets a boot id of its own: a file mounted over the kernel's, in that
-# container only.
+# container only. The runner's podman has run already (`fleet up` loads the base image) and keeps the boot id that it saw:
+# with another one it takes the machine for restarted and wants these two folders gone, as a restart leaves them.
 own_boot_id() {
   podman exec "$(runner "$1")" sh -c 'cat /proc/sys/kernel/random/uuid > /run/fleet-boot-id &&
-    chmod 444 /run/fleet-boot-id && mount --bind /run/fleet-boot-id /proc/sys/kernel/random/boot_id'
+    chmod 444 /run/fleet-boot-id && mount --bind /run/fleet-boot-id /proc/sys/kernel/random/boot_id &&
+    run=/run/user/$(id -u runner) && rm -rf "$run/containers" "$run/libpod/tmp"'
 }
 
 # The file host: in the hub's container, the folder $state/files. Its first line is the event that it listens.
@@ -224,7 +226,8 @@ row_install() {
     no "the install ended with $?: $(cat "$state/update.txt")" || return 1
   must 60 ensure --timeout 50 || return 1
   hub_is "$state/prev" || return 1
-  digest=$(on 1 "podman image inspect registry.fedoraproject.org/fedora:45 --format '{{.Digest}}'")
+  digest=$(on 1 "podman image inspect registry.fedoraproject.org/fedora:45 --format '{{.Digest}}'") && [ -n "$digest" ] ||
+    no "r1 has no digest of the base image" || return 1
   image=registry.fedoraproject.org/fedora@$digest
   must 30 settings set runners.image "$image" --level user || return 1
   for i in 1 2; do
