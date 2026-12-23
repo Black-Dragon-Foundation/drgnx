@@ -11,7 +11,7 @@
 //! a fresh worker for the next request. It exits after `--idle-ms` (300 s) without a request and at the end of its stdin, so a dead hub leaves no worker.
 //!
 //! Its device: `--device cpu`, or `auto` (`hrafn_embed::device`: a cached choice, otherwise measured, and the choice
-//! written to `--device-cache` unless on battery). With the `test-hooks` feature `gpu:NAME`
+//! written to `--device-cache`; one measured on battery has a mark and counts only there). With the `test-hooks` feature `gpu:NAME`
 //! names an adapter and destroys that device after the first batch, `--test-park` announces `{"parked": n}` before
 //! each later batch of a request and waits for a line, `--test-crash-once FILE` and `--test-crash-always` abort inside
 //! a request, and `--test-power-root DIR` stands for `/sys`.
@@ -179,12 +179,17 @@ fn auto(b: &saman::Blocking, spec: &'static ModelSpec, args: &WorkerArgs) -> Cho
     let battery = power::on_battery(b, &root);
     let cached = eitri::fs::read_to_string(b, &args.device_cache)
         .ok()
-        .and_then(|t| Choice::parse(&t));
+        .and_then(|t| Choice::parse(&t))
+        .filter(|c| battery || !c.battery);
     let order = device::order(&adapters());
     let mut probe = |d: &Device| device::probe(b, spec, &args.dir, d);
-    let choice = device::choose(spec.id, &order, cached.as_ref(), &mut probe, args.threads);
+    let mut choice = device::choose(spec.id, &order, cached.as_ref(), &mut probe, args.threads);
     let measured = cached.as_ref().is_none_or(|c| c.key != choice.key);
-    if !battery && measured {
+    if measured {
+        choice.battery = battery;
+    }
+    // no usable device on battery (a GPU that did not wake) is no answer to keep: the next start looks again
+    if measured && (choice.usable || !battery) {
         let tmp = args.device_cache.with_extension("json.tmp");
         let written = args
             .device_cache
@@ -226,6 +231,7 @@ pub fn run(b2: &saman::Blocking, args: WorkerArgs) -> i32 {
                 key: String::new(),
                 why: "the CPU path, as asked".into(),
                 usable: true,
+                battery: false,
             },
             false,
         ),
@@ -237,6 +243,7 @@ pub fn run(b2: &saman::Blocking, args: WorkerArgs) -> i32 {
                 key: String::new(),
                 why: "the adapter the test named".into(),
                 usable: true,
+                battery: false,
             },
             true,
         ),

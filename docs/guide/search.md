@@ -284,8 +284,8 @@ Two settings change it:
 
 A value that you set stays as you set it.
 
-The built-in model runs on the device that was the fastest when it was measured. That choice is kept when it was measured on AC.
-With no kept choice, a start on battery measures again, and what it finds is not kept.
+The built-in model runs on the device that was the fastest when it was measured. That choice is kept. One that was measured on
+battery counts only on battery: the first start on AC measures again and keeps the new choice.
 
 `ratatoskr search index ROOT --now` fills the index now, also on battery and on a busy machine (not when the disk is near its
 floor). This holds until the index is complete: each source of vectors has answered, and nothing is missing. When a source

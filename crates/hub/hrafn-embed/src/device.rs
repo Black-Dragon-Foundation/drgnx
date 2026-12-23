@@ -7,7 +7,8 @@
 //! 3. A device whose vector misses the stored one (cosine under [`SELF_CHECK`]) is out, and the next adapter takes its
 //!    place. When the CPU path misses too, nothing is usable and only keyword and symbol results remain.
 //!
-//! The caller writes the choice to its cache file, but not a choice made on battery: its figures would be wrong on AC.
+//! The caller writes the choice to its cache file, and marks one made on battery ([`Choice::battery`]): its figures would
+//! be wrong on AC, so there it does not count and the next choice takes its place.
 //! No adapter at all (no loader, a container without `/dev/dri`)
 //! means the CPU path, and nothing asks.
 
@@ -39,6 +40,8 @@ pub struct Choice {
     pub key: String,
     pub why: String,
     pub usable: bool,
+    /// It was measured on battery. [`choose`] does not know the power: its caller sets the mark.
+    pub battery: bool,
 }
 
 impl Choice {
@@ -48,8 +51,10 @@ impl Choice {
             Device::Cpu { threads } => json!({ "cpu": threads }),
             Device::Gpu { adapter } => json!({ "gpu": adapter }),
         };
-        json!({"device": device, "key": self.key, "why": self.why, "usable": self.usable})
-            .to_string()
+        json!({
+            "device": device, "key": self.key, "why": self.why, "usable": self.usable, "battery": self.battery
+        })
+        .to_string()
     }
 
     /// A cache file's content back; none when it is not one.
@@ -70,6 +75,8 @@ impl Choice {
             key: v["key"].as_str()?.to_string(),
             why: v["why"].as_str()?.to_string(),
             usable: v["usable"].as_bool()?,
+            // a file from before the mark was written on AC only
+            battery: v["battery"].as_bool().unwrap_or(false),
         })
     }
 }
@@ -200,6 +207,7 @@ pub fn choose(
         key,
         why: with_misses(why),
         usable,
+        battery: false,
     }
 }
 

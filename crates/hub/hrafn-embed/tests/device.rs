@@ -178,6 +178,7 @@ fn cached_choice_needs_the_same_driver() {
         key: key(MODEL, &before),
         why: "measured".into(),
         usable: true,
+        battery: true,
     };
     let back = Choice::parse(&cached.to_json()).expect("the cache file reads back");
     assert_eq!(back, cached);
@@ -252,6 +253,7 @@ fn a_cached_choice_measures_nothing() {
         key: key(MODEL, &order),
         why: "measured".into(),
         usable: true,
+        battery: false,
     };
     assert_eq!(choose(MODEL, &order, Some(&cached), &mut probe, 4), cached);
     drop(probe);

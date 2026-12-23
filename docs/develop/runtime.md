@@ -2109,7 +2109,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   `watch:` line per unwatched project. A project without watches diffs the blobs at query time
   (`fresh::diff`, at most 2,000 differences named).
 - **The device (`hrafn_embed::device`).** A cached choice whose key (model, `ENGINE_VERSION`, each adapter's name and
-  driver) matches; on battery the CPU path with nothing measured or cached; otherwise the first adapter of `order`
+  driver) matches, one with the mark `battery` (measured there) only on battery; otherwise the first adapter of `order`
   (software adapters dropped, discrete and Metal before integrated) that passes its self-check and the CPU path are
   probed on the model's `data/<model>.selfcheck.json`, and the faster wins. A cosine under 0.999 puts a device out; when
   the CPU path misses too, nothing embeds and only keyword and symbol results remain.
