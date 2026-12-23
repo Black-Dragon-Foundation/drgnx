@@ -1903,6 +1903,33 @@ mod tests {
         }
     }
 
+    /// A started sleeper is past its `exec`: its `environ` has the canary at the first read, every time. A start that
+    /// returns inside the `exec` gives an empty `environ` in some of the reads.
+    #[test]
+    fn a_started_sleeper_has_its_environment() {
+        const STARTS: usize = 300;
+        saman::entry(|b| {
+            let (mut empty, mut other) = (0, 0);
+            for _ in 0..STARTS {
+                let s = Sleeper::start();
+                let environ = eitri::fs::read(b, format!("/proc/{}/environ", s.pid()))
+                    .expect("the environ of an own child is readable");
+                s.end();
+                if environ.is_empty() {
+                    empty += 1;
+                } else if !String::from_utf8_lossy(&environ).contains("c4n4ry") {
+                    other += 1;
+                }
+            }
+            assert_eq!(
+                (empty, other),
+                (0, 0),
+                "of {STARTS} first reads: empty, and without the canary"
+            );
+        })
+        .unwrap();
+    }
+
     /// Without a pid namespace, Landlock's ptrace scoping denies another process's `environ`.
     #[test]
     fn reduced_proc_other_environ_denied() {
