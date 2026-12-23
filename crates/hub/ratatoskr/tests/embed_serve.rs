@@ -514,7 +514,7 @@ fn client_counted(
     Arc::new(RemoteVectors::new(RemoteSpec {
         id: "desk".into(),
         url: m.running().url().to_owned(),
-        token: Some(m.token.clone()),
+        token: Some(hulda::Secret::new(m.token.clone())),
         trusted,
         pins,
         ledger: ledger.map(|l| l as Arc<dyn Ledger>),

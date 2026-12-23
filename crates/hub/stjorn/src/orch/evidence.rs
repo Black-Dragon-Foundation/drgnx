@@ -83,7 +83,7 @@ async fn take(front: &dyn Host, done: &runstav::methods::exec::ExecDone) {
 /// rather than starting it again: the same command moves the same tree), on the facts it had at submit, its note
 /// naming the files that changed.  None for a run whose tree stayed.
 pub async fn moved_run(jobs: &dyn Jobs, id: &str, task: &str) -> Option<Evidence> {
-    let (files, facts) = jobs.moved(id).await?;
+    let crate::host::MovedTree { files, facts } = jobs.moved(id).await?;
     Some(Evidence {
         kind: "red".into(),
         task: task.to_string(),

@@ -4,8 +4,8 @@
 //! reads are `state.rs`'s.
 
 use crate::state::{
-    Cause, IndexState, META_STATE, POISON_MAX, POISON_RETRY, Pass, SkipReason, dirty_causes,
-    encode, ms, read_state,
+    Cause, IndexState, META_STAMP, META_STATE, POISON_MAX, POISON_RETRY, Pass, SkipReason,
+    dirty_causes, encode, ms, newest_stamp, read_state,
 };
 use crate::store::KeyKind;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -22,19 +22,25 @@ pub(super) fn write_state(c: &Connection, s: &IndexState) -> urdr::Result<()> {
 
 /// The edit stamps that one batch gives. The newest stamp in the store is read once, at the batch's first mark, because
 /// that read goes over all of `dirty`; then the batch counts up. It lives no longer than the batch's transaction, whose
-/// writer is the only one, so no other stamp can come between.
+/// writer is the only one, so no other stamp can come between. Each one given is kept in the store ([`META_STAMP`]): a
+/// count from the rows alone began again when a pass had taken the last of them, and an older ticket covered the new row.
 #[derive(Default)]
 pub(super) struct Stamps(Option<i64>);
 
 impl Stamps {
-    /// The next edit stamp: newer than each one in the store and each one this batch gave.
+    /// The next edit stamp: newer than each one the store ever gave and each one this batch gave.
     fn next(&mut self, c: &Connection) -> urdr::Result<i64> {
         let newest = match self.0 {
             Some(n) => n,
-            None => c.query_row("select coalesce(max(seq), 0) from dirty", [], |r| r.get(0))?,
+            None => newest_stamp(c)?,
         };
-        self.0 = Some(newest + 1);
-        Ok(newest + 1)
+        let next = newest + 1;
+        c.execute(
+            "insert or replace into meta(key, value) values (?1, ?2)",
+            params![META_STAMP, next.to_string()],
+        )?;
+        self.0 = Some(next);
+        Ok(next)
     }
 }
 
@@ -55,17 +61,26 @@ pub(super) fn mark(
     Ok(())
 }
 
-/// The end of a pass that served the dirty rows up to stamp SERVED, inside its last transaction: those rows go, and the
-/// pass is `Idle`, unless a change came while it ran (a `Due` newer than the pass stays).
-pub(super) fn end_pass(c: &Connection, served: i64, pass: &Pass) -> urdr::Result<()> {
+/// PASS begins to write: it is `Building` from here on, so a kill resumes it at the next open. A `Due` marked after its
+/// listing began stays: that pass over everything is still to come, and it does the work of a resumed one too.
+pub(super) fn begin_pass(c: &Connection, pass: &Pass) -> urdr::Result<()> {
+    match read_state(c)? {
+        IndexState::Due { seq, .. } if seq > pass.served => Ok(()),
+        _ => write_state(c, &IndexState::Building { since: pass.at }),
+    }
+}
+
+/// The end of PASS, inside its last transaction: the marks it served go (those up to its ticket), and the state is
+/// `Idle`, unless a pass over everything became due after its listing began.
+pub(super) fn end_pass(c: &Connection, pass: &Pass) -> urdr::Result<()> {
     // a path whose parse is still owed (a save wrote its row after the pass listed it) stays dirty for the next pass
     c.execute(
         "delete from dirty where seq <= ?1
            and path not in (select path from file where tree = 0 and owed = 1)",
-        [served],
+        [pass.served],
     )?;
     let next = match read_state(c)? {
-        s @ IndexState::Due { at, .. } if at > pass.at => s,
+        s @ IndexState::Due { seq, .. } if seq > pass.served => s,
         _ => IndexState::Idle,
     };
     write_state(c, &next)
@@ -73,16 +88,19 @@ pub(super) fn end_pass(c: &Connection, served: i64, pass: &Pass) -> urdr::Result
 
 /// A pass over everything is due for CAUSE since AT. A git change after another moves the time on (the gitdir's quiet is
 /// counted from the last); any other cause wins over git's.
-pub(super) fn due(c: &Connection, cause: Cause, at: i64) -> urdr::Result<()> {
+pub(super) fn due(c: &Connection, stamps: &mut Stamps, cause: Cause, at: i64) -> urdr::Result<()> {
+    let seq = stamps.next(c)?;
     let next = match read_state(c)? {
         IndexState::Due {
             cause: was,
             at: then,
+            ..
         } => IndexState::Due {
             cause: if cause == Cause::Git { was } else { cause },
             at: then.max(at),
+            seq,
         },
-        _ => IndexState::Due { cause, at },
+        _ => IndexState::Due { cause, at, seq },
     };
     write_state(c, &next)
 }
@@ -96,7 +114,7 @@ pub(super) fn catch_up(
     at: i64,
 ) -> urdr::Result<u32> {
     let known = crate::index::known_blobs(c)?;
-    let (dirty, _) = dirty_causes(c)?;
+    let dirty = dirty_causes(c)?;
     let mut changed: Vec<&String> = now
         .iter()
         .filter(|(p, b)| known.get(*p) != Some(*b))

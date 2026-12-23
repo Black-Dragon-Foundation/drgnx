@@ -5,13 +5,12 @@ use super::*;
 use crate::gateway::Gate;
 use draugr::StdChild as Child;
 use hrafn_embed::fingerprint::{FingerprintRecord, Identity, Pooling};
-use norn::deny::DenyList;
+use norn::deny::SharedDeny;
 use norn::store::CoordDb;
 use runstav::methods::gateway::ProviderConfig;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use urdr::graph::search::{Embedder, vec_stale};
 
 struct Mock {
@@ -165,13 +164,11 @@ fn vecs(n: usize) -> String {
 }
 
 /// The deny-list of DIR's `home` and `config`, loaded on a blocking thread.
-async fn allow_all(dir: &Path) -> Arc<DenyList> {
+async fn allow_all(dir: &Path) -> SharedDeny {
     let dir = dir.to_owned();
-    crate::clock::blocking(move |b| {
-        Arc::new(DenyList::load(b, &dir.join("home"), &dir.join("config")))
-    })
-    .await
-    .unwrap()
+    crate::clock::blocking(move |b| SharedDeny::load(b, &dir.join("home"), &dir.join("config")))
+        .await
+        .unwrap()
 }
 
 #[test]
@@ -363,10 +360,10 @@ fn embed_idle_dead_provider() {
         let before = cpu();
         let mut now = t0;
         while now <= t0 + span {
-            if d.wants(now, false) {
+            if d.next_in(now, &deny) == Some(Duration::ZERO) {
                 d.step(&db, &[&e], &deny, 0, now).await;
             }
-            now += crate::server::SCHEMA_TICK;
+            now += Duration::from_secs(2);
         }
         let used = cpu() - before;
         assert!(!d.chain().any_answering(), "the provider is down");

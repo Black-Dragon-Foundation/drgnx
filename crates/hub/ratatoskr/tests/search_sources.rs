@@ -890,7 +890,7 @@ fn remote_down_falls_through_to_local_engine() {
         let remote = Arc::new(RemoteVectors::new(RemoteSpec {
             id: "desk".into(),
             url: format!("http://127.0.0.1:{dead}"),
-            token: Some("t".into()),
+            token: Some(hulda::Secret::new("t".into())),
             trusted: false,
             pins: Arc::new(MemPins::default()),
             ledger: None,

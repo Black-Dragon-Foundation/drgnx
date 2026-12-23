@@ -195,7 +195,7 @@ fn recall_at_5_counts_the_expected_ids_in_the_top_five() {
             _: &'a Path,
             _: &'a str,
             _: usize,
-        ) -> crate::recall::Boxed<'a, Vec<PathBuf>> {
+        ) -> hattr::host::Boxed<'a, Vec<PathBuf>> {
             Box::pin(async { Vec::new() })
         }
     }

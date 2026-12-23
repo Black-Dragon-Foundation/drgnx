@@ -1,13 +1,14 @@
 //! A session as stjorn's port ([`stjorn::host::AgentSession`]): what the moved crates call on a session.
 
 use crate::session::Session;
+use hattr::host::Boxed;
 use runstav::methods::agents::{DoParams, Entry, SessionStatus, Snapshot};
 use runstav::methods::matrix::Role;
 use runstav::wire::Error;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use stjorn::host::{AgentSession, Boxed};
+use stjorn::host::AgentSession;
 use stofn::origin::{HoldSource, Origin};
 
 /// A session the hub holds, as stjorn's port.

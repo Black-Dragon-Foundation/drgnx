@@ -80,7 +80,7 @@ pub struct RemoteSpec {
     /// `https://HOST:PORT` (or `http://` on a Tailscale address).
     pub url: String,
     /// The bearer token (from its `key_env`); none: the request goes without one.
-    pub token: Option<String>,
+    pub token: Option<hulda::Secret<String>>,
     /// Texts may be sent to it.
     pub trusted: bool,
     pub pins: Arc<dyn Pins>,
@@ -168,7 +168,10 @@ impl RemoteVectors {
             .header(hyper::header::HOST, authority)
             .header(hyper::header::CONTENT_TYPE, "application/json");
         if let Some(t) = &self.spec.token {
-            req = req.header(hyper::header::AUTHORIZATION, format!("Bearer {t}"));
+            req = req.header(
+                hyper::header::AUTHORIZATION,
+                format!("Bearer {}", t.expose()),
+            );
         }
         let req = req
             .body(http_body_util::Full::new(bytes::Bytes::from(

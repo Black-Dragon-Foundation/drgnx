@@ -34,6 +34,7 @@ skynja = { path = "../skynja", version = "0.1.0" }  # the engine's look at the G
 toml.workspace = true  # .drgnx/searches.toml
 toml_edit.workspace = true  # sharing a search keeps the file's comments and rows
 annall.workspace = true
+hulda.workspace = true  # a vectors provider's token
 saman.workspace = true
 villa.workspace = true
 stig.workspace = true

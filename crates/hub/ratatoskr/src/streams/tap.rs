@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use hattr::host::Base as _;
 use hrafn::WatchEvent;
 
 use crate::front::Front;

@@ -4305,6 +4305,7 @@ dependencies = [
  "hrafn-embed",
  "http",
  "http-body-util",
+ "hulda",
  "hyper",
  "hyper-util",
  "inventory",

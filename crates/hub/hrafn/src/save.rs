@@ -11,7 +11,7 @@ use crate::rules::Allow;
 use crate::snapshot::{Change, Outcome, Stat};
 use crate::state::Cause;
 use crate::store::{CodeStore, StoreError};
-use crate::tree::View;
+use crate::tree::{TreeId, View};
 use std::collections::HashSet;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
@@ -367,6 +367,29 @@ pub async fn restamp(store: &CodeStore, root: &Path, now_ns: i128) -> Result<u32
         crate::state::mark_dirty(store, &dirty, Cause::Edit, ms).await?;
     }
     Ok(stamped)
+}
+
+/// The paths that the rows name under the folder DIR: the base's, and with TREE that worktree's own too. A folder that
+/// went away takes them with it, and no event names them ([`crate::WatchEvent::FolderGone`]).
+pub async fn below(
+    store: &CodeStore,
+    tree: Option<TreeId>,
+    dir: &str,
+) -> Result<Vec<String>, StoreError> {
+    // `0` is the character after `/`: the range holds DIR's own paths and no other's, and it is a range of the index
+    let (from, to) = (format!("{dir}/"), format!("{dir}0"));
+    let tree = tree.map_or(0, |t| t.0);
+    Ok(store
+        .handle()
+        .read(move |c| {
+            Ok(c.prepare(
+                "select distinct path from file where tree in (0, ?1) and path > ?2 and path < ?3
+                 order by path",
+            )?
+            .query_map(rusqlite::params![tree, from, to], |r| r.get(0))?
+            .collect::<Result<_, _>>()?)
+        })
+        .await?)
 }
 
 /// The highest save sequence the store holds (a row's, or a deleted path's): the owner's counter starts above it, so a

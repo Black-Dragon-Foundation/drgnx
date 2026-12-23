@@ -230,7 +230,7 @@ pub async fn bases(front: &dyn Host, trees: Vec<PathBuf>) -> BTreeMap<String, St
         .history()
         .base_commits(dirs.hub.clone(), missing)
         .await;
-    out.extend(found);
+    out.extend(found.into_iter().map(|b| (b.tree, b.commit)));
     out
 }
 

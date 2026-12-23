@@ -162,7 +162,7 @@ pub struct Hub {
     /// Each open project's watch state, for `status.watch` (a closed project's entry dies with its watcher).
     watches: Mutex<Vec<(PathBuf, Weak<Mutex<hrafn::WatchState>>)>>,
     download: Downloads,
-    /// The entity embedder's chain and its driver (`crate::server`'s tick steps it; Task 192).
+    /// The entity embedder's chain and the wake of its owner task (`crate::server`).
     pub embed: Arc<crate::embed::Shared>,
     /// Each server's probe in flight ([`Hub::probed`]): its answer when it comes (`Err` inside: why it did not answer).
     probes: Probes,
@@ -187,7 +187,7 @@ struct OpenWith {
     sources_sig: String,
     tokens: Option<Arc<dyn hrafn::TokenCount>>,
     embedders: Vec<Arc<dyn DocEmbedder>>,
-    remotes: Vec<(String, String, Option<String>, bool)>,
+    remotes: Vec<muninn::host::VectorsProvider>,
     /// The `embed` chain names the local engine.
     names_engine: bool,
 }
@@ -535,6 +535,13 @@ impl Hub {
         // one this run began meanwhile goes on, so its order with an early download does not matter
         if let Some(search) = self.search.get() {
             let installs = search.installs().clone();
+            // a model that is installed now, or gone, is another chain for the entity embedder
+            let (mut rows, embed) = (installs.changes(), self.embed.clone());
+            self.shots.spawn("search:installs-follow", async move {
+                while rows.changed().await.is_ok() {
+                    embed.moved();
+                }
+            });
             self.shots.spawn("search:install-rows", async move {
                 installs
                     .at_start(&[default_model().id, hrafn_embed::default_gguf().id])
@@ -887,13 +894,19 @@ impl Hub {
         &self,
         front: &Front,
         embedders: Vec<Arc<dyn DocEmbedder>>,
-        remotes: Vec<(String, String, Option<String>, bool)>,
+        remotes: Vec<muninn::host::VectorsProvider>,
     ) -> Vec<Arc<dyn super::sources::Source>> {
         let db = self.dirs().ok().map(|d| d.kept.clone());
         let docs = embedders.into_iter().map(|e| {
             Arc::new(super::sources::DocSource::new(e)) as Arc<dyn super::sources::Source>
         });
-        let remote = remotes.into_iter().map(|(id, url, token, trusted)| {
+        let remote = remotes.into_iter().map(|v| {
+            let muninn::host::VectorsProvider {
+                id,
+                url,
+                token,
+                trusted,
+            } = v;
             let pins: Arc<dyn super::remote::Pins> = match &db {
                 Some(db) => Arc::new(super::remote::KvPins {
                     db: db.clone(),
@@ -2855,9 +2868,7 @@ pub(crate) async fn answer(front: &Front, p: Params) -> Result<Result<Value, Err
         Params::SearchIndex(i) => arm!(hub.index(front, i).await.map(|s| json!(s))),
         Params::SearchEmbedders(_) => arm!(hub.embedders(front).await.map(|e| json!(e))),
         Params::SearchEmbedRetry(_) => {
-            hub.embed
-                .retry
-                .store(true, std::sync::atomic::Ordering::SeqCst);
+            hub.embed.retry_now();
             Ok(json!(true))
         }
         Params::SearchModelDownload(d) => {

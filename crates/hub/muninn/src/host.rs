@@ -1,24 +1,26 @@
-//! What the search service asks of the hub ([`Host`]).  The hub implements it on its front; the service never names
-//! the front.  One runtime database serves both the kept keys and the seen text of a hook session.
+//! What the search service asks of the hub ([`Host`], which extends [`Base`]).  The hub implements it on its front; the
+//! service never names the front.  One runtime database serves both the kept keys and the seen text of a hook session.
 
 use crate::embed::ProviderEmbedder;
 use crate::search::history::graph::CommitLinks;
+use hattr::host::{Base, Boxed};
 use runstav::wire::Error;
-use serde_json::Value;
 use std::collections::HashMap;
-use std::future::Future;
 use std::path::Path;
-use std::pin::Pin;
 use std::sync::Arc;
 
-/// A port call's future, on the heap: the trait stays object-safe.
-pub type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+/// A `vectors` provider (another machine's `embed serve`), as the gateway has it now.
+pub struct VectorsProvider {
+    pub id: String,
+    pub url: String,
+    /// The bearer token its `key_env` handed over; none: a request goes without one.
+    pub token: Option<hulda::Secret<String>>,
+    /// Texts may be sent to it.
+    pub trusted: bool,
+}
 
 /// What the search service asks of the hub.
-pub trait Host: Send + Sync {
-    fn settings(&self) -> &Arc<hattr::Settings>;
-    fn bus(&self) -> &straumr::Bus;
-    fn broadcast(&self, event: &str, data: Value);
+pub trait Host: Base {
     fn door(&self) -> norn::project::Door;
     /// The names under which the settings of the project of AT are kept; an error is never "no project".
     fn project_names<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>>;
@@ -33,8 +35,8 @@ pub trait Host: Send + Sync {
         &self,
         chain: &[hattr::providers::ChainStep],
     ) -> Result<Vec<ProviderEmbedder>, Error>;
-    /// The vector providers: id, URL, token and whether it is trusted with text.
-    fn vectors(&self) -> Vec<(String, String, Option<String>, bool)>;
+    /// The vector providers.
+    fn vectors(&self) -> Vec<VectorsProvider>;
     /// What changes when a vector provider, its URL, its trust or its key does.
     fn vectors_stamp(&self) -> Vec<String>;
     /// Provider ID's URL, as the gateway's table has it.
@@ -44,15 +46,6 @@ pub trait Host: Send + Sync {
 }
 
 impl<H: Host + ?Sized> Host for Arc<H> {
-    fn settings(&self) -> &Arc<hattr::Settings> {
-        (**self).settings()
-    }
-    fn bus(&self) -> &straumr::Bus {
-        (**self).bus()
-    }
-    fn broadcast(&self, event: &str, data: Value) {
-        (**self).broadcast(event, data);
-    }
     fn door(&self) -> norn::project::Door {
         (**self).door()
     }
@@ -71,7 +64,7 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     ) -> Result<Vec<ProviderEmbedder>, Error> {
         (**self).embedders(chain)
     }
-    fn vectors(&self) -> Vec<(String, String, Option<String>, bool)> {
+    fn vectors(&self) -> Vec<VectorsProvider> {
         (**self).vectors()
     }
     fn vectors_stamp(&self) -> Vec<String> {

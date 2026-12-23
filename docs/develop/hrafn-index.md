@@ -131,7 +131,9 @@ of each worktree, the hunks of the history, then the vectors that no other holde
 While the user's deny file has a problem, `SharedDeny::search` is an error, so the door answers nothing and no project
 opens. The task that follows the list ends each open project, keeps their roots in memory, and opens them again when the
 file is right. A pass that still runs before that end holds to the last list that had no problem
-(`SharedDeny::last_whole`).
+(`SharedDeny::last_whole`). A file that is gone is a problem too when the list before it had entries or a problem
+(`SharedDeny::set`): an editor that removes the file and writes it new gives a moment with no file, and the hub can look in
+that moment. There is no wait for the new file: its write is an event, and it ends the stop.
 
 **The user's bypass of a problem** (`search/bypass-deny`). A problem has a mark: a hash of the file's bytes, or of what the
 system said when it could not be read, and of the reason. `SharedDeny::bypass(mark)` holds for that problem only, so the user
@@ -188,6 +190,10 @@ a file over 256 KiB or with over 16 Ki grams, a file the rules list unparsed, a 
 and a burst's overflow (256 saves). A change of `.gitattributes`, `.gitignore`, `.drgnx/search.toml` or git's own config
 makes a pass over everything due.
 
+**A folder that goes away.** The kernel tells of a folder that moved by one event and names none of its files. The
+watcher sends `FolderGone`, and the step that writes the events makes of it a change of each file that the rows have below
+that folder, in the main checkout and in a worktree; each is read as it is now, so its row goes.
+
 **Taken means written.** The step that takes the watcher's events out of the project's queue and writes them to the
 store (`Inner::take_events`) is one job of its own ordered owner: one step at a time, each to its end, also when its
 caller stops waiting (a query's gate at its limit). A query that comes meanwhile waits for the step within the gate's
@@ -199,6 +205,11 @@ listing fails, a pass over everything is due.
 **Order.** The watcher's sequence is the save's `seq`, kept in the row (`file.seq`). A save no newer than the row's is
 refused, and a pass carries the sequence its listing began at (`Pass::mark`, `Change::Guard`): a row whose save is
 newer is left as the save wrote it. A row whose parse is owed keeps its dirty row until the pass writes it.
+
+**A pass takes away only what it can have seen.** Each mark (a dirty row, or a pass over everything that is due) has an
+edit stamp from one count in the store that only grows (`tier1_stamp`). A pass reads the count before its listing begins
+(`state::ticket`) and at its end removes the marks up to that ticket. A mark that came during the listing or the writes
+stays for the next pass, also when it is due for everything. No clock takes part in the order.
 
 ## Merges
 
