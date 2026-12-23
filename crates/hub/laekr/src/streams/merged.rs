@@ -7,17 +7,17 @@ use std::path::PathBuf;
 use spor::{Cause, Store};
 
 /// The cause step of a merge's take.
-pub(crate) const STEP: &str = "git-merge";
+pub const STEP: &str = "git-merge";
 
 /// The merge git just made in the checkout TARGET (a job's tree), its head then OLD, taken into the trunk of the branch the
 /// checkout is on: the files the merge changed. Best effort: a failure is logged, never the merge's.
-pub(crate) async fn record(f: &crate::front::Front, target: &std::path::Path, old: Option<String>) {
+pub async fn record(f: &dyn crate::host::Host, target: &std::path::Path, old: Option<String>) {
     let (Some(old), Some(svc)) = (old, crate::streams::service_of(f)) else {
         return;
     };
     let t = target.to_path_buf();
     let paths = crate::clock::blocking(move |b| {
-        let new = crate::timeline::snapshot::head_of(b, &t).filter(|n| *n != old)?;
+        let new = crate::snapshot::head_of(b, &t).filter(|n| *n != old)?;
         let (git_dir, _) = stofn::gitdirs::git_dirs(b, &t)?;
         crate::git_actions::blob::changed_paths(b, &git_dir, &t, &old, &new).ok()
     })

@@ -5,12 +5,20 @@
 //! The work: a repository with `a.txt` at its first commit; turn one of the session says something (its first step
 //! is the checkpoint the revert goes back to), turn two edits `a.txt` and commits it.
 
-use super::*;
 use crate::agents::session::attach_tests::Fx;
 use crate::exec::{CheckKind, ExecSpec, Starter, UserJob};
+use crate::front::Front;
+use laekr::snapshot;
+use laekr::undo::revert::*;
 use runstav::methods::agents::StartParams;
 use runstav::methods::exec::ExecStatus;
+use runstav::methods::history as w;
+use runstav::wire::Error;
+use saman::lock;
+use serde_json::json;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+use stofn::caller::Caller;
 use tokio::sync::oneshot;
 
 pub(crate) const FIVE: &str = "l1\nl2\nl3\nl4\nl5\n";
@@ -140,7 +148,7 @@ pub(crate) async fn streams_on(fx: &Fx) {
 
 /// How many different steps of session `sid` have takes in the streams.
 async fn steps_with_takes(fx: &Fx, sid: &str) -> usize {
-    let svc = crate::streams::service_of(&fx.front).unwrap();
+    let svc = laekr::streams::service_of(&fx.front).unwrap();
     let sid = sid.to_owned();
     svc.call(move |b, st| -> villa::Result<usize> {
         let mut steps = std::collections::BTreeSet::new();
@@ -324,7 +332,7 @@ impl Live {
 
     /// The reverts of the session in the streams: how many different revert causes its takes carry.
     async fn reverts(&self, f: &Front) -> usize {
-        let svc = crate::streams::service_of(f).unwrap();
+        let svc = laekr::streams::service_of(f).unwrap();
         let sid = self.sid.clone();
         svc.call(move |b, st| -> villa::Result<usize> {
             let mut keys = std::collections::BTreeSet::new();
@@ -518,8 +526,8 @@ fn restart_between_code_and_conversation_finishes() {
         assert_ne!(row_acp(&l.fx, &l.sid).await.unwrap(), before);
         assert_eq!(l.forks().await, 1);
         assert_eq!(l.reverts(&f2).await, 1);
-        let svc = crate::streams::service_of(&f2).unwrap();
-        assert!(crate::streams::revert::running(&svc).await.is_empty());
+        let svc = laekr::streams::service_of(&f2).unwrap();
+        assert!(laekr::streams::revert::running(&svc).await.is_empty());
         f2.end_now().await;
         l.fx.front.end_now().await;
     })

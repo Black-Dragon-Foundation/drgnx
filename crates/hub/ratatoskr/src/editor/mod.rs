@@ -15,6 +15,7 @@
 pub mod anchors;
 pub mod buffer_view;
 pub use einherjar::follow;
+use laekr::{project, ranges};
 pub use skyggna::marks;
 pub mod proposals;
 
@@ -632,7 +633,7 @@ impl Buffers {
 async fn stream_of(
     front: &Front,
     file: &str,
-) -> Option<(Arc<crate::streams::Service>, String, String)> {
+) -> Option<(Arc<laekr::streams::Service>, String, String)> {
     // the checkout is found on disk (its `.git`), on a blocking thread
     let at = PathBuf::from(file);
     let top = crate::clock::blocking(move |b| presence::checkout_top(b, &at))
@@ -643,7 +644,7 @@ async fn stream_of(
         .ok()?
         .to_string_lossy()
         .into_owned();
-    let svc = crate::streams::service_of(front)?;
+    let svc = laekr::streams::service_of(front)?;
     let branch = svc.opened_branch(&top)?;
     Some((svc, branch, rel))
 }
@@ -658,7 +659,7 @@ async fn history_of(
         return (None, None, None);
     };
     match svc
-        .call(move |b, st| crate::streams::work::buffer_of(b, st, &branch, &rel))
+        .call(move |b, st| laekr::streams::work::buffer_of(b, st, &branch, &rel))
         .await
     {
         Ok(Ok(Some(b))) => (Some(b.by), Some(b.text), Some(b.version)),
@@ -671,7 +672,7 @@ async fn history_of(
 pub(crate) async fn mirror_lines(front: &Front, file: &str) -> Option<marks::Lines> {
     let (svc, branch, rel) = stream_of(front, file).await?;
     let buffer = svc
-        .call(move |b, st| crate::streams::work::buffer_of(b, st, &branch, &rel))
+        .call(move |b, st| laekr::streams::work::buffer_of(b, st, &branch, &rel))
         .await
         .ok()?
         .ok()??;

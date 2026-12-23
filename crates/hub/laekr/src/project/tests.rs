@@ -157,7 +157,7 @@ fn unsaved_user_edits_are_seen_through_the_mirror() {
 /// conflict, never W's line), and it is drawn in P's identity from the history's line authors; W keeps line 5.
 #[test]
 fn a_paired_agents_edits_are_the_users_side_in_its_identity() {
-    use crate::editor::ranges::{AgentRanges, Op, agent_lines};
+    use crate::ranges::{AgentRanges, Op, agent_lines};
     let base = lines(6);
     let mut checkout = AgentRanges::new(&base);
     // P replaces "l3" (characters 6..8) through the user's buffer; the user types on line 1

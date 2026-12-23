@@ -5,10 +5,16 @@
 //! The work: a repository with `a.txt` (five lines) at commit H0; step 2's checkpoint is H0's files; the agent then
 //! changes `a.txt`'s first line and adds `b.txt` in step 3 (checkpointed), and commits it (H1) unless told not to.
 
-use super::*;
 use crate::dispatch::Caller;
+use crate::front::Front;
+use laekr::snapshot;
+use laekr::undo::revert::*;
+use runstav::methods::history::{self as w, RevertChoice, RevertMode};
 use runstav::registry::Class;
+use runstav::wire::Error;
+use serde_json::json;
 use std::path::Path;
+use std::path::PathBuf;
 
 const FIVE: &str = "l1\nl2\nl3\nl4\nl5\n";
 const AGENT: &str = "A1\nl2\nl3\nl4\nl5\n";
@@ -287,7 +293,7 @@ impl Fx {
 
     /// The reverts the streams' store holds as running: their id and what the user chose.
     async fn running(&self) -> Vec<(i64, String)> {
-        let svc = crate::streams::service_of(&self.f).unwrap();
+        let svc = laekr::streams::service_of(&self.f).unwrap();
         svc.call(|_b, st| st.reverts_running())
             .await
             .unwrap()
@@ -299,7 +305,7 @@ impl Fx {
 
     /// The row of revert ID: its state and the patches it holds.
     async fn row(&self, id: i64) -> spor::RevertRow {
-        let svc = crate::streams::service_of(&self.f).unwrap();
+        let svc = laekr::streams::service_of(&self.f).unwrap();
         svc.call(move |_b, st| st.revert_row(id))
             .await
             .unwrap()
@@ -351,7 +357,7 @@ fn a_revert_puts_its_files_into_the_streams() {
         let fx = Fx::new(false, true).await;
         let card = fx.preview().await.unwrap();
         fx.apply(card.preview_id, None, vec![]).await.unwrap();
-        let svc = crate::streams::service_of(&fx.f).unwrap();
+        let svc = laekr::streams::service_of(&fx.f).unwrap();
         let key = format!("revert:{}", card.preview_id);
         let n = svc
             .call(move |b, st| -> villa::Result<usize> {
@@ -390,9 +396,9 @@ fn a_runners_patch_is_held_on_the_running_row() {
             message: None,
             acp_before: None,
         };
-        let svc = crate::streams::service_of(&fx.f).unwrap();
+        let svc = laekr::streams::service_of(&fx.f).unwrap();
         let json = serde_json::to_string(&saved).unwrap();
-        crate::streams::revert::event(
+        laekr::streams::revert::event(
             &svc,
             saved.id,
             spor::RevertEvent::Begin {
@@ -710,8 +716,8 @@ fn a_card_ends_with_its_revert_a_newer_preview_or_the_session() {
         let e = fx.apply(old.preview_id, None, vec![]).await.unwrap_err();
         assert!(e.message.starts_with("stale:"), "{e:?}");
         // the session ends
-        let svc = crate::streams::service_of(&fx.f).unwrap();
-        let ended = crate::streams::revert::end_cards(&svc, "s1", SESSION_ENDED).await;
+        let svc = laekr::streams::service_of(&fx.f).unwrap();
+        let ended = laekr::streams::revert::end_cards(&svc, "s1", SESSION_ENDED).await;
         assert_eq!(ended, [newer.preview_id]);
         let e = fx.page(newer.preview_id, 1, None).await.unwrap_err();
         assert!(e.message.starts_with("stale:"), "{e:?}");
@@ -837,8 +843,8 @@ fn a_pending_revert_is_finished_at_start_once() {
             acp_before: None,
         };
         // the row began and nothing else was done, as a crash leaves it
-        let svc = crate::streams::service_of(&fx.f).unwrap();
-        crate::streams::revert::event(
+        let svc = laekr::streams::service_of(&fx.f).unwrap();
+        laekr::streams::revert::event(
             &svc,
             saved.id,
             spor::RevertEvent::Begin {

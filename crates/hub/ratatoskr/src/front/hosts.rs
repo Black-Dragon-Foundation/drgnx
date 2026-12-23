@@ -198,17 +198,17 @@ impl einherjar::host::Host for Front {
     fn edit_history(&self) -> Option<Arc<dyn einherjar::history::EditHistory>> {
         // the sessions write into the streams only
         let svc = self.streams.get()?.clone();
-        Some(Arc::new(crate::streams::Sessions::new(
+        Some(Arc::new(laekr::streams::Sessions::new(
             svc,
             // a session's tool call reaches the streams only while its process runs, so no row says "ended" here
             Arc::new(|_| false),
         )))
     }
     fn watch_folder<'a>(&'a self, root: &'a Path) -> Boxed<'a, ()> {
-        Box::pin(crate::streams::tap::watch_folder(self, root))
+        Box::pin(laekr::streams::tap::watch_folder(self, root))
     }
     fn finish_pending_reverts(&self) -> Boxed<'_, ()> {
-        Box::pin(crate::undo::revert::finish_pending(self))
+        Box::pin(laekr::undo::revert::finish_pending(self))
     }
     fn register_gateway<'a>(
         &'a self,
@@ -388,7 +388,7 @@ impl Agents for Front {
 impl Timeline for Front {
     fn session_finished(&self, sid: &str) {
         self.core.timeline.session_finished(sid);
-        crate::undo::revert::session_ended(self, sid);
+        laekr::undo::revert::session_ended(self, sid);
     }
     fn wire_for(&self, s: norn::read::steps::Step) -> Boxed<'_, runstav::methods::timeline::Step> {
         Box::pin(self.core.timeline.wire_for_async(self, s))
@@ -403,7 +403,7 @@ impl History for Front {
         _source: &'a Path,
         old: Option<String>,
     ) -> Boxed<'a, ()> {
-        Box::pin(crate::streams::merged::record(self, target, old))
+        Box::pin(laekr::streams::merged::record(self, target, old))
     }
     fn base_commits(
         &self,
@@ -415,7 +415,7 @@ impl History for Front {
                 trees
                     .into_iter()
                     .filter_map(|t| {
-                        let commit = crate::timeline::snapshot::head_of(b, &t)?;
+                        let commit = laekr::snapshot::head_of(b, &t)?;
                         Some(BaseCommit {
                             tree: t.to_string_lossy().into_owned(),
                             commit,
@@ -434,10 +434,10 @@ impl History for Front {
         sid: &'a str,
     ) -> Boxed<'a, Option<i64>> {
         Box::pin(async move {
-            let svc = crate::streams::service_of(self)?;
+            let svc = laekr::streams::service_of(self)?;
             let branch = svc.branch_at(tree).await?;
             let (rel, sid) = (rel.to_owned(), sid.to_owned());
-            svc.call(move |b, st| crate::streams::work::newest_write(b, st, &branch, &rel, &sid))
+            svc.call(move |b, st| laekr::streams::work::newest_write(b, st, &branch, &rel, &sid))
                 .await
                 .ok()?
                 .ok()?
@@ -613,6 +613,21 @@ impl JobEnds for RunnerEnds {
 impl laekr::host::Host for Front {
     fn ref_watches(&self) -> &stjorn::refs::RefWatches {
         &self.ref_watches
+    }
+    fn streams(&self) -> &laekr::streams::Hub {
+        &self.streams
+    }
+    fn reverts(&self) -> &laekr::undo::revert::Reverts {
+        &self.core.reverts
+    }
+    fn taps(&self) -> &laekr::streams::tap::Taps {
+        &self.core.taps
+    }
+    fn remotes(&self) -> &laekr::git_actions::Remotes {
+        &self.core.git
+    }
+    fn send_to(&self, conn: u64, event: &str, data: Value) -> bool {
+        Front::send_to(self, conn, event, data)
     }
     fn disks(&self) -> urdr::disk::Disks {
         self.search.disks()

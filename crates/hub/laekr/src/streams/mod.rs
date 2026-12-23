@@ -9,20 +9,20 @@
 //! - **Nothing is published before a commit**, and the change is the store's (`bus/change` of store `streams`): the
 //!   service sends no event of its own.
 
-pub(crate) mod branches;
+pub mod branches;
 mod disk;
 mod edit;
 mod intake;
-pub(crate) mod merged;
-pub(crate) mod methods;
+pub mod merged;
+pub mod methods;
 pub mod paths;
-pub(crate) mod returned;
-pub(crate) mod revert;
+pub mod returned;
+pub mod revert;
 pub mod sessions;
 pub mod tap;
 pub mod views;
 mod watch;
-pub(crate) mod work;
+pub mod work;
 mod worktrees;
 
 pub use disk::StreamsSource;
@@ -43,7 +43,7 @@ use spor::{Cause, Store};
 use straumr::{Bus, Cursor, StoreId};
 
 /// The streams service of the front, once the hub has started it.
-pub(crate) fn service_of(f: &crate::front::Front) -> Option<Arc<Service>> {
+pub fn service_of(f: &dyn crate::host::Host) -> Option<Arc<Service>> {
     methods::service(f).ok().cloned()
 }
 
@@ -253,7 +253,7 @@ impl Service {
     /// [`Service::call`] for sync code (the disk register's source, the watch's thread): `f` on the store's thread (with
     /// that thread's token), and the caller waits for its answer, so it shows its own [`saman::Blocking`] token. Never
     /// call it from the store's own thread.
-    pub(crate) fn call_sync<R: Send + 'static>(
+    pub fn call_sync<R: Send + 'static>(
         &self,
         b: &saman::Blocking,
         f: impl FnOnce(&saman::Blocking, &mut Store) -> R + Send + 'static,
@@ -318,13 +318,13 @@ impl Service {
     }
 
     /// The branch the editor opened the project at `root` on.
-    pub(crate) fn opened_branch(&self, root: &Path) -> Option<String> {
+    pub fn opened_branch(&self, root: &Path) -> Option<String> {
         saman::lock(&self.opened).get(root).cloned()
     }
 
     /// The branch the checkout at `root` follows: the one the editor opened it on, else the one its `HEAD` names (read on
     /// a blocking thread).
-    pub(crate) async fn branch_at(&self, root: &Path) -> Option<String> {
+    pub async fn branch_at(&self, root: &Path) -> Option<String> {
         if let Some(branch) = self.opened_branch(root) {
             return Some(branch);
         }
@@ -409,16 +409,15 @@ async fn note_violation(writer: vitni::coord::Writer, v: Violation) {
 }
 
 /// The hub's start: the service over `<state>/hub/streams`, its hooks on the graph, and its bytes in the disk register.
-pub fn start(b: &saman::Blocking, front: &Arc<crate::front::Front>, tree: &saman::tree::Tree) {
-    use stjorn::host::Host;
+pub fn start(b: &saman::Blocking, front: &dyn crate::host::Host, tree: &saman::tree::Tree) {
     let Some(dirs) = front.dirs().get() else {
         return;
     };
-    let svc = match front.streams.start(
+    let svc = match front.streams().start(
         b,
         &dirs.hub.join("streams"),
-        front.bus.bus().clone(),
-        &front.search.disks(),
+        front.bus().clone(),
+        &front.disks(),
         tree,
     ) {
         Ok(s) => s,
@@ -429,8 +428,8 @@ pub fn start(b: &saman::Blocking, front: &Arc<crate::front::Front>, tree: &saman
     };
     let (rt, db, writer) = (
         tokio::runtime::Handle::current(),
-        front.writer.db.clone(),
-        front.writer.clone(),
+        front.writer().db.clone(),
+        front.writer().clone(),
     );
     // one owner for every note written, so none is queued behind the work.db writer's stop
     let notes = crate::clock::Shots::new(tree, "streams:note");

@@ -591,7 +591,10 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         );
     }
     front.debug.bind(&front);
-    front.core.git.bind(&front);
+    front
+        .core
+        .git
+        .bind(std::sync::Arc::<Front>::downgrade(&front));
     // before anything is served: a hub that could not be hardened takes no key
     front.gate.set_hardened(hardened);
     #[cfg(feature = "test-hooks")]
@@ -795,7 +798,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
                 crate::exec::ensure_open(b, &f, local);
                 crate::records::disk::add_sources(&f, &data);
                 crate::hub_disk::start(&f);
-                crate::streams::start(b, &f, &t);
+                laekr::streams::start(b, &f, &t);
             })
             .await,
             "the jobs, the disk sources and the streams opened",

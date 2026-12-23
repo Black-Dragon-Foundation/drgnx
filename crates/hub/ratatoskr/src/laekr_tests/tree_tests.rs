@@ -1,11 +1,16 @@
 //! Writing into an agent's tree.  Pattern D throughout: temp trees, the shadow repository and a temp store; no hub
 //! process and no sandbox (the sandboxed commit's tests are the sandbox lane's, in `sandboxed.rs`).
 
-use super::*;
 use crate::agents::lock::NEVER_RESTORED;
-use crate::timeline::snapshot::{self, Restored};
+use crate::front::Front;
+use einherjar::rewind::Target;
+use laekr::snapshot::{self, Restored};
+use laekr::undo::tree::*;
+use las::restorable;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::path::PathBuf;
+use stjorn::runner::TaskTree;
 
 fn sh(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = crate::proc::Command::new("git")
@@ -261,8 +266,10 @@ fn commit_nothing_is_none() {
             let paths = [PathBuf::from("a.txt")];
             // an untouched folder of a session with no sandbox: plain git, and nothing to commit is quiet
             assert_eq!(
-                commit_in_sandbox(&f, "s1", &wt, &paths, "revert").await,
-                Ok(None)
+                commit_in_sandbox(&f, "s1", &wt, &paths, "revert")
+                    .await
+                    .unwrap(),
+                None
             );
             eitri::fs::write_async(wt.join("a.txt"), "two")
                 .await
@@ -279,8 +286,10 @@ fn commit_nothing_is_none() {
             assert_eq!(sh_on(&wt, &["log", "-1", "--format=%s"]).await, "revert");
             // again after a crash: quiet
             assert_eq!(
-                commit_in_sandbox(&f, "s1", &wt, &paths, "revert").await,
-                Ok(None)
+                commit_in_sandbox(&f, "s1", &wt, &paths, "revert")
+                    .await
+                    .unwrap(),
+                None
             );
             f.end_now().await;
         })

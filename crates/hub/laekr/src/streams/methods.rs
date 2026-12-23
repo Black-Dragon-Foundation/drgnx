@@ -27,7 +27,7 @@ use spor::{
 use super::Service;
 use super::edit::{Agent, ids_of, version_of};
 use super::intake::docs_in;
-use crate::front::Front;
+use crate::host::Host;
 use stofn::caller::Caller;
 
 /// The front's part of the streams: the service, once the hub has started it.
@@ -511,8 +511,8 @@ fn unavailable() -> Error {
     )
 }
 
-pub(super) fn service(f: &Front) -> Result<&Arc<Service>, Error> {
-    f.streams.get().ok_or_else(unavailable)
+pub(super) fn service(f: &dyn Host) -> Result<&Arc<Service>, Error> {
+    f.streams().get().ok_or_else(unavailable)
 }
 
 /// The writer whose events an actor's undo takes back: the user's is the editor's writer (what the editor writes as), an
@@ -540,7 +540,7 @@ fn actor(c: &Caller) -> String {
 
 /// The record `stream:ID` in the graph, written by the hub (a pointer into the stream store).
 async fn record(
-    f: &Front,
+    f: &dyn Host,
     method: &'static str,
     id: u64,
     branch: Option<String>,
@@ -552,7 +552,7 @@ async fn record(
         job: None,
         conn_id: 0,
     };
-    f.writer
+    f.writer()
         .write(&hub, method, move |tx| {
             norn::write::streams::put(tx, id, branch.as_deref(), task).map(drop)
         })
@@ -560,7 +560,7 @@ async fn record(
         .map_err(vitni::coord::fail)
 }
 
-pub async fn open(f: &Front, _c: &Caller, p: OpenParams) -> Result<Opened, Error> {
+pub async fn open(f: &dyn Host, _c: &Caller, p: OpenParams) -> Result<Opened, Error> {
     let svc = service(f)?;
     let root = PathBuf::from(&p.root);
     if !root.is_absolute() {
@@ -583,11 +583,11 @@ pub async fn open(f: &Front, _c: &Caller, p: OpenParams) -> Result<Opened, Error
     })
 }
 
-pub async fn fork(f: &Front, c: &Caller, p: ForkParams) -> Result<StreamView, Error> {
+pub async fn fork(f: &dyn Host, c: &Caller, p: ForkParams) -> Result<StreamView, Error> {
     let svc = service(f)?;
     let n = i64::try_from(p.task).map_err(|_| invalid("task", "not a task"))?;
     let is_task = f
-        .writer
+        .writer()
         .db
         .read(move |conn| Ok(urdr::graph::entity::by_n(conn, n)?.is_some_and(|e| e.kind == "task")))
         .await
@@ -600,11 +600,11 @@ pub async fn fork(f: &Front, c: &Caller, p: ForkParams) -> Result<StreamView, Er
     Ok(made)
 }
 
-pub async fn merge(f: &Front, c: &Caller, p: MergeParams) -> Result<Merged, Error> {
+pub async fn merge(f: &dyn Host, c: &Caller, p: MergeParams) -> Result<Merged, Error> {
     service(f)?.merge(&actor(c), p).await.map_err(wire)
 }
 
-pub async fn list(f: &Front, _c: &Caller, p: ListParams) -> Result<Listed, Error> {
+pub async fn list(f: &dyn Host, _c: &Caller, p: ListParams) -> Result<Listed, Error> {
     let scope = format!("streams/list|{}", p.root);
     let page = Page::resolve(
         p.limit,
@@ -622,7 +622,7 @@ pub async fn list(f: &Front, _c: &Caller, p: ListParams) -> Result<Listed, Error
     Ok(all)
 }
 
-pub async fn status(f: &Front, _c: &Caller, p: StatusParams) -> Result<Status, Error> {
+pub async fn status(f: &dyn Host, _c: &Caller, p: StatusParams) -> Result<Status, Error> {
     let scope = format!("streams/status|{}", p.stream);
     let page = Page::resolve(
         p.limit,
@@ -647,7 +647,7 @@ pub async fn status(f: &Front, _c: &Caller, p: StatusParams) -> Result<Status, E
     Ok(s)
 }
 
-pub async fn events(f: &Front, _c: &Caller, p: EventsParams) -> Result<Events, Error> {
+pub async fn events(f: &dyn Host, _c: &Caller, p: EventsParams) -> Result<Events, Error> {
     let scope = format!("streams/events|{}|{:?}|{:?}", p.stream, p.doc, p.from);
     let page = Page::resolve(
         p.limit,
@@ -666,7 +666,7 @@ pub async fn events(f: &Front, _c: &Caller, p: EventsParams) -> Result<Events, E
 }
 
 pub async fn text(
-    f: &Front,
+    f: &dyn Host,
     _c: &Caller,
     p: TextParams,
 ) -> Result<runstav::methods::streams::Text, Error> {
@@ -696,15 +696,15 @@ pub async fn text(
     Ok(t)
 }
 
-pub async fn undo(f: &Front, c: &Caller, p: UndoParams) -> Result<Undone, Error> {
+pub async fn undo(f: &dyn Host, c: &Caller, p: UndoParams) -> Result<Undone, Error> {
     service(f)?.undo(&actor(c), p).await.map_err(wire)
 }
 
-pub async fn resolve(f: &Front, c: &Caller, p: ResolveParams) -> Result<Resolved, Error> {
+pub async fn resolve(f: &dyn Host, c: &Caller, p: ResolveParams) -> Result<Resolved, Error> {
     service(f)?.resolve(&actor(c), p).await.map_err(wire)
 }
 
-pub async fn journal(f: &Front, _c: &Caller, p: JournalParams) -> Result<Journal, Error> {
+pub async fn journal(f: &dyn Host, _c: &Caller, p: JournalParams) -> Result<Journal, Error> {
     let scope = format!("streams/journal|{}|{:?}", p.root, p.paths);
     let page = Page::resolve(
         p.limit,
@@ -729,15 +729,19 @@ pub async fn journal(f: &Front, _c: &Caller, p: JournalParams) -> Result<Journal
     Ok(j)
 }
 
-pub async fn setting_set(f: &Front, c: &Caller, p: SettingSetParams) -> Result<SettingSet, Error> {
+pub async fn setting_set(
+    f: &dyn Host,
+    c: &Caller,
+    p: SettingSetParams,
+) -> Result<SettingSet, Error> {
     service(f)?.setting_set(&actor(c), p).await.map_err(wire)
 }
 
-pub async fn settings(f: &Front, _c: &Caller, p: StreamRef) -> Result<Settings, Error> {
+pub async fn settings(f: &dyn Host, _c: &Caller, p: StreamRef) -> Result<Settings, Error> {
     service(f)?.settings(p).await.map_err(wire)
 }
 
-pub async fn edit(f: &Front, c: &Caller, p: EditParams) -> Result<Edited, Error> {
+pub async fn edit(f: &dyn Host, c: &Caller, p: EditParams) -> Result<Edited, Error> {
     let Some(sid) = c.sid.clone() else {
         return Err(Error::new(
             ErrorCode::NotAllowed,

@@ -26,8 +26,8 @@ use spor::{Cause, Store, StreamState, WriterKind};
 
 use super::Service;
 use super::methods::{invalid, service, wire};
-use crate::front::Front;
 use crate::git_actions::views::{Checkout, head_hunks};
+use crate::host::Host;
 use crate::undo::revert::{refused, user_only};
 use einherjar::session::internal;
 use stofn::caller::Caller;
@@ -45,7 +45,7 @@ async fn on<T: Send + 'static>(
 }
 
 /// The service, the checkout's folder and the branch it follows (the checkout's `HEAD` is read on a blocking thread).
-async fn at(f: &Front, worktree: &str) -> Result<(Arc<Service>, PathBuf, String), Error> {
+async fn at(f: &dyn Host, worktree: &str) -> Result<(Arc<Service>, PathBuf, String), Error> {
     let svc = service(f)?.clone();
     let root = PathBuf::from(worktree);
     let branch = match svc.opened_branch(&root) {
@@ -244,7 +244,7 @@ pub(super) fn spans_of(
 }
 
 /// `history/blame`.
-pub async fn blame(f: &Front, c: &Caller, p: w::BlameParams) -> Result<w::Blamed, Error> {
+pub async fn blame(f: &dyn Host, c: &Caller, p: w::BlameParams) -> Result<w::Blamed, Error> {
     user_only(c)?;
     let scope = format!(
         "history/blame|{}|{}|{}|{}",
@@ -319,7 +319,7 @@ fn hunks_since(
 
 /// `history/hunks`: the stream a trunk's git branch names, or `stream:<id>`.
 pub async fn hunks(
-    f: &Front,
+    f: &dyn Host,
     c: &Caller,
     p: w::BranchHunksParams,
 ) -> Result<w::BranchHunks, Error> {
@@ -389,7 +389,7 @@ fn undone_by(
 }
 
 /// The hunks of record `op`, or of every record of session `session`, in the stream that holds them.
-pub(crate) fn hunks_of(
+pub fn hunks_of(
     b: &saman::Blocking,
     st: &mut Store,
     branch: &str,
@@ -451,7 +451,7 @@ pub(crate) fn hunks_of(
 }
 
 /// `history/op/hunks`.
-pub async fn op_hunks(f: &Front, c: &Caller, p: w::OpHunksParams) -> Result<w::OpHunks, Error> {
+pub async fn op_hunks(f: &dyn Host, c: &Caller, p: w::OpHunksParams) -> Result<w::OpHunks, Error> {
     user_only(c)?;
     let scope = format!("history/op/hunks|{}|{:?}|{:?}", p.worktree, p.op, p.session);
     let page = Page::resolve(
@@ -528,7 +528,7 @@ type EntityText = (String, Option<String>, Option<String>);
 
 /// `history/provenance`.
 pub async fn provenance(
-    f: &Front,
+    f: &dyn Host,
     c: &Caller,
     p: w::ProvenanceParams,
 ) -> Result<w::Provenance, Error> {
@@ -597,7 +597,7 @@ pub async fn provenance(
         cause.decision.clone(),
     );
     let named = f
-        .writer
+        .writer()
         .db
         .read(move |c| {
             let row =
@@ -754,7 +754,7 @@ fn perm_bits(mode: impl Into<u32>) -> u32 {
 
 /// `history/revert/hunk`: one at a time per worktree, beside its reverts, redos and takes.
 pub async fn revert_hunk(
-    f: &Front,
+    f: &dyn Host,
     c: &Caller,
     p: w::RevertHunkParams,
 ) -> Result<w::HunkReverted, Error> {
@@ -768,7 +768,7 @@ pub async fn revert_hunk(
         ));
     }
     let (svc, root, branch) = at(f, &p.worktree).await?;
-    let Some(_held) = f.core.reverts.hold(&root) else {
+    let Some(_held) = f.reverts().hold(&root) else {
         return Err(refused(
             "busy",
             "a revert, a redo or a take of this tree runs",
@@ -836,7 +836,7 @@ mod tests;
 
 /// The checkout git answers about.
 fn checkout(b: &saman::Blocking, root: &Path) -> Checkout {
-    let head = crate::timeline::snapshot::head_of(b, root);
+    let head = crate::snapshot::head_of(b, root);
     Checkout::new(root, &root.join(".git"), head.as_deref())
 }
 
@@ -900,7 +900,11 @@ fn blocked<T>(r: Result<villa::Result<T>, impl std::fmt::Display>) -> Result<T, 
 }
 
 /// `git/blame`.
-pub async fn git_blame(f: &Front, c: &Caller, p: w::GitBlameParams) -> Result<w::GitBlamed, Error> {
+pub async fn git_blame(
+    f: &dyn Host,
+    c: &Caller,
+    p: w::GitBlameParams,
+) -> Result<w::GitBlamed, Error> {
     user_only(c)?;
     let scope = format!("git/blame|{}|{}", p.worktree_root, p.path);
     let page = Page::resolve(
@@ -937,7 +941,7 @@ pub async fn git_blame(f: &Front, c: &Caller, p: w::GitBlameParams) -> Result<w:
 }
 
 /// `history/eol-fit`.
-pub async fn eol_fit(f: &Front, c: &Caller, p: w::EolFitParams) -> Result<w::EolFits, Error> {
+pub async fn eol_fit(f: &dyn Host, c: &Caller, p: w::EolFitParams) -> Result<w::EolFits, Error> {
     use skyggna::marks;
     user_only(c)?;
     let (svc, _, branch) = at(f, &p.worktree_root).await?;
@@ -969,7 +973,7 @@ pub async fn eol_fit(f: &Front, c: &Caller, p: w::EolFitParams) -> Result<w::Eol
 
 /// `history/line-positions`.
 pub async fn line_positions(
-    f: &Front,
+    f: &dyn Host,
     c: &Caller,
     p: w::LinePositionsParams,
 ) -> Result<w::LinePositions, Error> {
@@ -1001,7 +1005,7 @@ pub async fn line_positions(
 
 /// `git/blame/line`.
 pub async fn git_blame_line(
-    f: &Front,
+    f: &dyn Host,
     c: &Caller,
     p: w::GitBlameLineParams,
 ) -> Result<w::BlamedLine, Error> {
@@ -1051,7 +1055,11 @@ pub async fn git_blame_line(
 }
 
 /// `git/stage-hunk`.
-pub async fn stage_hunk(f: &Front, c: &Caller, p: w::StageHunkParams) -> Result<w::Staged, Error> {
+pub async fn stage_hunk(
+    f: &dyn Host,
+    c: &Caller,
+    p: w::StageHunkParams,
+) -> Result<w::Staged, Error> {
     user_only(c)?;
     let (svc, root, branch) = at(f, &p.worktree_root).await?;
     let Some((text, _)) = held(&svc, branch, PathBuf::from(&p.path)).await? else {
@@ -1068,7 +1076,7 @@ pub async fn stage_hunk(f: &Front, c: &Caller, p: w::StageHunkParams) -> Result<
 
 /// `history/hunks/head`.
 pub async fn hunks_head(
-    f: &Front,
+    f: &dyn Host,
     c: &Caller,
     p: w::HeadHunksParams,
 ) -> Result<w::HeadHunks, Error> {

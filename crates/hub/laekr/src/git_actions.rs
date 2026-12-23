@@ -9,7 +9,7 @@ pub use stofn::git as run;
 mod tests;
 pub mod views;
 
-use crate::front::Front;
+use crate::host::Host;
 use run::{As, GitError, LOCAL};
 use runstav::methods::scm::{
     Branch, Branches, BranchesParams, Checkout, Commit, Committed, DeleteBranch, Paths, Remote,
@@ -29,13 +29,13 @@ use stofn::caller::Caller;
 pub struct Remotes {
     running: Mutex<BTreeMap<u64, Arc<run::Stop>>>,
     next: AtomicU64,
-    front: OnceLock<Weak<Front>>,
+    front: OnceLock<Weak<dyn Host>>,
 }
 
 impl Remotes {
     /// Keep the front, for the threads that report a remote command's end.
-    pub fn bind(&self, front: &Arc<Front>) {
-        annall::done(self.front.set(Arc::downgrade(front)), "git remotes");
+    pub fn bind(&self, front: Weak<dyn Host>) {
+        annall::done(self.front.set(front), "git remotes");
     }
 }
 
@@ -210,9 +210,9 @@ fn publish_remote(b: &saman::Blocking, root: &Path) -> String {
 }
 
 /// `git/remote`: answers its id at once; a thread runs OP and sends `scm-remote` when it starts and ends.
-pub async fn remote(f: &Front, c: &Caller, p: Remote) -> Result<RemoteId, Error> {
+pub async fn remote(f: &dyn Host, c: &Caller, p: Remote) -> Result<RemoteId, Error> {
     let root = repo_root(p.root.as_str()).await?;
-    let remotes = &f.core.git;
+    let remotes = f.remotes();
     let id = remotes.next.fetch_add(1, Ordering::Relaxed) + 1;
     let cancel = Arc::new(run::Stop::new().map_err(|e| failed(format!("git: {e}")))?);
     lock(&remotes.running).insert(id, cancel.clone());
@@ -221,7 +221,7 @@ pub async fn remote(f: &Front, c: &Caller, p: Remote) -> Result<RemoteId, Error>
     };
     let (conn, op) = (c.conn_id, p.op);
     let root2 = root.clone();
-    let event = move |f: &Front, state: &str, error: Option<String>| {
+    let event = move |f: &dyn Host, state: &str, error: Option<String>| {
         let e = RemoteEvent {
             id,
             root: root_string(&root),
@@ -258,7 +258,7 @@ pub async fn remote(f: &Front, c: &Caller, p: Remote) -> Result<RemoteId, Error>
             }
         }
         let Some(f) = front.upgrade() else { return };
-        lock(&f.core.git.running).remove(&id);
+        lock(&f.remotes().running).remove(&id);
         match result {
             Ok(_) => event(&f, "done", None),
             Err(e) if e.kind() == villa::Kind::Cancelled => event(&f, "stopped", None),
@@ -274,8 +274,8 @@ fn root_string(p: &Path) -> String {
 }
 
 /// `git/remote-stop`: false when ID is not running.
-pub fn remote_stop(f: &Front, p: RemoteId) -> Result<bool, Error> {
-    Ok(match lock(&f.core.git.running).get(&p.id) {
+pub fn remote_stop(f: &dyn Host, p: RemoteId) -> Result<bool, Error> {
+    Ok(match lock(&f.remotes().running).get(&p.id) {
         Some(c) => {
             c.stop();
             true

@@ -14,9 +14,10 @@
 //! are.
 
 use super::Left;
-use super::revert_core::{Pending, RevertCore, RevertEffect, RevertEvent, RevertStep};
-use crate::front::Front;
-use crate::timeline::snapshot;
+pub use super::revert_core::RevertStep;
+use super::revert_core::{Pending, RevertCore, RevertEffect, RevertEvent};
+use crate::host::Host;
+use crate::snapshot;
 use einherjar::HoldSource;
 use einherjar::rewind::{self, Target};
 use einherjar::session::{self, internal, invalid};
@@ -39,11 +40,11 @@ pub(crate) const BLOCKED: &str = "blocked";
 /// The step cannot be reverted: no checkpoint (older than the history), no tree, or the caller may not.
 pub(crate) const NOT_REVERTIBLE: &str = "not-revertible";
 /// What a finished worker's card says of its conversation.
-pub(crate) const FINISHED: &str = "conversation not restored: the agent has finished";
+pub const FINISHED: &str = "conversation not restored: the agent has finished";
 
 /// A file the revert merges with the user's later edit: the merged text and the file's mode.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Merge {
+pub struct Merge {
     pub path: PathBuf,
     pub text: String,
     pub mode: u32,
@@ -51,7 +52,7 @@ pub(crate) struct Merge {
 
 /// What a revert does, worked out by the preview and kept (in memory, then in the pending record) until it is done.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Plan {
+pub struct Plan {
     pub sid: String,
     pub seq: i64,
     pub cwd: PathBuf,
@@ -86,7 +87,7 @@ pub(crate) struct Plan {
 
 /// A pending revert's record: the plan and the user's answers, and the conversation before the rewind.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct Saved {
+pub struct Saved {
     /// The revert's row in the streams' store (the card's id).
     #[serde(default)]
     pub id: i64,
@@ -103,24 +104,24 @@ pub(crate) struct Saved {
 pub struct Reverts {
     running: Mutex<HashSet<PathBuf>>,
     /// The test hook: the next revert parks after a step.
-    #[cfg(test)]
-    pub(crate) park: Mutex<Option<Park>>,
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub park: Mutex<Option<Park>>,
 }
 
 /// Where the next revert parks (test-only): after step AFTER it says so on REACHED and waits for GO, true to go on,
 /// false (or the sender dropped) to end there as a hub that dies does.
-#[cfg(test)]
-pub(crate) struct Park {
+#[cfg(any(test, feature = "test-hooks"))]
+pub struct Park {
     pub after: RevertStep,
     pub reached: tokio::sync::oneshot::Sender<()>,
     pub go: tokio::sync::oneshot::Receiver<bool>,
 }
 
 /// Whether a revert goes on after step AT (test-only): the parked hook's answer, or true.
-#[cfg(test)]
-async fn goes_on(f: &Front, at: RevertStep) -> bool {
+#[cfg(any(test, feature = "test-hooks"))]
+async fn goes_on(f: &dyn Host, at: RevertStep) -> bool {
     let park = {
-        let mut g = lock(&f.core.reverts.park);
+        let mut g = lock(&f.reverts().park);
         match g.as_ref() {
             Some(p) if p.after == at => g.take(),
             _ => None,
@@ -142,11 +143,11 @@ struct Kept {
 /// Why a card ends: a newer preview of its session replaced it.
 const REPLACED: &str = "replaced by a newer preview of the session";
 /// Why a card ends: its session ended.
-pub(crate) const SESSION_ENDED: &str = "the session ended";
+pub const SESSION_ENDED: &str = "the session ended";
 
 /// PLAN and CARD kept as a revert row in the streams' store, a card under a new id (the row's).  The session's older
 /// cards that no revert used end first: a session has one card at a time.
-async fn keep(f: &Front, plan: &Plan, card: &w::RevertCard) -> Result<i64, Error> {
+async fn keep(f: &dyn Host, plan: &Plan, card: &w::RevertCard) -> Result<i64, Error> {
     let svc =
         crate::streams::service_of(f).ok_or_else(|| internal("the streams are not started"))?;
     let branch = svc
@@ -165,7 +166,7 @@ async fn keep(f: &Front, plan: &Plan, card: &w::RevertCard) -> Result<i64, Error
 }
 
 /// The row of card ID while it has not been applied (a card is applied once: the row leaves `Planned` at its first step).
-async fn kept(f: &Front, id: i64) -> Option<Kept> {
+async fn kept(f: &dyn Host, id: i64) -> Option<Kept> {
     let svc = crate::streams::service_of(f)?;
     let json = crate::streams::revert::planned(&svc, id).await?;
     serde_json::from_str(&json)
@@ -174,13 +175,13 @@ async fn kept(f: &Front, id: i64) -> Option<Kept> {
 }
 
 /// The plan of card ID while it has not been applied.
-pub(crate) async fn take(f: &Front, id: i64) -> Option<Plan> {
+pub async fn take(f: &dyn Host, id: i64) -> Option<Plan> {
     kept(f, id).await.map(|k| k.plan)
 }
 
 /// The session SID ended: its cards that no revert used end with it (the card's `preview_id` is stale from then on).
 /// The thread that ends them: the host's hook lets it go, a test joins it.
-pub(crate) fn session_ended(f: &Front, sid: &str) -> Option<std::thread::JoinHandle<()>> {
+pub fn session_ended(f: &dyn Host, sid: &str) -> Option<std::thread::JoinHandle<()>> {
     let svc = crate::streams::service_of(f)?;
     let sid = sid.to_owned();
     saman::spawn_thread("revert-cards", move |b| {
@@ -222,7 +223,7 @@ fn page_of_card(
 /// kept on the revert's row and listed in its `kept_patches`, never applied.  The returned-patch path (the job layer's
 /// `take_back`) asks this before it applies anything (a patch after the revert is refused anyway: its files are not
 /// what the runner changed).
-pub(crate) fn patch_returned(b: &saman::Blocking, f: &Front, sid: &str, job: &str) -> bool {
+pub fn patch_returned(b: &saman::Blocking, f: &dyn Host, sid: &str, job: &str) -> bool {
     crate::streams::service_of(f)
         .is_some_and(|svc| crate::streams::revert::hold_patch(b, &svc, sid, job))
 }
@@ -263,7 +264,7 @@ pub(crate) fn user_only(c: &Caller) -> Result<(), Error> {
 }
 
 /// The step P names: SESSION's SEQ, or the step DECISION was recorded in.
-async fn target_of(f: &Front, p: &w::RevertPreviewParams) -> Result<Target, Error> {
+async fn target_of(f: &dyn Host, p: &w::RevertPreviewParams) -> Result<Target, Error> {
     match (&p.session, p.seq, p.decision) {
         (Some(s), Some(seq), None) => Ok(Target {
             sid: s.trim_start_matches("session:").to_owned(),
@@ -272,7 +273,7 @@ async fn target_of(f: &Front, p: &w::RevertPreviewParams) -> Result<Target, Erro
         (None, None, Some(n)) => {
             let id = format!("decision:{n}");
             let found = f
-                .writer
+                .writer()
                 .db
                 .read(move |c| {
                     let Some(e) = urdr::graph::entity::by_id(c, &id)? else {
@@ -305,16 +306,16 @@ async fn target_of(f: &Front, p: &w::RevertPreviewParams) -> Result<Target, Erro
 }
 
 /// The plan for reverting to T, from the session's steps and checkpoints and the files now.
-async fn plan_for(f: &Front, t: &Target) -> Result<(Plan, Vec<w::RevertOverlap>), Error> {
-    let (profile, cwd, _) = rewind::source_of(&f.core.agents, f, &t.sid).await?;
-    let row = session::read_rows(&f.core.agents, Some(&t.sid))
+async fn plan_for(f: &dyn Host, t: &Target) -> Result<(Plan, Vec<w::RevertOverlap>), Error> {
+    let (profile, cwd, _) = rewind::source_of(f.agent_hub(), f, &t.sid).await?;
+    let row = session::read_rows(f.agent_hub(), Some(&t.sid))
         .await
         .into_iter()
         .next();
     let (live, manager) = (row.is_some(), row.and_then(|r| r.8));
     let key = format!("session:{}", t.sid);
     let steps = f
-        .writer
+        .writer()
         .db
         .read(move |c| norn::read::steps::for_session(c, &key, 0))
         .await
@@ -347,13 +348,12 @@ async fn plan_for(f: &Front, t: &Target) -> Result<(Plan, Vec<w::RevertOverlap>)
         None => None,
     };
     let root = f
-        .dirs
+        .dirs()
         .get()
         .map(|d| d.hub.join("checkpoints"))
         .ok_or_else(|| internal("the hub has no state folder"))?;
     let caps = f
-        .core
-        .agents
+        .agent_hub()
         .find_process(&t.sid)
         .ok()
         .and_then(|s| s.capabilities().cloned());
@@ -536,10 +536,10 @@ fn classify(
 }
 
 /// The other sessions' commits that rest on SID's decisions after its step and are merged already.
-async fn blocked_of(f: &Front, t: &Target) -> Result<Vec<w::Blocked>, Error> {
+async fn blocked_of(f: &dyn Host, t: &Target) -> Result<Vec<w::Blocked>, Error> {
     let (sid, seq) = (t.sid.clone(), t.seq);
     let after = f
-        .writer
+        .writer()
         .db
         .read(move |c| starf::work::conclusions::after(c, &sid, seq))
         .await
@@ -556,7 +556,7 @@ async fn blocked_of(f: &Front, t: &Target) -> Result<Vec<w::Blocked>, Error> {
 
 /// `history/revert/preview`: the card.  Changes nothing but the previews kept.
 pub async fn preview(
-    f: &Front,
+    f: &dyn Host,
     c: &Caller,
     p: w::RevertPreviewParams,
 ) -> Result<w::RevertCard, Error> {
@@ -644,9 +644,9 @@ fn skipped_of(v: &[(PathBuf, String)]) -> Vec<w::RevertSkipped> {
 }
 
 /// `history/revert/apply`.
-pub async fn apply(f: &Front, c: &Caller, p: w::RevertApplyParams) -> Result<w::Applied, Error> {
+pub async fn apply(f: &dyn Host, c: &Caller, p: w::RevertApplyParams) -> Result<w::Applied, Error> {
     user_only(c)?;
-    let reverts = &f.core.reverts;
+    let reverts = f.reverts();
     let plan = take(f, p.preview_id).await.ok_or_else(|| {
         refused(
             STALE,
@@ -671,7 +671,7 @@ pub async fn apply(f: &Front, c: &Caller, p: w::RevertApplyParams) -> Result<w::
     let Some(_held) = reverts.hold(&plan.cwd) else {
         return Err(refused("busy", "a revert of this tree runs"));
     };
-    let acp_before = session::read_rows(&f.core.agents, Some(&plan.sid))
+    let acp_before = session::read_rows(f.agent_hub(), Some(&plan.sid))
         .await
         .into_iter()
         .next()
@@ -797,7 +797,7 @@ fn written_by(b2: &saman::Blocking, s: &Saved) -> Vec<(String, Left)> {
 }
 
 /// The streams' service of the revert.
-fn streams_of(f: &Front) -> villa::Result<std::sync::Arc<crate::streams::Service>> {
+fn streams_of(f: &dyn Host) -> villa::Result<std::sync::Arc<crate::streams::Service>> {
     crate::streams::service_of(f)
         .ok_or_else(|| villa::Error::unavailable("the streams are not started"))
 }
@@ -820,7 +820,7 @@ pub(crate) fn finals_of(left: Vec<(String, Left)>) -> Vec<(PathBuf, Option<Strin
 /// events, and each file the revert wrote put right where the stream differs (so the streams hold the files as the revert
 /// leaves them), after the files as they were are kept under `refs/drgnx/undone/<row id>`.  Run again after a restart it
 /// writes nothing twice.  The revert's record: the list index of its first take.
-async fn record_takes(f: &Front, s: &Saved) -> villa::Result<i64> {
+async fn record_takes(f: &dyn Host, s: &Saved) -> villa::Result<i64> {
     let svc = streams_of(f)?;
     let p = s.plan.clone();
     let (s2, key) = (s.clone(), format!("refs/drgnx/undone/{}", s.id));
@@ -867,10 +867,10 @@ fn goes(s: &Saved, path: &Path) -> Goes {
 }
 
 /// The steps after the target marked undone by OP, and the session's conclusions after it withdrawn.
-async fn graph(f: &Front, p: &Plan, op: i64) -> villa::Result<()> {
+async fn graph(f: &dyn Host, p: &Plan, op: i64) -> villa::Result<()> {
     let (sid, seq) = (p.sid.clone(), p.seq);
     let after = f
-        .writer
+        .writer()
         .db
         .read(move |c| starf::work::conclusions::after(c, &sid, seq))
         .await
@@ -881,7 +881,7 @@ async fn graph(f: &Front, p: &Plan, op: i64) -> villa::Result<()> {
         crate::clock::wall_secs(),
     );
     let why = format!("reverted: step {seq} of {key} went back");
-    f.writer
+    f.writer()
         .write(
             &starf::work::asks::hub(),
             "history/revert/apply",
@@ -906,16 +906,15 @@ async fn graph(f: &Front, p: &Plan, op: i64) -> villa::Result<()> {
 
 /// The session's jobs stopped: every one it runs or queued here or on a runner. The queued ones first: a running job
 /// that ends frees its slot, and the queue would start the next one before its turn to be stopped came.
-async fn stop_jobs(f: &Front, sid: &str) -> Result<(), String> {
+async fn stop_jobs(f: &dyn Host, sid: &str) -> Result<(), String> {
     let mut rows = f
-        .core
-        .exec
+        .jobs()
         .list(Some(sid), true)
         .await
         .map_err(|e| e.message)?;
     rows.sort_by_key(|r| r.status != runstav::methods::exec::ExecStatus::Queued);
     for row in rows {
-        if let Err(e) = f.core.exec.stop(&row.id).await {
+        if let Err(e) = f.jobs().stop(&row.id).await {
             tracing::warn!(
                 sid,
                 job = row.id,
@@ -930,7 +929,7 @@ async fn stop_jobs(f: &Front, sid: &str) -> Result<(), String> {
 /// S done step by step as the core says, from the start or (RESUME), after a restart, from its running row.  The row of
 /// the streams' store is the revert's one state: it begins here (what the user chose is kept on it), follows each step,
 /// holds the runners' patches that come back, and ends done when the core clears.
-async fn run(f: &Front, s: Saved, resume: bool) -> Result<w::Applied, Error> {
+async fn run(f: &dyn Host, s: Saved, resume: bool) -> Result<w::Applied, Error> {
     let svc = streams_of(f).map_err(|e| internal(e.to_string()))?;
     if !resume {
         let json = serde_json::to_string(&s).map_err(|e| internal(e.to_string()))?;
@@ -948,7 +947,7 @@ async fn run(f: &Front, s: Saved, resume: bool) -> Result<w::Applied, Error> {
 
 /// The core's steps of S, each told to the row as it is done.
 async fn steps(
-    f: &Front,
+    f: &dyn Host,
     svc: &crate::streams::Service,
     s: Saved,
     resume: bool,
@@ -1003,10 +1002,10 @@ async fn steps(
         let ev = match e {
             E::Refuse(r) => return Err(refused(r, &why)),
             E::Detach => {
-                if let Ok(sess) = f.core.agents.find_process(&p.sid) {
+                if let Ok(sess) = f.agent_hub().find_process(&p.sid) {
                     sess.detach();
                     annall::done(
-                        f.core.agents.cancel_after_tool(&p.sid, HoldSource::Revert),
+                        f.agent_hub().cancel_after_tool(&p.sid, HoldSource::Revert),
                         "revert",
                     );
                 }
@@ -1028,7 +1027,7 @@ async fn steps(
                         .map_err(|e| internal(e.to_string()))?;
                 let key = format!("session:{}", p.sid);
                 let last = f
-                    .writer
+                    .writer()
                     .db
                     .read(move |c| norn::read::steps::for_session(c, &key, 0))
                     .await
@@ -1082,7 +1081,7 @@ async fn steps(
                 }
             },
             E::Rewind => {
-                let acp = session::read_rows(&f.core.agents, Some(&p.sid))
+                let acp = session::read_rows(f.agent_hub(), Some(&p.sid))
                     .await
                     .into_iter()
                     .next()
@@ -1092,7 +1091,7 @@ async fn steps(
                     rewound = true;
                     V::Done(S::Conversation)
                 } else {
-                    match rewind::rewind_conversation(&f.core.agents, f, &target, s.message.clone())
+                    match rewind::rewind_conversation(f.agent_hub(), f, &target, s.message.clone())
                         .await
                     {
                         Ok(level) => {
@@ -1110,7 +1109,7 @@ async fn steps(
                 }
             }
             E::Reattach => {
-                if !rewound && let Ok(sess) = f.core.agents.find_process(&p.sid) {
+                if !rewound && let Ok(sess) = f.agent_hub().find_process(&p.sid) {
                     sess.reattach(None);
                 }
                 continue;
@@ -1176,7 +1175,7 @@ async fn steps(
                 continue;
             }
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         if let V::Done(at) = &ev
             && !goes_on(f, *at).await
         {
@@ -1209,7 +1208,7 @@ async fn steps(
 
 /// The manager P's session is a worker of, told what the user's revert did (a message from the hub, queued behind
 /// its turn when it is busy).  A manager that is not running is not told: the revert is in its worker's record.
-fn tell_manager(f: &Front, p: &Plan, out: &w::Applied) {
+fn tell_manager(f: &dyn Host, p: &Plan, out: &w::Applied) {
     let Some(m) = &p.manager else { return };
     let conversation = match &out.conversation {
         w::ConversationRestore::Restored => {
@@ -1227,7 +1226,7 @@ fn tell_manager(f: &Front, p: &Plan, out: &w::Applied) {
             .map(|c| format!(" The revert is commit {c}."))
             .unwrap_or_default()
     );
-    if let Err(e) = f.core.agents.prompt(m, text, fylgja::queue::Origin::Hub) {
+    if let Err(e) = f.agent_hub().prompt(m, text, fylgja::queue::Origin::Hub) {
         tracing::info!(
             manager = m,
             sid = p.sid,
@@ -1240,7 +1239,7 @@ fn tell_manager(f: &Front, p: &Plan, out: &w::Applied) {
 /// At start-up, before the sessions resume: every revert a restart found running in the streams' store finished from its
 /// row (the files by content, the takes, the steps and conclusions, the conversation unless it was rewound already, a
 /// commit only when one is left to make, then the row ended).
-pub(crate) async fn finish_pending(f: &Front) {
+pub async fn finish_pending(f: &dyn Host) {
     let Some(svc) = crate::streams::service_of(f) else {
         return;
     };
@@ -1250,15 +1249,10 @@ pub(crate) async fn finish_pending(f: &Front) {
             continue;
         };
         saved.id = id;
-        let _held = f.core.reverts.hold(&saved.plan.cwd);
+        let _held = f.reverts().hold(&saved.plan.cwd);
         match run(f, saved, true).await {
             Ok(a) => tracing::info!(op = a.op, sid = a.session, "a running revert finished"),
             Err(e) => tracing::warn!(id, "a running revert did not finish: {}", e.message),
         }
     }
 }
-
-#[cfg(test)]
-pub(crate) mod live;
-#[cfg(test)]
-mod tests;

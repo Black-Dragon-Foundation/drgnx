@@ -84,7 +84,7 @@ fn head_file(b: &saman::Blocking, root: &Path) -> Option<Vec<u8>> {
 
 /// The branch the folder's `HEAD` names (read through `eitri`: no link followed, no git run there); none for a detached
 /// head or a name that is not a plain branch name.
-pub(crate) fn head_branch(b: &saman::Blocking, root: &Path) -> Option<String> {
+pub fn head_branch(b: &saman::Blocking, root: &Path) -> Option<String> {
     let head = head_file(b, root)?;
     let name = String::from_utf8(head)
         .ok()?

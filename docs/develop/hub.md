@@ -6108,7 +6108,7 @@ through its source after `live`, a report-only item never ordered); `runners::qu
 commit, an entry and an end; a report makes no order); `runners::local::` [D] (light jobs only, the 2 GiB, the local pass never removing what is in use); `runner_cli::runner_disk_prints_classes_sizes_and_states`
 [D]; conformance `runners/disk-user-only` [B]; `fleet_drills::drill::fleet_guard_evicts_an_idle_mirror_on_order` [C].
 
-## Streams (`ratatoskr::streams`)
+## Streams (`laekr::streams`)
 
 The hub owns the machine's store of streams (`spor`, [Streams](streams.md)) through one service on one OS thread
 (`saman::owner`): nothing else opens `streams.db` or a segment file for writing. `streams::start` runs at hub start; it

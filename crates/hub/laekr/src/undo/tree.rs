@@ -3,8 +3,8 @@
 //! a checkpoint ([`fork_tree`]).  Every write into a tree goes through `eitri` (`timeline::snapshot::restore_into`),
 //! so no link is followed and a checkpoint never widens a sandbox.
 
-use crate::front::Front;
-use crate::timeline::snapshot;
+use crate::host::Host;
+use crate::snapshot;
 use dromi::launch::{self, NetCell, SandboxReq};
 use einherjar::rewind::Target;
 use einherjar::session::{internal, invalid};
@@ -23,7 +23,7 @@ const COMMIT_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) use las::restorable;
 
 /// The index a commit is built in, beside the worktree's own (`.git/drgnx-commit-index`).
-const COMMIT_INDEX: &str = "drgnx-commit-index";
+pub const COMMIT_INDEX: &str = "drgnx-commit-index";
 
 /// One git run of a commit: its arguments and whether it uses the commit's own index.
 struct Run {
@@ -193,26 +193,32 @@ async fn sandboxed_run(
 /// PATHS of CWD committed as one forward commit with SUBJECT ([`commit_runs`]): in a folder a sandboxed agent worked
 /// in, inside a sandbox of session SID's own shape ([`sandboxed_in`]), else with plain git.  The new commit is read
 /// from the ref files after it (`snapshot::head_of`; a sandboxed run has no stdout).  Nothing to commit is `Ok(None)`,
-/// so a retry after a crash is quiet; a failure is the error's text (the files stand).  In a linked worktree a
+/// so a retry after a crash is quiet; a failure's sentence is git's text (the files stand).  In a linked worktree a
 /// sandboxed commit cannot reach the common folder, and fails.
-pub(crate) async fn commit_in_sandbox(
-    front: &Front,
+pub async fn commit_in_sandbox(
+    front: &dyn Host,
     sid: &str,
     cwd: &Path,
     paths: &[PathBuf],
     subject: &str,
-) -> Result<Option<String>, String> {
+) -> villa::Result<Option<String>> {
     if paths.is_empty() {
         return Ok(None);
     }
-    let touched = front.core.runs.git().is_touched(cwd).await.unwrap_or(true);
+    let touched = front.runs().git().is_touched(cwd).await.unwrap_or(true);
     let sb = if touched {
-        Some(launch::detect().await.map_err(|r| r.message)?)
+        Some(
+            launch::detect()
+                .await
+                .map_err(|r| villa::Error::internal(r.message))?,
+        )
     } else {
         None
     };
-    let env = front.shell_env.paths_env();
-    commit_with(sb.as_ref().map(|s| (s, &env)), sid, cwd, paths, subject).await
+    let env = front.shell_env().paths_env();
+    commit_with(sb.as_ref().map(|s| (s, &env)), sid, cwd, paths, subject)
+        .await
+        .map_err(villa::Error::internal)
 }
 
 /// [`commit_in_sandbox`] in the sandbox SB with the hub's environment (none: plain git).
@@ -331,19 +337,19 @@ fn verifies(b: &saman::Blocking, repo: &Path, commit: &str) -> bool {
 /// recorded base (`worktree_base.base_commit`), with the checkpoint written over it (`snapshot::restore_into`: by
 /// mode, through `eitri`, never a protected path), then marked touched.  The repository is the worktree's recorded
 /// one, else the source's own folder when no sandboxed agent worked there.
-pub(crate) async fn fork_tree(
-    front: &Front,
+pub async fn fork_tree(
+    front: &dyn Host,
     source: &Target,
     new_sid: &str,
 ) -> Result<TaskTree, Error> {
-    let (_, cwd, _) = einherjar::rewind::source_of(&front.core.agents, front, &source.sid).await?;
+    let (_, cwd, _) = einherjar::rewind::source_of(front.agent_hub(), front, &source.sid).await?;
     let (key, seq, cw) = (
         format!("session:{}", source.sid),
         source.seq,
         cwd.to_string_lossy().into_owned(),
     );
     let (step, base_row) = front
-        .writer
+        .writer()
         .db
         .read(move |c| {
             let step = norn::read::steps::for_session(c, &key, seq - 1)?
@@ -362,11 +368,11 @@ pub(crate) async fn fork_tree(
         )
     })?;
     let root = front
-        .dirs
+        .dirs()
         .get()
         .map(|d| d.hub.join("checkpoints"))
         .ok_or_else(|| internal("the hub has no state folder"))?;
-    let git = front.core.runs.git();
+    let git = front.runs().git();
     let repo = match &base_row {
         Some(b) => PathBuf::from(&b.repo),
         None if !git.is_touched(&cwd).await.unwrap_or(true) => cwd.clone(),
@@ -467,9 +473,6 @@ pub(crate) async fn fork_tree(
     stages.at("the tree marked touched");
     Ok(tree)
 }
-
-#[cfg(test)]
-mod tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod sandboxed;

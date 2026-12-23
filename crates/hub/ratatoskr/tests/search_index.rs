@@ -1250,7 +1250,7 @@ fn lagged_feed_rediffs() {
             assert!(tree_rows(&p, &key).await.is_empty());
             edit(b, &trees[0], "core/f1.el", "missed-fn");
             let (tx, rx) = tokio::sync::broadcast::channel(256);
-            let version = |path: &str| ratatoskr::streams::tap::Touched {
+            let version = |path: &str| laekr::streams::tap::Touched {
                 worktree: key.clone(),
                 path: path.into(),
             };

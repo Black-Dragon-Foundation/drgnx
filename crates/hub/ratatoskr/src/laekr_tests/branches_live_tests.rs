@@ -3,13 +3,14 @@
 //! bus, never a time).  The history's times are the steps' own, read from the store, so where a record falls against
 //! a step is fixed, not raced.
 
-use super::*;
 use crate::agents::session::attach_tests::Fx;
-use crate::undo::revert::apply;
-use crate::undo::revert::live::{
+use crate::laekr_tests::revert_live_tests::{
     FIVE, Live, base_repo, git_on, head, prompted, row_acp, streams_on, turn, turn_end, user,
 };
+use laekr::undo::branches::*;
+use laekr::undo::revert::apply;
 use runstav::methods::agents::StartParams;
+use runstav::methods::history as w;
 use runstav::methods::history::RestoreLevel;
 use serde_json::json;
 use std::path::Path;
@@ -70,7 +71,7 @@ async fn steps(fx: &Fx, sid: &str) -> Vec<(i64, Option<String>, f64, Option<f64>
 /// The takes of the trunk of `branch` that session `sid` caused (not the undo's), as `(list index, step, writer name)`;
 /// none while the branch has no stream.
 async fn takes_of(fx: &Fx, branch: &str, sid: &str) -> Vec<(usize, Option<String>, String)> {
-    let svc = crate::streams::service_of(&fx.front).unwrap();
+    let svc = laekr::streams::service_of(&fx.front).unwrap();
     let (branch, sid) = (branch.to_owned(), sid.to_owned());
     svc.call(
         move |b, st| -> villa::Result<Vec<(usize, Option<String>, String)>> {
@@ -104,7 +105,7 @@ async fn takes_of(fx: &Fx, branch: &str, sid: &str) -> Vec<(usize, Option<String
 
 /// The text of `rel` in the trunk of `branch`.
 async fn stream_text(fx: &Fx, branch: &str, rel: &str) -> Option<String> {
-    let svc = crate::streams::service_of(&fx.front).unwrap();
+    let svc = laekr::streams::service_of(&fx.front).unwrap();
     let (branch, rel) = (branch.to_owned(), rel.to_owned());
     svc.call(move |b, st| -> villa::Result<Option<String>> {
         let s = st.trunk(&branch)?;
@@ -164,7 +165,7 @@ fn second_agent_runs_from_the_checkpoint() {
             Some(src_acp.as_str())
         );
         // the history of the fork: its branch has a stream of its own
-        let svc = crate::streams::service_of(&l.fx.front).unwrap();
+        let svc = laekr::streams::service_of(&l.fx.front).unwrap();
         let known = svc
             .call({
                 let branch = f.branch.clone();
@@ -447,7 +448,7 @@ fn take_writes_whole_hunks_into_the_worktree() {
         assert_eq!((r.written_total, r.skipped_total), (1, 0));
         assert_eq!(t.fx.read("b.txt").await, "one\nthree\n");
         // the take is one take of the user in the source's trunk, named by the branch it came from, at the record `r.op`
-        let svc = crate::streams::service_of(&t.fx.front).unwrap();
+        let svc = laekr::streams::service_of(&t.fx.front).unwrap();
         let (op, from) = (usize::try_from(r.op).unwrap(), t.f.branch.clone());
         let found = svc
             .call(move |b, st| -> villa::Result<bool> {
@@ -514,7 +515,7 @@ fn redo_puts_back_what_the_revert_undid() {
         assert!(r.commit.is_some() && head(l.wt()).await != head_was);
         // the redo is takes of the streams with the cause `redo:<row id>`, the first at the record `r.op`
         let key = a.undone.replace("refs/drgnx/undone/", "redo:");
-        let svc = crate::streams::service_of(&l.fx.front).unwrap();
+        let svc = laekr::streams::service_of(&l.fx.front).unwrap();
         let firsts = svc
             .call(move |b, st| -> villa::Result<Vec<usize>> {
                 let mut v = Vec::new();

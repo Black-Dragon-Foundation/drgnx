@@ -180,9 +180,11 @@ pub mod stalls;
 pub use kvedja::supervise;
 pub use stjorn::store;
 pub use stjorn::supervisor;
+#[cfg(test)]
+mod laekr_tests;
 pub mod term;
-pub mod timeline;
 pub use kvedja::update;
+pub use starf::timeline;
 pub mod version;
 pub mod work;
 pub mod workbench;

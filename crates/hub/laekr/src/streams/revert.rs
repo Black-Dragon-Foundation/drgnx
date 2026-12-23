@@ -126,7 +126,7 @@ pub(crate) async fn planned(svc: &Service, id: i64) -> Option<String> {
 
 /// The cards of session `sid` that no revert used end, with REASON: a newer preview of the session replaces them, and so
 /// does the session's end.  The ids of the cards that ended.
-pub(crate) async fn end_cards(svc: &Service, sid: &str, reason: &'static str) -> Vec<i64> {
+pub async fn end_cards(svc: &Service, sid: &str, reason: &'static str) -> Vec<i64> {
     let sid = sid.to_owned();
     match svc
         .call(move |_b, st| st.reverts_end_planned(&sid, reason))
@@ -150,7 +150,7 @@ pub(crate) fn end_cards_sync(b2: &saman::Blocking, svc: &Service, sid: &str, rea
 }
 
 /// One event of revert `id`: the row's one transition.
-pub(crate) async fn event(svc: &Service, id: i64, ev: RevertEvent) -> villa::Result<()> {
+pub async fn event(svc: &Service, id: i64, ev: RevertEvent) -> villa::Result<()> {
     svc.call(move |_b, st| st.revert_event(id, &ev).map(drop))
         .await?
 }
@@ -179,7 +179,7 @@ pub(crate) fn hold_patch(b2: &saman::Blocking, svc: &Service, sid: &str, job: &s
 }
 
 /// The reverts that run now: their id and what the user chose (what a restart finishes).
-pub(crate) async fn running(svc: &Service) -> Vec<(i64, String)> {
+pub async fn running(svc: &Service) -> Vec<(i64, String)> {
     match svc.call(|_b, st| st.reverts_running()).await {
         Ok(Ok(rows)) => rows.into_iter().map(|r| (r.id, r.plan)).collect(),
         _ => Vec::new(),
@@ -254,7 +254,7 @@ pub(crate) async fn put(
 /// The revert's takes for row `id`: events of the user's writer taking back the session's takes after `after`, then each
 /// of `finals` (a path and the text the files hold now, none where the file is gone) put right where the stream differs.
 /// Run again, it writes nothing it wrote before. The list index of the revert's first take: its record.
-pub(crate) async fn record(
+pub async fn record(
     svc: &Service,
     branch: &str,
     id: i64,

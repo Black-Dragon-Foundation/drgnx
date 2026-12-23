@@ -9,11 +9,11 @@ use spor::{Cause, Store};
 use super::edit::{Agent, agent_writer};
 
 /// The cause step of a returned patch's take.
-pub(crate) const STEP: &str = "returned";
+pub const STEP: &str = "returned";
 
 /// The files `writes` (path and new bytes; none: removed) of the checkout `root`, taken into the trunk of `branch` as one take.
 /// The text a file held on disk before is the base of a file the trunk lacks. The events the trunk took.
-pub(crate) fn record_returned(
+pub fn record_returned(
     b: &saman::Blocking,
     st: &mut Store,
     branch: &str,

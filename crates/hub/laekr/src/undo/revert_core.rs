@@ -16,7 +16,7 @@ use std::path::PathBuf;
 /// The revert's steps, in order, after the shell's check (the preview loaded and its frontier compared; a blocked
 /// revert is refused before `Begin`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum RevertStep {
+pub enum RevertStep {
     /// The session is detached and its jobs stopped.
     Quiet,
     /// The settler is flushed and the tree rescanned: a new record since the preview is `stale`.

@@ -22,7 +22,7 @@ use super::views::spans_of;
 
 /// One file changed, with the lines added and removed.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Edit {
+pub struct Edit {
     pub path: String,
     pub plus: u32,
     pub minus: u32,
@@ -56,11 +56,7 @@ pub(crate) fn streams_of(st: &mut Store, branch: &str) -> villa::Result<Vec<Stre
 }
 
 /// The paths of every file the streams of `branch` hold.
-pub(crate) fn paths_of(
-    b: &saman::Blocking,
-    st: &mut Store,
-    branch: &str,
-) -> villa::Result<Vec<String>> {
+pub fn paths_of(b: &saman::Blocking, st: &mut Store, branch: &str) -> villa::Result<Vec<String>> {
     let mut out = std::collections::BTreeSet::new();
     for s in streams_of(st, branch)? {
         for p in st.paths(b, s)?.into_keys() {
@@ -105,7 +101,7 @@ fn own_texts(
 }
 
 /// Session `sid`'s own files in `branch`, with their line counts; `in_base` says whether the base commit holds a path.
-pub(crate) fn own_edits(
+pub fn own_edits(
     b: &saman::Blocking,
     st: &mut Store,
     branch: &str,
@@ -138,7 +134,7 @@ fn unified(rel: &str, old: &str, new: &str) -> String {
 
 /// `rel`'s change by session `sid`'s own takes in `branch` as a unified diff (`diff --git a/REL b/REL`); empty when they
 /// changed nothing there.
-pub(crate) fn own_diff(
+pub fn own_diff(
     b: &saman::Blocking,
     st: &mut Store,
     branch: &str,
@@ -152,7 +148,7 @@ pub(crate) fn own_diff(
 }
 
 /// The files of `branch` against the base commit's text (`base_text`), whoever wrote them.
-pub(crate) fn branch_edits(
+pub fn branch_edits(
     b2: &saman::Blocking,
     st: &mut Store,
     branch: &str,
@@ -191,7 +187,7 @@ pub(crate) fn branch_edits(
 
 /// `rel` as session `sid` had it after its newest take at or before step `seq`, with that step (0: before its first take,
 /// the base commit's file `base`). None when neither the streams nor the base hold it.
-pub(crate) fn file_at(
+pub fn file_at(
     b2: &saman::Blocking,
     st: &mut Store,
     branch: &str,
@@ -230,12 +226,7 @@ pub(crate) fn file_at(
 
 /// Whether `branch`'s streams hold text that is not session `sid`'s: the user's typing, another session's writes, never the
 /// disk's text before the session's first write.
-pub(crate) fn shared(
-    b: &saman::Blocking,
-    st: &mut Store,
-    branch: &str,
-    sid: &str,
-) -> villa::Result<bool> {
+pub fn shared(b: &saman::Blocking, st: &mut Store, branch: &str, sid: &str) -> villa::Result<bool> {
     for s in streams_of(st, branch)? {
         for t in st.takes(b, s)? {
             if t.cause.session.as_deref() == Some(sid) {
@@ -255,7 +246,7 @@ pub(crate) fn shared(
 
 /// The newest take (its list index) of session `sid` among the chars of `rel` in `branch`'s streams: the record that wrote
 /// the file last, for the comment steer. None when the session wrote none of its text.
-pub(crate) fn newest_write(
+pub fn newest_write(
     b: &saman::Blocking,
     st: &mut Store,
     branch: &str,
@@ -279,11 +270,11 @@ pub(crate) fn newest_write(
 
 /// What an editor shows of one file: the trunk's text of it (the editor's journal is taken into the trunk, so unsaved typing
 /// is in it), the trunk's version (its list length: it grows with each take) and the lines each author wrote.
-pub(crate) struct Buffer {
+pub struct Buffer {
     pub text: String,
     pub version: u64,
     /// Author keys (`user`, `agent:<session>`, `external:<source>`) and the lines each wrote, sorted by key.
-    pub by: crate::editor::ranges::LinesBy,
+    pub by: crate::ranges::LinesBy,
 }
 
 /// The author key of a span's author, as the gutter names it.
@@ -297,7 +288,7 @@ fn author_key(author: Option<&serde_json::Value>) -> String {
 }
 
 /// The trunk of `branch`'s `rel` as an editor's buffer; none when the trunk has no such file.
-pub(crate) fn buffer_of(
+pub fn buffer_of(
     b2: &saman::Blocking,
     st: &mut Store,
     branch: &str,
@@ -320,7 +311,7 @@ pub(crate) fn buffer_of(
             Some((a..b, author_key(sp.author.as_ref())))
         })
         .collect();
-    let kept = crate::editor::ranges::AgentRanges::rebuild(&text, &blame);
+    let kept = crate::ranges::AgentRanges::rebuild(&text, &blame);
     let by = kept
         .authors()
         .into_iter()

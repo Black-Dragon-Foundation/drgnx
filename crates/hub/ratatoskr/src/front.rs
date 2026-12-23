@@ -113,8 +113,8 @@ pub struct Front {
     pub core: crate::agent_core::Core,
     /// The change bus and the connections' subscriptions to it ([`crate::bus`]).
     pub bus: crate::bus::Hub,
-    /// The streams' service, once the hub has started it ([`crate::streams`]).
-    pub streams: crate::streams::Hub,
+    /// The streams' service, once the hub has started it ([`laekr::streams`]).
+    pub streams: laekr::streams::Hub,
     /// What every browser session's web proxy treats as the host itself: the host's addresses and the hub's own
     /// loopback ports ([`crate::browser::nevers`]), kept live once the hub starts its watches.
     pub browser_nevers: crate::browser::nevers::Nevers,
@@ -287,7 +287,7 @@ impl Front {
                 ..Default::default()
             },
             bus,
-            streams: crate::streams::Hub::default(),
+            streams: laekr::streams::Hub::default(),
             browser_nevers: crate::browser::nevers::Nevers::default(),
             tools,
             tool_hub,
@@ -1227,26 +1227,26 @@ impl Front {
                 )
             }
             // the git commands of source control (git_actions)
-            Params::GitStage(p) => arm!(crate::git_actions::stage(p).await.map(|b| json!(b))),
-            Params::GitUnstage(p) => arm!(crate::git_actions::unstage(p).await.map(|b| json!(b))),
-            Params::GitDiscard(p) => arm!(crate::git_actions::discard(p).await.map(|b| json!(b))),
-            Params::GitCommit(p) => arm!(crate::git_actions::commit(p).await.map(|r| json!(r))),
+            Params::GitStage(p) => arm!(laekr::git_actions::stage(p).await.map(|b| json!(b))),
+            Params::GitUnstage(p) => arm!(laekr::git_actions::unstage(p).await.map(|b| json!(b))),
+            Params::GitDiscard(p) => arm!(laekr::git_actions::discard(p).await.map(|b| json!(b))),
+            Params::GitCommit(p) => arm!(laekr::git_actions::commit(p).await.map(|r| json!(r))),
             Params::GitUndoCommit(p) => {
-                arm!(crate::git_actions::undo_commit(p).await.map(|b| json!(b)))
+                arm!(laekr::git_actions::undo_commit(p).await.map(|b| json!(b)))
             }
             Params::GitRemote(p) => {
                 arm!(
-                    crate::git_actions::remote(self, &caller, p)
+                    laekr::git_actions::remote(self, &caller, p)
                         .await
                         .map(|r| json!(r))
                 )
             }
-            Params::GitRemoteStop(p) => crate::git_actions::remote_stop(self, p).map(|b| json!(b)),
-            Params::GitBranches(p) => arm!(crate::git_actions::branches(p).await.map(|r| json!(r))),
-            Params::GitCheckout(p) => arm!(crate::git_actions::checkout(p).await.map(|b| json!(b))),
-            Params::GitStash(p) => arm!(crate::git_actions::stash(p).await.map(|b| json!(b))),
+            Params::GitRemoteStop(p) => laekr::git_actions::remote_stop(self, p).map(|b| json!(b)),
+            Params::GitBranches(p) => arm!(laekr::git_actions::branches(p).await.map(|r| json!(r))),
+            Params::GitCheckout(p) => arm!(laekr::git_actions::checkout(p).await.map(|b| json!(b))),
+            Params::GitStash(p) => arm!(laekr::git_actions::stash(p).await.map(|b| json!(b))),
             Params::GitDeleteBranch(p) => {
-                arm!(crate::git_actions::delete_branch(p).await.map(|b| json!(b)))
+                arm!(laekr::git_actions::delete_branch(p).await.map(|b| json!(b)))
             }
             // the agent core's (`agents/*`, `job/*`, `exec/*`, …)
             p @ (Params::AgentsList(_)

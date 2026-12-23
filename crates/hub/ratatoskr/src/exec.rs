@@ -93,19 +93,19 @@ impl ReturnedHistory for Histories {
         _at: f64,
     ) -> Result<(), String> {
         // a tree the streams do not follow has nothing to record
-        let Some(svc) = self.front().and_then(|f| crate::streams::service_of(&f)) else {
+        let Some(svc) = self.front().and_then(|f| laekr::streams::service_of(&f)) else {
             return Ok(());
         };
         let Some(branch) = svc
             .opened_branch(tree)
-            .or_else(|| crate::streams::sessions::head_branch(b, tree))
+            .or_else(|| laekr::streams::sessions::head_branch(b, tree))
         else {
             return Ok(());
         };
         let (root, writes) = (tree.to_path_buf(), writes.to_vec());
         let (session, runner) = (session.map(str::to_owned), runner.to_owned());
         svc.call_sync(b, move |b, st| {
-            crate::streams::returned::record_returned(
+            laekr::streams::returned::record_returned(
                 b,
                 st,
                 &branch,
@@ -122,7 +122,7 @@ impl ReturnedHistory for Histories {
 
     fn patch_returned(&self, b: &saman::Blocking, sid: &str, job: &str) -> bool {
         self.front()
-            .is_some_and(|f| crate::undo::revert::patch_returned(b, &f, sid, job))
+            .is_some_and(|f| laekr::undo::revert::patch_returned(b, &f, sid, job))
     }
 }
 

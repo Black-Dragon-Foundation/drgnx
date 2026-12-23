@@ -9,10 +9,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use hattr::host::Base as _;
 use hrafn::WatchEvent;
 
-use crate::front::Front;
+use crate::host::Host;
 
 /// The projects whose events reach the overlays, and the trees the watchers serve: each once.
 #[derive(Default)]
@@ -50,8 +49,7 @@ pub fn touched(ev: &WatchEvent) -> Option<Touched> {
 /// The watcher of the project the git worktree ROOT belongs to serves ROOT (a session starts there): its file events reach
 /// the project's overlays as hints, and the merge queue's ref watcher and the integration branches' refs are watched.
 /// None for a folder that is no git worktree, or one a sandboxed agent touched (plain git never runs there).
-pub(crate) async fn watch_folder(f: &Front, root: &Path) {
-    use stjorn::host::Host as _;
+pub async fn watch_folder(f: &dyn Host, root: &Path) {
     let r = root.to_path_buf();
     let dirs = crate::clock::blocking(move |b| stofn::gitdirs::git_dirs(b, &r))
         .await
@@ -63,7 +61,7 @@ pub(crate) async fn watch_folder(f: &Front, root: &Path) {
     // the ledger read waits on work.db's read lock (std, held by others for a while): it runs on a blocking thread, never
     // on a worker (a worker held there stalls the runtime's tasks: `timeline/cap-prunes-finished-first`)
     let (git, handle, r) = (
-        f.core.runs.git(),
+        f.runs().git(),
         tokio::runtime::Handle::current(),
         root.to_path_buf(),
     );
@@ -76,11 +74,11 @@ pub(crate) async fn watch_folder(f: &Front, root: &Path) {
         return;
     }
     let key = muninn::search::key::worktree_key(root, &git_dir);
-    if !saman::lock(&f.core.taps.trees).insert(key.clone()) {
+    if !saman::lock(&f.taps().trees).insert(key.clone()) {
         return;
     }
-    let Ok(project) = f.search.project(f, root).await else {
-        saman::lock(&f.core.taps.trees).remove(&key);
+    let Ok(project) = f.index_project(root).await else {
+        saman::lock(&f.taps().trees).remove(&key);
         return;
     };
     // the tree's key among the project's watcher: main is `MAIN_TREE`, a worktree joins the one watcher under its key
@@ -105,14 +103,14 @@ pub(crate) async fn watch_folder(f: &Front, root: &Path) {
     .await
     .unwrap_or(false);
     if !added {
-        saman::lock(&f.core.taps.trees).remove(&key);
+        saman::lock(&f.taps().trees).remove(&key);
         return;
     }
-    if !saman::lock(&f.core.taps.projects).insert(project.base_root().to_path_buf()) {
+    if !saman::lock(&f.taps().projects).insert(project.base_root().to_path_buf()) {
         return;
     }
     // the merge queue's ref watcher reads the same watcher's git events (once per repository)
-    f.ref_watches.watch(
+    f.ref_watches().watch(
         project.base_root().to_path_buf(),
         project.tap(),
         f.tools().db().clone(),
@@ -151,7 +149,7 @@ pub(crate) async fn watch_folder(f: &Front, root: &Path) {
         Ok(thread) => project.own_thread(thread),
         Err(e) => {
             tracing::warn!("search: {} runs unwatched: {e}", root.display());
-            saman::lock(&f.core.taps.projects).remove(project.base_root());
+            saman::lock(&f.taps().projects).remove(project.base_root());
         }
     }
 }

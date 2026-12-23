@@ -10,8 +10,8 @@
 
 use super::Left;
 use super::revert::{self, Merge, refused, user_only};
-use crate::front::Front;
-use crate::timeline::snapshot;
+use crate::host::Host;
+use crate::snapshot;
 use einherjar::rewind::{self, Target};
 use einherjar::session::{self, internal, invalid};
 use fylgja::queue::Origin;
@@ -22,8 +22,8 @@ use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use stofn::caller::Caller;
 
-fn hub_dir(f: &Front) -> Result<PathBuf, Error> {
-    f.dirs
+fn hub_dir(f: &dyn Host) -> Result<PathBuf, Error> {
+    f.dirs()
         .get()
         .map(|d| d.hub.clone())
         .ok_or_else(|| internal("the hub has no state folder"))
@@ -39,7 +39,7 @@ fn store(e: villa::Error) -> Error {
 }
 
 /// The streams service, or the wire's error while it is not started.
-fn streams(f: &Front) -> Result<std::sync::Arc<crate::streams::Service>, Error> {
+fn streams(f: &dyn Host) -> Result<std::sync::Arc<crate::streams::Service>, Error> {
     crate::streams::service_of(f).ok_or_else(|| internal("the streams are not started"))
 }
 
@@ -52,9 +52,9 @@ async fn blocking<R: Send + 'static>(
         .map_err(|e| internal(e.to_string()))?
 }
 
-async fn step_of(f: &Front, t: &Target) -> Result<norn::read::steps::Step, Error> {
+async fn step_of(f: &dyn Host, t: &Target) -> Result<norn::read::steps::Step, Error> {
     let (key, seq) = (format!("session:{}", t.sid), t.seq);
-    f.writer
+    f.writer()
         .db
         .read(move |c| {
             Ok(norn::read::steps::for_session(c, &key, seq - 1)?
@@ -68,18 +68,18 @@ async fn step_of(f: &Front, t: &Target) -> Result<norn::read::steps::Step, Error
 
 /// The trusted repository a fork of session SID's work was made in, as `tree::fork_tree` chose it: the worktree's
 /// recorded repository, else the source's own folder when no sandboxed agent worked there.
-async fn source_repo(f: &Front, sid: &str) -> Option<PathBuf> {
-    let (_, cwd, _) = rewind::source_of(&f.core.agents, f, sid).await.ok()?;
+async fn source_repo(f: &dyn Host, sid: &str) -> Option<PathBuf> {
+    let (_, cwd, _) = rewind::source_of(f.agent_hub(), f, sid).await.ok()?;
     let cw = cwd.to_string_lossy().into_owned();
     let base = f
-        .writer
+        .writer()
         .db
         .read(move |c| norn::read::work::base(c, &cw))
         .await
         .ok()?;
     match base {
         Some(b) => Some(PathBuf::from(b.repo)),
-        None if !f.core.runs.git().is_touched(&cwd).await.unwrap_or(true) => Some(cwd),
+        None if !f.runs().git().is_touched(&cwd).await.unwrap_or(true) => Some(cwd),
         None => None,
     }
 }
@@ -126,7 +126,7 @@ async fn remove_tree(repo: Option<PathBuf>, path: &Path) {
 /// The fork's history: its checkout opened on its branch NEW_BRANCH (so its session's writes land in the branch's trunk), and
 /// the trunk started from the source SRC's texts as they were at the cut of the step of target T. The source's branch.
 async fn branch_fork(
-    f: &Front,
+    f: &dyn Host,
     t: &Target,
     src: &Path,
     dst: &Path,
@@ -150,7 +150,7 @@ async fn branch_fork(
 
 /// `history/fork`: the tree, the branch and the conversation, in that order; a conversation that cannot start takes
 /// the tree away again and freezes the branch.
-pub async fn fork(f: &Front, c: &Caller, p: w::ForkParams) -> Result<w::Forked, Error> {
+pub async fn fork(f: &dyn Host, c: &Caller, p: w::ForkParams) -> Result<w::Forked, Error> {
     user_only(c)?;
     if p.message.trim().is_empty() {
         return Err(invalid(
@@ -164,7 +164,7 @@ pub async fn fork(f: &Front, c: &Caller, p: w::ForkParams) -> Result<w::Forked, 
     };
     let sid = session::new_sid()?;
     let stages = eykt::stages::Stages::new("history/fork", sid.as_str());
-    let (_, src_cwd, _) = rewind::source_of(&f.core.agents, f, &t.sid).await?;
+    let (_, src_cwd, _) = rewind::source_of(f.agent_hub(), f, &t.sid).await?;
     stages.at("the source");
     step_of(f, &t).await?;
     stages.at("the step");
@@ -181,14 +181,13 @@ pub async fn fork(f: &Front, c: &Caller, p: w::ForkParams) -> Result<w::Forked, 
     stages.at("the branch");
     // a worker's fork works in its own tree as its source did; a chat's stays a chat (its project read-only)
     let role = f
-        .core
-        .agents
+        .agent_hub()
         .find_process(&t.sid)
         .ok()
         .map(|s| s.role())
         .filter(|r| *r == runstav::methods::matrix::Role::Worker);
     let started = rewind::fork_conversation(
-        &f.core.agents,
+        f.agent_hub(),
         f,
         c,
         &t,
@@ -216,9 +215,9 @@ pub async fn fork(f: &Front, c: &Caller, p: w::ForkParams) -> Result<w::Forked, 
 }
 
 /// The session SID was forked from: none when it is no fork.
-async fn forked_from(f: &Front, sid: &str) -> Result<Option<String>, Error> {
+async fn forked_from(f: &dyn Host, sid: &str) -> Result<Option<String>, Error> {
     let key = format!("session:{sid}");
-    f.writer
+    f.writer()
         .db
         .read(move |c| {
             Ok(c.query_row(
@@ -236,17 +235,17 @@ async fn forked_from(f: &Front, sid: &str) -> Result<Option<String>, Error> {
 
 /// `history/fork/drop`: the fork's agent stopped, its tree removed (only a tree the hub made for this fork).  Its git branch
 /// stays, and so does its stream, which compare reads.
-pub async fn drop_fork(f: &Front, c: &Caller, p: w::ForkDropParams) -> Result<w::Done, Error> {
+pub async fn drop_fork(f: &dyn Host, c: &Caller, p: w::ForkDropParams) -> Result<w::Done, Error> {
     user_only(c)?;
     let id = p.id.trim_start_matches("session:").to_owned();
     let Some(source) = forked_from(f, &id).await? else {
         return Err(invalid("id", format!("session {id} is no fork")));
     };
-    let (_, cwd, _) = rewind::source_of(&f.core.agents, f, &id).await?;
+    let (_, cwd, _) = rewind::source_of(f.agent_hub(), f, &id).await?;
     let sid8: String = id.chars().take(8).collect();
     let ours = cwd.to_string_lossy().contains(&format!("fork-{sid8}"));
-    if f.core.agents.find_process(&id).is_ok()
-        && let Err(e) = f.core.agents.kill(&id).await
+    if f.agent_hub().find_process(&id).is_ok()
+        && let Err(e) = f.agent_hub().kill(&id).await
     {
         tracing::warn!(sid = id, "the fork's agent is not stopped: {}", e.message);
     }
@@ -258,7 +257,7 @@ pub async fn drop_fork(f: &Front, c: &Caller, p: w::ForkDropParams) -> Result<w:
 }
 
 /// `history/compare`: in whichever project's history holds both branches.
-pub async fn compare(f: &Front, c: &Caller, p: w::CompareParams) -> Result<w::Compared, Error> {
+pub async fn compare(f: &dyn Host, c: &Caller, p: w::CompareParams) -> Result<w::Compared, Error> {
     user_only(c)?;
     let scope = format!("history/compare|{}|{}", p.a, p.b);
     let page = runstav::page::Page::resolve(
@@ -312,7 +311,7 @@ pub(super) fn perm_bits(mode: rustix::fs::RawMode) -> u32 {
 }
 
 /// `history/take`.
-pub async fn take(f: &Front, c: &Caller, p: w::TakeParams) -> Result<w::Taken, Error> {
+pub async fn take(f: &dyn Host, c: &Caller, p: w::TakeParams) -> Result<w::Taken, Error> {
     user_only(c)?;
     if p.hunks.is_empty() {
         return Err(invalid("hunks", "nothing to take"));
@@ -331,7 +330,7 @@ pub async fn take(f: &Front, c: &Caller, p: w::TakeParams) -> Result<w::Taken, E
         .branch_at(&root)
         .await
         .ok_or_else(|| invalid("worktree", format!("{} follows no branch", p.worktree)))?;
-    let Some(_held) = f.core.reverts.hold(&root) else {
+    let Some(_held) = f.reverts().hold(&root) else {
         return Err(refused(
             "busy",
             "a revert, a redo or a take of this tree runs",
@@ -439,11 +438,11 @@ fn redo_plan(
 
 /// `history/redo`: a revert's files put back, one `redo` record naming it, one forward commit, and the agent told by
 /// a message (its conversation is not restored).
-pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, Error> {
+pub async fn redo(f: &dyn Host, c: &Caller, p: w::RedoParams) -> Result<w::Redone, Error> {
     user_only(c)?;
     let sid = p.session.trim_start_matches("session:").to_owned();
     let hubdir = hub_dir(f)?;
-    let (_, cwd, _) = rewind::source_of(&f.core.agents, f, &sid).await?;
+    let (_, cwd, _) = rewind::source_of(f.agent_hub(), f, &sid).await?;
     let svc =
         crate::streams::service_of(f).ok_or_else(|| internal("the streams are not started"))?;
     let op = p.op;
@@ -454,7 +453,7 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
         .map_err(|e| invalid("op", format!("revert {op} names no step: {e}")))?
         .plan
         .seq;
-    let Some(_held) = f.core.reverts.hold(&cwd) else {
+    let Some(_held) = f.reverts().hold(&cwd) else {
         return Err(refused(
             "busy",
             "a revert, a redo or a take of this tree runs",
@@ -579,7 +578,7 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
 
 /// The session's agent told what the user's redo did (a message from the hub, queued behind its turn when it is
 /// busy); a session not running is not told: the redo is in its record.
-fn tell_agent(f: &Front, sid: &str, seq: i64, out: &w::Redone) {
+fn tell_agent(f: &dyn Host, sid: &str, seq: i64, out: &w::Redone) {
     if out.written.is_empty() {
         return;
     }
@@ -604,10 +603,7 @@ fn tell_agent(f: &Front, sid: &str, seq: i64, out: &w::Redone) {
             .map(|c| format!(" The redo is commit {c}."))
             .unwrap_or_default()
     );
-    if let Err(e) = f.core.agents.prompt(sid, text, Origin::Hub) {
+    if let Err(e) = f.agent_hub().prompt(sid, text, Origin::Hub) {
         tracing::info!(sid, "the agent is not told of the redo: {}", e.message);
     }
 }
-
-#[cfg(test)]
-mod live;

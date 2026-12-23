@@ -273,7 +273,7 @@ fn shared_means_text_that_is_not_the_sessions() {
 /// text, the agent's lines are the agent's (a line the user typed on too is the user's), and a file the trunk lacks is none.
 #[test]
 fn a_buffer_is_the_trunks_text_and_authors() {
-    use crate::editor::project::LineRange;
+    use crate::project::LineRange;
     run(async {
         let f = fx(&[("a.txt", "one\ntwo\n")]).await;
         f.write("a.txt", "one\ntwo\nthree\n", "1").await;
