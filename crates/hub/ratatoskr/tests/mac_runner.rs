@@ -771,7 +771,8 @@ mod rows {
     }
 
     /// [C] The real path: a job that runs on this Mac outlives its hub. The hub ends and a new one starts over the same
-    /// state; the same `jobs check` waits for the same job, which passes with what it printed after the restart.
+    /// state, and the job of the first one runs to its end under the second: its log, followed there, ends with what it
+    /// printed after the restart.
     #[test]
     #[ignore = "macos-runner"]
     fn a_job_on_this_mac_outlives_a_restart_of_the_hub() {
@@ -805,11 +806,10 @@ mod rows {
             hub.wait_ready(b, &root.socket(b));
             at("a new hub is ready");
             let mac = OnMac { root, hub };
-            let (rc, text) = mac.check(b, &wt, "wait", "wait");
-            at("the check ended");
+            let (rc, text) = mac.cli(b, &wt, &["jobs", "log", &id, "-f"]);
+            at("the log ended");
             assert_eq!(rc, 0, "{text}");
             assert!(text.contains("survived"), "{text}");
-            assert!(text.contains(&id), "another job answered, not {id}: {text}");
             mac.hub.end(b);
         })
         .unwrap();
