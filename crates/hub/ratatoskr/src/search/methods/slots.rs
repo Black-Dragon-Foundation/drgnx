@@ -14,6 +14,9 @@ pub(super) struct Slot<T> {
     /// Counts the turns asked for, so a test can wait for a call to come to its turn.
     #[cfg(test)]
     pub(super) asked: tokio::sync::watch::Sender<u64>,
+    /// What the turns said that they do ([`Slot::doing`]), in order.
+    #[cfg(test)]
+    pub(super) said: Mutex<Vec<&'static str>>,
 }
 
 impl<T: Send + 'static> Slot<T> {
@@ -38,6 +41,14 @@ impl<T: Send + 'static> Slot<T> {
                 out
             })
             .await
+    }
+
+    /// The turn that runs now does WORK, which can take long ("the project opens"): a call that waits for it can say so.
+    /// Only for the code of a turn.
+    pub(super) fn doing(&self, work: &'static str) {
+        #[cfg(test)]
+        saman::lock(&self.said).push(work);
+        let _work = work;
     }
 
     /// F on the state, when no turn works on it now (none while one runs: its state is out of the slot).
@@ -74,6 +85,8 @@ impl<T: Send + 'static> Slots<T> {
                     turns,
                     #[cfg(test)]
                     asked: tokio::sync::watch::Sender::new(0),
+                    #[cfg(test)]
+                    said: Mutex::new(Vec::new()),
                 })
             })
             .clone()

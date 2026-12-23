@@ -170,11 +170,15 @@ mod tests {
     use super::super::engine::tests::{repo, rig};
     use super::super::slots::Slot;
     use super::super::{Open, close_all};
+    use crate::conn::Outbox;
     use crate::front::Front;
+    use crate::hello::{Session, Socket};
     use crate::search::manage::{META_STATE, PauseWhy, RootState};
     use crate::search::project::Project;
     use runstav::methods::search as w;
+    use runstav::registry::Class;
     use runstav::types::AbsPath;
+    use runstav::wire::Error;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Duration;
@@ -233,11 +237,20 @@ mod tests {
 
     impl HeldTurn {
         async fn of(slot: &Arc<Slot<Open>>) -> HeldTurn {
+            HeldTurn::doing(slot, None).await
+        }
+
+        /// One that says that it does WORK.
+        async fn doing(slot: &Arc<Slot<Open>>, work: Option<&'static str>) -> HeldTurn {
             let (release, released) = oneshot::channel::<()>();
             let (running, runs) = oneshot::channel::<()>();
             let slot = slot.clone();
             let ended = saman::spawn("test-hold-turn", async move {
+                let held = slot.clone();
                 slot.turn(move |open| async move {
+                    if let Some(work) = work {
+                        held.doing(work);
+                    }
                     saman::delivered(running.send(()), "the test's start");
                     released.await.unwrap();
                     (open, ())
@@ -255,6 +268,134 @@ mod tests {
             self.release.send(()).unwrap();
             self.ended.await.unwrap().unwrap();
         }
+    }
+
+    /// A connection of the user that hears the hub's events.
+    async fn listener(front: &Arc<Front>) -> Arc<Outbox> {
+        let mut s = Session::new(front.next_conn(), Socket::Main);
+        s.class = Class::User;
+        let out = Arc::new(Outbox::new(s.conn));
+        front
+            .line(&mut s, &out, r#"{"id":1,"method":"subscribe"}"#)
+            .await;
+        out.take_lines();
+        out
+    }
+
+    /// The texts of the notices about a wait for an index that OUT got since the last look.
+    fn waits(out: &Outbox) -> Vec<String> {
+        out.take_lines()
+            .iter()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .filter(|l| l["event"] == "notice")
+            .filter(|l| {
+                l["data"]["key"]
+                    .as_str()
+                    .is_some_and(|k| k.starts_with("index-wait:"))
+            })
+            .map(|l| l["data"]["text"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// The texts of the notices of CALL, which waits for a turn that the test holds, as soon as there is one.
+    async fn said_during(
+        out: &Outbox,
+        call: &mut (impl Future<Output = Result<w::ManageAnswer, Error>> + Unpin),
+    ) -> Vec<String> {
+        let said = async {
+            loop {
+                let said = waits(out);
+                if !said.is_empty() {
+                    return said;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        stund::timeout(BOUND, async {
+            tokio::select! {
+                answer = call => panic!("an answer before the turn ended: {answer:?}"),
+                said = said => said,
+            }
+        })
+        .await
+        .expect("a call that waits says so")
+    }
+
+    /// A stop that waits for the open of its root says it while it waits, once, with the root and what it waits for. One
+    /// that need not wait says nothing.
+    #[test]
+    fn a_stop_that_waits_says_for_what_once() {
+        with_roots(1, async |front, roots| {
+            let p = opened(front, &roots[0]).await;
+            let out = listener(front).await;
+            let slot = front.search.projects.slot(p.id());
+            let held = HeldTurn::doing(&slot, Some("the project opens")).await;
+            let mut stop = Box::pin(front.search.manage(front, "stop", one_root(&roots[0])));
+            let said = said_during(&out, &mut stop).await;
+            held.release().await;
+            stund::timeout(BOUND, stop)
+                .await
+                .expect("the stop ends")
+                .unwrap();
+            assert_eq!(said.len(), 1, "{said:?}");
+            let root = roots[0].display().to_string();
+            assert!(said[0].contains(&root), "{root} is not named: {said:?}");
+            assert!(said[0].contains("stop"), "the call: {said:?}");
+            assert!(said[0].contains("the project opens"), "why: {said:?}");
+            assert_eq!(waits(&out), [""; 0], "said again");
+            front
+                .search
+                .manage(front, "resume", one_root(&roots[0]))
+                .await
+                .unwrap();
+            assert_eq!(waits(&out), [""; 0], "a call that need not wait");
+        });
+    }
+
+    /// Of every root, only the one whose turn runs is named; a turn that did not say what it does is a call on the project.
+    #[test]
+    fn a_stop_of_every_root_names_only_the_root_it_waits_for() {
+        with_roots(2, async |front, roots| {
+            let busy = opened(front, &roots[0]).await;
+            let free = opened(front, &roots[1]).await;
+            let out = listener(front).await;
+            let held = HeldTurn::of(&front.search.projects.slot(busy.id())).await;
+            let mut stop = Box::pin(front.search.manage(front, "stop", every_root()));
+            let mut said = said_during(&out, &mut stop).await;
+            held.release().await;
+            stund::timeout(BOUND, stop)
+                .await
+                .expect("the stop ends")
+                .unwrap();
+            said.extend(waits(&out));
+            assert_eq!(said.len(), 1, "{said:?}");
+            let root = busy.root().display().to_string();
+            assert!(said[0].contains(&root), "{root} is not named: {said:?}");
+            assert!(said[0].contains("another call"), "why: {said:?}");
+            let root = free.root().display().to_string();
+            assert!(!said[0].contains(&root), "{root} is named: {said:?}");
+        });
+    }
+
+    /// The two long turns say what they do: the open, and the delete. A call on an open project says nothing.
+    #[test]
+    fn an_open_and_a_delete_say_what_they_do() {
+        with_roots(1, async |front, roots| {
+            let p = opened(front, &roots[0]).await;
+            let slot = front.search.projects.slot(p.id());
+            front.search.project(front, &roots[0]).await.unwrap();
+            assert_eq!(*saman::lock(&slot.said), ["the project opens"]);
+            drop(p);
+            let delete = w::DeleteParams {
+                root: AbsPath::new(roots[0].to_string_lossy().into_owned()).unwrap(),
+                confirm: true,
+            };
+            front.search.delete(front, delete).await.unwrap();
+            assert_eq!(
+                *saman::lock(&slot.said),
+                ["the project opens", "the index is deleted"]
+            );
+        });
     }
 
     /// `ok` to a stop of every root means that each root is stopped, also one whose turn runs at the time of the call: its
