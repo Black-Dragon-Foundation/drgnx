@@ -265,7 +265,8 @@ running: {commit, pid}?, gateway: {port, registrations, providers, keys_held, wa
 says whether container jobs can run here: refused first for a confined `user_u` login, `sleipnir::linux::confined`,
 then without podman, then by `podman info`'s checks; `gateway` is the running hub's: the providers named in `keys_held`, never a key;
 `keys_refused` only from a hub that could not be hardened, above). `exe_mode` (the text's `files run after writing:` line) says how a file the hub writes or copies and then runs is kept from ETXTBSY: `private-table` (the writing on a thread with its own file table), `lock` (where `unshare` is refused, as Docker's default seccomp profile does: a process-wide lock held shared by each write and exclusively by each spawn through draugr; a raw spawn elsewhere is outside it) or `direct` (not Linux). `ratatoskr restart` calls `restart`. `status.degraded` (and `doctor --json`'s `degraded`) is `[{part, kind, why}]`: each part
-that is reduced and still answers, read from the part's own state when asked (`runners/local`: `jobs-off`, the user's pause keeps every
+that is down, or reduced and still answers, read from the part's own state when asked (`runners`: `down`, the job store did
+not open or it ended while the hub ran; `runners/local`: `jobs-off`, the user's pause keeps every
 job off it; `search/embed`: `cpu-fallback`); a part that works has no row. A `search/query` answer carries `notices:
 [{kind, detail}]` (`no-model`, `embed-down`, `rerank`, `cpu-fallback`); `jobs/list` and `jobs/status` are an error, not an empty list,
 when the job store cannot be read or the runners are down.
@@ -3260,8 +3261,10 @@ Every root's index has a state the user controls, kept in its store's `meta` (`i
   reading, the sources; never on an interval). The pure decision is `project/tier2.rs` (`Facts`, `decide`). A clock stays
   only where no event can end the pause, one one-shot with its reason in a `// timer:` comment: the disk floor (free
   blocks have no kernel event; 10 s doubling to 5 min), the load (30 s), the battery on a host with no power event
-  (60 s), a transient IO error of a store (30 s doubling to 10 min). *Battery*: the local sources (the built-in model, the engine) wait for AC, unless `index now` or
-  `search.battery-engine`. *Load*: the local sources wait while the 1-minute load average is above 2 per online
+  (60 s), a transient IO error of a store (30 s doubling to 10 min). *Battery*: with `search.battery-engine` off, the local sources (the built-in model, the engine) wait for AC, unless
+  `index now`. It ships as on, and as off where only `search.battery-gpu = "pause"` is set (`hattr`, `values_in`). On
+  battery the built-in model's worker takes the measured device where both settings let the discrete GPU run
+  (`engine_setup::builtin_gpu_on_battery`), else the CPU path. *Load*: the local sources wait while the 1-minute load average is above 2 per online
   CPU (the machine's CPUs, `/sys/devices/system/cpu/online`, not a container's share), unless `index now`.
   *Disk floor*: every source waits while the state directory's filesystem has less free than 2 GiB or 5% of it,
   whichever is more (`statvfs`), even for `index now`, since tier 2 writes vectors. Remote sources are never held by
@@ -4829,6 +4832,24 @@ readable). A job that waited for it before goes on waiting, and so does its chec
 has an attempt of it is told what it is told of any attempt that the hub does not know. Only a bad row does this
 (`villa::Kind::Invalid`): when SQLite cannot read the file or a table, the load fails, so no hub starts with jobs missing.
 
+**A row that cannot be read, in any table.** The start reads every table through one reader (`job/rows.rs`: `read` with a
+`Rows`, the table, how many columns are its key, and what the hub does without a row). A bad row never stops the load: it stays
+in the file, the hub uses the safe value, and the log has one warning for each start with the table and the key.
+
+| Table | The safe value |
+|---|---|
+| `req` | the command counts as made: its repeat is refused, and names the request |
+| `runner_health` | the runner is unproven, so its check runs before a job goes there; a bench of it is lost |
+| `runner_allow` | nothing on the list is allowed (`Allow::lost`); the wait of each job that needs the list says so, `jobs/allow` answers `lost`, a removal is refused and the next entry is the new list |
+| `artifact` | each column alone: pins become the user's pin, a trust the strictest one, a digest or a number none; without its variant or its kind the row is left out |
+| `artifact_copy` | no copy: the runner's inventory brings it back; a copy that is wanted takes the build of its id that goes on |
+| `outbox` | the effect is not carried out |
+| `job_check` | the check is not shown and ends no batch |
+
+The two numbers that a start counts on from, `epoch` in `meta` and the store's row in `version`, have no safe value: from 0, an
+old version of a job would count as a new one. The load fails (`rows::start_number`), the hub runs with its runners down, and
+the reason names the table, the key, the value and the ways back.
+
 - **The state** (`job/phase.rs`): `Phase` is the only state a job has, and its reason is data, never text:
   `Held(Needs(ids) | StatePath {path, holder})`, `Ready {why, since, deadline}` with `Why = New(requeue) | Behind(p) |
   Drain(m) | Card(reason) | Machines(each machine's Refusal)`, `Starting {site, attempt, since, unit}`, `Offered
@@ -4877,7 +4898,9 @@ has an attempt of it is told what it is told of any attempt that the hub does no
   - The urdr store's thread (`urdr:jobs.db`) owns the one writing connection, on the hub's disks. It commits up to 64
     waiting batches in one transaction (`OnFail::EndStore`, `Commit::Durable`: `synchronous = FULL`). A failure aborts
     the whole group: nothing of it is acknowledged, the store ends (`Ended(Failed)`), and the owner ends. The restart
-    reads the file as the last ack left it.
+    reads the file as the last ack left it. A `jobs.db` that was moved or replaced ends the store in the same way
+    (`Ended(FileChanged)`). An owner that ends by itself writes the reason once (`Queue::down`) before it drops what
+    waits; each ask, `Runner::down` and `status.degraded` read it there.
   - After a commit the store's publish hook puts each batch's change on the bus and runs the batches' reads (so what
     they send is there when the owner hears the ack); then the store's acks move and its
     wake (`Writes.on_acks`) wakes the owner (`Msg::Acked`, a tell: it needs no permit, so a full mailbox does not stop
@@ -4922,7 +4945,7 @@ has an attempt of it is told what it is told of any attempt that the hub does no
     waits now.
 - **The commit path's state** is the urdr store's one state (`urdr::StoreState`, `Store::store_state`): `Ready`,
   `Stuck {since_ms, call}` (the close bound, `CLOSE_BOUND`, 20 s on the hub's clock, passed and its thread is still
-  alive in `call`, the code place of its request) or `Ended(Closed | Failed | Panicked | StuckClose)`. A panic of the
+  alive in `call`, the code place of its request) or `Ended(Closed | Failed | FileChanged | Panicked | StuckClose)`. A panic of the
   store thread is `Ended(Panicked)` at once. `Store::close(bound)` asks the thread to end and waits on the hub's clock
   until it has ended or the bound passed: `Ended` or `Stuck`, never a bool. `Store::join_writer` waits for a stuck one
   with no bound (after the forced end) and gives the thread's own end; a thread that gave none is `StuckClose`, never

@@ -528,6 +528,41 @@ struct Inner {
     /// Test-hooks: the limits the stores judge their disk by ([`ProjectSpec::test_pressure`]).
     #[cfg(feature = "test-hooks")]
     test_pressure: Option<urdr::pressure::Limits>,
+    /// Test-hooks: holds tier 2 between the state a round says and its wait ([`Project::hold_rounds`]).
+    #[cfg(feature = "test-hooks")]
+    round_hold: Mutex<Option<Arc<RoundHold>>>,
+}
+
+/// Test-hooks: a hold of tier 2 at the one place where a round has said its state and does not wait yet. A test that moves
+/// the clock there forces the order that a loaded machine gives by itself.
+#[cfg(feature = "test-hooks")]
+pub struct RoundHold {
+    /// How many rounds came to the hold.
+    reached: watch::Sender<usize>,
+    go: tokio::sync::Semaphore,
+}
+
+#[cfg(feature = "test-hooks")]
+impl RoundHold {
+    /// Until the N-th round is at the hold (or was).
+    pub async fn reached(&self, n: usize) {
+        let mut rx = self.reached.subscribe();
+        // the sender is this hold's own: it lives as long as the wait
+        assert!(rx.wait_for(|r| *r >= n).await.is_ok(), "the hold is gone");
+    }
+
+    /// Lets one round go on.
+    pub fn let_go(&self) {
+        self.go.add_permits(1);
+    }
+
+    /// A round comes to the hold and waits for [`RoundHold::let_go`].
+    async fn pass(&self) {
+        self.reached.send_modify(|r| *r += 1);
+        if let Ok(permit) = self.go.acquire().await {
+            permit.forget();
+        }
+    }
 }
 
 impl Drop for Inner {
@@ -723,6 +758,8 @@ impl Project {
                 permits: spec.test_permits,
                 #[cfg(feature = "test-hooks")]
                 test_pressure: spec.test_pressure,
+                #[cfg(feature = "test-hooks")]
+                round_hold: Mutex::new(None),
             }),
             tier2: Mutex::new(None),
         };
@@ -1193,6 +1230,18 @@ impl Project {
     /// The root's state as the user sees it: the user's pause or stop first, then what tier 2's one state says.
     pub fn state(&self) -> RootState {
         self.inner.root_state()
+    }
+
+    /// Test-hooks: from now on each round of tier 2 that has nothing to send stops after it said its state and before it
+    /// waits, until the test lets it go ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_rounds(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.round_hold) = Some(hold.clone());
+        hold
     }
 
     /// Starts tier 2 (once; again when it ended), unless the user stopped it.

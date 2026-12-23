@@ -106,7 +106,8 @@ pub struct Entry {
 /// The first outcome of a command, with the number of the batch that holds it (0: committed before this start) and its time.
 #[derive(Clone, Debug)]
 pub struct Kept {
-    pub outcome: Outcome,
+    /// Why it is not known, when its row cannot be read: the command was made, so its repeat is refused.
+    pub outcome: Result<Outcome, String>,
     pub batch: u64,
     pub at: u64,
 }
@@ -176,7 +177,7 @@ pub(in crate::runners) fn decode<T: for<'de> Deserialize<'de>>(s: &str) -> villa
 
 /// A row that the file gave and that is not what its table holds ([`villa::Kind::Invalid`]): the row is bad, not the file
 /// ([`db`] is the file's error).
-pub(super) fn bad_row(e: impl std::fmt::Display) -> villa::Error {
+pub(in crate::runners) fn bad_row(e: impl std::fmt::Display) -> villa::Error {
     villa::Error::invalid(format!("the row does not decode: {e}"))
 }
 
@@ -296,6 +297,8 @@ pub fn file_beside(exec_root: &Path) -> std::path::PathBuf {
 pub(super) struct Boot {
     pub retained_at: u64,
     pub allow: Vec<super::tables::AllowRow>,
+    /// The allow-lists that cannot be read.
+    pub lost_allow: Vec<super::rows::BadRow>,
     pub attempts: Vec<(String, u32, Attempt)>,
 }
 
@@ -829,7 +832,7 @@ impl Store {
             cmds: self
                 .cmds
                 .iter()
-                .map(|(k, v)| (k.clone(), v.outcome.clone()))
+                .filter_map(|(k, v)| Some((k.clone(), v.outcome.clone().ok()?)))
                 .collect(),
         }
     }
@@ -1004,9 +1007,12 @@ impl Store {
         })
     }
 
-    /// The allow-lists the file held at the open (read once, before the owner's first message).
-    pub(in crate::runners) fn boot_allow(&self) -> Vec<super::tables::AllowRow> {
-        self.boot.allow.clone()
+    /// The allow-lists the file held at the open (read once, before the owner's first message), and the ones of it that
+    /// cannot be read.
+    pub(in crate::runners) fn boot_allow(
+        &self,
+    ) -> (Vec<super::tables::AllowRow>, &[super::rows::BadRow]) {
+        (self.boot.allow.clone(), &self.boot.lost_allow)
     }
 
     /// When the last whole retention began, as the file held it at the open ([`super::retention`]); 0: none.
@@ -1393,7 +1399,12 @@ impl Store {
         {
             // the answer of a duplicate waits for the batch of the original
             self.touched += 1;
-            return Ok(first.outcome.clone());
+            return first.outcome.clone().map_err(|why| {
+                villa::Error::refused(format!(
+                    "the request {} of {} was made before, and its answer cannot be read ({why}): it is not made again",
+                    c.req, c.actor
+                ))
+            });
         }
         let job = self.get(id).ok_or_else(|| self.missing(id))?;
         if let Some(seen) = expect
@@ -1586,7 +1597,7 @@ impl Store {
             self.cmds.insert(
                 c2,
                 Kept {
-                    outcome: outcome.clone(),
+                    outcome: Ok(outcome.clone()),
                     batch: self.seq + 1,
                     at,
                 },

@@ -551,3 +551,7 @@ host entries, stay.
 The allow-lists survive an update, `ratatoskr update --back` and an automatic rollback (exit 6). A back or a rollback
 puts the old `runtime.db` in place, and then writes the current lists into it, so no entry you allowed is lost
 ([Update](update.md)).
+
+When the hub cannot read a list that it kept (a damaged row in `jobs.db`), nothing on that list is allowed. `jobs why J` of a
+job that waits for it says that the list cannot be read, and so does `jobs allow PROJECT CLASS`. Set the list again: the
+first `jobs allow PROJECT CLASS VALUE` starts a new list. `--rm` on such a list is refused.

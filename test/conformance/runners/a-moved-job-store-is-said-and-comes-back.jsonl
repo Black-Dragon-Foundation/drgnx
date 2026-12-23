@@ -1,0 +1,25 @@
+{"scenario": "runners/a-moved-job-store-is-said-and-comes-back", "requires": ["v1"], "doc": "[B] jobs.db moved away while the hub runs: the next write stops the job store, no file is made in its place, and the hub lives. That request, the job list, `jobs/why` and `status` name the reason and the commands that help. The user puts the moved file back and starts the hub again: what it held is there, and the refused write is not."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m first"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/project-add", "params": {"path": "$ROOT/repo", "name": "fx"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:pid", "name": "fx"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/allow", "params": {"project": "fx", "class": "host", "value": "make-docs"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"project": "$pid", "class": "host", "values": ["make-docs"]}}, "within_ms": 10000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mv $STATE/hub/jobs.db $ROOT/moved.db"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "jobs/allow", "params": {"project": "fx", "class": "host", "value": "bench"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"$text": ["jobs.db", "moved", "ratatoskr stop", "ratatoskr ensure"]}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "exec/list", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "error": {"$text": ["runners are down", "jobs.db", "moved"]}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "jobs/why", "params": {"id": "x1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "error": {"$text": ["runners are down", "jobs.db", "moved"]}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "status"}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"pid": "$PID(h)", "degraded": {"$contains": [{"part": "runners", "kind": "down", "why": {"$text": ["jobs.db", "moved"]}}]}}}, "within_ms": 10000}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "test ! -e $STATE/hub/jobs.db && mv $ROOT/moved.db $STATE/hub/jobs.db"], "expect_code": 0}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "connect", "conn": "c2", "hub": "h2"}
+{"do": "send", "conn": "c2", "json": {"id": 1, "method": "jobs/allow", "params": {"project": "fx", "class": "host"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 1, "result": {"project": "$pid", "class": "host", "values": ["make-docs"]}}, "within_ms": 10000}

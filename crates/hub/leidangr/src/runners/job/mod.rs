@@ -17,6 +17,7 @@ pub mod reason;
 pub mod recorded;
 pub mod render;
 pub mod retention;
+pub mod rows;
 pub mod store;
 pub mod tables;
 pub mod transition;
@@ -43,6 +44,8 @@ pub use writer::RowOp;
 mod frozen_tests;
 #[cfg(test)]
 mod kill_tests;
+#[cfg(test)]
+mod lost_rows_tests;
 #[cfg(test)]
 mod pause_tests;
 #[cfg(test)]

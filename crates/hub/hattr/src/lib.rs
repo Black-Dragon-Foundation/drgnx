@@ -448,7 +448,7 @@ pub const RUNTIME: &[RuntimeSetting] = &[
     setting(
         "search.battery-engine",
         S,
-        "Whether the local sources embed on battery.",
+        "Whether the local sources embed on battery (default: they do; off, they wait for AC).",
     ),
     setting(
         "search.rerank",
@@ -463,7 +463,7 @@ pub const RUNTIME: &[RuntimeSetting] = &[
     setting(
         "search.battery-gpu",
         S,
-        "What the local engine does on battery: pause, igpu or dgpu.",
+        "What local search does on battery: dgpu (the chosen GPUs, as on AC; the default), igpu (the integrated GPU) or pause (bulk indexing waits for AC).",
     ),
     setting(
         "search.no-gpu",
@@ -794,13 +794,14 @@ pub struct RuntimeValues {
     pub search_base: Option<String>,
     /// The bytes of vectors no repo holds that each vector cache keeps (none: twice the held bytes, at least 1 GiB).
     pub search_cache_cap: Option<u64>,
-    /// Whether the local sources (the built-in model, the local engine) embed on battery (default: they wait for AC).
+    /// Whether the local sources (the built-in model, the local engine) embed on battery (default: they do). Off when only
+    /// `search.battery-gpu = "pause"` is set.
     pub search_battery_engine: bool,
     /// `search.rerank`: Whether the top of a search is reranked by the local reranker (default off: the eval sets it).
     pub search_rerank: bool,
     /// `search.gpus`: Which GPUs the local engine pool uses: `all`, `top:N` or `ids:DEVICE,...` (none: the fastest only, and `doctor` offers the others).
     pub search_gpus: Option<String>,
-    /// `search.battery-gpu`: What the local engine does on battery: `pause` (default), `igpu` (the integrated GPU) or `dgpu` (the chosen GPUs).
+    /// `search.battery-gpu`: What local search does on battery: `dgpu` (the chosen GPUs, as on AC; the default), `igpu` (the integrated GPU) or `pause` (bulk indexing waits for AC).
     pub search_battery_gpu: Option<String>,
     /// `search.no-gpu`: What a machine with no usable GPU does: `cpu`, `cpu-idle` or `pack` (none: bulk indexing waits for the choice).
     pub search_no_gpu: Option<String>,

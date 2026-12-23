@@ -807,17 +807,22 @@ pub enum Way {
 /// Why no machine (or one machine, in a refusal) can make an input present (artifact placement spec §8).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Unreach {
-    /// A build needs FEATURE, which MACHINES lack for the project; COMMAND grants it.
+    /// A build needs FEATURE, which MACHINES lack for the project; COMMAND grants it. LOST: the allow-list that may have
+    /// granted it cannot be read, in words.
     NoGrant {
         feature: String,
         machines: Vec<String>,
         command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lost: Option<String>,
     },
-    /// The project's CLASS allow-list lacks VALUE; COMMAND adds it.
+    /// The project's CLASS allow-list lacks VALUE; COMMAND adds it. LOST: the list cannot be read, in words.
     NoAllow {
         class: String,
         value: String,
         command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lost: Option<String>,
     },
     /// MACHINE's trust (TRUST) may not hold it.
     TrustForbids { machine: String, trust: String },

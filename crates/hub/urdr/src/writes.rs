@@ -18,7 +18,8 @@ pub enum OnFail {
     #[default]
     Isolate,
     /// A failure aborts the whole group, answers none of it as written, and ends the store (`StoreState::Ended`): for a
-    /// caller whose memory is ahead of the file, which must end and open again after a failed group.
+    /// caller whose memory is ahead of the file, which must end and open again after a failed group. A group that finds
+    /// another file at the path, or none, ends the store too (`End::FileChanged`): no other file is opened or made.
     EndStore,
 }
 

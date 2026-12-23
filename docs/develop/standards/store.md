@@ -153,7 +153,9 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
   group ends the store, and the owner then reads the acks and the state.
 - **A read after a write, with no answer** (`Handle::after_commit_post(seq, f)`). `f` runs on the store thread after the
   group that holds write `seq` has committed, so it sees that write and every one before it, and sends its result where
-  it wants. A full queue refuses it (`Error::Full`); it never waits.
+  it wants. A full queue refuses it (`Error::Full`); it never waits. When the store ended before the write committed,
+  `f` is dropped unrun (its sender ends), whether it came before the end or after it. `Handle::after_commit` answers
+  `Error::Ended` then.
 - **One publish hook** (`Writes.publish`). After `COMMIT` and before the answers, the thread calls it once with the
   group's writes that did not fail (`Done`) and the time of the `COMMIT` (none: the group changed nothing and was rolled
   back). A failed write is in no `Done`.
@@ -179,11 +181,14 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
 - **A replaced file.** Once for each group the thread compares the file at the path with the one it holds. If the file
   changed, every connection of the old file closes (a file renamed under open connections is undefined for SQLite;
   their last close leaves the new file's `-wal` and `-shm` alone, as SQLite skips it for a moved file), the thread
-  opens the new file, and only then the group answers `Error::Replaced`.
+  opens the new file, and only then the group answers `Error::Replaced`. An `EndStore` store opens no other file, because
+  its owner's memory is ahead of any file but its own: the group answers `Error::Ended`, and the store ends
+  (`Ended(FileChanged)`, with the path and whether the file was moved or replaced). It writes nothing to the file at the
+  path or to its `-wal` and `-shm`. Only a group looks: a move that no write follows is not seen.
 - **A truncate checkpoint** (`checkpoint_truncate`) runs on the sync thread; the report says whether the log is empty.
 
 The store's state is one enum, `StoreState` (`urdr/src/state.rs`): `Opening`, `NotReady(Missing | Replaced |
-Refused)`, `Ready`, `Stuck`, `Ended(Closed | Failed | Panicked | StuckClose)`. Its one writer is `Track::transition`,
+Refused)`, `Ready`, `Stuck`, `Ended(Closed | Failed | FileChanged | Panicked | StuckClose)`. Its one writer is `Track::transition`,
 which the store thread calls; `Store::close`, `Store::join` and `Store::shutdown` call it only for `Stuck`, `Panicked`
 and `StuckClose`. A panic of the store thread writes `Ended(Panicked)` as the thread unwinds, and wakes the owner
 (`on_acks`), so the state is right at once and no later close has to find it out. `Store::close` and `Store::join` take

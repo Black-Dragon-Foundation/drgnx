@@ -77,6 +77,11 @@ pub async fn allow(f: &Front, _: &Caller, p: AllowParams) -> Result<Allowed, Err
         .await
         .map_err(|e| invalid_at(e, "project"))?;
     let class = p.class.into_inner();
+    // asked before a change: the answer of the change that sets a lost list again says that the old one was lost
+    let lost = queue
+        .allow_lost(&project, &class)
+        .await
+        .map_err(super::jobs::owner_error)?;
     let mut replaced = Vec::new();
     let values = match p.value {
         Some(v) => {
@@ -117,6 +122,7 @@ pub async fn allow(f: &Front, _: &Caller, p: AllowParams) -> Result<Allowed, Err
         class,
         values,
         replaced,
+        lost,
     })
 }
 

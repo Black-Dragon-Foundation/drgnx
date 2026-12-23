@@ -468,6 +468,17 @@ impl Queue {
             .await
     }
 
+    /// What to say of PROJECT's CLASS allow-list when its row cannot be read; none for a list that can.
+    pub async fn allow_lost(
+        &self,
+        project: &ProjectId,
+        class: &str,
+    ) -> villa::Result<Option<String>> {
+        let (project, class) = (project.clone(), class.to_string());
+        self.ask_owner(move |_, _, st| st.allow.lost(&project, &class))
+            .await
+    }
+
     /// `jobs records prune`: the jobs ended for [`PASSES_KEPT_S`] go with their passes; how many went.
     pub async fn prune_records(&self, now: u64) -> villa::Result<usize> {
         self.ask_owner(move |_, q, st| q.prune_records_in(st, now))

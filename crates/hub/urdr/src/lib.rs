@@ -46,8 +46,8 @@ pub use open::{
 pub use open::{open_fixture, open_memory};
 pub use owned::{Owned, ReadLane, open_owned};
 pub use reopen::Reopen;
-pub use rusqlite::types::Value;
-pub use rusqlite::{Connection, Transaction, params_from_iter};
+pub use rusqlite::types::{FromSql, Value};
+pub use rusqlite::{Connection, Row, Transaction, params_from_iter};
 /// A store thread's stop, asked without the runtime (the hub's forced end): [`saman::owner::Stopper`].
 pub use saman::owner::Stopper;
 pub use schema::Schema;

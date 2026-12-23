@@ -307,6 +307,18 @@ fn a_hello_lists_held_copies_and_ends_the_rest() {
 // runner's hello lists the attempt and the build then commits and passes, the consumer runs on r1
 #[test]
 fn a_hub_restart_keeps_held_consumers_and_their_builds() {
+    held_across_a_restart(None);
+}
+
+// [D] pure: the same with the copy's row lost: the hub makes a new row for the wait, which takes the build that goes on.
+// The held job never waits on a copy that nothing makes
+#[test]
+fn a_held_consumer_whose_copy_row_is_lost_waits_on_the_same_build() {
+    held_across_a_restart(Some("update artifact_copy set body = '{'"));
+}
+
+/// Consumer x1 is held on r1 for an input whose build runs there; the hub restarts, after DAMAGE (SQL) of the file.
+fn held_across_a_restart(damage: Option<&'static str>) {
     saman::entry(|b2| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
@@ -328,10 +340,22 @@ fn a_hub_restart_keeps_held_consumers_and_their_builds() {
                 q.end(b2).is_some(),
                 "the queue ended and gave its file's end"
             );
+            if let Some(sql) = damage {
+                use super::super::super::job::store::{Store, db, row_op};
+                let mut s = Store::open(b2, &dir.path().join("jobs.db")).unwrap();
+                s.write_rows(row_op(move |c| c.execute_batch(sql).map_err(db)))
+                    .unwrap();
+                assert_eq!(s.failure(), None, "the damage is written");
+            }
             // the hub restarts
             let (q, _rx) = test_queue_unrestored(b2, dir.path(), None, true);
             let alive = ["xbusy".to_string()].into_iter().collect();
-            assert!(super::super::hand::block(q.restore_owned(Kept::default(), alive)).is_ok());
+            // bounded: a load that fails leaves the queue with no store, and the restore waits for it
+            let restored = q.restore_owned(Kept::default(), alive);
+            stund::real::timeout(std::time::Duration::from_secs(20), restored)
+                .await
+                .expect("the store loads")
+                .unwrap();
             add(&q, "r1", 600);
             frame(
                 &q,
@@ -1453,9 +1477,10 @@ fn no_copy_goes_to_a_machine_that_cannot_take_the_job() {
     .unwrap();
 }
 
-// [D] pure (C18 of the concurrency audit) A build whose job did not enter the store (a live job of that id is there) is no
-// build under way: the copy stays wanted and the consumer waits for a build that exists, never for a `BuildEnded` of a job
-// that was never made.
+// [D] pure (C18 of the concurrency audit) A build whose job did not enter the store (the last build of that id is still
+// stopping) is no build under way: the copy stays wanted and the consumer waits for a build that exists, never for a
+// `BuildEnded` of a job that was never made. (A build of that id that goes on is taken:
+// `a_held_consumer_whose_copy_row_is_lost_waits_on_the_same_build`.)
 #[test]
 fn a_build_that_did_not_enter_leaves_the_copy_wanted() {
     saman::entry(|b| {
@@ -1465,13 +1490,16 @@ fn a_build_that_did_not_enter_leaves_the_copy_wanted() {
             up(&q, "r1");
             let a = consumer("x1", 'c', "command", Machine::Runner("r1".into()));
             let v = variant_of(&a, "command");
-            // a job of the build's own id lives: the build's job can't enter beside it
+            // a job of the build's own id stops on r1: the build's job can't enter beside it
             let bid = crate::runners::queue::inputs::build_id(P, &key('c'), v, "r1");
             let mut old = stage_job(&bid, Priority::P3, 64);
             old.place.machine = Machine::Runner("r1".into());
-            q.submit_on_owner(old, 99);
-            q.submit_on_owner(a, 100);
+            q.submit_on_owner(old, 100);
             q.tick(100);
+            let p = q.stop_on_owner(&bid, "you", 101);
+            assert!(matches!(p, Ok(Phase::Stopping { .. })), "{p:?}");
+            q.submit_on_owner(a, 102);
+            q.tick(102);
             assert!(
                 matches!(copy_on(&q, 'c', v, "r1"), Some(CopyState::Wanted { .. })),
                 "the copy has no build: {:?}",

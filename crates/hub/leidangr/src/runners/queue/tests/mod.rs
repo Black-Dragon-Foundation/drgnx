@@ -30,6 +30,7 @@ mod local_kill;
 mod local_runner;
 mod local_wait;
 mod log_copy;
+mod lost_rows;
 mod machine_block;
 mod model;
 mod net_view;

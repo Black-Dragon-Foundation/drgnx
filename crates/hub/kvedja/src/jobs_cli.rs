@@ -2271,6 +2271,12 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
             if let Some(w) = allow_warning(class, value.as_deref(), *on) {
                 annall::err_line(&w);
             }
+            if let Some(lost) = answer["lost"].as_str() {
+                annall::err_line(&match value {
+                    Some(_) => format!("a new list; the old one is lost: {lost}"),
+                    None => lost.to_string(),
+                });
+            }
             for old in answer["replaced"].as_array().into_iter().flatten() {
                 if let Some(old) = old.as_str() {
                     annall::err_line(&format!("replaces {old}"));

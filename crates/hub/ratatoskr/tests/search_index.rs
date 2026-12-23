@@ -944,8 +944,7 @@ fn battery_holds_tier2_and_tier1_goes_on() {
     .unwrap()
 }
 
-/// Pattern B. `index now` overrides the battery wait, in a worker started with `--device auto`; on battery that
-/// worker measures nothing and caches nothing.
+/// Pattern B. `index now` overrides the battery wait, in a worker started with `--device auto`, which measures.
 #[test]
 fn index_now_overrides_battery() {
     saman::entry(|b| {
@@ -965,15 +964,47 @@ fn index_now_overrides_battery() {
             let facts = embedder.facts();
             assert_eq!(facts.device_arg.as_deref(), Some("auto"), "{facts:?}");
             let ready = facts.ready.expect("the worker said its device");
-            assert_eq!(ready["device"], "cpu");
-            assert!(
-                ready["why"].as_str().unwrap().contains("battery"),
-                "{ready}"
+            let why = ready["why"].as_str().unwrap();
+            assert!(!why.contains("nothing measured"), "{ready}");
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern B. A choice measured on battery is kept with a mark: the next worker on battery takes it and measures nothing,
+/// and the first one on AC measures and puts its own choice, with no mark, in its place.
+#[test]
+fn a_choice_measured_on_battery_is_kept_until_ac() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (cache, bat, ac) = (
+                tempfile::tempdir().unwrap(),
+                power(b, false),
+                power(b, true),
             );
-            assert!(
-                !eitri::fs::present_async(&cache.path().join("device.json")).await,
-                "nothing measured on battery is kept"
-            );
+            let file = cache.path().join("device.json");
+            let why = async |power: &Path| {
+                let embedder = WorkerEmbedder::new(spec(cache.path(), power, &[]));
+                embedder.embed_query("where is it", None).await.unwrap();
+                let ready = embedder.facts().ready.expect("the worker said its device");
+                ready["why"].as_str().unwrap().to_string()
+            };
+            let kept = || {
+                eitri::fs::read_to_string(b, &file)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            };
+
+            why(bat.path()).await;
+            let mut first = kept().unwrap_or_default();
+            assert_eq!(first["battery"], true, "kept, with its mark: {first}");
+
+            first["why"] = "kept by the test".into();
+            eitri::fs::write(b, &file, first.to_string()).unwrap();
+            assert_eq!(why(bat.path()).await, "kept by the test");
+            assert_ne!(why(ac.path()).await, "kept by the test", "AC measures");
+            let on_ac = kept().unwrap_or_default();
+            assert_eq!(on_ac["battery"], false, "{on_ac}");
         })
     })
     .unwrap()
@@ -1022,9 +1053,9 @@ fn a_wake_with_nothing_missing_stays_idle() {
     .unwrap()
 }
 
-/// Pattern B. A query on battery uses the CPU path, so it doesn't wake a sleeping dGPU.
+/// Pattern B. A query on battery takes the measured device, as on AC (`search.battery-gpu` ships as `dgpu`).
 #[test]
-fn query_on_battery_uses_the_cpu() {
+fn query_on_battery_takes_the_measured_device() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().drive(async move {
             let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
@@ -1035,9 +1066,28 @@ fn query_on_battery_uses_the_cpu() {
                 .unwrap();
             assert_eq!(v.len(), DIMS);
             let facts = embedder.facts();
+            assert_eq!(facts.device_arg.as_deref(), Some("auto"), "{facts:?}");
+            assert_eq!(facts.spawns, 1);
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern B. Where the settings keep the GPU asleep on battery, a query there takes the CPU path and measures nothing.
+#[test]
+fn query_on_battery_takes_the_cpu_when_the_settings_say_so() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
+            let embedder = WorkerEmbedder::new(spec(cache.path(), bat.path(), &[]));
+            embedder.set_gpu_on_battery(false);
+            embedder
+                .embed_query("where does the editor call the hub", None)
+                .await
+                .unwrap();
+            let facts = embedder.facts();
             assert_eq!(facts.device_arg.as_deref(), Some("cpu"), "{facts:?}");
             assert_eq!(facts.ready.unwrap()["device"], "cpu");
-            assert_eq!(facts.spawns, 1);
         })
     })
     .unwrap()

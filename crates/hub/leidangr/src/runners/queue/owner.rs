@@ -196,10 +196,10 @@ fn batches(
                     "runners: the queue's owner thread panicked in a batch ({text}): rebuilding from the job store"
                 );
                 if !limit.allow(base.elapsed(), q.rebuild_cap()) {
-                    tracing::error!(
-                        "runners: the queue's owner thread panicked {} times in a minute: it stops, and every ask is cancelled",
+                    q.goes_down(format!(
+                        "the queue's owner thread panicked {} times in a minute, the last time with: {text}. `ratatoskr stop` and `ratatoskr ensure` start it again",
                         q.rebuild_cap() + 1
-                    );
+                    ));
                     return;
                 }
                 q.tick_pending.store(false, Ordering::SeqCst);
@@ -440,10 +440,8 @@ fn run(
                 q.ack_pending.store(false, Ordering::SeqCst);
                 if let Some(why) = core.store.failure() {
                     // nothing after the last ack is on the disk: no promise made on it is kept, and every ask that waits
-                    // for it gets `Cancelled`; the next owner reads the file as it is
-                    tracing::error!(
-                        "runners: the job store's writer failed; the queue stops: {why}"
-                    );
+                    // for it gets an error with the reason; the next owner reads the file as it is
+                    q.goes_down(format!("the job store ended: {why}"));
                     core.gate.drop_all();
                     return false;
                 }
@@ -719,6 +717,26 @@ impl Queue {
         saman::lock(&self.panicked).clone()
     }
 
+    /// The owner thread is about to end by itself, WHY (the first reason stays): the one writer of [`Queue::down`].
+    fn goes_down(&self, why: String) {
+        tracing::error!("runners: down: {why}");
+        // a second reason comes from the end that the first one began
+        self.down.get_or_init(|| why);
+    }
+
+    /// Why the queue takes nothing more: its owner thread ended by itself. None while it runs, and after a stop.
+    pub fn down(&self) -> Option<&str> {
+        self.down.get().map(String::as_str)
+    }
+
+    /// The answer R of an ask; an error of a queue that is down says why, not only that the ask was cancelled.
+    fn or_down<R>(&self, r: villa::Result<R>) -> villa::Result<R> {
+        r.map_err(|e| match self.down() {
+            Some(why) => villa::Error::new(e.kind(), format!("the runners are down: {why}")),
+            None => e,
+        })
+    }
+
     /// A tick soon: one `Tick` in the mailbox, whoever asks while it waits.
     pub fn tick_soon(&self) {
         if !self.tick_pending.swap(true, Ordering::SeqCst) {
@@ -742,7 +760,7 @@ impl Queue {
         self: &Arc<Self>,
         s: Submit,
     ) -> villa::Result<Result<Option<Slot>, String>> {
-        acked_within(
+        let answer = acked_within(
             &self.kinds,
             self.local.store_bounds().ask_bound(),
             self.mail.ask(|reply| Msg::Submit {
@@ -750,7 +768,8 @@ impl Queue {
                 reply,
             }),
         )
-        .await
+        .await;
+        self.or_down(answer)
     }
 
     /// The restart story: KEPT put back, and the store's restart with the kernel's word on each job's process here. Until
@@ -784,7 +803,7 @@ impl Queue {
         &self,
         f: impl FnOnce(&saman::Blocking, &Queue, &mut Core) -> R + Send + 'static,
     ) -> villa::Result<R> {
-        acked_within(
+        let answer = acked_within(
             &self.kinds,
             self.local.store_bounds().ask_bound(),
             self.mail.ask(|reply| {
@@ -797,7 +816,8 @@ impl Queue {
                 ))
             }),
         )
-        .await
+        .await;
+        self.or_down(answer)
     }
 
     /// F run on the owner thread over the state, with no answer and no permit: a message made where nothing can wait (in
@@ -918,6 +938,13 @@ impl Queue {
             self.writer_stuck(st, &state);
             return false;
         }
+        // another file stands at the path, or none: it does not hold what the old writer wrote, so it is not opened
+        if let (urdr::StoreState::Ended(urdr::state::End::FileChanged(_)), Some(why)) =
+            (&state, st.store.failure())
+        {
+            self.goes_down(format!("the job store ended: {why}"));
+            return false;
+        }
         // the next writer opens with the end of the old one, on the same disks (the hub's): no path opens beside a writer
         // that has not ended
         let (Some(ended), Some(disks)) = (st.store.ended(), st.store.disks()) else {
@@ -927,10 +954,10 @@ impl Queue {
         let mut store = match jb::Store::open_writer_after(b, &self.store_file, &ended, &disks) {
             Ok(s) => s,
             Err(e) => {
-                tracing::error!(
-                    "runners: the job store does not open again; the queue is stopped: {}",
+                self.goes_down(format!(
+                    "the job store does not open again: {}",
                     e.message()
-                );
+                ));
                 // the old state has no file now: the owner ends, and every ask is cancelled
                 return false;
             }

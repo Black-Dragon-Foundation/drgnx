@@ -676,11 +676,15 @@ impl Sink {
         }
     }
 
-    /// Why no batch commits any more: a failed group, or a store thread that panicked.
+    /// Why no batch commits any more: a failed group, a file that was moved or replaced (with what the user can do), or a
+    /// store thread that panicked.
     pub(super) fn failure(&self) -> Option<String> {
         match self {
             Sink::Thread(w) => match w.state() {
                 urdr::StoreState::Ended(urdr::state::End::Failed(why)) => Some(why),
+                urdr::StoreState::Ended(urdr::state::End::FileChanged(what)) => Some(format!(
+                    "{what}, so nothing more is written. If you moved it: put the moved file back there, then `ratatoskr stop` and `ratatoskr ensure`. If it is lost: `ratatoskr stop`, move any other file away from that path, `ratatoskr store restore jobs.db FILE` with your last backup, then `ratatoskr ensure`"
+                )),
                 urdr::StoreState::Ended(urdr::state::End::Panicked) => {
                     Some("the job store's thread panicked".into())
                 }

@@ -936,13 +936,16 @@ impl Queue {
             let from_tree = b.image.as_ref().is_none_or(|i| i.digest.is_none());
             let project = &job.spec.project;
             if from_tree
-                && let Some(forseti::Unreach::NoGrant { command, .. }) =
+                && let Some(forseti::Unreach::NoGrant { command, lost, .. }) =
                     Self::build_net_refusal(st, LOCAL, project)
             {
                 return Some((
-                    WaitReason::Trust(format!(
-                        "the image build of {} needs build-net, not granted here",
-                        b.name
+                    WaitReason::Trust(words::with_lost(
+                        format!(
+                            "the image build of {} needs build-net, not granted here",
+                            b.name
+                        ),
+                        lost.as_deref(),
                     )),
                     Class::NeedsUser(command),
                 ));

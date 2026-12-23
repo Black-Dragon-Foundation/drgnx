@@ -24,6 +24,10 @@ pub enum End {
     Closed,
     /// A group failed in [`crate::writes::OnFail::EndStore`]: what failed. The owner opens the store again.
     Failed(String),
+    /// A group in [`crate::writes::OnFail::EndStore`] found another file, or none, at the path: what happened to which path.
+    /// The store has touched neither file. Its owner does not open the store again by itself: the file that is there now
+    /// is not the one it wrote.
+    FileChanged(String),
     /// Its thread panicked outside a request.
     Panicked,
     /// Its close was `Stuck`, and its thread ended later with no end of its own (no `Closed`, no panic): the join after
@@ -59,6 +63,7 @@ impl StoreState {
             StoreState::Stuck { .. } => "stuck",
             StoreState::Ended(End::Closed) => "closed",
             StoreState::Ended(End::Failed(_)) => "failed",
+            StoreState::Ended(End::FileChanged(_)) => "file-changed",
             StoreState::Ended(End::Panicked) => "panicked",
             StoreState::Ended(End::StuckClose) => "stuck-close",
         }
@@ -79,6 +84,8 @@ pub(crate) enum Input {
     Grouped(Option<String>),
     /// The group saw another file, or none, at the path.
     FileChanged(NotReady),
+    /// The same in `EndStore`: what happened to which path.
+    EndedByFile(String),
     /// The owner's opening rule failed for good (the reason).
     OpenFailed(String),
     /// The owner closed the store.
@@ -135,6 +142,7 @@ pub(crate) fn next(s: &StoreState, input: Input) -> StoreState {
         (_, Input::Grouped(Some(what))) | (_, Input::OpenFailed(what)) => {
             StoreState::Ended(End::Failed(what))
         }
+        (_, Input::EndedByFile(what)) => StoreState::Ended(End::FileChanged(what)),
         (s, Input::Grouped(None)) => s.clone(),
     }
 }
@@ -151,6 +159,7 @@ mod tests {
             Just(Input::Grouped(None)),
             Just(Input::Grouped(Some("a failed group".into()))),
             Just(Input::FileChanged(NotReady::Replaced)),
+            Just(Input::EndedByFile("the file was moved".into())),
             Just(Input::Opened(Err(NotReady::Refused("not yet".into())))),
             Just(Input::OpenFailed("a rule failed".into())),
             Just(Input::Closed),

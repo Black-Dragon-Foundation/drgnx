@@ -1263,9 +1263,21 @@ impl Runner {
         owner.end(b)
     }
 
-    /// Why the runners are down: their queue did not open ([`Runner::open`]). None while they are open or not yet opened.
+    /// Why the runners are down: their queue did not open ([`Runner::open`]), or it ended by itself ([`Queue::down`]). None
+    /// while they are open or not yet opened.
     pub fn down(&self) -> Option<&str> {
-        self.down.get().map(String::as_str)
+        match self.down.get() {
+            Some(why) => Some(why),
+            None => self.inner.get()?.queue.down(),
+        }
+    }
+
+    /// [`Runner::inner`] for the calls whose error is a [`villa::Error`].
+    fn opened(&self) -> villa::Result<&Arc<Inner>> {
+        self.inner().map_err(|e| match self.down() {
+            Some(_) => villa::Error::unavailable(e.message),
+            None => villa::Error::invalid(e.message),
+        })
     }
 
     /// The running jobs, by starter.
@@ -1293,12 +1305,14 @@ impl Runner {
         self.inner.get().map(|i| i.queue.clone())
     }
 
-    /// The open runner's state, or why there is none yet.
+    /// The open runner's state, or why there is none: the runners are down, or not open yet.
     pub fn inner(&self) -> Result<&Arc<Inner>, Refusal> {
-        self.inner.get().ok_or_else(|| match self.down() {
-            Some(why) => setup(format!("the runners are down: {why}")),
-            None => setup("jobs are not open yet"),
-        })
+        if let Some(why) = self.down() {
+            return Err(setup(format!("the runners are down: {why}")));
+        }
+        self.inner
+            .get()
+            .ok_or_else(|| setup("jobs are not open yet"))
     }
 
     /// Whether [`Runner::open`] ran.
@@ -1409,10 +1423,7 @@ impl Runner {
     /// The user moves job ID to TO (`machines/move`): the queue's answer ([`Queue::move_job`]), its tick run at once
     /// for a job that now waits elsewhere. A job no queue holds (ended, or a server) is refused, saying so.
     pub async fn move_job(&self, id: &str, to: Machine, by: &str) -> villa::Result<queue::Moved> {
-        let i = self
-            .inner
-            .get()
-            .ok_or_else(|| villa::Error::invalid("jobs are not open yet"))?;
+        let i = self.opened()?;
         let moved = i.queue.move_job(id, to, by).await?;
         if moved == queue::Moved::Requeued {
             i.pump();
@@ -1423,10 +1434,7 @@ impl Runner {
     /// The user's, or an agent's, `jobs pause` of job ID (BY says who): a queued job is held, a running one is frozen
     /// ([`queue::Queue::pause`]). The job's phase after, in words. A job that can't be paused is refused, saying why.
     pub async fn pause_job(&self, id: &str, by: &str) -> villa::Result<String> {
-        let i = self
-            .inner
-            .get()
-            .ok_or_else(|| villa::Error::invalid("jobs are not open yet"))?;
+        let i = self.opened()?;
         let phase = i.queue.pause(id, by, now() as u64).await?;
         i.pump();
         Ok(crate::runners::job::render::phase(&phase))
@@ -1434,10 +1442,7 @@ impl Runner {
 
     /// `jobs resume` of paused job ID: queued again, or thawed. The job's phase after, in words.
     pub async fn resume_job(&self, id: &str) -> villa::Result<String> {
-        let i = self
-            .inner
-            .get()
-            .ok_or_else(|| villa::Error::invalid("jobs are not open yet"))?;
+        let i = self.opened()?;
         let phase = i.queue.resume(id, now() as u64).await?;
         i.pump();
         Ok(crate::runners::job::render::phase(&phase))
@@ -1451,10 +1456,7 @@ impl Runner {
         tag: Option<String>,
         number: u8,
     ) -> villa::Result<Vec<String>> {
-        let i = self
-            .inner
-            .get()
-            .ok_or_else(|| villa::Error::invalid("jobs are not open yet"))?;
+        let i = self.opened()?;
         let ids = i.queue.reprioritize(job, tag, number).await?;
         i.pump();
         Ok(ids)
@@ -1463,10 +1465,7 @@ impl Runner {
     /// The user's, or an agent's, `jobs start --force` of queued job ID (BY says who: the job's record and one WARN line
     /// name them): the queue passes the job's soft holds and its tick runs at once. A job that is not queued is refused.
     pub async fn force_job(&self, id: &str, by: &str) -> villa::Result<()> {
-        let i = self
-            .inner
-            .get()
-            .ok_or_else(|| villa::Error::invalid("jobs are not open yet"))?;
+        let i = self.opened()?;
         i.queue.force_job(id, by).await?;
         i.pump();
         Ok(())
@@ -1476,11 +1475,7 @@ impl Runner {
     /// to TO, its attempt there cancelled; one here has no attempt to requeue, so it is stopped and its request
     /// started again, pinned to TO, as a new job. The id of the job that now runs it.
     pub async fn restart_on(&self, id: &str, to: Machine, by: &str) -> villa::Result<String> {
-        let i = self
-            .inner
-            .get()
-            .ok_or_else(|| villa::Error::invalid("jobs are not open yet"))?
-            .clone();
+        let i = self.opened()?.clone();
         let row = i
             .row(id)
             .await
@@ -1527,12 +1522,7 @@ impl Runner {
 
     /// The user moves session SESSION's next jobs to TO ([`Queue::prefer`]).
     pub async fn prefer(&self, session: &str, to: Machine) -> villa::Result<()> {
-        self.inner
-            .get()
-            .ok_or_else(|| villa::Error::invalid("jobs are not open yet"))?
-            .queue
-            .prefer(session, to)
-            .await
+        self.opened()?.queue.prefer(session, to).await
     }
 
     /// A graceful hub stop (channel review S9): end every running networked job `infra: proxy` ("the hub stopped"),
@@ -1688,21 +1678,29 @@ impl Runner {
     }
 
     /// The jobs, newest first; SESSION only that session's, RUNNING only those that run. Before the runners ever opened
-    /// nothing runs, so the list is empty and true; when their queue did not open ([`Runner::down`]) or the job store
+    /// nothing runs, so the list is empty and true; when the runners are down ([`Runner::down`]) or the job store
     /// cannot be read it is an error, never an empty list that says "no jobs".
     pub async fn list(&self, session: Option<&str>, running: bool) -> Result<Vec<ExecRow>, Error> {
-        match (self.inner.get(), self.down()) {
-            (Some(i), _) => i.list(session, running).await,
-            (None, Some(why)) => Err(error(
+        if let Some(why) = self.down() {
+            return Err(error(
                 ErrorCode::Internal,
                 format!("the jobs are down: {why}"),
-            )),
-            (None, None) => Ok(vec![]),
+            ));
+        }
+        match self.inner.get() {
+            Some(i) => i.list(session, running).await,
+            None => Ok(vec![]),
         }
     }
 
     /// End a running job (its group gets SIGTERM, then SIGKILL) and answer its row once it ended.
     pub async fn stop(&self, id: &str) -> Result<ExecRow, Error> {
+        if let Some(why) = self.down() {
+            return Err(error(
+                ErrorCode::Internal,
+                format!("the jobs are down: {why}"),
+            ));
+        }
         self.inner
             .get()
             .ok_or_else(|| no_job(id))?

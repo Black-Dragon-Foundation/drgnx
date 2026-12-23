@@ -658,4 +658,52 @@ mod tests {
         })
         .unwrap();
     }
+
+    /// The way back for a lost jobs.db: no file at the path, and the `-wal` of the lost one beside it. A hub that started
+    /// again before the command refuses it, with the command that helps, and nothing changes.
+    #[test]
+    fn a_lost_jobs_db_is_restored_and_its_old_wal_does_not_reach_the_copy() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let env = data_env(d.path());
+            let (_, live) = locate(&env, "jobs.db").unwrap();
+            eitri::fs::create_dir_all(b, live.parent().unwrap()).unwrap();
+            let make = |name: &str, value: &str| {
+                let file = d.path().join(name);
+                let c = urdr::open_fixture(&file).unwrap();
+                c.execute_batch(&format!(
+                    "pragma journal_mode = wal; create table t (v text); insert into t values ('{value}');"
+                ))
+                .unwrap();
+                (file, c)
+            };
+            let (copy, closed) = make("copy.db", "copy");
+            drop(closed);
+            // the lost file's connection stays open, so its log is whole
+            let (lost, _open) = make("lost.db", "lost");
+            let beside = |p: &std::path::Path| PathBuf::from(format!("{}-wal", p.display()));
+            eitri::fs::copy(b, beside(&lost), beside(&live)).unwrap();
+            let restore = StoreCommand::Restore {
+                name: "jobs.db".into(),
+                file: copy,
+                yes: true,
+            };
+
+            let hub = crate::lock::acquire(b, &lock_dir(b, &env)).expect("the lock of a hub");
+            let why = hold_hub_lock(b, &env, "change jobs.db").map(|_| ()).unwrap_err();
+            assert!(why.contains("`ratatoskr stop` first"), "{why}");
+            assert_eq!(run_with(b, &env, &restore, false), 1, "a hub runs");
+            assert!(!eitri::fs::present(b, &live), "nothing is written");
+            assert!(eitri::fs::present(b, beside(&live)), "nothing is removed");
+            drop(hub);
+
+            assert_eq!(run_with(b, &env, &restore, false), 0);
+            let v: String = urdr::open_readonly(&live)
+                .unwrap()
+                .query_row("select v from t", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(v, "copy");
+        })
+        .unwrap();
+    }
 }
