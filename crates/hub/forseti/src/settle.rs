@@ -76,7 +76,25 @@ pub struct Facts {
     pub stack_probe: Option<u32>,
     /// How many pool folders that no job holds keep what no sync covered (`Folder::known_durable` is false).
     pub undurable: u32,
+    /// The folder that has waited longest for its sync, when that is over the bound ([`SYNC_WITHIN`]) and no merge of it
+    /// runs: its sync waits for no quiet disk any more.
+    pub overdue: Option<Overdue>,
 }
+
+/// A folder that has waited longer than [`SYNC_WITHIN`] for the sync that covers its files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overdue {
+    pub folder: String,
+    /// How long it has waited, seconds.
+    pub secs: u64,
+}
+
+/// How long a folder's files may stay uncovered by a sync before its sync runs on a busy disk and beside a merge too. Until
+/// then a power loss costs the folder's files (a cold build). It is twice the age at which the kernel writes a dirty page by
+/// itself (`vm.dirty_expire_centisecs`, 30 s by default), so by then most of the folder's pages are on the disk and the
+/// sync waits for little; a shorter time would write pages that a build still replaces.
+// fixed: invariant — tied to the kernel's writeback age, not to the machine's size or load
+pub const SYNC_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// One kind of file system call of a merge: how many ran and their seconds in all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -301,6 +319,8 @@ pub enum Reason {
     Start,
     /// The disk is quiet, no merge runs, and N folders hold what no sync covered.
     Undurable { folders: u32 },
+    /// A folder has waited SECS for its sync, over the bound: it waits for no quiet disk any more.
+    Overdue { secs: u64 },
 }
 
 impl styri::Reason for Reason {
@@ -320,6 +340,7 @@ impl styri::Reason for Reason {
             Reason::AtMax { .. } => "at-max",
             Reason::Start => "start",
             Reason::Undurable { .. } => "undurable",
+            Reason::Overdue { .. } => "overdue",
         }
     }
 
@@ -374,6 +395,9 @@ impl styri::Reason for Reason {
             Reason::Undurable { folders } => format!(
                 "the disk is quiet and no merge runs: one sync makes {folders} folder(s) known durable"
             ),
+            Reason::Overdue { secs } => format!(
+                "its files wait for a sync since {secs} s: one sync of this folder, on a busy disk too"
+            ),
         }
     }
 }
@@ -391,9 +415,10 @@ pub enum Action {
     Drain { folder: String },
     /// The budget is N merges at once.
     Limit { n: u32 },
-    /// One sync of the pool's file system: the folders' closed layers and files become known durable (the reboot rule,
-    /// docs/develop/sleipnir.md "Known durable"). Never on a merge's path.
-    Sync,
+    /// The files of the folders that no sync covered are written to the disk and become known durable (the reboot rule,
+    /// docs/develop/sleipnir.md "Known durable"). FOLDER: only that one, which waited too long; none: all of them, on a
+    /// quiet disk with no merge.
+    Sync { folder: Option<String> },
 }
 
 /// One action with its reason.
@@ -451,7 +476,7 @@ pub fn view(prev: &[Why], decisions: &[Decision], facts: &Facts, state: &State) 
                     Action::Yield { folder } => ("yield", folder),
                     Action::Drop { folder } => ("drop", folder),
                     Action::Drain { folder } => ("drain", folder),
-                    Action::Limit { .. } | Action::Sync => return None,
+                    Action::Limit { .. } | Action::Sync { .. } => return None,
                 };
                 (folder == id).then(|| said(id, code, d.reason()))
             });
@@ -707,7 +732,7 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
                 .any(|d| matches!(d.action(), Action::Merge { .. }));
         if f.undurable > 0 && !merging {
             out.push(Decision::new(
-                Action::Sync,
+                Action::Sync { folder: None },
                 Reason::Undurable {
                     folders: f.undurable,
                 },
@@ -724,6 +749,22 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
                 ));
             }
         }
+    }
+    // rule 6, its bound: a folder that waited too long is synced alone, on a busy disk and beside a merge of another folder
+    if let Some(o) = &f.overdue
+        && !out.iter().any(|d| match d.action() {
+            // this sync holds the folder already, and a merge that starts changes it again
+            Action::Sync { folder: None } => true,
+            Action::Merge { folder, .. } => *folder == o.folder,
+            _ => false,
+        })
+    {
+        out.push(Decision::new(
+            Action::Sync {
+                folder: Some(o.folder.clone()),
+            },
+            Reason::Overdue { secs: o.secs },
+        ));
     }
     (next, out)
 }

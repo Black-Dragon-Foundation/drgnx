@@ -6,17 +6,6 @@ use forseti::disk::folder::{Folder as Record, Op, Phase};
 use super::*;
 use crate::sync::choice::{Decision, Folder, Place, Source, When, decide};
 
-/// Whether a job that waits for a folder still waits, and which event ends the wait ([`Pool::comes_soon`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Soon {
-    /// The job makes its choice again now.
-    Not,
-    /// The end of the folder's merge, prune or walk: this runner's own.
-    Change,
-    /// The end of the `job-exec` that still holds the folder of its ended job: the kernel says it by the folder's `hold`.
-    Held,
-}
-
 /// One folder of the partition, with what a lease of it needs. Its place in the list is that of its [`Folder`].
 struct Candidate {
     n: u32,
@@ -191,34 +180,37 @@ impl Pool {
         }
     }
 
-    /// Whether a job that waits for the folder with register id ID still waits: its merge, its prune or its walk is not
-    /// ended, or the job that built it did not let it go yet (the states that [`Pool::read_folder`] reads as soon). A folder
-    /// that is gone, or that a job took, ends the wait: the job makes its choice again.
-    pub fn comes_soon(&self, b: &saman::Blocking, id: &str) -> Soon {
-        let Some(rec) = Register::open(b, &self.root)
-            .ok()
-            .and_then(|reg| reg.folder(id))
-        else {
-            return Soon::Not;
+    /// Why a job that waits for the folder with register id ID still waits: its merge, its prune or its walk is not ended,
+    /// or its last job did not let it go yet (the states that [`Pool::read_folder`] reads as soon), or a file error keeps the
+    /// answer. None ends the wait, and the job makes its choice again: it can use the folder, or the folder is gone or a
+    /// job's.
+    pub fn comes_soon(&self, b: &saman::Blocking, id: &str) -> Option<Left> {
+        let rec = match Register::open(b, &self.root) {
+            // with no record it is read as the choice reads it, or the two would send the job back and forth
+            Ok(reg) => reg.folder(id).unwrap_or_else(Record::unrecorded),
+            Err(e) => return Some(Left::unread(&e)),
         };
-        let change = |yes: bool| if yes { Soon::Change } else { Soon::Not };
         match rec.phase {
-            Phase::Changing(_) | Phase::Settling => Soon::Change,
-            Phase::Shared => change(rec.merge_waiting()),
+            Phase::Changing(_) | Phase::Settling => Some(Left::Change),
+            Phase::Shared => rec.merge_waiting().then_some(Left::Change),
             Phase::Free => {
                 let dir = self.dir_of(id);
                 // under the partition's lock: a choice that runs now would read this probe of `hold` as a job's
-                let gate = dir
-                    .parent()
-                    .and_then(|part| eitri::open_lock(b, &part.join("lock"), 0o600).ok())
-                    .filter(|f| flock(f, FlockOperation::LockExclusive).is_ok());
-                if rec.content.source().is_some() && gate.is_some() && held(b, &dir) {
-                    Soon::Held
-                } else {
-                    Soon::Not
+                let Some(_gate) = super::layer::partition_lock(b, &dir) else {
+                    return Some(Left::Failed(super::layer::NO_LOCK.to_string()));
+                };
+                let hold = dir.join("hold");
+                match eitri::open_lock(b, &hold, 0o600)
+                    .map_err(io::Error::from)
+                    .and_then(|f| try_lock(b, &f, FlockOperation::NonBlockingLockExclusive))
+                {
+                    Ok(true) => None,
+                    Ok(false) => Some(Left::Held(hold)),
+                    Err(_) if !eitri::fs::present(b, &dir) => None,
+                    Err(e) => Some(Left::Failed(format!("its lock cannot be taken: {e}"))),
                 }
             }
-            Phase::Lent => Soon::Not,
+            Phase::Lent => None,
         }
     }
 
@@ -245,6 +237,8 @@ impl Pool {
         };
         let mut hold = None;
         let (place, sources) = match rec.phase {
+            // a reboot lost its files and the guard could not move it yet: no job meets them
+            _ if rec.is_lost() => (Place::Held, vec![]),
             Phase::Changing(Op::Prune) | Phase::Settling => (Place::Soon, files(When::Soon)),
             // a merge that is not ended is never lent (it resumes from its record), and a folder with a good layer closed
             // takes no new layer over its files until it is merged
@@ -273,8 +267,8 @@ impl Pool {
                     };
                     hold = Some(lock);
                     (place, files(When::Files))
-                } else if rec.phase == Phase::Free && rec.content.source().is_some() {
-                    // built and held: the release of its job did not let it go yet
+                } else if rec.phase == Phase::Free {
+                    // free on record and held: the process of its ended job did not let it go yet, whatever it left in it
                     (Place::Soon, files(When::Soon))
                 } else {
                     (Place::Held, vec![])

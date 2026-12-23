@@ -10,7 +10,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustix::fs::{
-    AtFlags, FileType, Mode, OFlags, RawMode, fsync, openat, renameat, statat, unlinkat,
+    AtFlags, FileType, FlockOperation, Mode, OFlags, RawMode, flock, fsync, openat, renameat,
+    statat, unlinkat,
 };
 use rustix::io::Errno;
 
@@ -57,6 +58,8 @@ pub fn write_regular(
         }
         return done;
     }
+    // the file is `name` now, whose own locks are not this writer's: its lock goes before the sync, which can be long
+    drop(file);
     sync_dir(parent)
 }
 
@@ -737,7 +740,9 @@ fn create_temp(parent: BorrowedFd<'_>, mode: u32) -> Result<(String, OwnedFd), F
     for _ in 0..16 {
         let name = temp_name();
         match openat(parent, &name, flags, Mode::from_raw_mode(mode as RawMode)) {
-            Ok(fd) => return Ok((name, fd)),
+            Ok(fd) if own_temp(&fd)? => return Ok((name, fd)),
+            // a sweep took it before its lock was held
+            Ok(_) => continue,
             Err(Errno::EXIST) => continue,
             Err(e) => return Err(e.into()),
         }
@@ -746,6 +751,58 @@ fn create_temp(parent: BorrowedFd<'_>, mode: u32) -> Result<(String, OwnedFd), F
         io::ErrorKind::AlreadyExists,
         "no free temporary name",
     )))
+}
+
+/// Takes the lock that says that the new temporary file FD has a live writer ([`sweep_temps`]): whether the file still has its
+/// name (a sweep that came between its making and this lock removed it). On a file system with no such lock the file is its
+/// writer's all the same, as a sweep there takes nothing.
+fn own_temp(fd: &OwnedFd) -> Result<bool, FsError> {
+    if let Err(e) = flock(fd, FlockOperation::LockShared) {
+        tracing::debug!(error = %e, "a temporary file takes no lock");
+    }
+    Ok(rustix::fs::fstat(fd)?.st_nlink > 0)
+}
+
+/// The temporary files in DIR that no live writer owns, removed; how many. A writer holds the lock of its file from its
+/// making to its rename, and the kernel ends the lock with the process. A name of another form, a link and a folder stay.
+pub fn sweep_temps(dir: &Path) -> io::Result<usize> {
+    let dir = open_dir_fd(dir).map_err(io::Error::from)?;
+    let mut names = vec![];
+    for e in rustix::fs::Dir::read_from(&dir)? {
+        let e = e?;
+        let name = OsStr::from_bytes(e.file_name().to_bytes()).to_os_string();
+        if is_temp_name(&name) {
+            names.push(name);
+        }
+    }
+    let flags =
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
+    let mut gone = 0;
+    for name in names {
+        // a link, or a file whose writer renamed or removed it since the list
+        let Ok(fd) = openat(&dir, &name, flags, Mode::empty()) else {
+            continue;
+        };
+        let file = FileType::from_raw_mode(rustix::fs::fstat(&fd)?.st_mode);
+        if file != FileType::RegularFile
+            || flock(&fd, FlockOperation::NonBlockingLockExclusive).is_err()
+        {
+            continue;
+        }
+        match unlinkat(&dir, &name, AtFlags::empty()) {
+            Ok(()) => gone += 1,
+            Err(Errno::NOENT) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(gone)
+}
+
+/// Whether NAME has the form of [`temp_name`].
+fn is_temp_name(name: &OsStr) -> bool {
+    name.as_bytes()
+        .strip_prefix(b".eitri-")
+        .is_some_and(|hex| hex.len() == 16 && hex.iter().all(u8::is_ascii_hexdigit))
 }
 
 fn write_all(fd: &OwnedFd, mut bytes: &[u8]) -> Result<(), FsError> {
@@ -927,6 +984,35 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .filter(|n| n.starts_with(".eitri-"))
             .collect()
+    }
+
+    // [D] a writer that a kill or a power loss ended leaves its temporary file; the sweep takes that one, and never the file
+    // of a writer that lives, a name that is not ours, a link or a folder
+    #[test]
+    fn a_sweep_takes_only_the_temporary_files_of_dead_writers() {
+        let (root, fd) = root();
+        let (dead, file) = create_temp(fd.as_fd(), 0o600).unwrap();
+        drop(file);
+        let (live, _file) = create_temp(fd.as_fd(), 0o600).unwrap();
+        fs::write(root.path().join(".eitri-notes"), b"n").unwrap();
+        fs::create_dir(root.path().join(".eitri-00000000000000aa")).unwrap();
+        symlink("x", root.path().join(".eitri-00000000000000bb")).unwrap();
+        assert_eq!(sweep_temps(root.path()).unwrap(), 1);
+        let left = temps(root.path());
+        assert!(!left.contains(&dead) && left.contains(&live), "{left:?}");
+        assert_eq!(left.len(), 4, "{left:?}");
+    }
+
+    // [D] a sweep that comes between the making of a temporary file and its lock takes the file: its writer sees that and
+    // makes another, so no write is lost
+    #[test]
+    fn a_writer_sees_that_a_sweep_took_its_temporary_file() {
+        let root = tempfile::tempdir().unwrap();
+        let at = root.path().join("t");
+        let file: OwnedFd = fs::File::create(&at).unwrap().into();
+        assert!(own_temp(&file).unwrap());
+        fs::remove_file(&at).unwrap();
+        assert!(!own_temp(&file).unwrap());
     }
 
     #[test]

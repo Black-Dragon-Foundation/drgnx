@@ -14,6 +14,7 @@ use super::{
 use crate::linux::jobexec::KEY_USE;
 use crate::linux::result::RESULT;
 use crate::proto::{Frame, JobRef, MAX_CHUNK};
+use crate::sync::outputs::Left;
 use forseti::Verdict;
 use forseti::classify::infra;
 use std::io::{self, Seek, SeekFrom, Write};
@@ -983,16 +984,20 @@ impl<W: Write + 'static> Serve<W> {
             .filter_map(|l| l.pool.as_ref())
             .flat_map(|p| p.leases.iter().map(crate::sync::outputs::Lease::hold_path))
             .collect();
+        self.merges.errors_in(&mut look);
         // the first look that met no file error ends the deadline of the ones before it; a waiter below that cannot start sets
         // it again, so the clear comes first
-        if look.failed.is_empty() {
+        let failed = |(_, why): &(String, Left)| matches!(why, Left::Failed(_));
+        if !look.left.iter().any(failed) {
             self.look_again = None;
-        } else {
-            self.look_later();
         }
-        for lock in std::mem::take(&mut look.held) {
-            if !leased.contains(&lock) {
-                self.wait_output(lock);
+        for (_, why) in &look.left {
+            match why {
+                Left::Held(lock) if leased.contains(lock) => {}
+                Left::Held(lock) => self.wait_output(lock.clone()),
+                // the call that this runner makes for it owes the next look at its end
+                Left::Change => {}
+                Left::Failed(_) => self.look_later(),
             }
         }
         for (phase, id, secs) in &look.walks {

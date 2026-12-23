@@ -405,3 +405,174 @@ fn the_lend_fact_says_how_far_the_source_was() {
     })
     .unwrap();
 }
+
+// [D] (power loss; the desktop's hard stops of 2026-12-23 were power outages) The machine lost its power before a sync covered
+// what a folder holds: a file that the kernel did not write yet can be empty or short. No job starts from the folder, neither
+// as a source nor as its place: also the stage that built in it finds none of its files. It is so for a folder whose job ended
+// (its record names the build) and for one that a job held at that moment, in place and under a layer.
+#[test]
+fn no_job_meets_the_files_that_no_sync_covered_at_a_power_loss() {
+    saman::entry(|b| {
+        for way in [Method::Copy, Method::Overlay] {
+            for held in [false, true] {
+                for stage in ["compile", "suite"] {
+                    for kind in KINDS {
+                        let case = format!("{way:?}, held {held}, {stage}, {kind:?}");
+                        let root = tempfile::tempdir().unwrap();
+                        let (mut p, id) = built(b, root.path(), 8);
+                        p.way = Some(way);
+                        let mut reg = Register::open(b, root.path()).unwrap();
+                        crate::sync::guard::restart_on_boot(b, &mut reg, "boot-1");
+                        // a job of the folder's stage runs when the power goes: its lease ends with no release
+                        if held {
+                            drop(compile(b, &mut p, "2"));
+                        }
+                        drop(p);
+                        let mut reg = Register::open(b, root.path()).unwrap();
+                        crate::sync::guard::restart_on_boot(b, &mut reg, "boot-2");
+                        let mut p = pool(b, root.path(), 6);
+                        p.way = Some(way);
+                        p.stack_probe = Some(8);
+                        p.plain_seed = true;
+                        let (src, tree) = source(b, &[("a.rs", "1")]);
+                        let l = p
+                            .borrow_all_as(
+                                b,
+                                &[(key(Role::Author, None), target())],
+                                src.path(),
+                                ("w", stage, "objects"),
+                                kind,
+                                &tree,
+                            )
+                            .unwrap()
+                            .remove(0);
+                        assert_eq!(l.borrow, Borrow::Cold, "{case}");
+                        for at in [l.path.join("built"), l.dir.join("data/built")] {
+                            assert!(!eitri::fs::present(b, &at), "{case}: {id}: {at:?}");
+                        }
+                    }
+                }
+            }
+        }
+    })
+    .unwrap();
+}
+
+/// The register of ROOT after the machine started again with the boot id BOOT.
+fn booted(b: &saman::Blocking, root: &Path, boot: &str) -> Register {
+    let mut reg = Register::open(b, root).unwrap();
+    crate::sync::guard::restart_on_boot(b, &mut reg, boot);
+    reg
+}
+
+// [D] (power loss) What a sync covered stays: the next job starts warm from it. A layer over it that no sync covered (a build
+// that ended well: LAYER) goes alone.
+#[test]
+fn a_folder_that_a_sync_covered_is_a_source_after_a_power_loss() {
+    saman::entry(|b| {
+        for kind in KINDS {
+            for layer in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let (mut p, id) = built(b, root.path(), 8);
+                booted(b, root.path(), "boot-1");
+                let done = super::durable::sync_durable(b, root.path(), None).unwrap();
+                assert_eq!(done.covered.len(), 1);
+                if layer {
+                    let l = compile(b, &mut p, "2");
+                    ended(b, &mut p, l, "2", true);
+                }
+                let f = booted(b, root.path(), "boot-2").folder(&id).unwrap();
+                assert!(f.layers.is_empty(), "{kind:?}: {f:?}");
+                let l = ask(b, &mut p, kind, "1").unwrap();
+                assert_eq!(
+                    (l.borrow, l.distance),
+                    (Borrow::Warm, Some(0)),
+                    "{kind:?}, a layer {layer}"
+                );
+            }
+        }
+    })
+    .unwrap();
+}
+
+// [D] (power loss) The folder that went is renamed at the start and its files go later, by the guard's class. A second power
+// loss at any point of that ends the same: no folder, no item, nothing in the trash. While the rename cannot be made, no job
+// takes the folder, also after one more restart in the same boot, and a later look makes it.
+#[test]
+fn a_folder_lost_to_a_power_loss_goes_by_a_rename_whatever_stops_the_restart() {
+    use forseti::disk::folder::Content;
+    #[derive(Clone, Copy, Debug)]
+    enum Cut {
+        No,
+        /// The record says that the files are lost, and the folder is still there.
+        Recorded,
+        /// The folder is renamed, and its files are still there.
+        Renamed,
+        /// The rename cannot be made: a file is in the place of the trash.
+        NoTrash,
+    }
+    saman::entry(|b| {
+        for cut in [Cut::No, Cut::Recorded, Cut::Renamed, Cut::NoTrash] {
+            let root = tempfile::tempdir().unwrap();
+            let (_, id) = built(b, root.path(), 8);
+            let dir = root
+                .path()
+                .join("pool")
+                .join(id.strip_prefix("output:").unwrap());
+            let trash = root.path().join("trash");
+            booted(b, root.path(), "boot-1");
+            match cut {
+                Cut::No => {}
+                Cut::Recorded => event(
+                    b,
+                    root.path(),
+                    &id,
+                    Ev::Restart {
+                        hold_live: false,
+                        live_layers: vec![],
+                        rebooted: true,
+                    },
+                ),
+                Cut::Renamed => {
+                    let mut reg = Register::open(b, root.path()).unwrap();
+                    crate::sync::guard::set_aside(b, &mut reg, &id).unwrap();
+                }
+                Cut::NoTrash => {
+                    if eitri::fs::present(b, &trash) {
+                        eitri::fs::remove_dir_all(b, &trash).unwrap();
+                    }
+                    eitri::fs::write(b, &trash, b"x").unwrap();
+                }
+            }
+            let mut reg = booted(b, root.path(), "boot-2");
+            if matches!(cut, Cut::NoTrash) {
+                reg = booted(b, root.path(), "boot-2");
+                assert!(eitri::fs::present(b, dir.join("data/built")));
+                assert!(matches!(
+                    reg.folder(&id).unwrap().content,
+                    Content::Unknown { .. }
+                ));
+                let mut p = pool(b, root.path(), 6);
+                p.way = Some(Method::Copy);
+                let l = compile(b, &mut p, "1");
+                assert_ne!(l.id, id, "a job takes the lost folder");
+                drop(l);
+                eitri::fs::remove_file(b, &trash).unwrap();
+            } else {
+                let held: u64 =
+                    eitri::fs::read_dir(b, &trash).map_or(0, |all| all.flatten().count() as u64);
+                assert_eq!(held, 1, "{cut:?}: its files go later");
+                assert!(
+                    !eitri::fs::present(b, &dir),
+                    "{cut:?}: renamed at the start"
+                );
+            }
+            crate::sync::guard::empty_aside(b, &mut reg);
+            assert!(!eitri::fs::present(b, &dir), "{cut:?}");
+            assert!(reg.get(&id).is_none(), "{cut:?}: its item goes");
+            let left = eitri::fs::read_dir(b, &trash).map_or(0, |all| all.flatten().count());
+            assert_eq!(left, 0, "{cut:?}: the trash is empty");
+        }
+    })
+    .unwrap();
+}

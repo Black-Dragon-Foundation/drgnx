@@ -342,6 +342,9 @@ proptest! {
             let once = transition(&f, &restart(false)).unwrap();
             let twice = transition(&once, &restart(false)).unwrap();
             prop_assert_eq!(&once, &twice);
+            // a reboot leaves a folder that goes, or one of which every file is covered
+            let on = transition(&f, &reboot()).unwrap();
+            prop_assert!(on.is_lost() || (!on.lost_to_reboot() && on.known_durable()), "{f:?}: {on:?}");
             prop_assert!(matches!(once.phase, Phase::Free | Phase::Lent | Phase::Settling | Phase::Shared | Phase::Changing(Op::Merge)));
             if f.phase == Phase::Lent {
                 let stop = Event::Unfinished { worktree: "w".into() };
@@ -439,7 +442,7 @@ fn a_merge_starts_only_for_the_newest_good_closed_layer_when_none_is_open() {
             rates: None,
         },
     );
-    assert_eq!(end.phase, Phase::Free);
+    assert_eq!(end.phase, Phase::Settling, "the end owes the walk");
     assert!(end.layers.is_empty());
     assert_eq!(
         end.content,
@@ -635,7 +638,8 @@ fn a_merge_moves_its_chain_from_the_bottom_and_resumes() {
             rates: Some(rates.clone()),
         },
     );
-    assert_eq!(end.phase, Phase::Free);
+    // one record for both: a crash or an error between two records would lend a folder with read-only files
+    assert_eq!(end.phase, Phase::Settling, "the end owes the walk");
     assert_eq!(end.merge, None);
     assert_eq!(end.rates, Some(rates));
 }
@@ -749,10 +753,10 @@ proptest! {
 }
 
 /// [D] (the reboot rule, 2026-12-22: "known durable") After a reboot, a folder whose own files and closed layers a sync
-/// covered stays as it was; one with any layer no sync covered goes (its content is unknown, its layers drop), because a
-/// file written before the reboot may be empty or short. A restart of the runner alone changes nothing of it.
+/// covered stays as it was; a layer that no sync covered goes with the layers over it, because a file written before the reboot
+/// may be empty or short, and the covered files under it stay a build. A restart of the runner alone changes nothing of it.
 #[test]
-fn a_reboot_keeps_a_folder_only_when_a_sync_covered_all_of_it() {
+fn a_reboot_drops_the_layers_that_no_sync_covered_and_keeps_the_covered_folder() {
     let f = step(&built("s1"), open("l1"));
     let f = step(&f, close("l1", true));
     let covered = step(&f, synced(&f));
@@ -773,19 +777,46 @@ fn a_reboot_keeps_a_folder_only_when_a_sync_covered_all_of_it() {
 
     // a second layer closes after the sync: no sync covers it
     let g = step(&step(&covered, view("l2", "l1")), close("l2", true));
-    let gone = step(&g, reboot());
+    let kept = step(&g, reboot());
+    assert_eq!(kept.content, covered.content, "the covered files stay");
     assert_eq!(
-        gone.content,
-        Content::Unknown { why: Why::Reboot },
-        "an uncovered layer: the folder goes"
+        (layer_ids(&kept), kept.phase),
+        (vec!["l1"], Phase::Shared),
+        "the uncovered layer goes"
     );
-    assert!(gone.layers.is_empty());
-    assert_eq!(gone.phase, Phase::Free);
     assert_eq!(
         step(&g, restart(false)).layers.len(),
         2,
         "no reboot: as it was"
     );
+    // the only layer is not covered: the folder is as it was before it
+    let one = step(&built("s1"), synced(&built("s1")));
+    let one = step(&step(&one, open("l1")), close("l1", true));
+    let kept = step(&one, reboot());
+    assert_eq!(
+        (kept.content, kept.phase, kept.layers.len()),
+        (covered.content, Phase::Free, 0)
+    );
+}
+
+/// [D] (power loss, 2026-12-23) The files of a folder that no sync covered are lost with a reboot, also where the record says
+/// already that nothing is known of them (a job held the folder, or its job did not end well), and where a merge moved files of
+/// an uncovered layer into it.
+#[test]
+fn a_reboot_loses_each_folder_whose_own_files_no_sync_covered() {
+    let lost = Content::Unknown { why: Why::Reboot };
+    let half = step(&step(&built("s1"), lend()), restart(false));
+    assert_eq!(half.content, Content::Unknown { why: Why::Crashed });
+    assert_eq!(step(&half, reboot()).content, lost, "nothing known in it");
+    let held = step(&built("s1"), lend());
+    assert_eq!(step(&held, reboot()).content, lost, "a job held it");
+    let base = step(&built("s1"), synced(&built("s1")));
+    let f = step(&step(&base, open("l1")), close("l1", true));
+    let moving = step(&f, merge("l1"));
+    assert_eq!(step(&moving, reboot()).content, lost, "a merge moved them");
+    // the same end after a second power loss before the folder went
+    let once = step(&held, reboot());
+    assert_eq!(step(&once, reboot()).content, lost);
 }
 
 /// [D] (the reboot rule) A sync in a quiet band marks only what the host read before it began: a layer that closed later,
@@ -846,4 +877,79 @@ fn a_merge_names_the_good_layers_it_leaves_out() {
     let f = step(&step(&f, view("l4", "l2")), close("l4", true));
     assert_eq!(f.chain("l4"), ["l2", "l4"]);
     assert_eq!(f.left_out("l4"), ["l1"], "l2 is in the chain");
+}
+
+/// [D] (the desktop, 2026-12-23: "14 item(s) finished after a restart", with no name) What a restart took from a folder, in
+/// words: its build with the reason, and each layer that went or whose job is gone. A restart that took nothing says nothing.
+#[test]
+fn a_restart_says_what_it_dropped_from_a_folder() {
+    let said = |f: &Folder, e: Event| f.dropped(&step(f, e));
+    let clean = built("s1");
+    assert_eq!(said(&clean, restart(false)), None);
+    let lent = step(&clean, lend());
+    assert_eq!(
+        said(&lent, restart(false)).as_deref(),
+        Some("its content is not known now (the runner stopped while a job held it)")
+    );
+    assert_eq!(said(&lent, restart(true)), None, "its job lives");
+    let mut f = step(&clean, synced(&clean));
+    for id in ["l1", "l2"] {
+        f = step(&f, open(id));
+    }
+    let f = step(&f, close("l1", true));
+    assert_eq!(
+        said(&f, restart(false)).as_deref(),
+        Some("layer l2 (its job is gone)")
+    );
+    assert_eq!(
+        said(&f, reboot()).as_deref(),
+        Some("layer l2 (its job is gone), layer l1 (no sync covered it)"),
+        "the folder's own files are covered; the record keeps a closed layer after the open ones"
+    );
+    assert_eq!(
+        said(&clean, reboot()).as_deref(),
+        Some(
+            "its content is not known now (the machine started again before its files were known durable)"
+        )
+    );
+}
+
+/// [D] A merge moves the files of its layers while a sync reads them, so the sync can miss a file. The record takes nothing
+/// from a sync that a merge call overtook: not at the merge's begin, and not when an interrupted merge goes on. A sync of a
+/// merge that stands still covers the folder and its layers.
+#[test]
+fn a_sync_that_a_merge_overtook_covers_nothing_of_the_folder() {
+    let layered = step(&step(&built("s1"), open("l1")), close("l1", true));
+    let covered = |f: &Folder| (f.durable.data, f.durable.layers.clone());
+    let merging = step(&layered, merge("l1"));
+    let overtaken = step(&merging, synced(&layered));
+    assert_eq!(
+        covered(&overtaken),
+        covered(&merging),
+        "the merge began while the sync read the folder"
+    );
+    assert!(!overtaken.known_durable());
+    let again = transition(&merging, &merge("l1"));
+    assert!(again.is_ok(), "an interrupted merge goes on: {again:?}");
+    let again = again.unwrap();
+    let overtaken = step(&again, synced(&merging));
+    assert_eq!(covered(&overtaken), covered(&again), "the merge went on");
+    assert!(transition(&merging, &merge("l2")).is_err());
+    let still = step(&merging, synced(&merging));
+    assert!(still.known_durable(), "{still:?}");
+    assert!(!still.lost_to_reboot());
+}
+
+/// [D] The begin of a merge moves no file yet: what a sync covered of the folder's own files stays covered, and a folder
+/// that never held a file has nothing to lose.
+#[test]
+fn a_merges_begin_uncovers_nothing() {
+    let clean = built("s1");
+    let clean = step(&clean, synced(&clean));
+    for base in [Folder::new(), clean] {
+        let f = step(&step(&base, open("l1")), close("l1", true));
+        let f = step(&f, synced(&f));
+        let f = step(&f, merge("l1"));
+        assert!(f.known_durable() && !f.lost_to_reboot(), "{f:?}");
+    }
 }

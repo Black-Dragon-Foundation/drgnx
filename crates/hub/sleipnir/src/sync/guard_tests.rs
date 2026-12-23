@@ -2039,3 +2039,39 @@ fn a_pass_between_a_pool_entry_and_its_folder_keeps_the_entry() {
     })
     .unwrap();
 }
+
+// [D] (the desktop, 2026-12-23: 31 `.eitri-*` files and 13 `.share-probe-*` folders in the runner folder, the oldest 15 days old)
+// A process that a power loss or a kill ended in a write or in a probe leaves its temporary entry. The restart removes each
+// that no live process owns, by its lock, and no other entry.
+#[test]
+fn a_restart_removes_the_temporary_entries_that_no_process_owns() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let dead = root.join(".eitri-0123456789abcdef");
+        let live = root.join(".eitri-fedcba9876543210");
+        let probe = root.join(".share-probe-1-0");
+        let running = root.join(".share-probe-1-1");
+        let other = root.join(".eitri-notes");
+        for f in [&dead, &live, &other] {
+            eitri::fs::write(b, f, b"{}").unwrap();
+        }
+        // what a killed overlay probe leaves: the kernel's own work folder with mode 0
+        let work = probe.join("work/work");
+        eitri::fs::create_dir_all(b, &work).unwrap();
+        let none = std::os::unix::fs::PermissionsExt::from_mode(0o000);
+        eitri::fs::set_permissions(b, &work, none).unwrap();
+        eitri::fs::create_dir(b, &running).unwrap();
+        let _writer = eitri::claim::take(b, &live).unwrap();
+        let _prober = eitri::claim::take(b, &running).unwrap();
+        let mut reg = Register::open(b, root).unwrap();
+        restart(b, &mut reg);
+        let here = |p: &PathBuf| eitri::fs::present(b, p);
+        assert!(!here(&dead), "a dead writer's file stays");
+        assert!(!here(&probe), "a dead probe's folder stays");
+        assert!(here(&live), "a live writer's file went");
+        assert!(here(&running), "a live probe's folder went");
+        assert!(here(&other), "a file that is no temporary one went");
+    })
+    .unwrap();
+}
