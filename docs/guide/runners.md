@@ -14,7 +14,8 @@ ratatoskr runner resume NAME     # NAME takes jobs again
 
 A paused runner gets no new job and no build or copy of an artifact. The jobs that run on it when you pause it run to
 their end. Its health checks wait too, and `resume` makes the next one due at once. A job that only the paused runner can
-take waits, and `ratatoskr jobs why J` says `NAME: paused by user (ratatoskr runner resume NAME)`. `ratatoskr runner
+take waits, and `ratatoskr jobs why J` says `NAME: paused by user (ratatoskr runner resume NAME)`. A job that may not go
+to the paused runner (you fixed it to another machine, for example) does not wait for the `resume`. `ratatoskr runner
 list` shows `paused by user: no new job (ratatoskr runner resume NAME)` under the runner. For this machine,
 `runner pause local` is the same as `runner switch --jobs off` ([jobs](jobs.md), "This machine's switches").
 

@@ -5307,8 +5307,11 @@ reaches jobs already waiting. The method is the user's connection only, except r
 default on) is the pause of the runner `local` (`runners/pause`, "Runners: the registry"): `Queue::local_refusal` refuses
 every job first with `WaitReason::PausedByUser` and `Class::NeedsUser("ratatoskr runner resume local")`, no input is
 built or copied here (`cost_on`'s machines, `make_inputs`'s held jobs), and a job whose only other refusals are not
-transient waits with no deadline (`Why::awaits_switch`). The one store of the three switches (`jobs`, `battery-ok`,
-`heavy-until`) is this machine's registry record (`Record::paused`, `Record::battery_pause` and `Record::local`, the name `local`),
+transient waits with no deadline (`Why::awaits_switch`). A machine that the job may not go to (its pin, trust, the OS,
+the send mode, the matrix, its floor) is `Class::Never` whether it is paused or not (`Queue::for_job`), so its pause
+holds no job: a job fixed to `r1` that `r1` refuses for good ends with `r1`'s reason. The one store of the three
+switches (`jobs`, `battery-ok`, `heavy-until`) is this machine's registry record (`Record::paused`,
+`Record::battery_pause` and `Record::local`, the name `local`),
 written only by `Registry::switch` and `Registry::pause` through `Store::put` in a registry turn; then the queue gets
 its copy (`Queue::switches`, `Queue::set_paused`), and the local runner's atomics are that copy, which admission reads.
 At the hub's start the record is read before the queue opens (`Hooks::local`, `registry::seed_local`), so a paused

@@ -1524,14 +1524,13 @@ fn why_of_a_held_stage_says_what_its_build_waits_for() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
-            up_small(&q, "r1", 300);
-            let later = later_stage("x2", "x1", 'm', 512);
-            let v = variant_of(&later, "command");
-            q.submit_on_owner(first_stage("r1"), 100);
-            q.submit_on_owner(later, 100);
+            // r1 has room for the stage, and none for the stage's build
+            up_small(&q, "r1", 4000);
+            let on = Machine::Runner("r1".into());
+            let stage = build_needs(consumer("x2", 'm', "command", on), 6000);
+            let v = variant_of(&stage, "command");
+            q.submit_on_owner(stage, 100);
             q.tick(100);
-            finished_on(&q, "r1", "x1", "Pass", 101);
-            q.tick(101);
             assert!(
                 matches!(phase(&q, "x2"), Phase::Held(Held::Inputs { .. })),
                 "{:?}",
