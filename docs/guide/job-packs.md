@@ -531,7 +531,8 @@ without the feature refuses the build with a typed reason that names the command
 that runs its own containers, [Runners](runners.md)); the pack reader refuses it on an artifact. drgnx's `fleet` stage asks
 for it: it runs the fake fleet in its own containers, in its own toolchain `ci-fleet`, with its images as the artifacts
 `fleet-base` and `fleet-runner-image` (`test/runners/README.md`, "The fleet in a runner job"). It is in no pipeline and not
-in the gate.
+in the gate. Its `fleet-fixtures` stage is the same with one more image, `fixture-tools`: it runs small rust, node, go,
+python, cmake and zig projects on the fake fleet.
 
 ## Fetch artifacts and networked stages
 
