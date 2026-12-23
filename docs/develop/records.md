@@ -249,6 +249,14 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   stored edit is applied again (applied pieces equal their records); `clean`: a file other than the render is an
   edit by nobody; `held`: kept, the file untouched, unless it changed again; `detached`: nothing. Every open claim
   ends. A restart twice is a restart once.
+- **A file that the deny-list keeps out** (a new deny entry, or an opt-in taken out). Its records go, its text stays:
+  `mirror::apply_privacy` ends the mirror (`detached`, `forgot`) in one turn of the mirrors' queue, and only then does
+  `norn::privacy::apply` retire the records. A save that a render displaced, and that is not back in the file, goes back
+  into it first: from the swap file (`rendering`, after a crash) or from its stored edit (`applying`, `held`). It goes
+  back only when the file holds exactly the last render. When the user saved a newer text, that text stays, the swap
+  file stays too, and the log names it. A list with a fault ends no mirror.
+- **A mirror whose records are all gone** (a revert of the transaction that made them) ends at its next render, and the
+  file keeps its text. An empty file with no record is no such case.
 - **Outside agents.** The hub writes the mirrors list `<hub state>/records/mirrors.json` (`{mirrors: [PATH…]}`,
   `stjorn::records::worker::write_list`) whenever the set of mirrors changes: the mirrors' task writes it after each
   pass and each change it sends (`ratatoskr::records::watch`). The harness hooks read it as it is, with no age check:
