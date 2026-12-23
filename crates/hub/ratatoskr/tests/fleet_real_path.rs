@@ -245,12 +245,7 @@ impl OnR1 {
         tag: &str,
         stages: &[&str],
     ) -> (PathBuf, Vec<String>) {
-        let out = self.root.dir.path().join(format!("out-{tag}"));
-        let tag = format!("tag={tag}");
-        let mut args = vec!["jobs", "check", wt.to_str().unwrap(), &tag];
-        args.extend_from_slice(stages);
-        args.extend_from_slice(&["--wait", "--out", out.to_str().unwrap()]);
-        let (rc, text) = cli(b, &self.root, &self.bin, wt, &args);
+        let (out, rc, text) = self.try_check(b, wt, tag, stages);
         let summary = eitri::fs::read_to_string(b, out.join("summary.txt")).unwrap_or_default();
         assert_eq!(
             rc,
@@ -265,6 +260,23 @@ impl OnR1 {
             .map(String::from)
             .collect();
         (out, results)
+    }
+
+    /// [`OnR1::check`] whatever its end: the folder of its logs, its exit status and its output.
+    fn try_check(
+        &self,
+        b: &saman::Blocking,
+        wt: &Path,
+        tag: &str,
+        stages: &[&str],
+    ) -> (PathBuf, i32, String) {
+        let out = self.root.dir.path().join(format!("out-{tag}"));
+        let tag = format!("tag={tag}");
+        let mut args = vec!["jobs", "check", wt.to_str().unwrap(), &tag];
+        args.extend_from_slice(stages);
+        args.extend_from_slice(&["--wait", "--out", out.to_str().unwrap()]);
+        let (rc, text) = cli(b, &self.root, &self.bin, wt, &args);
+        (out, rc, text)
     }
 
     /// Ends the hub and reads its job store, once its one writer has gone: the store, and the ids of the stage jobs that ran
@@ -345,7 +357,8 @@ const LAST_JOB_S: u64 = 120;
 #[ignore = "fleet"]
 fn a_step_after_a_closed_link_finds_the_sessions_free() {
     saman::entry(|b| {
-        let limit = on_r1(b, "cat /etc/ssh/sshd_config.d/50-fleet.conf");
+        // the file that `fleet.sh` gives sshd, where `runner` can read it
+        let limit = on_r1(b, "cat /fleet/sshd.conf");
         assert!(
             limit.contains("MaxSessions 3\n"),
             "this row needs `fleet.sh up --max-sessions 3`: {limit}"
@@ -461,7 +474,8 @@ exit $bad
 /// [C] Output keys on a real runner (docs/guide/job-packs.md, "Output keys"): a run of the whole stage records both units;
 /// after a change in `b` a filtered run builds, runs exactly the test it names, in its view, and records nothing, with the
 /// reason in `jobs why`; the next whole run finds the record of `a` and runs `b`, which the filtered run did not record.
-/// The build of each later run finds the folder warm and no lists of the job before it.
+/// The build of each later run finds the folder warm and no lists of the job before it. The stage's units and parser are its
+/// preset's. A last run, whose filter names no test, does not pass and says that it ran no row.
 ///
 /// It covers the runner's own path only. Not in it: the `prepare` of a stage with `deps`, cargo's listing of programs, and
 /// nextest's run from the lists and its use of the runner variable. The `cargo` preset has those.
@@ -489,46 +503,129 @@ fn a_filtered_run_of_an_output_keyed_stage_records_nothing() {
                 ("b/data", "b one\n"),
             ],
         );
-        let log = |b: &saman::Blocking, out: &Path| {
-            eitri::fs::read_to_string(b, out.join("u.log")).unwrap_or_default()
+        // each check goes on whatever the one before it did: a failure below prints what all of them left
+        let run = |tag: &str, stages: &[&str]| -> Ran {
+            let (out, rc, text) = on.try_check(b, &wt, tag, stages);
+            Ran::read(b, tag, &out, rc, text)
         };
-        let rows = |log: &str| -> Vec<String> {
-            log.lines()
-                .filter_map(|l| l.split_once("PASS ").map(|(_, row)| row.trim().to_string()))
-                .collect()
-        };
-        let (out, _) = on.check(b, &wt, "whole", &[]);
-        let whole = log(b, &out);
-        assert_eq!(rows(&whole), ["a::reads", "b::reads"], "{whole}");
-
+        let whole = run("whole", &[]);
         eitri::fs::write(b, wt.join("b/data"), "b two\n").unwrap();
-        let (out, _) = on.check(b, &wt, "filtered", &["u=b::reads"]);
-        let filtered = log(b, &out);
-        let (out, _) = on.check(b, &wt, "again", &[]);
-        let again = log(b, &out);
-        let (_root, store, ran) = on.end(b);
+        let filtered = run("filtered", &["u=b::reads"]);
+        let again = run("again", &[]);
+        let nothing = run("nothing", &["u=no::such"]);
+        let warned = on.hub.stderr_text(b);
+        let (root, store, ran) = on.end(b);
         let why: Vec<Vec<String>> = ran.iter().map(|j| store.output_why(j)).collect();
-        assert_eq!(ran.len(), 3, "{why:?}");
 
-        assert_eq!(rows(&filtered), ["b::reads"], "{filtered}");
-        assert!(filtered.contains("b two"), "{filtered}");
-        assert_eq!(
-            why[1],
-            ["no pass record for this run: a filtered run records nothing"]
+        let plans: Vec<String> = ran
+            .iter()
+            .map(|j| match store.plan_of(j) {
+                Some(p) => format!(
+                    "{j}: {} units listed, {} to record, {} with a pass at their output key, off: {:?}",
+                    p.units.len(),
+                    p.record.len(),
+                    p.tree_only.len(),
+                    p.off
+                ),
+                None => format!("{j}: no plan kept"),
+            })
+            .collect();
+        let left: Vec<String> = [&whole, &filtered, &again, &nothing]
+            .map(Ran::text)
+            .to_vec();
+        let all = format!(
+            "{}\nplans: {plans:#?}\nwhy: {why:#?}\nthe hub's stderr: {warned}\n{}",
+            left.join("\n"),
+            hub_log(b, &root)
         );
-        assert_eq!(
-            rows(&again),
-            ["b::reads"],
-            "`a` has its record of the first run, `b` has none of the filtered one: {why:?}\n{again}"
+        for (r, want) in [
+            (&whole, &["a::reads", "b::reads"][..]),
+            (&filtered, &["b::reads"]),
+            // `a` has its record of the first run, `b` has none of the filtered one
+            (&again, &["b::reads"]),
+        ] {
+            assert_eq!(r.rc, 0, "{}: {all}", r.tag);
+            let log = r.log.as_deref().unwrap_or_else(|e| panic!("{}: {e}\n{all}", r.tag));
+            assert_eq!(rows(log), want, "{}: {all}", r.tag);
+            assert!(log.contains("the build ran"), "{}: {all}", r.tag);
+            if r.tag != "whole" {
+                assert!(log.contains("the folder is warm"), "{}: {all}", r.tag);
+                assert!(
+                    !log.contains("the lists of an earlier job are here"),
+                    "{}: {all}",
+                    r.tag
+                );
+            }
+        }
+        assert!(filtered.log.as_ref().unwrap().contains("b two"), "{all}");
+        assert_ne!(nothing.rc, 0, "a filter that names no test passed: {all}");
+        assert!(
+            nothing.text().contains("ran 0 rows"),
+            "a filter that names no test says so: {all}"
         );
-        for later in [&filtered, &again] {
-            assert!(later.contains("the build ran"), "{later}");
-            assert!(later.contains("the folder is warm"), "{later}");
-            assert!(
-                !later.contains("the lists of an earlier job are here"),
-                "{later}"
+        assert_eq!(ran.len(), 4, "{all}");
+        assert!(
+            !why[0].iter().any(|l| l.contains("no pass record")),
+            "the whole run records: {all}"
+        );
+        for filter in [&why[1], &why[3]] {
+            assert_eq!(
+                *filter,
+                ["no pass record for this run: a filtered run records nothing"],
+                "{all}"
             );
         }
     })
     .unwrap();
+}
+
+/// The rows that a run of [`RUN`] says passed.
+fn rows(log: &str) -> Vec<String> {
+    log.lines()
+        .filter_map(|l| l.split_once("PASS ").map(|(_, row)| row.trim().to_string()))
+        .collect()
+}
+
+/// What one `jobs check` of the output-keyed row left in its folder.
+struct Ran {
+    tag: String,
+    rc: i32,
+    text: String,
+    /// The stage's log, or why there is none: the folder's files.
+    log: Result<String, String>,
+    summary: String,
+}
+
+impl Ran {
+    fn read(b: &saman::Blocking, tag: &str, out: &Path, rc: i32, text: String) -> Ran {
+        let read = |name: &str| {
+            eitri::fs::read_to_string(b, out.join(name)).map_err(|e| {
+                let files: Vec<PathBuf> = eitri::fs::read_dir(b, out)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|f| f.path())
+                    .collect();
+                format!("no {name} ({e}); the files of {}: {files:?}", out.display())
+            })
+        };
+        Ran {
+            tag: tag.into(),
+            rc,
+            text,
+            log: read("u.log"),
+            summary: read("summary.txt").unwrap_or_else(|e| e),
+        }
+    }
+
+    fn text(&self) -> String {
+        let log = match &self.log {
+            Ok(l) => l,
+            Err(e) => e,
+        };
+        format!(
+            "== {}: rc {}\n{}\nsummary.txt:\n{}\nu.log:\n{log}",
+            self.tag, self.rc, self.text, self.summary
+        )
+    }
 }

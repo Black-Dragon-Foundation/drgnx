@@ -105,9 +105,11 @@ beside the test's `deps/` with the bundle binaries. It adds `r1` with `runner ad
 check` (docs/develop/ci.md, "The real-path row"). The fleet's hub and runners are containers on one kernel, so they
 share its boot id, by which `runner add` refuses the hub's own machine: the row's hub takes `DRGNX_TEST_HUB_BOOT_ID`
 (read by a test-hooks build only) and stands for another machine. Its second row runs a small project with output keys
-(`keys = "output"`) whole, filtered and whole again: the filtered run records nothing. It does not cover a stage's
+(`keys = "output"`) whole, filtered, whole again, and with a filter that names no test: the filtered runs record nothing,
+and the last one is no pass. It does not cover a stage's
 `prepare`, cargo's listing of programs or nextest. Its third row closes the link with `runner bench` and `runner remove`
-on an sshd with `MaxSessions 3`: each step after a close finds the sessions free.
+on an sshd with `MaxSessions 3` (it reads the settings that `fleet.sh` gave sshd from `/fleet/sshd.conf`): each step after
+a close finds the sessions free.
 
 `test` copies the programs of the runner bundle that it finds beside the test's `deps/` into the share and tells the rows
 where the share is (`DRGNX_FLEET_SHARE`); `put FILE...` copies them from any other place. Each `ratatoskr` row installs the
