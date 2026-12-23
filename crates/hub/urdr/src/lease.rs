@@ -115,6 +115,37 @@ mod tests {
         .unwrap();
     }
 
+    // [D] the same for an open that does not come to its end after it took the lease: one that returns early, and one
+    // that panics
+    #[test]
+    fn an_open_that_fails_or_panics_frees_the_lease_for_a_childs_copy_too() {
+        saman::entry(|b| {
+            for panics in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("x.db");
+                let (tx, rx) = std::sync::mpsc::channel();
+                let open = {
+                    let file = file.clone();
+                    saman::spawn_thread("urdr-test-open", move |b| -> Result<()> {
+                        let lease = Lease::take(b, &file)?;
+                        let childs = lease.lock.as_ref().unwrap().try_clone()?;
+                        saman::delivered(tx.send(childs), "test: the child's copy");
+                        assert!(!panics, "the open panics");
+                        Err(Error::Missing)
+                    })
+                    .unwrap()
+                };
+                let ended = saman::join(b, open);
+                assert_eq!(ended.is_err(), panics, "{ended:?}");
+                let childs = saman::recv(b, &rx).unwrap();
+                let again = Lease::take(b, &file).map(drop);
+                assert!(again.is_ok(), "panics: {panics}: refused: {again:?}");
+                drop(childs);
+            }
+        })
+        .unwrap();
+    }
+
     #[test]
     fn a_second_holder_is_refused_in_this_process_and_in_any_other() {
         saman::entry(|b| {

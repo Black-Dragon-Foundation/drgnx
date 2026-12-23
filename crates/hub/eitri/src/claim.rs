@@ -166,3 +166,33 @@ pub fn probe(_b: &Blocking, path: &Path) -> Result<Probe, ClaimError> {
         Err(TryLockError::Error(e)) => Err(io_err(e)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // [D] (a store's restart that was refused, 2026-12-23): a child that another thread starts has a copy of the lock's
+    // descriptor until its `exec`; a claim of any kind that ends in that time is free all the same. The copy here is that
+    // child's, held for as long as the test needs
+    #[test]
+    fn a_dropped_claim_is_free_while_a_child_still_has_its_descriptor() {
+        type Take = fn(&Blocking, &Path) -> Result<Claim, ClaimError>;
+        saman::entry(|b| {
+            for (kind, taken) in [
+                ("shared", take as Take),
+                ("alone", take_alone as Take),
+                ("held", hold as Take),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("claim");
+                let claim = taken(b, &path).unwrap();
+                let childs = claim._file.try_clone().unwrap();
+                drop(claim);
+                assert_eq!(probe(b, &path).unwrap(), Probe::Dead, "{kind}");
+                assert!(take_alone(b, &path).is_ok(), "{kind}: the next taker");
+                drop(childs);
+            }
+        })
+        .unwrap();
+    }
+}
