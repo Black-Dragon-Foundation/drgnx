@@ -1116,9 +1116,13 @@ fn a_step_that_failed_is_tried_again_with_no_new_event() {
             let left = clock::barrier().await;
             assert!(left.is_empty(), "every task parked: {left:?}");
             assert!(!has_suitcase(&fx.p).await, "the step failed");
-            clock::advance(Duration::from_secs(31)).await;
-            let left = clock::barrier().await;
-            assert!(left.is_empty(), "every task parked: {left:?}");
+            // the retry, then the save's quiet period. The clock does not wait for the step's file work, so the save can
+            // be written at the end of the first move, and its quiet period begins there
+            for secs in [31, 1] {
+                clock::advance(Duration::from_secs(secs)).await;
+                let left = clock::barrier().await;
+                assert!(left.is_empty(), "every task parked: {left:?}");
+            }
             assert!(has_suitcase(&fx.p).await, "the retry wrote the save");
         })
     })
