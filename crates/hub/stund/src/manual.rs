@@ -248,6 +248,49 @@ mod tests {
         assert_eq!(crate::wall(), base - Duration::from_secs(298));
     }
 
+    /// [D] a test that moves a clock which nothing reads or waits on tests nothing: the code under test has another clock
+    /// (the machine's), and the test waits in real time. The clock's end says so.
+    #[test]
+    #[should_panic(expected = "was moved by 5s and nothing read it")]
+    fn a_clock_that_was_moved_for_nobody_panics_at_its_end() {
+        let c = Manual::default();
+        let _on = c.on_this_thread();
+        c.advance(Duration::from_secs(5));
+    }
+
+    /// [D] the same for a clock whose time of day is the machine's: a read of it is no read of the clock
+    #[test]
+    #[should_panic(expected = "was moved by 5s and nothing read it")]
+    fn a_read_of_the_machines_time_of_day_is_no_read_of_the_clock() {
+        let c = Manual::default();
+        let _on = c.on_this_thread();
+        c.advance(Duration::from_secs(5));
+        std::hint::black_box(crate::wall());
+    }
+
+    /// [D] a clock that never moved, one that was read, one with a time of day that was read, and one that a timer waited on
+    /// end with no word
+    #[test]
+    fn a_clock_that_someone_used_ends_quietly() {
+        drop(Manual::default());
+        let read = Manual::default();
+        read.advance(Duration::from_secs(1));
+        assert_eq!(Provider::now(&read), Duration::from_secs(1));
+        drop(read);
+        let day = Manual::with_wall(std::time::UNIX_EPOCH);
+        day.advance(Duration::from_secs(1));
+        assert_eq!(
+            Provider::wall(&day),
+            std::time::UNIX_EPOCH + Duration::from_secs(1)
+        );
+        drop(day);
+        let slept = Manual::default();
+        let mut sleeper = slept.sleep(Duration::from_secs(1));
+        assert!(futures_poll_once(&mut sleeper).is_pending());
+        slept.advance(Duration::from_secs(1));
+        drop((sleeper, slept));
+    }
+
     /// F polled once with a waker that does nothing.
     fn futures_poll_once<F: Future + Unpin>(f: &mut F) -> Poll<F::Output> {
         let mut cx = Context::from_waker(Waker::noop());

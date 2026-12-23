@@ -274,18 +274,35 @@ fn one_in(
     c: &urdr::Connection,
     id: &str,
     bad: &mut Vec<BadRow>,
-) -> villa::Result<Option<(CheckRec, CheckState)>> {
+) -> villa::Result<Option<(Held, CheckState)>> {
     let sql = "select id, rec, ended from job_check where id = ?1";
     let one = held_rows(c, sql, &[id], bad)?.pop();
     Ok(one.map(|(held, ended)| {
         let state = ended.map_or_else(|| state_in(c, &held), CheckState::Ended);
-        (held.rec, state)
+        (held, state)
     }))
 }
 
 /// [`one_in`] for a reader that has the start's word on the bad rows.
 pub(super) fn check_in(c: &urdr::Connection, id: &str) -> Option<(CheckRec, CheckState)> {
-    one_in(c, id, &mut vec![]).ok()?
+    let (held, state) = one_in(c, id, &mut vec![]).ok()??;
+    Some((held.rec, state))
+}
+
+/// What the hub says of each stage of check H beside its verdict, on C, by job (a stage with nothing to say is left out):
+/// the lines of [`said_in`], then how many tests ran and how many the pass records hold.
+fn said_of(c: &urdr::Connection, h: &Held) -> BTreeMap<String, Vec<String>> {
+    h.rec
+        .stages
+        .iter()
+        .map(|s| {
+            let mut lines = said_in(c, &s.job, &s.stage, s.filter.as_deref());
+            let reused = h.reused.contains_key(&s.job).then_some(&*h.rec.tree);
+            lines.extend(super::passes::counted_in(c, &s.job, &s.stage, reused));
+            (s.job.clone(), lines)
+        })
+        .filter(|(_, lines)| !lines.is_empty())
+        .collect()
 }
 
 /// The row operation that opens check REC: its row, and its end at once when no stage is left to wait for.
@@ -468,22 +485,13 @@ impl Store {
     pub fn check_later(&mut self, id: &str) -> super::store::Later<Option<CheckView>> {
         let id = id.to_string();
         self.later(move |c| {
-            let (rec, state) = check_in(c, &id)?;
+            let (held, state) = one_in(c, &id, &mut vec![]).ok()??;
+            let warnings = said_of(c, &held);
+            let rec = held.rec;
             let ends = rec
                 .stages
                 .iter()
                 .map(|s| (s.job.clone(), job_end_in(c, &s.job)))
-                .collect();
-            let warnings = rec
-                .stages
-                .iter()
-                .map(|s| {
-                    (
-                        s.job.clone(),
-                        said_in(c, &s.job, &s.stage, s.filter.as_deref()),
-                    )
-                })
-                .filter(|(_, w)| !w.is_empty())
                 .collect();
             let now = crate::clock::wall_secs() as u64;
             let phases = rec
@@ -779,6 +787,26 @@ mod tests {
                     .is_err(),
                 "a check's id is its own"
             );
+        })
+        .unwrap();
+    }
+
+    // [D] pure (a file): what a check says of its stages has the count of the tests that ran; a stage with none says nothing
+    #[test]
+    fn a_check_says_how_many_tests_its_stages_ran() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            ready(&mut s, &["xj0", "xj1"]);
+            s.open_check(&rec("c1", &["xj0", "xj1"]), &BTreeMap::new(), &ctx(101))
+                .unwrap();
+            end(&mut s, "xj0", Verdict::Pass, 110);
+            s.put_tests("xj1", 5, 0, &[]).unwrap();
+            end(&mut s, "xj1", Verdict::Pass, 120);
+            let said =
+                s.read_sync(|c| said_of(c, &one_in(c, "c1", &mut vec![]).unwrap().unwrap().0));
+            let want = [("xj1".to_string(), vec!["s-xj1: 5 tests ran".to_string()])];
+            assert_eq!(said, BTreeMap::from(want));
         })
         .unwrap();
     }

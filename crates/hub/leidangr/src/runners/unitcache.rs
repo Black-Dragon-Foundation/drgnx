@@ -327,29 +327,39 @@ pub fn answer_at(
     have: &dyn Fn(&str, &str) -> Option<u64>,
     facts: Option<&BTreeMap<String, String>>,
 ) -> Answer {
-    if uc.filtered {
-        return Answer::off(Unkeyed::Filtered);
-    }
-    let units = match read_units(&uc.reader, text) {
-        Ok(units) => units,
-        Err(e) => return Answer::off(Unkeyed::UnitsUnknown(e.to_string())),
-    };
     let q = Ask {
         fresh,
         now,
         have,
         facts,
+        beside: None,
     };
-    answer_keyed(uc, id, units, &q, None)
+    answer_declared(uc, id, text, &q)
 }
 
-/// What a lookup reads: `--fresh`, the time, the record of a unit at a key (HAVE) and the runner's key facts.
+/// The answer to a listing TEXT of a stage whose keys are not output keys, from what Q reads.
+fn answer_declared(uc: &UnitCache, id: &StageId, text: &str, q: &Ask<'_>) -> Answer {
+    if uc.filtered {
+        return Answer::off(Unkeyed::Filtered);
+    }
+    match read_units(&uc.reader, text) {
+        Ok(units) => answer_keyed(uc, id, units, q, None),
+        Err(e) => Answer::off(Unkeyed::UnitsUnknown(e.to_string())),
+    }
+}
+
+/// The unit that runs beside the chosen ones, from the keys of every unit (`job::passes::beside_in`).
+pub type Beside<'a> = dyn Fn(&[String], &BTreeMap<String, String>) -> Option<String> + 'a;
+
+/// What a lookup reads: `--fresh`, the time, the record of a unit at a key (HAVE), the runner's key facts, and the unit
+/// that a part run needs beside its own (BESIDE; none: nothing says that the chosen units may have no tests).
 #[derive(Clone, Copy)]
 pub struct Ask<'a> {
     pub fresh: bool,
     pub now: u64,
     pub have: &'a dyn Fn(&str, &str) -> Option<u64>,
     pub facts: Option<&'a BTreeMap<String, String>>,
+    pub beside: Option<&'a Beside<'a>>,
 }
 
 /// Why a stage whose listing names no unit runs whole and records nothing.
@@ -371,6 +381,7 @@ fn answer_keyed(
         now,
         have,
         facts,
+        beside,
     } = *q;
     let traced = id.recorded.is_some();
     let fixed = facts.and_then(|f| id.fixed_part(f));
@@ -437,9 +448,12 @@ fn answer_keyed(
             record,
         } => (whole(&uc.template), record),
         Plan::Run {
-            select: Some(chosen),
+            select: Some(mut chosen),
             record,
         } => {
+            // units that had no test may still have none: one with tests runs beside them, and it is not recorded
+            let more = beside.and_then(|b| b(&chosen, &keys));
+            chosen.extend(more);
             let Some(out) = selected(uc, &units, &chosen) else {
                 return Answer::off(Unkeyed::NoSelector);
             };
@@ -515,10 +529,11 @@ fn closure(units: &[UnitDef], name: &str) -> BTreeSet<String> {
 /// Level 1 of an output-keyed stage: the answer to a runner's listing TEXT. Every unit has a record at its tree key: the
 /// attempt passes with no build. Else the runner builds first (`then_build`) and answers `units` again; a runner that
 /// makes no views gets level 1 only and runs as a declared stage over the tree keys (M5). A filtered run looks nothing up:
-/// it builds, and [`answer_built`] gives it the views alone. A stage that is not output-keyed has [`answer_at`]'s answer.
+/// it builds, and [`answer_built`] gives it the views alone. A stage that is not output-keyed has [`answer_declared`]'s
+/// answer.
 pub fn answer_listed(uc: &UnitCache, id: &StageId, text: &str, q: &Ask<'_>) -> Answer {
     if id.output.is_none() {
-        return answer_at(uc, id, text, q.fresh, q.now, q.have, q.facts);
+        return answer_declared(uc, id, text, q);
     }
     let units = match read_units(&uc.reader, text) {
         Ok(units) => units,

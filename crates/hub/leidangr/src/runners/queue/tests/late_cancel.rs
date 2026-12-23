@@ -304,6 +304,37 @@ fn a_late_attempt_is_stopped_after_its_job_has_ended() {
     .unwrap();
 }
 
+// [D] the hub starts again between the job's end on r2 and r1's hello: the store's row of attempt 1 comes back too, so the
+// first hello stops it. Without the row the hub's list does not name the attempt, and it runs until r1's own limit
+#[test]
+fn a_late_attempt_of_an_ended_job_is_stopped_after_a_restart_of_the_hub() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = ended_on_r2(b, &q, rows_job()).await;
+            assert!(q.end(b).is_some(), "the queue gave its file's end");
+            let (q, _rx) = test_queue_unrestored(b, dir.path(), None, true);
+            let alive = ["xbusy".to_string()].into_iter().collect();
+            assert!(super::super::hand::block(q.restore_owned(Kept::default(), alive)).is_ok());
+            let kept: Vec<(u32, &str)> = q.core(|st| {
+                st.attempts
+                    .of("x1")
+                    .iter()
+                    .map(|(n, a)| (*n, a.state.word()))
+                    .collect()
+            });
+            assert_eq!(kept, [(1, "requeued")], "only the late attempt comes back");
+            let (mut heard, _answer) = up_heard(&q, "r1", &[&r], 720);
+            assert_eq!(
+                cancelled(b, &q, "r1", &mut heard, 1).await,
+                [u64::from(r.attempt)]
+            );
+        })
+    })
+    .unwrap();
+}
+
 // [D] the user stops the job while it waits in the queue after attempt 1's loss: r1's hello stops that attempt
 #[test]
 fn a_late_attempt_is_stopped_after_the_user_stopped_its_job() {

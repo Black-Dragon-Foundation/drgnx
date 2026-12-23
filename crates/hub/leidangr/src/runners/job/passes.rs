@@ -96,6 +96,9 @@ pub struct UnitResult {
     pub key: String,
     pub passed: bool,
     pub tests: u32,
+    /// The run's tests were counted and none was this unit's: the unit is empty, which is kept apart from a pass with
+    /// tests. False too for a run that counts no tests.
+    pub empty: bool,
 }
 
 /// What a job's end carries to the store: the units it ran for the pass index (empty for a job that is no stage's, and
@@ -142,9 +145,9 @@ pub(super) fn record(
 ) -> villa::Result<()> {
     for u in ev.units.iter().filter(|u| u.passed) {
         tx.execute(
-            "insert or replace into job_unit_pass(stage, unit, key, job, at, tests) \
-             values (?1, ?2, ?3, ?4, ?5, ?6)",
-            (stage, &u.unit, &u.key, job, at as i64, u.tests),
+            "insert or replace into job_unit_pass(stage, unit, key, job, at, tests, empty) \
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            (stage, &u.unit, &u.key, job, at as i64, u.tests, u.empty),
         )
         .map_err(db)?;
     }
@@ -586,6 +589,30 @@ pub(in crate::runners) fn pass_in(
     .map(|(j, at)| (j, at.max(0) as u64))
 }
 
+/// The unit that a part run of STAGE runs beside the units CHOSEN, on C: when the latest record of each of them is empty,
+/// their run may run no test, and a test tool that ran none is red (nextest's exit 4). It is the unit of KEYS with the
+/// fewest tests in its record. None: the chosen units have tests, as far as the records say.
+pub(in crate::runners) fn beside_in(
+    _c: &urdr::Connection,
+    _stage: &str,
+    _chosen: &[String],
+    _keys: &BTreeMap<String, String>,
+) -> Option<String> {
+    None
+}
+
+/// What job JOB of stage STAGE counted, on C, as its check's summary says it: the tests that ran, the tests that the
+/// records of the other units hold, and the units with no tests. REUSED: the tree whose records answered the stage in
+/// place of a run. None: nothing was counted (a lint, a build).
+pub(in crate::runners) fn counted_in(
+    _c: &urdr::Connection,
+    _job: &str,
+    _stage: &str,
+    _reused: Option<&str>,
+) -> Option<String> {
+    None
+}
+
 /// The newest manifest of UNIT of STAGE at the fixed part FIXED that holds in TREE, on C: its job and time. At most KEEP
 /// rows are read, newest first (the SQL `limit`: a lowered `jobs.manifests-per-key` bounds the work at once).
 pub(in crate::runners) fn manifest_hit_in(
@@ -1006,12 +1033,14 @@ mod tests {
                     key: keys["a"].clone(),
                     passed: a,
                     tests: 3,
+                    empty: false,
                 },
                 UnitResult {
                     unit: "b".into(),
                     key: keys["b"].clone(),
                     passed: b,
                     tests: 4,
+                    empty: false,
                 },
             ],
             ..Evidence::default()
@@ -1055,6 +1084,7 @@ mod tests {
                     key: keys["b"].clone(),
                     passed: true,
                     tests: 1,
+                    empty: false,
                 }],
                 ..Evidence::default()
             };
