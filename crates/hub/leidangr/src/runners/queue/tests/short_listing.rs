@@ -63,7 +63,7 @@ fn a_red_run_records_a_unit_only_when_its_stage_keeps_going() {
                 let pack = s.place.pack.as_mut().unwrap();
                 pack.units.as_mut().unwrap().keep_going = keep_going;
                 let (r, _) = listed_plan_of(b, &q, &mut heard, s, UNITS, None, 1).await;
-                ended(&q, &r, "red", json!({ "rows": rows }));
+                ended(&q, &r, "Red", json!({ "rows": rows }));
                 let kept = q.core(|st| st.store.pass_count());
                 assert_eq!(kept, want, "keep-going {keep_going}: {rows}");
             }

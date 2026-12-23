@@ -1627,14 +1627,14 @@ run = ["true"]
             let stages = [
                 stage("own", "parser = \"tap\""),
                 stage("shows", "preset = \"cargo\"\nexpect = { min-ran = 3 }"),
-                stage("build", "preset = \"cargo\""),
+                stage("compile", "preset = \"cargo\""),
                 stage("exits", "preset = \"cargo\"\nparser = \"exit\""),
             ]
             .concat();
             for (word, parser, min) in [
                 ("own", Some("tap"), Some(1)),
                 ("shows", Some("junit"), Some(3)),
-                ("build", None, None),
+                ("compile", None, None),
                 ("exits", None, None),
             ] {
                 let p = plan_added(b, &stages, &[word]).unwrap();
