@@ -715,12 +715,20 @@ mod rows {
                 .and_then(|l| l.split_whitespace().next())
                 .unwrap_or_else(|| panic!("no job of `slow`: {said}"))
                 .to_string();
-            let running = |b: &saman::Blocking| !sh(b, "pgrep -f 'sleep 6571' || true").is_empty();
-            skuld::wait_until("the job runs on the Mac", WAIT, || running(b).then_some(()));
-            mac.ok(b, &wt, &["jobs", "stop", &id]);
-            skuld::wait_until("the job's processes end", WAIT, || {
-                (!running(b)).then_some(())
+            // each step is said: a row that the harness ends as hung says where it stood
+            let at = |step: &str| annall::cli_err(&format!("row {} {step}", now())).unwrap();
+            at(&format!("submitted {id}"));
+            let running = |b: &saman::Blocking| sh(b, "pgrep -fl 'sleep 6571' || true");
+            let found = skuld::wait_until("the job runs on the Mac", WAIT, || {
+                Some(running(b)).filter(|found| !found.is_empty())
             });
+            at(&format!("runs: {found}"));
+            let said = mac.ok(b, &wt, &["jobs", "stop", &id]);
+            at(&format!("stop answered: {said}"));
+            skuld::wait_until("the job's processes end", WAIT, || {
+                running(b).is_empty().then_some(())
+            });
+            at("its processes ended");
             mac.hub.end(b);
         })
         .unwrap();
@@ -738,24 +746,25 @@ mod rows {
                 let root = root(b, "oom");
                 let mut hub = Hub::new(b, dir.path(), &lane_bundle()).await;
                 // a job's cap is the machine's ceiling less the runaway margin (256 MiB), never the job's own maximum: the
-                // Mac's own key sets a ceiling of 1,024 MiB, so the watchdog kills past 768 less its headroom, 576 MiB
+                // Mac's own key sets a ceiling of 2,304 MiB, so the watchdog kills past 2,048 less its headroom, 1,856
+                // MiB. A lower ceiling admits no job with no history, whose estimate is 1,024 MiB and more
                 hub.q.read_sizing(Arc::new(
-                    || json!({"machine": {"mac": {"max-job-mib": 1024}}}),
+                    || json!({"machine": {"mac": {"max-job-mib": 2304}}}),
                 ));
                 hub.add("mac", &root).await;
                 let (work, blobs) = project(b, dir.path());
-                // 350 MiB each, under the limit alone and over it together: the watchdog must count the one that left
+                // 1,050 MiB each, under the limit alone and over it together: the watchdog must count the one that left
                 // the job's session. The count is a variable, or perl makes the text twice as it compiles
                 let hog = |pre: &str| {
                     format!(
-                        "/usr/bin/perl -MPOSIX -e '{pre}$n = 350; $x = q(a) x ($n*1024*1024); sleep 300'"
+                        "/usr/bin/perl -MPOSIX -e '{pre}$n = 1050; $x = q(a) x ($n*1024*1024); sleep 300'"
                     )
                 };
                 let script = format!("( {} & ) ; {}", hog("POSIX::setsid(); "), hog(""));
                 hub.submit(job("xhog", &script, freeze(b, &work, &blobs), 512));
                 let r = hub.result("xhog").await;
                 assert_eq!(r["verdict"], "Oom", "{r} {}", log(b, dir.path(), "xhog"));
-                assert_eq!(r["grant"]["mem_cap_mib"], 768, "{r}");
+                assert_eq!(r["grant"]["mem_cap_mib"], 2048, "{r}");
                 assert_eq!(sh(b, "pgrep -fl 'q\\(a\\) x' || true"), "");
                 hub.reg.remove("mac").await.expect("removed");
             })
