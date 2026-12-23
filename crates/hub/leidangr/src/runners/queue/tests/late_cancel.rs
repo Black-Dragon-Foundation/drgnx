@@ -405,6 +405,70 @@ fn the_log_of_a_late_attempt_stays_keyed_after_its_job_has_ended() {
     .unwrap();
 }
 
+/// The kinds of the frames about a job on LINES, in order, up to a mark sent now.
+async fn told(
+    b: &saman::Blocking,
+    q: &Queue,
+    runner: &str,
+    lines: &mut Heard,
+    mark: u64,
+) -> Vec<String> {
+    q.settle(b);
+    let name = runner.to_string();
+    assert!(q.core(move |st| {
+        let ping = Frame::Ping { at: mark, ms: 0 };
+        st.runners[&name].session.send(ping)
+    }));
+    let mut kinds = vec![];
+    while let Some(line) = lines.next_line().await.unwrap() {
+        let Ok(f) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if f["t"] == "ping" && f["at"] == mark {
+            return kinds;
+        }
+        if f["r"]["job"] == "x1" {
+            kinds.push(f["t"].as_str().unwrap_or_default().to_string());
+        }
+    }
+    panic!("the link to {runner} ended");
+}
+
+// [D] the record of an ended job that has keys is pruned: nothing says any more that the log of its late attempt may hold a
+// key, so the hub takes nothing of it in. r1's hello stops the attempt and attaches to no log, the hub's list does not
+// name it (its runner lets it go), and a chunk that comes all the same is not in the hub's copy
+#[test]
+fn the_log_of_a_late_attempt_with_no_record_is_not_taken_in() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let mut s = rows_job();
+            s.spec.keys = vec!["TOKEN".into()];
+            s.spec.trust = JobTrust::PrivateKeys;
+            s.place.keys = vec!["TOKEN".into()];
+            let r = ended_on_r2(b, &q, s).await;
+            q.core(|st| st.store.prune(1000).unwrap());
+            q.settle(b);
+            assert!(q.core(|st| st.store.get("x1").is_none()), "x1 is pruned");
+            let (mut heard, _answer) = up_heard(&q, "r1", &[&r], 720);
+            assert_eq!(told(b, &q, "r1", &mut heard, 1).await, ["cancel"]);
+            assert!(q.core(|st| st.attempts.named("r1").is_empty()));
+            // a look at its routes with no record: it may have keys
+            q.core(|st| st.refresh_routes("x1"));
+            let wrote = q
+                .route()
+                .write_log(b, "r1", &r, 0, 0, b"a key in the log\n");
+            assert!(wrote.is_none(), "{wrote:?}");
+            assert!(
+                !eitri::fs::present(b, log_file(&q.exec_root, &r, true)),
+                "the hub's copy holds a late log with no redaction"
+            );
+        })
+    })
+    .unwrap();
+}
+
 /// RUNNER gives a pass for each row of NAMES, as rows of attempt R, at NOW.
 fn rows_from(q: &Queue, runner: &str, r: &JobRef, names: &[&str], now: u64) {
     for t in names {
