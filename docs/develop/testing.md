@@ -238,6 +238,10 @@ the gate's stages from it. A tree no run listed has no unit list, so `jobs green
 
 A compiled program holds every compile-time input, so the key needs no dependency parse.
 
+A filtered run (`nextest=FILTER`) of an output-keyed stage records nothing and skips nothing. It builds and lists first
+as every run does, and each test that the filter selects runs in the view of its unit. A declared stage is not changed by
+this. When a run gets no record, `jobs why` says `no pass record for this run:` and the `Unkeyed` reason.
+
 The view rule: `resolve_view(spec, programs, closure)` is the one source of the key and of the runner's binds. A unit's
 view holds its folder, the stage files, its tree extras, its own executables, the non-test executables of the units in
 its dependency closure (never of a unit outside it), the output folders of its closure and its output extras. A change

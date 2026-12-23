@@ -2071,8 +2071,9 @@ The runner keeps one state for each waiting attempt (`serve::phase::Phase`, one 
 and hashes the programs: the folders are overlay layers, so the container's merged view is the source) and `ParkedBuilt`
 (waits for the plan after the digests). The events are the plan, the build's end, the hashes, the deadline and the stop;
 each state has a reason (`reason()`), and every state ends at a pass, a red, a run or a cancel. The states are in memory:
-a restarted runner has none, and the hub's attempt ends as for any lost attempt. A runner that makes no views, and a stage
-with no output keys, never build first: a plan with `then: build` runs the job whole. A red build ends the attempt red
+a restarted runner has none, and the hub's attempt ends as for any lost attempt. A stage with no output keys has
+no build phase: a plan with `then: build` runs its job whole. The build and the listing are inside the job's time limit;
+past it the attempt ends as a timeout. A red build ends the attempt red
 (its log is the attempt's log, appended at the build's end) and sends no second `units`. A cancelled build is not killed:
 it runs to its end and its answer finds no state.
 

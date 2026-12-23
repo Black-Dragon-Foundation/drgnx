@@ -341,7 +341,8 @@ and the failure names the view, so a wrong hit cannot happen.
 The stage keys:
 - `build = ["cmd", ...]`: the build step of the job. It runs first, in the job's container; when it exits with a code that
   is not zero the job is red. It is needed with `keys = "output"`. The preset's `executables` command runs after it and
-  lists the programs.
+  lists the programs. Both run before every run of the stage, also a filtered one and one that gets no record: the run
+  step starts the listed programs and builds nothing.
 - `view-extra = { UNIT = ["path", "out:path"] }`: more entries in the view of one unit. A plain path is a tree file or
   folder; `out:path` is a file of the output folder (a program that a test starts). A test that needs a file that its
   view does not show fails with `ENOENT`: add the file here.
@@ -357,9 +358,10 @@ preset with no `[unit-keys]` table. On a stage with `keys = "declared"` it refus
 and `view-git`. A value of `keys` other than `declared` and `output` is refused.
 
 A preset gives the facts, in its `[unit-keys]` table (the `cargo` preset has one): `executables` (the command that prints
-`UNIT<TAB>KIND<TAB>PATH` lines after the build), `stage-files`, `view-hook` (`{ env = { ARCH = VARIABLE } }`: the variable
-that makes the tool start each test through the view program) and `view-skip-args` (the arguments of a test listing, which
-runs with no view).
+`UNIT<TAB>KIND<TAB>PATH` lines after the build), `lists` (the folder that this command writes for the run step; the
+runner removes it before each build, so a run never starts the programs of an earlier job), `stage-files`,
+`view-hook` (`{ env = { ARCH = VARIABLE } }`: the variable that makes the tool start each test through the view program)
+and `view-skip-args` (the arguments of a test listing, which runs with no view).
 
 drgnx's own `nextest` stage is the example. Its two steps are two scripts: `build = ["bash",
 "test/jobs/nextest-build.sh", "--locked", "--features", "..."]` builds the test programs and nothing else (the preset's
