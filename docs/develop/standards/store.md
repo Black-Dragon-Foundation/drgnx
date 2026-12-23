@@ -153,7 +153,9 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
   group ends the store, and the owner then reads the acks and the state.
 - **A read after a write, with no answer** (`Handle::after_commit_post(seq, f)`). `f` runs on the store thread after the
   group that holds write `seq` has committed, so it sees that write and every one before it, and sends its result where
-  it wants. A full queue refuses it (`Error::Full`); it never waits.
+  it wants. A full queue refuses it (`Error::Full`); it never waits. When the store ended before the write committed,
+  `f` is dropped unrun (its sender ends), whether it came before the end or after it. `Handle::after_commit` answers
+  `Error::Ended` then.
 - **One publish hook** (`Writes.publish`). After `COMMIT` and before the answers, the thread calls it once with the
   group's writes that did not fail (`Done`) and the time of the `COMMIT` (none: the group changed nothing and was rolled
   back). A failed write is in no `Done`.

@@ -417,7 +417,12 @@ impl Serve {
             };
             match req.kind {
                 Kind::Read => self.read(req, &mut keeper, beat),
-                Kind::After(seq) if seq > self.floor => self.parked.push((seq, req)),
+                Kind::After(seq) if seq > self.floor => match self.refusal() {
+                    // the store ended with that write, or before it: it never commits, and no group drains the parked
+                    // reads again. The read ends here, unrun
+                    Some(ended @ Error::Ended(_)) => req.ask.end(Some(ended)),
+                    _ => self.parked.push((seq, req)),
+                },
                 Kind::After(_) => self.read(req, &mut keeper, beat),
                 Kind::Write(seq) => {
                     // the group: this write, then every write already queued behind it in its lane
