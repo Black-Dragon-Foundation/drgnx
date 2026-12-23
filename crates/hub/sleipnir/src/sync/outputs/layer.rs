@@ -956,7 +956,7 @@ impl Pool {
         &mut self,
         b: &saman::Blocking,
         running: &BTreeMap<String, bool>,
-    ) -> (Vec<forseti::settle::FolderFact>, Option<u32>, u32) {
+    ) -> (Vec<forseti::settle::FolderFact>, Option<u32>, Vec<String>) {
         let folders = self.settle_folders(b, running);
         let probe = if folders.is_empty() {
             None
@@ -965,7 +965,7 @@ impl Pool {
         };
         // the reboot rule: the folders that keep what no sync covered (read after the look closed the gone layers)
         let undurable =
-            Register::open(b, &self.root).map_or(0, |reg| super::durable::undurable(&reg));
+            Register::open(b, &self.root).map_or(vec![], |reg| super::durable::undurable(&reg));
         (folders, probe, undurable)
     }
 

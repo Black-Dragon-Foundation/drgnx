@@ -616,10 +616,14 @@ impl Ctx {
         pool.merge_folder(b, id, &|| stop.load(std::sync::atomic::Ordering::Relaxed))
     }
 
-    /// One sync of the runner folder's file system, then each pool folder's record takes it (the reboot rule,
-    /// [`outputs::durable::sync_durable`]): how many records it marked, and the sync's seconds.
-    pub(super) fn sync_durable(&self, b: &saman::Blocking) -> villa::Result<(usize, f64)> {
-        outputs::durable::sync_durable(b, &self.cfg.root)
+    /// The files that no sync covered written to the disk, of the pool folder ONLY or of each one, then each folder's record
+    /// takes it (the reboot rule, [`outputs::durable::sync_durable`]).
+    pub(super) fn sync_durable(
+        &self,
+        b: &saman::Blocking,
+        only: Option<&str>,
+    ) -> villa::Result<outputs::durable::Synced> {
+        outputs::durable::sync_durable(b, &self.cfg.root, only)
     }
 
     /// The files of what ended removed: the output pool's finished layers ([`outputs::Pool::remove_gone`]), the folders of

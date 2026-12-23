@@ -475,7 +475,8 @@ fn a_folder_that_a_sync_covered_is_a_source_after_a_power_loss() {
                 let root = tempfile::tempdir().unwrap();
                 let (mut p, id) = built(b, root.path(), 8);
                 booted(b, root.path(), "boot-1");
-                assert_eq!(super::durable::sync_durable(b, root.path()).unwrap().0, 1);
+                let done = super::durable::sync_durable(b, root.path(), None).unwrap();
+                assert_eq!(done.covered.len(), 1);
                 if layer {
                     let l = compile(b, &mut p, "2");
                     ended(b, &mut p, l, "2", true);

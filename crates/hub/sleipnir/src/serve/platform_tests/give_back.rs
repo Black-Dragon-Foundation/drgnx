@@ -1032,3 +1032,222 @@ fn a_prune_that_is_not_ended_on_record_is_interrupted_by_the_look() {
     })
     .unwrap();
 }
+
+/// A runner whose calls wait for the driver, on a disk that stays busy: a build's folder, and one of another share that a
+/// look saw 30 s later. No sync covered them.
+struct Uncovered {
+    root: PathBuf,
+    clock: stund::Manual,
+    /// The older folder and the newer one.
+    ids: [String; 2],
+}
+
+/// The disk is busy: the IO full share is far over the quiet band.
+fn busy(s: &mut Serve<Out>) {
+    let mut pressure = forseti::control::Pressure::default();
+    pressure
+        .pct
+        .insert(forseti::control::Signal::IoFullSystem, 90.0);
+    s.link.last = Some(super::super::control_link::Last {
+        pressure,
+        psi: true,
+        ..Default::default()
+    });
+}
+
+/// SECS pass on CLOCK and the loop takes a turn, on a busy disk.
+fn turn(b: &saman::Blocking, s: &mut Serve<Out>, clock: &stund::Manual, secs: u64) {
+    clock.advance(Duration::from_secs(secs));
+    busy(s);
+    s.last_frame = stund::Instant::now();
+    assert!(s.tick(b) == Next::Go);
+}
+
+/// The calls that wait run, and those that the looks they owe make.
+fn settle_all(b: &saman::Blocking, s: &mut Serve<Out>) -> Vec<&'static str> {
+    let mut ran = run_calls(b, s);
+    for _ in 0..5 {
+        if s.settle_due {
+            assert!(s.settle_folders(b) == Next::Go);
+            ran.extend(run_calls(b, s));
+        }
+    }
+    assert!(!s.settle_due, "the looks do not end: {ran:?}");
+    ran
+}
+
+fn syncs(ran: &[&str]) -> usize {
+    ran.iter().filter(|l| **l == "sync").count()
+}
+
+fn known_durable(b: &saman::Blocking, root: &Path, id: &str) -> bool {
+    Register::open(b, root)
+        .unwrap()
+        .folder(id)
+        .unwrap()
+        .known_durable()
+}
+
+/// How long until the runner's look for a folder that waits too long for its sync, seconds.
+fn sync_in(s: &Serve<Out>) -> Option<u64> {
+    s.merges
+        .sync_deadline()
+        .map(|d| d.remaining(stund::Instant::now()).as_secs())
+}
+
+/// Two folders ([`Uncovered`]) in the runner S of folder D.
+fn two_uncovered(
+    b: &saman::Blocking,
+    s: &mut Serve<Out>,
+    d: &Path,
+    clock: stund::Manual,
+) -> Uncovered {
+    let root = d.join("root");
+    hello(b, s);
+    s.calls.defer();
+    let (build, _) = stages(forseti::OutputsMode::Keep);
+    let mut other = build.clone();
+    other.name = "other".into();
+    other.derived.outputs_share = "other".into();
+    let mut ids = vec![];
+    for spec in [&build, &other] {
+        turn(b, s, &clock, 30);
+        ids.push(built(b, &root, d, spec));
+        assert!(s.settle_folders(b) == Next::Go);
+        let ran = settle_all(b, s);
+        assert_eq!(syncs(&ran), 0, "the disk is busy: {ran:?}");
+    }
+    let ids: [String; 2] = ids.try_into().unwrap();
+    assert_ne!(ids[0], ids[1]);
+    Uncovered { root, clock, ids }
+}
+
+/// [D] (the desktop, 2026-12-22: 145 of 438 merges waited over 60 s for the sync that covers them, one for almost 3 hours) A
+/// folder that no sync covered gets its sync 60 s after the look that saw it, however busy the disk is: the oldest alone,
+/// then the next one at its own time. The deadline is there only while a folder waits.
+#[test]
+fn a_busy_disk_holds_the_sync_of_a_folder_for_a_minute_at_most() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _out, _calls, _) = serve(b, d.path());
+        let two = two_uncovered(b, &mut s, d.path(), clock.clone());
+        let durable =
+            |b: &saman::Blocking| two.ids.each_ref().map(|id| known_durable(b, &two.root, id));
+        assert_eq!(sync_in(&s), Some(30), "60 s after the first look saw it");
+        turn(b, &mut s, &two.clock, 30);
+        let ran = settle_all(b, &mut s);
+        assert_eq!(syncs(&ran), 1, "{ran:?}");
+        assert_eq!(durable(b), [true, false], "one folder, the oldest");
+        assert_eq!(sync_in(&s), Some(30), "the other one's own time");
+        turn(b, &mut s, &two.clock, 30);
+        let ran = settle_all(b, &mut s);
+        assert_eq!(syncs(&ran), 1, "{ran:?}");
+        assert_eq!(durable(b), [true, true]);
+        assert_eq!(sync_in(&s), None, "nothing waits: no deadline");
+    })
+    .unwrap();
+}
+
+/// [D] The sync of the oldest folder that fails is a file error, as any act of a look: the hub hears it, it is tried again at
+/// the runner's one deadline, and the next folder gets its turn. It never writes the whole disk, whose pages are the jobs'.
+#[test]
+fn a_late_sync_that_fails_gives_the_next_folder_its_turn() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _calls, _) = serve(b, d.path());
+        let two = two_uncovered(b, &mut s, d.path(), clock.clone());
+        let [old, new] = &two.ids;
+        let data = two
+            .root
+            .join("pool")
+            .join(old.strip_prefix("output:").unwrap())
+            .join("data");
+        let away = data.with_file_name("away");
+        eitri::fs::rename(b, &data, &away).unwrap();
+        out.take();
+        let whole = eitri::fs_syncs();
+        turn(b, &mut s, &two.clock, 60);
+        let ran = settle_all(b, &mut s);
+        assert_eq!(syncs(&ran), 2, "{ran:?}");
+        assert_eq!(eitri::fs_syncs() - whole, 0, "no sync of the whole disk");
+        assert!(!known_durable(b, &two.root, old));
+        assert!(known_durable(b, &two.root, new), "the next folder's turn");
+        let said = out.take().into_iter().rev().find_map(|f| match f {
+            Frame::Settle { folders } => folders.into_iter().find(|w| w.folder == *old),
+            _ => None,
+        });
+        assert_eq!(
+            said.map(|w| (w.action, w.reason)),
+            Some(("wait".to_string(), "file-error".to_string()))
+        );
+        assert!(s.look_again.is_some(), "nothing starts the next try");
+        assert_eq!(sync_in(&s), None, "the try waits for that one deadline");
+        eitri::fs::rename(b, &away, &data).unwrap();
+        turn(b, &mut s, &two.clock, 60);
+        let ran = settle_all(b, &mut s);
+        assert_eq!(syncs(&ran), 1, "{ran:?}");
+        assert!(known_durable(b, &two.root, old));
+        assert!(s.look_again.is_none());
+    })
+    .unwrap();
+}
+
+/// [D] (the manager, 2026-12-23: a sync took 76 s on a busy disk) A job starts while the sync runs, in the very folder that it
+/// writes. What the job changes is not covered by that sync, so the folder waits for its next one.
+#[test]
+fn a_sync_that_runs_delays_no_start() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _calls, _) = serve(b, d.path());
+        let two = two_uncovered(b, &mut s, d.path(), clock.clone());
+        turn(b, &mut s, &two.clock, 30);
+        // every call but the sync ends
+        let rest = |b: &saman::Blocking, s: &mut Serve<Out>| {
+            let mut n = 0;
+            while n < 40
+                && let Some((id, ..)) = s
+                    .calls
+                    .pending()
+                    .into_iter()
+                    .find(|(_, label, _)| *label != "sync")
+            {
+                let (_, work) = s.calls.take_deferred(id, true).unwrap();
+                let done = work(b);
+                assert!(s.call_done(b, id, Ok(done)) == Next::Go);
+                n += 1;
+            }
+        };
+        rest(b, &mut s);
+        let sync = |s: &Serve<Out>| {
+            let mut calls = s.calls.pending().into_iter();
+            calls.find(|(_, label, _)| *label == "sync").map(|c| c.0)
+        };
+        let id = sync(&s).expect("the sync runs");
+        out.take();
+        let (build, _) = stages(forseti::OutputsMode::Keep);
+        offer(b, &mut s, &build);
+        rest(b, &mut s);
+        start(b, &mut s);
+        rest(b, &mut s);
+        let frames = out.take();
+        assert!(
+            frames.iter().any(|f| matches!(f, Frame::Started { .. })),
+            "{frames:?}"
+        );
+        assert_eq!(sync(&s), Some(id), "the sync runs still");
+        let (_, work) = s.calls.take_deferred(id, true).unwrap();
+        let done = work(b);
+        assert!(s.call_done(b, id, Ok(done)) == Next::Go);
+        assert!(!known_durable(b, &two.root, &two.ids[0]));
+    })
+    .unwrap();
+}

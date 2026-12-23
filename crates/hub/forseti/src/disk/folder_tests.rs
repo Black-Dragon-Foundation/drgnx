@@ -913,3 +913,43 @@ fn a_restart_says_what_it_dropped_from_a_folder() {
         )
     );
 }
+
+/// [D] A merge moves the files of its layers while a sync reads them, so the sync can miss a file. The record takes nothing
+/// from a sync that a merge call overtook: not at the merge's begin, and not when an interrupted merge goes on. A sync of a
+/// merge that stands still covers the folder and its layers.
+#[test]
+fn a_sync_that_a_merge_overtook_covers_nothing_of_the_folder() {
+    let layered = step(&step(&built("s1"), open("l1")), close("l1", true));
+    let covered = |f: &Folder| (f.durable.data, f.durable.layers.clone());
+    let merging = step(&layered, merge("l1"));
+    let overtaken = step(&merging, synced(&layered));
+    assert_eq!(
+        covered(&overtaken),
+        covered(&merging),
+        "the merge began while the sync read the folder"
+    );
+    assert!(!overtaken.known_durable());
+    let again = transition(&merging, &merge("l1"));
+    assert!(again.is_ok(), "an interrupted merge goes on: {again:?}");
+    let again = again.unwrap();
+    let overtaken = step(&again, synced(&merging));
+    assert_eq!(covered(&overtaken), covered(&again), "the merge went on");
+    assert!(transition(&merging, &merge("l2")).is_err());
+    let still = step(&merging, synced(&merging));
+    assert!(still.known_durable(), "{still:?}");
+    assert!(!still.lost_to_reboot());
+}
+
+/// [D] The begin of a merge moves no file yet: what a sync covered of the folder's own files stays covered, and a folder
+/// that never held a file has nothing to lose.
+#[test]
+fn a_merges_begin_uncovers_nothing() {
+    let clean = built("s1");
+    let clean = step(&clean, synced(&clean));
+    for base in [Folder::new(), clean] {
+        let f = step(&step(&base, open("l1")), close("l1", true));
+        let f = step(&f, synced(&f));
+        let f = step(&f, merge("l1"));
+        assert!(f.known_durable() && !f.lost_to_reboot(), "{f:?}");
+    }
+}

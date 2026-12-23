@@ -29,7 +29,7 @@ pub(super) struct Look {
     pub folders: Vec<fs::FolderFact>,
     pub stack_probe: Option<u32>,
     /// The pool folders no job holds that keep what no sync covered (the reboot rule).
-    pub undurable: u32,
+    pub undurable: Vec<String>,
 }
 
 /// One merge call in flight.
@@ -98,6 +98,11 @@ impl Merges {
             .extend(errors.map(|(id, w)| (id.clone(), Left::Failed(w.clone()))));
     }
 
+    /// When a look is due for a folder that waits too long for its sync.
+    pub(super) fn sync_deadline(&self) -> Option<stund::Deadline> {
+        None
+    }
+
     /// The merge calls in flight, each with whether a job waited for it at its start (the look's facts).
     pub(super) fn running(&self) -> BTreeMap<String, bool> {
         self.running
@@ -150,7 +155,8 @@ impl<W: std::io::Write + 'static> Serve<W> {
             demand: self.merges.demand.clone(),
             io_pct: self.io_pct(),
             stack_probe: look.stack_probe,
-            undurable: look.undurable,
+            undurable: u32::try_from(look.undurable.len()).unwrap_or(u32::MAX),
+            overdue: None,
         };
         let sizing = &self.sizing.merge;
         let mut events = std::mem::take(&mut self.merges.owed);
@@ -223,7 +229,7 @@ impl<W: std::io::Write + 'static> Serve<W> {
                 }
                 // the drain is a fact of the record (the borrow reads the chain's depth); the budget is the state's
                 Action::Drain { .. } | Action::Limit { .. } => Next::Go,
-                Action::Sync => self.sync_start(),
+                Action::Sync { folder } => self.sync_start(folder),
             };
             if next == Next::Stop {
                 return Next::Stop;
@@ -245,7 +251,7 @@ impl<W: std::io::Write + 'static> Serve<W> {
 
     /// The reboot rule's sync as one call on the merge class (one at a time): the pool folders' closed layers and files
     /// become known durable ([`crate::sync::outputs::durable::sync_durable`]).
-    fn sync_start(&mut self) -> Next {
+    fn sync_start(&mut self, only: Option<String>) -> Next {
         if self.merges.syncing {
             return Next::Go;
         }
@@ -255,13 +261,15 @@ impl<W: std::io::Write + 'static> Serve<W> {
             &calls::MERGE,
             "sync",
             None,
-            move |b| ctx.sync_durable(b),
+            move |b| ctx.sync_durable(b, only.as_deref()),
             |s, _b, done| {
                 s.merges.syncing = false;
                 // the class's refusal and the sync's own error end the same way: the next quiet look asks again
                 match done {
-                    Ok(Ok((n, secs))) => annall::eline!(
-                        "sleipnir serve: settle: one sync made {n} folder record(s) known durable in {secs:.3} s"
+                    Ok(Ok(done)) => annall::eline!(
+                        "sleipnir serve: settle: one sync made {} folder record(s) known durable in {:.3} s",
+                        done.covered.len(),
+                        done.secs
                     ),
                     Ok(Err(e)) | Err(e) => annall::eline!("sleipnir serve: settle: the sync: {e}"),
                 }

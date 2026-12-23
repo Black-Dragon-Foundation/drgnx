@@ -20,15 +20,24 @@ fn owed(f: &Folder) -> bool {
     f.phase != Phase::Lent && !f.known_durable()
 }
 
-/// How many pool folders that no job holds keep what no sync covered (`Folder::known_durable` is false).
-pub fn undurable(reg: &Register) -> u32 {
-    let n = reg
-        .states()
+/// The pool folders that no job holds and that keep what no sync covered (`Folder::known_durable` is false).
+pub fn undurable(reg: &Register) -> Vec<String> {
+    reg.states()
         .into_iter()
-        .filter_map(|(id, _)| reg.folder(&id))
-        .filter(owed)
-        .count();
-    u32::try_from(n).unwrap_or(u32::MAX)
+        .map(|(id, _)| id)
+        .filter(|id| reg.folder(id).as_ref().is_some_and(owed))
+        .collect()
+}
+
+/// What one sync did ([`sync_durable`]).
+#[derive(Debug, Default)]
+pub struct Synced {
+    /// The folders that are known durable now.
+    pub covered: Vec<String>,
+    /// The folders that changed while the sync ran: they still keep what no sync covered.
+    pub left: Vec<String>,
+    /// How long it took, seconds.
+    pub secs: f64,
 }
 
 /// What a sync writes of one folder, as its record said before the sync began.
@@ -108,8 +117,12 @@ fn write_out(b: &saman::Blocking, pool_dir: &Path, looked: &[Look]) -> villa::Re
 /// The files of each folder of runner folder ROOT that owes a sync ([`undurable`]) written to the disk, then each of these
 /// folders' records takes it: the layers closed and the change count as read BEFORE the sync began, so what closed or
 /// changed during it is not covered. Where a file can't be read or flushed by itself, one sync of the whole file system
-/// covers this round, with a log line. Returns how many folder records it marked, and the sync's seconds.
-pub fn sync_durable(b: &saman::Blocking, root: &Path) -> villa::Result<(usize, f64)> {
+/// covers this round, with a log line.
+pub fn sync_durable(
+    b: &saman::Blocking,
+    root: &Path,
+    _only: Option<&str>,
+) -> villa::Result<Synced> {
     let mut reg = Register::open(b, root)?;
     let looked: Vec<Look> = reg
         .states()
@@ -117,7 +130,7 @@ pub fn sync_durable(b: &saman::Blocking, root: &Path) -> villa::Result<(usize, f
         .filter_map(|(id, _)| reg.folder(&id).filter(owed).map(|f| Look::of(id, &f)))
         .collect();
     if looked.is_empty() {
-        return Ok((0, 0.0));
+        return Ok(Synced::default());
     }
     let lap = stund::Lap::start();
     if let Err(e) = write_out(b, &root.join(POOL), &looked) {
@@ -129,17 +142,21 @@ pub fn sync_durable(b: &saman::Blocking, root: &Path) -> villa::Result<(usize, f
             .map_err(|e| villa::Error::io(format!("the sync of {}: {e}", root.display())))?;
     }
     let secs = lap.secs();
-    let mut marked = 0;
+    let mut covered = vec![];
     for l in looked {
         let (changes, layers) = (l.changes, l.closed);
         match reg.folder_event(b, &l.id, None, |_| Event::Synced { changes, layers }) {
-            Ok(()) => marked += 1,
+            Ok(()) => covered.push(l.id),
             Err(e) => {
                 tracing::warn!(id = l.id, error = %e, "a folder's record did not take the sync");
             }
         }
     }
-    Ok((marked, secs))
+    Ok(Synced {
+        covered,
+        left: vec![],
+        secs,
+    })
 }
 
 #[cfg(test)]
