@@ -104,7 +104,9 @@ cargo test -p ratatoskr --features fleet --test fleet --no-run   # fleet_runners
 beside the test's `deps/` with the bundle binaries. It adds `r1` with `runner add` and runs one check through `jobs
 check` (docs/develop/ci.md, "The real-path row"). The fleet's hub and runners are containers on one kernel, so they
 share its boot id, by which `runner add` refuses the hub's own machine: the row's hub takes `DRGNX_TEST_HUB_BOOT_ID`
-(read by a test-hooks build only) and stands for another machine.
+(read by a test-hooks build only) and stands for another machine. Its second row runs a small project with output keys
+(`keys = "output"`) whole, filtered and whole again: the filtered run records nothing. It does not cover a stage's
+`prepare`, cargo's listing of programs or nextest.
 
 `test` copies the programs of the runner bundle that it finds beside the test's `deps/` into the share and tells the rows
 where the share is (`DRGNX_FLEET_SHARE`); `put FILE...` copies them from any other place. Each `ratatoskr` row installs the

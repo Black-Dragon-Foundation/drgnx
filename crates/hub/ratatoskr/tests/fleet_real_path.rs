@@ -108,18 +108,18 @@ fn hub_log(b: &saman::Blocking, root: &Root) -> String {
     format!("the hub's log in {}:\n{}", dir.display(), shown.join("\n"))
 }
 
-/// What the row's stage prints on the runner.
-const RAN: &str = "the real path ran on r1";
+/// The real hub with `r1` added to it as the runner `rone`.
+struct OnR1 {
+    root: Root,
+    bin: PathBuf,
+    hub: Hub,
+    /// The runner's base image by digest, and that digest.
+    image: String,
+    digest: String,
+}
 
-/// [C] A check of one stage (`echo` in the runner's base image, by digest) through the CLI: the hub adds `r1` as a
-/// runner, proves it with its health check, places the stage there (the fleet's hub has no podman: placement keeps the
-/// container stage off it), and the check
-/// exits 0 with `ok rc=0` in its summary and the stage's log beside it. The job store has the job ended as a pass,
-/// with a running event on the runner.
-#[test]
-#[ignore = "fleet"]
-fn a_check_runs_on_a_real_runner_through_the_cli() {
-    saman::entry(|b| {
+/// Starts the hub on a root of its own and adds `r1` through the CLI.
+fn on_a_runner(b: &saman::Blocking) -> OnR1 {
     let share = crate::fleet_root::share(b);
     let mut root = Root::new(b);
     // the fleet's hub and r1 are containers on one kernel (one boot id): the hub stands for another machine, or it
@@ -144,13 +144,16 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
     for p in crate::fleet_root::programs() {
         eitri::fs::copy(b, share.join(&p), bundle.join(&p)).unwrap_or_else(|e| panic!("{p}: {e}"));
     }
-    let digest =
-        on_r1(b, "podman image inspect registry.fedoraproject.org/fedora:45 --format '{{.Digest}}'");
+    let digest = on_r1(
+        b,
+        "podman image inspect registry.fedoraproject.org/fedora:45 --format '{{.Digest}}'",
+    );
     let image = format!("registry.fedoraproject.org/fedora@{digest}");
     let mut hub = Hub::start_from(b, &bin, &root, 1, &[]);
     hub.wait_ready(b, &root.socket(b));
     let top = root.dir.path();
-    ok(b,
+    ok(
+        b,
         &root,
         &bin,
         top,
@@ -169,7 +172,8 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
         on_r1(b, crate::fleet_root::BASE),
         std::process::id()
     );
-    let (rc, text) = cli(b,
+    let (rc, text) = cli(
+        b,
         &root,
         &bin,
         top,
@@ -192,93 +196,271 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
         hub.stderr_text(b),
         hub_log(b, &root)
     );
-    // the project: one stage that needs no tool, in the runner's base image
-    let wt = top.join("p");
-    eitri::fs::create_dir_all(b, wt.join(".drgnx")).unwrap();
-    eitri::fs::write(b, wt.join("README"), "real path\n").unwrap();
-    eitri::fs::write(b,
-        wt.join(".drgnx/jobs.toml"),
-        format!(
-            "jobs = 1\nproject = \"real-path\"\ndefault-pipeline = \"all\"\n\n[toolchains.base]\nimage = \"{image}\"\n\n\
-             [[stage]]\nname = \"ok\"\ntoolchain = \"base\"\nrun = [\"echo\", \"{RAN}\"]\ninputs = [\"README\"]\n\n\
-             [pipelines]\nall = [\"ok\"]\n"
-        ),
-    )
-    .unwrap();
-    git(b, &wt, &["init", "-q", "-b", "main"]);
-    git(b, &wt, &["add", "-A"]);
-    git(b, &wt, &["commit", "-q", "-m", "real path"]);
-    let w = wt.to_str().unwrap();
-    ok(b,
-        &root,
-        &bin,
-        &wt,
-        &["jobs", "pack", "lint", ".drgnx/jobs.toml"],
-    );
-    ok(b,
-        &root,
-        &bin,
-        &wt,
-        &["jobs", "project", "add", w, "--name", "real-path"],
-    );
-    // `ID  real-path  (no origin)`
-    let listed = ok(b, &root, &bin, &wt, &["jobs", "project", "list"]);
-    let id = listed
-        .lines()
-        .find(|l| l.contains("  real-path  "))
-        .and_then(|l| l.split_whitespace().next())
-        .unwrap_or_else(|| panic!("real-path is not listed:\n{listed}"))
-        .to_string();
-    ok(b, &root, &bin, &wt, &["jobs", "allow", &id, "image", &digest]);
-    let out = top.join("out");
-    let (rc, text) = cli(b,
-        &root,
-        &bin,
-        &wt,
-        &[
-            "jobs",
-            "check",
-            w,
-            "tag=rp",
-            "--wait",
-            "--out",
-            out.to_str().unwrap(),
-        ],
-    );
-    let summary = eitri::fs::read_to_string(b, out.join("summary.txt")).unwrap_or_default();
-    assert_eq!(
-        rc,
-        0,
-        "jobs check: {text}\n{summary}\n{}",
-        hub.stderr_text(b)
-    );
-    // the stages' results come first, then the lines of their phases' times
-    let results: Vec<&str> = summary.lines().filter(|l| !l.starts_with("phase ")).collect();
-    assert_eq!(results, ["ok rc=0"], "{text}");
-    // the line the stage printed on r1 came back in its log
-    let log = eitri::fs::read_to_string(b, out.join("ok.log")).unwrap_or_default();
-    assert!(
-        log.contains(RAN),
-        "the stage's log in {}: {log:?}\n{text}",
-        out.display()
-    );
-    // the store, once its one writer has gone: the stage's job ended as a pass, and it ran on the runner (the canary of
-    // the runner's health check is a job of the store too, and ran there before it)
-    hub.end(b);
-    let store = Store::open(b, &root.dir.path().join("s/drgnx/hub/jobs.db")).unwrap();
-    let ran: Vec<_> = store
-        .jobs()
-        .into_iter()
-        .filter(|j| j.kind == Kind::Stage)
-        .filter(|j| {
-            store.events(&j.id).iter().any(|e| {
-                matches!(e.phase, Phase::Running { .. })
-                    && e.phase.site() == Some(Site::Runner("rone".into()))
+    OnR1 {
+        root,
+        bin,
+        hub,
+        image,
+        digest,
+    }
+}
+
+impl OnR1 {
+    /// A git project NAME of FILES (path, text), linted, added to the hub and with the base image allowed; its folder.
+    fn project(&self, b: &saman::Blocking, name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let wt = self.root.dir.path().join(name);
+        for (path, text) in files {
+            let path = wt.join(path);
+            eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
+            eitri::fs::write(b, path, text).unwrap();
+        }
+        git(b, &wt, &["init", "-q", "-b", "main"]);
+        git(b, &wt, &["add", "-A"]);
+        git(b, &wt, &["commit", "-q", "-m", name]);
+        let run = |args: &[&str]| ok(b, &self.root, &self.bin, &wt, args);
+        run(&["jobs", "pack", "lint", ".drgnx/jobs.toml"]);
+        let w = wt.to_str().unwrap();
+        run(&["jobs", "project", "add", w, "--name", name]);
+        // `ID  NAME  (no origin)`
+        let listed = run(&["jobs", "project", "list"]);
+        let id = listed
+            .lines()
+            .find(|l| l.contains(&format!("  {name}  ")))
+            .and_then(|l| l.split_whitespace().next())
+            .unwrap_or_else(|| panic!("{name} is not listed:\n{listed}"))
+            .to_string();
+        run(&["jobs", "allow", &id, "image", &self.digest]);
+        wt
+    }
+
+    /// `jobs check` of WT with STAGES under TAG, which must pass: the folder of its logs and its summary's lines of results
+    /// (they come first, then the lines of the phases' times).
+    fn check(
+        &self,
+        b: &saman::Blocking,
+        wt: &Path,
+        tag: &str,
+        stages: &[&str],
+    ) -> (PathBuf, Vec<String>) {
+        let out = self.root.dir.path().join(format!("out-{tag}"));
+        let tag = format!("tag={tag}");
+        let mut args = vec!["jobs", "check", wt.to_str().unwrap(), &tag];
+        args.extend_from_slice(stages);
+        args.extend_from_slice(&["--wait", "--out", out.to_str().unwrap()]);
+        let (rc, text) = cli(b, &self.root, &self.bin, wt, &args);
+        let summary = eitri::fs::read_to_string(b, out.join("summary.txt")).unwrap_or_default();
+        assert_eq!(
+            rc,
+            0,
+            "jobs check {tag}: {text}\n{summary}\n{}\n{}",
+            self.hub.stderr_text(b),
+            hub_log(b, &self.root)
+        );
+        let results = summary
+            .lines()
+            .filter(|l| !l.starts_with("phase "))
+            .map(String::from)
+            .collect();
+        (out, results)
+    }
+
+    /// Ends the hub and reads its job store, once its one writer has gone: the store, and the ids of the stage jobs that ran
+    /// on the runner, in the order of their making (the canary of the runner's health check is a job of the store too).
+    fn end(self, b: &saman::Blocking) -> (Root, Store, Vec<String>) {
+        self.hub.end(b);
+        let store = Store::open(b, &self.root.dir.path().join("s/drgnx/hub/jobs.db")).unwrap();
+        let mut ran: Vec<String> = store
+            .jobs()
+            .into_iter()
+            .filter(|j| j.kind == Kind::Stage)
+            .filter(|j| {
+                store.events(&j.id).iter().any(|e| {
+                    matches!(e.phase, Phase::Running { .. })
+                        && e.phase.site() == Some(Site::Runner("rone".into()))
+                })
             })
-        })
-        .collect();
-    assert_eq!(ran.len(), 1, "one job ran on rone: {:?}", store.jobs());
-    let end = ran[0].phase.ended().expect("the job ended");
-    assert_eq!(end.verdict, forseti::Verdict::Pass, "{:?}", ran[0].phase);
-}).unwrap();
+            .map(|j| j.id)
+            .collect();
+        ran.sort();
+        (self.root, store, ran)
+    }
+}
+
+/// What the row's stage prints on the runner.
+const RAN: &str = "the real path ran on r1";
+
+/// [C] A check of one stage (`echo` in the runner's base image, by digest) through the CLI: the hub adds `r1` as a
+/// runner, proves it with its health check, places the stage there (the fleet's hub has no podman: placement keeps the
+/// container stage off it), and the check
+/// exits 0 with `ok rc=0` in its summary and the stage's log beside it. The job store has the job ended as a pass,
+/// with a running event on the runner.
+#[test]
+#[ignore = "fleet"]
+fn a_check_runs_on_a_real_runner_through_the_cli() {
+    saman::entry(|b| {
+        let on = on_a_runner(b);
+        // one stage that needs no tool, in the runner's base image
+        let pack = format!(
+            "jobs = 1\nproject = \"real-path\"\ndefault-pipeline = \"all\"\n\n[toolchains.base]\nimage = \"{}\"\n\n\
+             [[stage]]\nname = \"ok\"\ntoolchain = \"base\"\nrun = [\"echo\", \"{RAN}\"]\ninputs = [\"README\"]\n\n\
+             [pipelines]\nall = [\"ok\"]\n",
+            on.image
+        );
+        let wt = on.project(
+            b,
+            "real-path",
+            &[("README", "real path\n"), (".drgnx/jobs.toml", &pack)],
+        );
+        let (out, results) = on.check(b, &wt, "rp", &[]);
+        assert_eq!(results, ["ok rc=0"]);
+        // the line the stage printed on r1 came back in its log
+        let log = eitri::fs::read_to_string(b, out.join("ok.log")).unwrap_or_default();
+        assert!(
+            log.contains(RAN),
+            "the stage's log in {}: {log:?}",
+            out.display()
+        );
+        // the stage's job ended as a pass, and it ran on the runner
+        let (_root, store, ran) = on.end(b);
+        assert_eq!(ran.len(), 1, "one job ran on rone: {:?}", store.jobs());
+        let job = store.jobs().into_iter().find(|j| j.id == ran[0]).unwrap();
+        let end = job.phase.ended().expect("the job ended");
+        assert_eq!(end.verdict, forseti::Verdict::Pass, "{:?}", job.phase);
+    })
+    .unwrap();
+}
+
+/// The preset of the output-keyed row: its test programs are copies of `sh`, and its lists are one file.
+const SHELL_TESTS: &str = r#"
+[outputs.out]
+path = "out"
+point = { env = "OUT_DIR" }
+mtime = true
+reuse = "always"
+
+[units]
+command = ["printf", 'a a\nb b\n']
+reader = "lines"
+dialect = "args:{name}"
+name = "the suite name before ::"
+
+[results]
+parser = "junit"
+report = "out/junit.xml"
+unit = "suite"
+
+[unit-keys]
+lists = "{out:out}/lists"
+executables = ["sh", "-c", '''
+set -eu
+mkdir -p "$OUT_DIR/lists"
+for u in a b; do printf '%s\ttest\t%s\n' "$u" "$OUT_DIR/$u-test"; done | tee "$OUT_DIR/lists/programs"
+''']
+view-hook = { env = { x86_64 = "TEST_RUNNER", aarch64 = "TEST_RUNNER" } }
+"#;
+
+/// The build step: says whether its folder is warm and whether lists of an earlier job are in it, then makes the programs.
+const BUILD: &str = r#"set -eu
+[ ! -e "$OUT_DIR/a-test" ] || echo "the folder is warm"
+[ ! -e "$OUT_DIR/lists" ] || echo "the lists of an earlier job are here"
+for u in a b; do cp "$(readlink -f /bin/sh)" "$OUT_DIR/$u-test"; done
+echo "the build ran"
+"#;
+
+/// The run step: starts each listed program (of the units or rows named, else all) as the preset's hook says, and writes the
+/// report. A unit's one test reads its own folder and finds the other unit's away.
+const RUN: &str = r#"set -eu
+cases=
+bad=0
+while IFS="$(printf '\t')" read -r u kind exe; do
+  named=$([ $# = 0 ] && echo yes || echo no)
+  for want in "$@"; do case $want in "$u" | "$u::reads") named=yes ;; esac; done
+  [ $named = yes ] || continue
+  other=$([ $u = a ] && echo b || echo a)
+  if $TEST_RUNNER "$exe" -c "read -r x < $u/data && [ ! -e $other/data ] && echo \"\$x\""; then
+    echo "PASS $u::reads"
+    cases="$cases<testcase classname=\"$u\" name=\"reads\" time=\"0.01\"/>"
+  else
+    echo "FAIL $u::reads"
+    bad=1
+    cases="$cases<testcase classname=\"$u\" name=\"reads\" time=\"0.01\"><failure message=\"view\"/></testcase>"
+  fi
+done < "$OUT_DIR/lists/programs"
+echo "<testsuites><testsuite name=\"units\">$cases</testsuite></testsuites>" > "$OUT_DIR/junit.xml"
+exit $bad
+"#;
+
+/// [C] Output keys on a real runner (docs/guide/job-packs.md, "Output keys"): a run of the whole stage records both units;
+/// after a change in `b` a filtered run builds, runs exactly the test it names, in its view, and records nothing, with the
+/// reason in `jobs why`; the next whole run finds the record of `a` and runs `b`, which the filtered run did not record.
+/// The build of each later run finds the folder warm and no lists of the job before it.
+///
+/// It covers the runner's own path only. Not in it: the `prepare` of a stage with `deps`, cargo's listing of programs, and
+/// nextest's run from the lists and its use of the runner variable. The `cargo` preset has those.
+#[test]
+#[ignore = "fleet"]
+fn a_filtered_run_of_an_output_keyed_stage_records_nothing() {
+    saman::entry(|b| {
+        let on = on_a_runner(b);
+        let pack = format!(
+            "jobs = 1\nproject = \"output-keys\"\ndefault-pipeline = \"all\"\n\n[toolchains.base]\nimage = \"{}\"\n\n\
+             [[stage]]\nname = \"u\"\ntoolchain = \"base\"\npreset = \"shell-tests\"\nsplit = \"units\"\nkeys = \"output\"\n\
+             build = [\"sh\", \"build.sh\"]\nrun = [\"sh\", \"run.sh\", \"{{rows}}\"]\nselect = \"args:{{name}}\"\n\n\
+             [pipelines]\nall = [\"u\"]\n",
+            on.image
+        );
+        let wt = on.project(
+            b,
+            "output-keys",
+            &[
+                (".drgnx/jobs.toml", &pack),
+                (".drgnx/presets/shell-tests.toml", SHELL_TESTS),
+                ("build.sh", BUILD),
+                ("run.sh", RUN),
+                ("a/data", "a one\n"),
+                ("b/data", "b one\n"),
+            ],
+        );
+        let log = |b: &saman::Blocking, out: &Path| {
+            eitri::fs::read_to_string(b, out.join("u.log")).unwrap_or_default()
+        };
+        let rows = |log: &str| -> Vec<String> {
+            log.lines()
+                .filter_map(|l| l.split_once("PASS ").map(|(_, row)| row.trim().to_string()))
+                .collect()
+        };
+        let (out, _) = on.check(b, &wt, "whole", &[]);
+        let whole = log(b, &out);
+        assert_eq!(rows(&whole), ["a::reads", "b::reads"], "{whole}");
+
+        eitri::fs::write(b, wt.join("b/data"), "b two\n").unwrap();
+        let (out, _) = on.check(b, &wt, "filtered", &["u=b::reads"]);
+        let filtered = log(b, &out);
+        let (out, _) = on.check(b, &wt, "again", &[]);
+        let again = log(b, &out);
+        let (_root, store, ran) = on.end(b);
+        let why: Vec<Vec<String>> = ran.iter().map(|j| store.output_why(j)).collect();
+        assert_eq!(ran.len(), 3, "{why:?}");
+
+        assert_eq!(rows(&filtered), ["b::reads"], "{filtered}");
+        assert!(filtered.contains("b two"), "{filtered}");
+        assert_eq!(
+            why[1],
+            ["no pass record for this run: a filtered run records nothing"]
+        );
+        assert_eq!(
+            rows(&again),
+            ["b::reads"],
+            "`a` has its record of the first run, `b` has none of the filtered one: {why:?}\n{again}"
+        );
+        for later in [&filtered, &again] {
+            assert!(later.contains("the build ran"), "{later}");
+            assert!(later.contains("the folder is warm"), "{later}");
+            assert!(
+                !later.contains("the lists of an earlier job are here"),
+                "{later}"
+            );
+        }
+    })
+    .unwrap();
 }
