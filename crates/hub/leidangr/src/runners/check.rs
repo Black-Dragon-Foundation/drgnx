@@ -14,7 +14,6 @@
 
 use std::collections::BTreeMap;
 
-use forseti::caches::CacheSpec;
 use forseti::passkey::TreeFile;
 use forseti::{
     ArtifactBuild, ArtifactKey, ArtifactUse, Canon, Derived, Expect, Kind, Role, Weight,
@@ -614,43 +613,6 @@ fn net_of(
     Ok((hosts, hash, base))
 }
 
-/// The preset of the stage E of FOUND's pack (none: it names none) and its caches, resolved from CANON: a cache the preset
-/// declares too keeps the preset's `size-env` (the tool's own size limit; the key has it in the preset's canon). What
-/// the stage's job carries as its `outputs` and `caches` comes from here, for the plan and for the pack's own test.
-fn preset_and_caches(
-    found: &Found,
-    e: &Entry,
-    canon: &Canon,
-) -> villa::Result<(
-    Option<vordr::preset::Preset>,
-    Vec<CacheSpec>,
-    Option<String>,
-)> {
-    // the preset's report, unless the stage's parser is `exit`: the exit code decides there, and a report that the stage
-    // never writes would only be said as missing
-    let (preset, report) = match &e.preset {
-        Some(_) => {
-            let r = vordr::preset::resolve(&found.pack, e, canon.clone())?;
-            let report = r
-                .parser
-                .as_deref()
-                .is_some_and(|p| p != "exit")
-                .then(|| r.preset.results.report.clone())
-                .flatten();
-            (Some(r.preset), report)
-        }
-        None => (None, None),
-    };
-    let mut caches = caches_of(canon);
-    for c in caches.iter_mut().filter(|c| c.size_env.is_none()) {
-        c.size_env = preset
-            .as_ref()
-            .and_then(|p| p.caches.iter().find(|d| d.name == c.name))
-            .and_then(|d| d.size_env.clone());
-    }
-    Ok((preset, caches, report))
-}
-
 /// A stage or an artifact writes no memory number (the user, 2026-12-16: "all this max min calculations should be
 /// automatic for all steps"): the ceiling is the machine's room and the figure is the key's measured history. A `mem` line
 /// is refused by name, with what replaced it.
@@ -674,7 +636,26 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         .find(|s| s.name == w.stage)
         .ok_or_else(|| villa::Error::not_found(format!("no stage `{}`", w.stage)))?
         .clone();
-    let canon = found.pack.resolve(&w.stage)?;
+    // no `..`: a field of the stage or its preset that no job uses does not compile
+    let vordr::preset::ResolvedStage {
+        preset: _,
+        from_project: _,
+        mut env,
+        parser,
+        report,
+        tools,
+        size_env,
+        outputs,
+        unit_from_argv,
+        jobserver,
+        trace: trace_tables,
+        unit_keys,
+        // the stage's unit cache reads it from the entry
+        keep_going: _,
+        // for `jobs pack show`
+        left_out: _,
+        entry: canon,
+    } = found.pack.resolved(&w.stage)?;
     no_mem_line(&canon, &w.stage)?;
     let tc = toolchain_of(b2, cx, e.toolchain.as_deref())?;
     let mut artifacts: Vec<ArtifactUse> = tc.iter().filter_map(|t| t.artifact.clone()).collect();
@@ -696,14 +677,14 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     let template = argv.clone();
     let mut suite = None;
     let dialect = e.select.clone();
-    // the preset's build outputs (lent from the runner's pool, mounted where the tool writes them), its report (read where
-    // the stage wrote it) and its parser go to the runner with the job
-    let (preset, caches, report) = preset_and_caches(found, &e, &canon)?;
-    let parser = e
-        .parser
-        .clone()
-        .or_else(|| preset.as_ref()?.results.parser.clone())
-        .unwrap_or_else(|| "exit".into());
+    let mut caches = caches_of(&canon);
+    for c in &mut caches {
+        c.size_env = size_env
+            .iter()
+            .find(|(n, _)| *n == c.name)
+            .map(|(_, v)| v.clone());
+    }
+    let parser = parser.unwrap_or_else(|| "exit".into());
     let listed: Vec<String> = match &w.select {
         Some(s) => forseti::dialect::rows_of(s),
         None => vec![],
@@ -736,20 +717,11 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         }
         (None, true) => {}
     }
-    // the programs the stage's image must have (the pack's, then the stage's own): the job's own, looked up in its image
-    // before its command by whichever machine runs it (`forseti::toolcheck`), whatever command a units plan puts there
-    let mut tools: Vec<String> = vec![];
-    if !e.host {
-        tools = found.pack.tools.clone();
-        tools.extend(strs(&canon, "tools"));
-        tools.sort();
-        tools.dedup();
-    }
     let timing = str_of(&canon, "lane").as_deref() == Some("timing");
     let class = e.class;
     let toolchain = tc.as_ref().map(|t| t.identity.clone()).unwrap_or_default();
     // a traced stage: the recorder's settings; the facts it names are in the stage's identity
-    let trace = trace_spec(&canon, preset.as_ref(), timing);
+    let trace = trace_spec(&canon, trace_tables.as_ref(), timing);
     // the stage's one identity, built once: the canon is resolved (its tools, `env`, command and dialect are in the
     // entry hash), the role and the architecture are in it, so a join, a reuse and a unit key all read this
     let stage_id = forseti::stage::StageId {
@@ -781,7 +753,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
             .as_ref()
             .map(|t| forseti::recorded::tables_hash(&t.tables))
             .unwrap_or_default(),
-        output: super::jobpack::output_cfg(&canon, preset.as_ref())?.map(Box::new),
+        output: super::jobpack::output_cfg(&canon, unit_keys.as_ref())?.map(Box::new),
     };
     // a timing run measures and a fresh one rebuilds: neither joins a job in flight nor reuses a pass
     let ident = if timing || cx.req.fresh {
@@ -790,10 +762,9 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         stage_id.join_key(cx.facts.tree_key)
     };
     let mut derived = Derived {
-        outputs: preset
-            .as_ref()
-            .map(|p| p.outputs.clone())
-            .unwrap_or_default(),
+        // the build outputs (lent from the runner's pool, mounted where the tool writes them) and the report (read where
+        // the stage wrote it) go to the runner with the job
+        outputs,
         unpooled: !e.outputs_pool,
         outputs_share: super::scope::share(&e.outputs_share, &scope),
         outputs_mode: e.outputs_mode,
@@ -803,13 +774,15 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         expand: true,
         io_heavy: class == Class::IoHeavy,
         host: e.host,
+        // looked up in the job's image before its command by whichever machine runs it (`forseti::toolcheck`), whatever
+        // command a units plan puts there
         tools,
         tmp_disk: e.tmp_disk,
         git_ro: str_of(&canon, "git").as_deref() == Some("ro"),
-        jobserver: preset.as_ref().is_some_and(|p| p.jobserver),
+        jobserver,
         stall_s: seconds(&canon, "stall"),
         silent_s: seconds(&canon, "silent"),
-        unit_from_argv: str_of(&canon, "unit-from-argv"),
+        unit_from_argv,
         progress: e.progress.clone(),
         dialect: dialect
             .as_deref()
@@ -824,7 +797,6 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     if derived.trace.is_some() {
         derived.listing_digest = Some(forseti::passkey::listing_digest(cx.facts.files));
     }
-    let mut env = pairs_of(&canon, "env");
     if let Some(t) = &tc {
         for (k, v) in &t.env {
             if !env.iter().any(|(ek, _)| ek == k) {
@@ -867,7 +839,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         .and_then(|g| g.into_iter().find(|(s, _)| *s == w.stage));
     let gate_age = gate_entry.as_ref().and_then(|(_, a)| *a);
     let in_gate = gate_entry.is_some();
-    let output_spec = super::jobpack::output_spec(&canon, preset.as_ref(), &stage_id.arch);
+    let output_spec = super::jobpack::output_spec(&canon, unit_keys.as_ref(), &stage_id.arch);
     let job = PackJob {
         stage: w.stage.clone(),
         check: cx.req.check.to_string(),
@@ -1075,6 +1047,7 @@ mod tests {
     use sleipnir::artifact::image::MapTree;
     use std::collections::BTreeMap;
     mod dirty_log;
+    mod preset_fields;
     mod scope;
     mod scratch;
 

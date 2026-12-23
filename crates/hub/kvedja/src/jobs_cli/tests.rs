@@ -1518,6 +1518,42 @@ fn pack_schema_prints_the_readers_schema_as_the_contract_file_takes_it() {
     );
 }
 
+/// [D] pure: a cache of the preset that a stage does not get is shown with why and the line to write, and a word that no
+/// program reads with its line; a stage that names its caches shows neither
+#[test]
+fn pack_show_names_the_caches_a_stage_does_not_get_and_the_words_nobody_reads() {
+    let text = format!(
+        "{PACK}\n[[stage]]\nname = \"build\"\nrun = [\"cargo\", \"build\"]\nhost = true\npreset = \"cargo\"\n\
+         split = \"units\"\nunits = {{ command = [\"l\"], reader = \"lines\", name = \"x\" }}\n"
+    );
+    let show = |text: &str| {
+        pack_show(&leidangr::runners::jobpack::Found {
+            pack: vordr::jobs::load(text, ".drgnx/jobs.toml").unwrap(),
+            from_overlay: Default::default(),
+            base_net: Default::default(),
+        })
+    };
+    let out = show(&text);
+    assert!(
+        out.contains(
+            "the preset's cache sccache is not mounted: it needs sccache in the image (to use it: caches = [\"sccache\"])"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("note: .drgnx/jobs.toml:15: `name` of the units: no program reads it"),
+        "{out}"
+    );
+    let quiet = text
+        .replace("host = true\npreset", "host = true\ncaches = []\npreset")
+        .replace(", name = \"x\"", "");
+    let out = show(&quiet);
+    assert!(
+        !out.contains("not mounted") && !out.contains("note:"),
+        "{out}"
+    );
+}
+
 /// [D] pure
 #[test]
 fn pack_show_marks_overlay_replacements() {

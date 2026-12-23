@@ -345,6 +345,75 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
     .unwrap();
 }
 
+/// [C] What a preset gives a stage, on a real runner: the same stage twice, on two presets that differ in one program. With
+/// the programs that the image has, the look passes and the command runs with the preset's cache mounted where its variable
+/// says; with one more, the job ends before the command, and its log names the program, the image and the line to write.
+#[test]
+#[ignore = "fleet"]
+fn a_presets_tools_and_cache_reach_a_stage_on_a_real_runner() {
+    saman::entry(|b| {
+        let on = on_a_runner(b);
+        let preset = |tools: &str| {
+            format!(
+                "tools = [{tools}]\n\n[caches.things]\nkind = \"other\"\nenv = {{ THINGS = \"{{cache:things}}\" }}\n"
+            )
+        };
+        let stage = |name: &str| {
+            format!(
+                "[[stage]]\nname = \"{name}\"\ntoolchain = \"base\"\npreset = \"{name}\"\ncaches = [\"things\"]\n\
+                 run = [\"sh\", \"look.sh\"]\ninputs = [\"look.sh\"]\n\n"
+            )
+        };
+        let pack = format!(
+            "jobs = 1\nproject = \"preset-fields\"\n\n[toolchains.base]\nimage = \"{}\"\n\n{}{}",
+            on.image,
+            stage("has"),
+            stage("lacks")
+        );
+        // field 5 of a line of mountinfo is the place of the mount
+        let look = "set -eu\necho 'the command ran'\nwhile read -r _ _ _ _ at _; do\n\
+                    [ \"$at\" != \"$THINGS\" ] || echo 'the cache is mounted'\ndone < /proc/self/mountinfo\n\
+                    echo one > \"$THINGS/one\"\n";
+        let wt = on.project(
+            b,
+            "preset-fields",
+            &[
+                (".drgnx/jobs.toml", &pack),
+                (".drgnx/presets/has.toml", &preset("\"sh\"")),
+                (
+                    ".drgnx/presets/lacks.toml",
+                    &preset("\"sh\", \"no-such-tool\""),
+                ),
+                ("look.sh", look),
+            ],
+        );
+        let run = |stage: &str| {
+            let (out, rc, text) = on.try_check(b, &wt, stage, &[stage]);
+            let log = eitri::fs::read_to_string(b, out.join(format!("{stage}.log")))
+                .unwrap_or_else(|e| format!("no log: {e}"));
+            (rc, format!("{text}\n{stage}.log:\n{log}"))
+        };
+        let (has, passed) = run("has");
+        let (lacks, ended) = run("lacks");
+        let all = format!("{passed}\n{ended}\n{}", hub_log(b, &on.root));
+        // its hex digits: the runner writes the algorithm with another sign after it
+        let digest = on.digest.rsplit(':').next().unwrap().to_string();
+        on.end(b);
+        assert_eq!(has, 0, "{all}");
+        assert!(passed.contains("the cache is mounted"), "{all}");
+        assert_ne!(lacks, 0, "{all}");
+        for words in [
+            "toolcheck: the image has no no-such-tool",
+            "tools = [...]",
+            &digest,
+        ] {
+            assert!(ended.contains(words), "no {words:?}: {all}");
+        }
+        assert!(!ended.contains("the command ran"), "{all}");
+    })
+    .unwrap();
+}
+
 /// The time for the runner's last job (its health check) to end before a `remove`, in seconds.
 const LAST_JOB_S: u64 = 120;
 

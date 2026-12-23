@@ -487,11 +487,14 @@ pub(super) fn prepare(
     // now (the pack's, or a units plan's)
     let argv = match build {
         Some(b) => command::container_argv(&b.steps, &ctx)?,
-        None if spec.derived.expand => forseti::toolcheck::argv(
-            &spec.derived.tools,
-            expand::expand(&command_of(spec), &ctx)?,
-        ),
-        None => forseti::toolcheck::argv(&spec.derived.tools, spec.command.clone()),
+        None => {
+            let command = if spec.derived.expand {
+                expand::expand(&command_of(spec), &ctx)?
+            } else {
+                spec.command.clone()
+            };
+            forseti::toolcheck::argv(&spec.derived.tools, image_name(spec), command)
+        }
     };
     let mut pairs: Vec<(String, String)> = vec![];
     for c in &spec.derived.caches {
@@ -533,6 +536,16 @@ fn command_of(spec: &JobSpec) -> Vec<String> {
     } else {
         spec.command.clone()
     }
+}
+
+/// The image of SPEC's job as its project file names it: the image artifact it runs in, else its toolchain's digest.
+fn image_name(spec: &JobSpec) -> &str {
+    spec.artifacts
+        .iter()
+        .find(|u| u.kind == "image" && matches!(u.use_.as_str(), "image" | "toolchain"))
+        .map(|u| u.name.as_str())
+        .or(spec.derived.toolchain.as_deref())
+        .unwrap_or("job")
 }
 
 /// A `host` stage's command: expanded with the host's own folders (the source, the output folders and caches the
@@ -1931,6 +1944,7 @@ mod tests {
             }
             let mut spec = crate::serve::tests_spec();
             spec.derived.tools = vec!["gotestsum".into()];
+            spec.derived.toolchain = Some("sha256-0a1b".into());
             // the units plan's command, in place of the pack's
             spec.command = vec!["gotestsum".into(), "--".into(), "./one".into()];
             let plan = prepare(
@@ -1972,7 +1986,10 @@ mod tests {
             };
             assert!(
                 said.contains("Some(127)")
-                    && said.contains("toolcheck: the image has no gotestsum"),
+                    && said.contains("toolcheck: the image has no gotestsum")
+                    // the image, and the line to write
+                    && said.contains("the image: sha256-0a1b")
+                    && said.contains("tools = [...]"),
                 "{:?}: {said}",
                 r.argv
             );

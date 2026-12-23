@@ -4,19 +4,20 @@
 //! results are read. Nothing here names a language or a tool: every name is in the files (`presets/`, embedded) or in
 //! the project's own `.drgnx/presets/`. Pure: it reads text, never a file.
 //!
-//! - A stage's own fields override its preset's, field by field ([`resolve`]).
+//! - A stage's own fields override its preset's, field by field ([`ResolvedStage`]).
 //! - The preset enters the stage's key as resolved: a preset change is a key change.
 //! - A project preset of the same name wins over the built-in one.
-
-use std::path::{Path, PathBuf};
 
 use forseti::Canon;
 use toml_edit::{Document, Item};
 
-use crate::jobs::{Cx, Entry, JobPack, LintError, env_pairs, env_values, strings};
+use crate::jobs::{Cx, LintError, env_pairs, env_values, strings, tool_name};
 
 #[path = "../presets/builtin.rs"]
 mod builtin_files;
+mod resolved;
+pub use resolved::ResolvedStage;
+pub(crate) use resolved::words;
 
 /// The output declarations are `forseti`'s: they ride in the job's `Derived` to the runner.
 pub use forseti::{OutputDecl, Point, PruneDecl, Reuse, TrimDecl};
@@ -30,12 +31,20 @@ pub struct CacheDecl {
     /// `size-env`: the variable that sets the tool's own size limit (`SCCACHE_CACHE_SIZE`, `CCACHE_MAXSIZE`); the runner
     /// sets it to the cache's budget.
     pub size_env: Option<String>,
+    /// `sharing`: `locked` for a cache that two jobs may not write at once (Gradle's user home, Maven's repository). None:
+    /// shared. Scheduling only: not in the key.
+    pub sharing: Option<String>,
+    /// `tool`: the program that the cache needs in the image (`sccache`). A stage has such a cache only when it names it, and
+    /// its image is then checked for the program.
+    pub tool: Option<String>,
 }
 
-/// Where `{jobs}` goes when the stage's argv does not name it.
+/// Where `{jobs}` goes when neither the stage's `run` nor its `env` names it. A preset with `jobserver` gives no count.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct JobsDecl {
-    pub env: Option<String>,
+    /// `jobs-env`: the variables that the tool reads its count from (one name or a list).
+    pub env: Vec<String>,
+    /// `jobs-flag`: words added to the stage's command, for a tool whose every command takes them.
     pub flag: Vec<String>,
 }
 
@@ -48,8 +57,6 @@ pub struct UnitsDecl {
     pub reader: Reader,
     /// A selector dialect (`forseti::dialect::by_name`: a name, or `args:TEMPLATE`).
     pub dialect: Option<String>,
-    /// How a result row names its unit.
-    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -59,13 +66,12 @@ pub struct ResultsDecl {
     pub report: Option<String>,
     /// Exit codes besides 0 that still mean pass.
     pub pass_exits: Vec<i64>,
-    /// How a row names its unit (the text before a separator, or the report's own field).
-    pub unit: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preset {
     pub name: String,
+    /// `tools`: the programs that every stage of the preset needs in its image. A stage's own `tools` replaces them.
     pub tools: Vec<String>,
     /// Environment every stage of the preset gets (a stage's own `env` wins).
     pub env: Vec<(String, String)>,
@@ -93,6 +99,8 @@ pub struct Preset {
     /// The `[unit-keys]` table: what a stage with `keys = "output"` needs of this toolchain. None: no stage of this preset
     /// has output keys.
     pub unit_keys: Option<UnitKeys>,
+    /// The words of the file that are still accepted and that no program reads ([`JobPack::notes`]).
+    pub notes: Vec<LintError>,
 }
 
 /// A preset's `[unit-keys]` table (docs/guide/job-packs.md, "Output keys"): facts about the toolchain, with no project
@@ -178,13 +186,6 @@ pub struct FetchDecl {
     pub list: Option<crate::list::ListDecl>,
 }
 
-/// A bind mount of a borrowed folder.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Mount {
-    pub source: PathBuf,
-    pub target: String,
-}
-
 const TOP: &[&str] = &[
     "name",
     "tools",
@@ -253,9 +254,12 @@ const OUTPUT: &[&str] = &["path", "point", "mtime", "reuse", "trim"];
 const POINT: &[&str] = &["env", "flag", "mount"];
 const TRIM: &[&str] = &["prune"];
 const PRUNE: &[&str] = &["used", "key", "dirs"];
-const CACHE: &[&str] = &["kind", "env", "size-env"];
-const UNITS: &[&str] = &["command", "reader", "dialect", "name"];
-const RESULTS: &[&str] = &["parser", "report", "pass-exits", "unit"];
+const CACHE: &[&str] = &["kind", "env", "size-env", "sharing", "tool"];
+const UNITS: &[&str] = &["command", "reader", "dialect"];
+const RESULTS: &[&str] = &["parser", "report", "pass-exits"];
+/// Why `name` of `[units]` and `unit` of `[results]` do nothing: no key changes the rule for a row's unit. They are accepted
+/// with a note, for a hub also reads the packs of older branches; a later release refuses them.
+const UNIT_RULE: &str = "no program reads it, and a later release refuses it: a row's unit is always the text before `::` in its name; remove it";
 const CACHE_KINDS: &[&str] = &["compiler", "packages", "other"];
 
 /// The preset TEXT (FILE's content) declares, or every refusal with its line. NAME is the file's stem; a `name` key
@@ -265,6 +269,7 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
         file,
         text,
         errs: vec![],
+        notes: vec![],
     };
     let doc = match Document::parse(text.to_string()) {
         Ok(d) => d,
@@ -284,6 +289,13 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
         );
     }
     let list = |cx: &mut Cx, k: &str| root.get(k).map(|i| strings(cx, i, k)).unwrap_or_default();
+    let jobserver = match root.get("jobserver") {
+        None => false,
+        Some(j) => j.as_bool().unwrap_or_else(|| {
+            cx.err(j.span(), "`jobserver` is `true` or `false`");
+            false
+        }),
+    };
     let mut p = Preset {
         name: name.to_string(),
         tools: list(&mut cx, "tools"),
@@ -294,29 +306,23 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
         outputs: vec![],
         caches: vec![],
         jobs: JobsDecl {
-            env: root
-                .get("jobs-env")
-                .and_then(|i| i.as_str())
-                .map(String::from),
+            env: match root.get("jobs-env") {
+                Some(i) if i.as_str().is_some() => {
+                    word(&mut cx, root, "jobs-env").into_iter().collect()
+                }
+                _ => list(&mut cx, "jobs-env"),
+            },
             flag: list(&mut cx, "jobs-flag"),
         },
         units: None,
         results: ResultsDecl::default(),
-        unit_from_argv: root
-            .get("unit-from-argv")
-            .and_then(|i| i.as_str())
-            .map(String::from),
-        jobserver: root
-            .get("jobserver")
-            .and_then(|i| i.as_bool())
-            .unwrap_or(false),
-        used_report: root
-            .get("used-report")
-            .and_then(|i| i.as_str())
-            .map(String::from),
+        unit_from_argv: word(&mut cx, root, "unit-from-argv"),
+        jobserver,
+        used_report: word(&mut cx, root, "used-report"),
         fetch: None,
         trace: None,
         unit_keys: None,
+        notes: vec![],
     };
     if let Some(t) = root.get("outputs").and_then(|i| i.as_table_like()) {
         for (n, item) in t.iter() {
@@ -355,11 +361,23 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
                     .map(|i| env_pairs(&mut cx, i, "env"))
                     .unwrap_or_default(),
                 size_env: size_env.and_then(|s| s.as_str()).map(String::from),
+                sharing: word(&mut cx, c, "sharing").filter(|s| {
+                    let known = forseti::caches::Sharing::parse(s).is_some();
+                    if !known {
+                        cx.err(
+                            c.get("sharing").and_then(|s| s.span()),
+                            "`sharing` is shared, locked or private",
+                        );
+                    }
+                    known
+                }),
+                tool: word(&mut cx, c, "tool")
+                    .filter(|t| program(&mut cx, c.get("tool"), "tool", t)),
             });
         }
     }
     if let Some(u) = root.get("units").and_then(|i| i.as_table_like()) {
-        cx.keys(u, &[UNITS], "`[units]`");
+        cx.keys(u, &[UNITS, &["name"]], "`[units]`");
         let reader = u.get("reader").and_then(|r| r.as_str());
         match reader.and_then(Reader::parse) {
             Some(reader) => {
@@ -379,7 +397,6 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
                         .unwrap_or_default(),
                     reader,
                     dialect: dialect.map(String::from),
-                    name: u.get("name").and_then(|n| n.as_str()).map(String::from),
                 });
             }
             None => cx.err(
@@ -389,7 +406,10 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
         }
     }
     if let Some(r) = root.get("results").and_then(|i| i.as_table_like()) {
-        cx.keys(r, &[RESULTS], "`[results]`");
+        if let Some((k, _)) = r.get_key_value("unit") {
+            cx.note(k.span(), format!("`unit` of `[results]`: {UNIT_RULE}"));
+        }
+        cx.keys(r, &[RESULTS, &["unit"]], "`[results]`");
         let s = |k: &str| r.get(k).and_then(|v| v.as_str()).map(String::from);
         p.results = ResultsDecl {
             parser: s("parser"),
@@ -399,7 +419,6 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
                 .and_then(|v| v.as_array())
                 .map(|a| a.iter().filter_map(|n| n.as_integer()).collect())
                 .unwrap_or_default(),
-            unit: s("unit"),
         };
         if let Some(parser) = &p.results.parser
             && !crate::jobs::PARSERS.contains(&parser.split(':').next().unwrap_or(""))
@@ -420,9 +439,43 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
         p.unit_keys = unit_keys_decl(&mut cx, u);
     }
     if cx.errs.is_empty() {
+        p.notes = cx.notes;
         Ok(p)
     } else {
         Err(cx.errs)
+    }
+}
+
+/// The word at KEY of T; a value that is no string is refused.
+fn word(cx: &mut Cx, t: &dyn toml_edit::TableLike, key: &str) -> Option<String> {
+    let _text = cx.text;
+    t.get(key)?.as_str().map(String::from)
+}
+
+/// Whether NAME (at KEY, the value ITEM) is a program that the toolcheck can look up; it is refused when not.
+fn program(cx: &mut Cx, item: Option<&Item>, key: &str, name: &str) -> bool {
+    let ok = tool_name(name);
+    if !ok {
+        cx.err(
+            item.and_then(|i| i.span()),
+            format!("`{key}` names a program on a path: `{name}` is not a program name"),
+        );
+    }
+    ok
+}
+
+/// Notes the keys of the units table U (a preset's or a stage's) that no program reads. A stage's table was never checked,
+/// so a word that is unknown there is a note too, no refusal.
+pub(crate) fn unread_units_keys(cx: &mut Cx, u: &dyn toml_edit::TableLike) {
+    for (k, _) in u.iter().filter(|(k, _)| !UNITS.contains(k)) {
+        let span = u.get_key_value(k).and_then(|(key, _)| key.span());
+        cx.note(
+            span,
+            match k {
+                "name" => format!("`name` of the units: {UNIT_RULE}"),
+                _ => format!("`{k}` of the units: no program reads it; remove it"),
+            },
+        );
     }
 }
 
@@ -804,94 +857,6 @@ pub fn builtin(name: &str) -> Option<Preset> {
     parse(builtin_text(name)?, &format!("presets/{name}.toml"), name).ok()
 }
 
-/// What a stage runs with: its preset, and its entry as the key reads it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Resolved {
-    pub preset: Preset,
-    /// The preset came from the project's `.drgnx/presets/`.
-    pub from_project: bool,
-    /// The stage's `env` over the preset's.
-    pub env: Vec<(String, String)>,
-    /// The stage's `parser`, else the preset's.
-    pub parser: Option<String>,
-    /// The stage's resolved entry with the preset inlined (`preset` as a table): the key's input.
-    pub entry: Canon,
-}
-
-/// STAGE's preset (the project's by name first, then the built-in; `plain` when the stage names none) merged with the
-/// stage's own fields, which win field by field. ENTRY is the stage as [`JobPack::resolve`] built it.
-pub fn resolve(pack: &JobPack, stage: &Entry, entry: Canon) -> villa::Result<Resolved> {
-    let name = stage.preset.as_deref().unwrap_or("plain");
-    let project = pack.presets.iter().find(|p| p.name == name);
-    let preset = match project {
-        Some(p) => p.clone(),
-        None => builtin(name)
-            .ok_or_else(|| villa::Error::invalid(format!("no preset named `{name}`")))?,
-    };
-    let mut env = preset.env.clone();
-    if let Some(Canon::Plist(own)) = entry.get("env") {
-        for (k, v) in own {
-            if let Canon::Str(v) = v {
-                match env.iter_mut().find(|(ek, _)| ek == k) {
-                    Some(slot) => slot.1 = v.clone(),
-                    None => env.push((k.clone(), v.clone())),
-                }
-            }
-        }
-    }
-    let parser = stage
-        .parser
-        .clone()
-        .or_else(|| preset.results.parser.clone());
-    let mut kv = match entry {
-        Canon::Plist(kv) => kv,
-        other => {
-            return Ok(Resolved {
-                preset,
-                from_project: project.is_some(),
-                env,
-                parser,
-                entry: other,
-            });
-        }
-    };
-    // a stage that names no preset keeps its key: `plain` adds nothing
-    if stage.preset.is_some() {
-        match kv.iter_mut().find(|(k, _)| k == "preset") {
-            Some(slot) => slot.1 = canon(&preset),
-            None => kv.push(("preset".into(), canon(&preset))),
-        }
-        let env_canon = Canon::Plist(
-            env.iter()
-                .map(|(k, v)| (k.clone(), Canon::Str(v.clone())))
-                .collect(),
-        );
-        match kv.iter_mut().find(|(k, _)| k == "env") {
-            Some(slot) => slot.1 = env_canon,
-            None if !env.is_empty() => kv.push(("env".into(), env_canon)),
-            None => {}
-        }
-        if kv
-            .iter()
-            .any(|(k, v)| k == "split" && *v == Canon::Str("units".into()))
-        {
-            let own = kv.iter().find(|(k, _)| k == "units").map(|(_, v)| v);
-            if let Some(units) = split_units(&stage.name, own, preset.units.as_ref())
-                .map_err(villa::Error::invalid)?
-            {
-                kv.push(("units".into(), units));
-            }
-        }
-    }
-    Ok(Resolved {
-        preset,
-        from_project: project.is_some(),
-        env,
-        parser,
-        entry: Canon::Plist(kv),
-    })
-}
-
 /// The units that the stage NAME with `split = "units"` takes from its preset (PRESET), or none when its own table OWN lists
 /// them: a listing, its reader and its dialect belong together, so the stage's table replaces the preset's whole. Neither
 /// lists units: why the stage is refused.
@@ -911,10 +876,8 @@ pub(crate) fn split_units(
                 ("command".to_string(), strs(&u.command)),
                 ("reader".into(), Canon::Str(u.reader.name().into())),
             ];
-            for (k, v) in [("dialect", &u.dialect), ("name", &u.name)] {
-                if let Some(v) = v {
-                    kv.push((k.into(), Canon::Str(v.clone())));
-                }
+            if let Some(d) = &u.dialect {
+                kv.push(("dialect".into(), Canon::Str(d.clone())));
             }
             Ok(Some(Canon::Plist(kv)))
         }
@@ -937,8 +900,40 @@ fn kvs(v: &[(String, String)]) -> Canon {
     )
 }
 
-/// The preset as the key reads it: everything that changes what a stage builds.
+/// The preset as the key reads it: everything that changes what a stage builds. The patterns have no `..`: a field that is
+/// not in the key is named here, with why.
 fn canon(p: &Preset) -> Canon {
+    let Preset {
+        name,
+        tools,
+        env,
+        outputs,
+        caches,
+        jobs: JobsDecl {
+            env: jobs_env,
+            flag: jobs_flag,
+        },
+        // a split stage has the table as its own `units`
+        units: _,
+        results:
+            ResultsDecl {
+                parser,
+                // where the rows are read, not what is built: a pass with rows stays a pass when the path changes
+                report: _,
+                pass_exits: _,
+            },
+        unit_from_argv,
+        // scheduling, and what the pack reader puts into the stage's own entry
+        jobserver: _,
+        used_report: _,
+        fetch: _,
+        // the recorder's tables have a digest of their own in the stage's identity
+        trace: _,
+        // output keys are off until after v1
+        unit_keys: _,
+        // words for whoever wrote the file
+        notes: _,
+    } = p;
     let output = |o: &OutputDecl| {
         let point = match &o.point {
             Point::Env(v) => Canon::Plist(vec![("env".into(), Canon::Str(v.clone()))]),
@@ -958,25 +953,34 @@ fn canon(p: &Preset) -> Canon {
         ])
     };
     let mut kv = vec![
-        ("name".to_string(), Canon::Str(p.name.clone())),
-        ("tools".into(), strs(&p.tools)),
-        ("env".into(), kvs(&p.env)),
+        ("name".to_string(), Canon::Str(name.clone())),
+        ("tools".into(), strs(tools)),
+        ("env".into(), kvs(env)),
         (
             "outputs".into(),
-            Canon::List(p.outputs.iter().map(output).collect()),
+            Canon::List(outputs.iter().map(output).collect()),
         ),
         (
             "caches".into(),
             Canon::List(
-                p.caches
+                caches
                     .iter()
                     .map(|c| {
+                        let CacheDecl {
+                            name,
+                            kind,
+                            env,
+                            size_env,
+                            // scheduling, and a check of the image
+                            sharing: _,
+                            tool: _,
+                        } = c;
                         let mut kv = vec![
-                            ("name".into(), Canon::Str(c.name.clone())),
-                            ("kind".into(), Canon::Str(c.kind.clone())),
-                            ("env".into(), kvs(&c.env)),
+                            ("name".into(), Canon::Str(name.clone())),
+                            ("kind".into(), Canon::Str(kind.clone())),
+                            ("env".into(), kvs(env)),
                         ];
-                        if let Some(s) = &c.size_env {
+                        if let Some(s) = size_env {
                             kv.push(("size-env".into(), Canon::Str(s.clone())));
                         }
                         Canon::Plist(kv)
@@ -989,44 +993,23 @@ fn canon(p: &Preset) -> Canon {
             Canon::Plist(vec![
                 (
                     "env".into(),
-                    Canon::Str(p.jobs.env.clone().unwrap_or_default()),
+                    match jobs_env.as_slice() {
+                        [] => Canon::Str(String::new()),
+                        [one] => Canon::Str(one.clone()),
+                        many => strs(many),
+                    },
                 ),
-                ("flag".into(), strs(&p.jobs.flag)),
+                ("flag".into(), strs(jobs_flag)),
             ]),
         ),
     ];
-    if let Some(parser) = &p.results.parser {
+    if let Some(parser) = parser {
         kv.push(("parser".into(), Canon::Str(parser.clone())));
     }
-    if let Some(u) = &p.unit_from_argv {
+    if let Some(u) = unit_from_argv {
         kv.push(("unit-from-argv".into(), Canon::Str(u.clone())));
     }
     Canon::Plist(kv)
-}
-
-/// How output O reaches the tool when the pool's folder is FOLDER (as the tool sees it): the env to set, the argv items
-/// to append and the bind mount to make.
-pub fn render_point(
-    o: &OutputDecl,
-    folder: &Path,
-) -> (Vec<(String, String)>, Vec<String>, Option<Mount>) {
-    let dir = folder.to_string_lossy();
-    match &o.point {
-        Point::Env(v) => (vec![(v.clone(), dir.into_owned())], vec![], None),
-        Point::Flag(items) => (
-            vec![],
-            items.iter().map(|i| i.replace("{dir}", &dir)).collect(),
-            None,
-        ),
-        Point::Mount => (
-            vec![],
-            vec![],
-            Some(Mount {
-                source: folder.to_path_buf(),
-                target: o.path.clone(),
-            }),
-        ),
-    }
 }
 
 #[cfg(test)]

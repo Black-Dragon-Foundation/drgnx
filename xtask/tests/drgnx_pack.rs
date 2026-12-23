@@ -1668,15 +1668,7 @@ fn every_stage_has_the_inputs_and_arguments_its_command_needs() {
     );
     assert!(!deny.contains("--disable-fetch"), "{deny}");
     // a stage keeps its preset's report unless its parser is `exit`
-    let report = |n: &str| {
-        let canon = p.resolve(n).unwrap();
-        let r = vordr::preset::resolve(&p, stage(n), canon).unwrap();
-        r.parser
-            .as_deref()
-            .is_some_and(|x| x != "exit")
-            .then(|| r.preset.results.report.clone())
-            .flatten()
-    };
+    let report = |n: &str| p.resolved(n).unwrap().report;
     assert_eq!(report("deny"), None, "the deny stage reads no report");
     assert_eq!(
         report("nextest").as_deref(),
@@ -1692,6 +1684,69 @@ fn every_stage_has_the_inputs_and_arguments_its_command_needs() {
     assert!(uses.contains(&"ghostty-vt-tarballs"), "{uses:?}");
     let canon = p.resolve("hub-grammars").unwrap();
     assert!(format!("{:?}", canon.get("caches")).contains("sccache"));
+}
+
+/// [D] pure: what the `cargo` preset adds to a stage of drgnx is the look for its programs in the image and nothing else: no
+/// word of the command, no variable, no cache and no jobs count that the pack does not write itself (cargo follows the
+/// machine's jobserver). Each program that a stage asks for is one that the recipe of its image installs.
+#[test]
+fn a_preset_adds_only_the_look_for_its_programs_to_drgnxs_stages() {
+    let p = pack();
+    assert_eq!(p.stages.len(), 30);
+    let without_preset = |c: forseti::Canon| match c {
+        forseti::Canon::Plist(mut kv) => {
+            kv.retain(|(k, _)| k != "preset");
+            forseti::Canon::Plist(kv)
+        }
+        other => other,
+    };
+    let recipe = |t: &str| {
+        t.split_whitespace()
+            .any(|w| RUST_PACKAGES.split_whitespace().any(|x| x == w))
+    };
+    for s in &p.stages {
+        let r = p.resolved(&s.name).unwrap();
+        assert_eq!(
+            without_preset(r.entry.clone()),
+            without_preset(p.merged(&s.name).unwrap()),
+            "`{}`",
+            s.name
+        );
+        assert!(
+            !r.env.iter().any(|(k, _)| k == "CARGO_BUILD_JOBS"),
+            "`{}` has a count of its own beside the jobserver",
+            s.name
+        );
+        let caches = s.caches.iter().any(|c| c == "sccache");
+        let mut want = vec!["sh"];
+        if s.preset.as_deref() == Some("cargo") {
+            want.push(if s.name.starts_with("conformance-") {
+                "bash"
+            } else {
+                "cargo"
+            });
+            if caches {
+                want.push("sccache");
+            }
+        }
+        want.sort();
+        assert_eq!(r.tools, want, "`{}`", s.name);
+        // both toolchains' images are made from the same package list and the same tools
+        assert!(
+            matches!(s.toolchain.as_deref(), Some("ci-rust" | "ci-fleet")),
+            "`{}` runs in an image that this row does not know",
+            s.name
+        );
+        for t in &r.tools {
+            let made = match t.as_str() {
+                "cargo" | "sccache" => MISE_TOOLS.contains(t.as_str()),
+                // Fedora's base image
+                "sh" | "bash" => true,
+                other => recipe(other),
+            };
+            assert!(made, "`{}`: its image has no `{t}`", s.name);
+        }
+    }
 }
 
 /// [D] (the switch proof run of 2026-12-12: `deny` copied the advisory database with `cp -a`, which keeps the artifact

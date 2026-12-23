@@ -1,7 +1,5 @@
-use std::path::Path;
-
 use super::*;
-use crate::jobs;
+use crate::jobs::{self, JobPack};
 use crate::units::{Unit, lines};
 
 const D: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -42,10 +40,6 @@ mtime = true
 reuse = "always"
 trim = { prune = { used = "used", key = "-[0-9a-f]{16}", dirs = ["b"] } }
 
-[outputs.flagged]
-path = "flagged"
-point = { flag = ["--into", "{dir}"] }
-
 [outputs.mounted]
 path = "mounted"
 point = { mount = true }
@@ -85,9 +79,8 @@ run = ["true"]
     p
 }
 
-fn resolved(p: &JobPack) -> Resolved {
-    let e = p.entry("s").unwrap();
-    resolve(p, e, p.merged("s").unwrap()).unwrap()
+fn resolved(p: &JobPack) -> ResolvedStage {
+    p.resolved("s").unwrap()
 }
 
 #[test]
@@ -194,47 +187,26 @@ fn a_project_with_no_preset_runs_plain() {
     let pack = jobs::load(&bare, jobs::FILE).unwrap();
     assert_eq!(pack.stages.len(), 3);
     for s in &pack.stages {
-        let e = pack.entry(&s.name).unwrap();
-        let r = resolve(&pack, e, pack.merged(&s.name).unwrap()).unwrap();
-        assert_eq!(r.preset.name, "plain", "{}", s.name);
+        let r = pack.resolved(&s.name).unwrap();
+        assert_eq!(r.preset, "plain", "{}", s.name);
         assert!(!r.from_project, "{}", s.name);
-        assert!(r.preset.outputs.is_empty(), "{}: no folder", s.name);
-        assert!(r.preset.units.is_none(), "{}: one unit", s.name);
+        assert!(r.outputs.is_empty(), "{}: no folder", s.name);
+        assert!(r.entry.get("units").is_none(), "{}: one unit", s.name);
+        assert_eq!(
+            Some(r.entry),
+            pack.merged(&s.name).ok(),
+            "{}: `plain` adds nothing to the key",
+            s.name
+        );
     }
 }
 
 #[test]
-fn point_env_flag_and_mount_render_against_a_fake_lease() {
+fn an_outputs_point_reuse_and_trim_parse() {
     let p = fake();
-    let folder = Path::new("/lease/7/out");
     let out = |n: &str| p.outputs.iter().find(|o| o.name == n).unwrap();
-    assert_eq!(
-        render_point(out("out"), folder),
-        (
-            vec![("OUT_DIR".to_string(), "/lease/7/out".to_string())],
-            vec![],
-            None
-        )
-    );
-    assert_eq!(
-        render_point(out("flagged"), folder),
-        (
-            vec![],
-            vec!["--into".to_string(), "/lease/7/out".to_string()],
-            None
-        )
-    );
-    assert_eq!(
-        render_point(out("mounted"), folder),
-        (
-            vec![],
-            vec![],
-            Some(Mount {
-                source: folder.to_path_buf(),
-                target: "mounted".into()
-            })
-        )
-    );
+    assert_eq!(out("out").point, Point::Env("OUT_DIR".into()));
+    assert_eq!(out("mounted").point, Point::Mount);
     assert_eq!(out("mounted").reuse, Reuse::Lock(vec!["tool.lock".into()]));
     assert_eq!(
         out("out").trim.prune.as_ref().map(|p| p.dirs.clone()),
@@ -268,7 +240,7 @@ fn a_stage_field_overrides_its_preset() {
 /// [`fake`] with a `[units]` table.
 fn fake_with_units() -> Preset {
     let text = format!(
-        "{FAKE}\n[units]\ncommand = [\"list\"]\nreader = \"lines\"\ndialect = \"args:{{name}}\"\nname = \"x\"\n"
+        "{FAKE}\n[units]\ncommand = [\"list\"]\nreader = \"lines\"\ndialect = \"args:{{name}}\"\n"
     );
     parse(&text, "presets/fake.toml", "fake").unwrap()
 }
@@ -290,7 +262,6 @@ fn a_split_stage_has_its_presets_units() {
     );
     assert_eq!(of_preset.get("reader").cloned(), s("lines"));
     assert_eq!(of_preset.get("dialect").cloned(), s("args:{name}"));
-    assert_eq!(of_preset.get("name").cloned(), s("x"));
     let own = units("split = \"units\"\nunits = { command = [\"mine\"], reader = \"lines\" }")
         .expect("its own units");
     assert_eq!(
@@ -337,22 +308,20 @@ fn a_project_preset_wins_by_name_and_is_listed() {
     let text = builtin_text("plain").unwrap();
     let plain = parse(text, "p.toml", "plain").unwrap();
     let mut over = plain.clone();
-    over.tools = vec!["mine".into()];
+    over.env = vec![("MINE".into(), "1".into())];
     let mut p = pack_with(Some(mine.clone()), "");
     let r = resolved(&p);
     assert!(r.from_project);
-    assert_eq!(r.preset.tools, ["mine"]);
+    assert_eq!(r.preset, "fake");
     p.presets.clear();
     assert!(p.resolve("s").is_err(), "an unknown preset name is refused");
     // the built-in `plain`, shadowed
     let text = "jobs = 1\nproject = \"t\"\n[[stage]]\nname = \"s\"\npreset = \"plain\"\nrun = [\"true\"]\n";
     let mut p = jobs::load(text, jobs::FILE).unwrap();
-    let e = p.entry("s").unwrap().clone();
-    let r = resolve(&p, &e, p.merged("s").unwrap()).unwrap();
-    assert!(!r.from_project);
+    assert!(!resolved(&p).from_project);
     p.presets = vec![over];
-    let r = resolve(&p, &e, p.merged("s").unwrap()).unwrap();
-    assert!(r.from_project && r.preset.tools == ["mine"]);
+    let r = resolved(&p);
+    assert!(r.from_project && r.env == [("MINE".to_string(), "1".to_string())]);
 }
 
 #[test]

@@ -109,7 +109,11 @@ pub fn discover(b: &saman::Blocking, role: Role, src: &dyn Source) -> villa::Res
                     .join("; "),
             )
         })?;
+        found.pack.notes.extend(preset.notes.iter().cloned());
         found.pack.presets.push(preset);
+    }
+    for n in &found.pack.notes {
+        tracing::warn!("the project file: {n}");
     }
     Ok(Some(found))
 }
@@ -347,15 +351,13 @@ pub fn view_of(
         s.outputs_share == e.outputs_share && s.outputs_mode == forseti::OutputsMode::Keep
     });
     if let Some(p) = producer {
-        let canon = found.pack.resolve(&p.name)?;
+        let stage = found.pack.resolved(&p.name)?;
         // the producer's scope is the artifact's: the share is salted by the one function that salts the producer's
-        d.outputs_share =
-            super::scope::share(&e.outputs_share, &super::scope::of(&canon, words, role));
-        if p.preset.is_some() {
-            d.outputs = vordr::preset::resolve(&found.pack, p, canon)?
-                .preset
-                .outputs;
-        }
+        d.outputs_share = super::scope::share(
+            &e.outputs_share,
+            &super::scope::of(&stage.entry, words, role),
+        );
+        d.outputs = stage.outputs;
     }
     Ok(build)
 }
@@ -383,13 +385,13 @@ pub fn keyed_uses(
 /// whose keys are declared or whose preset has no `[unit-keys]` ([`output_cfg`] refuses that one).
 pub fn output_spec(
     canon: &Canon,
-    preset: Option<&vordr::preset::Preset>,
+    unit_keys: Option<&vordr::preset::UnitKeys>,
     arch: &str,
 ) -> Option<sleipnir::proto::OutputSpec> {
     if !matches!(canon.get("keys"), Some(Canon::Str(k)) if k == "output") {
         return None;
     }
-    let keys = preset.and_then(|p| p.unit_keys.as_ref())?;
+    let keys = unit_keys?;
     let argv = |key: &str| -> Vec<String> {
         match canon.get(key) {
             Some(Canon::List(l)) => l
@@ -419,18 +421,18 @@ pub fn output_spec(
     })
 }
 
-/// The output cfg of the stage whose resolved entry is CANON (`keys = "output"`) with PRESET: the facts it names, its stage
+/// The output cfg of the stage whose resolved entry is CANON (`keys = "output"`) with its preset's UNIT_KEYS: the facts it names, its stage
 /// files (the preset's, and each word of its `build` and `run`: a word that names no tree file matches nothing), and
 /// the view keys `view-extra`, `view-extra-all` and `view-git`. None for a stage whose keys are declared.
 pub fn output_cfg(
     canon: &Canon,
-    preset: Option<&vordr::preset::Preset>,
+    unit_keys: Option<&vordr::preset::UnitKeys>,
 ) -> villa::Result<Option<forseti::unitkey::OutputCfg>> {
     use forseti::unitkey::{OutputCfg, ViewPath};
     if !matches!(canon.get("keys"), Some(Canon::Str(k)) if k == "output") {
         return Ok(None);
     }
-    let Some(keys) = preset.and_then(|p| p.unit_keys.as_ref()) else {
+    let Some(keys) = unit_keys else {
         return Err(villa::Error::invalid(
             "a stage with `keys = \"output\"` needs a preset with a `[unit-keys]` table",
         ));
@@ -856,9 +858,7 @@ steps = [["get"]]
     }
 
     fn mode_of(found: &Found) -> Option<String> {
-        let stage = found.pack.entry("unit").unwrap();
-        let canon = found.pack.resolve("unit").unwrap();
-        let r = vordr::preset::resolve(&found.pack, stage, canon).unwrap();
+        let r = found.pack.resolved("unit").unwrap();
         r.env
             .iter()
             .find(|(k, _)| k == "TOOL_MODE")
@@ -1150,8 +1150,8 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
         );
         let pack = load(&text, "jobs.toml").unwrap();
         let canon = pack.resolve("s").unwrap();
-        let preset = vordr::preset::builtin("cargo");
-        let cfg = output_cfg(&canon, preset.as_ref())
+        let unit_keys = vordr::preset::builtin("cargo").unwrap().unit_keys;
+        let cfg = output_cfg(&canon, unit_keys.as_ref())
             .unwrap()
             .expect("an output stage has a cfg");
         assert_eq!(cfg.facts, [Fact::Kernel]);
@@ -1185,9 +1185,9 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
         assert_eq!(cfg.extra_all, [ViewPath::Tree("docs".into())]);
         assert_eq!(cfg.git, ["vordr"]);
         let declared = pack_of(&output_pack("keys = \"declared\""));
-        assert_eq!(output_cfg(&declared, preset.as_ref()).unwrap(), None);
+        assert_eq!(output_cfg(&declared, unit_keys.as_ref()).unwrap(), None);
         let default = pack_of(&output_pack(""));
-        assert_eq!(output_cfg(&default, preset.as_ref()).unwrap(), None);
+        assert_eq!(output_cfg(&default, unit_keys.as_ref()).unwrap(), None);
     }
 
     fn pack_of(text: &str) -> Canon {
@@ -1198,9 +1198,9 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
     // `prepare` before the build and before the listing (each runs in a container of its own, as the run does)
     #[test]
     fn the_output_spec_has_the_lists_and_prepares_each_command() {
-        let preset = vordr::preset::builtin("cargo");
+        let unit_keys = vordr::preset::builtin("cargo").unwrap().unit_keys;
         let canon = pack_of(&output_pack("keys = \"output\"\nbuild = [\"make\"]"));
-        let spec = output_spec(&canon, preset.as_ref(), "x86_64").unwrap();
+        let spec = output_spec(&canon, unit_keys.as_ref(), "x86_64").unwrap();
         assert_eq!(spec.lists.as_deref(), Some("{out:target}/drgnx-view"));
         assert_eq!(spec.build, ["make"]);
         let plain = spec.executables;
@@ -1212,7 +1212,7 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
             "prepare".into(),
             Canon::List(prepare.map(|w| Canon::Str(w.into())).to_vec()),
         ));
-        let spec = output_spec(&Canon::Plist(kv), preset.as_ref(), "x86_64").unwrap();
+        let spec = output_spec(&Canon::Plist(kv), unit_keys.as_ref(), "x86_64").unwrap();
         assert_eq!(spec.build[..4], prepare);
         assert_eq!(spec.build[4..], ["make"]);
         assert_eq!(spec.executables[..4], prepare);
