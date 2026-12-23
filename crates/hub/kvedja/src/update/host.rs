@@ -661,9 +661,10 @@ pub fn hub_from(status: Option<HubStatus>, lock_free: bool) -> Option<HubNow> {
     })
 }
 
-/// What this binary's pack lint says of the project file that the clean worktree CWD holds at COMMIT (`.drgnx/jobs.toml`):
-/// this binary is the installed hub's, so it reads the file as the hub would. Empty: the pack is read, or there is no
-/// clean worktree at COMMIT here or no project file in it (the build step then says what is missing).
+/// Why this binary cannot read the project file that the clean worktree CWD holds at COMMIT (`.drgnx/jobs.toml`): it is the
+/// installed hub's, so it reads the file as the hub would. A stage that no job can run stops no install; the check of that
+/// stage is refused, and `jobs pack lint` names it. Empty: the pack is read, or there is no clean worktree at COMMIT here or
+/// no project file in it (the build step then says what is missing).
 pub fn pack_errors_in(b: &saman::Blocking, cwd: &Path, commit: &str) -> villa::Result<Vec<String>> {
     let Some(top) = clean_worktree_at(b, cwd, commit) else {
         return Ok(vec![]);
@@ -675,7 +676,8 @@ pub fn pack_errors_in(b: &saman::Blocking, cwd: &Path, commit: &str) -> villa::R
     }
     let text = eitri::fs::read_to_string(b, &path)
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
-    Ok(crate::jobs_cli::pack_lint(&text, file))
+    let errs = vordr::jobs::load(&text, file).err().unwrap_or_default();
+    Ok(errs.iter().map(ToString::to_string).collect())
 }
 
 /// The worktree that holds exactly COMMIT, found from CWD: CWD's repository top, when its HEAD is COMMIT and no file

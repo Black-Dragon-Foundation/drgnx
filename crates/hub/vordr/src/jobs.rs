@@ -18,6 +18,7 @@ use toml_edit::{Document, Item, TableLike, Value};
 
 mod flags;
 mod output;
+mod refusal;
 
 /// The pack's file in a tree.
 pub const FILE: &str = ".drgnx/jobs.toml";
@@ -34,6 +35,7 @@ pub const OLDEST: i64 = 1;
 /// key's property row walks, so a field is added in one place.
 pub use forseti::artifact::FIELDS;
 pub use output::{load, load_with_output_keys};
+pub use refusal::{Of, Refusal};
 
 /// The row parsers a stage may name (`sleipnir::linux::parse::PARSERS`; a hub row keeps the two equal). `regex` takes
 /// its pattern after a `:`.
@@ -346,6 +348,8 @@ pub struct JobPack {
     pub presets: Vec<crate::preset::Preset>,
     /// The words of the file that are still accepted and that no program reads: a later release refuses them.
     pub notes: Vec<LintError>,
+    /// What no job can run with, each with whose it is: a check that uses that entry is refused ([`JobPack::refused`]).
+    pub refusals: Vec<Refusal>,
 }
 
 /// The reading state of one file: its text (for lines) and the refusals so far. A preset file reads with it too.
@@ -355,6 +359,8 @@ pub(crate) struct Cx<'a> {
     pub(crate) errs: Vec<LintError>,
     /// What is accepted and not read ([`JobPack::notes`]).
     pub(crate) notes: Vec<LintError>,
+    /// What refuses a part of the pack only ([`Cx::refuse`]).
+    pub(crate) refusals: Vec<Refusal>,
 }
 
 impl Cx<'_> {
@@ -499,70 +505,61 @@ pub(crate) fn env_pairs(cx: &mut Cx, item: &Item, what: &str) -> Vec<(String, St
     out
 }
 
-/// A `{name}` in S that the pack may not use: unknown names are refused, the ones that ship later say so. `{key:NAME}`
-/// is allowed only where KEYS_OK (an `env` value), `{prev}` only where PREV_OK (a fetch's `steps`). `${…}` and text that
-/// is no placeholder (`{ }`, `{1,2}`) pass.
-fn placeholders(cx: &mut Cx, span: Option<Range<usize>>, s: &str, keys_ok: bool, prev_ok: bool) {
-    for name in placeholder_names(s) {
+/// A `{name}` in S that the entry may not use ([`Cx::refuse`]): unknown names, and the ones that ship later. `{key:NAME}`
+/// is allowed only where KEYS_OK (an `env` value), `{prev}` only where PREV_OK (a fetch's `steps`). What is a placeholder
+/// is the runner's own rule ([`forseti::placeholder`]).
+pub(crate) fn placeholders(
+    cx: &mut Cx,
+    span: Option<Range<usize>>,
+    s: &str,
+    keys_ok: bool,
+    prev_ok: bool,
+) {
+    for name in forseti::placeholder::names(s) {
         let head = name.split([':', '.']).next().unwrap_or("");
         match head {
             "prev" if prev_ok => {}
-            "prev" => cx.err(
+            "prev" => cx.refuse(
                 span.clone(),
                 "`{prev}` is a fetch's earlier folder: it is allowed only in a fetch artifact's `steps`",
             ),
             h if PLACEHOLDERS.contains(&h) => {}
             "art" | "cache" if name.contains(':') => {}
             "key" if name.contains(':') && keys_ok => {}
-            "key" => cx.err(span.clone(), "`{key:NAME}` is allowed only in `env`"),
+            "key" => cx.refuse(span.clone(), "`{key:NAME}` is allowed only in `env`"),
             "cell" | "shard" | "shards" | "input" => {
-                cx.err(span.clone(), format!("`{{{name}}}` {LATER}"))
+                cx.refuse(span.clone(), format!("`{{{name}}}` {LATER}"))
             }
-            _ => cx.err(span.clone(), format!("unknown placeholder `{{{name}}}`")),
+            _ => cx.refuse(
+                span.clone(),
+                format!(
+                    "unknown placeholder `{{{name}}}` ({})",
+                    forseti::placeholder::literal_way(name)
+                ),
+            ),
         }
     }
 }
 
-/// The NAME of each `{NAME}` placeholder in S, in order: a word that starts with a lower-case letter. `${…}` and text
-/// that is no placeholder (`{ }`, `{1,2}`) are none.
-pub(crate) fn placeholder_names(s: &str) -> Vec<&str> {
-    let b = s.as_bytes();
-    let mut out = vec![];
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'{'
-            && (i == 0 || b[i - 1] != b'$')
-            && let Some(end) = s[i + 1..].find('}')
-        {
-            let name = &s[i + 1..i + 1 + end];
-            let word = name.bytes().next().is_some_and(|c| c.is_ascii_lowercase())
-                && name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b':' | b'_' | b'-'));
-            if word {
-                out.push(name);
-            }
-            i += end + 2;
-            continue;
-        }
-        i += 1;
+/// [`placeholders`] of each string of ITEM, a command that is no `env` value.
+pub(crate) fn command_placeholders(cx: &mut Cx, item: &Item, prev_ok: bool) {
+    let mut all = vec![];
+    collect_strings(item, &mut all);
+    for s in all {
+        placeholders(cx, item.span(), &s, false, prev_ok);
     }
-    out
 }
 
 /// `{build}` and a bare `{out}` in S, a stage's string: only an artifact build has a build folder and an output; the
-/// runner would refuse the job, so the pack is refused here, at the stage's line.
+/// runner would refuse the job, so the stage is refused here, at its line.
 fn artifact_only(cx: &mut Cx, span: Option<Range<usize>>, s: &str) {
+    let used = forseti::placeholder::names(s);
     for name in ["build", "out"] {
-        let p = format!("{{{name}}}");
-        let used = s
-            .match_indices(&p)
-            .any(|(i, _)| i == 0 || s.as_bytes()[i - 1] != b'$');
-        if used {
-            cx.err(
+        if used.contains(&name) {
+            cx.refuse(
                 span.clone(),
                 format!(
-                    "`{p}` is an artifact build's folder: a stage writes its build output to the outputs its preset \
+                    "`{{{name}}}` is an artifact build's folder: a stage writes its build output to the outputs its preset \
                      declares (`{{out:NAME}}`, with `preset = \"NAME\"`)"
                 ),
             );
@@ -897,11 +894,7 @@ fn entry(
     let fetch = artifact && kind.as_deref() == Some("fetch");
     for k in ["run", "build", "steps", "dir"] {
         if let Some(v) = t.get(k) {
-            let mut all = vec![];
-            collect_strings(v, &mut all);
-            for s in all {
-                placeholders(cx, v.span(), &s, false, fetch && k == "steps");
-            }
+            command_placeholders(cx, v, fetch && k == "steps");
         }
     }
     let env_item = t.get("env");
@@ -996,6 +989,9 @@ fn entry(
     };
     if let Some(u) = t.get("units").and_then(|u| u.as_table_like()) {
         crate::preset::unread_units_keys(cx, u);
+        if let Some(command) = u.get("command") {
+            command_placeholders(cx, command, false);
+        }
     }
     networked_checks(cx, t, &e, artifact);
     if artifact && let Some((key, _)) = t.get_key_value("git") {
@@ -1172,7 +1168,7 @@ fn networked_checks(cx: &mut Cx, t: &dyn TableLike, e: &Entry, artifact: bool) {
     }
 }
 
-fn collect_strings(item: &Item, out: &mut Vec<String>) {
+pub(crate) fn collect_strings(item: &Item, out: &mut Vec<String>) {
     if let Item::Value(v) = item {
         collect_value(v, out);
     }
@@ -1250,6 +1246,7 @@ fn read(text: &str, file: &str, output_keys: bool) -> Result<JobPack, Vec<LintEr
         text,
         errs: vec![],
         notes: vec![],
+        refusals: vec![],
     };
     let doc = match Document::parse(text.to_string()) {
         Ok(d) => d,
@@ -1286,12 +1283,14 @@ fn read(text: &str, file: &str, output_keys: bool) -> Result<JobPack, Vec<LintEr
     if let Some(ts) = root.get("toolchains").and_then(|t| t.as_table_like()) {
         for (n, it) in ts.iter() {
             toolchains.extend(toolchain(&mut cx, n, it));
+            cx.own(Of::Toolchain(n.to_string()));
         }
     }
     let mut caches = vec![];
     if let Some(cs) = root.get("caches").and_then(|t| t.as_table_like()) {
         for (n, it) in cs.iter() {
             caches.extend(cache(&mut cx, n, it));
+            cx.own(Of::Cache(n.to_string()));
         }
     }
     let read = |cx: &mut Cx, key: &str, artifact: bool| -> Vec<Entry> {
@@ -1317,7 +1316,11 @@ fn read(text: &str, file: &str, output_keys: bool) -> Result<JobPack, Vec<LintEr
             }
         };
         for (t, span) in tables {
-            out.extend(entry(cx, t, span, artifact));
+            let e = entry(cx, t, span, artifact);
+            if let Some(e) = &e {
+                cx.own(Of::Entry(e.name.clone()));
+            }
+            out.extend(e);
         }
         out
     };
@@ -1411,22 +1414,27 @@ fn read(text: &str, file: &str, output_keys: bool) -> Result<JobPack, Vec<LintEr
         replaced: vec![],
         presets: vec![],
         notes: std::mem::take(&mut cx.notes),
+        refusals: vec![],
     };
     pack.check_refs(&mut cx);
     pack.check_jobs_flags(&mut cx);
     pack.check_trace(&mut cx);
     pack.check_output(&mut cx, output_keys);
     if cx.errs.is_empty() {
+        pack.refusals = cx.refusals;
         pack.add_after_needs();
         Ok(pack)
     } else {
-        Err(cx.errs)
+        Err(cx.all())
     }
 }
 
-/// The refusals of TEXT, if any.
+/// The refusals of TEXT, if any: those of the whole pack, or those of its parts ([`JobPack::refusals`]).
 pub fn lint(text: &str, file: &str) -> Vec<LintError> {
-    load(text, file).err().unwrap_or_default()
+    match load(text, file) {
+        Ok(pack) => pack.refusals.into_iter().map(|r| r.error).collect(),
+        Err(all) => all,
+    }
 }
 
 /// The strings of V, in order (a command is a list, or a list of lists).
@@ -1887,7 +1895,11 @@ pub fn merge_overlay(repo: JobPack, overlay: JobPack) -> JobPack {
         .cloned()
         .collect();
     out.policy_files.extend(more);
-    out.notes.extend(overlay.notes);
+    out.notes.extend(overlay.notes.iter().cloned());
+    // a refusal goes with the entry or the table that the overlay replaced
+    out.refusals
+        .retain(|r| !r.of.as_ref().is_some_and(|of| overlay.has(of)));
+    out.refusals.extend(overlay.refusals);
     out.replaced = replaced;
     out
 }
@@ -2284,6 +2296,34 @@ max-age = { everything = "24h" }
         );
         assert!(refused(&add("env = { T = \"{key:TOKEN}\" }")).is_empty());
         assert!(refused(&add("run = [\"sh\", \"-c\", \"echo ${HOME} {rows}\"]")).is_empty());
+    }
+
+    /// [D] pure: the pack is refused where the runner would refuse the job, by the runner's own rule for what a placeholder
+    /// is: also after a `$`, and also in the command that lists a stage's units. The words say how to write the braces, and
+    /// text that the runner leaves alone passes
+    #[test]
+    fn a_brace_of_another_language_is_refused_with_the_way_to_write_it() {
+        let add = |extra: &str| hello_c() + &format!("\n[[stage]]\nname = \"p\"\n{extra}\n");
+        for extra in [
+            "run = [\"sh\", \"-c\", \"echo ${name}\"]",
+            "run = [\"sh\", \"-c\", \"{ echo {name}; }\"]",
+            "run = [\"true\"]\nenv = { T = \"${name}\" }",
+            "run = [\"true\"]\nsplit = \"units\"\nunits = { command = [\"node\", \"-e\", \"${name}\"], reader = \"lines\" }",
+        ] {
+            let e = refused(&add(extra));
+            assert_eq!(e.len(), 1, "{extra}: {e:?}");
+            assert!(e[0].msg.contains("`{{name}}`"), "{extra}: {e:?}");
+            assert!(e[0].line >= 46, "{extra}: the stage's own line: {e:?}");
+        }
+        let e = refused(&add("run = [\"sh\", \"-c\", \"echo ${out}\"]"));
+        assert!(e.len() == 1 && e[0].msg.contains("{out:NAME}"), "{e:?}");
+        for extra in [
+            "run = [\"sh\", \"-c\", \"echo ${{name}} {{.Dir}} ${NAME} {1,2} { x }\"]",
+            "run = [\"sh\", \"-c\", \"echo {foo_bar}\"]",
+        ] {
+            let e = refused(&add(extra));
+            assert!(e.is_empty(), "{extra}: {e:?}");
+        }
     }
 
     /// [D] pure: only an artifact build has a build folder and an output: a stage that names `{build}` or `{out}` (in

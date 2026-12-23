@@ -11,7 +11,10 @@
 use forseti::Canon;
 use toml_edit::{Document, Item};
 
-use crate::jobs::{Cx, LintError, env_pairs, env_values, strings, tool_name};
+use crate::jobs::{
+    Cx, LintError, collect_strings, command_placeholders, env_pairs, env_values, placeholders,
+    strings, tool_name,
+};
 
 #[path = "../presets/builtin.rs"]
 mod builtin_files;
@@ -99,6 +102,8 @@ pub struct Preset {
     pub unit_keys: Option<UnitKeys>,
     /// The words of the file that are still accepted and that no program reads ([`JobPack::notes`]).
     pub notes: Vec<LintError>,
+    /// The commands and variables that a runner would refuse: a check that uses a stage of this preset is refused with them.
+    pub refusals: Vec<LintError>,
 }
 
 /// A preset's `[unit-keys]` table (docs/guide/job-packs.md, "Output keys"): facts about the toolchain, with no project
@@ -268,6 +273,7 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
         text,
         errs: vec![],
         notes: vec![],
+        refusals: vec![],
     };
     let doc = match Document::parse(text.to_string()) {
         Ok(d) => d,
@@ -321,6 +327,7 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
         trace: None,
         unit_keys: None,
         notes: vec![],
+        refusals: vec![],
     };
     if let Some(t) = root.get("outputs").and_then(|i| i.as_table_like()) {
         for (n, item) in t.iter() {
@@ -439,11 +446,45 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
     if let Some(u) = root.get("unit-keys") {
         p.unit_keys = unit_keys_decl(&mut cx, u);
     }
+    commands_placeholders(&mut cx, root);
     if cx.errs.is_empty() {
         p.notes = cx.notes;
+        p.refusals = cx.refusals.into_iter().map(|r| r.error).collect();
         Ok(p)
     } else {
-        Err(cx.errs)
+        Err(cx.all())
+    }
+}
+
+/// Refuses, in each command of the preset ROOT, the placeholders that the runner would refuse. A bare `{art}` is the
+/// fetch artifact's folder in `prepare` only: `deps` replaces it with `{art:deps-PRESET}` in the stage.
+fn commands_placeholders(cx: &mut Cx, root: &toml_edit::Table) {
+    if let Some(i) = root.get("used-report") {
+        command_placeholders(cx, i, false);
+    }
+    for (table, key) in [
+        ("units", "command"),
+        ("unit-keys", "executables"),
+        ("trace", "exec-units"),
+        ("trace", "compile-units"),
+        ("trace", "unit-edges"),
+        ("fetch", "steps"),
+        ("fetch", "resolve-steps"),
+    ] {
+        if let Some(i) = root.get(table).and_then(|t| t.as_table_like()?.get(key)) {
+            command_placeholders(cx, i, table == "fetch");
+        }
+    }
+    if let Some(i) = root
+        .get("fetch")
+        .and_then(|t| t.as_table_like()?.get("prepare"))
+    {
+        let mut all = vec![];
+        collect_strings(i, &mut all);
+        for s in all {
+            let s = s.replace("{art}", "{art:deps}");
+            placeholders(cx, i.span(), &s, false, false);
+        }
     }
 }
 
@@ -936,6 +977,8 @@ fn canon(p: &Preset) -> Canon {
         unit_keys: _,
         // words for whoever wrote the file
         notes: _,
+        // a stage with one never runs
+        refusals: _,
     } = p;
     let output = |o: &OutputDecl| {
         let point = match &o.point {
