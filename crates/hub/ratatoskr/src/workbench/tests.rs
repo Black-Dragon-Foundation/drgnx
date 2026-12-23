@@ -3,7 +3,7 @@
 //! test-pattern: D (a temp hub folder with its stores; a real agent process, a `sleep`, that the test kills or lets end)
 
 use super::*;
-use crate::runner::effects::tests::front_in;
+use crate::runner::effects::tests::graph_front_in;
 use runstav::paths::Env;
 use std::sync::Arc;
 use urdr::graph::{Class, TxMeta};
@@ -23,7 +23,7 @@ fn world_in(b: &saman::Blocking) -> World {
     let dir = tempfile::tempdir().unwrap();
     let hub = dir.path().join("hub");
     eitri::fs::create_dir_all(b, &hub).unwrap();
-    let f = Arc::new(front_in(b, &hub));
+    let f = Arc::new(graph_front_in(b, dir.path()));
     let (store, db) = crate::runtime_db::open(b, dir.path()).unwrap();
     let socket = dir.path().join("hub-x.sock");
     let env = Env::new(&[("TMPDIR", dir.path().to_str().unwrap())], f.uid);

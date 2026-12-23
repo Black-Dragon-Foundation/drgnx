@@ -1340,10 +1340,11 @@ fn what_a_newer_list_denies_goes_after_a_read_under_the_older_one() {
             plan_with_ledger(&f, "Pair").await;
             let was = f.deny.now();
             f.import(None, false).await;
-            if_moved(&f.db, &f.deny, &was).await.unwrap();
+            let lane = f.mirrors.lane();
+            if_moved(lane, &f.db, &f.deny, &was).await.unwrap();
             assert_eq!(titled(&f, "Pair").await, 1);
             f.deny_file(b, &denies(&f, PAIR));
-            if_moved(&f.db, &f.deny, &was).await.unwrap();
+            if_moved(lane, &f.db, &f.deny, &was).await.unwrap();
             assert_eq!(titled(&f, "Pair").await, 0);
         })
     })
@@ -2008,7 +2009,7 @@ fn a_new_hub_reads_an_imported_file_from_the_file_alone() {
         let p = imported(&f).await;
         let before = eitri::fs::read_to_string_async(&p).await.unwrap();
         let fresh = Mirrors::default();
-        fresh.start(&f.owners);
+        fresh.start(&f.owners, f.deny.clone());
         assert_eq!(fresh.sync(&f.db, &p, &f.deny).await.unwrap(), 0);
         assert_eq!(eitri::fs::read_to_string_async(&p).await.unwrap(), before);
     })

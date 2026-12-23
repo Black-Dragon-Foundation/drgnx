@@ -315,7 +315,10 @@ impl Front {
         self.gate.start(&self.tree);
         self.mcp.start(&self.tree);
         self.settings.start_turns(&self.tree);
-        self.core.records.start(&self.tree);
+        // with no graph store there is no deny list to ask: no record file is read then, and no mirror moves
+        if let Some(graph) = self.tools.graph() {
+            self.core.records.start(&self.tree, graph.deny.clone());
+        }
         self.core.predict.start(&self.tree);
     }
 

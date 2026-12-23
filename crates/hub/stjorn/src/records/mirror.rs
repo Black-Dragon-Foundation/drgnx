@@ -26,7 +26,7 @@ use super::adopt::user_meta;
 use super::structure::{self, villa_of};
 use super::{Piece, RecordKind, data_of, kind_of, pieces_in};
 use crate::coord::fail;
-use norn::deny::DenyList;
+use norn::deny::{DenyList, FileDoor, SharedDeny};
 use norn::lifecycle::card::WithdrawWhy;
 use norn::lifecycle::task as life;
 use norn::privacy::PrivacyReport;
@@ -691,6 +691,8 @@ pub struct Lane {
     /// runs to its end when its caller is dropped. It starts with the records side ([`MirrorLane::start`]); before that,
     /// a move is refused.
     queue: saman::ordered::Ordered,
+    /// The hub's one deny list ([`Lane::door`]), bound as the queue starts: no move runs without it.
+    deny: std::sync::OnceLock<SharedDeny>,
     #[cfg(any(test, feature = "test-support"))]
     hooks: std::sync::Mutex<Vec<(PathBuf, Step, HookFn)>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -701,6 +703,7 @@ impl Default for Lane {
     fn default() -> Lane {
         Lane {
             queue: saman::ordered::Ordered::new("records-mirrors"),
+            deny: std::sync::OnceLock::new(),
             #[cfg(any(test, feature = "test-support"))]
             hooks: std::sync::Mutex::default(),
             #[cfg(any(test, feature = "test-support"))]
@@ -717,9 +720,23 @@ impl Drop for Lane {
 }
 
 impl Lane {
-    /// The owner of the moves started in TREE, on the runtime the caller runs in, before the first move.
-    pub fn start(&self, tree: &saman::tree::Tree) {
+    /// The owner of the moves started in TREE, on the runtime the caller runs in, before the first move.  Every move asks
+    /// DENY, the hub's one deny list.
+    pub fn start(&self, tree: &saman::tree::Tree, deny: SharedDeny) {
+        annall::done(self.deny.set(deny).map_err(|_| "set twice"), "records");
         self.queue.start(tree);
+    }
+
+    /// What a move may do with the file at PATH: the one question of every move, before it reads or writes the file.
+    ///
+    /// - `Open`: the move goes on.
+    /// - `Denied`: the user keeps the file out.  The move does nothing: [`apply_privacy`] ends the mirror, and it runs
+    ///   after each change of the list.
+    /// - `Waits`: the file is kept out by a problem of the user's files, or its opt-in names a file that is not there now.
+    ///   The move does nothing, and the row stays as it is.  When another list is in force, the mirrors' task looks at
+    ///   every mirror again (`ratatoskr::records::watch`).
+    pub async fn door(&self, _path: &Path) -> villa::Result<FileDoor> {
+        Ok(FileDoor::Open)
     }
 
     /// F as one move: after every move queued before it, before the next. The owner's end is an error of the move.

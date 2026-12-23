@@ -7,6 +7,7 @@
 
 pub mod adopt;
 pub mod disk;
+mod door;
 mod gitlog;
 mod ignore;
 pub mod memories;
@@ -24,6 +25,7 @@ pub mod write;
 use crate::coord::fail;
 use crate::dispatch::Caller;
 use crate::host::Host;
+use door::{file_door, if_moved, ledger_text};
 pub(crate) use gitlog::git_out;
 use gitlog::{main_repo, resolve_commits};
 use ignore::{GitIgnore, Ignore};
@@ -115,10 +117,10 @@ impl Drop for Reads {
 
 impl Mirrors {
     /// The owners of the reads and of the mirror moves started in TREE, on the runtime the caller runs in, before the
-    /// first read or move.
-    pub fn start(&self, tree: &saman::tree::Tree) {
+    /// first read or move.  DENY is the hub's one deny list, which every move asks.
+    pub fn start(&self, tree: &saman::tree::Tree, deny: SharedDeny) {
         self.read_queue.start(tree);
-        self.lane.start(tree);
+        self.lane.start(tree, deny);
     }
 }
 
@@ -918,38 +920,6 @@ async fn forget_gone(
     Ok(())
 }
 
-/// Whether the record file at PATH is read ([`DenyList::file`]).
-async fn file_door(deny: &Arc<DenyList>, path: &Path) -> Result<FileDoor, Error> {
-    let (deny, at) = (deny.clone(), path.to_path_buf());
-    on_fs(move |b| deny.file(b, &at)).await
-}
-
-/// The text of the ledger at PATH: empty for one that is not there or that the user keeps out, so what it gave goes; none
-/// while a fault of the user's files keeps it out, and what it gave stays.
-async fn ledger_text(deny: &Arc<DenyList>, path: &Path) -> Result<Option<String>, Error> {
-    Ok(match file_door(deny, path).await? {
-        FileDoor::Open => Some(
-            eitri::fs::read_to_string_async(path)
-                .await
-                .unwrap_or_default(),
-        ),
-        FileDoor::Denied => Some(String::new()),
-        FileDoor::Waits => None,
-    })
-}
-
-/// Another list came in force since WAS, while files were read under it: what the new one denies goes again, because its
-/// own removal may have come before these writes.
-async fn if_moved(db: &CoordDb, deny: &SharedDeny, was: &Arc<DenyList>) -> Result<(), Error> {
-    let now = deny.now();
-    if !Arc::ptr_eq(&now, was)
-        && let Some(writer) = db.graph_writer()
-    {
-        norn::privacy::apply(writer, now).await.map_err(err)?;
-    }
-    Ok(())
-}
-
 /// Whether the file at PATH is git-ignored now ([`ignore::git_ignored`], under a mirror's root when it has one).
 async fn ignored_now(db: &CoordDb, path: &Path) -> Result<bool, Error> {
     let root = mirror::root_of(db, path)
@@ -995,7 +965,7 @@ impl Mirrors {
         ledger_marks(db, path, &branches, &list).await?;
         board_plan_links(db, path).await?;
         plan_spec_links(db, path).await?;
-        if_moved(db, deny, &was).await?;
+        if_moved(self.lane(), db, deny, &was).await?;
         // the comment threads on the file's records find their paragraphs again; a failure leaves them where they were
         if let Some(reanchor) = self.reanchor.get()
             && let Err(e) = reanchor(db, path).await
@@ -2301,7 +2271,7 @@ pub async fn import_core(
         row.entities += acts;
         row.ops += acts;
     }
-    if_moved(db, shared, &was).await?;
+    if_moved(mirrors.lane(), db, shared, &was).await?;
     if only.is_none() && one.is_none() {
         let list = (!skips.is_empty()).then(|| json!(skips).to_string());
         kv_set(db, skipped_key(&lexical(root)), list).await?;
@@ -2519,7 +2489,7 @@ pub async fn adopt_files(
     )
     .await
     .map_err(structure::wire_of)?;
-    if_moved(&f.writer().db, &shared, &was).await?;
+    if_moved(f.records().lane(), &f.writer().db, &shared, &was).await?;
     if !dry && !r.adopted.is_empty() {
         // new mirrors: the mirrors' task watches their folders from its next pass
         f.writer().signals.records.notify_one();

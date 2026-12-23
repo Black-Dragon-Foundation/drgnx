@@ -2207,6 +2207,7 @@ async fn privacy(
         backups_holding: paths(&holding),
         exports_holding: paths(&r.exports_holding),
         backups_removed: paths(&removed),
+        notice: None,
     }))
 }
 

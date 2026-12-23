@@ -166,6 +166,107 @@ fn the_hooks_list_follows_the_mirror_rows() {
     })
 }
 
+/// While the deny file has a problem every mirror waits.  Another list in force makes the mirrors' task look at each one:
+/// first its file (the newer bytes of a held mirror are taken, which a change of its records alone does not do), then its
+/// records; and what has no mirror yet, a decision made in that time, gets its file.
+#[test]
+fn another_deny_list_in_force_looks_at_every_mirror() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            for sub in ["hub", "home", "config", "org/docs/plans/x"] {
+                eitri::fs::create_dir_all(b, dir.path().join(sub)).unwrap();
+            }
+            let front = Arc::new(crate::runner::effects::tests::graph_front_in(b, dir.path()));
+            front.start_owners();
+            let (db, records) = (front.writer.db.clone(), front.records().clone());
+            let org = dir.path().join("org");
+            let (clean, held) = (
+                org.join("docs/plans/x/clean.md"),
+                org.join("docs/plans/x/held.md"),
+            );
+            for p in [&clean, &held] {
+                eitri::fs::write(b, p, PLAN).unwrap();
+                let one = std::slice::from_ref(p);
+                let r = stjorn::records::adopt::adopt(records.lane(), &db, &org, one, false, false);
+                assert!(r.await.unwrap().problems.is_empty());
+            }
+            let worker = Worker::start(
+                records.clone(),
+                db.clone(),
+                dir.path().join("hub"),
+                Arc::new(|_: &str, _| {}),
+            );
+            // a text that does not parse is held
+            let unknown = PLAN.replace("- [ ] x", "**Status:** wibble\n\n- [ ] x");
+            eitri::fs::write(b, &held, unknown).unwrap();
+            send_seen(&worker, vec![held.clone()]).await;
+            let s = mirror::state(&db, &held).await.unwrap().unwrap();
+            assert_eq!(s.reason(), Some("parse"), "{s:?}");
+
+            let deny = front.tools.graph().unwrap().deny.clone();
+            let mut lists = deny.changes();
+            let config = dir.path().join("config");
+            let load = |text: &str| {
+                let file = config.join(norn::deny::DENY_FILE);
+                eitri::replace_file(b, &file, text.as_bytes()).unwrap();
+                let list = norn::deny::DenyList::load(b, &dir.path().join("home"), &config);
+                deny.set(Arc::new(list));
+            };
+            load("{not json");
+            for p in [&clean, &held] {
+                eitri::fs::write(b, p, PLAN.replace("- [ ] x", "- [ ] x, my own words")).unwrap();
+            }
+            send_seen(&worker, vec![clean.clone(), held.clone()]).await;
+            db.write(
+                urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "test"),
+                |tx| {
+                    let d = norn::write::decisions::Decide {
+                        kind: "build".into(),
+                        subject: "Warm targets".into(),
+                        reason: Some("A warm target builds fast.".into()),
+                        author: "ext:claude:42-abcdef".into(),
+                        ..Default::default()
+                    };
+                    norn::write::decisions::decide(tx, d, 1000.0)?;
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+            stjorn::records::pass(&*front).await;
+            let decision = org.join("docs/decisions/org/0001-warm-targets.md");
+            assert!(!eitri::fs::present_async(&decision).await);
+            let words = async || -> i64 {
+                db.read(|c| {
+                    Ok(c.query_row(
+                        "select count(*) from entity where kind = 'task' and retired_tx is null \
+                         and body like '%my own words%'",
+                        [],
+                        |r| r.get(0),
+                    )?)
+                })
+                .await
+                .unwrap()
+            };
+            assert_eq!(words().await, 0);
+
+            load(r#"{"version": 1, "entries": []}"#);
+            assert!(lists.has_changed().unwrap(), "the task is told");
+            lists.mark_unchanged();
+            let mut watch = Watch::start().unwrap();
+            on_list(&*front, &worker, &mut watch).await;
+            assert_eq!(words().await, 2);
+            for p in [&clean, &held] {
+                let s = mirror::state(&db, p).await.unwrap().unwrap();
+                assert_eq!(s.word(), "clean", "{s:?}");
+            }
+            assert!(eitri::fs::present_async(&decision).await);
+        })
+    })
+    .unwrap();
+}
+
 /// A rescan names every mirror; a file event names only the mirrors among its paths (a swap file is none).
 #[test]
 fn a_rescan_names_every_mirror_and_an_event_only_its_own() {

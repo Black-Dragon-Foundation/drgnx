@@ -339,7 +339,7 @@ fn backups_held_after_a_no_are_offered_again() {
 }
 
 /// `graph/privacy {reload}` with a new deny entry for an adopted file takes its records and ends its mirror; the file
-/// keeps its text.
+/// keeps its text, and the answer says so to the client that asked.
 #[test]
 fn a_reload_that_denies_an_adopted_file_ends_its_mirror() {
     saman::entry(|b| {
@@ -347,7 +347,7 @@ fn a_reload_that_denies_an_adopted_file_ends_its_mirror() {
             let race = Race::new(b).await;
             let owners = saman::tree::Tree::strict("test-graph", saman::tree::Mode::Together);
             let lane = crate::records::mirror::MirrorLane::default();
-            lane.start(&owners);
+            lane.start(&owners, race.deny.clone());
             let root = race.dir.path().join("work");
             let file = root.join("docs/plans/r/p.md");
             let text = "# P\n\n### Task 1: a\n\n- [ ] x\n";
@@ -369,11 +369,22 @@ fn a_reload_that_denies_an_adopted_file_ends_its_mirror() {
                 config: race.config.clone(),
                 hub: race.dir.path().join("hub"),
             };
-            let p = serde_json::from_value(json!({"reload": true})).unwrap();
-            let a = privacy(&race.w, &race.coord, Some(&lane), Some(&dirs), p)
-                .await
-                .unwrap();
+            let reload = async || {
+                let p = serde_json::from_value(json!({"reload": true})).unwrap();
+                privacy(&race.w, &race.coord, Some(&lane), Some(&dirs), p)
+                    .await
+                    .unwrap()
+            };
+            let a = reload().await;
             assert_eq!(a["excised"], 2, "{a}");
+            let said = a["notice"].as_str().unwrap_or_default();
+            assert!(said.contains("2 excised"), "{a}");
+            assert!(
+                said.contains("no longer keeps 1 of your adopted files"),
+                "{a}"
+            );
+            let again = reload().await;
+            assert_eq!(again.get("notice"), None, "nothing changed: {again}");
             let state = crate::records::mirror::state(&race.w.db, &file)
                 .await
                 .unwrap()

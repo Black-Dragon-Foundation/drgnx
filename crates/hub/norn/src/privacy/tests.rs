@@ -2,6 +2,7 @@
 //! its own graph writer. Nothing here reads `~`.
 
 use super::*;
+use crate::deny::FileDoor;
 use crate::parsed::{self, PutParsed};
 use crate::store::CoordDb;
 
@@ -738,6 +739,7 @@ fn an_opted_in_file_that_is_not_there_keeps_its_records() {
             eitri::fs::remove_file(b, &reading).unwrap();
             let list = f.list(b);
             assert!(list.refusal(b, &reading).is_some(), "it opens nothing");
+            assert_eq!(list.file(b, &reading), FileDoor::Waits);
             let r = apply(&f.writer, list).await.unwrap();
             assert_eq!((r.excised, r.removed.len()), (0, 0));
             assert_eq!(f.applied().opt_ins, [reading.to_str().unwrap()]);
@@ -776,7 +778,9 @@ fn a_decision_of_the_user_removes_the_records_of_a_file_that_is_not_there() {
                 } else {
                     f.allow(b, &[]);
                 }
-                let r = apply(&f.writer, f.list(b)).await.unwrap();
+                let list = f.list(b);
+                assert_eq!(list.file(b, &reading), FileDoor::Denied);
+                let r = apply(&f.writer, list).await.unwrap();
                 assert_eq!(r.excised, 1, "denied: {denied}");
                 f.no_canary(b);
             }
