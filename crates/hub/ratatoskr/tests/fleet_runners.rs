@@ -62,25 +62,9 @@ fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
         .to_string()
 }
 
-/// A fresh runner root at ~/NAME on RUNNER: the shared `sleipnir` as bundle `test`, and the quiet machine.
+/// A fresh runner root NAME on RUNNER, with the quiet machine.
 fn root(b: &saman::Blocking, runner: &str, name: &str) -> String {
-    let share =
-        stig::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
-    assert!(
-        eitri::fs::present(b, PathBuf::from(&share).join("sleipnir")),
-        "fleet.sh test puts sleipnir in the share"
-    );
-    let home = sh(b, runner, "echo $HOME");
-    let root = format!("{home}/{name}");
-    sh(
-        b,
-        runner,
-        &format!(
-            "rm -rf {root} && mkdir -p {root}/bin/test && cp /fleet/share/sleipnir {root}/bin/test/sleipnir \
-             && printf %s '{QUIET_MACHINE}' > {root}/test-machine.json"
-        ),
-    );
-    root
+    crate::fleet_root::install(b, name, QUIET_MACHINE, |script| sh(b, runner, script))
 }
 
 /// The fake runner's base image, by digest.
@@ -959,7 +943,7 @@ mod link {
             sh(
                 b,
                 r1,
-                &format!("podman exec {prefix}-j1 sh -c 'echo go > /tmp/gate'"),
+                &format!("podman exec {prefix}-j1_1 sh -c 'echo go > /tmp/gate'"),
             );
             let result = again
                 .frame("finished", |f| match f {
@@ -1310,7 +1294,7 @@ mod progress {
                 sh(
                     b,
                     r1,
-                    &format!("podman exec {prefix}-j1 sh -c 'echo go > /tmp/gate'"),
+                    &format!("podman exec {prefix}-j1_1 sh -c 'echo go > /tmp/gate'"),
                 );
                 let last = a
                     .frame("the last tests frame", |f| match f {

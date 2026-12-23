@@ -57,13 +57,6 @@ const QUIET_MACHINE: &str = r#"{
 const PARK: &str = "head -c 2500000 /dev/zero | tr '\\0' x; echo; echo parked; mkfifo /tmp/gate; \
                     read x < /tmp/gate; echo released";
 
-/// The relay sidecar's static binary in the runner bundle (the runners run this machine's architecture).
-const PX: &str = if cfg!(target_arch = "aarch64") {
-    "drgnx-px-aarch64-linux-musl"
-} else {
-    "drgnx-px-x86_64-linux-musl"
-};
-
 /// The name of the key the keyed rows give their job.
 const KEY: &str = "DRILL_KEY";
 
@@ -221,28 +214,9 @@ fn write_own_ssh_config(b: &saman::Blocking, known_hosts: &Path) {
     eitri::fs::write(b, ssh.join("config"), format!("{text}{base}")).unwrap();
 }
 
-/// A fresh runner root at ~/NAME on RUNNER: the shared `sleipnir`, `drgnx-key` and relay sidecar as bundle `test`,
-/// and the quiet machine.
-fn root(b2: &saman::Blocking, runner: &str, name: &str) -> String {
-    let share =
-        stig::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
-    for b in ["sleipnir", "drgnx-key", PX] {
-        assert!(
-            eitri::fs::present(b2, PathBuf::from(&share).join(b)),
-            "fleet.sh test puts {b} in the share"
-        );
-    }
-    let home = sh(b2, runner, "echo $HOME");
-    let root = format!("{home}/{name}");
-    sh(
-        b2,
-        runner,
-        &format!(
-            "rm -rf {root} && mkdir -p {root}/bin/test && cp /fleet/share/sleipnir /fleet/share/drgnx-key \
-             /fleet/share/{PX} {root}/bin/test/ && printf %s '{QUIET_MACHINE}' > {root}/test-machine.json"
-        ),
-    );
-    root
+/// A fresh runner root NAME on RUNNER, with the quiet machine.
+fn root(b: &saman::Blocking, runner: &str, name: &str) -> String {
+    crate::fleet_root::install(b, name, QUIET_MACHINE, |script| sh(b, runner, script))
 }
 
 /// The fake runner's base image, by digest.
@@ -629,13 +603,13 @@ impl Drill {
         .await;
     }
 
-    /// Lets ID's job go on from its FIFO.
+    /// Lets ID's job go on from its FIFO: its one running container, `PREFIX-ID_ATTEMPT`.
     fn release(&self, b: &saman::Blocking, id: &str) {
         sh(
             b,
             &self.runner,
             &format!(
-                "podman exec {}-{id} sh -c 'echo go > /tmp/gate'",
+                "podman exec $(podman ps -q --filter 'name=^{}-{id}_') sh -c 'echo go > /tmp/gate'",
                 self.prefix
             ),
         );
@@ -1551,7 +1525,7 @@ mod drill {
                     b,
                     "r1",
                     &format!(
-                        "podman rm -f -t 0 {}-xnolinger >/dev/null 2>&1; true",
+                        "podman rm -f -t 0 {}-xnolinger_1 >/dev/null 2>&1; true",
                         d.prefix
                     ),
                 );
@@ -1817,15 +1791,13 @@ mod net {
                 let mut d = Drill::new(b, "nets", "r1", "dedicated");
                 d.link().await;
                 let (during, _) = run_parked(b, &mut d, "xnets", "true").await;
-                let job = format!("{}-xnets", d.prefix);
+                let job = format!("{}-xnets_1", d.prefix);
                 assert!(during.contains(&job), "{during:?}");
                 assert!(
-                    during
-                        .iter()
-                        .any(|n| n.contains("-px-") && n.ends_with("xnets")),
+                    during.iter().any(|n| n.contains("-px-xnets")),
                     "the sidecar ran beside the job: {during:?}"
                 );
-                let mine = |n: &String| n.ends_with("xnets");
+                let mine = |n: &String| n.contains("xnets");
                 skuld::wait_until("the job's containers are gone", 60, || {
                     (!names(b, &d.runner).iter().any(mine)).then_some(())
                 });
