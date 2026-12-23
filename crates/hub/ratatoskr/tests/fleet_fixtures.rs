@@ -187,6 +187,7 @@ fn end_to_end(name: &str, file: &str, prefix: &str) {
         let (rc, text) = p.green(b);
         assert_eq!(rc, 1, "{name}: green after an edit: {text}");
         assert!(text.contains("MISSING"), "{name}: {text}");
+        p.on.end(b);
     })
     .unwrap();
 }
@@ -258,6 +259,7 @@ fn fleet_fixture_red_on_request_fails_the_test_stage() {
         assert!(!passed("test"), "{all}");
         let (rc, text) = p.green(b);
         assert_eq!(rc, 1, "{text}");
+        p.on.end(b);
     })
     .unwrap();
 }

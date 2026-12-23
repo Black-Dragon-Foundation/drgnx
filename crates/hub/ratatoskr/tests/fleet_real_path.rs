@@ -292,7 +292,7 @@ impl OnR1 {
 
     /// Ends the hub and reads its job store, once its one writer has gone: the store, and the ids of the stage jobs that ran
     /// on the runner, in the order of their making (the canary of the runner's health check is a job of the store too).
-    fn end(self, b: &saman::Blocking) -> (Root, Store, Vec<String>) {
+    pub(crate) fn end(self, b: &saman::Blocking) -> (Root, Store, Vec<String>) {
         self.hub.end(b);
         let store = Store::open(b, &self.root.dir.path().join("s/drgnx/hub/jobs.db")).unwrap();
         let mut ran: Vec<String> = store
