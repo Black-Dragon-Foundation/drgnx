@@ -25,12 +25,20 @@ impl Inner {
         git_dir: &Path,
         door: hrafn::DoorKind,
     ) -> Result<hrafn::TreeId, ProjectError> {
-        let rows = self.store.trees().await?;
-        if !rows.iter().any(|r| r.key == key)
-            && rows.len() >= self.resident_cap.load(std::sync::atomic::Ordering::SeqCst)
-            && let Some(lru) = rows.iter().min_by_key(|r| (r.last_used, r.id))
-        {
-            self.drop_tree(lru).await?;
+        loop {
+            let rows = self.store.trees().await?;
+            if rows.iter().any(|r| r.key == key)
+                || rows.len() < self.resident_cap.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                break;
+            }
+            let Some(lru) = rows.iter().min_by_key(|r| (r.last_used, r.id)) else {
+                break;
+            };
+            // one that was used meanwhile stays: another is the least recently used now
+            if self.drop_tree(lru).await? {
+                break;
+            }
         }
         let t = self
             .store
@@ -40,9 +48,6 @@ impl Inner {
                 &git_dir.to_string_lossy(),
                 door,
             )
-            .await?;
-        self.store
-            .tree_touch(t, (clock::wall_secs() * 1000.0) as i64)
             .await?;
         self.tracks.open(key);
         if let Some(w) = self.watcher()
@@ -136,11 +141,19 @@ impl Inner {
         true
     }
 
-    /// The tree's rows and registry row go, and its watch.
+    /// The tree's rows and registry row go, and its watch. False, and all of it stays, when the tree was used since R was
+    /// read: who chose it judged that use, and the drop can wait for its turn behind a pass.
     pub(super) async fn drop_tree(
         self: &Arc<Self>,
         r: &hrafn::TreeRow,
-    ) -> Result<(), ProjectError> {
+    ) -> Result<bool, ProjectError> {
+        #[cfg(feature = "test-hooks")]
+        {
+            let hold = saman::lock(&self.drop_hold).take();
+            if let Some(hold) = hold {
+                hold.pass().await;
+            }
+        }
         // not under a seed or check of it, nor under a base batch
         let (me, r) = (self.clone(), r.clone());
         self.tier1
@@ -149,7 +162,12 @@ impl Inner {
             .map_err(io::Error::other)?
     }
 
-    pub(super) async fn dropped_tree(&self, r: &hrafn::TreeRow) -> Result<(), ProjectError> {
+    async fn dropped_tree(&self, r: &hrafn::TreeRow) -> Result<bool, ProjectError> {
+        if !self.store.tree_drop(r).await? {
+            return Ok(false);
+        }
+        // the record goes last: a query that opens the tree again meanwhile finds that nothing covers it, and the next one
+        // asks for its watch again
         if let Some(w) = self.watcher() {
             let (w2, k) = (w.clone(), r.key.clone());
             annall::done(
@@ -162,7 +180,6 @@ impl Inner {
                 s.unwatched.retain(|(k, _)| *k != r.key);
             }
         }
-        self.store.tree_drop(r.id).await?;
         self.tracks.close(&r.key);
         {
             let mut t = saman::lock(&self.trees);
@@ -170,7 +187,7 @@ impl Inner {
         }
         // the tree's rows are gone: a project held by the disk floor looks at the floor again
         self.caches.note_freed();
-        Ok(())
+        Ok(true)
     }
 
     /// Starts JOB on tree T, whose key is KEY. A seed or check does not start while one runs (a check asked for meanwhile
@@ -321,6 +338,8 @@ impl Inner {
     }
 
     pub(super) async fn sweep(self: &Arc<Self>) -> Result<u32, ProjectError> {
+        // before git's list: a worktree that is made and used after the list is not in question
+        let rows = self.store.trees().await?;
         let main = self.root.clone();
         let listed = clock::blocking(move |b| worktree_list(b, &main))
             .await
@@ -328,7 +347,7 @@ impl Inner {
         let now = (clock::wall_secs() * 1000.0) as i64;
         let idle = TREE_IDLE.as_millis() as i64;
         let mut dropped = 0;
-        for r in self.store.trees().await? {
+        for r in rows {
             let root = Path::new(&r.root);
             let mut found = None;
             for (p, locked) in &listed {
@@ -343,8 +362,7 @@ impl Inner {
                 Some(true) => true,
                 Some(false) => eitri::fs::is_dir_async(&root).await && now - r.last_used < idle,
             };
-            if !keep {
-                self.drop_tree(&r).await?;
+            if !keep && self.drop_tree(&r).await? {
                 dropped += 1;
             }
         }

@@ -1337,7 +1337,8 @@ doctor names it. Watcher events of a tree re-check its paths, its git events re-
 every tree and re-diffs it. The history feed (`Project::feed`, attached when history first watches a tree of the
 project) re-checks each version's path; a lagged receiver is a doubt of every worktree and re-diffs them. The hourly sweep
 drops the overlay of a worktree `git worktree list` no longer shows, or whose folder is gone, and of one unused for
-14 days, but never a `locked` one. `search/query`
+14 days, but never a `locked` one. A worktree is registered with its use in one write, and a drop (the cap's or the
+sweep's) names the last use that it judged: the store refuses it when the worktree was used since. `search/query`
 answers from the root's view (`base: true` asks for the base) with `view: {worktree?, differing_files, state, at?,
 base?, lags}`, and `search/status` lists `trees` and the `watch` budget.
 

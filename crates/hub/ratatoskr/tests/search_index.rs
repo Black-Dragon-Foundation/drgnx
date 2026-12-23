@@ -2102,6 +2102,75 @@ fn resident_cap_evicts_lru() {
     .unwrap()
 }
 
+/// The keys of the worktrees that P holds.
+async fn held(p: &Project) -> Vec<String> {
+    let trees = p.tree_status().await.unwrap();
+    trees.into_iter().map(|t| t.key).collect()
+}
+
+/// Until a drop of a worktree is at HOLD: the worktree is chosen, and the drop has not had its turn.
+async fn chosen(hold: &muninn::search::project::RoundHold) {
+    stund::real::timeout(Duration::from_secs(60), hold.reached(1))
+        .await
+        .expect("a worktree is chosen");
+}
+
+/// Pattern D. A worktree that is used after the cap chose it, and before its drop has its turn, stays: the cap chooses again.
+#[test]
+fn a_worktree_used_after_the_cap_chose_it_stays() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_f, p, trees) = with_trees(b, 3).await;
+            let p = Arc::new(p);
+            p.set_resident_cap(2);
+            let first = seeded(&p, &trees[0]).await;
+            let second = seeded(&p, &trees[1]).await;
+            let hold = p.hold_drop();
+            let (p2, root) = (p.clone(), trees[2].clone());
+            let asked = clock::spawn("test:third", async move { seeded(&p2, &root).await });
+            chosen(&hold).await;
+            p.view_for(&trees[0], false).await.unwrap();
+            hold.let_go();
+            let third = asked.await.unwrap();
+            let held = held(&p).await;
+            assert_eq!(held.len(), 2, "{held:?}");
+            assert!(held.contains(&first) && held.contains(&third), "{held:?}");
+            assert!(!held.contains(&second), "{held:?}");
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern D. The sweep found a worktree's folder gone, and before the drop has its turn the folder is back and a query uses
+/// it: the worktree stays, with its rows.
+#[test]
+fn a_worktree_used_after_the_sweep_chose_it_stays() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_f, p, trees) = with_trees(b, 1).await;
+            let p = Arc::new(p);
+            edit(b, &trees[0], "core/f0.el", "stays-fn");
+            let key = seeded(&p, &trees[0]).await;
+            let away = trees[0].with_file_name("away");
+            eitri::fs::rename(b, &trees[0], &away).unwrap();
+            let hold = p.hold_drop();
+            let p2 = p.clone();
+            let swept = clock::spawn("test:sweep", async move { p2.sweep_trees().await });
+            chosen(&hold).await;
+            eitri::fs::rename(b, &away, &trees[0]).unwrap();
+            let v = p.view_for(&trees[0], false).await.unwrap();
+            hold.let_go();
+            assert_eq!(swept.await.unwrap().unwrap(), 0, "nothing is dropped");
+            assert_eq!(held(&p).await, std::slice::from_ref(&key));
+            assert_eq!(tree_rows(&p, &key).await.len(), 1);
+            let after = p.view_for(&trees[0], false).await.unwrap();
+            assert_eq!(after.view, v.view);
+            assert!(after.fresh.exact(), "{:?}", after.fresh);
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern D. `git worktree remove` drops the tree's overlay; a locked worktree whose folder is missing keeps its rows.
 #[test]
 fn removed_worktree_drops_its_overlay() {

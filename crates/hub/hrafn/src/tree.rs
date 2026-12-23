@@ -154,7 +154,7 @@ fn tree_row(r: &Row<'_>) -> rusqlite::Result<TreeRow> {
 
 impl CodeStore {
     /// Register the worktree KEY at ROOT (or find it, its root, git dir and door updated). A new tree starts in
-    /// `seeding`. Its id.
+    /// `seeding`. It is a use of the tree now, for the idle collection, in the same write. Its id.
     pub async fn tree_open(
         &self,
         key: &str,
@@ -168,6 +168,7 @@ impl CodeStore {
                 root: root.to_string(),
                 git_dir: git_dir.to_string(),
                 door,
+                at: crate::index::now_secs().saturating_mul(1000),
             }])
             .await?
             .outcomes()?;
@@ -193,14 +194,6 @@ impl CodeStore {
             .await?)
     }
 
-    /// Note a use of the tree (a query, an event, a buffer) at AT, for the idle collection.
-    pub async fn tree_touch(&self, t: TreeId, at: i64) -> Result<(), StoreError> {
-        self.apply(vec![Change::TreeTouch { tree: t, at }])
-            .await?
-            .outcomes()
-            .map(drop)
-    }
-
     /// The tree's rows are being made from the start, for WHY (its seed's last write makes it `seeded`).
     pub async fn tree_seeding(&self, t: TreeId, why: SeedWhy) -> Result<(), StoreError> {
         self.apply(vec![Change::TreeSeeding { tree: t, why }])
@@ -209,12 +202,17 @@ impl CodeStore {
             .map(drop)
     }
 
-    /// Drop the tree: its rows (each sweeping what only it named) and its registry row, in one transaction.
-    pub async fn tree_drop(&self, t: TreeId) -> Result<(), StoreError> {
-        self.apply(vec![Change::TreeDrop { tree: t }])
+    /// Drop the tree that ROW names: its rows (each sweeping what only it named) and its registry row, in one transaction.
+    /// False, and nothing is dropped, when it was used (or dropped) since ROW was read.
+    pub async fn tree_drop(&self, row: &TreeRow) -> Result<bool, StoreError> {
+        let out = self
+            .apply(vec![Change::TreeDrop {
+                tree: row.id,
+                last_used: row.last_used,
+            }])
             .await?
-            .outcomes()
-            .map(drop)
+            .outcomes()?;
+        Ok(!out.contains(&Outcome::Refused))
     }
 
     /// Set VIEW's row of a file and, when no row named its `(path, blob)` yet, write that content's chunks and

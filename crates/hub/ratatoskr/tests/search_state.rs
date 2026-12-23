@@ -393,7 +393,9 @@ async fn run_snapshots(b: &saman::Blocking, events: Vec<Sev>) {
                 own.remove(NAMES[i]);
             }
             Sev::TreeDrop => {
-                s.tree_drop(t).await.unwrap();
+                let rows = s.trees().await.unwrap();
+                let row = rows.iter().find(|r| r.id == t).expect("the worktree's row");
+                assert!(s.tree_drop(row).await.unwrap(), "nobody used it since");
                 t = open_tree(&s).await;
                 own.clear();
                 stage = hrafn::TreeStage::Seeding(hrafn::SeedWhy::New);

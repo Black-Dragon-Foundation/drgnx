@@ -81,12 +81,14 @@ pub enum Change {
         path: String,
         blob: Option<String>,
     },
-    /// The worktree KEY registered at ROOT (or found, its root, git dir and door updated); a new tree is seeding.
+    /// The worktree KEY registered at ROOT (or found, its root, git dir and door updated); a new tree is seeding. It is a use
+    /// of the tree at AT (strictly after every earlier use): a new tree never stands there as one that nobody used.
     TreeOpen {
         key: String,
         root: String,
         git_dir: String,
         door: DoorKind,
+        at: i64,
     },
     /// The tree's rows are being made from the start, for WHY.
     TreeSeeding { tree: TreeId, why: SeedWhy },
@@ -99,10 +101,9 @@ pub enum Change {
         seeded_from: Option<String>,
         index_stat: Option<String>,
     },
-    /// A use of the tree at AT (strictly after every earlier use), for the idle collection.
-    TreeTouch { tree: TreeId, at: i64 },
-    /// The tree's rows and registry row go.
-    TreeDrop { tree: TreeId },
+    /// The tree's rows and registry row go, when its last use is still LAST_USED: who chose it judged that use, and a tree
+    /// that was used since is refused.
+    TreeDrop { tree: TreeId, last_used: i64 },
     /// Every worktree's rows go (the base was rebuilt): each tree seeds again.
     ClearTrees,
     /// Every row and its content go, and the index's own meta keys: the next pass builds everything again.
@@ -181,7 +182,8 @@ pub enum Change {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Done,
-    /// A `Saved` or `Gone` the row's own save (or a pass's guard) outranks: nothing written.
+    /// A `Saved` or `Gone` the row's own save (or a pass's guard) outranks, or a `TreeDrop` of a tree used since: nothing
+    /// written.
     Refused,
     /// A `Merge`'s step.
     Merge(MergeStep),
@@ -852,13 +854,23 @@ fn change(
             root,
             git_dir,
             door,
+            at,
         } => {
             let new = TreeStage::Seeding(SeedWhy::New);
             c.execute(
-                "insert into tree(key, root, git_dir, door, state, why) values (?1, ?2, ?3, ?4, ?5, ?6)
+                "insert into tree(key, root, git_dir, door, state, why, last_used)
+                 values (?1, ?2, ?3, ?4, ?5, ?6, max(?7, (select coalesce(max(last_used), 0) + 1 from tree)))
                  on conflict(key) do update set root = excluded.root, git_dir = excluded.git_dir,
-                   door = excluded.door",
-                params![key, root, git_dir, door.as_str(), new.as_str(), new.why()],
+                   door = excluded.door, last_used = excluded.last_used",
+                params![
+                    key,
+                    root,
+                    git_dir,
+                    door.as_str(),
+                    new.as_str(),
+                    new.why(),
+                    at
+                ],
             )?;
             Ok(Outcome::Tree(TreeId(c.query_row(
                 "select id from tree where key = ?1",
@@ -895,15 +907,13 @@ fn change(
             )?;
             Ok(Outcome::Done)
         }
-        Change::TreeTouch { tree, at } => {
-            c.execute(
-                "update tree set last_used = max(?2, (select coalesce(max(last_used), 0) + 1 from tree))
-                 where id = ?1",
-                params![tree.0, at],
-            )?;
-            Ok(Outcome::Done)
-        }
-        Change::TreeDrop { tree } => {
+        Change::TreeDrop { tree, last_used } => {
+            let as_judged = c
+                .prepare("select 1 from tree where id = ?1 and last_used = ?2")?
+                .exists(params![tree.0, last_used])?;
+            if !as_judged {
+                return Ok(Outcome::Refused);
+            }
             let paths: Vec<String> = c
                 .prepare("select path from file where tree = ?1")?
                 .query_map([tree.0], |r| r.get(0))?

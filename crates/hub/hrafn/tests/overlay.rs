@@ -410,6 +410,39 @@ fn overlay_matches_blob_diff_in_every_order() {
 }
 
 /// The files and chunks of the base tree, and every chunk row of the store.
+/// A new worktree is there with its use in one write, so no reader sees it as one that nobody used. A drop is of the use
+/// that it was judged by: after a later one it is refused, and the rows stay.
+#[test]
+fn a_worktree_is_opened_with_its_use_and_dropped_only_as_it_was_judged() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::open_store_on(&dir.path().join("a.db"))
+            .await
+            .unwrap();
+        let open = async |key: &str| s.tree_open(key, "/w", "/g", DoorKind::Cli).await.unwrap();
+        let row = async |t: TreeId| s.trees().await.unwrap().into_iter().find(|r| r.id == t);
+        let before = stund::wall()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            * 1000;
+        let first = open("first").await;
+        let judged = row(first).await.expect("it is registered");
+        assert!(judged.last_used >= before, "{judged:?}");
+        let second = open("second").await;
+        assert!(row(second).await.unwrap().last_used > judged.last_used);
+
+        assert_eq!(open("first").await, first, "used again");
+        assert!(!s.tree_drop(&judged).await.unwrap());
+        let now = row(first).await.expect("it stays");
+        assert!(now.last_used > judged.last_used);
+        assert!(s.tree_drop(&now).await.unwrap());
+        assert!(row(first).await.is_none());
+        assert!(!s.tree_drop(&now).await.unwrap(), "it is gone already");
+        assert!(row(second).await.is_some());
+    })
+}
+
 async fn sizes(s: &CodeStore) -> ((u64, u64), u64) {
     let counts = s
         .handle()

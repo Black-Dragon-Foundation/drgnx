@@ -579,6 +579,9 @@ struct Inner {
     /// Test-hooks: holds the next listing of a query's gate before its turn of tier 1 ([`Project::hold_listing`]).
     #[cfg(feature = "test-hooks")]
     listing_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: holds the next drop of a worktree between its choice and its turn ([`Project::hold_drop`]).
+    #[cfg(feature = "test-hooks")]
+    drop_hold: Mutex<Option<Arc<RoundHold>>>,
     /// Test-hooks: the next job of a worktree fails ([`Project::fail_tree_job_once`]).
     #[cfg(feature = "test-hooks")]
     tree_fail: std::sync::atomic::AtomicBool,
@@ -813,6 +816,8 @@ impl Project {
                 pass_hold: Mutex::new(None),
                 #[cfg(feature = "test-hooks")]
                 listing_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                drop_hold: Mutex::new(None),
                 #[cfg(feature = "test-hooks")]
                 tree_fail: false.into(),
             }),
@@ -1361,6 +1366,18 @@ impl Project {
             go: tokio::sync::Semaphore::new(0),
         });
         *saman::lock(&self.inner.listing_hold) = Some(hold.clone());
+        hold
+    }
+
+    /// Test-hooks: the next drop of a worktree (the sweep's, or the cap's), and no later one, stops after the worktree was
+    /// chosen until the test lets it go ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_drop(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.drop_hold) = Some(hold.clone());
         hold
     }
 
