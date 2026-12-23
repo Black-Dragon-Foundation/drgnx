@@ -94,11 +94,47 @@ impl Routes {
 
 impl Core {
     /// JOB's attempts changed (placed, restored, forgotten): its routes follow, in the same message. The job may have
-    /// ended while a late attempt of it runs on: its record still says whether that attempt's log holds keys.
+    /// ended while a late attempt of it runs on: its record still says whether that attempt's log holds keys. With no
+    /// record (pruned) nobody knows, so its log may hold them.
     pub(super) fn refresh_routes(&self, job: &str) {
         let record = self.store.get(job);
-        let keyed = record.is_some_and(|j| !j.place.keys.is_empty());
+        let keyed = record.is_none_or(|j| !j.place.keys.is_empty());
         self.routes.set_job(&self.attempts, job, keyed);
+    }
+}
+
+impl Queue {
+    /// Attempt R's redactor, over every key of its job the hub holds; its log is taken in from where the hub's copy
+    /// ends (FROM_COPY), or from the start (a new attempt). Where it starts; none, and no redactor, for a job with no
+    /// record: nobody knows its keys, so nothing can be masked.
+    pub(super) fn new_redactor(
+        &self,
+        b: &saman::Blocking,
+        st: &Core,
+        r: &JobRef,
+        from_copy: bool,
+    ) -> Option<u64> {
+        // from the record, which outlives the job's end: a late attempt's log has the keys too
+        let names = st.store.get(&r.job)?.place.keys;
+        let values: Vec<secrecy::SecretString> =
+            names.iter().filter_map(|n| self.keys.value(n)).collect();
+        let late = st
+            .attempts
+            .current(&r.job)
+            .is_some_and(|(n, _)| n != r.attempt);
+        let consumed = if from_copy {
+            eitri::fs::metadata(b, log_file(&self.exec_root, r, late)).map_or(0, |m| m.len())
+        } else {
+            0
+        };
+        self.redactors().insert(
+            (r.job.clone(), r.attempt),
+            Redacting {
+                r: Redactor::new(&values),
+                consumed,
+            },
+        );
+        Some(consumed)
     }
 }
 

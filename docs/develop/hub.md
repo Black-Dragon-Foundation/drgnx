@@ -4760,8 +4760,10 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   `requeued` in the attempt's own record says that it is late: a refused offer was no start, so the next offer has the same
   attempt number, and a mark by number would stop the attempt that runs. An end by a `cancelled` verdict with no stop in
   the store reads as `stopped` by the runner that said it, never as a failed step. The rule reads the job's record, so it
-  holds after the job has ended, also by the user's stop; when the record is pruned, the late attempt is stopped too. The
-  log route and the redactor read the same record: the log of a late attempt keeps its redaction after the job's end.
+  holds after the job has ended, also by the user's stop. The log route and the redactor read the same record: the log of a
+  late attempt keeps its redaction after the job's end. With the record pruned nobody knows if the log holds keys, so none
+  of it is taken in: the late attempt gets a `cancel` and no `attach`, and the hub forgets it, so its next `named` list
+  lets the runner remove the attempt's folder.
   The label `shared` (it keeps a result out of a gate) comes from the machines of the rows that count, not only from the
   last runner: one row of a shared runner, or of a runner that was removed, gives it (`Queue::shared_of`). When the rows
   are done while another runner has the offer, the end names the attempt and the runner that gave the latest row.

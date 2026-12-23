@@ -2848,10 +2848,21 @@ impl Queue {
                         && record
                             .as_ref()
                             .is_none_or(|j| selects_rows(&j.spec, j.place.suite.as_ref()));
-                    let live = record.as_ref().is_some_and(|j| j.phase.ended().is_none());
+                    let Some(record) = record else {
+                        // nobody knows which keys its log holds, so none of it is taken in. With no attach its runner
+                        // sends no end of it: the hub forgets it here, and its next list lets the folder there go
+                        self.redactors().remove(&(job.clone(), attempt));
+                        st.attempts.drop_late(&job, attempt);
+                        st.refresh_routes(&job);
+                        if stop && let Some(rr) = st.runners.get(&runner) {
+                            rr.session.send(Frame::Cancel { r });
+                        }
+                        continue;
+                    };
+                    let live = record.phase.ended().is_none();
                     // a keyed job's log is taken in again only through a redactor of all its keys, from where the
                     // hub's copy ends; with a key not back yet it waits for `runners/keys`
-                    let keys = record.map(|j| j.place.keys).unwrap_or_default();
+                    let keys = record.place.keys;
                     let copied = self
                         .redactors()
                         .get(&(job.clone(), attempt))
@@ -2861,7 +2872,7 @@ impl Queue {
                     } else if let Some(c) = copied {
                         Some(c)
                     } else if self.keys.missing(&keys).is_empty() {
-                        Some(self.new_redactor(b2, st, &r, true))
+                        self.new_redactor(b2, st, &r, true)
                     } else {
                         // its log and result wait for the keys (a hub restart): the user is asked for them, a card
                         // that is never answered from the event; not for a job that has ended
