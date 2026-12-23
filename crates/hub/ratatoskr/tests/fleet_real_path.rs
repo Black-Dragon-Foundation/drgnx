@@ -648,14 +648,129 @@ fn a_filtered_run_of_an_output_keyed_stage_records_nothing() {
     .unwrap();
 }
 
-/// The rows that a run of [`RUN`] says passed.
+/// The run step of the declared-key row: says which units it was given (none: all), and passes the one test of each.
+const RUN_UNITS: &str = r#"set -eu
+echo "the command ran for: ${*:-all}"
+[ $# != 0 ] || set -- a b c
+for u in "$@"; do read -r _ < "$u/data"; echo "PASS $u::reads"; done
+"#;
+
+/// [C] A stage that lists its units, on a real runner with the declared keys (docs/guide/job-packs.md, "Pass records"). The
+/// listing is a script that the stage's `inputs` do not name, so a change of it alone moves no file of a unit's key:
+/// - a listing of three units runs them all, and the same tree again is answered by their records with no job;
+/// - a tree that differs only in the script's comment lists again and runs nothing: the records stand;
+/// - a change in `b` runs `b` alone;
+/// - a listing that fails is red with its words, and the command does not run, although each unit has a record;
+/// - a listing that loses `b` runs whole, and the check says why nothing is recorded (two units stay in the list: a
+///   project of one unit owns every row of its report).
+///
+/// Not in it: cargo's own listing, and a listing on the machine of a host stage.
+#[test]
+#[ignore = "fleet"]
+fn a_stage_lists_its_units_on_a_real_runner() {
+    saman::entry(|b| {
+        let on = on_a_runner(b);
+        let pack = format!(
+            "jobs = 1\nproject = \"unit-listing\"\ndefault-pipeline = \"all\"\n\n[toolchains.base]\nimage = \"{}\"\n\n\
+             [[stage]]\nname = \"u\"\ntoolchain = \"base\"\nsplit = \"units\"\n\
+             units = {{ command = [\"sh\", \"list.sh\"], reader = \"lines\", dialect = \"args:{{name}}\" }}\n\
+             run = [\"sh\", \"run.sh\", \"{{rows}}\"]\nselect = \"args:{{name}}\"\n\
+             parser = 'regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>\\S+)'\n\
+             inputs = [\"a/**\", \"b/**\", \"c/**\", \"run.sh\"]\n\n\
+             [pipelines]\nall = [\"u\"]\n",
+            on.image
+        );
+        let units = "echo 'a a'\necho 'b b'\necho 'c c'\n";
+        let wt = on.project(
+            b,
+            "unit-listing",
+            &[
+                (".drgnx/jobs.toml", &pack),
+                ("list.sh", units),
+                ("run.sh", RUN_UNITS),
+                ("a/data", "a one\n"),
+                ("b/data", "b one\n"),
+                ("c/data", "c one\n"),
+            ],
+        );
+        // each check goes on whatever the one before it did: a failure below prints what all of them left
+        let run = |tag: &str, change: Option<(&str, &str)>| -> Ran {
+            if let Some((path, text)) = change {
+                eitri::fs::write(b, wt.join(path), text).unwrap();
+            }
+            let (out, rc, text) = on.try_check(b, &wt, tag, &[]);
+            Ran::read(b, tag, &out, rc, text)
+        };
+        let whole = run("whole", None);
+        let same = run("same", None);
+        let commented = format!("# the units\n{units}");
+        let listed = run("listed", Some(("list.sh", &commented)));
+        let part = run("part", Some(("b/data", "b two\n")));
+        let broken = "echo 'no such project' >&2\nexit 3\n";
+        let failed = run("failed", Some(("list.sh", broken)));
+        let short = run("short", Some(("list.sh", "echo 'a a'\necho 'c c'\n")));
+        let (root, _store, ran) = on.end(b);
+
+        let left: Vec<String> = [&whole, &same, &listed, &part, &failed, &short]
+            .map(Ran::text)
+            .to_vec();
+        let all = format!(
+            "{}\nthe jobs that ran on the runner: {ran:?}\n{}",
+            left.join("\n"),
+            hub_log(b, &root)
+        );
+        const COMMAND: &str = "the command ran for:";
+        const REUSED: &str = "reused pass from job";
+        const EACH: &[&str] = &["a::reads", "b::reads", "c::reads"];
+        for (r, command, want) in [
+            (&whole, "all", EACH),
+            (&part, "b", &["b::reads"]),
+            (&short, "all", EACH),
+        ] {
+            assert_eq!(r.rc, 0, "{}: {all}", r.tag);
+            let log = r.log.as_deref().unwrap_or_else(|e| panic!("{}: {e}\n{all}", r.tag));
+            assert!(
+                log.contains(&format!("{COMMAND} {command}\n")),
+                "{}: {all}",
+                r.tag
+            );
+            assert_eq!(rows(log), want, "{}: {all}", r.tag);
+        }
+        // the records of all the units answer the same tree, and the check says so
+        assert_eq!(same.rc, 0, "{all}");
+        assert!(same.text.contains(REUSED), "{all}");
+        assert!(!same.text().contains(COMMAND), "{all}");
+        // another tree has a job of its own, which lists the units and finds their records
+        assert_eq!(listed.rc, 0, "{all}");
+        assert!(!listed.text.contains(REUSED), "{all}");
+        assert!(!listed.text().contains(COMMAND), "{all}");
+        // a failed listing is a red of the stage (1), not a fault of the runner (75)
+        assert_eq!(failed.rc, 1, "{all}");
+        for words in ["u: listing failed: exit 3", "no such project"] {
+            assert!(failed.summary.contains(words), "no {words:?}: {all}");
+        }
+        assert!(!failed.text().contains(COMMAND), "{all}");
+        assert!(
+            short
+                .summary
+                .contains("the report has tests of b, which the listing does not name"),
+            "{all}"
+        );
+        for r in [&whole, &listed, &part] {
+            assert!(!r.summary.contains("warning:"), "{}: {all}", r.tag);
+        }
+    })
+    .unwrap();
+}
+
+/// The rows that a run of [`RUN`] or [`RUN_UNITS`] says passed.
 fn rows(log: &str) -> Vec<String> {
     log.lines()
         .filter_map(|l| l.split_once("PASS ").map(|(_, row)| row.trim().to_string()))
         .collect()
 }
 
-/// What one `jobs check` of the output-keyed row left in its folder.
+/// What one `jobs check` of a row whose stage is `u` left in its folder.
 struct Ran {
     tag: String,
     rc: i32,
