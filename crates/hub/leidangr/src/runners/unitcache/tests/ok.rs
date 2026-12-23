@@ -26,7 +26,10 @@ fn cache() -> UnitCache {
         reader: "lines".into(),
         dialect: Some("args:--package={name}".into()),
         template: vec!["cargo".into(), "nextest".into(), "run".into(), ROWS.into()],
-        output: Some(sleipnir::proto::OutputSpec::default()),
+        output: Some(sleipnir::proto::OutputSpec {
+            view_hook_env: Some("HOOK".into()),
+            ..sleipnir::proto::OutputSpec::default()
+        }),
         tree_key: "t1".into(),
         files: Some(Arc::new(
             read_units("lines", METADATA)
@@ -175,6 +178,91 @@ fn a_runner_without_views_gets_level_one_only() {
     let run = a.run.unwrap();
     assert_eq!(run.keys.len(), 3);
     assert!(run.tree_keys.is_empty(), "a record is at one key only");
+}
+
+// [D] pure: a filtered run of an output-keyed stage builds, then runs the job's own command in the view of every unit; it
+// looks no record up, skips no unit and records nothing
+#[test]
+fn a_filtered_run_gets_the_views_and_no_record() {
+    let (mut uc, f) = (cache(), facts(true));
+    uc.filtered = true;
+    let hit = |_: &str, _: &str| Some(5);
+    let a = ask_listed(&uc, &f, &hit);
+    assert!(a.then_build && !a.skip && a.argv.is_none(), "{a:?}");
+    assert_eq!(a.off, Some(Unkeyed::Filtered));
+    let a = built(&uc, &f, &a.run.unwrap(), &hit);
+    assert!(!a.then_build && !a.skip, "{a:?}");
+    assert_eq!(a.argv, None, "the job's own command has the filter");
+    let names: Vec<&str> = a.views.iter().map(|v| v.unit.as_str()).collect();
+    assert_eq!(names, ["hub-core", "hub-wire", "app"]);
+    assert_eq!(a.off, Some(Unkeyed::Filtered));
+    let run = a.run.unwrap();
+    assert!(run.record.is_empty() && run.keys.is_empty() && run.tree_keys.is_empty());
+}
+
+// [D] pure: a runner that makes no views runs a filtered job as it is, with no build phase
+#[test]
+fn a_filtered_run_with_no_views_runs_as_it_is() {
+    let (mut uc, f) = (cache(), facts(false));
+    uc.filtered = true;
+    let a = ask_listed(&uc, &f, &none);
+    assert!(!a.then_build && !a.skip && a.argv.is_none(), "{a:?}");
+    assert_eq!(a.off, Some(Unkeyed::Filtered));
+}
+
+// [D] pure (guard): a declared-keyed stage with a filter has no build phase, no views, no lookup and no record
+#[test]
+fn a_filtered_declared_stage_runs_as_it_is() {
+    let mut uc = cache();
+    uc.filtered = true;
+    uc.output = None;
+    let id = StageId {
+        output: None,
+        ..id()
+    };
+    let hit = |_: &str, _: &str| Some(5);
+    let f = facts(true);
+    let a = answer_listed(&uc, &id, METADATA, &ask(&hit, &f));
+    assert!(!a.then_build && !a.skip && a.argv.is_none(), "{a:?}");
+    assert!(a.views.is_empty() && a.run.is_none(), "{a:?}");
+}
+
+// [D] pure: a run that can have no key says why: each reason is its own
+#[test]
+fn a_run_with_no_key_says_why() {
+    let (uc, f) = (cache(), facts(true));
+    let off =
+        |uc: &UnitCache, id: &StageId, text: &str, facts: Option<&BTreeMap<String, String>>| {
+            let a = answer_listed(
+                uc,
+                id,
+                text,
+                &Ask {
+                    facts,
+                    ..ask(&none, &f)
+                },
+            );
+            assert!(!a.then_build && !a.skip && a.argv.is_none(), "{a:?}");
+            a.off
+        };
+    assert_eq!(
+        off(&uc, &id(), METADATA, None),
+        Some(Unkeyed::FactsUnknown(vec![])),
+        "a desktop that is away"
+    );
+    assert!(matches!(
+        off(&uc, &id(), "one-word\n", Some(&f)),
+        Some(Unkeyed::UnitsUnknown(_))
+    ));
+    // the preset has no hook for the runner's architecture: no process would get a view
+    let no_hook = UnitCache {
+        output: Some(sleipnir::proto::OutputSpec::default()),
+        ..cache()
+    };
+    assert_eq!(
+        off(&no_hook, &id(), METADATA, Some(&f)),
+        Some(Unkeyed::ViewUnavailable)
+    );
 }
 
 // [D] pure: a `drgnx view:` failure line names the unit, with its step and error

@@ -2044,16 +2044,27 @@ The three `units` frames, for a stage that keeps pass records per unit, have two
 (`keys = "output"`, protocol 19; the guide is `docs/guide/job-packs.md`, "Output keys"):
 
 1. **Listed.** `units-ask` carries `argv` (the units command) and `output` (an `OutputSpec`: the stage's `build` argv, the
-   preset's `executables` command, the name of the environment variable that puts the view program in front of each test
-   process, and the arguments of a test listing). The runner answers `units` with `phase: listed` and the text, as
-   before. The hub keys every unit by its tree (the tree key) and answers `units-plan`: `skip` when every unit has a
-   record, `then: build` when one has none, or the command to run.
+   preset's `executables` command, the folder `lists` that this command writes for the run step, the name of the
+   environment variable that puts the view program in front of each test process, and the arguments of a test listing).
+   The runner answers `units` with `phase: listed` and the text, as before. The hub keys every unit by its tree (the tree
+   key) and answers `units-plan`: `skip` when every unit has a record, `then: build` when one has none, or nothing with
+   the reason `why` (the stage has no key here).
 2. **Built.** On `then: build` the runner runs the `build` argv as the first phase of the attempt, runs the `executables`
    command, hashes each listed file and answers `units` again with `phase: built`, `programs` (a `ProgramDigest` each:
    unit, kind, path relative to its output folder and sha256) and `no_key` (a typed reason for each unit that has no
    key). The hub keys every unit by its programs (the output key) and answers `units-plan` with the command to run and
    `views` (the resolved `forseti::unitkey::UnitView` of each unit that runs, which the runner binds as they are), or
-   `skip`.
+   `skip`. A filtered run gets the view of every unit and no command: it runs the job's own command, which has the
+   filter, and records nothing.
+
+**An output-keyed stage builds and lists before every run.** The run step starts the programs that the `executables`
+command listed, so a run with no build phase would start the programs of an earlier job of the same folder. The runner
+removes the `lists` folder first (a removal that fails ends the job as infra, and nothing runs), then runs the build and
+the listing. This holds also when the job has no key: the plan says `why`, no plan came, the runner makes no views, or
+the listing of the units failed. The job then runs whole, with no view, and records nothing. The reason is a line of the
+job's log, of the hub's log and of `jobs why`. A plan that does not come in time has its own line (`no plan from the hub
+in N s`). The result says with `views` that the attempt had a view table: a plan that came after the deadline gives no
+record, because the tests of that attempt had no view.
 
 The runner keeps one state for each waiting attempt (`serve::phase::Phase`, one `transition`, no I/O in it): `ParkedListed`
 (waits for the plan after the listing), `Building` (the build runs on the attempt's class), `Hashing` (the container lists

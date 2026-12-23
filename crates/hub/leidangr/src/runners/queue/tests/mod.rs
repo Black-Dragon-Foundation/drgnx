@@ -35,6 +35,7 @@ mod model;
 mod net_view;
 mod never_hold;
 mod old_protocol;
+mod output_keys;
 mod owner_end;
 mod owner_tests;
 mod parallel_history;

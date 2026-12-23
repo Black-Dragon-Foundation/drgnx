@@ -1254,6 +1254,7 @@ fn a_units_plan_replaces_the_command_and_launches() {
     );
     s.handle(b, Frame::UnitsPlan {
         r: jr(),
+        why: None,
         argv: Some(vec!["only".into(), "a".into()]),
         skip: false,
         then: None,
@@ -1284,6 +1285,7 @@ fn a_skipped_plan_passes_without_running() {
             b,
             Frame::UnitsPlan {
                 r: jr(),
+                why: None,
                 argv: None,
                 skip: true,
                 then: None,
@@ -1318,6 +1320,7 @@ fn a_failed_listing_or_no_plan_runs_the_job_whole() {
             b,
             Frame::UnitsPlan {
                 r: jr(),
+                why: None,
                 argv: None,
                 skip: false,
                 then: None,
