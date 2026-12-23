@@ -59,21 +59,34 @@ fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// A fresh runner root at ~/NAME on RUNNER: the shared `sleipnir` as bundle `test`, and the quiet machine.
+/// The programs of a runner's bundle: a `serve` whose bundle lacks one refuses the health check's canary, so its runner is
+/// never ready.
+const BUNDLE: [&str; 4] = ["sleipnir", "drgnx-key", "drgnx-njosn", "drgnx-view"];
+
+/// A fresh runner root NAME on RUNNER: the shared programs as bundle `test`, and the quiet machine. It is on the runner's
+/// storage volume when there is one, else in its home: an overlay's upper folder can't be on the fake runner's own overlay,
+/// and without an overlay the pool has no layers.
 fn root(b: &saman::Blocking, runner: &str, name: &str) -> String {
     let share =
         stig::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
-    assert!(
-        eitri::fs::present(b, PathBuf::from(&share).join("sleipnir")),
-        "fleet.sh test puts sleipnir in the share"
+    for p in BUNDLE {
+        assert!(
+            eitri::fs::present(b, PathBuf::from(&share).join(p)),
+            "fleet.sh test puts {p} in the share"
+        );
+    }
+    let base = sh(
+        b,
+        runner,
+        "test -w /fleet/storage && echo /fleet/storage || echo $HOME",
     );
-    let home = sh(b, runner, "echo $HOME");
-    let root = format!("{home}/{name}");
+    let root = format!("{base}/{name}");
+    let from = BUNDLE.map(|p| format!("/fleet/share/{p}")).join(" ");
     sh(
         b,
         runner,
         &format!(
-            "rm -rf {root} && mkdir -p {root}/bin/test && cp /fleet/share/sleipnir {root}/bin/test/sleipnir \
+            "rm -rf {root} && mkdir -p {root}/bin/test && cp {from} {root}/bin/test/ \
              && printf %s '{QUIET_MACHINE}' > {root}/test-machine.json"
         ),
     );
@@ -1165,9 +1178,16 @@ mod pool_rows {
                 rig
             }
 
+            /// Waits until r1 is in rotation. A health check that failed ends the row at once, in the check's words: the next
+            /// one comes later than the wait.
             async fn ready(&mut self) {
+                use runstav::methods::runners::RunnerStatus;
                 self.until("r1 ready", |r| {
-                    r.q.runner_on_owner("r1").filter(|r| r.state.is_ready())
+                    let state = r.q.runner_on_owner("r1")?.state;
+                    if let RunnerStatus::Unproven { failed: Some(why) } = &state {
+                        panic!("r1's health check: {why}");
+                    }
+                    state.is_ready().then_some(())
                 })
                 .await;
             }

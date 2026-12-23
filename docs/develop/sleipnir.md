@@ -2856,7 +2856,9 @@ and the proxy's `403` for a listed name that resolves link-local, the disk watch
 verdict, and `drgnx-key exec` in the argv with names only.
 
 `tests/fleet_sync.rs` holds sync's fleet rows (`#[ignore = "fleet"]`), run from the fleet's harness over real SSH
-(`fleet.sh test 'sync::'`, with the `sleipnir` binary in `/fleet/share`). `sync::a_dropped_bundle_resumes_not_restarts`
+(`fleet.sh test 'sync::'`, with `sleipnir`, `drgnx-key`, `drgnx-njosn` and `drgnx-view` in `/fleet/share`: a `serve` whose
+bundle lacks one refuses the health check, and its runner is never ready). A row's runner root is on the fake runner's
+storage volume when there is one, where an overlay mounts and the pool has layers. `sync::a_dropped_bundle_resumes_not_restarts`
 sends a 10 MiB bundle, cuts the link at 40 % once the runner has announced that offset, reconnects, and checks that the
 runner resumes there: at most 60 % plus 1 MiB is sent again, and the commit arrives in the mirror. Its rows
 `pool_rows::waits::` [C] are the wait for a pool folder with a real `serve`, real jobs and real folders (the queue is in
