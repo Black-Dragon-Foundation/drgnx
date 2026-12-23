@@ -265,6 +265,68 @@ fn a_stage_field_overrides_its_preset() {
     assert_eq!(r.env.iter().filter(|(k, _)| k == "MODE").count(), 1);
 }
 
+/// [`fake`] with a `[units]` table.
+fn fake_with_units() -> Preset {
+    let text = format!(
+        "{FAKE}\n[units]\ncommand = [\"list\"]\nreader = \"lines\"\ndialect = \"args:{{name}}\"\nname = \"x\"\n"
+    );
+    parse(&text, "presets/fake.toml", "fake").unwrap()
+}
+
+// [D] pure (the preset's `[units]` reached no stage: a split stage without its own `units` listed nothing): a stage with
+// `split = "units"` has its preset's units, its own fields win one by one, and a stage that is not split has none
+#[test]
+fn a_split_stage_has_its_presets_units() {
+    let units = |extra: &str| {
+        let p = pack_with(Some(fake_with_units()), extra);
+        p.resolve("s").unwrap().get("units").cloned()
+    };
+    let table = |command: &str, dialect: &str| {
+        Some(Canon::Plist(vec![
+            ("command".into(), strs(&[command.to_string()])),
+            ("reader".into(), Canon::Str("lines".into())),
+            ("dialect".into(), Canon::Str(dialect.into())),
+            ("name".into(), Canon::Str("x".into())),
+        ]))
+    };
+    let sorted = |c: Option<Canon>| match c {
+        Some(Canon::Plist(mut kv)) => {
+            kv.sort_by(|a, b| a.0.cmp(&b.0));
+            Some(kv)
+        }
+        _ => None,
+    };
+    assert_eq!(
+        sorted(units("split = \"units\"")),
+        sorted(table("list", "args:{name}"))
+    );
+    assert_eq!(
+        sorted(units("split = \"units\"\nunits = { command = [\"mine\"] }")),
+        sorted(table("mine", "args:{name}"))
+    );
+    assert_eq!(units(""), None, "the stage keeps one record");
+}
+
+// [D] pure: `split = "units"` with no way to list units is refused, with the stage's name: when the pack is read for a
+// built-in preset or none, and when the stage is resolved for a project's own preset
+#[test]
+fn a_split_stage_with_no_units_is_refused() {
+    let p = pack_with(Some(fake()), "split = \"units\"");
+    let e = p.resolve("s").unwrap_err().to_string();
+    assert!(e.contains("`s`") && e.contains("lists no units"), "{e}");
+    for preset in ["", "preset = \"plain\"\n"] {
+        let text = format!(
+            "jobs = 1\nproject = \"t\"\n[[stage]]\nname = \"alone\"\n{preset}run = [\"true\"]\nsplit = \"units\"\n"
+        );
+        let e = jobs::load(&text, jobs::FILE).expect_err("no units");
+        assert!(
+            e.iter()
+                .any(|e| e.msg.contains("`alone`") && e.msg.contains("lists no units")),
+            "{e:?}"
+        );
+    }
+}
+
 #[test]
 fn a_project_preset_wins_by_name_and_is_listed() {
     let mut mine = fake();

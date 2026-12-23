@@ -352,6 +352,11 @@ pub struct Ask<'a> {
     pub facts: Option<&'a BTreeMap<String, String>>,
 }
 
+/// Why a stage whose listing names no unit runs whole and records nothing.
+fn no_units() -> Unkeyed {
+    Unkeyed::UnitsUnknown("the listing names no unit".into())
+}
+
 /// [`answer_at`] over the listed UNITS, with the keys of the units given by the caller (an output-keyed stage's tree keys,
 /// for a runner that makes no views: it works as a declared stage over those keys).
 fn answer_keyed(
@@ -408,6 +413,7 @@ fn answer_keyed(
     let hit = |u: &str| keys.get(u).is_some_and(|k| have(u, k).is_some());
     let (argv, record) = match plan {
         Plan::Off => return Answer::off(Unkeyed::TreeUnknown),
+        Plan::NoUnits => return Answer::off(no_units()),
         // nothing runs: the attempt passes as it is
         Plan::Cached => {
             let cached = units.iter().map(|u| u.name.clone()).collect();
@@ -579,6 +585,7 @@ pub fn answer_listed(uc: &UnitCache, id: &StageId, text: &str, q: &Ask<'_>) -> A
     };
     match plan {
         Plan::Off => Answer::off(Unkeyed::TreeUnknown),
+        Plan::NoUnits => Answer::off(no_units()),
         // nothing runs and nothing is built: every row is there already
         Plan::Cached => {
             let cached = cached_of(&[]);

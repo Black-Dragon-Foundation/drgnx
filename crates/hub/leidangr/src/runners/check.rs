@@ -1472,6 +1472,54 @@ run = ["true"]
     }).unwrap();
     }
 
+    /// [D] (the preset's `[units]` and `parser` reached no job) a split stage lists its preset's units, and a stage with
+    /// rows reads them with its preset's parser, so a run whose filter names no test ran no row and is no pass; the
+    /// stage's own `parser` wins
+    #[test]
+    fn a_split_stage_carries_its_presets_units_and_parser() {
+        saman::entry(|b| {
+            let stage = |name: &str, more: &str| {
+                format!(
+                    "[[stage]]\nname = \"{name}\"\npreset = \"go\"\ntoolchain = \"gcc\"\nrun = [\"t\", \"{{rows}}\"]\n\
+                     split = \"units\"\nselect = \"args:{{name}}\"\n{more}\n"
+                )
+            };
+            let text = pack_text(D).replace(
+                "[pipelines]",
+                &format!(
+                    "{}{}[pipelines]",
+                    stage("go", ""),
+                    stage("quiet", "parser = \"exit\"")
+                ),
+            );
+            let f = jobpack::discover(b, Role::Author, &Text(text))
+                .unwrap()
+                .unwrap();
+            let p = plan_with(
+                b,
+                &f,
+                Role::Author,
+                false,
+                "stamp-a",
+                &["go=nothing", "quiet"],
+            )
+            .unwrap();
+            let job = |s: &str| p.iter().find(|x| x.stage == s).unwrap().job.clone();
+            let go = job("go");
+            let units = go.units.unwrap();
+            assert_eq!(units.list[..2], ["go", "list"]);
+            assert_eq!(units.dialect.as_deref(), Some("args:{dir}"));
+            assert!(go.stage_id.needs_listing());
+            assert_eq!((go.suite.unwrap().parser.as_str(), &*go.kind), ("junit", "test"));
+            let quiet = job("quiet");
+            assert_eq!(
+                (quiet.suite.unwrap().parser.as_str(), &*quiet.kind),
+                ("exit", "check")
+            );
+        })
+        .unwrap();
+    }
+
     /// [D] (the flip's write-back stages: `fix`, `lock`, `schema`) a stage's `writes` and `outputs` reach
     /// its job: the globs of the files whose changes come back as a patch, and the files that come back whole; a stage that
     /// names none carries none

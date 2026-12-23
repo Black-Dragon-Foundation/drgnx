@@ -409,6 +409,9 @@ pub enum Plan {
     Off,
     /// Every unit has a usable record: nothing runs, every stage line says `cached`.
     Cached,
+    /// The keys name no unit: there is nothing that could have a record, so this is never `Cached`. The caller runs the
+    /// stage whole, records nothing and says why.
+    NoUnits,
     /// Something runs. SELECT: the units to select through the dialect, or none when the stage runs whole. RECORD:
     /// the units a pass records.
     Run {
@@ -1070,6 +1073,26 @@ mod tests {
             have: &look,
         });
         assert_eq!(p, Plan::Cached);
+    }
+
+    // [D] pure (a stage of a listing that named no unit passed with no build and no run): keys that name no unit are no
+    // cache hit, also with `--fresh`
+    #[test]
+    fn a_plan_of_no_units_is_never_cached() {
+        let all = |_: &str, _: &str| Some(100);
+        for fresh in [false, true] {
+            let p = plan(&PlanIn {
+                keys: Some(&BTreeMap::new()),
+                fresh,
+                filtered: false,
+                max_age: None,
+                now: 100,
+                has_dialect: true,
+                select_all: false,
+                have: &all,
+            });
+            assert_eq!(p, Plan::NoUnits, "fresh {fresh}");
+        }
     }
 
     // [D] pure: no dialect, or `split-select = "all"`: the stage runs whole and records the units that had none

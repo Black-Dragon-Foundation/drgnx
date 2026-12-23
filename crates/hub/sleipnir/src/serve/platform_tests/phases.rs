@@ -129,6 +129,28 @@ fn plan_whole(why: &str, views: Vec<UnitView>) -> Frame {
     }
 }
 
+/// [D] An output-keyed stage that names no listing command gets an error for its listing, never an empty list; a stage with
+/// declared keys and no units has the one unit, the project, so its empty listing is right.
+#[test]
+fn an_output_keyed_stage_with_no_listing_command_is_an_error() {
+    saman::entry(|b| {
+        for (output, fails) in [(Some(output()), true), (None, false)] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut s, out, calls, _) = serve(b, d.path());
+            offered_with_output(b, &mut s, &out, Some(vec![]), output);
+            match out.take().as_slice() {
+                [Frame::Units { text, err, .. }] => {
+                    assert_eq!(text, "");
+                    assert_eq!(err.is_some(), fails, "{err:?}");
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(saman::lock(&calls).listed.is_empty(), "nothing to run");
+        }
+    })
+    .unwrap();
+}
+
 /// [D] A plan that asks for the build runs the stage's build, lists the programs, hashes them and answers `units` with
 /// `phase: built`: each program with its sha256 and its path relative to the output folder. The attempt then waits.
 #[test]

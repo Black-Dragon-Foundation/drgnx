@@ -132,6 +132,28 @@ fn a_level_one_miss_asks_for_the_build() {
     assert_eq!(run.record.len(), 3, "every unit missed");
 }
 
+// [D] pure (a listing that named no unit was a pass with no build, no run and no word): a stage whose listing names no unit
+// is never skipped, with `--fresh` too and on a runner without views; it runs whole, keeps no unit list and says why
+#[test]
+fn a_listing_with_no_unit_is_no_skip() {
+    let all = |_: &str, _: &str| Some(5);
+    for (fresh, view) in [(false, true), (true, true), (false, false), (true, false)] {
+        let (uc, f) = (cache(), facts(view));
+        let q = Ask {
+            fresh,
+            ..ask(&all, &f)
+        };
+        let a = answer_listed(&uc, &id(), "\n", &q);
+        let at = format!("fresh {fresh}, view {view}: {a:?}");
+        assert!(!a.skip && !a.then_build && a.argv.is_none(), "{at}");
+        assert!(a.run.is_none(), "{at}");
+        assert_eq!(
+            a.off.map(|why| why.to_string()).as_deref(),
+            Some("the units could not be listed: the listing names no unit"),
+        );
+    }
+}
+
 // [D] pure: after the build, a unit with a record at its output key does not run
 #[test]
 fn level_two_runs_only_the_units_whose_output_key_misses() {
