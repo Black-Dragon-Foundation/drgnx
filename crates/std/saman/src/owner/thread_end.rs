@@ -49,8 +49,8 @@ impl Drop for Guard {
 
 type Ask = Arc<dyn Fn() + Send + Sync>;
 
-/// What the forced end of a process needs of a thread's owner: ask it, and read whether it ended. Cheap to clone; it holds
-/// no handle, so it cannot join.
+/// What the forced end of a process needs of a thread's owner: ask it, and wait for its end signal with a bound. Cheap to
+/// clone; it holds no handle, so it cannot join.
 #[derive(Clone)]
 pub struct Stopper {
     ask: Ask,
@@ -67,6 +67,18 @@ impl Stopper {
     /// Whether the thread's body has ended.
     pub fn ended(&self) -> bool {
         self.shared.is_ended()
+    }
+
+    /// Wait for the thread's end signal at most BOUND (real time); it asks nothing and joins nothing. Whether the thread
+    /// has ended: at once for one that ended before the wait, also with a BOUND of zero. The signal's lock is held only to
+    /// set or read the flag, never by the thread's body, so a stuck thread cannot hold this wait past BOUND.
+    pub fn wait_ended(&self, _b: &crate::Blocking, bound: Duration) -> bool {
+        let (ended, _) = self
+            .shared
+            .wake
+            .wait_timeout_while(lock(&self.shared.ended), bound, |ended| !*ended)
+            .unwrap_or_else(|p| p.into_inner());
+        *ended
     }
 }
 

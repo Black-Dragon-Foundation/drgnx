@@ -1342,17 +1342,15 @@ fn store_owner(
     queued: impl Fn() -> usize + Send + Sync + 'static,
     stop: impl FnOnce(&saman::Blocking) + Send + 'static,
 ) {
-    let spec = Spec::new(name, Kind::Store)
-        .forced(control::Drain::new(name, stopper).stopper)
-        .state(move || {
-            let now = running
-                .as_ref()
-                .and_then(|r| r())
-                .map_or_else(String::new, |(at, age)| {
-                    format!(", running the request from {at} for {} ms", age.as_millis())
-                });
-            format!("{} more queued{now}", queued())
-        });
+    let spec = Spec::new(name, Kind::Store).forced(stopper).state(move || {
+        let now = running
+            .as_ref()
+            .and_then(|r| r())
+            .map_or_else(String::new, |(at, age)| {
+                format!(", running the request from {at} for {} ms", age.as_millis())
+            });
+        format!("{} more queued{now}", queued())
+    });
     stores.blocking(spec, stop);
 }
 

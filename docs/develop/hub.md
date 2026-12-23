@@ -1105,7 +1105,7 @@ restart asked by the user clears the count. The control thread keeps the list in
 start; the file is written behind by the record thread (`hub-control-record`), so a slow disk never stops the pings.
 
 **The forced end.** A stop that is asked for and not done in 10 s ends the hub: the store threads get 5 s to drain
-(`urdr::Stopper`), the live process groups of the hub's own children (`Owner::Hub`; a job's process outlives the hub and is left) are ended, and the process exits 75 on a restart and 0
+(`urdr::Stopper`: all are asked first, then each one's end signal is waited for, 5 s for all together), the live process groups of the hub's own children (`Owner::Hub`; a job's process outlives the hub and is left) are ended, and the process exits 75 on a restart and 0
 on a stop. A panic of the control thread exits 70.
 
 **The bridge's own tool.** `ratatoskr mcp-bridge --outside` adds the tool `hub` (ops `status` and `stacks`, the control
