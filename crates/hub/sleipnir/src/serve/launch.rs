@@ -115,6 +115,16 @@ enum Launched {
 const NO_INPUTS: &str =
     "the stage was started with no inputs synced: it never runs on an empty source";
 
+/// Why a `start` in IMAGE is refused for a job of SPEC: its key names another image by digest, so its result would be recorded
+/// for an image that did not run. No image: the launch refuses it itself.
+fn other_image(spec: &forseti::JobSpec, image: Option<&str>) -> Option<String> {
+    let (key, image) = (spec.image_digest()?, image?);
+    let digest = image.rsplit_once('@').map(|(_, d)| d);
+    (digest != Some(key)).then(|| {
+        format!("the hub's start names the image {image}, and the job's key names {key}: a job runs in no other image")
+    })
+}
+
 /// What `start` asks of an attempt beyond its record.
 pub(super) struct StartAsk {
     pub image: Option<String>,
@@ -229,7 +239,7 @@ impl Ctx {
                 infra::PACK,
             ))
         } else {
-            None
+            other_image(&meta.spec, ask.image.as_deref()).map(|why| (why, infra::SETUP))
         };
         if let Some((why, reason)) = refused {
             self.setup_failed(b, &dir, &meta, &why, reason);

@@ -143,9 +143,7 @@ impl Race {
         let db = spawn_db(file.clone()).await;
         db.write(system(), |_| Ok(())).await.unwrap();
         let writer = db.graph_writer().unwrap().clone();
-        let deny: norn::deny::SharedDeny = Arc::new(std::sync::RwLock::new(Arc::new(
-            DenyList::load(b, &home, &config),
-        )));
+        let deny = norn::deny::SharedDeny::new(DenyList::load(b, &home, &config));
         let coord = Coord::new(db.clone(), Arc::new(Quiet)).with_graph(GraphStore {
             writer,
             pool: urdr::graph::ReadPool::open(&file, 2),
@@ -187,7 +185,7 @@ impl Race {
     /// What `privacy::tick` does on a change: the list reloaded, in force at once, then applied.
     async fn reload(&self, b: &saman::Blocking) -> norn::privacy::PrivacyReport {
         let list = Arc::new(DenyList::load(b, &self.home, &self.config));
-        *self.deny.write().unwrap() = list.clone();
+        self.deny.set(list.clone());
         norn::privacy::apply(&self.writer(), list).await.unwrap()
     }
 

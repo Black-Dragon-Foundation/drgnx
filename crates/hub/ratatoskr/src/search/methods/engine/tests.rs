@@ -65,19 +65,21 @@ pub(in crate::search::methods) async fn rig(dir: &Path) -> (Arc<Front>, urdr::St
         .await
         .unwrap();
     let home = dir.join("home");
-    let at = home.clone();
-    crate::clock::blocking(move |b| eitri::fs::create_dir_all(b, &at).unwrap())
-        .await
-        .unwrap();
     let env = Env::new(
         &[(stig::HOME_VAR, home.to_str().unwrap())],
         rustix::process::geteuid().as_raw(),
     );
+    let (at, config) = (home.clone(), paths::config_dir(&env));
+    let deny = crate::clock::blocking(move |b| {
+        eitri::fs::create_dir_all(b, &at).unwrap();
+        norn::deny::SharedDeny::load(b, &at, &config)
+    })
+    .await
+    .unwrap();
     front.search.bind(&front);
     front.search.configure(
         &env,
-        home.clone(),
-        paths::config_dir(&env),
+        deny,
         kept,
         Arc::new(hrafn::chunk::Parsers::text_only()),
         urdr::disk::Disks::default(),

@@ -399,6 +399,29 @@ fn held_keys_survive_collect() {
     })
 }
 
+/// Pattern D. What a holder forgets goes at once with its vector, with no collection; a key that another holder has keeps
+/// its vector, until that one forgets it too.
+#[test]
+fn a_forgotten_key_loses_its_vector_unless_another_holder_has_it() {
+    saman::block_on_current(async {
+        let (dir, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let c = writer_on(dir.path()).await;
+        four(&c).await;
+        for (who, keys) in [("s1", [key(1), key(2)]), ("s2", [key(2), key(3)])] {
+            c.hold(who, root.path(), KeyKind::Chunk, &keys, &[], 1000)
+                .await
+                .unwrap();
+        }
+        let gone = c.forget("s1", KeyKind::Chunk, &[key(1), key(2)]).await;
+        assert_eq!(gone.unwrap(), 1);
+        assert_eq!(kept(&c).await, [false, true, true, true]);
+        assert!(c.held("s1", KeyKind::Chunk).await.unwrap().is_empty());
+        let gone = c.forget("s2", KeyKind::Chunk, &[key(2)]).await;
+        assert_eq!(gone.unwrap(), 1);
+        assert_eq!(kept(&c).await, [false, false, true, true]);
+    })
+}
+
 /// Pattern D (Task 13, MP-7). Of the keys nobody holds the most recently used stay, up to the cap in bytes; a key a
 /// holder just let go counts as just used. The default cap is twice the held bytes, and at least 1 GiB.
 #[test]

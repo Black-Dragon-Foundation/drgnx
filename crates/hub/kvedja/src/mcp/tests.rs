@@ -710,3 +710,94 @@ fn symbols_path_names_a_folder_or_a_glob() {
         assert_eq!(params["path"], json!(want), "{path}: {params}");
     }
 }
+
+/// An answer's notice for the user is the last line of what the agent reads, for every tool that shows files.
+#[test]
+fn a_notice_for_the_user_is_in_the_text_of_every_tool_that_shows_files() {
+    let fresh = json!({"files_pending": 0, "view": view()});
+    let cases = [
+        (
+            "symbols",
+            "search/symbols",
+            json!({"name": "x"}),
+            json!({"matched": "exact", "symbols": [], "fresh": fresh}),
+        ),
+        (
+            "outline",
+            "search/outline",
+            json!({"path": "a.rs"}),
+            json!({"path": "a.rs", "lang": "rust", "entries": [], "fresh": fresh}),
+        ),
+        (
+            "repo_map",
+            "search/map",
+            json!({}),
+            json!({"text": "", "files": [], "tokens": 0, "files_total": 0, "fresh": fresh}),
+        ),
+        (
+            "find_usages",
+            "search/usages",
+            json!({"name": "x"}),
+            json!({"defined": [], "usages": [], "fresh": fresh}),
+        ),
+        (
+            "commits",
+            "search/commits",
+            json!({"query": "x"}),
+            json!({"commits": [], "history": {"commits": 0, "missing": 0}}),
+        ),
+        (
+            "commit",
+            "search/commit",
+            json!({"sha": "abcd"}),
+            json!({"sha": "abcd", "subject": "", "body": "", "author": "", "time": 0, "merge": false,
+                   "cut": false, "files": [], "hunks": []}),
+        ),
+        (
+            "why",
+            "search/why",
+            json!({"path": "a.rs"}),
+            json!({"verdict": "index", "layer": "builtin", "list": "default"}),
+        ),
+        (
+            "symbol_at",
+            "search/symbol-at",
+            json!({"file": "a.rs", "line": 1}),
+            json!({}),
+        ),
+        (
+            "files",
+            "search/files",
+            json!({"query": "x"}),
+            json!({"files": []}),
+        ),
+        (
+            "read",
+            "search/read",
+            json!({"path": "a.rs"}),
+            json!({"text": "1: x"}),
+        ),
+    ];
+    for (tool, method, args, mut answer) in cases {
+        answer["notice"] = json!("the list has a problem");
+        let b = Rec::new(vec![(method, answer)]);
+        let t = text(run_code(&b, tool, args, false, None));
+        assert_eq!(
+            t.lines().last(),
+            Some("notice for the user: the list has a problem"),
+            "{tool}: {t}"
+        );
+    }
+    let q: w::QueryAnswer = serde_json::from_value(json!({
+        "hits": [],
+        "lag": {"chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0, "built_from": ""},
+        "lag_line": "", "view": view(), "epoch": 0, "complete": true, "exact": [], "moved": [],
+        "notices": [{"kind": "deny-list", "detail": "the list has a problem"}],
+    }))
+    .unwrap();
+    assert!(
+        super::render(&q).ends_with("notice for the user: the list has a problem\n"),
+        "{}",
+        super::render(&q)
+    );
+}

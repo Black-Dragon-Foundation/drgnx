@@ -24,6 +24,19 @@ fn started(
     env: Vec<(String, String)>,
     set: impl FnOnce(&mut Calls),
 ) -> Ended {
+    let job = (super::super::tests_spec(), Some("img"));
+    started_as(b, job, tree, ask, env, set)
+}
+
+/// [`started`] for a job of SPEC whose `start` names IMAGE.
+fn started_as(
+    b: &saman::Blocking,
+    (spec, image): (forseti::JobSpec, Option<&str>),
+    tree: bool,
+    ask: Option<(Vec<String>, Option<OutputSpec>)>,
+    env: Vec<(String, String)>,
+    set: impl FnOnce(&mut Calls),
+) -> Ended {
     let d = tempfile::tempdir().unwrap();
     let (mut s, out, calls, _) = serve(b, d.path());
     set(&mut saman::lock(&calls));
@@ -34,7 +47,7 @@ fn started(
     s.handle(b, hello);
     let job = Frame::Job {
         r: jr(),
-        spec: Box::new(super::super::tests_spec()),
+        spec: Box::new(spec),
         priority: forseti::Priority::P3,
         expected: None,
         input_key: String::new(),
@@ -55,7 +68,7 @@ fn started(
     }
     let start = Frame::Start {
         r: jr(),
-        image: Some("img".into()),
+        image: image.map(String::from),
         env,
         net_hosts: vec![],
         net: vec![],
@@ -169,6 +182,52 @@ fn a_variable_in_the_start_frame_is_refused_by_name() {
             assert!(!e.log.contains("SECRETISH"), "the value is in the log");
         }
         assert_eq!(started(b, true, None, vec![], |_| {}).launched, 1);
+    })
+    .unwrap();
+}
+
+/// [D] (the fixture rows on a real runner: a stage ran in another image than its key's, and its pass was recorded) The
+/// runner starts a job in no other image than the one its key names: `infra: setup` with both, before the listing and the
+/// launch. The right image, a job whose image is an artifact (its ID and label decide) and a job with no toolchain start.
+#[test]
+fn a_start_in_another_image_than_the_keys_is_refused() {
+    saman::entry(|b| {
+        let key = format!("sha256:{}", "a".repeat(64));
+        let (own, other) = (
+            format!("registry.example/own:1@{key}"),
+            format!("registry.example/other@sha256:{}", "b".repeat(64)),
+        );
+        let mut spec = super::super::tests_spec();
+        spec.derived.toolchain = Some(key.clone());
+        let run = |spec: &forseti::JobSpec, image: &str, ask| {
+            started_as(b, (spec.clone(), Some(image)), true, ask, vec![], |c| {
+                c.units = Some("a crates/a\n".into());
+            })
+        };
+        for image in [other.as_str(), "registry.example/own:1"] {
+            let e = run(&spec, image, list());
+            assert!(is_setup(&e), "{image}: {:?} {:?}", e.result, e.frames);
+            assert!(e.log.contains(image) && e.log.contains(&key), "{}", e.log);
+            assert!(
+                !e.frames.iter().any(|f| matches!(f, Frame::Units { .. })),
+                "its units were listed in {image}"
+            );
+        }
+        assert_eq!(run(&spec, &own, None).launched, 1);
+        let mut by_id = spec.clone();
+        by_id.artifacts = vec![forseti::ArtifactUse {
+            name: "ci".into(),
+            kind: "image".into(),
+            use_: "image".into(),
+            at: None,
+            key: forseti::ArtifactKey("a".repeat(64)),
+            route: None,
+            build: None,
+        }]
+        .into();
+        assert_eq!(run(&by_id, &other, None).launched, 1, "an image artifact");
+        spec.derived.toolchain = None;
+        assert_eq!(run(&spec, &other, None).launched, 1, "no toolchain");
     })
     .unwrap();
 }

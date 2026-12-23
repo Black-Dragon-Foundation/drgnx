@@ -2053,6 +2053,13 @@ the pack are in the job's spec, and there a name that starts with `DRGNX_` is re
 attempt whose `start` frame has an `env` ends as `infra: setup`, and its log has the name but not the value. The fake
 platform asks `ownvar::carried` too, so a unit test finds what the real platform refuses.
 
+**The image of a start.** `JobSpec::image_digest` is the one rule for the image that a job's key names; the hub picks the
+image of the `start` by it (`Placement::image_of`), and `launch::other_image` refuses a `start` in another one
+(`infra: setup`, before the listing and the launch, on each platform). It gives none for a job whose image is an artifact
+(the ID and the label decide), for a host stage, for an image build and for a job with no toolchain. Before it makes a
+container, `LinuxPlatform` asks `podman image exists` for such an image (`image_here`): the containers run `--pull=never`,
+and podman's own failure would read as the job's.
+
 ### The units round trip
 
 **A listing that fails.** `serve::listing` reads how the units command ended. Its own exit code, or a list that names no

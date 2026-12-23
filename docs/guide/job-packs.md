@@ -198,6 +198,29 @@ podman (this machine's own list says whether it has): with none it ends at once 
 session's, a sealed, a keyed or a progress-watched job and your servers run on this machine outside a runner; they never
 go to another.
 
+## The image of a stage
+
+A stage runs in the image that its key names, and so does the build of an artifact:
+
+- `toolchain = NAME` where NAME is an image by digest (`image = "REPO@sha256:HEX"`): the stage runs in that image. The
+  digest must be on the project's `image` list: `ratatoskr jobs allow PROJECT image sha256:HEX`. Until then the stage
+  waits, `jobs why` names the command, and `jobs check` ends with exit 1 and "waits for you". The entry is per project and
+  per digest, so a stage with a new image waits again.
+- `toolchain = NAME` where NAME is an `image` artifact: the stage runs in the image that the runner built or copied. Its
+  own list entry is for its base image only.
+- No toolchain: the stage runs in the runners' own image, the setting `runners.image`. That image needs no list entry. Name
+  it by digest: the digest is then in the stage's key, and a new image makes the stage run again. With only a tag, drgnx
+  does not know which image ran, so the stage runs, records no pass, and the check says why; `jobs green` does not find
+  such a stage green.
+
+An artifact may name another toolchain than the stage that uses it; its build then runs in its own image. A runner refuses a
+start in another image than the one the job's key names (`infra: setup`, with both names).
+
+**A runner pulls no image for a stage.** When the runner does not have it, the stage ends `infra: setup`, never as a test
+failure, and records nothing. The text names the image, the runner and the two ways to get it there: run `podman pull
+REPO@sha256:HEX` on that machine as the runner's user, or make the toolchain an `image` artifact whose Containerfile begins
+with `FROM REPO@sha256:HEX` (the runner gets the base of an image build itself).
+
 ## Stages on the host
 
 A stage with `host = true` runs on the runner's machine with no container (a benchmark that needs the real hardware).

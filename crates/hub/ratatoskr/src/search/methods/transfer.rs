@@ -28,6 +28,14 @@ impl Hub {
             ));
         }
         let root = PathBuf::from(p.root.as_str());
+        let list = self.deny()?;
+        if list.bypassed().is_some() {
+            return Err(error(
+                ErrorCode::NotAllowed,
+                "no pack is written while you bypass a problem of the deny-list: it can hold a file that you keep out",
+                None,
+            ));
+        }
         let (project, of) = self.view_of(front, &root, false).await?;
         let scope = if all {
             hrafn::ExportScope::AllTrees
@@ -68,6 +76,15 @@ impl Hub {
         )
         .await
         .map_err(pack_error)?;
+        if !Arc::ptr_eq(&list, &self.deny()?) {
+            // the pack may hold vectors of a file that is denied now: it goes, and the door asks for another one
+            let pack = done.path.clone();
+            clock::blocking(move |b| eitri::fs::remove_file(b, pack))
+                .await
+                .map_err(internal)?
+                .map_err(internal)?;
+            return Err(internal("the deny-list changed while the pack was written"));
+        }
         let mut path = done.path.clone();
         if given.is_none() {
             let to = write_to.with_file_name(format!("{}.vpack", &done.sha256[..16]));

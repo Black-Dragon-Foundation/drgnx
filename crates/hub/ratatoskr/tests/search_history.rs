@@ -12,6 +12,7 @@
 
 use hrafn::{KeyKind, QuantRow};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
+use norn::deny::SharedDeny;
 use ratatoskr::search::caches::Caches;
 /// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
 /// any test holds it (the hub holds its own, [`Caches::new`]).
@@ -1051,8 +1052,7 @@ async fn project_judged(
         root,
         caches: Caches::shared(state),
         state: state.to_path_buf(),
-        home: home.to_path_buf(),
-        config_dir: home.join(".config/drgnx"),
+        deny: SharedDeny::load(b, home, &home.join(".config/drgnx")),
         parsers: ratatoskr::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),

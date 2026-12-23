@@ -94,6 +94,7 @@ impl LinuxPlatform {
                         "a runner job is a container job: it needs an image",
                     ));
                 };
+                super::image_here(b, Path::new("podman"), &meta.spec, &image, &self.name)?;
                 let caps = super::job_caps(req.guard_mib, image, req.pins.clone());
                 // the command writes its tree as the stage does (`cargo metadata` may make a lock): its own layer
                 let units_layer = crate::linux::overlay::make(b, dir, "units")?;

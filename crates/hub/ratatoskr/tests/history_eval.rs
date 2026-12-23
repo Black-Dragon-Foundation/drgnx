@@ -10,6 +10,7 @@
 //! message and hunk of the history: the long part), and a later run embeds only the commits added since.
 
 use hrafn::eval::history::{HISTORY_FLOOR, HISTORY_K, passes, read_history, score};
+use norn::deny::SharedDeny;
 use ratatoskr::search::EMBED_TEXT_VERSION;
 use ratatoskr::search::engine::{EngineSpec, LocalEngine, SelfCheck};
 use ratatoskr::search::history::CommitsQuery;
@@ -77,8 +78,7 @@ fn history_questions_recall_at_5() {
                 root: eitri::fs::canonicalize_async(&repo).await.unwrap(),
                 caches: ratatoskr::search::caches::Caches::new(&state),
                 state,
-                home: home.path().to_path_buf(),
-                config_dir: home.path().join(".config/drgnx"),
+                deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
                 parsers: ratatoskr::parse_worker::test_parsers(b),
                 config: hrafn::Config::default(),
                 embedders: Vec::new(),

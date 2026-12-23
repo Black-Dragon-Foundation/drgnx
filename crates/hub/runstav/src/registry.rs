@@ -506,6 +506,7 @@ mod tests {
                 "search/packs-reload",
                 "search/pause",
                 "search/extra-gpus",
+                "search/bypass-deny",
                 "search/resume",
                 "search/stop",
             ]);

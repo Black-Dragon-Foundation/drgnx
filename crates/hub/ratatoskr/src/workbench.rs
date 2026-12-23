@@ -79,14 +79,21 @@ pub async fn hook_session(
     Ok(HookSessionAnswer { key: Some(key.0) })
 }
 
-/// `search/read`: lines, a symbol or a handle, as the agent's seen ledger says they are to be told.
+/// `search/read`: lines, a symbol or a handle, as the agent's seen ledger says they are to be told. A file on the
+/// deny-list is refused, for every caller.
 pub async fn read(f: &Front, p: ReadParams) -> Result<ReadAnswer, Error> {
     let root = PathBuf::from(p.root.as_str());
     let fresh = p.fresh.unwrap_or(false);
     let (target, limit) = target_of(f, &p).await?;
     let file = file_text(&root, &target.path)
         .await
-        .map_err(|e| invalid("path", e))?;
+        .map_err(|e| invalid("path", e));
+    // after the read, so the list that decides is the one in force when the text is there
+    let notice = f
+        .search
+        .refuse_denied(root.join(&target.path), "path")
+        .await?;
+    let file = file?;
     let max_calls = f.settings.workbench_seen_max_calls();
     let text = match p.session {
         // an agent with a ledger: judged, answered and recorded in one transaction
@@ -115,7 +122,7 @@ pub async fn read(f: &Front, p: ReadParams) -> Result<ReadAnswer, Error> {
                 hefill::read::Failure::Store(e) => internal(e),
             })?,
     };
-    Ok(ReadAnswer { text })
+    Ok(ReadAnswer { text, notice })
 }
 
 /// The lines a read of P is about, and the most it answers when P names no lines and no symbol.
@@ -140,7 +147,7 @@ async fn target_of(
     if let Some(name) = &p.symbol {
         let found = f
             .search
-            .symbols(
+            .definitions(
                 f,
                 SymbolsParams {
                     root: p.root.clone(),

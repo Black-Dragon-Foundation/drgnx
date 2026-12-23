@@ -11,6 +11,7 @@
 use crate::search_prefer::{Server, gate, tei, tei_chain};
 use hrafn::{CodeStore, KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
+use norn::deny::SharedDeny;
 use ratatoskr::embed::is_loopback;
 use ratatoskr::search::caches::Caches;
 /// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
@@ -614,8 +615,7 @@ async fn project_judged(
         root,
         caches: Caches::shared(state.path()),
         state: state.path().to_path_buf(),
-        home: home.path().to_path_buf(),
-        config_dir: home.path().join(".config/drgnx"),
+        deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
         parsers: ratatoskr::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),

@@ -576,8 +576,8 @@ impl Queue {
             });
         }
         for j in &live {
-            if let Some(img) = &j.place.image {
-                f.uses.push((j.id.clone(), Kind::Image, img.clone()));
+            if let Some(img) = j.place.image_of(&j.spec) {
+                f.uses.push((j.id.clone(), Kind::Image, img.to_string()));
             }
             // what a job that started uses: its caches and artifacts, and the output folders it holds
             if !j.phase.queued() {

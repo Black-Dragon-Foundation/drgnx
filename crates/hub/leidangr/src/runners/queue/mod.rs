@@ -249,6 +249,9 @@ pub struct Placement {
     pub cell_unasked: bool,
     /// The image a runner runs a command job in (`runners.image`), or a container job's own.
     pub image: Option<String>,
+    /// The reference (`NAME@sha256:…`) of each digest toolchain of a stage and its artifacts' builds, by its digest: the
+    /// job's spec keeps the digest only ([`Placement::image_of`]).
+    pub images: BTreeMap<String, String>,
     /// The project's weight in fairness (`runners.weight`).
     pub weight: f64,
     /// The project's visibility (`runners.project-visibility`): with the commit on the origin, what makes a job
@@ -363,6 +366,7 @@ impl Default for Placement {
             machines_cell: true,
             cell_unasked: false,
             image: None,
+            images: BTreeMap::new(),
             weight: 1.0,
             visibility: sync::Visibility::Private,
             shared_overlay: false,

@@ -382,6 +382,8 @@ uses = [
   { artifact = "test-models", use = "ro" },
   { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
+# a red run records the units that passed: `nextest.sh` runs every test after a failure (`--no-fail-fast`)
+keep-going = true
 # the program is a script (test/jobs/nextest.sh): the build step makes an archive with the cargo flags before `--` (they
 # stay in the stage's words: a scratch follower has the flags of its producer), the run step runs it; `{rows}` reaches
 # the run step only
