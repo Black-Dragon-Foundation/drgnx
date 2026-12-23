@@ -270,3 +270,28 @@ fn a_frozen_job_with_output_keys_is_refused() {
     })
     .unwrap();
 }
+
+/// [D] A traced job that an older hub froze is refused with the reason: recorded keys are off until after v1. Its command
+/// does not run, so nothing is recorded.
+#[test]
+fn a_frozen_traced_job_is_refused() {
+    saman::entry(|b| {
+        let mut spec = super::super::tests_spec();
+        spec.derived.trace = Some(Default::default());
+        let e = started_as(b, (spec, Some("img")), true, None, vec![], |_| {});
+        assert_eq!(e.launched, 0);
+        let verdict = e.result.map(|r| r.verdict);
+        assert_eq!(
+            verdict,
+            Some(Verdict::Infra("pack".into())),
+            "{:?}",
+            e.frames
+        );
+        assert!(
+            e.log.contains("recorded keys are off until after v1"),
+            "{}",
+            e.log
+        );
+    })
+    .unwrap();
+}
