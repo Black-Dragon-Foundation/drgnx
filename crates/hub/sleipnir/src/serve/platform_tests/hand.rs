@@ -145,3 +145,127 @@ fn a_deferred_call_keeps_its_attempts_frames_waiting() {
     })
     .unwrap();
 }
+
+/// The hub's frames that open a session, and the offer of j1 admitted.
+fn admitted_j1(b: &saman::Blocking, h: &mut Hand<Out>) {
+    assert!(h.frame(
+        b,
+        Frame::Machine {
+            role: MachineRole::Dedicated,
+            sizing: Box::default(),
+        },
+    ));
+    assert!(h.frame(
+        b,
+        Frame::Hello {
+            version: PROTO_VERSION,
+            hub_id: "hubA".into(),
+        },
+    ));
+    run_all(b, h);
+    assert!(h.frame(b, offer_of(jr())));
+    run_all(b, h);
+}
+
+/// The phase of j1's record in its folder under D.
+fn phase_on_disk(b: &saman::Blocking, d: &Path) -> forseti::attempt::Phase {
+    let dir = crate::serve::attempts::dir(&d.join("root"), "j1", 1);
+    crate::serve::attempts::read_meta(b, &dir)
+        .unwrap()
+        .record
+        .phase
+}
+
+// [D] pure (a Mac row, c60): a stop reaches an admitted attempt while a call that brings its inputs is held (a fetch
+// of the bundle that does not come back). The attempt ends as cancelled at once and its record leaves `Admitted`; the
+// held call's late end asks the hub for nothing and leaves no part of a bundle, and no start runs
+#[test]
+fn a_stop_reaches_an_attempt_whose_sync_is_held() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, out, calls) = hand(b, d.path());
+        admitted_j1(b, &mut h);
+        assert!(h.frame(
+            b,
+            Frame::SyncHave {
+                r: jr(),
+                repo: "r1".into(),
+                input_key: String::new(),
+                commit: "0".repeat(40),
+                tree: String::new(),
+                manifest: vec![],
+            },
+        ));
+        run_all(b, &mut h);
+        out.take();
+        // the first chunk of two
+        assert!(h.frame(
+            b,
+            Frame::Bundle {
+                r: jr(),
+                id: "b1".into(),
+                offset: 0,
+                total: 8,
+                sha256: Some(crate::proto::Sha256([7; 32])),
+                bytes: vec![1, 2, 3, 4],
+            },
+        ));
+        let held = holding(&h, ("j1", 1)).expect("the chunk is taken by a call");
+        let admitted = phase_on_disk(b, d.path());
+        assert!(h.frame(b, Frame::Cancel { r: jr() }));
+        // every call but the held one runs, as its classes would
+        for _ in 0..64 {
+            assert!(h.tick(b));
+            let Some(c) = h.pending_calls().into_iter().find(|c| c.id != held.id) else {
+                break;
+            };
+            assert!(h.run_call(b, c.id));
+        }
+        let frames = out.take();
+        let ended = frames.iter().find_map(|f| match f {
+            Frame::Finished { result, .. } => Some(result.clone()),
+            _ => None,
+        });
+        let ended = ended.unwrap_or_else(|| panic!("no end while its sync is held: {frames:?}"));
+        assert_eq!(ended["verdict"], "Cancelled", "{ended}");
+        assert_ne!(phase_on_disk(b, d.path()), admitted);
+        // the held call comes back after all
+        assert!(h.run_call(b, held.id));
+        run_all(b, &mut h);
+        let frames = out.take();
+        assert!(
+            !frames.iter().any(|f| matches!(f, Frame::SyncNeed { .. })),
+            "{frames:?}"
+        );
+        let parts: Vec<_> = eitri::fs::read_dir(b, d.path().join("root/bundles"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert!(parts.is_empty(), "{parts:?}");
+        assert!(h.frame(b, start_of(jr())));
+        run_all(b, &mut h);
+        assert!(saman::lock(&calls).launched.is_empty());
+        h.end(b);
+    })
+    .unwrap();
+}
+
+// [D] pure (c60): a stop that comes while the start is in its call waits for it, then ends the started job
+#[test]
+fn a_stop_during_the_start_ends_the_started_job() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, _out, calls) = hand(b, d.path());
+        admitted_j1(b, &mut h);
+        assert!(h.frame(b, start_of(jr())));
+        holding(&h, ("j1", 1)).expect("the start runs as a call");
+        assert!(h.frame(b, Frame::Cancel { r: jr() }));
+        assert!(saman::lock(&calls).killed.is_empty());
+        run_all(b, &mut h);
+        assert_eq!(saman::lock(&calls).launched.len(), 1);
+        assert_eq!(saman::lock(&calls).killed, vec!["j1_1".to_string()]);
+        h.end(b);
+    })
+    .unwrap();
+}

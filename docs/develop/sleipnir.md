@@ -211,8 +211,10 @@ first SIGKILLs the runner user's processes whose marker names this hub and an at
 **Machine-wide pressure** (`darwin::pressure`): a Mac has no PSI, so `DarwinPlatform::pressure` answers the
 kernel's own event instead (a `DISPATCH_SOURCE_TYPE_MEMORYPRESSURE` source, the level read once at start; no polling),
 and the controller's look takes it in place of PSI, as memory `some` of the system: *warn* is 3 %, *pressure* 6 % and
-*critical* 20 %, so the controller's targets hold, slow, shed and freeze on it as on Linux. Linux's platform answers
-none and keeps PSI (`the_platforms_pressure_event_holds_the_offers`).
+*critical* 20 %, so the controller's targets hold starts on it. A Mac can neither slow nor freeze a job, so *critical*
+has a rule of its own (`Signal::MemCritical`): each window it ends one job, the first of the rank and never a
+protected one, and it asks for no other until that job is gone and one full window more has passed. Linux's platform
+answers none and keeps PSI (`the_platforms_pressure_event_holds_the_offers`).
 
 ## The podman argv
 
@@ -2207,7 +2209,10 @@ after 45 s without a frame (the hub pings every 10 s, and so does `serve`). Noth
 connections the runner has its folder and, with linger, the attempts still running in their own units. It is blocking
 and threaded (`serve::frame_loop`): one thread reads frames, the main loop handles them and ticks after each event or at the nearest deadline no event can replace (`Serve::next_wait`: the ping, the link-lost bound, a held attempt's grace, a parked units plan; an idle runner wakes only for the ping), and one
 writer thread (`serve::outbox`) writes the loop's frames from a bounded queue (1024 frames, a start value). The loop never
-waits on the link: a full queue ends the link at once, and the attempts run on in their units. The fault names what
+waits on the link: a full queue ends the link at once, and the attempts run on in their units. A frame for an attempt
+that a blocking call holds waits for that call ("one call at a time per attempt", `serve::calls`); a `cancel` of an
+attempt that has not started does not wait for the calls that bring its inputs, so a fetch that does not come back
+cannot keep a stopped job. The fault names what
 filled the queue (frames by kind) and whether the writer was inside a write; it does not claim that the hub did not read
 (proof run 10j2: the hub's reader was current, and the logs of five builds filled the queue). The log pump is the one
 producer of many frames, so it keeps to a mark: while more than half the queue is held (`Backlog::above_mark`) it makes

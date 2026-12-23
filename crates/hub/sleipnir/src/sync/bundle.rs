@@ -130,6 +130,14 @@ impl Receiver {
         Ok(())
     }
 
+    /// Removes what was received, under the lock it was received with: nobody takes the rest.
+    pub fn discard(self, b: &saman::Blocking) -> Result<()> {
+        match eitri::fs::remove_file(b, &self.path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
     /// Checks the complete bundle's sha256 and fetches it into the mirror. The partial file is removed, unless the
     /// bundle is not complete yet.
     pub fn finish(self, b: &saman::Blocking) -> Result<()> {
