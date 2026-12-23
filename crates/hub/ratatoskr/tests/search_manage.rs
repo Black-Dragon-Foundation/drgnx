@@ -2134,7 +2134,7 @@ fn a_probe_that_fails_on_a_wake_keeps_index_now() {
         );
         // it answers again (an event: the sources are set)
         e.set_up(true);
-        p.set_sources(as_sources(&[e.clone()]), false);
+        p.set_sources(as_sources(std::slice::from_ref(&e)), false);
         until_kept(p, "on").await;
     });
 }
@@ -2277,7 +2277,7 @@ fn a_pause_and_a_stop_hold_an_index_now_that_waits_for_its_source() {
         assert_eq!(kept(p).await.as_deref(), Some("paused now"));
         let probes = e.probes();
         e.set_up(true);
-        p.set_sources(as_sources(&[e.clone()]), false);
+        p.set_sources(as_sources(std::slice::from_ref(&e)), false);
         for _ in 0..100 {
             tokio::task::yield_now().await;
         }
