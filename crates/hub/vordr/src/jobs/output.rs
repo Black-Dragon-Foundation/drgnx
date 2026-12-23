@@ -63,6 +63,12 @@ impl JobPack {
                     e.name
                 ));
             }
+            if str_of_canon(&merged, "lane") == Some("timing") {
+                bad(
+                    "a timing stage has no `keys = \"output\"`: the view's cost is in its numbers"
+                        .into(),
+                );
+            }
             if merged.get("build").is_none() {
                 bad(format!(
                     "`{}` has `keys = \"output\"`: it needs a `build` command (phase A of the job, before the programs are hashed)",

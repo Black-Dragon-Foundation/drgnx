@@ -200,13 +200,16 @@ build-step = 'cargo test .*--no-run'
 # that is no test; `out`: a build script's output folder), from nextest's binary list. It keeps that list and cargo's
 # metadata in `$CARGO_TARGET_DIR/drgnx-view/` (`binaries.json`, `cargo-metadata.json`), which the stage's run step reads in
 # place of a build (`cargo nextest run --binaries-metadata ... --cargo-metadata ...`). A path is as the tool prints it: the
-# runner makes it relative to its output folder. `unit` is the package name that the `[units]` listing uses.
+# runner makes it relative to its output folder. `unit` is the package name that the `[units]` listing uses. The listing
+# must take the cargo flags of the stage's `build`, else it builds, and lists, other programs: the stage gives them as
+# `env = { UNIT_KEYS_CARGO_FLAGS = "--locked --features X" }`.
 [unit-keys]
+lists = "{out:target}/drgnx-view"
 executables = ["sh", "-c", '''
 set -eu
 d="${CARGO_TARGET_DIR:-target}/drgnx-view"
 mkdir -p "$d"
-cargo nextest list --workspace --all-targets --list-type binaries-only --message-format json > "$d/binaries.json"
+cargo nextest list --workspace ${UNIT_KEYS_CARGO_FLAGS:-} --list-type binaries-only --message-format json > "$d/binaries.json"
 cargo metadata --format-version 1 > "$d/cargo-metadata.json"
 jq -r "$0" "$d/binaries.json"
 ''', '''
@@ -217,9 +220,8 @@ def pkg: . as $id
     else ($id | split(" ")[0]) end;
 .["rust-build-meta"] as $m
 | $m["target-directory"] as $t
-| ($m["base-output-directories"][0] // "debug") as $b
 | (.["rust-binaries"] | to_entries[] | .value | "\(.["package-id"] | pkg)\ttest\t\(.["binary-path"])"),
-  ($m["non-test-binaries"] | to_entries[] | (.key | pkg) as $u | .value[] | "\($u)\tbin\t\($t)/\($b)/\(.path)"),
+  ($m["non-test-binaries"] | to_entries[] | (.key | pkg) as $u | .value[] | "\($u)\tbin\t\($t)/\(.path)"),
   ($m["build-script-out-dirs"] | to_entries[] | "\(.key | pkg)\tout\t\($t)/\(.value)")
 ''']
 # the tree files that steer every test of the stage; `.cargo/config.toml` is here because its `[env]` table sets the

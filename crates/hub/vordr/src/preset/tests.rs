@@ -669,6 +669,25 @@ fn the_cargo_preset_has_unit_keys() {
         "{:?}",
         keys.executables
     );
+    // nextest gives a `bin` path from the target folder, with the profile's folder in it, as it gives an `out` path
+    let filter = keys.executables.last().expect("the jq filter");
+    assert!(
+        filter.contains(r#"\tbin\t\($t)/\(.path)""#),
+        "a `bin` path has the profile's folder twice: {filter}"
+    );
+    // the listing takes the flags of the stage's build
+    assert!(
+        keys.executables
+            .iter()
+            .any(|w| w.contains("${UNIT_KEYS_CARGO_FLAGS:-}"))
+    );
+    // the lists that the command writes: the runner removes them before each build
+    assert_eq!(keys.lists.as_deref(), Some("{out:target}/drgnx-view"));
+    assert!(
+        keys.executables
+            .iter()
+            .any(|w| w.contains("d=\"${CARGO_TARGET_DIR:-target}/drgnx-view\""))
+    );
     for f in [
         ".config/nextest.toml",
         ".cargo/config.toml",
@@ -704,7 +723,19 @@ fn a_unit_keys_table_needs_its_keys() {
             "view-hook = { other = 1 }",
         ),
         format!("{good}extra = 1\n"),
+        // the runner removes `lists`: only a path below an output
+        format!("{good}lists = \"src/x\"\n"),
+        format!("{good}lists = \"{{out:t}}\"\n"),
+        format!("{good}lists = \"{{out:t}}/\"\n"),
+        format!("{good}lists = \"{{out:t}}/a/../..\"\n"),
+        format!("{good}lists = [\"{{out:t}}/a\"]\n"),
     ] {
         assert!(parse(&table(&bad), "p.toml", "p").is_err(), "{bad}");
     }
+    let lists = format!("{good}lists = \"{{out:t}}/a/b\"\n");
+    let ok = parse(&table(&lists), "p.toml", "p").expect("a path below an output");
+    assert_eq!(
+        ok.unit_keys.expect("the table").lists.as_deref(),
+        Some("{out:t}/a/b")
+    );
 }

@@ -1049,6 +1049,69 @@ fn pool_writes_run_off_the_event_thread() {
     .unwrap();
 }
 
+/// [D] A unit of the view table that the wrapper never started ran with no view: it is a view failure, so it gets no record.
+/// A unit with one seen program is none (the tool's own filter left the other out). The result says that it had views.
+#[test]
+fn a_unit_that_the_view_program_never_started_is_a_view_failure() {
+    use crate::viewtable::{MountClasses, SEEN_FOLDER, TABLE_FOLDER, entry_name, write_table};
+    use forseti::unitkey::{ProgramKind, UnitView};
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let classes = MountClasses {
+            tree: "/work".into(),
+            out_root: "/out".into(),
+            git: vec![],
+            hidden: vec![],
+            scratch: vec![],
+            skip_args: vec![],
+        };
+        let program = |unit: &str, path: &str| crate::proto::ProgramDigest {
+            unit: unit.into(),
+            kind: ProgramKind::Test,
+            path: path.into(),
+            sha256: "ab".repeat(32),
+        };
+        let view = |unit: &str| UnitView {
+            unit: unit.into(),
+            ..UnitView::default()
+        };
+        write_table(
+            b,
+            &d.path().join(TABLE_FOLDER),
+            &classes,
+            &[view("a"), view("b")],
+            &[
+                program("a", "a-1"),
+                program("a", "a-2"),
+                program("b", "b-1"),
+            ],
+        )
+        .unwrap();
+        let seen = d.path().join(SEEN_FOLDER);
+        eitri::fs::create_dir_all(b, &seen).unwrap();
+        let start = |exe: &str| {
+            eitri::replace_file(b, &seen.join(entry_name(Path::new(exe))), b"{}").unwrap();
+        };
+        let result = || {
+            let mut result = serde_json::json!({ "rows": [] });
+            super::pump::add_view_failures(b, d.path(), &mut result);
+            result
+        };
+        start("/out/a-1");
+        assert_eq!(
+            result(),
+            serde_json::json!({ "rows": [], "views": true, "view_failures": [{
+                "unit": "b",
+                "step": "start",
+                "error": "no program of the unit was started through the view program",
+            }] })
+        );
+        start("/out/b-1");
+        assert_eq!(result(), serde_json::json!({ "rows": [], "views": true }));
+    })
+    .unwrap();
+}
+
 /// [D] (unit keys, batch 7) The views that the wrapper could not make in an attempt reach its result as `view_failures`,
 /// by unit; a file that is no record is left out; an attempt with no failures has none.
 #[test]

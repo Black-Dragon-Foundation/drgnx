@@ -390,20 +390,30 @@ pub fn output_spec(
         return None;
     }
     let keys = preset.and_then(|p| p.unit_keys.as_ref())?;
-    let build = match canon.get("build") {
-        Some(Canon::List(l)) => l
-            .iter()
-            .filter_map(|x| match x {
-                Canon::Str(s) => Some(s.clone()),
-                _ => None,
-            })
-            .collect(),
-        _ => vec![],
+    let argv = |key: &str| -> Vec<String> {
+        match canon.get(key) {
+            Some(Canon::List(l)) => l
+                .iter()
+                .filter_map(|x| match x {
+                    Canon::Str(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect(),
+            _ => vec![],
+        }
+    };
+    // the pack reader puts the fetch's `prepare` before the stage's `run`; each command of the build phase has a container
+    // of its own, so it goes before those too
+    let prepared = |command: Vec<String>| -> Vec<String> {
+        let mut all = argv(vordr::PREPARE);
+        all.extend(command);
+        all
     };
     let vordr::preset::ViewHook::Env(by_arch) = &keys.view_hook;
     Some(sleipnir::proto::OutputSpec {
-        build,
-        executables: keys.executables.clone(),
+        build: prepared(argv("build")),
+        executables: prepared(keys.executables.clone()),
+        lists: keys.lists.clone(),
         view_hook_env: by_arch.get(arch).cloned(),
         view_skip_args: keys.view_skip_args.clone(),
     })
@@ -485,34 +495,6 @@ pub fn output_cfg(
         extra,
         git: list("view-git"),
     }))
-}
-
-/// The programs of a build as the preset's `executables` command printed them: `UNIT<TAB>KIND<TAB>PATH` a line (KIND
-/// `test`, `bin` or `out`). A line that does not read refuses the whole listing, so no unit is keyed from half of it.
-pub fn read_programs(
-    text: &str,
-) -> Result<Vec<(String, forseti::unitkey::ProgramKind, String)>, forseti::unitkey::Unkeyed> {
-    use forseti::unitkey::{ProgramKind, Unkeyed};
-    let mut out = vec![];
-    for line in text.lines().filter(|l| !l.is_empty()) {
-        let bad = || Unkeyed::ProgramsUnknown(line.to_string());
-        let mut f = line.split('\t');
-        let (Some(unit), Some(kind), Some(path), None) = (f.next(), f.next(), f.next(), f.next())
-        else {
-            return Err(bad());
-        };
-        let kind = match kind {
-            "test" => ProgramKind::Test,
-            "bin" => ProgramKind::Bin,
-            "out" => ProgramKind::Out,
-            _ => return Err(bad()),
-        };
-        if unit.is_empty() || path.is_empty() {
-            return Err(bad());
-        }
-        out.push((unit.to_string(), kind, path.to_string()));
-    }
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -1212,46 +1194,28 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
         load(text, "jobs.toml").unwrap().resolve("s").unwrap()
     }
 
-    // [D] pure: the listing of a build is a line each: unit, kind and path; a bad line refuses the whole listing
+    // [D] pure: what the runner is told of the build phase: the lists that the preset's command writes, and the fetch's
+    // `prepare` before the build and before the listing (each runs in a container of its own, as the run does)
     #[test]
-    fn the_executables_lines_parse() {
-        use forseti::unitkey::{ProgramKind, Unkeyed};
-        let text = "a\ttest\t/outputs/target/debug/deps/a-1\n\nb\tbin\t/outputs/target/debug/b\n\
-                    b\tout\t/outputs/target/debug/build/b-2/out\n";
-        assert_eq!(
-            read_programs(text).unwrap(),
-            [
-                (
-                    "a".into(),
-                    ProgramKind::Test,
-                    "/outputs/target/debug/deps/a-1".into()
-                ),
-                (
-                    "b".into(),
-                    ProgramKind::Bin,
-                    "/outputs/target/debug/b".into()
-                ),
-                (
-                    "b".into(),
-                    ProgramKind::Out,
-                    "/outputs/target/debug/build/b-2/out".into()
-                ),
-            ]
-        );
-        assert_eq!(read_programs("").unwrap(), []);
-        for bad in [
-            "a\ttest",
-            "a\tweird\t/p",
-            "\ttest\t/p",
-            "a\ttest\t",
-            "a test /p",
-        ] {
-            let text = format!("a\ttest\t/ok\n{bad}\n");
-            assert_eq!(
-                read_programs(&text),
-                Err(Unkeyed::ProgramsUnknown(bad.to_string())),
-                "{bad:?}"
-            );
-        }
+    fn the_output_spec_has_the_lists_and_prepares_each_command() {
+        let preset = vordr::preset::builtin("cargo");
+        let canon = pack_of(&output_pack("keys = \"output\"\nbuild = [\"make\"]"));
+        let spec = output_spec(&canon, preset.as_ref(), "x86_64").unwrap();
+        assert_eq!(spec.lists.as_deref(), Some("{out:target}/drgnx-view"));
+        assert_eq!(spec.build, ["make"]);
+        let plain = spec.executables;
+        let Canon::Plist(mut kv) = canon else {
+            panic!("a stage is a table");
+        };
+        let prepare = ["sh", "-c", "fetch && exec \"$@\"", "sh"];
+        kv.push((
+            "prepare".into(),
+            Canon::List(prepare.map(|w| Canon::Str(w.into())).to_vec()),
+        ));
+        let spec = output_spec(&Canon::Plist(kv), preset.as_ref(), "x86_64").unwrap();
+        assert_eq!(spec.build[..4], prepare);
+        assert_eq!(spec.build[4..], ["make"]);
+        assert_eq!(spec.executables[..4], prepare);
+        assert_eq!(spec.executables[4..], plain);
     }
 }

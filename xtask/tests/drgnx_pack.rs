@@ -67,6 +67,12 @@ fn the_nextest_stage_has_a_build_step() {
     );
     assert!(run.contains("--binaries-metadata"), "{run}");
     assert!(run.contains("--cargo-metadata"), "{run}");
+    // nextest refuses `--workspace` with a binary list
+    assert!(
+        !run.lines()
+            .any(|l| !l.starts_with('#') && l.contains("--workspace")),
+        "{run}"
+    );
     assert!(
         !run.contains("--no-run") && !run.contains("cargo test"),
         "the run step builds nothing: {run}"

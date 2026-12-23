@@ -63,6 +63,42 @@ fn an_output_stage_refuses_declared_keys() {
     );
 }
 
+// [D] pure: a stage of the timing lane has no output keys (a view in front of each test is in its numbers)
+#[test]
+fn a_timing_stage_is_not_output_keyed() {
+    let e = lint(&output("lane = \"timing\""), "jobs.toml");
+    assert!(
+        e.iter()
+            .any(|x| x.msg.contains("a timing stage has no `keys = \"output\"`")),
+        "{e:?}"
+    );
+}
+
+// [D] pure: the fetch's `prepare` goes before the stage's `run`, and an output-keyed stage's entry keeps the same words
+// for the commands of its build phase; a declared stage's entry has no such key (its hash is in every key)
+#[test]
+fn an_output_stage_keeps_the_words_of_its_prepare() {
+    let stage = |keys: &str| {
+        let text = with_stages(&format!(
+            "\n[[stage]]\nname = \"u\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\ndeps = true\nrun = [\"true\"]\n{keys}\n"
+        ));
+        load(&text, "jobs.toml")
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .entry("u")
+            .expect("the stage")
+            .raw
+            .clone()
+    };
+    let raw = stage("keys = \"output\"\nbuild = [\"true\"]");
+    let (prepare, run) = (strs_of(field(&raw, "prepare")), strs_of(field(&raw, "run")));
+    assert_eq!(prepare.len(), 4, "sh, -c, its script, sh: {prepare:?}");
+    assert_eq!(run[..4], prepare);
+    assert_eq!(run[4..], ["true"]);
+    let declared = stage("");
+    assert!(field(&declared, "prepare").is_none());
+    assert_eq!(strs_of(field(&declared, "run")), run);
+}
+
 // [D] pure: an output-keyed stage needs a `build` and a preset with a `[unit-keys]` table; `keys` has two values
 #[test]
 fn an_output_stage_needs_a_build_and_a_preset_with_unit_keys() {

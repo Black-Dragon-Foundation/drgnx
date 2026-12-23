@@ -103,6 +103,9 @@ pub struct UnitKeys {
     /// A command that runs after the build in the same container and prints `UNIT<TAB>KIND<TAB>PATH` lines (KIND is `test`,
     /// `bin` or `out`).
     pub executables: Vec<String>,
+    /// The path in the job (`{out:NAME}/…`) that `executables` writes for the run step. The runner removes it before the
+    /// build: an output folder is lent warm, with the lists of an earlier job of another tree. None: it writes nothing.
+    pub lists: Option<String>,
     /// The tree files that steer every test of the stage: in every unit's view and key.
     pub stage_files: Vec<String>,
     /// How the view program is put in front of each test process.
@@ -199,7 +202,13 @@ const TOP: &[&str] = &[
     "trace",
     "unit-keys",
 ];
-const UNIT_KEYS: &[&str] = &["executables", "stage-files", "view-hook", "view-skip-args"];
+const UNIT_KEYS: &[&str] = &[
+    "executables",
+    "lists",
+    "stage-files",
+    "view-hook",
+    "view-skip-args",
+];
 const VIEW_HOOK: &[&str] = &["env"];
 const TRACE: &[&str] = &[
     "exec-units",
@@ -437,7 +446,7 @@ fn argvs(cx: &mut Cx, item: &Item, key: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// A preset's `[unit-keys]` table: `executables` (a command), `stage-files`, `view-hook` and `view-skip-args`.
+/// A preset's `[unit-keys]` table: `executables` (a command), `lists`, `stage-files`, `view-hook` and `view-skip-args`.
 fn unit_keys_decl(cx: &mut Cx, item: &Item) -> Option<UnitKeys> {
     let Some(t) = item.as_table_like() else {
         cx.err(item.span(), "`unit-keys` is a table");
@@ -448,6 +457,25 @@ fn unit_keys_decl(cx: &mut Cx, item: &Item) -> Option<UnitKeys> {
     let executables = list(cx, "executables");
     let stage_files = list(cx, "stage-files");
     let view_skip_args = list(cx, "view-skip-args");
+    let lists = t.get("lists").and_then(|i| {
+        // the runner removes this path: a folder below an output, never an output itself or a path of the tree
+        let path = i.as_str().filter(|p| {
+            p.strip_prefix("{out:")
+                .and_then(|p| p.split_once("}/"))
+                .is_some_and(|(_, below)| {
+                    below
+                        .split('/')
+                        .all(|part| !part.is_empty() && part != "." && part != "..")
+                })
+        });
+        if path.is_none() {
+            cx.err(
+                i.span(),
+                "`lists` is a path below an output: \"{out:NAME}/FOLDER\"",
+            );
+        }
+        path.map(str::to_string)
+    });
     let mut hook = std::collections::BTreeMap::new();
     let hook_span = t.get("view-hook").and_then(|h| h.span()).or(item.span());
     match t.get("view-hook").and_then(|h| h.as_table_like()) {
@@ -492,6 +520,7 @@ fn unit_keys_decl(cx: &mut Cx, item: &Item) -> Option<UnitKeys> {
     }
     Some(UnitKeys {
         executables,
+        lists,
         stage_files,
         view_hook: ViewHook::Env(hook),
         view_skip_args,

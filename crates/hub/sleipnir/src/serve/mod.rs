@@ -1071,11 +1071,21 @@ impl<W: Write + 'static> Serve<W> {
             }
             Frame::UnitsPlan {
                 r,
+                why,
                 argv,
                 skip,
                 then,
                 views,
-            } => self.units_plan(&r, argv, skip, then, views),
+            } => {
+                let plan = launch::Plan {
+                    argv,
+                    skip,
+                    then,
+                    views,
+                    why,
+                };
+                self.units_plan(&r, plan)
+            }
             Frame::Attach { r, log_offset } => self.attach(&r, log_offset),
             Frame::Cancel { r } => self.cancel(&r),
             // `jobs resume` of a job the user paused (a thaw for an attempt that is not the live one, or not paused by the

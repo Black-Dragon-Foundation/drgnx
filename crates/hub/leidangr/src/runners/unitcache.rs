@@ -88,12 +88,33 @@ pub struct Answer {
     /// The resolved view of each unit that runs (an output-keyed stage's level 2).
     pub views: Vec<UnitView>,
     pub run: Option<Run>,
+    /// Why the run records nothing: said in the job's log, the hub's log and `jobs why`. None: it may record.
+    pub off: Option<Unkeyed>,
 }
 
 impl Answer {
-    fn off() -> Answer {
-        Answer::default()
+    /// The job runs as it is and records nothing, because of WHY.
+    pub(super) fn off(why: Unkeyed) -> Answer {
+        Answer {
+            off: Some(why),
+            ..Answer::default()
+        }
     }
+}
+
+/// Why the stage ID has no key at the runner's key facts FACTS: the facts it names that the runner does not say (none of
+/// them known: no names).
+fn facts_unknown(id: &StageId, facts: Option<&BTreeMap<String, String>>) -> Unkeyed {
+    let named = id.output.as_ref().map(|o| o.facts.as_slice());
+    Unkeyed::FactsUnknown(match facts {
+        None => vec![],
+        Some(known) => named
+            .unwrap_or_default()
+            .iter()
+            .map(|f| f.word().to_string())
+            .filter(|w| !known.contains_key(w))
+            .collect(),
+    })
 }
 
 fn strs(c: &Canon) -> Vec<String> {
@@ -307,10 +328,11 @@ pub fn answer_at(
     facts: Option<&BTreeMap<String, String>>,
 ) -> Answer {
     if uc.filtered {
-        return Answer::off();
+        return Answer::off(Unkeyed::Filtered);
     }
-    let Ok(units) = read_units(&uc.reader, text) else {
-        return Answer::off();
+    let units = match read_units(&uc.reader, text) {
+        Ok(units) => units,
+        Err(e) => return Answer::off(Unkeyed::UnitsUnknown(e.to_string())),
     };
     let q = Ask {
         fresh,
@@ -356,7 +378,7 @@ fn answer_keyed(
             .collect()
     } else {
         let Some(keys) = uc.keys(id, &units) else {
-            return Answer::off();
+            return Answer::off(Unkeyed::TreeUnknown);
         };
         keys
     };
@@ -385,7 +407,7 @@ fn answer_keyed(
     });
     let hit = |u: &str| keys.get(u).is_some_and(|k| have(u, k).is_some());
     let (argv, record) = match plan {
-        Plan::Off => return Answer::off(),
+        Plan::Off => return Answer::off(Unkeyed::TreeUnknown),
         // nothing runs: the attempt passes as it is
         Plan::Cached => {
             let cached = units.iter().map(|u| u.name.clone()).collect();
@@ -413,7 +435,7 @@ fn answer_keyed(
             record,
         } => {
             let Some(out) = selected(uc, &units, &chosen) else {
-                return Answer::off();
+                return Answer::off(Unkeyed::NoSelector);
             };
             (out, record)
         }
@@ -487,24 +509,38 @@ fn closure(units: &[UnitDef], name: &str) -> BTreeSet<String> {
 
 /// Level 1 of an output-keyed stage: the answer to a runner's listing TEXT. Every unit has a record at its tree key: the
 /// attempt passes with no build. Else the runner builds first (`then_build`) and answers `units` again; a runner that
-/// makes no views gets level 1 only and runs as a declared stage over the tree keys (M5). A stage that is not
-/// output-keyed has [`answer_at`]'s answer.
+/// makes no views gets level 1 only and runs as a declared stage over the tree keys (M5). A filtered run looks nothing up:
+/// it builds, and [`answer_built`] gives it the views alone. A stage that is not output-keyed has [`answer_at`]'s answer.
 pub fn answer_listed(uc: &UnitCache, id: &StageId, text: &str, q: &Ask<'_>) -> Answer {
     if id.output.is_none() {
         return answer_at(uc, id, text, q.fresh, q.now, q.have, q.facts);
     }
+    let units = match read_units(&uc.reader, text) {
+        Ok(units) => units,
+        Err(e) => return Answer::off(Unkeyed::UnitsUnknown(e.to_string())),
+    };
+    let hooked = uc
+        .output
+        .as_ref()
+        .is_some_and(|o| o.view_hook_env.is_some());
     if uc.filtered {
-        return Answer::off();
+        // the tests run in their views as in a full run; a runner that makes none runs them as they are
+        return Answer {
+            then_build: hooked && q.facts.is_some_and(unitkey::can_view),
+            run: Some(Run {
+                units,
+                ..Run::default()
+            }),
+            ..Answer::off(Unkeyed::Filtered)
+        };
     }
-    let Ok(units) = read_units(&uc.reader, text) else {
-        return Answer::off();
+    let (Some(facts), Some(fixed)) = (q.facts, q.facts.and_then(|f| id.fixed_part(f))) else {
+        return Answer::off(facts_unknown(id, q.facts));
     };
-    let Some(facts) = q.facts else {
-        return Answer::off();
-    };
-    let Some(fixed) = id.fixed_part(facts) else {
-        return Answer::off();
-    };
+    // the preset names no hook for this runner's architecture: no process would get a view
+    if unitkey::can_view(facts) && !hooked {
+        return Answer::off(Unkeyed::ViewUnavailable);
+    }
     let scheme = unitkey::scheme_of(facts);
     let tree_keys: BTreeMap<String, String> = units
         .iter()
@@ -515,7 +551,7 @@ pub fn answer_listed(uc: &UnitCache, id: &StageId, text: &str, q: &Ask<'_>) -> A
             )
         })
         .collect();
-    if !(unitkey::can_view(facts) && uc.output.is_some()) {
+    if !unitkey::can_view(facts) {
         return answer_keyed(uc, id, units, q, Some(tree_keys));
     }
     let plan = passkey::plan(&PlanIn {
@@ -542,7 +578,7 @@ pub fn answer_listed(uc: &UnitCache, id: &StageId, text: &str, q: &Ask<'_>) -> A
             .collect()
     };
     match plan {
-        Plan::Off => Answer::off(),
+        Plan::Off => Answer::off(Unkeyed::TreeUnknown),
         // nothing runs and nothing is built: every row is there already
         Plan::Cached => {
             let cached = cached_of(&[]);
@@ -586,7 +622,8 @@ pub struct Built<'a> {
 /// `record`, the tree keys), BUILT what the build made. Each unit that missed gets its view and its output key; one with
 /// a record at that key does not run (its tree row is written at the job's end). The rest run with the resolved views.
 /// A unit that cannot be keyed has a typed reason, runs, and is recorded under no key; when such a unit runs, no view is
-/// made at all (a program outside the table would be refused) and the job runs as it is.
+/// made at all (a program outside the table would be refused) and the job runs as it is. A filtered run is the job's own
+/// command (its rows are the filter's) in the view of every unit: no key, no skip and no record.
 pub fn answer_built(
     uc: &UnitCache,
     id: &StageId,
@@ -594,13 +631,14 @@ pub fn answer_built(
     built: &Built<'_>,
     q: &Ask<'_>,
 ) -> Answer {
-    let (Some(cfg), Some(facts), Some(files)) =
-        (id.output.as_deref(), q.facts, uc.files.as_deref())
-    else {
-        return Answer::off();
+    let (Some(cfg), Some(files)) = (id.output.as_deref(), uc.files.as_deref()) else {
+        return Answer::off(Unkeyed::TreeUnknown);
     };
-    let Some(fixed) = id.fixed_part(facts) else {
-        return Answer::off();
+    let (facts, fixed) = match (q.facts, q.facts.and_then(|f| id.fixed_part(f))) {
+        (Some(facts), Some(fixed)) => (facts, fixed),
+        // a filtered run has no key, so it needs no fact
+        (Some(facts), None) if uc.filtered => (facts, String::new()),
+        _ => return Answer::off(facts_unknown(id, q.facts)),
     };
     let scheme = unitkey::scheme_of(facts);
     let units = &held.units;
@@ -639,7 +677,8 @@ pub fn answer_built(
     for def in units {
         let name = &def.name;
         let wants_key = candidates.contains(name);
-        if wants_key && no_key.iter().any(|(u, _)| u == name) {
+        // a view that lacks a program of the unit would refuse that program
+        if built.err.is_some() || no_key.iter().any(|(u, _)| u == name) {
             continue;
         }
         let mut extra = cfg.extra_all.clone();
@@ -672,6 +711,22 @@ pub fn answer_built(
                 )),
             )),
         }
+    }
+    if uc.filtered {
+        let all = units.iter().all(|u| views.contains_key(&u.name));
+        return Answer {
+            views: units
+                .iter()
+                .filter_map(|u| views.remove(&u.name))
+                .filter(|_| all)
+                .collect(),
+            run: Some(Run {
+                units: units.clone(),
+                no_key,
+                ..Run::default()
+            }),
+            ..Answer::off(Unkeyed::Filtered)
+        };
     }
     let keys: BTreeMap<String, String> = parts
         .iter()
@@ -722,13 +777,14 @@ pub fn answer_built(
         Some(whole(&uc.template))
     };
     let Some(argv) = argv else {
-        return Answer::off();
+        return Answer::off(Unkeyed::NoSelector);
     };
     // every process of a unit that runs needs its view: one unit with no key and a run means no view for any
     let unkeyed_runs = chosen.iter().any(|u| !views.contains_key(u));
     if unkeyed_runs {
         return Answer {
             argv: Some(argv),
+            off: no_key.first().map(|(_, why)| why.clone()),
             run: Some(Run {
                 keys: BTreeMap::new(),
                 record: vec![],

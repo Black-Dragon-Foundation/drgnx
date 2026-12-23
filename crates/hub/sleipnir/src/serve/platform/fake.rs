@@ -107,6 +107,8 @@ pub struct Calls {
     pub view: bool,
     /// Whether the fake's build ends with a code that is not zero.
     pub build_fails: bool,
+    /// Whether the fake's removal of the program lists (`rm`) ends with a code that is not zero.
+    pub rm_fails: bool,
     /// Each build command it was asked to run.
     pub built: Vec<Vec<String>>,
     /// The mount classes it gives for the view's table (none: no view).
@@ -379,8 +381,13 @@ impl Platform for Fake {
     ) -> villa::Result<super::PhaseRun> {
         let mut c = saman::lock(&self.calls);
         c.built.push(argv.to_vec());
+        let fails = if argv.first().is_some_and(|a| a == "rm") {
+            c.rm_fails
+        } else {
+            c.build_fails
+        };
         Ok(super::PhaseRun {
-            ok: !c.build_fails,
+            ok: !fails,
             log: b"the fake's build log\n".to_vec(),
         })
     }

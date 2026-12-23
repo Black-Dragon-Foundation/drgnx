@@ -224,6 +224,10 @@ pub struct OutputSpec {
     pub view_hook_env: Option<String>,
     /// The arguments of a test listing: the view program runs the program with no view.
     pub view_skip_args: Vec<String>,
+    /// The folder in the container where the programs' listing leaves what the run step reads. The runner removes it
+    /// before the build, so a run never reads the lists of another attempt.
+    #[serde(default)]
+    pub lists: Option<String>,
 }
 
 /// Which answer of the units round trip a `units` frame is.
@@ -691,10 +695,13 @@ pub enum Frame {
     /// hub → runner: the command to run in place of the job's own (the units without a pass record at their keys), or
     /// none: run the job as it is. SKIP: every unit has a record, so nothing runs and the attempt passes, with none of
     /// the job's row expectations (`min-ran`). THEN `build`: no tree key hit for every unit, so the runner runs the
-    /// stage's build first and answers `units` again with `phase: built`; no `argv` runs yet. VIEWS: with `argv` of an
-    /// output-keyed stage, the resolved view of each unit that runs (the runner binds exactly these).
+    /// stage's build first and answers `units` again with `phase: built`; no `argv` runs yet. VIEWS: of an output-keyed
+    /// stage, the resolved view of each unit that runs (the runner binds exactly these). WHY: the reason that the job
+    /// makes no pass record, in words for its log.
     UnitsPlan {
         r: JobRef,
+        #[serde(default)]
+        why: Option<String>,
         #[serde(default)]
         argv: Option<Vec<String>>,
         #[serde(default)]

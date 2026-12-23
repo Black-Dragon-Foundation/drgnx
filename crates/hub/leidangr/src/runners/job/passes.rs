@@ -50,6 +50,9 @@ pub struct Listed {
     /// An output-keyed stage: why a unit has no output key (it writes no row of any kind).
     #[serde(default)]
     pub no_key: Vec<(String, forseti::unitkey::Unkeyed)>,
+    /// Why the whole run records nothing (it ran as it is); none: it may record.
+    #[serde(default)]
+    pub off: Option<forseti::unitkey::Unkeyed>,
 }
 
 /// One unit of a job's result: its key at the tree, whether it passed, and how many tests it ran.
@@ -66,6 +69,9 @@ pub struct UnitResult {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Evidence {
     pub units: Vec<UnitResult>,
+    /// An output-keyed stage: why a unit that ran got no record, known only at the job's end (its view failed, the run
+    /// made no view). It joins [`Listed::no_key`] in the transaction that ends the job.
+    pub no_key: Vec<(String, forseti::unitkey::Unkeyed)>,
     /// The runner of the attempt that ran, when it is not the one of the job's phase (the rows were done while another
     /// runner had the offer); none: the phase's.
     pub ran_on: Option<String>,
@@ -108,6 +114,9 @@ pub(super) fn record(
         )
         .map_err(db)?;
     }
+    if !ev.no_key.is_empty() {
+        add_no_key(tx, stage, job, &ev.no_key)?;
+    }
     // a traced job's recording is made into evidence here, on the job store's thread, never on the queue's owner thread
     let made;
     let recorded = match &ev.pending {
@@ -119,6 +128,40 @@ pub(super) fn record(
     };
     warn_silent(job, recorded);
     record_recorded(tx, stage, job, at, recorded)
+}
+
+/// The reasons NO_KEY that the end of job JOB found, put into its listing for `jobs why`. A job with no listing (the hub
+/// never planned it) gets one that holds the reasons alone: it names no tree, so it is no unit list of one.
+fn add_no_key(
+    tx: &urdr::Connection,
+    stage: &str,
+    job: &str,
+    no_key: &[(String, forseti::unitkey::Unkeyed)],
+) -> villa::Result<()> {
+    let kept: Option<String> = tx
+        .query_row("select body from job_listing where job = ?1", [job], |r| {
+            r.get(0)
+        })
+        .ok();
+    let mut listed = match &kept {
+        Some(body) => decode::<Listed>(body)?,
+        None => Listed::default(),
+    };
+    listed.no_key.extend(no_key.iter().cloned());
+    let body = encode(&listed)?;
+    if kept.is_some() {
+        tx.execute(
+            "update job_listing set body = ?2 where job = ?1",
+            (job, &body),
+        )
+    } else {
+        tx.execute(
+            "insert into job_listing(job, stage, tree, body) values (?1, ?2, '', ?3)",
+            (job, stage, &body),
+        )
+    }
+    .map_err(db)?;
+    Ok(())
 }
 
 /// The hub log names a traced stage whose passed units have no reads at all (the same line `jobs check` prints).
@@ -541,21 +584,27 @@ pub(in crate::runners) fn manifest_hit_in(
     })
 }
 
-/// The unit list of the latest job of STAGE at TREE that listed one, on C.
+/// The unit list of the latest job of STAGE at TREE that listed one, on C. A job whose listing failed kept only the reason
+/// ([`Listed::off`]): its empty list is no list (a stage with no units to miss would be green).
 pub(super) fn unit_list_in(c: &urdr::Connection, stage: &str, tree: &str) -> Option<Vec<UnitDef>> {
-    let body: String = c
-        .query_row(
-            "select body from job_listing where stage = ?1 and tree = ?2 order by rowid desc limit 1",
-            [stage, tree],
-            |r| r.get(0),
-        )
+    let mut st = c
+        .prepare("select body from job_listing where stage = ?1 and tree = ?2 order by rowid desc")
         .ok()?;
-    decode::<Listed>(&body).ok().map(|p| p.units)
+    let bodies = st
+        .query_map([stage, tree], |r| r.get::<_, String>(0))
+        .ok()?;
+    for body in bodies {
+        let listed = decode::<Listed>(&body.ok()?).ok()?;
+        if listed.off.is_none() || !listed.units.is_empty() {
+            return Some(listed.units);
+        }
+    }
+    None
 }
 
 /// The lines of `jobs why` for the output keys of job JOB, on C: for each unit that has a key, the part that differs from
 /// the unit's parts in the latest earlier job of the same stage that kept parts (`fixed`, `view`, or the programs by
-/// path); for each unit that has none, its reason. Nothing for a job that is no output stage's.
+/// path); for each unit that has none, its reason. First, for a run of any stage that records nothing, why.
 pub fn output_why_in(c: &urdr::Connection, job: &str) -> Vec<String> {
     use forseti::why::{MissPart, miss_part};
     let Ok((stage, body)) = c.query_row(
@@ -569,9 +618,14 @@ pub fn output_why_in(c: &urdr::Connection, job: &str) -> Vec<String> {
         return vec![];
     };
     let mut lines: Vec<String> = now
-        .no_key
+        .off
         .iter()
-        .map(|(u, why)| format!("output key of {u}: none ({why:?})"))
+        .map(|why| format!("no pass record for this run: {why}"))
+        .chain(
+            now.no_key
+                .iter()
+                .map(|(u, why)| format!("output key of {u}: none ({why})")),
+        )
         .collect();
     if now.parts.is_empty() {
         return lines;

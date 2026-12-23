@@ -71,7 +71,9 @@ pub use testprogress::{RunningTest, TestProgress};
 /// two budgets). The control-loops inventory's R4, R8/R9, R12 and R14. 23 was installed (c55) before them.
 /// 25: `outputs-free` names its folders and is sent when they can be used (after the walk), and a `refuse` may come after
 /// the attempt's `admit`, until its `started`: a job that must wait for a folder waits in the hub.
-pub const PROTO_VERSION: u32 = 25;
+/// 26: `units-plan` says `why` the job makes no pass record, and the output spec of `units-ask` names the folder of the
+/// program `lists` that the runner removes before the build.
+pub const PROTO_VERSION: u32 = 26;
 
 #[cfg(test)]
 mod shape;
@@ -529,6 +531,7 @@ mod tests {
                     executables: vec!["sh".into(), "-c".into(), "list".into()],
                     view_hook_env: Some("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER".into()),
                     view_skip_args: vec!["--list".into()],
+                    lists: Some("/outputs/target/drgnx-view".into()),
                 }),
             },
             Frame::Units {
@@ -565,6 +568,7 @@ mod tests {
             },
             Frame::UnitsPlan {
                 r: r(),
+                why: Some("the runner's facts are not known".into()),
                 argv: Some(vec!["cargo".into(), "test".into(), "-p".into(), "a".into()]),
                 skip: false,
                 then: None,
@@ -572,6 +576,7 @@ mod tests {
             },
             Frame::UnitsPlan {
                 r: r(),
+                why: None,
                 argv: None,
                 skip: true,
                 then: None,
@@ -579,6 +584,7 @@ mod tests {
             },
             Frame::UnitsPlan {
                 r: r(),
+                why: None,
                 argv: None,
                 skip: false,
                 then: Some(Then::Build),
@@ -586,6 +592,7 @@ mod tests {
             },
             Frame::UnitsPlan {
                 r: r(),
+                why: None,
                 argv: Some(vec!["cargo".into(), "nextest".into(), "run".into()]),
                 skip: false,
                 then: None,
