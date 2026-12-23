@@ -2368,7 +2368,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   with one text (`Chain::probes_due`), and an answer (`Chain::answered`) resets the backoff, so the preferred embedder
   takes over again. While every embedder is down a round does no record work. The embedder has one owner task
   (`server::embed_step`), and it waits on events: the store that became ready (`WriterHandle::state_watch`), a text
-  written (`texts_watch`: it only starts the quiet minute over), and a chain that may be another one or Retry now
+  written by the hub or perhaps by another process (`texts_watch`: it only starts the quiet minute over), and a chain that may be another one or Retry now
   (`Shared::moved`, `retry_now`: the settings, a model's install row, the engine's snapshots). Its one clock is the
   driver's deadline (`Driver::next_in`): the end of the quiet minute of a round that is owed, or a down embedder's wait.
   A round is owed at the start, after a text, when the chain has another model or one answers again, and after a round

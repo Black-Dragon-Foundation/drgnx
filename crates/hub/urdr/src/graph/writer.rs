@@ -248,7 +248,7 @@ struct Shared {
     opened: AtomicU64,
     /// What the last look at the file's version saw ([`WriterHandle::moved`]).
     seen: Mutex<Option<Version>>,
-    /// [`WriterStatus::texts`] as an event, told by the store thread after the group's commit.
+    /// The writes that may have put a text, as an event ([`WriterHandle::texts_watch`]).
     texts: tokio::sync::watch::Sender<u64>,
 }
 
@@ -677,7 +677,9 @@ impl WriterHandle {
         self.store.state_watch()
     }
 
-    /// The count of writes that put an entity's text ([`WriterStatus::texts`]) as an event, told after the commit.
+    /// An event for each write that may have put an entity's text: this store's own ([`WriterStatus::texts`]), told after
+    /// the commit, and a commit of another process or another file at the path, told by the look that found it
+    /// ([`moved`](Self::moved)). The number only grows.
     pub fn texts_watch(&self) -> tokio::sync::watch::Receiver<u64> {
         self.shared.texts.subscribe()
     }
@@ -735,7 +737,14 @@ impl WriterHandle {
                     })
                 });
             match self.store.write_body(at, look).await {
-                Ok(now) => return saman::lock(&self.shared.seen).replace(now) != Some(now),
+                Ok(now) => {
+                    let before = saman::lock(&self.shared.seen).replace(now);
+                    if before.is_some_and(|b| (b.opened, b.others) != (now.opened, now.others)) {
+                        // what the other side wrote is not known: it may have put a text
+                        self.shared.texts.send_modify(|n| *n += 1);
+                    }
+                    return before != Some(now);
+                }
                 // another process holds the lock longer than the store waits for it: its commit is not seen yet. SQLite
                 // tells nobody that the lock is free, so the store's own wait for it is asked again
                 Err(e) if crate::is_busy(&e) => {
@@ -2236,12 +2245,15 @@ pub(crate) mod tests {
                 h.store.acks().wait_for(|a| *a == 6).await.unwrap();
                 assert!(h.moved().await, "a post of this store");
                 assert!(!h.moved().await);
+                let texts = h.texts_watch();
+                assert_eq!(*texts.borrow(), 0, "this store put no text");
 
                 let c = other(&path);
                 c.execute("insert into t (v, tx) values (3, 0)", [])
                     .unwrap();
                 assert!(h.moved().await, "another connection's commit");
                 assert!(!h.moved().await);
+                assert_eq!(*texts.borrow(), 1, "it may have put a text, said once");
 
                 // one of each, in either order
                 h.write(meta(), put(4)).await.unwrap();
