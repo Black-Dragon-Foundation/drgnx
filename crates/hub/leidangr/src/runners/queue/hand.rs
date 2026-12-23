@@ -450,6 +450,12 @@ impl Queue {
         self.hand(move |_, q, st| q.paused_in(st, &name))
     }
 
+    pub fn set_battery_pause_on_owner(&self, _name: &str, _on: bool) {}
+
+    pub fn battery_paused_on_owner(&self, _name: &str) -> bool {
+        false
+    }
+
     pub fn local_feature_on_owner(&self, project: &ProjectId, feature: Feature) -> bool {
         let project = project.clone();
         self.hand(move |_, q, st| q.local_feature_in(st, &project, feature))

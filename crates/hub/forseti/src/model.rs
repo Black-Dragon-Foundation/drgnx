@@ -1027,7 +1027,7 @@ mod tests {
         assert_eq!(w.reserve_user_mib, 4096);
         assert_eq!(w.reserve_user_threads, 4);
         assert_eq!(w.cores_usable, 16);
-        assert!(w.no_jobs_on_battery);
+        assert!(!w.no_jobs_on_battery, "nothing waits on battery by default");
     }
 
     /// [D] The reserve for the user can be set, to no less than 1024 MiB (or 0).

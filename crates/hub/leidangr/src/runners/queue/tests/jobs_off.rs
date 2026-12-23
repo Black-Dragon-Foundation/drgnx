@@ -161,7 +161,7 @@ fn the_job_store_keeps_no_switch() {
                 jobs(&q, false, 100);
                 q.switches_on_owner(
                     SwitchParams {
-                        battery_ok: Some(true),
+                        battery_ok: Some(false),
                         heavy_for_min: Some(60),
                         ..SwitchParams::default()
                     },
@@ -172,7 +172,7 @@ fn the_job_store_keeps_no_switch() {
             }
             let (again, _rx) = test_queue(b, dir.path(), None, false);
             assert!(again.local.jobs_on(), "the defaults after the restart");
-            assert_eq!(again.local.switches(), (false, None));
+            assert_eq!(again.local.switches(), (true, None));
         })
     })
     .unwrap();

@@ -72,6 +72,7 @@ fn local_default() -> Record {
         enabled: BTreeSet::new(),
         host_keys: vec![],
         paused: None,
+        battery_pause: false,
         local: LocalSwitches::default(),
     }
 }

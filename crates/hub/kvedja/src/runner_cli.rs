@@ -2436,6 +2436,16 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
                 params: json!({"name": "desktop", "io_pct": 35}),
             })
         );
+        for (word, on) in [("off", false), ("on", true)] {
+            assert_eq!(
+                p(&["profile", "desktop", "--battery-ok", word]),
+                Ok(RunnerCommand::Call {
+                    method: "runners/set",
+                    params: json!({"name": "desktop", "battery_ok": on}),
+                })
+            );
+        }
+        assert!(p(&["profile", "desktop", "--battery-ok", "maybe"]).is_err());
         assert!(p(&["add", "desktop", "--trust", "mine", "--io-pct", "lots"]).is_err());
         assert!(p(&["profile", "desktop", "--io-pct", "-1"]).is_err());
         // a container feature, per runner and per project
