@@ -466,6 +466,63 @@ mod tests {
         .unwrap();
     }
 
+    /// Sets the modified time of folder P to the epoch, as a pack that writes a tree with no times of its own does.
+    fn age(b: &saman::Blocking, p: &Path) {
+        eitri::fs::open(b, p)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+            .unwrap();
+    }
+
+    /// Two parts that hold the same file `src/a.c`, the first committed; the second (key `b`) with its folder `src` aged.
+    fn second_part(
+        b: &saman::Blocking,
+        root: &Path,
+        reg: &mut Register,
+    ) -> crate::artifact::store::PartDir {
+        commit(b, root, reg, 'a', &[("src/a.c", b"int a;", 0o444)]);
+        let part = Store::at(root)
+            .begin(b, "p", Variant::Gate, "fetch", &key('b'))
+            .unwrap()
+            .part()
+            .unwrap();
+        file(b, &part.path().join("src/a.c"), b"int a;", 0o444);
+        age(b, &part.path().join("src"));
+        part
+    }
+
+    // [D] tmpfs root (the desktop, 2026-12-24: each new deps artifact had its folders at the time of its commit, so the
+    // crates that name a folder in cargo's `rerun-if-changed` were built again): a commit that replaces a file with a link
+    // of its blob leaves the file's folder with the time the job gave it.
+    #[test]
+    fn a_commit_keeps_the_time_of_a_folder_whose_files_the_store_holds() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(b, t.path()).unwrap();
+            let part = second_part(b, t.path(), &mut reg);
+            let done = part.commit(b, &mut reg, 6).unwrap();
+            assert_eq!(links(b, &done.join("src/a.c")), 3, "the file is shared");
+            assert_eq!(meta(b, &done.join("src")).mtime(), 0, "the folder's time");
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root: the side name of a share that died goes with no change of its folder's time.
+    #[test]
+    fn the_removal_of_a_dead_side_name_keeps_its_folders_time() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let tree = t.path().join("tree");
+            file(b, &tree.join("src/a.c"), b"int a;", 0o444);
+            file(b, &tree.join("src/a.c.drgnx-link"), b"int a;", 0o444);
+            age(b, &tree.join("src"));
+            clear_dead_sides(b, &tree).unwrap();
+            assert!(!eitri::fs::present(b, tree.join("src/a.c.drgnx-link")));
+            assert_eq!(meta(b, &tree.join("src")).mtime(), 0, "the folder's time");
+        })
+        .unwrap();
+    }
+
     // [D] tmpfs root (the desktop, 2026-12-22 07:56: a serve restart stopped a deps commit inside its share; the resumed
     // commit of the same part hashed the side name the dead share left, then lost it, and the fetch was recorded with a
     // digest of a file it did not hold, not shared): a part that holds the side name of a share that died is committed as
