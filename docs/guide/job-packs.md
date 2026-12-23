@@ -545,7 +545,7 @@ are named caches, and the stages are `fmt`, `clippy` (every feature, `--all-feat
 every machine), `build`, `nextest` (the `junit` parser, its report from nextest's
 `ci` profile in `.config/nextest.toml`, and `select = "args:--filterset={?class:binary_id(={class}) & :?}test(={test})"`),
 `doctest`, `deny`, `xtask`, `bundle` (the runner bundle for the musl target, `xtask/runner-bundle.sh --arch x86_64`: a
-change that breaks that build is red; it is in `full`, not in the gate), `ship` (clippy `-D warnings` over the shipped packages for both musl targets), `registry` (the wire registry's test), `workflows` (the workflow files' check, with its tools from the `workflows-tools` fetch) and `measure` (the timing lane). `full` has every stage but `measure`. Every stage that runs cargo names the `cargo` preset, so its
+change that breaks that build is red; it is in `full`, not in the gate), `ship` (clippy `-D warnings` over the shipped packages for both musl targets), `registry` (the wire registry's test), `workflows` (the workflow files' check, with its tools from the `workflows-tools` fetch), `workspaces` (clippy over each workspace of its own below `crates/`: the fuzz targets, the plugin fixtures and the template) and `measure` (the timing lane). `full` has every stage but `measure`. Every stage that runs cargo names the `cargo` preset, so its
 `target` folder is a pooled output that stays warm between runs. No stage but `fmt` has a network: the stages that build
 set `deps = true` and read their crates from the `deps-cargo` fetch; `deny` reads the advisory database from the
 `deny-data` fetch; the grammars are built from the `grammar-sources` fetch (`.gitlinks`, the packs' own pins), and the

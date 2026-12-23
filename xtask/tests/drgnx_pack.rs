@@ -379,6 +379,13 @@ fn the_full_pipeline_has_every_stage_of_the_checks_full_run() {
             full.stages
         );
     }
+    // and every stage of the gate: a green `full` leaves nothing for the gate to find
+    for stage in &p.gate.as_ref().unwrap().stages {
+        assert!(
+            full.stages.contains(stage),
+            "`full` lacks the gate's `{stage}`"
+        );
+    }
 }
 
 /// [D] pure (pack fetch Task 11): the stages that build read their crates from one `deps-cargo` fetch (made by `deps = true`,
@@ -797,9 +804,10 @@ fn gitlinks_equal_the_packs_grammar_pins() {
 /// [D] pure: drgnx's `[gate]` is `tooling/drgnx-green.sh`'s list: the shell asks for `fmt clippy build nextest offline
 /// ship conformance deny workflows`, and `deny` counts for 24 hours. The shell's `offline` stage is one test
 /// (`ghostty-vt-sys` `builds_offline`) that its `nextest` left out; this file's `nextest` stage runs it, so the gate's
-/// `nextest` covers it. `xtask` is the shell gate's standards scan (`cargo xtask standards`).
+/// `nextest` covers it. `xtask` is the shell gate's standards scan (`cargo xtask standards`). `workspaces` is this file's
+/// own: no other gate stage compiles the workspaces of their own (the fuzz targets, the plugin fixtures).
 #[test]
-fn drgnx_gate_lists_drgnx_greens_stages() {
+fn drgnx_gate_lists_drgnx_greens_stages_and_workspaces() {
     let p = pack();
     let gate = p.gate.as_ref().expect("drgnx's file has a [gate]");
     let mut names: Vec<&str> = gate.stages.iter().map(String::as_str).collect();
@@ -817,6 +825,7 @@ fn drgnx_gate_lists_drgnx_greens_stages() {
             "nextest",
             "ship",
             "workflows",
+            "workspaces",
             "xtask"
         ]
     );

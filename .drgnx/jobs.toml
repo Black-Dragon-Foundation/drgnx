@@ -988,9 +988,10 @@ uses = [{ artifact = "workflows-tools", use = "ro" }]
 
 # The gate is `tooling/drgnx-green.sh`'s list. Its `offline` stage is ghostty-vt-sys's `builds_offline`, which the shell's
 # nextest left out and this file's `nextest` runs. `xtask` is the standards scan (`cargo xtask standards`): a tree with an
-# enforced finding is not green, as in the shell's gate.
+# enforced finding is not green, as in the shell's gate. `workspaces` is not in the shell's list: no other stage compiles
+# the workspaces of their own, so a change of a crate that they use broke the fuzz targets and nobody saw it.
 [gate]
-stages = ["fmt", "clippy", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "deny", "ship", "workflows", "xtask"]
+stages = ["fmt", "clippy", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "deny", "ship", "workflows", "workspaces", "xtask"]
 max-age = { deny = "24h" }
 
 # `conformance` is the three shards together (a word for `jobs check`; `conformance=GLOB` gives the glob to every shard, the
@@ -999,4 +1000,4 @@ max-age = { deny = "24h" }
 [pipelines]
 quick = ["fmt", "clippy", "build"]
 conformance = ["conformance-1", "conformance-2", "conformance-3"]
-full = ["fmt", "clippy", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "doctest", "deny", "xtask", "bundle", "registry", "ship", "workflows"]
+full = ["fmt", "clippy", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "doctest", "deny", "xtask", "bundle", "registry", "ship", "workflows", "workspaces"]
