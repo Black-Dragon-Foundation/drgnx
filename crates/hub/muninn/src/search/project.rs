@@ -447,6 +447,9 @@ struct Inner {
     user: Mutex<UserSet>,
     /// Runs the changes of [`Inner::user`] and of its row in the store, one at a time (`user.rs`, the one writer).
     user_turns: saman::ordered::Ordered,
+    /// How many times `index now` was asked for since the project opened: a look that is older than the last ask does not
+    /// end it. Counted in a turn of `user_turns`.
+    now_asks: std::sync::atomic::AtomicU64,
     wake: Notify,
     /// A thread waits for a cache writer's release ([`Inner::watch_writer`]): one at a time.
     writer_watch: std::sync::atomic::AtomicBool,
@@ -681,6 +684,7 @@ impl Project {
                 host_watched: false.into(),
                 user: Mutex::new(user),
                 user_turns,
+                now_asks: 0.into(),
                 wake: Notify::new(),
                 writer_watch: false.into(),
                 pass: Mutex::new(Tier2::Waiting(Wait::User)),
@@ -971,9 +975,10 @@ impl Project {
     }
 
     /// `search/index` with `now`: tier 2 runs on battery and on a busy machine too (not below the disk floor), until
-    /// nothing is missing. Kept in the store with the user's state: a restart, a stop or a resume keeps it.
+    /// a look finds the index complete: each source answered, tier 1 has no work, and nothing is missing. Kept in the store
+    /// with the user's state: a restart, a stop or a resume keeps it.
     pub async fn index_now(&self) -> Result<(), ProjectError> {
-        self.inner.set_now(true).await?;
+        self.inner.ask_now().await?;
         self.inner.wake.notify_one();
         Ok(())
     }

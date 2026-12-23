@@ -242,7 +242,8 @@ impl Inner {
             r.batches,
             clock::now().saturating_duration_since(begun).as_millis()
         );
-        if r.keys_missing > 0 || r.files_changed > 0 {
+        // an `index now` may have waited for this pass alone, also for one that found nothing
+        if r.keys_missing > 0 || r.files_changed > 0 || self.user_set().now {
             self.wake.notify_one();
         }
         Ok(r)

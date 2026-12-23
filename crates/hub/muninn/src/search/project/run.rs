@@ -412,7 +412,7 @@ impl Inner {
                 break;
             }
             if !sent {
-                self.end_now().await;
+                let ask_again = self.settle_now().await;
                 // (unreferenced vectors are the caches' to collect: their hourly sweep)
                 let now = clock::now();
                 let pass = saman::lock(&self.pass).clone();
@@ -428,7 +428,7 @@ impl Inner {
                     },
                 );
                 self.publish(settled.state);
-                let due = settled.due;
+                let due = [settled.due, ask_again].into_iter().flatten().min();
                 self.until_missing(due).await;
                 // the retry: running again until the pass says otherwise
                 if matches!(*saman::lock(&self.pass), Tier2::Failed { .. }) {
@@ -455,7 +455,7 @@ impl Inner {
     /// Waits until a wake finds a key missing for a source that answers, or until DUE (a source that is down is
     /// asked again when its backoff is over). A wake is only a hint: `Notify` keeps one sent while tier 2 was not
     /// waiting (a refresh, `index now` read before its wake), so one that finds nothing to do leaves tier 2 where it
-    /// is, idle, and ends an `index now`, rather than taking it back to its gates.
+    /// is, idle, and ends an `index now` when the index is complete, rather than taking it back to its gates.
     ///
     /// A watched project's saves are its own to settle here (Hrafn Task 35): the watcher's events are taken as they
     /// arrive, and a save that has settled (its quiet period run, [`Inner::quiet_in`]) is refreshed at once (its keys
@@ -514,35 +514,103 @@ impl Inner {
             if !woken {
                 continue;
             }
-            for e in self.sources() {
-                // a store error is the pass's to report
-                if let Ok(id) = e.probe().await
-                    && let Ok(cache) = self.cache_held(&id).await
-                    && !matches!(hrafn::missing(&self.store, &cache, 1).await, Ok(k) if k.is_empty())
-                {
-                    return;
-                }
-                // the history's keys wake it too
-                if let (Ok(id), Some(h)) = (e.probe().await, self.history_opened())
-                    && let Ok(cache) = self.cache_held(&id).await
-                    && !matches!(h.missing(&cache, 1).await, Ok(k) if k.is_empty())
-                {
-                    return;
-                }
+            let asked = self.now_asked();
+            match self.look().await {
+                Look::Work => return,
+                Look::Complete => self.end_now(asked).await,
+                // the pass asks the source that did not answer, and gives it its deadline
+                Look::Unknown(_) if self.user_set().now => return,
+                Look::Unknown(_) => {}
             }
-            self.end_now().await;
         }
     }
 
-    /// `index now` ends: nothing is missing.
-    pub(super) async fn end_now(self: &Arc<Self>) {
-        if let Err(e) = self.set_now(false).await {
+    /// Looks at the whole index: every source, its cache, tier 1, and the keys of the files and of the history. It asks no
+    /// source that is in its backoff.
+    async fn look(&self) -> Look {
+        let sources = self.sources();
+        let mut unknown = sources.is_empty().then(|| "there is no source".to_owned());
+        for s in sources {
+            if saman::lock(&self.probes).waiting(s.id(), clock::now()) {
+                unknown = Some(format!("{} did not answer", s.id()));
+                continue;
+            }
+            let id = match s.probe().await {
+                Ok(id) => id,
+                Err(e) => {
+                    unknown = Some(format!("{} does not answer: {}", s.id(), e.0));
+                    continue;
+                }
+            };
+            let cache = match self.cache_held(&id).await {
+                Ok(c) => c,
+                Err(e) => {
+                    unknown = Some(format!("the cache of {}: {e}", s.id()));
+                    continue;
+                }
+            };
+            // a store error is the pass's to report
+            if !matches!(hrafn::missing(&self.store, &cache, 1).await, Ok(k) if k.is_empty()) {
+                return Look::Work;
+            }
+            // the history's keys wake it too
+            if let Some(h) = self.history_opened()
+                && !matches!(h.missing(&cache, 1).await, Ok(k) if k.is_empty())
+            {
+                return Look::Work;
+            }
+        }
+        if let Some(why) = unknown {
+            return Look::Unknown(why);
+        }
+        match hrafn::state::tier1_waits(&self.store).await {
+            Ok(false) => Look::Complete,
+            Ok(true) => Look::Unknown("files wait for tier 1".into()),
+            Err(e) => Look::Unknown(format!("the store: {e}")),
+        }
+    }
+
+    /// The end of a pass that sent nothing: `index now` ends when a look finds the index complete. What it could not see
+    /// keeps it on; then the answer is when a source that did not answer is asked again (none: an event says so).
+    async fn settle_now(self: &Arc<Self>) -> Option<Duration> {
+        if !self.user_set().now {
+            return None;
+        }
+        let asked = self.now_asked();
+        match self.look().await {
+            Look::Complete => self.end_now(asked).await,
+            Look::Work => {}
+            Look::Unknown(why) => {
+                tracing::info!(
+                    "search: `index now` of {} goes on: {why}",
+                    self.root.display()
+                );
+                return saman::lock(&self.probes).due(clock::now());
+            }
+        }
+        None
+    }
+
+    /// `index now` ends: a look that began at the ask ASKED found the index complete.
+    async fn end_now(self: &Arc<Self>, asked: u64) {
+        if let Err(e) = self.now_done(asked).await {
             tracing::warn!(
                 "search: the end of `index now` in {} is not kept: {e}",
                 self.root.display()
             );
         }
     }
+}
+
+/// What a look at the whole index found ([`Inner::look`]).
+enum Look {
+    /// Each source answered, each cache opened, tier 1 has no work and no key is missing: the one proof that ends an
+    /// `index now`.
+    Complete,
+    /// A key is missing, or a store could not say: the next pass's.
+    Work,
+    /// No key was seen missing, and not all of it was seen: why.
+    Unknown(String),
 }
 
 /// Sleeps until AT on the hub's clock; never, with none.

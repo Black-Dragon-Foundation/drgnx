@@ -22,11 +22,37 @@ impl Inner {
             .map(drop)
     }
 
-    /// `index now` on or off (the user's state kept); nothing written when it is so already.
-    pub(super) async fn set_now(self: &Arc<Self>, now: bool) -> Result<(), ProjectError> {
-        self.change_user(move |was| (was.now != now).then_some(UserSet { now, ..was }))
-            .await
-            .map(drop)
+    /// The user asks for `index now` (the user's state kept): one ask more, also when it is on already; nothing is written
+    /// then.
+    pub(super) async fn ask_now(self: &Arc<Self>) -> Result<(), ProjectError> {
+        let me = self.clone();
+        self.change_user(move |was| {
+            me.now_asks
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            (!was.now).then_some(UserSet { now: true, ..was })
+        })
+        .await
+        .map(drop)
+    }
+
+    /// The number of the last ask for `index now`: a look reads it before it begins, and its end names it.
+    pub(super) fn now_asked(&self) -> u64 {
+        self.now_asks.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// `index now` ends, because a look that began at the ask ASKED found the index complete. An ask that came after the
+    /// look began keeps it on.
+    pub(super) async fn now_done(self: &Arc<Self>, asked: u64) -> Result<(), ProjectError> {
+        // most looks end nothing: they do not take a turn
+        if !self.user_set().now {
+            return Ok(());
+        }
+        let me = self.clone();
+        self.change_user(move |was| {
+            (was.now && me.now_asked() == asked).then_some(UserSet { now: false, ..was })
+        })
+        .await
+        .map(drop)
     }
 
     /// The end of a tier 1 pass ([`a_pass_ends_the_stop`]): the user's state is on again when the pass ends the stop, and

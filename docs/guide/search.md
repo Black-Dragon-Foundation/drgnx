@@ -277,6 +277,11 @@ On battery, `search.battery-gpu` is `"pause"` (the default), `"igpu"` or `"dgpu"
 uses the engine as on AC, and only bulk indexing waits for AC. With `"igpu"` or `"dgpu"`, the engine runs on that GPU for
 both.
 
+`ratatoskr search index ROOT --now` fills the index now, also on battery and on a busy machine (not when the disk is near its
+floor). This holds until the index is complete: each source of vectors has answered, and nothing is missing. When a source
+is down, it goes on holding, for days if necessary, and your own machine's engine works on battery in that time. A pause or a
+stop ends the work at once. After you resume, it goes on.
+
 ## Fresh vectors
 
 An answer is as of now, like grep's. A saved file is indexed about 100 ms after the last save, and its new chunks are
