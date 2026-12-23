@@ -1862,37 +1862,60 @@ mod tests {
         .unwrap();
     }
 
-    /// A `sleep` the parent started, for the /proc rows; ended by [`Sleeper::end`].
+    /// A `cat` the parent started, for the /proc rows; it waits for its stdin, and [`Sleeper::end`] ends it.
     struct Sleeper {
         pool: saman::Executor,
         child: draugr::Child,
+        /// Held open: the `cat` ends when it closes.
+        _stdin: tokio::process::ChildStdin,
     }
 
     impl Sleeper {
+        /// A start returns when the `exec` drops the old memory, a moment before the new program's environment and
+        /// arguments are in place: a /proc read in that moment is empty. The sleeper has echoed one byte when this
+        /// returns, so its `exec` is over.
         fn start() -> Sleeper {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
             let pool = saman::Executor::new(1).unwrap();
-            let child = pool
-                .block_on(draugr::spawn(draugr::Spec {
-                    program: "sleep".into(),
-                    args: vec!["60".into()],
+            let (child, stdin) = pool.block_on(async {
+                let mut child = draugr::spawn(draugr::Spec {
+                    program: "cat".into(),
+                    args: Vec::new(),
                     env: draugr::env::build(
                         &["PATH"],
                         &[],
                         &[("GLP_CANARY", std::ffi::OsStr::new("c4n4ry"))],
                     ),
                     cwd: None,
-                    stdin_null: true,
+                    stdin_null: false,
                     pass_fds: Vec::new(),
                     new_session: false,
-                }))
+                })
+                .await
                 .unwrap();
-            Sleeper { pool, child }
+                let mut stdin = child.take_stdin().unwrap();
+                let mut stdout = child.take_stdout().unwrap();
+                let mut echo = [0];
+                stund::timeout(std::time::Duration::from_secs(10), async {
+                    stdin.write_all(b"x").await.unwrap();
+                    stdout.read_exact(&mut echo).await.unwrap();
+                })
+                .await
+                .expect("the sleeper echoes a byte in 10 s");
+                assert_eq!(&echo, b"x");
+                (child, stdin)
+            });
+            Sleeper {
+                pool,
+                child,
+                _stdin: stdin,
+            }
         }
         fn pid(&self) -> String {
             self.child.id().to_string()
         }
-        /// The end of the sleeper: its group is ended and reaped (a test that fails before it leaves a `sleep` that ends
-        /// itself after a minute).
+        /// The end of the sleeper: its group is ended and reaped (the `cat` of a test that fails before it ends itself,
+        /// its stdin closed).
         fn end(mut self) {
             if let Err(e) = self
                 .pool
@@ -1943,7 +1966,7 @@ mod tests {
                 restrict(b, &reduced_plan_in(b, dir.path()), None).unwrap();
                 let cmdline = eitri::fs::read(b, format!("/proc/{pid}/cmdline"))
                     .expect("the gap: cmdline readable");
-                assert_eq!(cmdline, b"sleep\x0060\x00");
+                assert_eq!(cmdline, b"cat\x00");
             });
             if let Some(s) = s {
                 s.end();
