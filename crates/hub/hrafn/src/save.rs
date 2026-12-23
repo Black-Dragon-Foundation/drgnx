@@ -60,13 +60,11 @@ pub struct Saved {
     pub full_pass: bool,
 }
 
-/// Whether a change of PATH moves what the rules or git say of every path.
-fn moves_every_answer(path: &str) -> bool {
+/// Whether a change of PATH, a file of a checkout, moves what the rules or git say of every path. Git's own files are not
+/// the checkout's: the watcher names them apart ([`crate::WatchEvent::Rules`]).
+pub fn moves_every_answer(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
-    matches!(name, ".gitattributes" | ".gitignore")
-        || path == ".drgnx/search.toml"
-        || path == ".git/config"
-        || path.starts_with(".git/info/")
+    matches!(name, ".gitattributes" | ".gitignore") || path == crate::files::REPO_FILE
 }
 
 /// What the saver made of one save.

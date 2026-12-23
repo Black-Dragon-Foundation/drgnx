@@ -996,6 +996,9 @@ pub(crate) fn read_repo_fd(b2: &saman::Blocking, root_fd: &eitri::Pinned) -> io:
     crate::rules::parse_toml(&text).map_err(|e| bad(e.to_string()))
 }
 
+/// The repository's own rules, a file of its base checkout.
+pub const REPO_FILE: &str = ".drgnx/search.toml";
+
 /// [`read_repo_fd`] for the checkout at ROOT.
 pub fn read_repo(b: &saman::Blocking, root: &Path) -> io::Result<RuleSet> {
     let root_fd = eitri::open_path(b, root, eitri::Kind::Dir)

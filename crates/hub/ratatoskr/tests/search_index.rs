@@ -1867,6 +1867,113 @@ fn a_worktrees_folder_that_moves_leaves_no_file_at_its_old_place() {
     .unwrap()
 }
 
+/// The paths that the view of V shows: the base's rows with the tree's own over them.
+#[cfg(target_os = "linux")]
+async fn shown(p: &Project, v: &muninn::search::project::ViewOf) -> Vec<String> {
+    let tree = v.view.tree();
+    p.store()
+        .handle()
+        .read(move |c| {
+            let mut st = c.prepare(
+                "select path from file f where tree in (0, ?1) and blob is not null
+                   and (tree = ?1 or not exists (select 1 from file t where t.tree = ?1 and t.path = f.path))
+                 order by path",
+            )?;
+            Ok(st
+                .query_map([tree], |r| r.get(0))?
+                .collect::<Result<_, _>>()?)
+        })
+        .await
+        .unwrap()
+}
+
+/// Git ignored the folder `gen` of the checkout at ROOT when it joined the watch, by the rules in RULES. The rules let the
+/// folder in: the next answer has its file, and a save in the folder after it is in the answer after that (the folder had no
+/// watch, so no event told of that save, and the answer was exact).
+#[cfg(target_os = "linux")]
+async fn a_folder_that_the_rules_let_in(
+    b: &saman::Blocking,
+    p: &Project,
+    root: &Path,
+    rules: &Path,
+) {
+    eitri::fs::write(b, rules, "gen/\n").unwrap();
+    edit_new(b, root, "gen/first.el", "first-made-fn");
+    really_watched(b, p);
+    // a worktree is seeded, joins the watch and is exact
+    p.view_for(root, false).await.unwrap();
+    p.settle_trees().await;
+    let v = p.view_for(root, false).await.unwrap();
+    assert!(v.fresh.exact(), "{:?}", v.fresh);
+    assert!(!shown(p, &v).await.contains(&"gen/first.el".to_string()));
+    eitri::fs::write(b, rules, "").unwrap();
+    let v = p.view_for(root, false).await.unwrap();
+    assert!(v.fresh.exact(), "{:?}", v.fresh);
+    let paths = shown(p, &v).await;
+    assert!(paths.contains(&"gen/first.el".to_string()), "{paths:?}");
+    edit(b, root, "gen/second.el", "second-made-fn");
+    let v = p.view_for(root, false).await.unwrap();
+    assert!(v.fresh.exact(), "{:?}", v.fresh);
+    let paths = shown(p, &v).await;
+    assert!(paths.contains(&"gen/second.el".to_string()), "{paths:?}");
+}
+
+/// Pattern D. The main checkout's `.gitignore` lets a folder in.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_that_gitignore_lets_in_is_watched() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (f, p, _trees) = with_trees(b, 0).await;
+            let rules = f.root.join(".gitignore");
+            a_folder_that_the_rules_let_in(b, &p, &f.root, &rules).await;
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern D. The repository's own exclude file lets a folder in: it is no file of a checkout, and it counts for each one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_that_the_exclude_file_lets_in_is_watched() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (f, p, _trees) = with_trees(b, 0).await;
+            let rules = f.root.join(".git/info/exclude");
+            a_folder_that_the_rules_let_in(b, &p, &f.root, &rules).await;
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern D. The same in a worktree, by its own `.gitignore`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worktrees_folder_that_gitignore_lets_in_is_watched() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_f, p, trees) = with_trees(b, 1).await;
+            let rules = trees[0].join(".gitignore");
+            a_folder_that_the_rules_let_in(b, &p, &trees[0], &rules).await;
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern D. The same in a worktree, by the exclude file of the common git folder.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worktrees_folder_that_the_exclude_file_lets_in_is_watched() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (f, p, trees) = with_trees(b, 1).await;
+            let rules = f.root.join(".git/info/exclude");
+            a_folder_that_the_rules_let_in(b, &p, &trees[0], &rules).await;
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern D. On `ENOSPC` the least recently used tree is unwatched (the new one is watched), and the unwatched tree
 /// still answers right after its check.
 #[test]

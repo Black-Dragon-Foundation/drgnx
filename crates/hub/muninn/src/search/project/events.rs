@@ -8,17 +8,19 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// pass reads everything, as after the kernel's own overflow.
 pub(super) const EVENT_CAP: usize = 4096;
 
-/// EV queued behind HELD. A queue that is one overflow stays one; a queue that is full becomes one.
-pub(super) fn push_event(held: &mut Vec<WatchEvent>, ev: WatchEvent) {
+/// EV queued behind HELD. A queue that is one overflow stays one; a queue that is full becomes one. Whether an event is not
+/// in the queue after this.
+pub(super) fn push_event(held: &mut Vec<WatchEvent>, ev: WatchEvent) -> bool {
     if held.first() == Some(&WatchEvent::Overflow) {
-        return;
+        return true;
     }
     if held.len() >= EVENT_CAP {
         held.clear();
         held.push(WatchEvent::Overflow);
-        return;
+        return true;
     }
     held.push(ev);
+    false
 }
 
 /// What a step took from the queue and the store does not have yet. It is kept whole until the store has all of it: a
@@ -58,6 +60,7 @@ impl Taken {
             // the lock is read at need, by the due query's caller
             WatchEvent::Lock { .. }
             | WatchEvent::Ref { .. }
+            | WatchEvent::Rules { .. }
             | WatchEvent::Lost { .. }
             | WatchEvent::Cookie { .. } => {}
         }
@@ -112,14 +115,14 @@ mod tests {
     fn a_burst_past_the_cap_is_one_overflow() {
         let mut q = Vec::new();
         for n in 0..EVENT_CAP {
-            push_event(&mut q, file(n));
+            assert!(!push_event(&mut q, file(n)));
         }
         assert_eq!(q.len(), EVENT_CAP, "kept up to the cap");
         assert_eq!(q[1], file(1));
-        push_event(&mut q, file(EVENT_CAP));
+        assert!(push_event(&mut q, file(EVENT_CAP)), "events are gone");
         assert_eq!(q, [WatchEvent::Overflow], "past the cap: one rescan");
         for n in 0..10 {
-            push_event(&mut q, file(n));
+            assert!(push_event(&mut q, file(n)), "and this one too");
         }
         assert_eq!(q, [WatchEvent::Overflow], "it stays one");
     }

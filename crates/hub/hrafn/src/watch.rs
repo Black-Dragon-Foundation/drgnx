@@ -23,6 +23,9 @@ pub enum WatchEvent {
     FolderGone { tree: String, rel: String },
     /// `HEAD`, the index or a ref of tree TREE changed.
     Git { tree: String },
+    /// Git's own rules that say which files of tree TREE count moved: the repository's `config` or `info/exclude` (each
+    /// tree's), or the tree's own `config.worktree`. The rules that are files of a tree (`.gitignore`) come as its files.
+    Rules { tree: String },
     /// `index.lock` of tree TREE is there (true) or gone (false).
     Lock { tree: String, held: bool },
     /// The kernel queue overflowed (or the backend lost events): every tree of the instance is stale.

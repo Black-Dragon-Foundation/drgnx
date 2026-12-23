@@ -58,6 +58,23 @@ pub enum SeedWhy {
     BaseMoved,
 }
 
+impl SeedWhy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SeedWhy::New => "new",
+            SeedWhy::Again => "again",
+            SeedWhy::BaseMoved => "base-moved",
+        }
+    }
+}
+
+/// How far a tree's rows are made: the part of its state that the store keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeStage {
+    Seeding(SeedWhy),
+    Seeded,
+}
+
 /// Why a tree's rows may be behind its checkout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StaleWhy {
