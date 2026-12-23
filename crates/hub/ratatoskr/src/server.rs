@@ -1521,9 +1521,9 @@ async fn note_store_marks(front: &Front) {
     }
 }
 
-/// work.db's schema, when its folder or the config folder changed (the OS's word, [`crate::dirwatch`]), and once at
-/// the start: read-only while it is newer than this hub's.  A read that fails keeps the last state.  The writer looks at
-/// the file too (opened when it is there, again when it was replaced), and says whether it has a new version
+/// work.db's schema, when its folder or the config folder changed (the OS's word, [`crate::dirwatch`]; a folder that is
+/// not there yet is heard of when it is made), and once at the start: read-only while it is newer than this hub's.
+/// A read that fails keeps the last state.  The writer looks at the file too (opened when it is there, again when it was replaced), and says whether it has a new version
 /// ([`urdr::graph::WriterHandle::moved`]): only then the readers of the graph are woken, and the `events` broadcaster
 /// sends what another process wrote meanwhile.  The nightly copy waits for its own time
 /// ([`backup_timer::next_wait_secs`]), once.
@@ -1531,32 +1531,24 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
     let mut privacy = norn::privacy::Watch::default();
     // told by the nightly copy's task when it ends: the schedule is looked at again
     let copied = Arc::new(tokio::sync::Notify::new());
-    let graph_dir: Vec<PathBuf> = front
+    let mut files = front
         .writer
         .db
         .graph_writer()
         .and_then(|w| w.path().parent().map(Path::to_path_buf))
-        .into_iter()
-        .collect();
-    let config_dir: Vec<PathBuf> = front
+        .map(crate::dirwatch::FolderWatch::new);
+    let mut conf = front
         .dirs
         .get()
-        .map(|d| d.config.clone())
-        .into_iter()
-        .collect();
-    let (mut files, mut conf) = match (
-        crate::dirwatch::DirWatch::of(&graph_dir, |_| true),
-        crate::dirwatch::DirWatch::of(&config_dir, |_| true),
-    ) {
-        (Ok(f), Ok(c)) => (f, c),
-        (Err(e), _) | (_, Err(e)) => {
-            tracing::warn!("work.db's folder is not watched: {}", e.message());
-            return;
-        }
-    };
+        .map(|d| crate::dirwatch::FolderWatch::new(d.config.clone()));
     // the first look is the start's, and tells the readers
     let mut graph_changed = true;
     loop {
+        // the watches before the look. A folder that is not there or cannot be watched ends nothing: the nightly copy waits
+        // for its time, not for a folder
+        for w in [&mut files, &mut conf].into_iter().flatten() {
+            w.aim().await;
+        }
         // the graph writer first: a store that is not open runs its opening rule again (a replaced file is opened again by
         // the store itself, at the start of its next group)
         if let Some(w) = front.writer.db.graph_writer()
@@ -1604,22 +1596,20 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
             front.writer.signals.outside();
         }
         tokio::select! {
-            more = files.changed() => {
-                if !more {
-                    return;
-                }
-                graph_changed = true;
-            }
-            more = conf.changed() => {
-                if !more {
-                    return;
-                }
-                // a config file moved (the opt-ins): no row of the graph changed, so no reader of it looks again
-                graph_changed = false;
-            }
+            () = told(&mut files) => graph_changed = true,
+            // a config file moved (the opt-ins): no row of the graph changed, so no reader of it looks again
+            () = told(&mut conf) => graph_changed = false,
             () = copied.notified() => graph_changed = false,
             () = until(wait) => graph_changed = false,
         }
+    }
+}
+
+/// Waits for a word of W (for ever when there is no folder to watch).
+async fn told(w: &mut Option<crate::dirwatch::FolderWatch>) {
+    match w {
+        Some(w) => w.changed().await,
+        None => std::future::pending().await,
     }
 }
 

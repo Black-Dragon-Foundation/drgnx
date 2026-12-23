@@ -604,6 +604,150 @@ fn a_listed_log_file_that_is_gone_is_not_there() {
     .unwrap();
 }
 
+/// The hub's config folder under ROOT, which a new home does not have ([`Root::new`]).
+#[cfg(feature = "test-hooks")]
+fn config_folder(root: &Root) -> std::path::PathBuf {
+    root.dir.path().join("h/c")
+}
+
+/// The config folder of ROOT made, with one personal file opted in: the opt-ins' file comes into it whole.
+#[cfg(feature = "test-hooks")]
+fn opt_a_file_in(b: &saman::Blocking, root: &Root) {
+    let home = root.dir.path().join("h");
+    let notes = home.join("org/reading.org");
+    eitri::fs::create_dir_all(b, home.join("org")).unwrap();
+    eitri::fs::write(b, &notes, "* to read\n").unwrap();
+    let whole = home.join("allow.json");
+    eitri::fs::write(
+        b,
+        &whole,
+        json!({"version": 1, "paths": [notes]}).to_string(),
+    )
+    .unwrap();
+    eitri::fs::set_permissions(b, &whole, std::fs::Permissions::from_mode(0o600)).unwrap();
+    eitri::fs::create_dir_all(b, config_folder(root)).unwrap();
+    eitri::fs::rename(
+        b,
+        &whole,
+        config_folder(root).join("personal-notes-allow.json"),
+    )
+    .unwrap();
+}
+
+/// A hub of ROOT whose start has ended (each of its tasks waits), and a client that hears its events.
+#[cfg(feature = "test-hooks")]
+fn settled_hub(b: &saman::Blocking, root: &Root) -> (Hub, Client) {
+    let socket = root.socket(b);
+    let mut hub = Hub::start_with(b, root, 1, &["--test-sequencer"]);
+    hub.wait_ready(b, &socket);
+    let seq = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut c = Client::gated(b, &socket, &seq);
+    c.hello(b, &socket);
+    c.send(json!({"id": 1, "method": "subscribe"}));
+    assert_eq!(c.answer(1).0["result"], json!(true));
+    c.send(json!({"id": 2, "method": "__test_barrier"}));
+    let (settled, _) = c.answer(2);
+    assert_eq!(settled["result"]["busy"], json!([]), "{settled}");
+    (hub, c)
+}
+
+/// The text of the next notice of the opt-ins that C hears. The sequencer holds what a task of the hub writes until a
+/// barrier, and a barrier does not wait for the OS's word of a change: so barriers are asked until one gives the notice.
+#[cfg(feature = "test-hooks")]
+fn opt_ins_notice(c: &mut Client) -> String {
+    let mut id = 100;
+    skuld::wait_until("the notice of the opt-ins", 30, || {
+        id += 1;
+        c.send(json!({"id": id, "method": "__test_barrier"}));
+        let (_, before) = c.answer(id);
+        before
+            .iter()
+            .find(|v| v["data"]["key"] == "privacy-opt-ins")
+            .map(|v| v["data"]["text"].as_str().unwrap_or_default().to_owned())
+    })
+}
+
+/// A new home has no config folder. The opt-ins that the user makes in it later, with the folder, are applied at once: the
+/// hub hears of the folder's making (it had stopped to look, and to copy, at its start).
+#[cfg(feature = "test-hooks")]
+#[test]
+fn the_opt_ins_apply_when_the_config_folder_is_made_after_the_start() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        assert!(!eitri::fs::is_dir(b, config_folder(&root)));
+        let (hub, mut c) = settled_hub(b, &root);
+        opt_a_file_in(b, &root);
+        assert_eq!(
+            opt_ins_notice(&mut c),
+            "personal-file opt-ins changed: +1 / −0"
+        );
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// The config folder is removed and made again while the hub runs (a sync tool does it): the hub hears of the new one.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn the_opt_ins_apply_when_the_config_folder_is_made_again() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        eitri::fs::create_dir_all(b, config_folder(&root)).unwrap();
+        let (hub, mut c) = settled_hub(b, &root);
+        eitri::fs::remove_dir_all(b, config_folder(&root)).unwrap();
+        // the hub has looked after the folder went, so only the new folder can tell it
+        c.send(json!({"id": 3, "method": "__test_barrier"}));
+        assert_eq!(c.answer(3).0["result"]["busy"], json!([]));
+        opt_a_file_in(b, &root);
+        assert_eq!(
+            opt_ins_notice(&mut c),
+            "personal-file opt-ins changed: +1 / −0"
+        );
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// A home with no config folder has its nightly copy too. The copy is due at the hub's first look: it has settled (the
+/// test's setting) and it is noon where the hub runs, whatever the time of the machine.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_hub_with_no_config_folder_makes_its_nightly_copy() {
+    saman::entry(|b| {
+        let mut root = Root::new(b);
+        let utc_hour = stund::wall()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            / 3600
+            % 24;
+        root.extra.extend([
+            ("DRGNX_TEST_BACKUP_SETTLE_SECS".into(), "0".into()),
+            // POSIX counts hours west of UTC
+            ("TZ".into(), format!("NOON{}", utc_hour - 12)),
+        ]);
+        let socket = root.socket(b);
+        let mut hub = Hub::start(b, &root, 1);
+        hub.wait_ready(b, &socket);
+        let backups = root.dir.path().join("d/backup");
+        // a checked copy is renamed into place
+        skuld::wait_until("the nightly copy of work.db", 30, || {
+            eitri::fs::read_dir(b, &backups)
+                .ok()?
+                .filter_map(Result::ok)
+                .any(|e| {
+                    let name = e.file_name();
+                    let name = name.to_string_lossy();
+                    name.starts_with("work-") && name.ends_with(".db")
+                })
+                .then_some(())
+        });
+        assert!(!eitri::fs::is_dir(b, config_folder(&root)));
+        hub.end(b);
+    })
+    .unwrap();
+}
+
 // a slow start names its step: each phase of the start says, in the log, how long it took and how long the start had run
 #[cfg(feature = "test-hooks")]
 #[test]

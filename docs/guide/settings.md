@@ -26,6 +26,9 @@ carries a comment, `# root = "…"`, that says which folder it is for.
 Edit any of these files while drgnx runs and the new value is in effect as soon as the system tells drgnx about the edit: no restart, no new
 session. A file that does not parse keeps the values it last held, and drgnx tells you the problem in a notice.
 
+This stays so when you remove or rename drgnx's config folder and make it again. If you rename a folder above it (for
+example `~/.config`), drgnx reads the new files when the next session starts.
+
 ### Project and project-local
 
 Both hold settings for one project. The project file is the team's: whoever clones the repository gets it, so it may

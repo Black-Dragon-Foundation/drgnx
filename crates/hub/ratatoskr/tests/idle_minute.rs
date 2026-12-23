@@ -15,8 +15,9 @@
 //! check passed). The second run has [`DEBT_RUNNER`] and [`WRITES_RUNNER`]: what the runner's own timers wake and write
 //! (the plan's batch 8). The hub's queue wakes on no tick there: the one deadline it waits for is the day's retention.
 //! A third hub has adopted mirrors, and a config folder. The first two start on a new folder with neither, so the pass over
-//! the mirrors asked the store no write there, the hub did not watch work.db's folder, and the loop of a hub that each
-//! empty write woke again (its commit, the folder's word, the next pass) could not start in them. The commits of work.db are counted in every minute, beside the sizes of the files.
+//! the mirrors asks the store no write there, and the loop of a hub that each empty write woke again (its commit, the
+//! folder's word, the next pass) cannot start in them. The commits of work.db are counted in every minute, beside the
+//! sizes of the files.
 //!
 //! The minute starts after the start's tail: the one-shots that the start's own changes left (a quiet period after a
 //! write) wake in its first seconds and then end. The hub's advance answers name what woke; the tail has ended at the first
@@ -316,7 +317,7 @@ fn idle_minute(runner: bool, line_at: Option<u64>, mirrors: bool) {
             root.dir.path().join("no-bundles").display().to_string()
         };
         root.extra.push(("DRGNX_RUNNER_BUNDLES".into(), bundles));
-        // the hub watches work.db's folder only when it can watch the config folder too, and a new home has none
+        // a home in use has a config folder; the other two minutes are a new home's, which has none
         if mirrors {
             eitri::fs::create_dir_all(b, root.dir.path().join("h/c")).unwrap();
         }
