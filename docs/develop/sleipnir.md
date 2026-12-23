@@ -1333,7 +1333,8 @@ attempt ends.
   owes its walk, but is still held by its last job's `job-exec` has one waiter on that lock file (`Serve::wait_output`), and
   the end of that process owes the look. A look whose act on a folder met a file error (the folder's lock, the end of its
   walk or of a layer that cannot be recorded) sets the runner's one deadline (`Serve::look_again`, 60 s, one-shot), because
-  no event says that a disk works again; the first look with no such error ends it, so an idle runner has no such timer. The
+  no event says that a disk works again; the first look with no such error ends it, so an idle runner has no such timer. A
+  waiter whose thread cannot start sets the same deadline, because no event would come for its lock. The
   `settle` frame then says `wait` with the reason `file-error` and the error's words for the folder, and `jobs why` shows
   them to the user. A refusal with `OutputBusy` names no
   folder and ends at the next end of an attempt here; when one ended since the start call went (`Serve::ends`), or none is

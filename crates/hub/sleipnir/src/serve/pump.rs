@@ -983,23 +983,18 @@ impl<W: Write + 'static> Serve<W> {
             .filter_map(|l| l.pool.as_ref())
             .flat_map(|p| p.leases.iter().map(crate::sync::outputs::Lease::hold_path))
             .collect();
+        // the first look that met no file error ends the deadline of the ones before it; a waiter below that cannot start sets
+        // it again, so the clear comes first
+        if look.failed.is_empty() {
+            self.look_again = None;
+        } else {
+            self.look_later();
+        }
         for lock in std::mem::take(&mut look.held) {
             if !leased.contains(&lock) {
                 self.wait_output(lock);
             }
         }
-        // timer: no event says that a disk works again after a file error: one one-shot deadline for the runner, set by the
-        // first look that met one and ended by the first look that met none
-        self.look_again = if look.failed.is_empty() {
-            None
-        } else {
-            self.look_again.or_else(|| {
-                Some(stund::Deadline::after(
-                    super::Instant::now(),
-                    super::LOOK_AGAIN,
-                ))
-            })
-        };
         for (phase, id, secs) in &look.walks {
             annall::eline!("sleipnir serve: {phase}: {id} took {secs:.1} s");
         }

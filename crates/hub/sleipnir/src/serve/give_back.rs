@@ -158,7 +158,8 @@ impl<W: std::io::Write + 'static> Serve<W> {
     /// kernel gives the lock when that process ends, and the event starts a look, which walks the folder, says it free or
     /// removes an ended scratch. No timer and no poll. The thread lets the lock go before it sends. It needs no stop: it ends
     /// with this process, as the waiter of an item does, and a runner start does the cleanup again (`guard::restart`). A
-    /// `serve` driven by hand has no loop, so no waiter.
+    /// `serve` driven by hand has no loop, so no waiter. When the thread cannot start, no event will come for LOCK, so the
+    /// runner's one deadline starts the next look ([`Serve::look_later`]), which asks for the waiter again.
     pub(super) fn wait_output(&mut self, lock: PathBuf) {
         let Some(events) = self.events.clone() else {
             return;
@@ -176,7 +177,17 @@ impl<W: std::io::Write + 'static> Serve<W> {
         if let Err(e) = started {
             annall::eline!("sleipnir serve: the waiter of {}: {e}", lock.display());
             self.output_waits.remove(&lock);
+            self.look_later();
         }
+    }
+
+    /// One look of the pool folders is due after [`super::LOOK_AGAIN`], if none is due sooner by this deadline.
+    // timer: no event says that a disk works again after a file error, or that the system gives a thread again: one one-shot
+    // deadline for the runner, set only while such an error is open
+    pub(super) fn look_later(&mut self) {
+        self.look_again.get_or_insert_with(|| {
+            stund::Deadline::after(super::Instant::now(), super::LOOK_AGAIN)
+        });
     }
 
     /// The waiter of LOCK ended ([`Serve::wait_output`]): a look is owed.
