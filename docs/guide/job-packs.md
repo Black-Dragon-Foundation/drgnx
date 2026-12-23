@@ -451,6 +451,9 @@ a stage that writes one names its `dialect` there too. A stage with `split = "un
   X, which the listing does not name". Its verdict does not change, but `jobs green` does not find it green. A unit owns
   the suites whose name is the unit's name, alone or with `::` after it. When the listing names one unit, that unit owns
   every test of the report, whatever its suite is called: one that fails leaves the unit with no record.
+- A unit with no tests is recorded as empty, apart from a unit whose tests passed. `summary.txt` names the empty units and
+  says how many tests ran and how many the records of the other units hold. When only empty units changed, the stage runs
+  the unit with the fewest tests beside them, so that the test tool has a test to run.
 - A stage that lists its units has no `trace = true`: the pack is refused.
 
 - The key of a unit is a hash of the stage and its options, the toolchain's identity, the keys of the artifacts the stage

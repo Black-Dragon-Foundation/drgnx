@@ -103,8 +103,11 @@ alter table rq_history drop column warm_figure_mib;";
 const STEP_14: &str = "alter table rq_history rename column warm to in_place;";
 
 /// 14 to 15 (2026-12-23, a pass needs evidence): `job_unit_pass.empty`, 1 for a unit that ran no test in a run whose tests
-/// were counted. A record of 0 tests alone does not say it: a stage with no report (a lint) counts none.
-const STEP_15: &str = EMPTY_COLUMN;
+/// were counted. A record of 0 tests alone does not say it: a stage with no report (a lint) counts none. The rows of a job
+/// that counted tests are marked; the record of a project (`.`) has 0 for another reason (its rows name the unit).
+const STEP_15: &str = "alter table job_unit_pass add column empty integer not null default 0; \
+update job_unit_pass set empty = 1 where tests = 0 and unit <> '.' \
+ and job in (select job from job_tests where ran > 0);";
 
 /// The `empty` column: a fresh file has it from its start, an older one from [`STEP_15`].
 const EMPTY_COLUMN: &str = "alter table job_unit_pass add column empty integer not null default 0;";

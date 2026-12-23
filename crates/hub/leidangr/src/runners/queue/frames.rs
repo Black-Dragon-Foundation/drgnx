@@ -1929,7 +1929,8 @@ impl Queue {
         } else {
             let mut out: Vec<jb::UnitResult> = vec![];
             for (unit, key, tests) in ran {
-                let empty = false;
+                // a run whose tests were counted and that has none of this unit; a stage with no report counts none
+                let empty = tests == 0 && !rows.is_empty();
                 // an output-keyed unit that passed also records its tree key (level 1: the next run skips the build)
                 if let Some(tk) = tree_keys.get(&unit).filter(|tk| **tk != key) {
                     out.push(jb::UnitResult {

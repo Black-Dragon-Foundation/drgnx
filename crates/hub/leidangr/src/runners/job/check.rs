@@ -298,7 +298,11 @@ fn said_of(c: &urdr::Connection, h: &Held) -> BTreeMap<String, Vec<String>> {
         .map(|s| {
             let mut lines = said_in(c, &s.job, &s.stage, s.filter.as_deref());
             let reused = h.reused.contains_key(&s.job).then_some(&*h.rec.tree);
-            lines.extend(super::passes::counted_in(c, &s.job, &s.stage, reused));
+            // the counts are those of an end: a job that goes on has its listing already and its tests not yet
+            let ended = "select ended_at is not null from job where id = ?1";
+            if c.query_row(ended, [&s.job], |r| r.get(0)).unwrap_or(false) {
+                lines.extend(super::passes::counted_in(c, &s.job, &s.stage, reused));
+            }
             (s.job.clone(), lines)
         })
         .filter(|(_, lines)| !lines.is_empty())

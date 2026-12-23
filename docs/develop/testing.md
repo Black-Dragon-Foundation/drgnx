@@ -202,6 +202,11 @@ in `forseti::passkey` (pure: keys, plans, which units a run may record) and `rat
   its stage says `keep-going = true` (its command runs every test also after a failure). Then it records only the units
   that have rows and whose rows all passed (`unit_rows` groups rows by the text before `::`; the one unit of a listing of
   one owns every row), and none when a red row has no owner.
+- A unit that passed with no test in a run that counted tests is **empty**: `job_unit_pass.empty` is 1. The record of a
+  stage with no report (a lint) has 0 tests too and is not empty. The record of a listing of one unit has all the tests.
+- `job::passes::beside_in`: when each unit of a part run was empty in its last record, the unit with the fewest tests runs
+  beside them, because a test tool that runs no test is red. It is not recorded again.
+- `job::passes::counted_in` makes the line of the counts in `summary.txt`.
 - `Records::put` refuses a record from a machine that is not the user's own; `lookup` counts a hit; `prune` drops what
   was unused for `PRUNE_DAYS`. The queue's `record_units` records only for a `Pass` or `Red` verdict (never a timeout,
   an out-of-memory kill, a crash, an eviction or an infra stop: their rows are half written) and returns at once when

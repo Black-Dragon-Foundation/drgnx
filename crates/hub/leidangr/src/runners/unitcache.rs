@@ -891,9 +891,18 @@ pub fn recordable(run: &Run, rows: &[Row], passed: bool) -> Vec<(String, String,
             rows: &by_unit,
         },
     );
+    // a listing of one unit has the project's one key: its record holds every test of the report
+    let count = |unit: &str, n: u32| match unit {
+        passkey::PROJECT => by_unit.iter().map(|u| u.passed).sum::<u32>(),
+        _ => n,
+    };
     let mut out: Vec<(String, String, u32)> = got
         .into_iter()
-        .filter_map(|(u, n)| run.keys.get(&u).map(|k| (u, k.clone(), n)))
+        .filter_map(|(u, n)| {
+            let k = run.keys.get(&u)?.clone();
+            let n = count(&u, n);
+            Some((u, k, n))
+        })
         .collect();
     // a run that recorded every unit also records the whole tree, which `jobs green` asks for
     if let Some(whole) = &run.whole
