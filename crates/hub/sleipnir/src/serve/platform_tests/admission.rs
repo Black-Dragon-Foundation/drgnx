@@ -47,6 +47,50 @@ fn other_programs_count_only_through_avail() {
     .unwrap();
 }
 
+/// [D] An offer sent twice (its answer was lost) gets the same answer twice; the same job id from another placement is
+/// refused while the first one's folder is there. So two placements that share an id are not two jobs to a runner, and
+/// the hub gives each health check's canary an id of its own.
+#[test]
+fn the_same_offer_twice_has_one_answer_and_another_placement_is_refused() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        s.ready(b);
+        out.take();
+        let mut answer = |nonce: u8| {
+            s.handle(
+                b,
+                Frame::Job {
+                    r: JobRef {
+                        nonce: crate::proto::Nonce([nonce; 16]),
+                        ..jr()
+                    },
+                    spec: Box::new(super::super::tests_spec()),
+                    priority: forseti::Priority::P3,
+                    expected: None,
+                    input_key: String::new(),
+                    head: None,
+                    est: Default::default(),
+                },
+            );
+            out.take()
+                .into_iter()
+                .find(|f| matches!(f, Frame::Admit { .. } | Frame::Refuse { .. }))
+                .expect("the offer has an answer")
+        };
+        let first = answer(1);
+        assert!(matches!(first, Frame::Admit { .. }), "{first:?}");
+        assert_eq!(format!("{:?}", answer(1)), format!("{first:?}"));
+        let other = answer(2);
+        assert!(
+            matches!(&other, Frame::Refuse { why, reason: None, .. } if why.contains("another placement")),
+            "{other:?}"
+        );
+    })
+    .unwrap();
+}
+
 /// [D] (the manager's call, 2026-12-20) The admission of an offer and the `state` frame never disagree: a job whose
 /// estimate the frame's `free for jobs` does not cover is refused for room with that same figure, and one it covers is
 /// admitted.
