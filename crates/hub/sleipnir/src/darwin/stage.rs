@@ -3,7 +3,7 @@
 //! Linux.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use forseti::Derived;
 
@@ -91,6 +91,26 @@ pub fn prepare(b: &saman::Blocking, g: &Given<'_>, argv: &[String]) -> villa::Re
             });
         }
     }
+    // the runner does the file steps below as its own account, outside the sandbox: a link of the tree must not lead
+    // them out of the source and the folders lent to this attempt
+    let within = pooled
+        .iter()
+        .map(|p| p.path.as_path())
+        .chain([g.src])
+        .map(|at| {
+            eitri::fs::canonicalize(b, at)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", at.display())))
+        })
+        .collect::<villa::Result<Vec<_>>>()?;
+    let output_at = |o: &forseti::outputs::OutputDecl| {
+        let inside = forseti::outputs::contract(g.cwd, o).inside;
+        g.src.join(inside.trim_start_matches("/work/"))
+    };
+    for o in &d.outputs {
+        if let Some(parent) = output_at(o).parent() {
+            real_place(b, parent, &within)?;
+        }
+    }
     let links = sandbox::link_pooled(b, g.dir, g.src, g.cwd, &d.outputs, &pooled)?;
     let mut ctx = Ctx {
         src: g.src.display().to_string(),
@@ -98,9 +118,8 @@ pub fn prepare(b: &saman::Blocking, g: &Given<'_>, argv: &[String]) -> villa::Re
         ..Ctx::default()
     };
     for o in &d.outputs {
-        let inside = forseti::outputs::contract(g.cwd, o).inside;
-        let at = g.src.join(inside.trim_start_matches("/work/"));
-        ctx.outputs.insert(o.name.clone(), at.display().to_string());
+        ctx.outputs
+            .insert(o.name.clone(), output_at(o).display().to_string());
     }
     // the job writes its temporary folder, not the attempt's
     let caches = sandbox::home_tmp(g.dir).1.join("caches");
@@ -121,7 +140,8 @@ pub fn prepare(b: &saman::Blocking, g: &Given<'_>, argv: &[String]) -> villa::Re
     let mut write = links.write;
     let report = match d.report.as_deref() {
         Some(rel) => {
-            let host = g.src.join(g.cwd).join(rel);
+            // its real place: an output is a link, and the report is read following none
+            let host = real_place(b, &g.src.join(g.cwd).join(rel), &within)?;
             clear_report(b, &host)?;
             if let Some(parent) = host.parent() {
                 folder(parent)?;
@@ -142,6 +162,37 @@ pub fn prepare(b: &saman::Blocking, g: &Given<'_>, argv: &[String]) -> villa::Re
         report,
         notes: notes(d, g.disk_gib),
     })
+}
+
+/// The real place of AT (the links of what exists of it resolved), which must be under one of WITHIN (real places).
+/// A link that leads elsewhere, or nowhere, refuses the job and is named.
+fn real_place(b: &saman::Blocking, at: &Path, within: &[PathBuf]) -> villa::Result<PathBuf> {
+    let refuse = |why: String| {
+        villa::Error::invalid(format!(
+            "the stage's path {} {why}; a Mac job uses only its source and the folders lent to it",
+            at.display()
+        ))
+    };
+    if at.components().any(|c| c == Component::ParentDir) {
+        return Err(refuse("has `..`".into()));
+    }
+    let mut have = at.to_path_buf();
+    let mut rest = vec![];
+    while eitri::fs::symlink_metadata(b, &have).is_err() {
+        let Some(name) = have.file_name().map(std::ffi::OsStr::to_owned) else {
+            break;
+        };
+        rest.push(name);
+        have.pop();
+    }
+    let mut real = eitri::fs::canonicalize(b, &have)
+        .map_err(|e| refuse(format!("goes through a link that leads nowhere ({e})")))?;
+    real.extend(rest.iter().rev());
+    if within.iter().any(|w| real.starts_with(w)) {
+        Ok(real)
+    } else {
+        Err(refuse(format!("goes through a link to {}", real.display())))
+    }
 }
 
 /// A report that an earlier job left in a lent folder is never read as this job's.
@@ -218,6 +269,57 @@ mod tests {
             .iter()
             .find(|(n, _)| n == name)
             .map(|(_, v)| v.as_str())
+    }
+
+    /// [D] A link of the tree that leads out of the source and the lent folders refuses the job before the runner
+    /// touches a file: nothing outside changes, for the report and for an output.
+    #[test]
+    fn a_link_out_of_the_tree_refuses_the_job() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (dir, src, out) = (
+                d.path().join("job"),
+                d.path().join("src"),
+                d.path().join("outside"),
+            );
+            for p in [&dir, &src, &out.join("target")] {
+                eitri::fs::create_dir_all(b, p).unwrap();
+            }
+            eitri::replace_file(b, &out.join("f"), b"keep").unwrap();
+            eitri::replace_file(b, &out.join("target/f"), b"keep").unwrap();
+            eitri::fs::symlink(b, &out, src.join("out")).unwrap();
+            let report = Derived {
+                report: Some("out/f".into()),
+                ..Derived::default()
+            };
+            let mut output = derived();
+            output.outputs[0].path = "out/target".into();
+            for (what, derived) in [("report", &report), ("output", &output)] {
+                let g = Given {
+                    dir: &dir,
+                    src: &src,
+                    cwd: Path::new("."),
+                    derived,
+                    disk_gib: 0,
+                    jobs: 1,
+                    pooled: &[],
+                };
+                let e = prepare(b, &g, &words(&["t"]))
+                    .err()
+                    .unwrap_or_else(|| panic!("the {what} through a link was taken"));
+                assert!(e.message().contains("link"), "{what}: {e}");
+                assert!(eitri::fs::present(b, out.join("f")), "{what}");
+                assert!(eitri::fs::present(b, out.join("target/f")), "{what}");
+                assert!(
+                    !eitri::fs::symlink_metadata(b, out.join("target"))
+                        .unwrap()
+                        .file_type()
+                        .is_symlink(),
+                    "{what}"
+                );
+            }
+        })
+        .unwrap();
     }
 
     /// [D] A stage's command and variables are expanded with the Mac's folders, its tools are looked for first, each
@@ -340,8 +442,11 @@ mod tests {
             };
             let s = prepare(b, &g, &words(&["t"])).unwrap();
             let report = s.report.expect("a report");
-            assert_eq!(report.host, src.join("target/junit.xml"));
             assert!(!eitri::fs::present(b, lent.join("junit.xml")));
+            // the runner reads it following no link: the host path is the real place, in the lent folder
+            eitri::replace_file(b, &lent.join("junit.xml"), b"new").unwrap();
+            let read = eitri::read_file(b, &report.host, eitri::SMALL_FILE);
+            assert_eq!(read.expect("the report is read"), b"new");
         })
         .unwrap();
     }

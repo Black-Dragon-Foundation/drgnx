@@ -658,7 +658,10 @@ mod tests {
     fn the_rows_come_from_the_stages_report() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
-            let report = d.path().join("junit.xml");
+            // the real place: a Mac's temporary folder is under a link, and a report is read following none
+            let report = eitri::fs::canonicalize(b, d.path())
+                .unwrap()
+                .join("junit.xml");
             let xml = "<testsuite><testcase name=\"b\"><failure/></testcase></testsuite>";
             let mut s = spec(
                 d.path(),
