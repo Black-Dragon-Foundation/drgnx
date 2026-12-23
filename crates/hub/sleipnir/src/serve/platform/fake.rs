@@ -14,7 +14,7 @@ use crate::sync::guard::{Df, GB};
 use forseti::safety::Level;
 use forseti::{Grant, Limits, MachineRole, Verdict};
 use std::collections::{BTreeSet, VecDeque};
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -421,13 +421,11 @@ impl Platform for Fake {
                     .collect(),
             ));
         }
-        // what job-exec would leave: its log and its result
-        eitri::replace_file(
-            b,
-            std::path::Path::new(&req.dir.join(LOG)),
-            b"hello from the fake\n",
-        )
-        .map_err(|e| villa::Error::io(e.to_string()).with_source(e))?;
+        // what job-exec would leave: its result, and its log after what is there (it appends too)
+        eitri::open_append(b, &req.dir.join(LOG), Some(0o644))
+            .map_err(std::io::Error::from)
+            .and_then(|mut f| f.write_all(b"hello from the fake\n"))
+            .map_err(|e| villa::Error::io(e.to_string()).with_source(e))?;
         if self.ends {
             self.passing(req.meta.r.attempt, req.meta.grant)
                 .write(b, &req.dir)

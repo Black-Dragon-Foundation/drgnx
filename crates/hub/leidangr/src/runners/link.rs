@@ -1198,7 +1198,13 @@ pub(super) mod tests {
                 (1, "its bulk session to the runner"),
                 (2, "its bulk session from the runner"),
             ] {
-                let Far { s, mut outputs, .. } = far();
+                // the inputs stay open: a link whose writer met a closed one is lost, and its close waits for nothing
+                let Far {
+                    s,
+                    inputs: _inputs,
+                    mut outputs,
+                    events: _events,
+                } = far();
                 let close = crate::clock::spawn("test:close", async move { s.close().await });
                 crate::clock::barrier().await;
                 assert!(

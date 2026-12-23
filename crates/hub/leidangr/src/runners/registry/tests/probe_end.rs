@@ -17,6 +17,22 @@ pub(super) async fn input_ended(asked: tokio::sync::oneshot::Receiver<()>) {
     );
 }
 
+/// The virtual clock moves by the bound of a `serve`'s end until STEP has ended: the bound counts from the step's own wait,
+/// which may begin after the end of the input was told. No barrier here: in a rig with a link it did not return (a wait in
+/// real time that does not end holds it).
+#[cfg(feature = "test-hooks")]
+pub(super) async fn to_its_bound<T>(step: &crate::clock::Spawned<T>) {
+    let moved = async {
+        while !step.is_finished() {
+            crate::clock::advance(crate::runners::link::SERVE_END).await;
+            tokio::task::yield_now().await;
+        }
+    };
+    // real time, only for a failure
+    let ended = stund::real::timeout(std::time::Duration::from_secs(20), moved).await;
+    assert!(ended.is_ok(), "the step did not end at its bound");
+}
+
 /// R's next `serve` ends only when the test lets it go: what says that its input ended, and what lets it go.
 pub(super) fn slow_end(
     r: &Rig,
@@ -139,9 +155,8 @@ fn an_add_whose_probe_does_not_end_keeps_nothing_and_the_next_one_works() {
             let (reg, first) = (r.reg.clone(), params());
             let add = crate::clock::spawn("test:add", async move { reg.add(first).await });
             input_ended(asked).await;
-            crate::clock::barrier().await;
             assert!(!add.is_finished(), "the add ended before its probe");
-            crate::clock::advance(crate::runners::link::SERVE_END).await;
+            to_its_bound(&add).await;
             match add.await.unwrap() {
                 Ok(_) => panic!("the add went on while the serve of its probe still ran"),
                 Err(e) => {

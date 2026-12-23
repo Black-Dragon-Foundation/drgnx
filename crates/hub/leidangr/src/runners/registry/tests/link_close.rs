@@ -3,9 +3,9 @@
 //! test-pattern: [D] the rig's registry over its fake transport, whose `serve` ends when the test lets it go, and a clock
 //! that the test moves.
 
-#[cfg(feature = "test-hooks")]
-use super::probe_end::input_ended;
 use super::probe_end::slow_end;
+#[cfg(feature = "test-hooks")]
+use super::probe_end::{input_ended, to_its_bound};
 use super::*;
 
 /// The words of an open of r1's sessions, which are refused.
@@ -79,12 +79,11 @@ fn a_refused_open_names_the_close_that_did_not_see_the_end() {
                     async move { reg.close_link("r1", &session).await },
                 );
             input_ended(asked).await;
-            crate::clock::barrier().await;
             assert!(
                 !close.is_finished(),
                 "the close returned while the serve still ran"
             );
-            crate::clock::advance(crate::runners::link::SERVE_END).await;
+            to_its_bound(&close).await;
             close.await.unwrap();
             // the sessions are free here: the first open of a step takes them, and another one is refused
             let cfg = r.reg.record_cfg(&r.rec);
