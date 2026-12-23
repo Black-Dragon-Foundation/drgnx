@@ -1188,6 +1188,11 @@ impl Handle {
         self.state.borrow().clone()
     }
 
+    /// The store's state as an event ([`state`](Self::state)).
+    pub fn state_watch(&self) -> watch::Receiver<StoreState> {
+        self.state.clone()
+    }
+
     /// F on the store thread, after the group that holds the write SEQ has committed and before that group's answers:
     /// it sees that write and every one before it (a queue owner's read of what it wrote). A request of the same queue as
     /// the writes, so it is bounded with them.

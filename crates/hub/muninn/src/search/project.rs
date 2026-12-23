@@ -398,6 +398,9 @@ struct Live {
     busy: bool,
     /// A check was asked for while one ran: it runs again after.
     again: bool,
+    /// A job ended with an error, and no seed or check has ended well since: the stored rows can lack what it was for.
+    /// (After a restart every tree is checked.)
+    failed: bool,
     checked: Option<stund::Pace>,
     checks: u64,
     last: Option<hrafn::overlay::Seed>,
@@ -554,6 +557,12 @@ struct Inner {
     /// ([`Project::fail_events_once`]).
     #[cfg(feature = "test-hooks")]
     events_fail: std::sync::atomic::AtomicBool,
+    /// Test-hooks: holds the next pass of tier 1 between its listing and the rest ([`Project::hold_pass`]).
+    #[cfg(feature = "test-hooks")]
+    pass_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: the next job of a worktree fails ([`Project::fail_tree_job_once`]).
+    #[cfg(feature = "test-hooks")]
+    tree_fail: std::sync::atomic::AtomicBool,
 }
 
 /// Test-hooks: a hold at one place of the project's work: where a round of tier 2 has said its state and does not wait yet
@@ -783,6 +792,10 @@ impl Project {
                 events_hold: Mutex::new(None),
                 #[cfg(feature = "test-hooks")]
                 events_fail: false.into(),
+                #[cfg(feature = "test-hooks")]
+                pass_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                tree_fail: false.into(),
             }),
             tier2: Mutex::new(None),
         };
@@ -887,11 +900,12 @@ impl Project {
         self.refresh_as(None, None).await
     }
 
-    /// A pass for CAUSE (none: [`refresh_now`](Self::refresh_now)'s), over LISTED when the caller listed already.
+    /// A pass for CAUSE (none: [`refresh_now`](Self::refresh_now)'s), over LISTED when the caller listed already: the list,
+    /// and the ticket ([`hrafn::state::ticket`]) taken before it.
     async fn refresh_as(
         &self,
         cause: Option<Cause>,
-        listed: Option<Vec<Listed>>,
+        listed: Option<(i64, Vec<Listed>)>,
     ) -> Result<Refresh, ProjectError> {
         let held = self.inner.user() == UserState::Stopped;
         let r = self.inner.refresh_locked(cause, listed).await?;
@@ -1298,6 +1312,26 @@ impl Project {
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Test-hooks: the next pass of tier 1, and no later one, stops after its listing until the test lets it go
+    /// ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_pass(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.pass_hold) = Some(hold.clone());
+        hold
+    }
+
+    /// Test-hooks: the next job of a worktree (seed, check or re-check) ends with an error before it reads anything.
+    #[cfg(feature = "test-hooks")]
+    pub fn fail_tree_job_once(&self) {
+        self.inner
+            .tree_fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Starts tier 2 (once; again when it ended), unless the user stopped it.
     pub fn start_tier2(&self) {
         if self.inner.user() == UserState::Stopped {
@@ -1490,10 +1524,11 @@ async fn same_path(a: &Path, b: &Path) -> bool {
         )
 }
 
-/// What tier 1's pass saw before it runs ([`Inner::refresh_locked`]'s token steps): the save MARK, the HEAD commit and
-/// the file list, LISTED.
+/// What tier 1's pass saw before it runs ([`Inner::refresh_locked`]'s token steps): the save MARK, the ticket SERVED
+/// ([`hrafn::state::ticket`]), the HEAD commit and the file list, LISTED.
 struct Seen {
     mark: u64,
+    served: i64,
     head: Option<String>,
     listed: io::Result<Vec<Listed>>,
 }

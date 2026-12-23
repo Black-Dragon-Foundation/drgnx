@@ -487,7 +487,8 @@ fn rust_doors_never_store_the_canary() {
         // Door 4, the embedder: a round over every stale entity sends none of the canaries, nor the record the user's deny
         // file kept out after it was stored (it stays in the store, unsent), and the allowed ones are sent.
         let recorder = Recorder::default();
-        let out = ratatoskr::embed::fill(&ran.db, &recorder, &fx.deny(b)).await;
+        let list = SharedDeny::new(fx.deny(b));
+        let out = ratatoskr::embed::fill(&ran.db, &recorder, &list).await;
         assert!(
             matches!(out, ratatoskr::embed::Outcome::Filled { embedded, denied: 1 } if embedded >= 4),
             "door 4: {out:?}"

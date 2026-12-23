@@ -47,7 +47,8 @@ pub const FLOOR_BACKOFF: Backoff = Backoff {
 };
 /// The battery of a host that has no power event.
 pub const UNWATCHED_POWER: Duration = Duration::from_secs(60);
-/// The load average has no event.
+/// The load average has no event, and a PSI trigger is none for its end: the kernel tells a poller when the stall went
+/// above the trigger's threshold (with 20 ms in a 2 s window, three wakes in 6 s of load), never when it fell below.
 pub const LOAD_RECHECK: Duration = Duration::from_secs(30);
 
 /// The host's three facts, read when a host event or a wake asks for them.
@@ -197,7 +198,7 @@ impl Core {
         match d.hold {
             // timer: a host with no power event cannot say that the charger came
             Some(Wait::Battery) if !watched => arm(UNWATCHED_POWER),
-            // timer: the load average has no event
+            // timer: the load average has no event, and a PSI trigger tells of a rise only, never of the fall
             Some(Wait::Load) => arm(LOAD_RECHECK),
             _ => {}
         }

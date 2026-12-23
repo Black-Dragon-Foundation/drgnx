@@ -18,6 +18,9 @@ pub const MAIN_TREE: &str = "main";
 pub enum WatchEvent {
     /// A file of tree TREE, relative to that tree's root.
     File { tree: String, rel: String },
+    /// The folder REL of tree TREE went away with all that was in it. A folder that moved is told of by this alone: the
+    /// kernel names none of its files, and only the index knows which there were.
+    FolderGone { tree: String, rel: String },
     /// `HEAD`, the index or a ref of tree TREE changed.
     Git { tree: String },
     /// `index.lock` of tree TREE is there (true) or gone (false).
@@ -280,25 +283,33 @@ impl Router {
         if let Ok(rel) = path.strip_prefix(&self.common) {
             return self.route_git(b, path, rel);
         }
-        let best = self
+        let file = |(tree, rel)| WatchEvent::File { tree, rel };
+        self.place(path).map(file).into_iter().collect()
+    }
+
+    /// The event for the folder DIR (absolute) that went away; none for a folder of no tree.
+    #[cfg(all(feature = "host", any(target_os = "linux", target_os = "android")))]
+    fn folder_gone(&self, dir: &Path) -> Option<WatchEvent> {
+        if dir.starts_with(&self.common) {
+            return None;
+        }
+        let (tree, rel) = self.place(dir)?;
+        Some(WatchEvent::FolderGone { tree, rel })
+    }
+
+    /// The tree that PATH (absolute) is in, and PATH under its root.
+    fn place(&self, path: &Path) -> Option<(String, String)> {
+        let (t, _) = self
             .trees
             .iter()
             .filter(|(t, _)| path.starts_with(&t.root))
-            .max_by_key(|(t, _)| t.root.components().count());
-        let Some((t, _)) = best else {
-            return Vec::new();
-        };
-        let Some(rel) = path.strip_prefix(&t.root).ok().and_then(Path::to_str) else {
-            return Vec::new();
-        };
+            .max_by_key(|(t, _)| t.root.components().count())?;
+        let rel = path.strip_prefix(&t.root).ok()?.to_str()?;
         // a gitdir inside the tree (the main checkout's `.git`) is the git router's, not a file of the tree
         if rel.is_empty() || rel == ".git" || rel.starts_with(".git/") {
-            return Vec::new();
+            return None;
         }
-        vec![WatchEvent::File {
-            tree: t.key.clone(),
-            rel: rel.to_string(),
-        }]
+        Some((t.key.clone(), rel.to_string()))
     }
 
     fn route_git(&mut self, b: &saman::Blocking, path: &Path, rel: &Path) -> Vec<WatchEvent> {
@@ -1152,15 +1163,25 @@ mod inotify_backend {
         }
     }
 
+    /// The watches of DIR and of what was under it are gone from each tree's walker.
+    fn forget(s: &Shared, dir: &Path) {
+        // the walkers are all in: created directories are stepped on this same thread
+        for w in lock(&s.trees).iter_mut().filter_map(|t| t.walker.as_mut()) {
+            w.gone(dir);
+        }
+    }
+
     fn handle(b: &saman::Blocking, s: &Shared, raw: Raw) {
         match raw {
             Raw::Overflow => {
                 s.send(WatchEvent::Overflow);
             }
-            Raw::SelfGone(dir) | Raw::DirGone(dir) => {
-                // the walkers are all in: created directories are stepped on this same thread
-                for w in lock(&s.trees).iter_mut().filter_map(|t| t.walker.as_mut()) {
-                    w.gone(&dir);
+            Raw::SelfGone(dir) => forget(s, &dir),
+            Raw::DirGone(dir) => {
+                forget(s, &dir);
+                let gone = lock(&s.router).folder_gone(&dir);
+                if let Some(e) = gone {
+                    s.send(e);
                 }
             }
             Raw::Changed(path)

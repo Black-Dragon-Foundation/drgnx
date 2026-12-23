@@ -52,6 +52,7 @@ impl Hub {
                 if last == "stopped" {
                     break;
                 }
+                front.search.embed.moved();
                 for root in front.search.open_roots() {
                     annall::done(
                         front.search.project(&front, &root).await,
