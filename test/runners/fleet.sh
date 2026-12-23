@@ -115,6 +115,7 @@ up() {
     printf 'LogLevel VERBOSE\n'
     for o in ${opts[@]+"${opts[@]}"}; do printf '%s\n' "$o"; done
   } > "$STATE/50-fleet.conf"
+  chmod 644 "$STATE/50-fleet.conf"   # `runner` reads it at /fleet/sshd.conf: sshd's own folder is root's alone
   # the image's base-load unit runs as `runner` outside a PAM session, so no_new_privs (a job's fleet) leaves its podman
   # without the two capabilities that map its ids: the same ones as the image gives `runner`'s sessions
   printf '[Service]\nAmbientCapabilities=CAP_SETUID CAP_SETGID\n' > "$STATE/load-base-caps.conf"
@@ -142,6 +143,7 @@ up() {
       -v "$STATE/load-base-caps.conf:/etc/systemd/system/fleet-load-base.service.d/caps.conf:ro" \
       -v "$STATE/ca.pub.share:/fleet/ca.pub:ro" -v "$STATE/authorized_keys:/fleet/authorized_keys:ro" \
       -v "$base_src:/fleet/base.tar:ro" -v "$STATE/share:/fleet/share:ro" -v "$STATE/50-fleet.conf:/etc/ssh/sshd_config.d/50-fleet.conf:ro" \
+      -v "$STATE/50-fleet.conf:/fleet/sshd.conf:ro" \
       ${vols[@]+"${vols[@]}"} "${run_image[@]}" >/dev/null
   done
   for i in $ids; do

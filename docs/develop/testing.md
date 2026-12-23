@@ -190,10 +190,18 @@ in `forseti::passkey` (pure: keys, plans, which units a run may record) and `rat
 
 - `unit_keys` hashes the stage, its options, the platform, the resolved entry's hash, the stage's global files, and the
   files of a unit and its dependency closure. The order of the file listing never matters.
-- `plan` says what a stage does about its records: `Off` (no keys: everything runs, nothing is recorded), `Cached`, or
-  `Run { select, record }`. A filtered stage never skips and never records; `--fresh` runs everything and records.
-- `recordable` turns a finished run into records: a pass records every unit asked for; a red run records only the units
-  whose rows all passed (`unit_rows` groups rows by the text before `::`).
+- The set of the listed units (each name and folder) is in the key of each unit, so a unit that a listing loses or gains
+  moves every key of the stage: a short listing finds no record of a longer one.
+- `plan` says what a stage does about its records: `Off` (no keys: everything runs, nothing is recorded), `Cached(Hits)`
+  (each unit with its record: `Hits` cannot be made from no unit), or `Run { select, record }`. When no unit has a record,
+  `select` is none: the stage runs whole, with the tests of a unit that the listing may have missed. A filtered stage
+  never skips and never records; `--fresh` runs everything and records.
+- `unitcache::unlisted`: the suites of a run's report that no listed unit owns. When there is one, the listing was short:
+  the run records nothing, its row says `not recorded (WHY)`, and `jobs why` names the suites. Its verdict stays its own.
+- `recordable` turns a finished run into records: a pass records every unit asked for; a red run records nothing, unless
+  its stage says `keep-going = true` (its command runs every test also after a failure). Then it records only the units
+  that have rows and whose rows all passed (`unit_rows` groups rows by the text before `::`; the one unit of a listing of
+  one owns every row), and none when a red row has no owner.
 - `Records::put` refuses a record from a machine that is not the user's own; `lookup` counts a hit; `prune` drops what
   was unused for `PRUNE_DAYS`. The queue's `record_units` records only for a `Pass` or `Red` verdict (never a timeout,
   an out-of-memory kill, a crash, an eviction or an infra stop: their rows are half written) and returns at once when
@@ -210,13 +218,16 @@ in `forseti::passkey` (pure: keys, plans, which units a run may record) and `rat
 **Listing the units (the runner lists, the hub keys).** The hub plans and submits a stage with the stage's `[units]`
 command in its pack entry (`runners::unitcache::UnitCache`, in `PackJob.units`) and the frozen tree's file listing
 (kept in memory only). Before `start` the hub sends `units-ask` with that command (empty for a stage that lists no
-units: its one unit is the project). The runner runs it in the stage's own container, at the start of the job, and
-answers `units` with its output (or an `err`). The listing is always the generic `lines` format, `NAME DIR DEP…` a
+units: its one unit is the project; an output-keyed stage with an empty command gets an `err`). The runner runs it in the stage's own container, at the start of the job, and
+answers `units` with its output. A command that fails, or that names no unit, is an error of the stage: the attempt ends
+red with `listing failed: WHY` and the command's error output, and the stage's command does not run. A listing that the
+runner could not run (its container did not start, a signal ended it, the tree is not there) ends as `infra: setup`. The listing is always the generic `lines` format, `NAME DIR DEP…` a
 line: no reader is named after a tool, and a project's file writes its listing as a `lines` command. The hub reads it,
 keys every unit (`forseti::passkey`), looks up the records of `mine` machines in one pass, and answers `units-plan`:
 the command to run in place of the job's own (the units without a record, rendered through the stage's selector
 dialect), or `skip` when every unit has a record (nothing runs and the attempt passes without `min-ran`), or nothing
-when the cache is off for the job (the listing or the keying failed, or the stage was filtered): the runner runs the
+when the cache is off for the job (the keying failed, the listing gave no key (`passkey::Plan::NoUnits`,
+which no caller can read as `Cached`), or the stage was filtered): the runner runs the
 job whole and nothing is recorded. A requeued attempt's remaining-rows command (`Suite::expand` of the rows still to
 run) is replaced by the unit plan's: the plan, not the row list, says what runs. At the job's end the passed units are
 recorded (`unit_rows`, `recordable`); the unit list is kept with the tree's key (`pass_units`), and `jobs green` keys
@@ -224,6 +235,11 @@ the gate's stages from it. A tree no run listed has no unit list, so `jobs green
 (exit 2), never green. Jobs the hub runs in process (the local runner) run whole, with no records.
 
 ### Output keys
+
+**Off until after v1.** `vordr::jobs::load` refuses a stage with `keys = "output"`, and a runner refuses a job that an
+older hub froze with them (`Platform::output_keys`; `infra: pack`). The code and its rows stay. The rows read a pack with
+`load_with_output_keys`, the fake platform has the switch `Calls.output_keys`, and the conformance cases set
+`DRGNX_TEST_OUTPUT_KEYS`, which only a test-hooks build reads. The real-path row of the fleet does not run.
 
 `forseti::unitkey` (pure) holds the keys of a stage with `keys = "output"` (`StageId.output`). Each unit has two keys:
 - the **tree key** `tree_key(scheme, fixed, tree, unit)`: it holds the frozen tree's id, so a hit needs the same tree and
@@ -237,6 +253,10 @@ the gate's stages from it. A tree no run listed has no unit list, so `jobs green
   - the **program digests**: the sorted `(path, sha256)` pairs of every output file that the view shows.
 
 A compiled program holds every compile-time input, so the key needs no dependency parse.
+
+A filtered run (`nextest=FILTER`) of an output-keyed stage records nothing and skips nothing. It builds and lists first
+as every run does, and each test that the filter selects runs in the view of its unit. A declared stage is not changed by
+this. When a run gets no record, `jobs why` says `no pass record for this run:` and the `Unkeyed` reason.
 
 The view rule: `resolve_view(spec, programs, closure)` is the one source of the key and of the runner's binds. A unit's
 view holds its folder, the stage files, its tree extras, its own executables, the non-test executables of the units in

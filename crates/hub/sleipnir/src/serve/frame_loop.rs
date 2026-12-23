@@ -3,7 +3,8 @@
 //! The loop's beat (`serve-owner`) is busy while it handles one; a watchdog thread says when it stands still.
 
 use super::platform::{self, Platform};
-use super::{Config, Event, Next, Serve, calls, outbox};
+use super::starting::{self, Linked};
+use super::{Arrived, Config, Event, Next, Serve, calls, outbox};
 use crate::proto::FrameReader;
 use std::io::{BufReader, Read, Write};
 use std::sync::mpsc;
@@ -55,6 +56,24 @@ pub fn run_on<R: Read + Send + 'static, W: Write + Send + 'static>(
     )
 }
 
+/// The link's reader: each frame of INPUT to TX, in its order, and then its end. ARRIVED takes the moment of each one.
+pub(super) fn read_link<R: Read>(input: R, tx: &mpsc::Sender<Event>, arrived: &Arrived) {
+    let mut r = FrameReader::new(BufReader::new(input));
+    loop {
+        let ev = match r.read() {
+            Ok(Some(f)) => Event::Frame(f),
+            Ok(None) => Event::End,
+            Err(e) => Event::Broken(e.to_string()),
+        };
+        // before it is queued: the loop never finds an event whose moment it cannot see
+        *saman::lock(arrived) = Instant::now();
+        let last = !matches!(ev, Event::Frame(_));
+        if tx.send(ev).is_err() || last {
+            break;
+        }
+    }
+}
+
 /// [`run_on`], with the owner's watchdog saying each stand-still of the loop to SAY (`serve`'s log in [`run_on`]).
 pub(super) fn run_said<R: Read + Send + 'static, W: Write + Send + 'static>(
     b: &saman::Blocking,
@@ -92,31 +111,33 @@ fn run_with<R: Read + Send + 'static>(
     let backlog = output.backlog();
     let (tx, rx) = mpsc::channel();
     let ended = tx.clone();
-    let reading = saman::spawn_thread("serve-link", move |_b| {
-        let mut r = FrameReader::new(BufReader::new(input));
-        loop {
-            let ev = match r.read() {
-                Ok(Some(f)) => Event::Frame(f),
-                Ok(None) => Event::End,
-                Err(e) => Event::Broken(e.to_string()),
-            };
-            let last = !matches!(ev, Event::Frame(_));
-            if tx.send(ev).is_err() || last {
-                break;
-            }
-        }
-    });
+    // the input is read from the first moment: its end ends the start too
+    let arrived = Arrived::new(std::sync::Mutex::new(Instant::now()));
+    let stamps = arrived.clone();
+    let reading = saman::spawn_thread("serve-link", move |_b| read_link(input, &tx, &stamps));
     if let Err(e) = reading {
         annall::eline!("sleipnir serve: {e}");
         return 2;
     }
-    let mut s = match make(&cfg).and_then(|p| Serve::with_platform(b2, cfg, output, p)) {
+    let mut start = Linked::new(&rx, ended.clone(), output.clone(), starting::LOCK_WAIT);
+    let made = make(&cfg).and_then(|p| Serve::begin(b2, cfg, output, p, &mut start));
+    let mut s = match made {
         Ok(s) => s,
+        // no fault: the hub let the link go before the start was over
+        Err(e) if start.gone() => {
+            annall::eline!("sleipnir serve: {e}");
+            return 0;
+        }
         Err(e) => {
             annall::eline!("sleipnir serve: {e}");
             return 2;
         }
     };
+    let (took, mut early) = start.done();
+    if let Some(line) = took {
+        annall::eline!("sleipnir serve: {line}");
+    }
+    s.arrived = Some(arrived.clone());
     // the writer tells the loop, as an event, when its queue falls back to the mark: no timer asks
     let drained = ended.clone();
     backlog.on_low(move || {
@@ -143,10 +164,14 @@ fn run_with<R: Read + Send + 'static>(
     // the loop answers the hub: no call that waits runs on it (prevention B; the waits go to the call classes)
     let plane = saman::plane::enter("serve-loop");
     // the loop's every exit is a return of the closure: the serve then ends, and the jobs it paused go on
-    let rc = (|| loop {
+    let (rc, why) = (|| loop {
         beat.idle();
-        // the loop wakes on an event, or at the nearest deadline no event can replace ([`Serve::next_wait`])
-        let got = saman::recv_timeout(b2, &rx, s.next_wait());
+        // what came during the start goes first, in its order; then the loop wakes on an event, or at the nearest deadline
+        // no event can replace ([`Serve::next_wait`])
+        let got = match early.pop_front() {
+            Some(e) => Ok(e),
+            None => saman::recv_timeout(b2, &rx, s.next_wait()),
+        };
         beat.busy(match &got {
             Ok(e) => e.beat(),
             Err(_) => 2,
@@ -158,12 +183,12 @@ fn run_with<R: Read + Send + 'static>(
                 s.last_frame = Instant::now();
                 s.heard(&f);
                 if s.handle(b2, f) == Next::Stop {
-                    return 0;
+                    return (0, "the hub said bye, or did not read an answer");
                 }
             }
             Ok(Event::Done(id, done)) => {
                 if s.call_done(b2, id, done) == Next::Stop {
-                    return 0;
+                    return (0, "the hub did not read a call's answer");
                 }
             }
             Ok(Event::Telemetry(f)) => {
@@ -172,7 +197,7 @@ fn run_with<R: Read + Send + 'static>(
                     s.item_waits.remove(item);
                 }
                 if s.send(&f) == Next::Stop {
-                    return 0;
+                    return (0, "the hub did not read a frame");
                 }
             }
             // the OS says attempts' folders changed: the next pump pass reads exactly them
@@ -188,22 +213,31 @@ fn run_with<R: Read + Send + 'static>(
             Ok(Event::Cleaned) => s.cleaned(b2),
             Ok(Event::OutputLet(id)) => s.output_let(&id),
             Ok(Event::Freeing { step, bytes }) => s.freeing(step, bytes),
+            // only a start waits for the lock; a claim that comes here goes with the event
+            Ok(Event::RootLock(_)) => {}
             // an end without `bye` is the hub's link-lost; the attempts run on in their units
-            Ok(Event::End) | Err(mpsc::RecvTimeoutError::Disconnected) => return 0,
+            Ok(Event::End) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return (0, "its input ended");
+            }
             Ok(Event::Broken(e)) => {
                 annall::eline!("sleipnir serve: the channel: {e}");
-                return 1;
+                return (1, "its input broke");
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         beat.busy(2);
         if s.tick(b2) == Next::Stop {
-            return 0;
+            return (0, "the link is silent, or the hub does not read");
         }
     })();
     // the end may wait (the attempts it paused, the writer): it comes after the last answer
     drop(plane);
     s.end(b2);
+    // how long the folder stayed held after the hub's last word: what the next `serve` had to wait
+    annall::eline!(
+        "sleipnir serve: ended: {why}, {} ms after the link's last word",
+        saman::lock(&arrived).elapsed().as_millis()
+    );
     rc
 }
 

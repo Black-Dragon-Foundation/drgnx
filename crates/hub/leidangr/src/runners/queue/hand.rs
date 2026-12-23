@@ -150,6 +150,29 @@ impl Queue {
         Ok(self.settle_owner(false).outcomes)
     }
 
+    /// The task `test:links`: each event of LINKS fed to the owner at NOW ([`Queue::on_link`]), and beside it one that takes
+    /// the owner's output and drops it, as the hub's job layer does. An output holds the wait marks of the messages it
+    /// follows, and a settle with no pass is answered before it leaves: one that nobody takes keeps a test's barrier
+    /// waiting. The calls of this queue then answer no starts, outcomes or evictions ([`Queue::settle_owner`]).
+    pub fn feed_links(
+        self: &Arc<Self>,
+        mut links: mpsc::UnboundedReceiver<LinkEvent>,
+        now: u64,
+    ) -> crate::clock::Spawned<()> {
+        let mut outs = self
+            .take_out()
+            .expect("the queue's output is taken already");
+        crate::clock::spawn("test:job-layer", async move {
+            while outs.recv().await.is_some() {}
+        });
+        let q = self.clone();
+        crate::clock::spawn("test:links", async move {
+            while let Some(ev) = links.recv().await {
+                q.on_link(ev, now);
+            }
+        })
+    }
+
     /// The checks that ended and were not told yet, told to their callbacks and returned, then acknowledged.
     pub fn take_check_ends(&self) -> Vec<runstav::methods::runners::CheckEnded> {
         self.hand(|b, q, st| q.take_check_ends_in(b, st))

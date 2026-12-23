@@ -461,6 +461,7 @@ mod relay_keys {
             tmp: None,
             view: None,
             views: None,
+            own: vec![],
         }
     }
 

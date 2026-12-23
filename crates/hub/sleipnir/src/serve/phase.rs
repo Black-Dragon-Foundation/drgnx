@@ -1,6 +1,7 @@
-//! The phases of an attempt whose stage has output keys (`docs/develop/sleipnir.md`, "The units round trip"): after the
-//! listing, the attempt waits for the hub's plan; the plan may ask for the build first, then the runner builds, lists and
-//! hashes the programs, tells the hub, and waits again. The state type is [`Phase`]; its one writer is
+//! The phases of an attempt whose stage lists its units (`docs/develop/sleipnir.md`, "The units round trip"): after the
+//! listing, the attempt waits for the hub's plan. A stage with output keys never runs before its build: whatever the plan
+//! says but `skip`, and with no plan at all, the runner builds and lists the programs first. The plan may ask for the
+//! programs' digests, then the attempt waits a second time. The state type is [`Phase`]; its one writer is
 //! [`Phase::transition`], which does no I/O: it says what the owner (`launch.rs`) must do as a list of [`Act`]s.
 //! Between the listing and the run an attempt is in the map `Serve::parked`; one that runs or ends is out of it.
 
@@ -17,10 +18,21 @@ pub(super) enum Phase<P> {
         since: u64,
         output: Option<OutputSpec>,
     },
-    /// The build runs (a call of the owner).
-    Building { prep: P, output: OutputSpec },
-    /// The build passed: the programs are listed and hashed (a call of the owner).
-    Hashing { prep: P, output: OutputSpec },
+    /// The build runs (a call of the owner). BEGUN: when it began, seconds (the start of the job's time box for the build
+    /// and the listing together). AFTER: what follows the listing of its programs.
+    Building {
+        prep: P,
+        begun: u64,
+        output: OutputSpec,
+        after: After,
+    },
+    /// The build passed: the programs are listed, and hashed when the hub asked for their digests (a call of the owner).
+    Hashing {
+        prep: P,
+        begun: u64,
+        output: OutputSpec,
+        after: After,
+    },
     /// The digests were sent: waits for the plan. PROGRAMS: what was hashed, for the view table.
     ParkedBuilt {
         prep: P,
@@ -30,26 +42,45 @@ pub(super) enum Phase<P> {
     },
 }
 
+/// What follows the build of an output-keyed stage and the listing of its programs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum After {
+    /// The hub asked for the programs' digests: send them and wait for its plan.
+    Digests,
+    /// Run: the build was only the job's own first part.
+    Run(Command),
+}
+
+/// The command of a run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Command {
+    /// The plan's command; none: the job's own (it runs whole).
+    pub argv: Option<Vec<String>>,
+    /// Why the job runs whole or records nothing, in words for its log.
+    pub why: Option<String>,
+}
+
 /// What happens to a waiting attempt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Event {
-    /// The hub's `units-plan`. SKIP: nothing runs. BUILD: it asks for the build first. ARGV: it has a command.
-    /// CAN_BUILD: this runner makes views (a runner with none never builds first).
+    /// The hub's `units-plan`, at AT. SKIP: nothing runs. BUILD: it asks for the programs' digests. RUN: what to run.
     Plan {
+        at: u64,
         skip: bool,
         build: bool,
-        argv: bool,
-        can_build: bool,
+        run: Command,
     },
     /// The build ended: OK is exit 0.
     BuildEnded { ok: bool },
-    /// The programs were hashed and the answer is sent at AT (reasons are in the answer, never an error here).
+    /// The programs were listed (and hashed, for [`After::Digests`]) at AT (reasons are in the answer, never an error here).
     Hashed {
         at: u64,
         programs: Vec<ProgramDigest>,
     },
-    /// The hub gave no plan in time.
-    Deadline,
+    /// The hub gave no plan in time: AT, and WHY in words.
+    Deadline { at: u64, why: String },
+    /// The build and the listing took the job's time.
+    TimeBox,
     /// The hub stopped the attempt (cancel).
     Stop,
 }
@@ -59,12 +90,11 @@ pub(super) enum Event {
 pub(super) enum Act<P> {
     /// Run the build argv.
     RunBuild,
-    /// List and hash the programs, then send `units` with `phase: built`.
-    Hash,
-    /// Run the job: with the plan's command and views when ARGV, else whole. BUILT: what the build phase made, for the
-    /// view table.
+    /// List the programs, and with DIGESTS hash them; then send `units` with `phase: built`.
+    Hash { digests: bool },
+    /// Run the job as RUN says. BUILT: what the digests were made of, for the view table.
     Launch {
-        argv: bool,
+        run: Command,
         prep: P,
         built: Option<(OutputSpec, Vec<ProgramDigest>)>,
     },
@@ -74,6 +104,8 @@ pub(super) enum Act<P> {
     Red { prep: P },
     /// Kill the command that the build or the hashing runs in the attempt's container (the owner's one end step).
     KillRun,
+    /// End as a timeout.
+    TimedOut { prep: P },
     /// End as cancelled.
     Cancelled { prep: P },
 }
@@ -94,6 +126,14 @@ impl<P> Phase<P> {
         match self {
             Phase::ParkedListed { since, .. } | Phase::ParkedBuilt { since, .. } => Some(*since),
             Phase::Building { .. } | Phase::Hashing { .. } => None,
+        }
+    }
+
+    /// When the attempt's build began, seconds, while it or the listing of its programs runs.
+    pub(super) fn begun(&self) -> Option<u64> {
+        match self {
+            Phase::Building { begun, .. } | Phase::Hashing { begun, .. } => Some(*begun),
+            Phase::ParkedListed { .. } | Phase::ParkedBuilt { .. } => None,
         }
     }
 
@@ -124,38 +164,26 @@ impl<P> Phase<P> {
             (Phase::Building { prep, .. } | Phase::Hashing { prep, .. }, Event::Stop) => {
                 (None, vec![Act::KillRun, Act::Cancelled { prep }])
             }
+            (Phase::Building { prep, .. } | Phase::Hashing { prep, .. }, Event::TimeBox) => {
+                (None, vec![Act::KillRun, Act::TimedOut { prep }])
+            }
             (Phase::ParkedListed { prep, .. } | Phase::ParkedBuilt { prep, .. }, Event::Stop) => {
                 (None, vec![Act::Cancelled { prep }])
             }
             (
-                Phase::ParkedListed { prep, output, .. },
-                Event::Plan {
-                    skip,
-                    build,
-                    argv,
-                    can_build,
-                },
-            ) => {
-                if skip {
-                    (None, vec![Act::Pass { prep }])
-                } else if build {
-                    // a build that cannot be done (no views here, or a stage with no output keys): the job runs whole
-                    match output {
-                        Some(output) if can_build => {
-                            (Some(Phase::Building { prep, output }), vec![Act::RunBuild])
-                        }
-                        _ => (None, vec![whole(prep)]),
-                    }
+                Phase::ParkedListed { prep, .. } | Phase::ParkedBuilt { prep, .. },
+                Event::Plan { skip: true, .. },
+            ) => (None, vec![Act::Pass { prep }]),
+            (Phase::ParkedListed { prep, output, .. }, Event::Plan { at, build, run, .. }) => {
+                let after = if build {
+                    After::Digests
                 } else {
-                    (
-                        None,
-                        vec![Act::Launch {
-                            argv,
-                            prep,
-                            built: None,
-                        }],
-                    )
-                }
+                    After::Run(run)
+                };
+                first(prep, output, at, after)
+            }
+            (Phase::ParkedListed { prep, output, .. }, Event::Deadline { at, why }) => {
+                first(prep, output, at, After::Run(Command::whole(why)))
             }
             (
                 Phase::ParkedBuilt {
@@ -164,38 +192,64 @@ impl<P> Phase<P> {
                     programs,
                     ..
                 },
-                Event::Plan {
-                    skip, build, argv, ..
-                },
+                Event::Plan { build, run, .. },
             ) => {
-                if skip {
-                    (None, vec![Act::Pass { prep }])
-                } else if build {
-                    // a second build is no plan the round trip has: the job runs whole
-                    (None, vec![whole(prep)])
+                // a second build is no plan the round trip has: the job runs whole
+                let run = if build {
+                    Command::whole("the hub asked for a second build".into())
                 } else {
-                    (
-                        None,
-                        vec![Act::Launch {
-                            argv,
-                            prep,
-                            built: Some((output, programs)),
-                        }],
-                    )
-                }
+                    run
+                };
+                (
+                    None,
+                    vec![Act::Launch {
+                        run,
+                        prep,
+                        built: Some((output, programs)),
+                    }],
+                )
+            }
+            (Phase::ParkedBuilt { prep, .. }, Event::Deadline { why, .. }) => (
+                None,
+                vec![Act::Launch {
+                    run: Command::whole(why),
+                    prep,
+                    built: None,
+                }],
+            ),
+            (Phase::Building { prep, .. }, Event::BuildEnded { ok: false }) => {
+                (None, vec![Act::Red { prep }])
             }
             (
-                Phase::ParkedListed { prep, .. } | Phase::ParkedBuilt { prep, .. },
-                Event::Deadline,
-            ) => (None, vec![whole(prep)]),
-            (Phase::Building { prep, output }, Event::BuildEnded { ok }) => {
-                if ok {
-                    (Some(Phase::Hashing { prep, output }), vec![Act::Hash])
-                } else {
-                    (None, vec![Act::Red { prep }])
-                }
+                Phase::Building {
+                    prep,
+                    begun,
+                    output,
+                    after,
+                },
+                Event::BuildEnded { ok: true },
+            ) => {
+                // the listing also writes the lists that the run step reads, so it comes before every run
+                let digests = after == After::Digests;
+                (
+                    Some(Phase::Hashing {
+                        prep,
+                        begun,
+                        output,
+                        after,
+                    }),
+                    vec![Act::Hash { digests }],
+                )
             }
-            (Phase::Hashing { prep, output }, Event::Hashed { at, programs }) => (
+            (
+                Phase::Hashing {
+                    prep,
+                    output,
+                    after: After::Digests,
+                    ..
+                },
+                Event::Hashed { at, programs },
+            ) => (
                 Some(Phase::ParkedBuilt {
                     prep,
                     since: at,
@@ -204,17 +258,71 @@ impl<P> Phase<P> {
                 }),
                 vec![],
             ),
+            (
+                Phase::Hashing {
+                    prep,
+                    after: After::Run(run),
+                    ..
+                },
+                Event::Hashed { .. },
+            ) => (
+                None,
+                vec![Act::Launch {
+                    run,
+                    prep,
+                    built: None,
+                }],
+            ),
             (state, _) => (Some(state), vec![]),
         }
     }
 }
 
-/// The act that runs the job as it is, with no plan's command and no view.
-fn whole<P>(prep: P) -> Act<P> {
-    Act::Launch {
-        argv: false,
-        prep,
-        built: None,
+impl Command {
+    /// The job as it is, because of WHY.
+    fn whole(why: String) -> Command {
+        Command {
+            argv: None,
+            why: Some(why),
+        }
+    }
+}
+
+/// What a listed attempt does first at AT: an output-keyed stage (OUTPUT) builds, then AFTER; another stage has no build
+/// of its own, so it runs at once.
+fn first<P>(
+    prep: P,
+    output: Option<OutputSpec>,
+    at: u64,
+    after: After,
+) -> (Option<Phase<P>>, Vec<Act<P>>) {
+    match (output, after) {
+        (Some(output), after) => (
+            Some(Phase::Building {
+                prep,
+                begun: at,
+                output,
+                after,
+            }),
+            vec![Act::RunBuild],
+        ),
+        (None, After::Run(run)) => (
+            None,
+            vec![Act::Launch {
+                run,
+                prep,
+                built: None,
+            }],
+        ),
+        // a plan for another kind of stage
+        (None, After::Digests) => (
+            None,
+            vec![Act::Launch {
+                run: Command::whole("the hub asked a stage with no output keys for a build".into()),
+                prep,
+                built: None,
+            }],
+        ),
     }
 }
 

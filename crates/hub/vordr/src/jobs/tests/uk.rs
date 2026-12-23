@@ -3,6 +3,49 @@
 
 use super::*;
 
+/// The rows below are of the feature itself, so they read a pack with output keys on; [`output_keys_are_off`] reads one as
+/// the product does.
+fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
+    load_with_output_keys(text, file)
+}
+
+fn lint(text: &str, file: &str) -> Vec<LintError> {
+    load(text, file).err().unwrap_or_default()
+}
+
+// [D] pure: output keys are off until after v1: a stage with `keys = "output"` is refused with its name and the reason, and
+// with nothing else (no other rule of a stage that may not exist); `declared` stays right
+#[test]
+fn output_keys_are_off() {
+    let e = super::super::lint(&output("trace = true"), "jobs.toml");
+    let words: Vec<_> = e.iter().map(|e| e.msg.as_str()).collect();
+    assert!(
+        matches!(words.as_slice(), [one] if one.contains("`s`")
+            && one.contains("output keys are off until after v1")),
+        "{words:?}"
+    );
+    let e = super::super::lint(&pack("build = [\"true\"]", ""), "jobs.toml");
+    assert!(
+        e.iter()
+            .any(|e| e.msg.contains("`build`") && e.msg.contains("off until after v1")),
+        "{e:?}"
+    );
+    assert!(super::super::load(&pack("keys = \"declared\"", ""), "jobs.toml").is_ok());
+}
+
+// [D] pure: `keep-going` is a claim of the stage, `true` or `false`: another word is refused by the stage's name
+#[test]
+fn keep_going_is_true_or_false() {
+    let of = |v: &str| super::super::load(&pack(&format!("keep-going = {v}"), ""), "jobs.toml");
+    assert!(of("true").is_ok() && of("false").is_ok());
+    let e = of("\"yes\"").err().unwrap_or_default();
+    assert!(
+        e.iter()
+            .any(|e| e.msg == "`keep-going` in `s` is `true` or `false`"),
+        "{e:?}"
+    );
+}
+
 fn pack(stage_extra: &str, tail: &str) -> String {
     format!(
         "jobs = 2\nproject = \"p\"\n\n[[stage]]\nname = \"s\"\nhost = true\nrun = [\"true\"]\n{stage_extra}\n{tail}"
@@ -61,6 +104,42 @@ fn an_output_stage_refuses_declared_keys() {
             .any(|x| x.msg.contains("`max-age` of `s`") && x.msg.contains("`keys = \"output\"`")),
         "{e:?}"
     );
+}
+
+// [D] pure: a stage of the timing lane has no output keys (a view in front of each test is in its numbers)
+#[test]
+fn a_timing_stage_is_not_output_keyed() {
+    let e = lint(&output("lane = \"timing\""), "jobs.toml");
+    assert!(
+        e.iter()
+            .any(|x| x.msg.contains("a timing stage has no `keys = \"output\"`")),
+        "{e:?}"
+    );
+}
+
+// [D] pure: the fetch's `prepare` goes before the stage's `run`, and an output-keyed stage's entry keeps the same words
+// for the commands of its build phase; a declared stage's entry has no such key (its hash is in every key)
+#[test]
+fn an_output_stage_keeps_the_words_of_its_prepare() {
+    let stage = |keys: &str| {
+        let text = with_stages(&format!(
+            "\n[[stage]]\nname = \"u\"\ntoolchain = \"gcc\"\npreset = \"cargo\"\ndeps = true\nrun = [\"true\"]\n{keys}\n"
+        ));
+        load(&text, "jobs.toml")
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .entry("u")
+            .expect("the stage")
+            .raw
+            .clone()
+    };
+    let raw = stage("keys = \"output\"\nbuild = [\"true\"]");
+    let (prepare, run) = (strs_of(field(&raw, "prepare")), strs_of(field(&raw, "run")));
+    assert_eq!(prepare.len(), 4, "sh, -c, its script, sh: {prepare:?}");
+    assert_eq!(run[..4], prepare);
+    assert_eq!(run[4..], ["true"]);
+    let declared = stage("");
+    assert!(field(&declared, "prepare").is_none());
+    assert_eq!(strs_of(field(&declared, "run")), run);
 }
 
 // [D] pure: an output-keyed stage needs a `build` and a preset with a `[unit-keys]` table; `keys` has two values

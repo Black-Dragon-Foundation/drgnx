@@ -1249,7 +1249,8 @@ impl Runner {
             tracing::warn!("runners: a task did not end cleanly: {end}");
         }
         for session in inner.queue.sessions().await.unwrap_or_default() {
-            session.close().await;
+            // cut, not closed: the stop waits for no runner, and the next start's `serve` waits there for the old one
+            session.cut().await;
         }
         inner.queue.stop_runner().await;
     }

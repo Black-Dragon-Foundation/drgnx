@@ -1,7 +1,5 @@
-use std::path::Path;
-
 use super::*;
-use crate::jobs;
+use crate::jobs::{self, JobPack};
 use crate::units::{Unit, lines};
 
 const D: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -42,10 +40,6 @@ mtime = true
 reuse = "always"
 trim = { prune = { used = "used", key = "-[0-9a-f]{16}", dirs = ["b"] } }
 
-[outputs.flagged]
-path = "flagged"
-point = { flag = ["--into", "{dir}"] }
-
 [outputs.mounted]
 path = "mounted"
 point = { mount = true }
@@ -57,7 +51,6 @@ env = { STORE = "{cache:store}" }
 
 [results]
 parser = "junit"
-pass-exits = [4]
 "#;
 
 fn fake() -> Preset {
@@ -85,9 +78,8 @@ run = ["true"]
     p
 }
 
-fn resolved(p: &JobPack) -> Resolved {
-    let e = p.entry("s").unwrap();
-    resolve(p, e, p.merged("s").unwrap()).unwrap()
+fn resolved(p: &JobPack) -> ResolvedStage {
+    p.resolved("s").unwrap()
 }
 
 #[test]
@@ -194,47 +186,26 @@ fn a_project_with_no_preset_runs_plain() {
     let pack = jobs::load(&bare, jobs::FILE).unwrap();
     assert_eq!(pack.stages.len(), 3);
     for s in &pack.stages {
-        let e = pack.entry(&s.name).unwrap();
-        let r = resolve(&pack, e, pack.merged(&s.name).unwrap()).unwrap();
-        assert_eq!(r.preset.name, "plain", "{}", s.name);
+        let r = pack.resolved(&s.name).unwrap();
+        assert_eq!(r.preset, "plain", "{}", s.name);
         assert!(!r.from_project, "{}", s.name);
-        assert!(r.preset.outputs.is_empty(), "{}: no folder", s.name);
-        assert!(r.preset.units.is_none(), "{}: one unit", s.name);
+        assert!(r.outputs.is_empty(), "{}: no folder", s.name);
+        assert!(r.entry.get("units").is_none(), "{}: one unit", s.name);
+        assert_eq!(
+            Some(r.entry),
+            pack.merged(&s.name).ok(),
+            "{}: `plain` adds nothing to the key",
+            s.name
+        );
     }
 }
 
 #[test]
-fn point_env_flag_and_mount_render_against_a_fake_lease() {
+fn an_outputs_point_reuse_and_trim_parse() {
     let p = fake();
-    let folder = Path::new("/lease/7/out");
     let out = |n: &str| p.outputs.iter().find(|o| o.name == n).unwrap();
-    assert_eq!(
-        render_point(out("out"), folder),
-        (
-            vec![("OUT_DIR".to_string(), "/lease/7/out".to_string())],
-            vec![],
-            None
-        )
-    );
-    assert_eq!(
-        render_point(out("flagged"), folder),
-        (
-            vec![],
-            vec!["--into".to_string(), "/lease/7/out".to_string()],
-            None
-        )
-    );
-    assert_eq!(
-        render_point(out("mounted"), folder),
-        (
-            vec![],
-            vec![],
-            Some(Mount {
-                source: folder.to_path_buf(),
-                target: "mounted".into()
-            })
-        )
-    );
+    assert_eq!(out("out").point, Point::Env("OUT_DIR".into()));
+    assert_eq!(out("mounted").point, Point::Mount);
     assert_eq!(out("mounted").reuse, Reuse::Lock(vec!["tool.lock".into()]));
     assert_eq!(
         out("out").trim.prune.as_ref().map(|p| p.dirs.clone()),
@@ -265,6 +236,69 @@ fn a_stage_field_overrides_its_preset() {
     assert_eq!(r.env.iter().filter(|(k, _)| k == "MODE").count(), 1);
 }
 
+/// [`fake`] with a `[units]` table.
+fn fake_with_units() -> Preset {
+    let text = format!(
+        "{FAKE}\n[units]\ncommand = [\"list\"]\nreader = \"lines\"\ndialect = \"args:{{name}}\"\n"
+    );
+    parse(&text, "presets/fake.toml", "fake").unwrap()
+}
+
+// [D] pure (the preset's `[units]` reached no stage: a split stage without its own `units` listed nothing): a stage with
+// `split = "units"` has its preset's units; a `units` table of its own replaces the preset's whole (its listing has its own
+// dialect or none); a stage that is not split has none
+#[test]
+fn a_split_stage_has_its_presets_units() {
+    let units = |extra: &str| {
+        let p = pack_with(Some(fake_with_units()), extra);
+        p.resolve("s").unwrap().get("units").cloned()
+    };
+    let s = |v: &str| Some(Canon::Str(v.into()));
+    let of_preset = units("split = \"units\"").expect("the preset's units");
+    assert_eq!(
+        of_preset.get("command").cloned(),
+        Some(strs(&["list".to_string()]))
+    );
+    assert_eq!(of_preset.get("reader").cloned(), s("lines"));
+    assert_eq!(of_preset.get("dialect").cloned(), s("args:{name}"));
+    let own = units("split = \"units\"\nunits = { command = [\"mine\"], reader = \"lines\" }")
+        .expect("its own units");
+    assert_eq!(
+        own.get("command").cloned(),
+        Some(strs(&["mine".to_string()]))
+    );
+    assert_eq!(own.get("dialect"), None);
+    assert_eq!(units(""), None, "the stage keeps one record");
+}
+
+// [D] pure: `split = "units"` with no way to list units is refused, with the stage's name: when the pack is read for a
+// built-in preset or none, and when the stage is resolved for a project's own preset
+#[test]
+fn a_split_stage_with_no_units_is_refused() {
+    let p = pack_with(Some(fake()), "split = \"units\"");
+    let e = p.resolve("s").unwrap_err().to_string();
+    assert!(e.contains("`s`") && e.contains("lists no units"), "{e}");
+    // a table of the stage's own with no reader lists nothing either
+    let p = pack_with(
+        Some(fake_with_units()),
+        "split = \"units\"\nunits = { command = [\"mine\"] }",
+    );
+    assert!(p.resolve("s").is_err());
+    let alone = |units: &str| {
+        let text = format!(
+            "jobs = 1\nproject = \"t\"\n[[stage]]\nname = \"alone\"\nrun = [\"true\"]\nsplit = \"units\"\n{units}\n"
+        );
+        jobs::load(&text, jobs::FILE)
+    };
+    let e = alone("").expect_err("no units");
+    assert!(
+        e.iter()
+            .any(|e| e.msg.contains("`alone`") && e.msg.contains("lists no units")),
+        "{e:?}"
+    );
+    assert!(alone("units = { command = [\"l\"], reader = \"lines\" }").is_ok());
+}
+
 #[test]
 fn a_project_preset_wins_by_name_and_is_listed() {
     let mut mine = fake();
@@ -273,22 +307,20 @@ fn a_project_preset_wins_by_name_and_is_listed() {
     let text = builtin_text("plain").unwrap();
     let plain = parse(text, "p.toml", "plain").unwrap();
     let mut over = plain.clone();
-    over.tools = vec!["mine".into()];
+    over.env = vec![("MINE".into(), "1".into())];
     let mut p = pack_with(Some(mine.clone()), "");
     let r = resolved(&p);
     assert!(r.from_project);
-    assert_eq!(r.preset.tools, ["mine"]);
+    assert_eq!(r.preset, "fake");
     p.presets.clear();
     assert!(p.resolve("s").is_err(), "an unknown preset name is refused");
     // the built-in `plain`, shadowed
     let text = "jobs = 1\nproject = \"t\"\n[[stage]]\nname = \"s\"\npreset = \"plain\"\nrun = [\"true\"]\n";
     let mut p = jobs::load(text, jobs::FILE).unwrap();
-    let e = p.entry("s").unwrap().clone();
-    let r = resolve(&p, &e, p.merged("s").unwrap()).unwrap();
-    assert!(!r.from_project);
+    assert!(!resolved(&p).from_project);
     p.presets = vec![over];
-    let r = resolve(&p, &e, p.merged("s").unwrap()).unwrap();
-    assert!(r.from_project && r.preset.tools == ["mine"]);
+    let r = resolved(&p);
+    assert!(r.from_project && r.env == [("MINE".to_string(), "1".to_string())]);
 }
 
 #[test]
@@ -359,6 +391,60 @@ fn only_the_lines_reader_is_left() {
             "{e:?}"
         );
     }
+}
+
+/// [D] pure: a preset lists units with a command that can name one, or it names no command: `true` lists nothing, and a
+/// listing that names no unit is an error of the stage. A stage that asks such a preset for its units is refused by name.
+#[test]
+fn a_preset_that_cannot_list_units_names_no_command() {
+    for n in builtin_names() {
+        let command = builtin(n).unwrap().units.map(|u| u.command);
+        assert!(
+            command
+                .as_ref()
+                .is_none_or(|c| c.first().is_none_or(|w| w != "true")),
+            "{n}: {command:?}"
+        );
+    }
+    for n in ["gradle", "maven", "python"] {
+        let preset = Preset {
+            name: "fake".into(),
+            ..builtin(n).unwrap()
+        };
+        let p = pack_with(Some(preset), "split = \"units\"");
+        let e = p.resolve("s").expect_err(n).to_string();
+        assert!(
+            e.contains("`s`") && e.contains("lists no units"),
+            "{n}: {e}"
+        );
+    }
+}
+
+/// [D] pure: the listing of a Node project with no workspaces names one unit, the project, so it is never an empty listing.
+#[test]
+fn a_node_project_with_no_workspaces_lists_itself() {
+    for n in ["npm", "pnpm", "yarn"] {
+        let command = builtin(n).unwrap().units.expect(n).command;
+        assert!(
+            command
+                .iter()
+                .any(|w| w.contains("if (!pk.length) console.log(")),
+            "{n}: {command:?}"
+        );
+    }
+}
+
+/// [D] pure: an exit code for "no tests" is no pass code: the key that listed them is refused, with the reason.
+#[test]
+fn a_preset_has_no_list_of_exit_codes_that_pass() {
+    let e = parse("[results]\npass-exits = [4]\n", "p.toml", "p")
+        .err()
+        .map(|e| e.iter().map(|e| e.msg.clone()).collect::<String>());
+    assert!(
+        e.as_deref()
+            .is_some_and(|e| e.contains("pass-exits") && e.contains("no tests")),
+        "{e:?}"
+    );
 }
 
 /// (Task B4) The Rust and Node presets list their units with a command that prints `lines`.
@@ -669,6 +755,25 @@ fn the_cargo_preset_has_unit_keys() {
         "{:?}",
         keys.executables
     );
+    // nextest gives a `bin` path from the target folder, with the profile's folder in it, as it gives an `out` path
+    let filter = keys.executables.last().expect("the jq filter");
+    assert!(
+        filter.contains(r#"\tbin\t\($t)/\(.path)""#),
+        "a `bin` path has the profile's folder twice: {filter}"
+    );
+    // the listing takes the flags of the stage's build
+    assert!(
+        keys.executables
+            .iter()
+            .any(|w| w.contains("${UNIT_KEYS_CARGO_FLAGS:-}"))
+    );
+    // the lists that the command writes: the runner removes them before each build
+    assert_eq!(keys.lists.as_deref(), Some("{out:target}/drgnx-view"));
+    assert!(
+        keys.executables
+            .iter()
+            .any(|w| w.contains("d=\"${CARGO_TARGET_DIR:-target}/drgnx-view\""))
+    );
     for f in [
         ".config/nextest.toml",
         ".cargo/config.toml",
@@ -704,7 +809,19 @@ fn a_unit_keys_table_needs_its_keys() {
             "view-hook = { other = 1 }",
         ),
         format!("{good}extra = 1\n"),
+        // the runner removes `lists`: only a path below an output
+        format!("{good}lists = \"src/x\"\n"),
+        format!("{good}lists = \"{{out:t}}\"\n"),
+        format!("{good}lists = \"{{out:t}}/\"\n"),
+        format!("{good}lists = \"{{out:t}}/a/../..\"\n"),
+        format!("{good}lists = [\"{{out:t}}/a\"]\n"),
     ] {
         assert!(parse(&table(&bad), "p.toml", "p").is_err(), "{bad}");
     }
+    let lists = format!("{good}lists = \"{{out:t}}/a/b\"\n");
+    let ok = parse(&table(&lists), "p.toml", "p").expect("a path below an output");
+    assert_eq!(
+        ok.unit_keys.expect("the table").lists.as_deref(),
+        Some("{out:t}/a/b")
+    );
 }

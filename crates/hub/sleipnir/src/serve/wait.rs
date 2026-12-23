@@ -33,6 +33,14 @@ pub(super) fn grace_wait(until: u64, now: u64) -> Duration {
     }
 }
 
+/// How many seconds of the job's time are left at NOW for the build that attempt phase P runs, with the listing of its
+/// programs; none while it runs neither. The run that follows has its own time box (job-exec's).
+pub(super) fn build_left(p: &super::phase::Phase<Box<super::Prepared>>, now: u64) -> Option<u64> {
+    let begun = p.begun()?;
+    let limit = p.prep().meta.spec.timeout_s.max(1);
+    Some((begun + limit).saturating_sub(now))
+}
+
 /// Whether a pump pass looks at a unit: a loop with folder watches asks after a unit when its own `cgroup.events` word
 /// came (UNIT_DIRTY) or when none is watched for it (the folder's change is then the only word); a loop without watches
 /// looks when the TIMER says. The timer never counts where a watch says.
@@ -62,7 +70,7 @@ impl<W: std::io::Write + 'static> Serve<W> {
         let left = |every: Duration, since: super::Instant| every.saturating_sub(since.elapsed());
         // the deadlines a protocol sets: the link's bounds (the cleanup has no timer: it runs on events)
         let link = self.sizing.link.sane();
-        let mut wait = left(link.lost(), self.last_frame).min(left(link.ping(), self.last_ping));
+        let mut wait = left(link.lost(), self.last_heard()).min(left(link.ping(), self.last_ping));
         for l in self.live.values() {
             if let Phase::Held { until, .. } = l.meta.record.phase {
                 wait = wait.min(grace_wait(until, now));
@@ -70,6 +78,11 @@ impl<W: std::io::Write + 'static> Serve<W> {
         }
         for since in self.parked.values().filter_map(|p| p.since()) {
             let s = (since + UNITS_WAIT_S + 1).saturating_sub(now);
+            wait = wait.min(Duration::from_secs(s).max(TICK));
+        }
+        // timer: a deadline that the job sets (its time box, `timeout`): a one-shot, set only while its build runs. The
+        // build's end is an event; its use of the job's time is none
+        for s in self.parked.values().filter_map(|p| build_left(p, now)) {
             wait = wait.min(Duration::from_secs(s).max(TICK));
         }
         // timer: no-event-source: no event says that a disk works again after a file error in the pool folders, or that the

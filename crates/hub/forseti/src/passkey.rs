@@ -16,7 +16,7 @@ use crate::cachekey::Feed;
 use crate::row::{Row, RowVerdict};
 
 /// The key's schema: a change here makes every record miss once.
-const SCHEMA: &str = "passkey-v1";
+const SCHEMA: &str = "passkey-v2";
 
 /// The unit of a stage whose preset lists none: the project itself.
 pub const PROJECT: &str = ".";
@@ -339,6 +339,29 @@ pub fn unit_keys_steps(
     steps: &mut Steps,
 ) -> BTreeMap<String, String> {
     let parts = parts(stage, units, files, extras, steps);
+    // who is listed is an input of each unit: a file in a folder that no listed unit has is a file of every unit, so a unit
+    // that leaves the listing (or joins it) moves what the others' keys must cover
+    let mut listed: Vec<(&str, &str)> = match units {
+        [] | [_] => vec![],
+        us => us
+            .iter()
+            .map(|u| (u.name.as_str(), u.dir.as_str()))
+            .collect(),
+    };
+    listed.sort_unstable();
+    listed.dedup();
+    let mut set = Feed(Sha256::new());
+    for (name, dir) in listed {
+        steps.0 = steps.0.saturating_add(1);
+        set.str(name);
+        set.str(dir);
+    }
+    let set: String = set
+        .0
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     parts
         .into_iter()
         .map(|(unit, list)| {
@@ -348,6 +371,7 @@ pub fn unit_keys_steps(
             f.str(stage.options);
             f.str(stage.platform);
             f.str(stage.entry_hash);
+            f.str(&set);
             for part in list {
                 match part {
                     Part::Name(n) => f.str(&n),
@@ -402,13 +426,38 @@ pub fn closure(units: &[UnitDef], extras: &Extras, name: &str) -> BTreeSet<Strin
     seen
 }
 
+/// The units of a stage that each have a usable record, with the key of each: the evidence that lets a stage run nothing.
+/// It is never empty, and only [`Hits::of`] makes it: "no unit" is no evidence, so it cannot skip a stage.
+///
+/// ```compile_fail
+/// // an empty set of keys gives no `Hits`: the field is private and there is no `Default`
+/// let nothing = forseti::passkey::Hits(Default::default());
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hits(BTreeMap<String, String>);
+
+impl Hits {
+    /// The hits of the units and keys KEYS, which the caller found a record for each of; none: KEYS names no unit.
+    pub fn of(keys: BTreeMap<String, String>) -> Option<Hits> {
+        (!keys.is_empty()).then_some(Hits(keys))
+    }
+
+    /// Each unit, with the key its record is at.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().map(|(u, k)| (u.as_str(), k.as_str()))
+    }
+}
+
 /// What a stage's run does about its records.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Plan {
     /// The cache is off for this check (the key material could not be built): everything runs, nothing is recorded.
     Off,
     /// Every unit has a usable record: nothing runs, every stage line says `cached`.
-    Cached,
+    Cached(Hits),
+    /// The keys name no unit: there is nothing that could have a record, so this is never `Cached`. The caller runs the
+    /// stage whole, records nothing and says why.
+    NoUnits,
     /// Something runs. SELECT: the units to select through the dialect, or none when the stage runs whole. RECORD:
     /// the units a pass records.
     Run {
@@ -448,6 +497,9 @@ pub fn plan(p: &PlanIn) -> Plan {
             record: vec![],
         };
     }
+    let Some(hits) = Hits::of(keys.clone()) else {
+        return Plan::NoUnits;
+    };
     if p.fresh {
         return Plan::Run {
             select: None,
@@ -463,10 +515,13 @@ pub fn plan(p: &PlanIn) -> Plan {
         .map(|(u, _)| u.clone())
         .collect();
     if missing.is_empty() {
-        return Plan::Cached;
+        return Plan::Cached(hits);
     }
+    // with no record at all the stage runs whole: what a selection names is only what the listing named, and a whole run's
+    // report shows a unit that the listing lost
+    let part = missing.len() < keys.len();
     Plan::Run {
-        select: (p.has_dialect && !p.select_all).then(|| missing.clone()),
+        select: (p.has_dialect && !p.select_all && part).then(|| missing.clone()),
         record: missing,
     }
 }
@@ -480,8 +535,12 @@ pub struct UnitRows {
 }
 
 /// The unit a row belongs to: the text before the first `::` of its name, when a unit has that name or that
-/// directory.
+/// directory. The one unit of a project of one owns every row, whatever its suite is called: a tool may name the suites
+/// after files, and a red row must never be nobody's.
 pub fn unit_of(row: &str, units: &[UnitDef]) -> Option<String> {
+    if let [only] = units {
+        return Some(only.name.clone());
+    }
     let (head, _) = row.split_once("::")?;
     units
         .iter()
@@ -514,9 +573,9 @@ pub fn unit_rows(rows: &[Row], units: &[UnitDef]) -> Vec<UnitRows> {
 
 /// How a run ended.
 pub struct Outcome<'a> {
-    pub exit: i32,
-    /// The preset's `ok-exits`: codes besides 0 that count as a pass (cargo: nextest's 4, no tests matched).
-    pub ok_exits: &'a [i32],
+    /// The job passed (its command ended 0 and its rows judged so). No other exit code is a pass: a tool's code for "no
+    /// tests" says that nothing ran, which proves nothing.
+    pub passed: bool,
     /// The report's rows by unit.
     pub rows: &'a [UnitRows],
 }
@@ -524,15 +583,14 @@ pub struct Outcome<'a> {
 /// The units RECORD (a plan's) that this outcome may record, each with its test count. A pass records every unit of
 /// RECORD (a unit with no rows has 0 tests); a red run records only the units whose rows all passed.
 pub fn recordable(record: &[String], o: &Outcome) -> Vec<(String, u32)> {
-    let pass = o.exit == 0 || o.ok_exits.contains(&o.exit);
     record
         .iter()
         .filter_map(|u| {
             let rows = o.rows.iter().find(|r| &r.unit == u);
             let tests = rows.map_or(0, |r| r.passed);
             let ok = match rows {
-                Some(r) => r.failed == 0 && (pass || r.passed > 0),
-                None => pass,
+                Some(r) => r.failed == 0 && (o.passed || r.passed > 0),
+                None => o.passed,
             };
             ok.then(|| (u.clone(), tests))
         })
@@ -1069,7 +1127,100 @@ mod tests {
             select_all: false,
             have: &look,
         });
-        assert_eq!(p, Plan::Cached);
+        let Plan::Cached(hits) = p else {
+            panic!("{p:?}");
+        };
+        assert_eq!(
+            hits.iter().collect::<Vec<_>>(),
+            [("a", "ka"), ("b", "kb"), ("c", "kc")]
+        );
+    }
+
+    // [D] pure (a listing that lost a unit kept the keys of the units it still named, so nobody saw the loss): the names and
+    // folders of all the listed units are in the key of each unit; the order of the listing is not
+    #[test]
+    fn a_unit_that_leaves_the_listing_moves_the_key_of_each_other_unit() {
+        let keys_of = |us: &[UnitDef]| {
+            unit_keys(
+                &stage(&strs(&["crates/**"]), &[]),
+                us,
+                &tree(),
+                &Extras::default(),
+            )
+        };
+        let all = keys_of(&units());
+        let mut short = units();
+        short.retain(|u| u.name != "c");
+        let less = keys_of(&short);
+        for u in ["a", "b"] {
+            assert_ne!(all[u], less[u], "{u}: `c` is not listed");
+        }
+        // a unit in the folder of another: when it is lost, its files count as the outer unit's
+        let mut nested = units();
+        nested.push(UnitDef {
+            name: "n".into(),
+            dir: "crates/c/n".into(),
+            deps: vec![],
+        });
+        let with_n = keys_of(&nested);
+        for u in ["a", "b", "c"] {
+            assert_ne!(all[u], with_n[u], "{u}: `n` is not listed");
+        }
+        let mut moved = units();
+        moved[2].dir = "crates/elsewhere".into();
+        assert_ne!(
+            all["a"],
+            keys_of(&moved)["a"],
+            "`c` is listed at another folder"
+        );
+        let mut turned = units();
+        turned.reverse();
+        assert_eq!(all, keys_of(&turned), "the order of the lines says nothing");
+    }
+
+    // [D] pure: when no unit has a record there is nothing to leave out: the stage runs whole, so a unit that the listing
+    // does not name runs too
+    #[test]
+    fn a_stage_with_no_record_runs_whole_and_records_every_unit() {
+        let keys = ks(&[("a", "ka"), ("b", "kb")]);
+        let none = |_: &str, _: &str| None;
+        let p = plan(&PlanIn {
+            keys: Some(&keys),
+            fresh: false,
+            filtered: false,
+            max_age: None,
+            now: 100,
+            has_dialect: true,
+            select_all: false,
+            have: &none,
+        });
+        assert_eq!(
+            p,
+            Plan::Run {
+                select: None,
+                record: strs(&["a", "b"]),
+            }
+        );
+    }
+
+    // [D] pure (a stage of a listing that named no unit passed with no build and no run): keys that name no unit are no
+    // cache hit, also with `--fresh`
+    #[test]
+    fn a_plan_of_no_units_is_never_cached() {
+        let all = |_: &str, _: &str| Some(100);
+        for fresh in [false, true] {
+            let p = plan(&PlanIn {
+                keys: Some(&BTreeMap::new()),
+                fresh,
+                filtered: false,
+                max_age: None,
+                now: 100,
+                has_dialect: true,
+                select_all: false,
+                have: &all,
+            });
+            assert_eq!(p, Plan::NoUnits, "fresh {fresh}");
+        }
     }
 
     // [D] pure: no dialect, or `split-select = "all"`: the stage runs whole and records the units that had none
@@ -1122,7 +1273,7 @@ mod tests {
         assert_eq!(
             p,
             Plan::Run {
-                select: Some(strs(&["a"])),
+                select: None,
                 record: strs(&["a"]),
             }
         );
@@ -1240,6 +1391,31 @@ mod tests {
         );
     }
 
+    // [D] pure: a project of one unit owns every row, also of a suite with another name and of none: a red one is its own
+    #[test]
+    fn a_project_of_one_unit_owns_every_row() {
+        let one = [unit("a", &[])];
+        for name in ["a::t", "n::x", "plain"] {
+            assert_eq!(unit_of(name, &one).as_deref(), Some("a"), "{name}");
+        }
+        let rows = unit_rows(
+            &[
+                row("a::t", RowVerdict::Pass),
+                row("n::x", RowVerdict::Fail),
+                row("plain", RowVerdict::Pass),
+            ],
+            &one,
+        );
+        assert_eq!(
+            rows,
+            [UnitRows {
+                unit: "a".into(),
+                passed: 2,
+                failed: 1
+            }]
+        );
+    }
+
     // [D] pure: a red run still records the units whose tests all passed
     #[test]
     fn a_red_run_still_records_its_green_units() {
@@ -1258,8 +1434,7 @@ mod tests {
         let got = recordable(
             &strs(&["a", "b", "c"]),
             &Outcome {
-                exit: 100,
-                ok_exits: &[4],
+                passed: false,
                 rows: &rows,
             },
         );
@@ -1267,39 +1442,25 @@ mod tests {
         assert_eq!(got, vec![("a".to_string(), 5)]);
     }
 
-    // [D] pure: a pass records every unit asked for, and the preset's `ok-exits` are a pass
+    // [D] pure: a pass records every unit asked for; a job that did not pass records nothing without rows
     #[test]
-    fn ok_exits_from_the_preset_are_a_pass() {
+    fn a_pass_records_every_unit_asked_for_and_a_red_only_those_with_rows() {
         let rows = vec![UnitRows {
             unit: "a".into(),
             passed: 3,
             failed: 0,
         }];
-        for exit in [0, 4] {
-            let got = recordable(
+        let of = |passed| {
+            recordable(
                 &strs(&["a", "b"]),
                 &Outcome {
-                    exit,
-                    ok_exits: &[4],
+                    passed,
                     rows: &rows,
                 },
-            );
-            assert_eq!(
-                got,
-                vec![("a".to_string(), 3), ("b".to_string(), 0)],
-                "exit {exit}"
-            );
-        }
-        // an exit the preset does not list is a red: nothing without rows is recorded
-        let got = recordable(
-            &strs(&["a", "b"]),
-            &Outcome {
-                exit: 101,
-                ok_exits: &[4],
-                rows: &rows,
-            },
-        );
-        assert_eq!(got, vec![("a".to_string(), 3)]);
+            )
+        };
+        assert_eq!(of(true), vec![("a".to_string(), 3), ("b".to_string(), 0)]);
+        assert_eq!(of(false), vec![("a".to_string(), 3)]);
     }
 
     // [D] pure: records unused for 14 days are pruned
@@ -1419,6 +1580,6 @@ mod tests {
             select_all: false,
             have: &look,
         });
-        assert_eq!(p, Plan::Cached);
+        assert_eq!(p, Plan::Cached(Hits::of(again).unwrap()));
     }
 }

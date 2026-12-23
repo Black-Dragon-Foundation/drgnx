@@ -42,7 +42,18 @@ pub fn grant_for(
     machine_cores: u32,
 ) -> (Grant, u32) {
     let cores = spec.cores.max.max(spec.cores.min).min(machine_cores).max(1);
-    let has_jobs = spec.command.iter().any(|a| a.contains("{jobs}"));
+    // the count can be in a variable (a preset's `jobs-env`) or in a step of a build, not only in the command
+    let steps = spec
+        .derived
+        .build
+        .iter()
+        .flat_map(|b| b.steps.iter().flatten());
+    let has_jobs = spec
+        .command
+        .iter()
+        .chain(spec.derived.env.iter().map(|(_, v)| v))
+        .chain(steps)
+        .any(|a| a.contains("{jobs}"));
     let grant = Grant {
         cores,
         mem_cap_mib: guard_mib.max(spec.mem_mib.min),

@@ -635,6 +635,33 @@ fn the_summary_has_the_phase_rows_after_the_rc_lines() {
     assert_eq!(summary_of(&plain).0, "build rc=0\n");
 }
 
+/// [D] A check with no stage ran nothing: it has no result (exit 75) and the summary says why, never an empty pass.
+#[test]
+fn a_check_with_no_stage_has_no_result() {
+    assert_eq!(
+        summary_of(&state(&[])),
+        ("the check has no stage: nothing ran\n".to_string(), 75)
+    );
+}
+
+/// [D] What the hub says of a stage (its listing failed, its report has a unit that the listing lacks, no test matched the
+/// filter) is in `summary.txt`, each line once, after the `rc=` lines and before the phase rows.
+#[test]
+fn the_summary_has_what_the_hub_says_of_a_stage() {
+    let mut s = state(&[("build", "pass", Some("0")), ("nextest", "fail", Some("1"))]);
+    let line = "nextest: listing failed: exit 101: error: no Cargo.toml";
+    s.stages[1].warnings = vec![line.into()];
+    s.stages[0].phases = vec!["running start=50 secs=5.0".into()];
+    let (text, code) = summary_of(&s);
+    assert_eq!(code, 1);
+    assert!(
+        text.starts_with(&format!(
+            "build rc=0\nnextest rc=1\n{line}\nphase check check"
+        )),
+        "{text}"
+    );
+}
+
 /// [D] A row that is no row is left out; the check's row still spans the rows that read.
 #[test]
 fn a_phase_line_that_does_not_read_is_left_out_of_the_summary() {
@@ -1515,6 +1542,42 @@ fn pack_schema_prints_the_readers_schema_as_the_contract_file_takes_it() {
     assert!(
         printed.version >= 1 && !printed.stage.is_empty(),
         "{printed:?}"
+    );
+}
+
+/// [D] pure: a cache of the preset that a stage does not get is shown with why and the line to write, and a word that no
+/// program reads with its line; a stage that names its caches shows neither
+#[test]
+fn pack_show_names_the_caches_a_stage_does_not_get_and_the_words_nobody_reads() {
+    let text = format!(
+        "{PACK}\n[[stage]]\nname = \"build\"\nrun = [\"cargo\", \"build\"]\nhost = true\npreset = \"cargo\"\n\
+         split = \"units\"\nunits = {{ command = [\"l\"], reader = \"lines\", name = \"x\" }}\n"
+    );
+    let show = |text: &str| {
+        pack_show(&leidangr::runners::jobpack::Found {
+            pack: vordr::jobs::load(text, ".drgnx/jobs.toml").unwrap(),
+            from_overlay: Default::default(),
+            base_net: Default::default(),
+        })
+    };
+    let out = show(&text);
+    assert!(
+        out.contains(
+            "the preset's cache sccache is not mounted: it needs sccache in the image (to use it: caches = [\"sccache\"])"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("note: .drgnx/jobs.toml:15: `name` of the units: no program reads it"),
+        "{out}"
+    );
+    let quiet = text
+        .replace("host = true\npreset", "host = true\ncaches = []\npreset")
+        .replace(", name = \"x\"", "");
+    let out = show(&quiet);
+    assert!(
+        !out.contains("not mounted") && !out.contains("note:"),
+        "{out}"
     );
 }
 

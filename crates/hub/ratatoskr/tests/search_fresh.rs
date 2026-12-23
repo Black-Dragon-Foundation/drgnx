@@ -12,6 +12,7 @@
 
 use hrafn::{KeyKind, QuantRow, Query, Scope, WatchEvent};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
+use norn::deny::SharedDeny;
 use ratatoskr::clock;
 use ratatoskr::search::project::{Fault, FreshWhy, Project, ProjectSpec, Status, Tier2, Wait};
 use ratatoskr::search::sources::{Item, Source, SourceKind};
@@ -288,13 +289,17 @@ async fn open_at(
     limits: Option<urdr::pressure::Limits>,
 ) -> Project {
     let ((home, state), (power_root, permits)) = (dirs, power);
+    let deny = SharedDeny::load(b, home, &home.join(".config/drgnx"));
+    // the user bypasses the problem of a list that has one
+    if let Err(broken) = deny.search() {
+        assert!(deny.bypass(broken.mark()));
+    }
     Project::open(ProjectSpec {
         door: norn::project::Door::in_dir(b, state),
         root: home.join("src/p"),
         caches: ratatoskr::search::caches::Caches::new(state),
         state: state.to_path_buf(),
-        home: home.to_path_buf(),
-        config_dir: home.join(".config/drgnx"),
+        deny,
         parsers: ratatoskr::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
@@ -1651,6 +1656,46 @@ fn f5_index_now_survives_a_restart() {
                 s.tier2 == Tier2::Waiting(Wait::Battery)
             })
             .await;
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern B. While the user bypasses a problem of the deny-list no text goes to a model: tier 2 waits and says why, also for
+/// `index now`, and a question's fresh step leaves its keys. A text that the right list denies cannot be taken back.
+#[test]
+fn a_bypass_of_the_deny_list_gives_no_text_to_a_model() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let nowhere = Path::new("/nonexistent");
+            let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+            let fx = fixture(b, Vec::new(), nowhere, 1000).await;
+            fx.p.index_now().await.unwrap();
+            let fx = reopen(b, fx, vec![m.clone()], nowhere, 1000, |root| {
+                let config = root.ancestors().nth(2).unwrap().join(".config/drgnx");
+                eitri::fs::create_dir_all(b, &config).unwrap();
+                eitri::fs::write(b, config.join(norn::deny::DENY_FILE), "{").unwrap();
+            })
+            .await;
+            fx.p.start_tier2();
+            status_until(&fx.p, "the deny-list holds it", |s| {
+                s.tier2 == Tier2::Waiting(Wait::DenyList)
+            })
+            .await;
+            append(b, &fx.root, "core/alpha.el", SUITCASE);
+            fx.p.fresh_for_query().await.unwrap();
+            let cache = fx.p.cache(&ident()).await.unwrap();
+            let done =
+                fx.p.embed_dirty(&cache, Duration::from_millis(150))
+                    .await
+                    .unwrap();
+            assert_eq!(
+                (done.embedded, done.why),
+                (0, Some(FreshWhy::DenyList)),
+                "{} left",
+                done.left
+            );
+            assert!(m.texts().is_empty(), "{:?}", m.texts());
         })
     })
     .unwrap()

@@ -387,7 +387,7 @@ fn a_change_by_anything_raises_a_notice() {
     saman::entry(|b| {
         saman::block_on_current(async {
             let f = fx(b).await;
-            let deny: SharedDeny = Arc::new(std::sync::RwLock::new(f.list(b)));
+            let deny = SharedDeny::new(f.list(b));
             let mut watch = Watch::default();
             // the first tick: nothing to apply, nothing said
             assert_eq!(
@@ -405,7 +405,7 @@ fn a_change_by_anything_raises_a_notice() {
                 Some("personal-file opt-ins changed: +1 / −0")
             );
             assert_eq!(
-                deny.read().unwrap().check(b, &f.reading(b)),
+                deny.now().check(b, &f.reading(b)),
                 Verdict::OptedIn,
                 "the new list is in force"
             );
@@ -448,6 +448,34 @@ fn a_change_by_anything_raises_a_notice() {
     .unwrap();
 }
 
+/// A list that could not be read and is repaired by its permissions alone has the same bytes and the same mtime: its stamp
+/// is another one all the same, so the tick reads it again.
+#[test]
+fn a_change_of_the_permissions_alone_is_a_change_of_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("list.json");
+        eitri::fs::write(b, &file, "{}").unwrap();
+        let mode = |m| {
+            eitri::fs::set_permissions(b, &file, std::fs::Permissions::from_mode(m)).unwrap();
+            stamp(b, &file).unwrap()
+        };
+        let mut seen = mode(0o600);
+        // the clock of the file system ticks: a change in the same tick has the same time
+        skuld::wait_until("the change time moves", 10, || {
+            let last = std::mem::replace(&mut seen, mode(0o600));
+            assert_eq!(
+                (last.0, last.1),
+                (seen.0, seen.1),
+                "the content is the same"
+            );
+            (last != seen).then_some(())
+        });
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_change_while_the_hub_was_down_is_applied_at_start() {
     saman::entry(|b| {
@@ -456,7 +484,7 @@ fn a_change_while_the_hub_was_down_is_applied_at_start() {
             opted_in(b, &f).await;
             // the hub is down: the file changes, nobody sees it
             f.allow(b, &[]);
-            let deny: SharedDeny = Arc::new(std::sync::RwLock::new(f.list(b)));
+            let deny = SharedDeny::new(f.list(b));
             let mut watch = Watch::default();
             let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
                 .await
@@ -545,7 +573,7 @@ fn a_tick_driven_change_deletes_nothing() {
             let (backup, export) = f.plant_copies(b);
             // anything (an agent too) edits the file: the hub excises and lists, and deletes no copy
             f.allow(b, &[]);
-            let deny: SharedDeny = Arc::new(std::sync::RwLock::new(f.list(b)));
+            let deny = SharedDeny::new(f.list(b));
             let r = tick(&mut Watch::default(), &f.writer, &deny, &f.home, &f.config)
                 .await
                 .expect("a notice");

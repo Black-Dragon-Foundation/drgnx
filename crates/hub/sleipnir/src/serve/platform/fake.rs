@@ -14,7 +14,7 @@ use crate::sync::guard::{Df, GB};
 use forseti::safety::Level;
 use forseti::{Grant, Limits, MachineRole, Verdict};
 use std::collections::{BTreeSet, VecDeque};
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -96,8 +96,12 @@ pub struct Calls {
     pub fs: Vec<forseti::disk::FsReading>,
     /// The kind of storage it says it works on.
     pub storage: Storage,
-    /// What the fake's units command prints (none: it fails).
+    /// What the fake's units command prints (none: it can't start).
     pub units: Option<String>,
+    /// What a units command that ran and failed left: its exit, then its words (none: it does not fail).
+    pub units_err: Option<String>,
+    /// Whether output keys work on the fake: off, as on every real platform; their own rows set it.
+    pub output_keys: bool,
     /// Each units command it was asked to run.
     pub listed: Vec<Vec<String>>,
     /// What a units command prints when its words (joined by a space) hold the key: the first that fits answers, else
@@ -107,6 +111,8 @@ pub struct Calls {
     pub view: bool,
     /// Whether the fake's build ends with a code that is not zero.
     pub build_fails: bool,
+    /// Whether the fake's removal of the program lists (`rm`) ends with a code that is not zero.
+    pub rm_fails: bool,
     /// Each build command it was asked to run.
     pub built: Vec<Vec<String>>,
     /// The mount classes it gives for the view's table (none: no view).
@@ -367,9 +373,15 @@ impl Platform for Fake {
         if let Some((_, text)) = c.answers.iter().find(|(k, _)| words.contains(k.as_str())) {
             return Ok(text.clone());
         }
+        if let Some(err) = &c.units_err {
+            return Err(villa::Error::invalid(err.clone()).with_detail(forseti::classify::LISTING));
+        }
         c.units
             .clone()
-            .ok_or_else(|| villa::Error::unavailable("the fake's units command fails"))
+            .ok_or_else(|| villa::Error::unavailable("the fake can't start the units command"))
+    }
+    fn output_keys(&self) -> bool {
+        saman::lock(&self.calls).output_keys
     }
     fn run_phase(
         &self,
@@ -379,8 +391,13 @@ impl Platform for Fake {
     ) -> villa::Result<super::PhaseRun> {
         let mut c = saman::lock(&self.calls);
         c.built.push(argv.to_vec());
+        let fails = if argv.first().is_some_and(|a| a == "rm") {
+            c.rm_fails
+        } else {
+            c.build_fails
+        };
         Ok(super::PhaseRun {
-            ok: !c.build_fails,
+            ok: !fails,
             log: b"the fake's build log\n".to_vec(),
         })
     }
@@ -396,6 +413,10 @@ impl Platform for Fake {
     }
     fn launch(&self, b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)> {
         self.at(b, "launch");
+        // as the real platforms do; the rows of output keys alone go on
+        if !saman::lock(&self.calls).output_keys {
+            crate::ownvar::carried(&req.env)?;
+        }
         let unit = format!("fake-{}", req.meta.r.job);
         {
             let mut c = saman::lock(&self.calls);
@@ -404,7 +425,13 @@ impl Platform for Fake {
                 .push(req.view.as_ref().map(|v| v.table.clone()));
             c.launched
                 .push((req.meta.r.job.clone(), req.src.to_path_buf()));
-            c.envs.push(req.env.clone());
+            c.envs.push(
+                req.env
+                    .iter()
+                    .map(|v| v.pair())
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            );
             c.dirs.push(req.dir.to_path_buf());
             c.start_limits.push((
                 req.meta.r.job.clone(),
@@ -414,13 +441,11 @@ impl Platform for Fake {
                     .collect(),
             ));
         }
-        // what job-exec would leave: its log and its result
-        eitri::replace_file(
-            b,
-            std::path::Path::new(&req.dir.join(LOG)),
-            b"hello from the fake\n",
-        )
-        .map_err(|e| villa::Error::io(e.to_string()).with_source(e))?;
+        // what job-exec would leave: its result, and its log after what is there (it appends too)
+        eitri::open_append(b, &req.dir.join(LOG), Some(0o644))
+            .map_err(std::io::Error::from)
+            .and_then(|mut f| f.write_all(b"hello from the fake\n"))
+            .map_err(|e| villa::Error::io(e.to_string()).with_source(e))?;
         if self.ends {
             self.passing(req.meta.r.attempt, req.meta.grant)
                 .write(b, &req.dir)

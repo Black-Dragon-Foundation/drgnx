@@ -31,6 +31,8 @@ pub mod keyline;
 pub mod linux;
 #[cfg(feature = "runner")]
 pub mod net;
+#[cfg(feature = "linux")]
+pub mod ownvar;
 #[cfg(feature = "proto")]
 pub mod proto;
 #[cfg(any(feature = "linux", feature = "sync"))]

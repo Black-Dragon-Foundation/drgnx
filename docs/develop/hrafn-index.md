@@ -13,7 +13,7 @@ A root's index has one state the user sees, typed on the wire (`runstav::methods
 |---|---|---|
 | `idle` | nothing to do | none |
 | `running` | tier 2 is filling vectors | none |
-| `paused` | it waits | `why`: `user`, `battery`, `load`, `disk-floor`, `store-slow`, `no-embedder`, `engine` or `failed`; `text`, the words for a person (no client reads meaning from it) |
+| `paused` | it waits | `why`: `user`, `battery`, `load`, `disk-floor`, `store-slow`, `deny-list`, `no-embedder`, `engine` or `failed`; `text`, the words for a person (no client reads meaning from it) |
 | `stopped` | the user stopped it; the next change or `search/index` continues | none |
 
 A change ends a stop only when the tier 1 pass that finds it began after the stop. A pass that was running when the
@@ -114,6 +114,33 @@ files and `OWED_BUDGET` (150 ms on `stund`'s clock). A file past the bound is *u
 answer, and the answer's `owed` lag names it (an owed file that was read is no lag). A worktree view owes its own rows,
 read under the worktree's root. `Project::live_of` is the hub's one door (it holds the deny-list); the map and the
 text searches are not closed this way (the map is the index's ranking; text is searched in the newer bytes already).
+
+**The deny-list and an open project.** The hub has one deny-list, `norn::deny::SharedDeny`: the work graph, the memory and
+the search read the same value, and a change of it is an event. The search has one door for its answers
+(`Hub::steady`): a question is asked under the list in force, and its answer goes out only when the same list is in force
+at its end; else it is asked again, three times at most, then it is an error. `search/read` looks at the list after it has
+the text, because a read is noted in the agent's ledger and must not run twice. A new method that shows a file goes
+through the door in `search::methods::answer`.
+
+A project holds the list that it was opened under. When the list in force differs about a path under its checkout, its
+base or one of its worktrees (`DenyList::moved_under`), the project ends and opens again, in one turn of its slot, so
+other questions wait. `Project::open` first takes out what the list names (`project/denied.rs`): the rows of the base and
+of each worktree, the hunks of the history, then the vectors that no other holder has. A mark in the store
+(`deny.forget-vectors`), set in the same transaction as the rows, lets an open that was cut end the work the next time.
+
+While the user's deny file has a problem, `SharedDeny::search` is an error, so the door answers nothing and no project
+opens. The task that follows the list ends each open project, keeps their roots in memory, and opens them again when the
+file is right. A pass that still runs before that end holds to the last list that had no problem
+(`SharedDeny::last_whole`).
+
+**The user's bypass of a problem** (`search/bypass-deny`). A problem has a mark: a hash of the file's bytes, or of what the
+system said when it could not be read, and of the reason. `SharedDeny::bypass(mark)` holds for that problem only, so the user
+bypasses what they saw, and a change of the file ends it. The bypass is in the shared value, never in a store: a hub that
+starts again starts without it. Its list (`DenyList::bypassed`) is the good entries, or the last list that had no problem
+when no entry can be read, or else the built-in entries, and never an opt-in. It is another list than the correct one, so
+its end opens again each project that it touched, and that open takes out what the correct list names. In that time tier 2
+and a question's fresh step give no text to a model (`Wait::DenyList`, also for `index now`), and an export is refused,
+because neither can be taken back. The door puts the notice into each answer that shows files (`Told`).
 
 **A store under pressure and the answer.** Tier 1 never pauses for the pressure of its disk: an answer is exact or says
 that it lags. When the code store's reading is `saturated` (fresh) and tier 1 is behind (files owed, or a git or base

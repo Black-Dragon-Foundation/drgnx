@@ -9,6 +9,7 @@
 #![cfg(feature = "test-hooks")]
 
 use hrafn_embed::fingerprint::{FingerprintRecord, Pooling};
+use norn::deny::SharedDeny;
 use ratatoskr::clock;
 use ratatoskr::search::engine::{
     EngineSpec, EngineState, KeepWarm, LocalEngine, REFUSED_RETRY, REPORT_EVERY, Refusal,
@@ -891,8 +892,7 @@ fn a_project_beside_the_engine_pool_hears_its_first_pass_under_the_real_pressure
                 root: root.clone(),
                 caches: ratatoskr::search::caches::Caches::new(state.path()),
                 state: state.path().to_path_buf(),
-                home: home.path().to_path_buf(),
-                config_dir: home.path().join(".config/drgnx"),
+                deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
                 parsers: ratatoskr::parse_worker::test_parsers(b),
                 config: hrafn::Config::default(),
                 embedders: Vec::new(),
@@ -976,8 +976,7 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
                 root: root.clone(),
                 caches: ratatoskr::search::caches::Caches::new(state.path()),
                 state: state.path().to_path_buf(),
-                home: home.path().to_path_buf(),
-                config_dir: home.path().join(".config/drgnx"),
+                deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
                 parsers: ratatoskr::parse_worker::test_parsers(b),
                 config: hrafn::Config::default(),
                 embedders: Vec::new(),

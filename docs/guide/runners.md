@@ -272,8 +272,7 @@ pump falls back to a 100 ms look`, and the hub's log gets one warning. Raise `fs
 
 Every runner job records its biggest processes by memory peak, sampled from its cgroup every 50 ms and read once more
 as each process ends, so a short-lived compiler shows too. `ratatoskr jobs peaks [JOB] [--top N] [--cursor C] [--over 3G]` lists them
-biggest first, by command and the unit it worked on (a crate, a source file; the preset says how, `unit-from-argv`),
-for one job or for every job. `--over 3G` lists only the units above that size. The hub also learns a stage's expected
+biggest first, by command and the unit it worked on (the first path on its command line), for one job or for every job. `--over 3G` lists only the units above that size. The hub also learns a stage's expected
 memory from the p95 of its last 10 runs' peaks, so the declared memory is only the first guess.
 
 ## Projects
@@ -357,6 +356,12 @@ Each runner also offers the bundle it runs from (`<folder>/bin/<version>/`, the 
 A runner whose folder is on a file system that can neither clone files nor mount an overlay says so in `runner disk`
 ("jobs on this machine build cold"): put the folder on btrfs, xfs (`reflink=1`) or a file system that overlay mounts in a
 user namespace.
+
+**A stage's image by digest needs one allow.** A stage whose toolchain is an image by digest runs in that image, and only
+when the digest is on the project's `image` list. Earlier releases ran such a stage in `runners.image`, with no question. So
+after this release a project with an image by digest waits once for `ratatoskr jobs allow P image sha256:DIGEST` (the
+row names it), and its first check runs every stage again: records from an image that did not run do not count. The
+image must be on the runner ([job packs](job-packs.md#the-image-of-a-stage)).
 
 **Base images are artifacts too.** A Containerfile line `FROM REPO@sha256:DIGEST` makes that base an input of the
 image's build: it is copied from a machine that has it, or pulled where its digest is on P's `image` list (else the row

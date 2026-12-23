@@ -81,6 +81,7 @@ impl LinkWake {
                 | Frame::TelemetryRanged { .. }
                 | Frame::Ping { .. }
                 | Frame::Pong { .. }
+                | Frame::Starting { .. }
                 | Frame::Unknown => LinkWake::Never,
                 Frame::State { .. } | Frame::Pull { .. } => LinkWake::ByKey,
                 _ => LinkWake::Always,

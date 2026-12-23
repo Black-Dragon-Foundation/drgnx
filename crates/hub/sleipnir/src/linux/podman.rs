@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::run::Output;
+use crate::ownvar::OwnVar;
 
 /// Why a container job is not run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -385,6 +386,9 @@ pub struct RunnerArgs {
     /// The attempt's folder for the read-only views of a `nested-containers` job ([`roviews`]); such a job is refused
     /// without it. A runner only.
     pub views: Option<PathBuf>,
+    /// What the runner itself sets for the attempt, after the job's own variables: the one way to a `DRGNX_` name of the
+    /// runner's. A runner only.
+    pub own: Vec<OwnVar>,
 }
 
 /// The job's own copy of the `drgnx-view` binary on the host, and the folder of its view table: mounted `ro,Z` at
@@ -424,6 +428,7 @@ impl RunnerArgs {
             tmp: None,
             view: None,
             views: None,
+            own: vec![],
         }
     }
 
@@ -442,6 +447,7 @@ impl RunnerArgs {
             tmp: None,
             view: None,
             views: None,
+            own: vec![],
         }
     }
 }
@@ -1208,6 +1214,11 @@ pub fn built(
                 a.push(format!("{k}={v}").into());
             }
         }
+    }
+    for v in &ra.own {
+        let (name, value) = v.pair();
+        a.push("-e".into());
+        a.push(format!("{name}={value}").into());
     }
     if let Some(k) = &req.keys {
         a.push("-v".into());

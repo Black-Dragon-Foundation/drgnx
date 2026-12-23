@@ -711,7 +711,7 @@ impl Queue {
             Some(WaitReason::NotRegistered(
                 q.place.unregistered.clone().unwrap_or_default(),
             ))
-        } else if let Some(why) = not_allowed(&st.allow, job) {
+        } else if let Some(why) = not_allowed(&st.allow, job, &q.place) {
             // a digest its project has not allowed is pulled nowhere, here included: it waits and says what allows it
             cands.clear();
             Some(why)
@@ -1163,7 +1163,7 @@ impl Queue {
         };
         // a digest its project has not allowed waits for the user's answer on its card
         if q.place.unregistered.is_none()
-            && let Some(why) = not_allowed(&st.allow, job)
+            && let Some(why) = not_allowed(&st.allow, job, &q.place)
         {
             let fx = st.apply(&id, jb::Event::Waits(Why::Card(why)), now);
             self.carry(b, st, fx, None, now, &mut t.outcomes);
@@ -1197,7 +1197,7 @@ impl Queue {
         // head's reservation, then this machine's own admission: held or refused on one machine, the job may still go
         // to another
         let slot = sleipnir::sync::slot::SlotFamily::of(&job.spec).id();
-        let image = q.place.image.clone();
+        let image = q.place.image_of(&job.spec).map(String::from);
         let in_place = job.spec.local_only || !Self::is_runner_job(job, &q);
         let warmth = |c: &Candidate| Self::warmth(st, &slot, image.as_deref(), c, in_place);
         let expect =

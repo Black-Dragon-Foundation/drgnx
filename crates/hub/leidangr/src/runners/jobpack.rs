@@ -109,13 +109,25 @@ pub fn discover(b: &saman::Blocking, role: Role, src: &dyn Source) -> villa::Res
                     .join("; "),
             )
         })?;
+        found.pack.notes.extend(preset.notes.iter().cloned());
         found.pack.presets.push(preset);
+    }
+    for n in &found.pack.notes {
+        tracing::warn!("the project file: {n}");
     }
     Ok(Some(found))
 }
 
 fn load(text: &str, file: &str) -> villa::Result<JobPack> {
-    jobs::load(text, file).map_err(|errs| {
+    // tests and `test-hooks` builds with `DRGNX_TEST_OUTPUT_KEYS` set: the conformance cases of the output keys' frames
+    let read = if cfg!(any(test, feature = "test-hooks", feature = "test-support"))
+        && stig::var_os("DRGNX_TEST_OUTPUT_KEYS").is_some()
+    {
+        jobs::load_with_output_keys
+    } else {
+        jobs::load
+    };
+    read(text, file).map_err(|errs| {
         villa::Error::invalid(
             errs.iter()
                 .map(|e| format!("{}:{}: {}", e.file, e.line, e.msg))
@@ -347,15 +359,13 @@ pub fn view_of(
         s.outputs_share == e.outputs_share && s.outputs_mode == forseti::OutputsMode::Keep
     });
     if let Some(p) = producer {
-        let canon = found.pack.resolve(&p.name)?;
+        let stage = found.pack.resolved(&p.name)?;
         // the producer's scope is the artifact's: the share is salted by the one function that salts the producer's
-        d.outputs_share =
-            super::scope::share(&e.outputs_share, &super::scope::of(&canon, words, role));
-        if p.preset.is_some() {
-            d.outputs = vordr::preset::resolve(&found.pack, p, canon)?
-                .preset
-                .outputs;
-        }
+        d.outputs_share = super::scope::share(
+            &e.outputs_share,
+            &super::scope::of(&stage.entry, words, role),
+        );
+        d.outputs = stage.outputs;
     }
     Ok(build)
 }
@@ -383,44 +393,54 @@ pub fn keyed_uses(
 /// whose keys are declared or whose preset has no `[unit-keys]` ([`output_cfg`] refuses that one).
 pub fn output_spec(
     canon: &Canon,
-    preset: Option<&vordr::preset::Preset>,
+    unit_keys: Option<&vordr::preset::UnitKeys>,
     arch: &str,
 ) -> Option<sleipnir::proto::OutputSpec> {
     if !matches!(canon.get("keys"), Some(Canon::Str(k)) if k == "output") {
         return None;
     }
-    let keys = preset.and_then(|p| p.unit_keys.as_ref())?;
-    let build = match canon.get("build") {
-        Some(Canon::List(l)) => l
-            .iter()
-            .filter_map(|x| match x {
-                Canon::Str(s) => Some(s.clone()),
-                _ => None,
-            })
-            .collect(),
-        _ => vec![],
+    let keys = unit_keys?;
+    let argv = |key: &str| -> Vec<String> {
+        match canon.get(key) {
+            Some(Canon::List(l)) => l
+                .iter()
+                .filter_map(|x| match x {
+                    Canon::Str(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect(),
+            _ => vec![],
+        }
+    };
+    // the pack reader puts the fetch's `prepare` before the stage's `run`; each command of the build phase has a container
+    // of its own, so it goes before those too
+    let prepared = |command: Vec<String>| -> Vec<String> {
+        let mut all = argv(vordr::PREPARE);
+        all.extend(command);
+        all
     };
     let vordr::preset::ViewHook::Env(by_arch) = &keys.view_hook;
     Some(sleipnir::proto::OutputSpec {
-        build,
-        executables: keys.executables.clone(),
+        build: prepared(argv("build")),
+        executables: prepared(keys.executables.clone()),
+        lists: keys.lists.clone(),
         view_hook_env: by_arch.get(arch).cloned(),
         view_skip_args: keys.view_skip_args.clone(),
     })
 }
 
-/// The output cfg of the stage whose resolved entry is CANON (`keys = "output"`) with PRESET: the facts it names, its stage
+/// The output cfg of the stage whose resolved entry is CANON (`keys = "output"`) with its preset's UNIT_KEYS: the facts it names, its stage
 /// files (the preset's, and each word of its `build` and `run`: a word that names no tree file matches nothing), and
 /// the view keys `view-extra`, `view-extra-all` and `view-git`. None for a stage whose keys are declared.
 pub fn output_cfg(
     canon: &Canon,
-    preset: Option<&vordr::preset::Preset>,
+    unit_keys: Option<&vordr::preset::UnitKeys>,
 ) -> villa::Result<Option<forseti::unitkey::OutputCfg>> {
     use forseti::unitkey::{OutputCfg, ViewPath};
     if !matches!(canon.get("keys"), Some(Canon::Str(k)) if k == "output") {
         return Ok(None);
     }
-    let Some(keys) = preset.and_then(|p| p.unit_keys.as_ref()) else {
+    let Some(keys) = unit_keys else {
         return Err(villa::Error::invalid(
             "a stage with `keys = \"output\"` needs a preset with a `[unit-keys]` table",
         ));
@@ -485,34 +505,6 @@ pub fn output_cfg(
         extra,
         git: list("view-git"),
     }))
-}
-
-/// The programs of a build as the preset's `executables` command printed them: `UNIT<TAB>KIND<TAB>PATH` a line (KIND
-/// `test`, `bin` or `out`). A line that does not read refuses the whole listing, so no unit is keyed from half of it.
-pub fn read_programs(
-    text: &str,
-) -> Result<Vec<(String, forseti::unitkey::ProgramKind, String)>, forseti::unitkey::Unkeyed> {
-    use forseti::unitkey::{ProgramKind, Unkeyed};
-    let mut out = vec![];
-    for line in text.lines().filter(|l| !l.is_empty()) {
-        let bad = || Unkeyed::ProgramsUnknown(line.to_string());
-        let mut f = line.split('\t');
-        let (Some(unit), Some(kind), Some(path), None) = (f.next(), f.next(), f.next(), f.next())
-        else {
-            return Err(bad());
-        };
-        let kind = match kind {
-            "test" => ProgramKind::Test,
-            "bin" => ProgramKind::Bin,
-            "out" => ProgramKind::Out,
-            _ => return Err(bad()),
-        };
-        if unit.is_empty() || path.is_empty() {
-            return Err(bad());
-        }
-        out.push((unit.to_string(), kind, path.to_string()));
-    }
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -874,9 +866,7 @@ steps = [["get"]]
     }
 
     fn mode_of(found: &Found) -> Option<String> {
-        let stage = found.pack.entry("unit").unwrap();
-        let canon = found.pack.resolve("unit").unwrap();
-        let r = vordr::preset::resolve(&found.pack, stage, canon).unwrap();
+        let r = found.pack.resolved("unit").unwrap();
         r.env
             .iter()
             .find(|(k, _)| k == "TOOL_MODE")
@@ -1166,10 +1156,10 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
              view-extra = { xtask = [\".\"], vordr = [\"data/x\", \"out:target/debug/h\"] }\n\
              view-extra-all = [\"docs\"]\nview-git = [\"vordr\"]",
         );
-        let pack = load(&text, "jobs.toml").unwrap();
+        let pack = jobs::load_with_output_keys(&text, "jobs.toml").unwrap();
         let canon = pack.resolve("s").unwrap();
-        let preset = vordr::preset::builtin("cargo");
-        let cfg = output_cfg(&canon, preset.as_ref())
+        let unit_keys = vordr::preset::builtin("cargo").unwrap().unit_keys;
+        let cfg = output_cfg(&canon, unit_keys.as_ref())
             .unwrap()
             .expect("an output stage has a cfg");
         assert_eq!(cfg.facts, [Fact::Kernel]);
@@ -1203,55 +1193,40 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
         assert_eq!(cfg.extra_all, [ViewPath::Tree("docs".into())]);
         assert_eq!(cfg.git, ["vordr"]);
         let declared = pack_of(&output_pack("keys = \"declared\""));
-        assert_eq!(output_cfg(&declared, preset.as_ref()).unwrap(), None);
+        assert_eq!(output_cfg(&declared, unit_keys.as_ref()).unwrap(), None);
         let default = pack_of(&output_pack(""));
-        assert_eq!(output_cfg(&default, preset.as_ref()).unwrap(), None);
+        assert_eq!(output_cfg(&default, unit_keys.as_ref()).unwrap(), None);
     }
 
     fn pack_of(text: &str) -> Canon {
-        load(text, "jobs.toml").unwrap().resolve("s").unwrap()
+        jobs::load_with_output_keys(text, "jobs.toml")
+            .unwrap()
+            .resolve("s")
+            .unwrap()
     }
 
-    // [D] pure: the listing of a build is a line each: unit, kind and path; a bad line refuses the whole listing
+    // [D] pure: what the runner is told of the build phase: the lists that the preset's command writes, and the fetch's
+    // `prepare` before the build and before the listing (each runs in a container of its own, as the run does)
     #[test]
-    fn the_executables_lines_parse() {
-        use forseti::unitkey::{ProgramKind, Unkeyed};
-        let text = "a\ttest\t/outputs/target/debug/deps/a-1\n\nb\tbin\t/outputs/target/debug/b\n\
-                    b\tout\t/outputs/target/debug/build/b-2/out\n";
-        assert_eq!(
-            read_programs(text).unwrap(),
-            [
-                (
-                    "a".into(),
-                    ProgramKind::Test,
-                    "/outputs/target/debug/deps/a-1".into()
-                ),
-                (
-                    "b".into(),
-                    ProgramKind::Bin,
-                    "/outputs/target/debug/b".into()
-                ),
-                (
-                    "b".into(),
-                    ProgramKind::Out,
-                    "/outputs/target/debug/build/b-2/out".into()
-                ),
-            ]
-        );
-        assert_eq!(read_programs("").unwrap(), []);
-        for bad in [
-            "a\ttest",
-            "a\tweird\t/p",
-            "\ttest\t/p",
-            "a\ttest\t",
-            "a test /p",
-        ] {
-            let text = format!("a\ttest\t/ok\n{bad}\n");
-            assert_eq!(
-                read_programs(&text),
-                Err(Unkeyed::ProgramsUnknown(bad.to_string())),
-                "{bad:?}"
-            );
-        }
+    fn the_output_spec_has_the_lists_and_prepares_each_command() {
+        let unit_keys = vordr::preset::builtin("cargo").unwrap().unit_keys;
+        let canon = pack_of(&output_pack("keys = \"output\"\nbuild = [\"make\"]"));
+        let spec = output_spec(&canon, unit_keys.as_ref(), "x86_64").unwrap();
+        assert_eq!(spec.lists.as_deref(), Some("{out:target}/drgnx-view"));
+        assert_eq!(spec.build, ["make"]);
+        let plain = spec.executables;
+        let Canon::Plist(mut kv) = canon else {
+            panic!("a stage is a table");
+        };
+        let prepare = ["sh", "-c", "fetch && exec \"$@\"", "sh"];
+        kv.push((
+            "prepare".into(),
+            Canon::List(prepare.map(|w| Canon::Str(w.into())).to_vec()),
+        ));
+        let spec = output_spec(&Canon::Plist(kv), unit_keys.as_ref(), "x86_64").unwrap();
+        assert_eq!(spec.build[..4], prepare);
+        assert_eq!(spec.build[4..], ["make"]);
+        assert_eq!(spec.executables[..4], prepare);
+        assert_eq!(spec.executables[4..], plain);
     }
 }

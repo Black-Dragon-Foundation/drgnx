@@ -141,6 +141,34 @@ a generated file that large (the wire's `methods.json`) is found through its sou
 a file that is a secret is never in an agent's answer (see "What the index holds" below), and a file on your
 deny-list (`personal-notes-deny.json`) is never in any answer.
 
+**A file that you add to the deny-list later** goes from the answers at once, with no restart, also when its project is
+open. The hub closes each open project that the change touches and opens it again: the file's rows leave the index, its
+changed lines leave the change history, and its vectors are deleted, unless a file that is allowed has the same text. A
+question that comes meanwhile waits for the project. Reading such a file through `code op=read` is refused. A commit that
+changed the file still names it in its list of files, as it does for a file that was on the list from the start. Two
+things stay: a vector pack that you exported earlier, and the index of a project that is not open (the next open cleans
+it before the first answer). When the list names the folder of a whole project, or a folder above it, the project's index
+and its vectors are deleted from the disk, also when the project is not open. The packs in its `.drgnx/packs/` stay.
+
+**When the deny-list has a problem, the search stops.** If the file cannot be read, is not valid JSON or has an entry
+that is not valid, nobody knows all that you keep out. Each search, in every project, then answers with an error that
+names the file and the problem (a bad entry by its place in the list, never by its path). No file is indexed and
+nothing leaves an index in that time. Repair the file: the search works again by itself, with no restart. A file that
+is not there is no problem: you keep nothing out.
+
+**To search before you repair the deny-list**, run `ratatoskr search bypass-deny` in a terminal. It shows the problem, what
+still holds and what can show, and asks you. There is no `--yes`, and no agent can do it.
+
+- The built-in entries always hold. If only some entries are bad, all the good ones hold. If no entry can be read, your last
+  list that had no problem holds; a hub that started with the problem has no such list, so then only the built-in entries
+  hold. Files that you opted in are not opened.
+- Other files that you keep out can show in answers, also to agents. What an agent reads now cannot be taken back.
+- Each answer that shows files says that a bypass is on, and `ratatoskr doctor` says it too.
+- No text gets a new vector, and no vector pack is exported.
+- It is for the problem that you saw. It ends when the file changes, when the hub starts again, or with
+  `ratatoskr search bypass-deny --off`. If the file then still has a problem, the search is stopped, and the error does not
+  say that you had a bypass before. When the file is right, all that it names leaves the index before the first answer.
+
 The text and regex modes read only the files that can hold a match: an index of short byte sequences (sparse n-grams)
 names them, and a file the index does not hold yet (one you just saved) is always read. The index only narrows, so the
 answer is the one a search of every file gives; it is built with the rest of the index and rebuilt with it.

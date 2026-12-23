@@ -274,7 +274,8 @@ impl Backlog {
 }
 
 /// The loop's end of the queue: a [`Write`] whose each `write` is one whole frame ([`crate::proto::FrameWriter`]
-/// writes a frame in one write).
+/// writes a frame in one write). A copy writes to the same queue; the writer ends with the last one.
+#[derive(Clone)]
 pub struct Outbox {
     tx: mpsc::SyncSender<Msg>,
     latest: Arc<Mutex<Slots>>,
@@ -309,6 +310,11 @@ impl Write for Outbox {
             }
             Some("ready") => {
                 saman::lock(&self.latest).put_state("ready", b.to_vec());
+                self.wake()?;
+            }
+            // where the start is now: the hub needs only the last word
+            Some("starting") => {
+                saman::lock(&self.latest).put_state("starting", b.to_vec());
                 self.wake()?;
             }
             _ => {

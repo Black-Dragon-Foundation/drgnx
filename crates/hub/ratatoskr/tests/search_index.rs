@@ -12,6 +12,7 @@
 #![cfg(feature = "test-hooks")]
 
 use draugr::StdChild as Child;
+use norn::deny::SharedDeny;
 use ratatoskr::clock;
 use ratatoskr::proc::{Command, Io};
 use ratatoskr::search::DocEmbedder;
@@ -559,8 +560,7 @@ fn project_spec_on(
         root: f.root.clone(),
         caches: ratatoskr::search::caches::Caches::new(f.state.path()),
         state: f.state.path().to_path_buf(),
-        home: f.home.path().to_path_buf(),
-        config_dir: f.home.path().join(".config/drgnx"),
+        deny: SharedDeny::load(b, f.home.path(), &f.home.path().join(".config/drgnx")),
         parsers: ratatoskr::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: embedders
@@ -795,8 +795,7 @@ fn denied_root_refused_and_canary_never_embedded() {
             root,
             caches: ratatoskr::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
-            home: home.path().to_path_buf(),
-            config_dir: home.path().join(".config/drgnx"),
+            deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
             parsers: ratatoskr::parse_worker::test_parsers(b),
             config: hrafn::Config::default(),
             embedders: vec![],

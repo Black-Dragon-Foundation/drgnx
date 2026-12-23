@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use forseti::dialect;
-use forseti::passkey::{self, Extras, Plan, PlanIn, TreeFile, UnitDef};
+use forseti::passkey::{self, Extras, Hits, Plan, PlanIn, TreeFile, UnitDef};
 use forseti::stage::{KeyCfg, StageId};
 use forseti::unitkey::{self, KeyParts, UnitView, Unkeyed};
 use forseti::{Canon, Row, RowVerdict};
@@ -32,8 +32,10 @@ pub struct UnitCache {
     /// The selector dialect that renders a selection of units (none: the stage runs whole).
     pub dialect: Option<String>,
     pub select_all: bool,
+    /// The stage's claim (`keep-going = true`) that its command runs every test also after a failure.
+    #[serde(default)]
+    pub keep_going: bool,
     pub max_age: Option<u64>,
-    pub ok_exits: Vec<i32>,
     /// The job's command with `{rows}` kept where a selection goes.
     pub template: Vec<String>,
     /// The check asked for rows (`STAGE=A,B`): the stage never skips or records.
@@ -75,25 +77,48 @@ pub struct Run {
     pub whole: Option<String>,
     /// A traced stage: the fixed part the lookup used (every unit's key is this one value); none: none was made.
     pub fixed: Option<String>,
+    /// [`UnitCache::keep_going`]: whether a red run may record the units that passed.
+    pub keep_going: bool,
 }
 
 /// The hub's answer to `units`: the command to run (none: the job as it is) and what to keep for the job's end.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Answer {
     pub argv: Option<Vec<String>>,
-    /// Every unit has a record: nothing runs, and the attempt passes without its row expectations.
-    pub skip: bool,
+    /// Every unit has a record (these): nothing runs, and the attempt passes without its row expectations. None: it runs.
+    pub skip: Option<Hits>,
     /// An output-keyed stage's level 1 missed: the runner builds first and answers `units` again.
     pub then_build: bool,
     /// The resolved view of each unit that runs (an output-keyed stage's level 2).
     pub views: Vec<UnitView>,
     pub run: Option<Run>,
+    /// Why the run records nothing: said in the job's log, the hub's log and `jobs why`. None: it may record.
+    pub off: Option<Unkeyed>,
 }
 
 impl Answer {
-    fn off() -> Answer {
-        Answer::default()
+    /// The job runs as it is and records nothing, because of WHY.
+    pub(super) fn off(why: Unkeyed) -> Answer {
+        Answer {
+            off: Some(why),
+            ..Answer::default()
+        }
     }
+}
+
+/// Why the stage ID has no key at the runner's key facts FACTS: the facts it names that the runner does not say (none of
+/// them known: no names).
+fn facts_unknown(id: &StageId, facts: Option<&BTreeMap<String, String>>) -> Unkeyed {
+    let named = id.output.as_ref().map(|o| o.facts.as_slice());
+    Unkeyed::FactsUnknown(match facts {
+        None => vec![],
+        Some(known) => named
+            .unwrap_or_default()
+            .iter()
+            .map(|f| f.word().to_string())
+            .filter(|w| !known.contains_key(w))
+            .collect(),
+    })
 }
 
 fn strs(c: &Canon) -> Vec<String> {
@@ -128,11 +153,12 @@ fn pairs(c: Option<&Canon>) -> Vec<(String, String)> {
 impl UnitCache {
     /// The cache of the stage CANON resolves to: its `units` table's command and reader, or none for a stage that lists
     /// no units (its one unit is the project). `None` only for a `units` table without a reader. TEMPLATE is the
-    /// stage's command with `{rows}` kept; FILES the frozen tree's listing under TREE_KEY. The key material is the
-    /// stage's identity's ([`key_cfg`]), not kept here.
+    /// stage's command with `{rows}` kept; KEEP_GOING the stage's claim as `ResolvedStage` has it; FILES the frozen
+    /// tree's listing under TREE_KEY. The key material is the stage's identity's ([`key_cfg`]), not kept here.
     pub fn of(
         canon: &Canon,
         template: &[String],
+        keep_going: bool,
         filtered: bool,
         tree_key: &str,
         files: Arc<Vec<TreeFile>>,
@@ -156,23 +182,13 @@ impl UnitCache {
             Some(Canon::Str(s)) => Some(s.clone()),
             _ => None,
         };
-        let ok_exits = match canon.get("results").and_then(|r| r.get("pass-exits")) {
-            Some(Canon::List(l)) => l
-                .iter()
-                .filter_map(|x| match x {
-                    Canon::Int(n) => i32::try_from(*n).ok(),
-                    _ => None,
-                })
-                .collect(),
-            _ => vec![],
-        };
         Some(UnitCache {
             list,
             reader,
             dialect,
             select_all: str_of("split-select").as_deref() == Some("all"),
+            keep_going,
             max_age: None,
-            ok_exits,
             template: template.to_vec(),
             filtered,
             whole_if_missing: false,
@@ -180,6 +196,11 @@ impl UnitCache {
             tree_key: tree_key.to_string(),
             files: Some(files),
         })
+    }
+
+    /// Whether the stage's command can be limited to some units: it has a dialect, and a `{rows}` for the dialect's words.
+    fn selects(&self) -> bool {
+        self.dialect.is_some() && self.template.iter().any(|a| a == ROWS)
     }
 
     /// The key of every unit of UNITS at this tree, by the stage's identity ID.
@@ -307,10 +328,11 @@ pub fn answer_at(
     facts: Option<&BTreeMap<String, String>>,
 ) -> Answer {
     if uc.filtered {
-        return Answer::off();
+        return Answer::off(Unkeyed::Filtered);
     }
-    let Ok(units) = read_units(&uc.reader, text) else {
-        return Answer::off();
+    let units = match read_units(&uc.reader, text) {
+        Ok(units) => units,
+        Err(e) => return Answer::off(Unkeyed::UnitsUnknown(e.to_string())),
     };
     let q = Ask {
         fresh,
@@ -328,6 +350,11 @@ pub struct Ask<'a> {
     pub now: u64,
     pub have: &'a dyn Fn(&str, &str) -> Option<u64>,
     pub facts: Option<&'a BTreeMap<String, String>>,
+}
+
+/// Why a stage whose listing names no unit runs whole and records nothing.
+fn no_units() -> Unkeyed {
+    Unkeyed::UnitsUnknown("the listing names no unit".into())
 }
 
 /// [`answer_at`] over the listed UNITS, with the keys of the units given by the caller (an output-keyed stage's tree keys,
@@ -356,7 +383,7 @@ fn answer_keyed(
             .collect()
     } else {
         let Some(keys) = uc.keys(id, &units) else {
-            return Answer::off();
+            return Answer::off(Unkeyed::TreeUnknown);
         };
         keys
     };
@@ -379,19 +406,20 @@ fn answer_keyed(
         filtered: false,
         max_age: if traced { None } else { uc.max_age },
         now,
-        has_dialect: uc.dialect.is_some(),
+        has_dialect: uc.selects(),
         select_all: uc.select_all,
         have,
     });
     let hit = |u: &str| keys.get(u).is_some_and(|k| have(u, k).is_some());
     let (argv, record) = match plan {
-        Plan::Off => return Answer::off(),
+        Plan::Off => return Answer::off(Unkeyed::TreeUnknown),
+        Plan::NoUnits => return Answer::off(no_units()),
         // nothing runs: the attempt passes as it is
-        Plan::Cached => {
+        Plan::Cached(hits) => {
             let cached = units.iter().map(|u| u.name.clone()).collect();
             return Answer {
                 argv: None,
-                skip: true,
+                skip: Some(hits),
                 run: Some(Run {
                     units,
                     keys,
@@ -413,7 +441,7 @@ fn answer_keyed(
             record,
         } => {
             let Some(out) = selected(uc, &units, &chosen) else {
-                return Answer::off();
+                return Answer::off(Unkeyed::NoSelector);
             };
             (out, record)
         }
@@ -429,7 +457,6 @@ fn answer_keyed(
     };
     Answer {
         argv: Some(argv),
-        skip: false,
         run: Some(Run {
             units,
             keys,
@@ -487,24 +514,38 @@ fn closure(units: &[UnitDef], name: &str) -> BTreeSet<String> {
 
 /// Level 1 of an output-keyed stage: the answer to a runner's listing TEXT. Every unit has a record at its tree key: the
 /// attempt passes with no build. Else the runner builds first (`then_build`) and answers `units` again; a runner that
-/// makes no views gets level 1 only and runs as a declared stage over the tree keys (M5). A stage that is not
-/// output-keyed has [`answer_at`]'s answer.
+/// makes no views gets level 1 only and runs as a declared stage over the tree keys (M5). A filtered run looks nothing up:
+/// it builds, and [`answer_built`] gives it the views alone. A stage that is not output-keyed has [`answer_at`]'s answer.
 pub fn answer_listed(uc: &UnitCache, id: &StageId, text: &str, q: &Ask<'_>) -> Answer {
     if id.output.is_none() {
         return answer_at(uc, id, text, q.fresh, q.now, q.have, q.facts);
     }
+    let units = match read_units(&uc.reader, text) {
+        Ok(units) => units,
+        Err(e) => return Answer::off(Unkeyed::UnitsUnknown(e.to_string())),
+    };
+    let hooked = uc
+        .output
+        .as_ref()
+        .is_some_and(|o| o.view_hook_env.is_some());
     if uc.filtered {
-        return Answer::off();
+        // the tests run in their views as in a full run; a runner that makes none runs them as they are
+        return Answer {
+            then_build: hooked && q.facts.is_some_and(unitkey::can_view),
+            run: Some(Run {
+                units,
+                ..Run::default()
+            }),
+            ..Answer::off(Unkeyed::Filtered)
+        };
     }
-    let Ok(units) = read_units(&uc.reader, text) else {
-        return Answer::off();
+    let (Some(facts), Some(fixed)) = (q.facts, q.facts.and_then(|f| id.fixed_part(f))) else {
+        return Answer::off(facts_unknown(id, q.facts));
     };
-    let Some(facts) = q.facts else {
-        return Answer::off();
-    };
-    let Some(fixed) = id.fixed_part(facts) else {
-        return Answer::off();
-    };
+    // the preset names no hook for this runner's architecture: no process would get a view
+    if unitkey::can_view(facts) && !hooked {
+        return Answer::off(Unkeyed::ViewUnavailable);
+    }
     let scheme = unitkey::scheme_of(facts);
     let tree_keys: BTreeMap<String, String> = units
         .iter()
@@ -515,7 +556,7 @@ pub fn answer_listed(uc: &UnitCache, id: &StageId, text: &str, q: &Ask<'_>) -> A
             )
         })
         .collect();
-    if !(unitkey::can_view(facts) && uc.output.is_some()) {
+    if !unitkey::can_view(facts) {
         return answer_keyed(uc, id, units, q, Some(tree_keys));
     }
     let plan = passkey::plan(&PlanIn {
@@ -524,7 +565,7 @@ pub fn answer_listed(uc: &UnitCache, id: &StageId, text: &str, q: &Ask<'_>) -> A
         filtered: false,
         max_age: uc.max_age,
         now: q.now,
-        has_dialect: uc.dialect.is_some(),
+        has_dialect: uc.selects(),
         select_all: uc.select_all,
         have: q.have,
     });
@@ -542,12 +583,13 @@ pub fn answer_listed(uc: &UnitCache, id: &StageId, text: &str, q: &Ask<'_>) -> A
             .collect()
     };
     match plan {
-        Plan::Off => Answer::off(),
+        Plan::Off => Answer::off(Unkeyed::TreeUnknown),
+        Plan::NoUnits => Answer::off(no_units()),
         // nothing runs and nothing is built: every row is there already
-        Plan::Cached => {
+        Plan::Cached(hits) => {
             let cached = cached_of(&[]);
             Answer {
-                skip: true,
+                skip: Some(hits),
                 run: Some(Run {
                     units,
                     cached,
@@ -586,7 +628,8 @@ pub struct Built<'a> {
 /// `record`, the tree keys), BUILT what the build made. Each unit that missed gets its view and its output key; one with
 /// a record at that key does not run (its tree row is written at the job's end). The rest run with the resolved views.
 /// A unit that cannot be keyed has a typed reason, runs, and is recorded under no key; when such a unit runs, no view is
-/// made at all (a program outside the table would be refused) and the job runs as it is.
+/// made at all (a program outside the table would be refused) and the job runs as it is. A filtered run is the job's own
+/// command (its rows are the filter's) in the view of every unit: no key, no skip and no record.
 pub fn answer_built(
     uc: &UnitCache,
     id: &StageId,
@@ -594,13 +637,14 @@ pub fn answer_built(
     built: &Built<'_>,
     q: &Ask<'_>,
 ) -> Answer {
-    let (Some(cfg), Some(facts), Some(files)) =
-        (id.output.as_deref(), q.facts, uc.files.as_deref())
-    else {
-        return Answer::off();
+    let (Some(cfg), Some(files)) = (id.output.as_deref(), uc.files.as_deref()) else {
+        return Answer::off(Unkeyed::TreeUnknown);
     };
-    let Some(fixed) = id.fixed_part(facts) else {
-        return Answer::off();
+    let (facts, fixed) = match (q.facts, q.facts.and_then(|f| id.fixed_part(f))) {
+        (Some(facts), Some(fixed)) => (facts, fixed),
+        // a filtered run has no key, so it needs no fact
+        (Some(facts), None) if uc.filtered => (facts, String::new()),
+        _ => return Answer::off(facts_unknown(id, q.facts)),
     };
     let scheme = unitkey::scheme_of(facts);
     let units = &held.units;
@@ -639,7 +683,8 @@ pub fn answer_built(
     for def in units {
         let name = &def.name;
         let wants_key = candidates.contains(name);
-        if wants_key && no_key.iter().any(|(u, _)| u == name) {
+        // a view that lacks a program of the unit would refuse that program
+        if built.err.is_some() || no_key.iter().any(|(u, _)| u == name) {
             continue;
         }
         let mut extra = cfg.extra_all.clone();
@@ -673,6 +718,22 @@ pub fn answer_built(
             )),
         }
     }
+    if uc.filtered {
+        let all = units.iter().all(|u| views.contains_key(&u.name));
+        return Answer {
+            views: units
+                .iter()
+                .filter_map(|u| views.remove(&u.name))
+                .filter(|_| all)
+                .collect(),
+            run: Some(Run {
+                units: units.clone(),
+                no_key,
+                ..Run::default()
+            }),
+            ..Answer::off(Unkeyed::Filtered)
+        };
+    }
     let keys: BTreeMap<String, String> = parts
         .iter()
         .map(|(u, p)| (u.clone(), p.key.clone()))
@@ -704,13 +765,22 @@ pub fn answer_built(
         ..Run::default()
     };
     if to_run.is_empty() {
+        // each unit that missed at its tree key has a record at its output key (a level 2 is asked only for such units)
+        let hits = keys
+            .iter()
+            .filter(|(u, _)| tree_only.contains(u))
+            .map(|(u, k)| (u.clone(), k.clone()))
+            .collect();
+        let Some(hits) = Hits::of(hits) else {
+            return Answer::off(no_units());
+        };
         return Answer {
-            skip: true,
+            skip: Some(hits),
             run: Some(base),
             ..Answer::default()
         };
     }
-    let selecting = uc.dialect.is_some() && !uc.select_all;
+    let selecting = uc.selects() && !uc.select_all;
     let chosen = if selecting {
         to_run.clone()
     } else {
@@ -722,13 +792,14 @@ pub fn answer_built(
         Some(whole(&uc.template))
     };
     let Some(argv) = argv else {
-        return Answer::off();
+        return Answer::off(Unkeyed::NoSelector);
     };
     // every process of a unit that runs needs its view: one unit with no key and a run means no view for any
     let unkeyed_runs = chosen.iter().any(|u| !views.contains_key(u));
     if unkeyed_runs {
         return Answer {
             argv: Some(argv),
+            off: no_key.first().map(|(_, why)| why.clone()),
             run: Some(Run {
                 keys: BTreeMap::new(),
                 record: vec![],
@@ -769,20 +840,39 @@ pub fn view_failures(result: &serde_json::Value) -> BTreeMap<String, Unkeyed> {
         .collect()
 }
 
-/// The units RUN records for a job that ended as PASSED (with the exit code EXIT), from its ROWS: each unit's key and
-/// test count.
-pub fn recordable(
-    run: &Run,
-    rows: &[Row],
-    passed: bool,
-    ok_exits: &[i32],
-) -> Vec<(String, String, u32)> {
+/// The suites (the text before the first `::` of a row's name) of ROWS that no unit of RUN's listing owns
+/// ([`passkey::unit_of`]: the one unit of a project of one owns them all), sorted. None for a stage that lists no units; a
+/// row that names no suite says nothing.
+pub fn unlisted(run: &Run, rows: &[Row]) -> Vec<String> {
+    if run.units.is_empty() {
+        return vec![];
+    }
+    let suites: BTreeSet<&str> = rows
+        .iter()
+        .filter(|r| passkey::unit_of(&r.name, &run.units).is_none())
+        .filter_map(|r| Some(r.name.split_once("::")?.0))
+        .collect();
+    suites.into_iter().map(String::from).collect()
+}
+
+/// The units RUN records for a job that ended as PASSED, from its ROWS: each unit's key and test count. A report with a
+/// suite that no unit owns ([`unlisted`]) records nothing: the listing is short, so what its keys cover is not known. A red
+/// run records nothing unless its stage keeps going: a unit with passed rows alone may have tests that never started.
+pub fn recordable(run: &Run, rows: &[Row], passed: bool) -> Vec<(String, String, u32)> {
+    if !unlisted(run, rows).is_empty() || !(passed || run.keep_going) {
+        return vec![];
+    }
+    // a red row that names no suite may be no listed unit's: no unit would run again for it, so none is recorded
+    let lost =
+        |r: &Row| r.verdict == RowVerdict::Fail && passkey::unit_of(&r.name, &run.units).is_none();
+    if !passed && rows.iter().any(lost) {
+        return vec![];
+    }
     let by_unit = passkey::unit_rows(rows, &run.units);
     let got = passkey::recordable(
         &run.record,
         &passkey::Outcome {
-            exit: if passed { 0 } else { 1 },
-            ok_exits,
+            passed,
             rows: &by_unit,
         },
     );
@@ -919,11 +1009,13 @@ mod tests {
         let all = |_: &str, _: &str| Some(1);
         let id = sid("nextest");
         let a = answer(&uc, &id, METADATA, false, 10, &all);
-        assert!(a.skip && a.argv.is_none());
+        assert!(a.skip.is_some() && a.argv.is_none());
         assert!(a.run.unwrap().record.is_empty());
         let none = |_: &str, _: &str| None;
         let b = answer(&uc, &id, METADATA, false, 10, &none);
-        assert!(b.argv.unwrap().iter().any(|a| a.starts_with("--package=")));
+        let run = b.run.unwrap();
+        assert_eq!(run.record.len(), run.units.len());
+        assert_eq!(b.argv, Some(strs(&["cargo", "nextest", "run"])), "whole");
         let f = answer(&uc, &id, METADATA, true, 10, &all);
         let run = f.run.unwrap();
         assert_eq!(run.record.len(), run.units.len());
@@ -934,22 +1026,176 @@ mod tests {
         );
     }
 
-    /// [D] a filtered stage, an unreadable listing and a lost tree answer none: the job runs as it is.
+    /// [D] a filtered stage, an unreadable listing and a lost tree answer only why: the job runs as it is.
     #[test]
     fn what_cannot_be_keyed_runs_whole_and_records_nothing() {
         let none = |_: &str, _: &str| None;
         let id = sid("nextest");
         assert_eq!(
             answer(&cache(tree(), true), &id, METADATA, false, 1, &none),
-            Answer::off()
+            Answer::off(Unkeyed::Filtered)
         );
-        assert_eq!(
-            answer(&cache(tree(), false), &id, "oneword", false, 1, &none),
-            Answer::off()
-        );
+        let unread = answer(&cache(tree(), false), &id, "oneword", false, 1, &none);
+        let Some(why @ Unkeyed::UnitsUnknown(_)) = unread.off.clone() else {
+            panic!("{unread:?}");
+        };
+        assert_eq!(unread, Answer::off(why));
         let mut lost = cache(tree(), false);
         lost.files = None;
-        assert_eq!(answer(&lost, &id, METADATA, false, 1, &none), Answer::off());
+        assert_eq!(
+            answer(&lost, &id, METADATA, false, 1, &none),
+            Answer::off(Unkeyed::TreeUnknown)
+        );
+    }
+
+    fn strs(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    fn passes(names: &[&str]) -> Vec<Row> {
+        rows_of(&serde_json::json!({
+            "rows": names
+                .iter()
+                .map(|n| serde_json::json!({"name": n, "verdict": "pass"}))
+                .collect::<Vec<_>>()
+        }))
+    }
+
+    /// [D] pure: a run of every unit has no selection, and the words of the pack's own command stay, a `--filterset` too; a
+    /// run that a person filtered keeps the job's own command and records nothing, as before.
+    #[test]
+    fn a_whole_run_keeps_the_packs_own_filterset_and_a_filtered_run_is_as_it_was() {
+        let none = |_: &str, _: &str| None;
+        let mut uc = cache(tree(), false);
+        uc.template = strs(&[
+            "nextest",
+            "--filterset=not(test(slow))",
+            ROWS,
+            "--no-fail-fast",
+        ]);
+        let a = answer(&uc, &sid("nextest"), METADATA, false, 10, &none);
+        assert_eq!(
+            a.argv,
+            Some(strs(&[
+                "nextest",
+                "--filterset=not(test(slow))",
+                "--no-fail-fast"
+            ]))
+        );
+        // one unit has a record: the selection comes in beside the pack's own filter
+        let first = |u: &str, _: &str| (u == "hub-core").then_some(5);
+        let argv = answer(&uc, &sid("nextest"), METADATA, false, 10, &first)
+            .argv
+            .unwrap();
+        assert_eq!(argv[1], "--filterset=not(test(slow))");
+        assert!(argv.contains(&"--package=app".to_string()), "{argv:?}");
+        uc.filtered = true;
+        assert_eq!(
+            answer(&uc, &sid("nextest"), METADATA, false, 10, &none),
+            Answer::off(Unkeyed::Filtered)
+        );
+    }
+
+    /// The listing that lost the unit `n`, whose folder is in the folder of `outer`, and the files of the tree: N's program
+    /// has the content BLOB.
+    fn lost_n(blob: &str) -> (&'static str, UnitCache) {
+        let files = vec![
+            TreeFile::new("crates/outer/src/lib.rs", 0o100644, "o1"),
+            TreeFile::new("crates/outer/n/src/lib.rs", 0o100644, blob),
+            TreeFile::new("crates/other/src/lib.rs", 0o100644, "x1"),
+        ];
+        (
+            "outer crates/outer\nother crates/other\n",
+            cache(files, false),
+        )
+    }
+
+    /// [D] pure (a listing that lost a unit and stays short): the first run is whole, so its report has the tests of the lost
+    /// unit `n`, and it records nothing. The next run finds no record and is whole again: a later change in `n` is always
+    /// tested.
+    #[test]
+    fn a_short_listing_that_stays_short_records_nothing_so_each_run_is_whole() {
+        let (short, uc) = lost_n("n1");
+        let none = |_: &str, _: &str| None;
+        let a = answer(&uc, &sid("nextest"), short, false, 10, &none);
+        assert_eq!(a.argv, Some(strs(&["cargo", "nextest", "run"])));
+        let run = a.run.unwrap();
+        let rows = passes(&["outer::t", "other::t", "n::t", "n::deep::t"]);
+        assert_eq!(unlisted(&run, &rows), ["n"]);
+        assert_eq!(recordable(&run, &rows, true), vec![]);
+        // a red run says nothing of its green units either
+        assert_eq!(recordable(&run, &rows, false), vec![]);
+        // so nothing has a record when `n` changes, and the run is whole
+        let (short, uc) = lost_n("n2");
+        let b = answer(&uc, &sid("nextest"), short, false, 20, &none);
+        assert!(b.skip.is_none());
+        assert_eq!(b.argv, Some(strs(&["cargo", "nextest", "run"])));
+    }
+
+    /// [D] pure: the same, and the lost unit has no tests: the report names only listed units, each records, and nothing is
+    /// lost, because no test of `n` exists. A test that `n` gets later is in the folder of `outer`: its key moves.
+    #[test]
+    fn a_lost_unit_with_no_tests_loses_nothing() {
+        let (short, uc) = lost_n("n1");
+        let none = |_: &str, _: &str| None;
+        let run = answer(&uc, &sid("nextest"), short, false, 10, &none)
+            .run
+            .unwrap();
+        let rows = passes(&["outer::t", "other::t"]);
+        assert_eq!(unlisted(&run, &rows), Vec::<String>::new());
+        let got = recordable(&run, &rows, true);
+        assert_eq!(got.len(), 2, "{got:?}");
+        let (_, later) = lost_n("n2");
+        let units = read_units("lines", short).unwrap();
+        let after = later.keys(&sid("nextest"), &units).unwrap();
+        assert_ne!(after["outer"], run.keys["outer"]);
+    }
+
+    /// [D] pure: the rule judges the names of suites only: a row with no `::`, and the report of a stage of one unit (the
+    /// project), name no other unit.
+    #[test]
+    fn a_report_that_names_no_suite_or_a_project_of_one_unit_has_nothing_unlisted() {
+        let (short, uc) = lost_n("n1");
+        let none = |_: &str, _: &str| None;
+        let run = answer(&uc, &sid("nextest"), short, false, 10, &none)
+            .run
+            .unwrap();
+        assert_eq!(unlisted(&run, &passes(&["plain"])), Vec::<String>::new());
+        let run = answer(&uc, &sid("nextest"), "one one\n", false, 10, &none)
+            .run
+            .unwrap();
+        let rows = passes(&["any::t"]);
+        assert_eq!(unlisted(&run, &rows), Vec::<String>::new());
+        // its record is the project's, whatever the unit is called
+        let got = recordable(&run, &rows, true);
+        assert!(
+            matches!(got.as_slice(), [(u, _, _)] if u == passkey::PROJECT),
+            "{got:?}"
+        );
+    }
+
+    /// [D] pure: a red row that no unit owns leaves a red run with no record, also of a stage that keeps going: no unit would
+    /// run again for that row, so the next check would be green over it.
+    #[test]
+    fn a_red_row_with_no_owner_leaves_no_record() {
+        let (short, uc) = lost_n("n1");
+        let none = |_: &str, _: &str| None;
+        let run = Run {
+            keep_going: true,
+            ..answer(&uc, &sid("nextest"), short, false, 10, &none)
+                .run
+                .unwrap()
+        };
+        let mut rows = passes(&["outer::t", "other::t"]);
+        rows.push(Row::fail("plain", forseti::RowClass::Assert));
+        assert_eq!(recordable(&run, &rows, false), vec![]);
+        // a red row with an owner keeps only its own unit from a record
+        rows[2] = Row::fail("other::u", forseti::RowClass::Assert);
+        let got = recordable(&run, &rows, false);
+        assert!(
+            matches!(got.as_slice(), [(u, _, 1)] if u == "outer"),
+            "{got:?}"
+        );
     }
 
     /// A cache for a stage with `key-paths` ([`claiming`]).
@@ -1023,7 +1269,7 @@ mod tests {
         let none = |_: &str, _: &str| None;
         let run = answer(&uc, &id, METADATA, false, 1, &none).run.unwrap();
         assert_eq!(run.whole, uc.whole_key(&id));
-        let got = recordable(&run, &[], true, &[]);
+        let got = recordable(&run, &[], true);
         let whole = got.iter().find(|(u, _, _)| u == ".").expect("{got:?}");
         assert_eq!(Some(&whole.1), run.whole.as_ref());
         // some units had a record: the run is partial, so no whole-tree record
@@ -1034,7 +1280,7 @@ mod tests {
         };
         let part = answer(&uc, &id, METADATA, false, 1, &have).run.unwrap();
         assert!(
-            !recordable(&part, &[], true, &[])
+            !recordable(&part, &[], true)
                 .iter()
                 .any(|(u, _, _)| u == ".")
         );
@@ -1076,7 +1322,11 @@ mod tests {
                 .count(),
             1
         );
-        let got = recordable(&run, &rows, false, &[]);
+        let run = Run {
+            keep_going: true,
+            ..run
+        };
+        let got = recordable(&run, &rows, false);
         assert!(got.iter().any(|(u, _, _)| *u == a), "{got:?}");
         assert!(!got.iter().any(|(u, _, _)| *u == b), "{got:?}");
         let odd = serde_json::json!({"rows": [{"name": format!("{a}::t"), "verdict": "weird"}]});
@@ -1100,12 +1350,13 @@ mod tests {
         };
         let a = answer(&uc, &id, METADATA, false, 10, &units_only);
         let run = a.run.unwrap();
-        assert!(!a.skip, "a gate with no whole record never skips");
+        assert!(a.skip.is_none(), "a gate with no whole record never skips");
         assert_eq!(run.record.len(), run.units.len());
         assert!(run.cached.is_empty());
         // the whole record there: every unit recorded too, so the stage is cached
         let all = |_: &str, _: &str| Some(5);
-        assert!(answer(&uc, &id, METADATA, false, 10, &all).skip);
+        let cached = answer(&uc, &id, METADATA, false, 10, &all);
+        assert!(cached.skip.is_some());
         // not a gate stage: the old plan, a recorded unit is left out
         uc.whole_if_missing = false;
         let only_first = |u: &str, k: &str| {
@@ -1147,17 +1398,17 @@ mod tests {
         };
         let fresh = answer(&uc, &id, METADATA, false, now, &have_at(now - 50));
         assert!(
-            fresh.skip,
+            fresh.skip.is_some(),
             "a fresh whole record, fresh units: nothing runs"
         );
         let stale = answer(&uc, &id, METADATA, false, now, &have_at(now - 101));
-        assert!(!stale.skip, "a stale whole record is missing");
+        assert!(stale.skip.is_none(), "a stale whole record is missing");
         let run = stale.run.unwrap();
         assert_eq!(run.record.len(), run.units.len(), "every unit runs again");
         // no max-age: a record of any age counts
         uc.max_age = None;
         let old = answer(&uc, &id, METADATA, false, now, &have_at(1));
-        assert!(old.skip);
+        assert!(old.skip.is_some());
     }
 
     /// [D] a pass records every unit it ran; a red run only the units whose rows all passed.
@@ -1170,8 +1421,12 @@ mod tests {
             .unwrap();
         let a = run.units[0].name.clone();
         let rows = vec![Row::pass(&format!("{a}::t"))];
-        let got = recordable(&run, &rows, true, &[]);
+        let got = recordable(&run, &rows, true);
         assert_eq!(got.len(), run.units.len());
+        let run = Run {
+            keep_going: true,
+            ..run
+        };
         let red = vec![
             Row::pass(&format!("{a}::t")),
             Row::fail(
@@ -1179,8 +1434,16 @@ mod tests {
                 forseti::RowClass::Assert,
             ),
         ];
-        let got = recordable(&run, &red, false, &[]);
-        assert!(got.iter().any(|(u, _, n)| *u == a && *n == 1));
-        assert!(!got.iter().any(|(u, _, _)| *u == run.units[1].name));
+        let got = recordable(&run, &red, false);
+        // the failed unit is not there, and no unit without a row is (its test program may not have started)
+        assert!(run.units.len() > 2);
+        let units: Vec<_> = got.iter().map(|(u, _, n)| (u.clone(), *n)).collect();
+        assert_eq!(units, [(a, 1)]);
+        // a stage that does not claim to keep going: the run may have stopped at the failure, so nothing is recorded
+        let stops = Run {
+            keep_going: false,
+            ..run
+        };
+        assert_eq!(recordable(&stops, &red, false), vec![]);
     }
 }

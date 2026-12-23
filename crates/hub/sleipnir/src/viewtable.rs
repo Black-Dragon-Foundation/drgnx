@@ -15,6 +15,8 @@ use std::path::Path;
 /// Where the runner mounts the wrapper, and its table.
 pub const HELPER: &str = "/run/drgnx/view";
 pub const TABLE_DIR: &str = "/run/drgnx/view.d";
+/// The folder of the table in the attempt's own folder.
+pub const TABLE_FOLDER: &str = "view.d";
 /// The file of the table that is no executable's: the mount classes.
 pub const MOUNTS_FILE: &str = "mounts.json";
 
@@ -71,6 +73,41 @@ pub struct ViewFailure {
     pub unit: String,
     pub step: String,
     pub error: String,
+}
+
+/// The step of a [`ViewFailure`] that the runner finds, not the wrapper: the unit's programs ran, if they ran, without
+/// the wrapper, so with no view.
+pub const NOT_STARTED: &str = "start";
+
+/// Each unit of the view table of the attempt in DIR of which the wrapper saw no program (it leaves a seen record of each
+/// program that it starts, for a listing too): the test tool did not start the unit through the wrapper. One program that
+/// was seen is enough, because a tool may leave out a program that its own filter names and starts all others in one way.
+/// By unit; an attempt with no table has none.
+pub fn never_seen(b: &saman::Blocking, dir: &Path) -> Vec<ViewFailure> {
+    let Ok(table) = eitri::fs::read_dir(b, dir.join(TABLE_FOLDER)) else {
+        return vec![];
+    };
+    let seen = dir.join(SEEN_FOLDER);
+    // each unit, and whether one of its programs was seen
+    let mut units: std::collections::BTreeMap<String, bool> = Default::default();
+    for e in table.flatten().filter(|e| e.file_name() != MOUNTS_FILE) {
+        let entry = eitri::read_string(b, &e.path(), eitri::SMALL_FILE)
+            .ok()
+            .and_then(|text| serde_json::from_str::<ExeEntry>(&text).ok());
+        if let Some(entry) = entry {
+            *units.entry(entry.view.unit).or_default() |=
+                eitri::fs::present(b, seen.join(e.file_name()));
+        }
+    }
+    units
+        .into_iter()
+        .filter(|(_, seen)| !seen)
+        .map(|(unit, _)| ViewFailure {
+            unit,
+            step: NOT_STARTED.into(),
+            error: "no program of the unit was started through the view program".into(),
+        })
+        .collect()
 }
 
 /// The name of UNIT's file of failures: the sha256 of its name, in hex (a unit name is no file name).

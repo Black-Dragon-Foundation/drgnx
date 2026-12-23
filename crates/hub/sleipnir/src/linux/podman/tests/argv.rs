@@ -1663,6 +1663,24 @@ fn no_drgnx_env_name_in_the_argv_builder() {
     assert!(!writes_drgnx);
 }
 
+/// [D] pure: what the runner itself sets reaches the container, after the job's own variables, and it is the only way to a
+/// `DRGNX_` name of its own.
+#[test]
+fn the_runners_own_variables_follow_the_jobs() {
+    let r = with_runner(|m| m.env = vec![("RUSTFLAGS".into(), "-Dwarnings".into())]);
+    let ra = RunnerArgs {
+        own: vec![crate::ownvar::OwnVar::Island("0-5,12-17".into())],
+        ..RunnerArgs::runner("drgnx-run", "hub1", "drgnx-runner-timing-x1a.slice")
+    };
+    let a = argv(&r, &rcaps(), &ra).map(strs).unwrap();
+    let at = |v: &str| a.windows(2).position(|w| w[0] == "-e" && w[1] == v);
+    let island = at("DRGNX_PERF_ISLAND=0-5,12-17");
+    assert!(
+        island.is_some() && at("RUSTFLAGS=-Dwarnings") < island,
+        "{a:?}"
+    );
+}
+
 /// [D] The gate's partition of a cache is mounted read-only beside the author's own, and the consts agree with the
 /// artifact module's.
 #[test]

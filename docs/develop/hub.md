@@ -268,8 +268,9 @@ then without podman, then by `podman info`'s checks; `gateway` is the running hu
 that is down, or reduced and still answers, read from the part's own state when asked (`runners`: `down`, the job store did
 not open or it ended while the hub ran; `runners/local`: `jobs-off`, the user's pause keeps every
 job off it; `search/embed`: `cpu-fallback`); a part that works has no row. A `search/query` answer carries `notices:
-[{kind, detail}]` (`no-model`, `embed-down`, `rerank`, `cpu-fallback`); `jobs/list` and `jobs/status` are an error, not an empty list,
-when the job store cannot be read or the runners are down.
+[{kind, detail}]` (`no-model`, `embed-down`, `rerank`, `cpu-fallback`, `deny-list`); `jobs/list` and `jobs/status` are an error, not an empty list,
+when the job store cannot be read or the runners are down. `status.deny_list` (and `doctor --json`'s `deny_list`, a line of its text) is
+the state of the user's deny-list for the search, only while the file has a problem: `{state: "stopped"|"bypassed", problem, mark, holds}`.
 
 **A recorded or replayed run.** `DRGNX_RECORD=DIR` or `DRGNX_REPLAY=DIR` in `serve`'s environment makes this run a
 recording or a replay ([recordings.md](recordings.md)); both at once, or a replay of what is not a recording this hub
@@ -688,7 +689,10 @@ not seen: a barrier there answers as if the task were parked.
 
 **In-process tests** (a crate test that runs the hub's tasks itself, as `tests/search_index.rs` does with a project's
 tier 2) call `clock::install_virtual()`, `clock::advance(d)` and `clock::barrier()`, the barrier's steps 2 and 3, which
-answers the origins still waiting or busy (none when it held). Both wait for the runtime's workers to park, which only
+answers the origins still waiting or busy (none when it held). No gate with a deadline asks for this barrier, so after
+20 s of real time it panics and names each real wait that did not end. A test of the runners' queue that feeds its links
+from a task uses `Queue::feed_links`, which also takes the owner's output: an output that nobody takes keeps the wait
+marks of its messages. Advances and barriers wait for the runtime's workers to park, which only
 a runtime built with `clock::worker_parks` and `clock::worker_unparks` as its park hooks reports: on a plain
 `#[tokio::test]` runtime every advance runs out its 5 s of real time instead. The clock is the process's, so these
 tests share one such runtime and run one at a time. The hub's own unit tests never install it (it panics there): they
@@ -3280,16 +3284,25 @@ Every root's index has a state the user controls, kept in its store's `meta` (`i
   index is deleted, or another call on it. With `all`, one late root delays the
   answer and no other root, and a root that cannot be changed is an `internal` error that names it, after the others were
   changed.
+- `search/bypass-deny {accept?: MARK, off?: true}` → `{state: "in-force"|"stopped"|"bypassed", problem?, mark?, holds?:
+  "good-entries"|"last-whole"|"built-ins"}`: the user lets the search go on past a problem of their deny file
+  (`ratatoskr search bypass-deny [--off]`). With no argument it changes nothing and says the state. `accept` is the mark of the
+  problem that the user saw: a mark of another problem starts nothing, and the answer has the new problem and its mark. `off` ends
+  the bypass; both together are `invalid-params`. The user's class only: an agent and the MCP tools are refused. During a bypass each
+  answer that shows files has `notice` (`search/query`: a row `deny-list` of `notices`), which the MCP tools print as the last
+  line, and `search/export` is refused. How it holds: [hrafn-index.md](hrafn-index.md). Conformance:
+  `search/bypassing-the-deny-list-is-the-users`.
 - `search/extra-gpus {answer: "use"|"dismiss"}` → `{gpus, changed}`: the answer to the one-time **extra-GPU notice**. When the engine
   is resolved and usable GPUs exist beyond the fastest, the hub sends one `notice` event (`key: "search-extra-gpus"`, `life: "condition"`,
   `level: "info"`, `command: "search-use-extra-gpus"`, `actions: [{"id": "search-dismiss-extra-gpus"}]`, the text naming the GPUs) once per run per set of
   GPUs, unless `search.gpus-noticed` already holds that set's key. The two editor commands call this method. Either answer writes
   `search.gpus-noticed` (the set's key) into the global overrides, "use" also writes `search.gpus` `"all"`, and the notice is cleared (`clear: true`).
   A different set of GPUs shows it once more. It is a notice, never a prompt: nothing waits on it. With no extra GPUs known the answer is `{gpus: [], changed: false}` and nothing is written.
-- `search/delete {root, confirm: true}` → `{root, bytes, vectors, packs}`: the project is closed, then its store files,
-  its `.drgnx/packs/` and the vectors only it held (`VectorCache::drop_holder`: a key another store holds stays) go;
+- `search/delete {root, confirm: true}` → `{root, bytes, vectors, packs}`: the project is closed, then the files of its
+  code store and of its change history, its `.drgnx/packs/` and the vectors only it held (`VectorCache::drop_holder`: a key another store holds stays) go;
   `runtime.db`'s `kv` records it (`search.deleted.<id>`: the root, the reason, when, what was freed). `confirm` must be
-  true: the CLI asks (`[y/N]`, a terminal only) unless `--yes`.
+  true: the CLI asks (`[y/N]`, a terminal only) unless `--yes`. The hub deletes the index of a project whose root the user's
+  deny-list refuses in the same way, at its start and at a change of the list, but leaves the packs in the project's folder.
 - **Agents.** An agent reads the index with the MCP tools `code op=index` (`search/list`) and `code op=status`
   (`search/status` of the session's folder); no tool pauses, resumes, stops or deletes. The MCP search tools call only
   `search/query`, `symbols`, `outline`, `map`, `usages`, `results`, `list` and `status` (`mcp::MCP_METHODS`); both MCP
@@ -5813,6 +5826,13 @@ is refused with all of it, each with its fix. Then `podman pull --policy=missing
 home or a top-level folder. `remove` refuses while a job is on the runner (`Queue::remove_runner`), stops our containers
 (label `drgnx.runner=<hub>` and our prefix), units (`<prefix>*`) and slices (`drgnx-runner*`), then deletes the root.
 
+**The close of a link** (`Session::close`). sshd counts a session until its command has ended, and the next `serve` needs
+the runner folder's lock. So a close drops the input of the three sessions (only a drop ends the input over ssh) and
+returns when each command has ended, at most 10 s later (`SERVE_END`); from its begin the link tells nothing more. After
+a loss it waits for nothing. A step whose close reached the bound goes on with a warning that names the runner and what
+did not end, and an open that is refused after that says so too, until one works (`Registry::opened`). The hub's own
+stop waits for no runner (`Session::cut`): the next hub's `serve` waits there for the old one.
+
 `check` links a runner whose link is gone again (`Registry::connect`: the old session ended with `Session::close`, so the
 transport's three sessions are free) and makes its health check due; `set` changes trust and accept at once, a new
 profile starts `serve` again; `unbench` is `Queue::unbench`; `bench` ends the link, runs the bench, links again.
@@ -6814,6 +6834,14 @@ builds and copies start when placement holds the consumer on a machine.
   Here, a stage whose toolchain is an image artifact runs in that image (`ContainerJob::artifact`: by ID, only with the
   key's label; a pulled one by its digest), with the worktree as its only mount, under its own layer ("Runners: the tree
   a stage writes").
+- **The image of a stage by digest.** The job's spec holds the digest only (`derived.toolchain`), so the plan gives the
+  references (`Planned::images`, digest to `NAME@sha256:…`, for the stage and the builds of its artifacts) and the queue
+  keeps them beside the job (`Placement::images`; a build gets its consumer's). `Placement::image_of` picks the image of
+  each start: the one of `JobSpec::image_digest`, else `runners.image`. `allowed::not_allowed` holds a job whose digest its
+  project's `image` list lacks, except where it is the user's own `runners.image`. A stage with no toolchain takes the
+  digest of `runners.image` as its toolchain's identity (`check::toolchain_of`), so its key names what ran; with a tag
+  only it has no identity and no units, and records nothing. The key of an artifact on a digest toolchain says `image
+  sha256:…`: the artifacts that a hub up to 0.1.0 built in `runners.image` lie under the plain digest and are not used.
 - **A restart** brings back an artifact build the queue made though it has no job folder (`exec::restorable`: no end,
   and a folder or a `derived.build`); without it the build's row and its stages' rows stayed queued for ever.
 - **Only the user can place it**: refused here (`local_refusal`) and by every runner for a reason only the user ends
@@ -6960,7 +6988,8 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
     the stamp). The file in the build folder is never changed.
   - Unstamped: commit `unknown`, no stamped build id (the compile-time one stands).
 - **`summary.txt`** (`jobs check --wait`): one `STAGE rc=N` line per stage, `rc=no-result` for a stage that never
-  reported (infra or stopped), never a red code; exit 0 passed, 1 a red, 75 no result. After them come the **phase
+  reported (infra or stopped), never a red code; exit 0 passed, 1 a red, 75 no result. After them come the `warnings` of
+  each `StageState` (`job::check::said_in`: a failed listing, a filter that matched no test, no pass record), then the **phase
   rows** (`phase WHO NAME start=EPOCH secs=S.S`, `kvedja::jobs_cli::phase_lines`).
   - One row type, `forseti::phase_row::PhaseRow`; the writers' names are `phase_row::name`, a closed list for writers
     only. On every wire the name is an open string, so an older client reads a newer runner's row and shows it.
