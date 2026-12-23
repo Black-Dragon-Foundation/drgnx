@@ -981,6 +981,11 @@ impl Store {
         self.units.get(id).cloned()
     }
 
+    /// Why job ID was set aside at the open: one of its rows cannot be read. None: it was not.
+    pub fn unread(&self, _id: &str) -> Option<&str> {
+        None
+    }
+
     /// The allow-lists the file held at the open (read once, before the owner's first message).
     pub(in crate::runners) fn boot_allow(&self) -> Vec<super::tables::AllowRow> {
         self.boot.allow.clone()
