@@ -221,3 +221,30 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
 **Hits.** `hit(window, at)` walks the last frame's places from the last instance opened down. At each level it takes
 the last child that holds the point (a child drawn later lies over an earlier one). It gives the chain of blocks from
 the innermost out and the innermost object and type.
+
+## Graph layout
+
+`mynd::spatial::graph` lays out a layered graph for a canvas page. It is a kit part: it knows nothing of what a node
+is. The caller gives a `Graph<K>` (layers `1..=layers`; nodes with a layer, an optional group, a wide and a narrow size;
+edges with a `kind` tag; the collapsed layers) and a width in units, and gets a `Placed<K>` back: rows, a rectangle and a
+form for each node, lanes, ports and bands. Sizes are in the caller's grid (units), never font metrics.
+
+- **Layers never move.** Rows run in layer order. A collapsed layer is one thin row and its nodes are not placed; an edge
+  that went through it joins the shown nodes on either side.
+- **Groups are runs.** In a layer the nodes of one group sit side by side, groups in the order of their keys, the nodes
+  with no group last. A layer wraps into lines of at most the width; a layer that needs a second line takes the narrow
+  size for all its nodes.
+- **Stable.** `layout(g, width, Some(&previous))` keeps the order of the nodes inside a group. A new node comes after
+  the old ones, by the mean centre of what it links to in the layers above. So adding a node moves nothing in the other
+  layers, and taking it away again gives the previous layout back.
+- **Lanes and ports.** An edge longer than one row takes a lane in each row it crosses, in a free slot of a gap (a gap
+  of `g` units holds `g - 1` lanes). Edges of one kind from one source share a lane. A row with no free slot left makes
+  a port: the edge is bundled on its target, which lists the parents. Arcs inside one row are in the band above it.
+- **Outline.** Under `MIN_WIDTH` (120 units), or with a port or a node wider than the width, `Placed::outline` is
+  true: the page shows the outline form (one accessible node for each card) and not the map.
+- **The page helpers.** `chain(g, of)` is every ancestor and descendant of a node (not the node); `nav(p, g, from,
+  dir)` moves the selection up to a parent, down to a child, or along the reading order; `fit(p, view, max_pct)` is the
+  zoom in percent that shows the whole map, never past `max_pct`.
+
+The layout is a pure function. A page keys it by the version of the store the graph comes from and lays out once for
+each version, on the work pool when the graph is large; it never runs on each frame.
