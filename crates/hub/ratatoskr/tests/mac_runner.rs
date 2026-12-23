@@ -431,6 +431,34 @@ fn root(b: &saman::Blocking, name: &str) -> String {
     root
 }
 
+/// A Rust project of one test and no dependency: its stage runs `cargo test` with the toolchain the Mac runner was
+/// told to install, and reads cargo's lines as rows.
+const RUST: &[(&str, &str)] = &[
+    (
+        ".drgnx/jobs.toml",
+        r#"jobs = 1
+project = "mac-rust"
+
+[[stage]]
+name = "test"
+os = "macos"
+run = ["cargo", "test", "--offline"]
+parser = 'regex:^test (?P<name>\S+) \.\.\. (?P<verdict>ok|FAILED|ignored)$'
+
+[pipelines]
+default = ["test"]
+"#,
+    ),
+    (
+        "Cargo.toml",
+        "[package]\nname = \"mac-rust\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    ),
+    (
+        "src/lib.rs",
+        "#[test]\nfn adds_on_this_mac() {\n    assert_eq!(std::env::consts::OS, \"macos\");\n}\n",
+    ),
+];
+
 /// The project of the real path's rows: stages for a Mac that pass (saying where they ran), fail, and stay until
 /// stopped.
 const SMALL: &str = r#"jobs = 1
@@ -787,6 +815,43 @@ mod rows {
         .unwrap();
     }
 
+    /// [C] The real path: a Rust project on this Mac. The user names the toolchain, `runner check` installs it in the
+    /// runner's account, `cargo test` runs under it, and the same tree is answered by the pass.
+    #[test]
+    #[ignore = "macos-runner"]
+    fn a_rust_project_is_tested_on_this_mac_with_the_toolchain_it_names() {
+        saman::entry(|b| {
+            let mac = OnMac::new(b);
+            let top = mac.root.dir.path().to_path_buf();
+            let at = |step: &str| annall::cli_err(&format!("row {} {step}", now())).unwrap();
+            mac.ok(
+                b,
+                &top,
+                &[
+                    "settings",
+                    "set",
+                    "runners.mac-toolchains",
+                    r#"["rust@1.95"]"#,
+                    "--level",
+                    "user",
+                ],
+            );
+            at("the toolchain is named");
+            let checked = mac.ok(b, &top, &["runner", "check", "mac"]);
+            at(&format!("checked: {checked}"));
+            let wt = mac.project(b, "mac-rust", RUST);
+            let (rc, first) = mac.check(b, &wt, "first", "test");
+            at("the first check ended");
+            assert_eq!(rc, 0, "{first}");
+            assert!(first.contains("adds_on_this_mac ... ok"), "{first}");
+            let (rc, again) = mac.check(b, &wt, "again", "test");
+            assert_eq!(rc, 0, "{again}");
+            assert!(again.contains("reused pass from job"), "{again}");
+            mac.hub.end(b);
+        })
+        .unwrap();
+    }
+
     /// [C] A job past its 512 MiB grant, with a double-forked child holding as much in a session of its own (found by
     /// the attempt's marker alone), is killed by the watchdog: the verdict is `oom` (the job's own, no strike), and
     /// neither process is left.
@@ -800,9 +865,9 @@ mod rows {
                 let mut hub = Hub::new(b, dir.path(), &lane_bundle()).await;
                 // a job's cap is the machine's ceiling less the runaway margin (256 MiB), never the job's own maximum: the
                 // Mac's own key sets a ceiling of 2,304 MiB, so the watchdog kills past 2,048 less its headroom, 1,856
-                // MiB. A lower ceiling admits no job with no history, whose estimate is 1,024 MiB and more
+                // MiB. No re-run: the row is about the first end
                 hub.q.read_sizing(Arc::new(
-                    || json!({"machine": {"mac": {"max-job-mib": 2304}}}),
+                    || json!({"oom-rerun": "off", "machine": {"mac": {"max-job-mib": 2304}}}),
                 ));
                 hub.add("mac", &root).await;
                 let (work, blobs) = project(b, dir.path());
@@ -818,6 +883,8 @@ mod rows {
                 let r = hub.result("xhog").await;
                 assert_eq!(r["verdict"], "Oom", "{r} {}", log(b, dir.path(), "xhog"));
                 assert_eq!(r["grant"]["mem_cap_mib"], 2048, "{r}");
+                // more than one hog holds alone: the one that left the job's session was counted
+                assert!(r["mem_peak_mib"].as_u64() > Some(1856), "{r}");
                 assert_eq!(sh(b, "pgrep -fl 'q\\(a\\) x' || true"), "");
                 hub.reg.remove("mac").await.expect("removed");
             })
