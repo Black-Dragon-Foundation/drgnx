@@ -178,8 +178,10 @@ fn write_record(
     };
     let text =
         serde_json::to_vec_pretty(&rec).map_err(|e| villa::Error::internal(e.to_string()))?;
-    eitri::fs::write(b, part.join(RECORD), text)
-        .map_err(|e| villa::Error::io(format!("{RECORD}: {e}")))
+    super::blobs::keeping_time(b, part, || {
+        eitri::fs::write(b, part.join(RECORD), text)
+            .map_err(|e| villa::Error::io(format!("{RECORD}: {e}")))
+    })
 }
 
 /// The folder of the newest committed fetch of PROJECT, VARIANT and the entry NAME in STORE whose key is not NOT_KEY:

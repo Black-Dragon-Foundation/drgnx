@@ -97,10 +97,13 @@ pub(crate) fn share(
             }
             Ok(_) => {
                 let side = with_suffix(&path, SIDE);
-                remove_if_there(b, &side)?;
-                eitri::fs::hard_link(b, &blob, &side).map_err(|e| io_err("linking", &side, e))?;
-                eitri::rename_file_unsynced(b, &side, &path)
-                    .map_err(|e| io_err("renaming", &side, e.into()))?;
+                keeping_time(b, path.parent().unwrap_or(tree), || {
+                    remove_if_there(b, &side)?;
+                    eitri::fs::hard_link(b, &blob, &side)
+                        .map_err(|e| io_err("linking", &side, e))?;
+                    eitri::rename_file_unsynced(b, &side, &path)
+                        .map_err(|e| io_err("renaming", &side, e.into()))
+                })?;
                 done.linked += 1;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -183,11 +186,31 @@ pub(crate) fn clear_dead_sides(b: &saman::Blocking, tree: &Path) -> villa::Resul
             continue;
         };
         if eitri::fs::is_file(b, base) {
-            remove_if_there(b, &path)?;
+            keeping_time(b, path.parent().unwrap_or(tree), || {
+                remove_if_there(b, &path)
+            })?;
             gone += 1;
         }
     }
     Ok(gone)
+}
+
+/// CHANGE made to the names in the folder DIR, whose modified time is then as it was, also after an error: the runner's
+/// own names in a job's tree leave no trace that a tool reads as a change of the tree (cargo's `rerun-if-changed` of a
+/// folder). The time is set back at once, not at the end of the walk, so a death leaves at most one folder changed.
+pub(super) fn keeping_time(
+    b: &saman::Blocking,
+    dir: &Path,
+    change: impl FnOnce() -> villa::Result<()>,
+) -> villa::Result<()> {
+    let when = eitri::fs::symlink_metadata(b, dir)
+        .and_then(|m| m.modified())
+        .map_err(|e| io_err("reading the time of", dir, e))?;
+    let done = change();
+    let back = eitri::fs::open(b, dir)
+        .and_then(|d| d.set_times(std::fs::FileTimes::new().set_modified(when)))
+        .map_err(|e| io_err("setting the time of", dir, e));
+    done.and(back)
 }
 
 /// The data of the file at P is on disk: its own pages only (`fdatasync`), never the file system's.

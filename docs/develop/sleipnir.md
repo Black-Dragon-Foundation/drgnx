@@ -1137,7 +1137,11 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   and no digest is recorded (a share that stopped between a link and its rename may leave a side name that the hash
   did not read). A serve killed in a share leaves a side name `<file>.drgnx-link` in the part; the resumed commit
   removes each such name whose `<file>` is beside it (`blobs::clear_dead_sides`) before it reads the tree, so neither
-  the artifact nor its digest holds one, and a job's own file of that suffix with no file beside it stays. The store is one `Blobs` item of the register (id `blobs`): sized by its walk,
+  the artifact nor its digest holds one, and a job's own file of that suffix with no file beside it stays.
+  The runner's own names leave no trace in the times of a job's folders: after each link, each removal of a side name
+  and the write of a fetch's record, the folder has its modified time back (`blobs::keeping_time`). A tool that reads a
+  folder's time (cargo's `rerun-if-changed` on a vendored folder) then sees no change. Times are no part of the digest.
+  A linked file has the time of its blob, which is the time of the first artifact that held it. The store is one `Blobs` item of the register (id `blobs`): sized by its walk,
   pinned, `Style::Never`, never removed by age or budget. A blob goes only by the removal event: `guard::empty` of an
   `Artifact` item, and the guard's restart, call `sweep`, which removes each store entry with link count 1 (a part
   that an artifact file holds has count 2, so a sweep never breaks a commit in progress). Each byte is sized once, at the
