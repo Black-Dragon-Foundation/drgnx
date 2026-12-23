@@ -1667,7 +1667,7 @@ fn only_the_hub_grammars_artifact_and_the_fsmatrix_stage_ask_for_the_sandbox() {
             "hub-grammars" => &["sandbox"],
             "fsmatrix" => &["sandbox", "fs-matrix"],
             "install-gate" => &["installed-bundle"],
-            "fleet" | "fleet-update" => &["nested-containers"],
+            "fleet" | "fleet-fixtures" | "fleet-update" => &["nested-containers"],
             _ => &[],
         };
         assert_eq!(asked, want, "`{}`", e.name);
@@ -1744,7 +1744,7 @@ fn every_stage_has_the_inputs_and_arguments_its_command_needs() {
 #[test]
 fn a_preset_adds_only_the_look_for_its_programs_to_drgnxs_stages() {
     let p = pack();
-    assert_eq!(p.stages.len(), 30);
+    assert_eq!(p.stages.len(), 31);
     let without_preset = |c: forseti::Canon| match c {
         forseti::Canon::Plist(mut kv) => {
             kv.retain(|(k, _)| k != "preset");
@@ -1854,6 +1854,8 @@ fn drgnx_s_install_stage_keeps_to_its_install_contract() {
 
 const IMAGES_PIN: &str = include_str!("../../test/runners/images.pin");
 const FAKE_RUNNER: &str = include_str!("../../test/runners/fake-runner/Containerfile");
+const FIXTURE_TOOLS: &str = include_str!("../../test/runners/fixture-tools/Containerfile");
+const MISE_LOCK: &str = include_str!("../../test/container/mise.lock");
 const PREV_RELEASE: &str = include_str!("../../test/runners/prev-release.pin");
 
 /// [D] pure (nested-containers design, sections 4 and 7; the user, 2026-12-21: Q4 a separate `ci-fleet` toolchain, Q5
@@ -1959,6 +1961,90 @@ fn the_fleet_stage_runs_offline_in_its_own_toolchain_and_in_no_gate() {
         Some(pin),
         "the fake runner starts from the pinned base"
     );
+}
+
+/// [D] pure: the `fleet-fixtures` stage is the `fleet` stage with one more input, the image of the fixture projects' tools,
+/// so only its rows pay for that image: `fleet` does not use it. It asks for no feature and no host that `fleet` does
+/// not, and is in no pipeline and not in `[gate]`. The image starts from the pinned digest, each of its downloads has time
+/// limits, and its cargo-nextest is the release file that the lock of our own image pins.
+#[test]
+fn the_fleet_fixtures_stage_is_the_fleet_stage_and_one_image() {
+    let p = pack();
+    let stages: Vec<&str> = p.stages.iter().map(|s| s.name.as_str()).collect();
+    assert!(stages.contains(&"fleet-fixtures"), "{stages:?}");
+    let (fleet, ours) = (
+        p.resolve("fleet").unwrap(),
+        p.resolve("fleet-fixtures").unwrap(),
+    );
+    for field in ["features", "hosts", "caches", "key-ignore"] {
+        assert_eq!(strs(&ours, field), strs(&fleet, field), "{field}");
+    }
+    for field in ["toolchain", "tmp", "git", "select", "parser", "env"] {
+        assert_eq!(
+            format!("{:?}", ours.get(field)),
+            format!("{:?}", fleet.get(field)),
+            "{field}"
+        );
+    }
+    let uses = |name: &str| -> Vec<(String, String)> {
+        let entry = p.entry(name).unwrap();
+        let mut all: Vec<_> = entry
+            .uses
+            .iter()
+            .map(|u| (u.artifact.clone(), u.how.clone()))
+            .collect();
+        all.sort_unstable();
+        all
+    };
+    let mut want = uses("fleet");
+    want.push(("fixture-tools".into(), "ro".into()));
+    want.sort_unstable();
+    assert_eq!(uses("fleet-fixtures"), want);
+    let mut run = strs(&fleet, "run");
+    run.insert(
+        1,
+        "DRGNX_FLEET_FIXTURE_TOOLS={art:fixture-tools}".to_string(),
+    );
+    assert_eq!(strs(&ours, "run"), run);
+    let gate = p.gate.as_ref().unwrap();
+    assert!(!gate.stages.iter().any(|s| s == "fleet-fixtures"));
+    for pl in &p.pipelines {
+        assert!(
+            !pl.stages.iter().any(|s| s == "fleet-fixtures"),
+            "{}",
+            pl.name
+        );
+    }
+    assert_eq!(
+        p.entry("fixture-tools").unwrap().kind.as_deref(),
+        Some("image")
+    );
+    let from = |t: &str| {
+        t.lines()
+            .find_map(|l| l.strip_prefix("FROM ").map(String::from))
+    };
+    assert_eq!(from(FIXTURE_TOOLS), from(FAKE_RUNNER));
+    for l in FIXTURE_TOOLS.lines().filter(|l| l.contains("curl -")) {
+        assert!(
+            l.contains("--max-time") && l.contains("--connect-timeout"),
+            "no time limits in `{l}`"
+        );
+    }
+    let mut lock = MISE_LOCK
+        .lines()
+        .skip_while(|l| !l.starts_with("[tools.\"aqua:nextest-rs/nextest/cargo-nextest\""));
+    for arch in ["linux-arm64", "linux-x64"] {
+        let sum = lock
+            .by_ref()
+            .skip_while(|l| !l.contains(arch))
+            .find_map(|l| l.strip_prefix("checksum = \"sha256:"))
+            .unwrap_or_else(|| panic!("the lock pins no cargo-nextest for {arch}"))
+            .trim_end_matches('"');
+        assert!(
+            FIXTURE_TOOLS.contains(sum),
+            "{arch}: the image has another cargo-nextest than the lock's {sum}"
+        );
+    }
 }
 
 /// [D] pure (the update design's rule 2: the update path is tested end to end before a release): the `fleet-update` stage

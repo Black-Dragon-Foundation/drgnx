@@ -751,6 +751,35 @@ uses = [
 ]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
+# The fixture projects (test/fixtures/projects/*) on the fake fleet: the `fleet` stage and one more image, the tools of the
+# fixtures' languages. A stage of its own, so only its rows pay for that image. In no pipeline and not in `[gate]`.
+[[artifact]]
+name = "fixture-tools"
+kind = "image"
+dir = "test/runners/fixture-tools"
+path = "test/runners/fixture-tools/Containerfile"
+inputs = ["test/runners/fixture-tools/Containerfile"]
+
+[[stage]]
+name = "fleet-fixtures"
+toolchain = "ci-fleet"
+git = "ro"
+features = ["nested-containers"]
+tmp = "disk"
+run = ["env", "DRGNX_FLEET_FIXTURE_TOOLS={art:fixture-tools}", "JOBS={jobs}", "DRGNX_FLEET_DEPS={art:deps-cargo}", "bash", "test/runners/fleet-stage.sh", "{art:fleet-base}", "{art:fleet-runner-image}", "{rows}"]
+parser = "exit"
+select = "args:{name}"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+uses = [
+  { artifact = "fleet-base", use = "ro" },
+  { artifact = "fleet-runner-image", use = "ro" },
+  { artifact = "fixture-tools", use = "ro" },
+  { artifact = "deps-cargo", use = "cow" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
+]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
 # The source of the last release, the commit of prev-release.pin, for the build that `fleet-update` updates from. An
 # artifact's build has no git history, so it comes from the public repository. git checks each object against the commit's
 # id. The whole command is here and not in a script: the network grant covers this entry, so also the address it names.

@@ -19,7 +19,7 @@ use ratatoskr::runners::job::{Kind, Phase, Site, Store};
 use std::path::{Path, PathBuf};
 
 /// `ssh -F <harness config> r1 SCRIPT`'s stdout; panics when it fails.
-fn on_r1(b: &saman::Blocking, script: &str) -> String {
+pub(crate) fn on_r1(b: &saman::Blocking, script: &str) -> String {
     let config = format!("{}/.ssh/config", stig::var(stig::HOME_VAR).unwrap());
     let out = ratatoskr::proc::Command::new("ssh")
         .args(["-F", &config, "-o", "BatchMode=yes", "r1"])
@@ -46,7 +46,13 @@ fn hub_binary(b: &saman::Blocking) -> PathBuf {
 }
 
 /// `ratatoskr ARGS` against ROOT's hub, in DIR: its exit status and its output.
-fn cli(b: &saman::Blocking, root: &Root, bin: &Path, dir: &Path, args: &[&str]) -> (i32, String) {
+pub(crate) fn cli(
+    b: &saman::Blocking,
+    root: &Root,
+    bin: &Path,
+    dir: &Path,
+    args: &[&str],
+) -> (i32, String) {
     let out = ratatoskr::proc::Command::new(bin)
         .args(args)
         .env_clear()
@@ -70,7 +76,7 @@ fn ok(b: &saman::Blocking, root: &Root, bin: &Path, dir: &Path, args: &[&str]) -
 }
 
 /// Git ARGS in DIR.
-fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
+pub(crate) fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let mut all = vec![
         "-c",
         "user.name=t",
@@ -93,7 +99,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 }
 
 /// The end of the log of ROOT's hub (`hub-DAY.jsonl`), for a failure's words: its stderr has only the warnings.
-fn hub_log(b: &saman::Blocking, root: &Root) -> String {
+pub(crate) fn hub_log(b: &saman::Blocking, root: &Root) -> String {
     let dir = root.dir.path().join("s/drgnx/hub/log");
     let mut lines: Vec<String> = eitri::fs::read_dir(b, &dir)
         .into_iter()
@@ -109,9 +115,9 @@ fn hub_log(b: &saman::Blocking, root: &Root) -> String {
 }
 
 /// The real hub with `r1` added to it as the runner `rone`.
-struct OnR1 {
-    root: Root,
-    bin: PathBuf,
+pub(crate) struct OnR1 {
+    pub(crate) root: Root,
+    pub(crate) bin: PathBuf,
     hub: Hub,
     /// The runner's base image by digest, and that digest.
     image: String,
@@ -120,10 +126,23 @@ struct OnR1 {
     runner_root: String,
 }
 
+/// What `serve` of the runner folder ROOT on r1 said last, for a failure's words: a remote runner's log is only there.
+fn serve_log(b: &saman::Blocking, root: &str) -> String {
+    let said = on_r1(
+        b,
+        &format!("tail -n 60 {root}/log/serve-*.jsonl 2>&1 || true"),
+    );
+    format!("serve's log on r1:\n{said}")
+}
+
 /// Starts the hub on a root of its own and adds `r1` through the CLI.
 fn on_a_runner(b: &saman::Blocking) -> OnR1 {
+    on_a_runner_in(b, Root::new(b))
+}
+
+/// [`on_a_runner`] on ROOT.
+pub(crate) fn on_a_runner_in(b: &saman::Blocking, mut root: Root) -> OnR1 {
     let share = crate::fleet_root::share(b);
-    let mut root = Root::new(b);
     // the fleet's hub and r1 are containers on one kernel (one boot id): the hub stands for another machine, or it
     // refuses r1 as its own
     root.extra
@@ -194,9 +213,10 @@ fn on_a_runner(b: &saman::Blocking) -> OnR1 {
     assert_eq!(
         rc,
         0,
-        "runner add: {text}\n{}\n{}",
+        "runner add: {text}\n{}\n{}\n{}",
         hub.stderr_text(b),
-        hub_log(b, &root)
+        hub_log(b, &root),
+        serve_log(b, &runner_root)
     );
     OnR1 {
         root,
@@ -220,7 +240,13 @@ impl OnR1 {
         git(b, &wt, &["init", "-q", "-b", "main"]);
         git(b, &wt, &["add", "-A"]);
         git(b, &wt, &["commit", "-q", "-m", name]);
-        let run = |args: &[&str]| ok(b, &self.root, &self.bin, &wt, args);
+        self.register(b, &wt, name, &self.digest);
+        wt
+    }
+
+    /// The git project at WT, linted, added to the hub as NAME and with the image of DIGEST allowed.
+    pub(crate) fn register(&self, b: &saman::Blocking, wt: &Path, name: &str, digest: &str) {
+        let run = |args: &[&str]| ok(b, &self.root, &self.bin, wt, args);
         run(&["jobs", "pack", "lint", ".drgnx/jobs.toml"]);
         let w = wt.to_str().unwrap();
         run(&["jobs", "project", "add", w, "--name", name]);
@@ -232,8 +258,7 @@ impl OnR1 {
             .and_then(|l| l.split_whitespace().next())
             .unwrap_or_else(|| panic!("{name} is not listed:\n{listed}"))
             .to_string();
-        run(&["jobs", "allow", &id, "image", &self.digest]);
-        wt
+        run(&["jobs", "allow", &id, "image", digest]);
     }
 
     /// `jobs check` of WT with STAGES under TAG, which must pass: the folder of its logs and its summary's lines of results
@@ -263,7 +288,7 @@ impl OnR1 {
     }
 
     /// [`OnR1::check`] whatever its end: the folder of its logs, its exit status and its output.
-    fn try_check(
+    pub(crate) fn try_check(
         &self,
         b: &saman::Blocking,
         wt: &Path,
@@ -281,7 +306,7 @@ impl OnR1 {
 
     /// Ends the hub and reads its job store, once its one writer has gone: the store, and the ids of the stage jobs that ran
     /// on the runner, in the order of their making (the canary of the runner's health check is a job of the store too).
-    fn end(self, b: &saman::Blocking) -> (Root, Store, Vec<String>) {
+    pub(crate) fn end(self, b: &saman::Blocking) -> (Root, Store, Vec<String>) {
         self.hub.end(b);
         let store = Store::open(b, &self.root.dir.path().join("s/drgnx/hub/jobs.db")).unwrap();
         let mut ran: Vec<String> = store

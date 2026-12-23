@@ -232,7 +232,7 @@ tests can't run in this stage, and it says so, never `ok`:
 
 | Test | Why not here |
 |---|---|
-| `fleet::fleet_fixtures::` | it builds images: it needs a hub with podman and a network |
+| `fleet::fleet_fixtures::` | the `fleet-fixtures` stage runs it: it has the image of the fixtures' tools |
 | `fleet_cloud` | it needs the mock cloud and a name server, and the offline fleet has none |
 | `fleet::fleet_runners::watchdog::a_spot_notice_…` | it needs the mock cloud, and the offline fleet has none |
 | the drills' `a_set_spreads_…` | a timing test: `drills.sh --timing`, on a quiet machine |
@@ -267,6 +267,31 @@ as ambient capabilities (which `no_new_privs` does not block): its user manager 
 `/etc/security/capability.conf`). They are capabilities of the job's own user namespace only. This is in the fake
 runner's image only: a real runner and a normal job change nothing (the user, 2026-12-21). The row
 `rootless_podman_as_runner_maps_many_ids` (sleipnir `runner_host`) proves it.
+
+## The fixture projects: the `fleet-fixtures` stage
+
+The rows `fleet::fleet_fixtures::` (`crates/hub/ratatoskr/tests/fleet_fixtures.rs`) run six small projects that are not
+drgnx (`test/fixtures/projects/`: rust, node, go, python, cmake, zig) through the real hub and `r1`. For each project, the
+stages `build`, `test` and `lint` pass, a second check of the same tree runs nothing, `jobs green` is 0, and it is 1 after
+an edit. One more row makes a test of the go project fail and reads the red. Run them by name:
+`ratatoskr jobs check WORKTREE fleet-fixtures` (one row: `fleet-fixtures=fleet::fleet_fixtures::NAME`).
+
+The stage is the `fleet` stage with one more artifact, `fixture-tools`: one image with the tools of all six languages
+(`fixture-tools/Containerfile`, from the base of `images.pin`). The script loads it into `r1`'s podman before the rows. The
+`fleet` stage does not use it, so only this stage pays for it. It needs the same feature as `fleet`, and it is in no
+pipeline and not in `[gate]`.
+
+**Not proved here: the build of another project's image by a runner.** The fleet has no network, so a row writes the digest
+of the loaded image into the project file of its clone, where the fixture names its own `image` artifact. To prove it by
+hand, on a runner of your own that has a network:
+
+1. Copy `test/fixtures/projects/NAME` to a new folder and make it a git repository with one commit.
+2. `ratatoskr jobs project add FOLDER --name fixture-NAME`, and read its id with `ratatoskr jobs project list`.
+3. `ratatoskr runner feature RUNNER build-net on --project ID`, and
+   `ratatoskr jobs allow ID image sha256:…` with the digest in the `FROM` line of its `.drgnx/Containerfile`.
+4. `ratatoskr jobs check FOLDER`: the runner builds the image, then the three stages run in it.
+
+There is no fixture for gradle, maven, dotnet, npm or yarn: no real runner has proved those presets.
 
 ## The update on the fleet: the `fleet-update` stage
 

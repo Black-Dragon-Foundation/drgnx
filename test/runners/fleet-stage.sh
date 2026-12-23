@@ -11,10 +11,11 @@
 #   host:BIN[::FILTER]    a runner-host test binary of sleipnir (runner_host, runner_host_sync, …) in every fake runner
 #   BIN[::FILTER]         a fleet binary of ratatoskr (fleet, fleet_link, …) in the fleet's harness
 #   sleipnir:BIN[::FILTER]  one of sleipnir (fleet_serve) there
-# No row named: every row of DEFAULT. The fleet comes up once, offline (`fleet.sh up --base-tar --runner-rootfs
-# --hub-rootfs /`: nothing is pulled or built), after the `nested` rows, and always goes down. Each test of a harness row
-# runs alone with a time limit, the rows go on after one that failed, and the last lines say of each what became of it:
-# ok, FAILED, TIME LIMIT or NOT RUN with the reason. Exit 0 only when no row failed and each row named ran a test.
+# No row named: every row of DEFAULT, or, in the `fleet-fixtures` stage (DRGNX_FLEET_FIXTURE_TOOLS), the fixtures' rows.
+# The fleet comes up once, offline (`fleet.sh up --base-tar --runner-rootfs --hub-rootfs /`: nothing is pulled or built),
+# after the `nested` rows, and always goes down. Each test of a harness row runs alone with a time limit, the
+# rows go on after one that failed, and the last lines say of each what became of it: ok, FAILED, TIME LIMIT or NOT RUN
+# with the reason. Exit 0 only when no row failed and each row named ran a test.
 set -euo pipefail
 # the time of one test, its fleet's waits included: a wait of a row fails it in at most 150 s
 ROW_LIMIT=300
@@ -36,10 +37,14 @@ DEFAULT=(
   # R-G 12: the jump-host row
   "fleet_link::a_runner_behind_a_jump_host"
 )
+# the `fleet-fixtures` stage: the root file system of the fixture projects' tools (its `fixture-tools` artifact), and the rows
+# that need it are its default list
+fixture_tools=${DRGNX_FLEET_FIXTURE_TOOLS:-}
+[ -z "$fixture_tools" ] || DEFAULT=(fleet::fleet_fixtures::)
 # why a test (BIN::NAME, or the BIN of a row) does not run in this stage: no word when it runs. Such a test is never "ok"
 cannot_run() {
   case $1 in
-    fleet::fleet_fixtures::*) echo "it builds images: it needs a hub with podman and a network" ;;
+    fleet::fleet_fixtures::*) [ -n "$fixture_tools" ] || echo "the \`fleet-fixtures\` stage runs it: it has the image of the fixtures' tools" ;;
     fleet_cloud | fleet_cloud::*) echo "it needs the mock cloud and a name server: the offline fleet has none" ;;
     fleet::fleet_runners::watchdog::a_spot_notice_*) echo "it needs the mock cloud: the offline fleet has none" ;;
     fleet::fleet_real_path::a_filtered_run_of_an_output_keyed_*) echo "output keys are off until after v1 (docs/guide/job-packs.md)" ;;
@@ -52,8 +57,9 @@ shift 2
 lines=()
 if [ $# = 0 ]; then
   set -- "${DEFAULT[@]}"
-  for r in fleet::fleet_fixtures:: fleet_cloud; do lines+=("NOT RUN  $r ($(cannot_run "$r"))"); done
+  [ -n "$fixture_tools" ] || for r in fleet::fleet_fixtures:: fleet_cloud; do lines+=("NOT RUN  $r ($(cannot_run "$r"))"); done
 fi
+[ -z "$fixture_tools" ] || [ -x "$fixture_tools/usr/bin/cargo" ] || { echo "fleet-stage: no /usr/bin/cargo in $fixture_tools (the fixture-tools artifact)" >&2; exit 2; }
 [ -f "$base/base.tar" ] || { echo "fleet-stage: no base.tar in $base (the fleet-base artifact)" >&2; exit 2; }
 [ -x "$rootfs/sbin/init" ] || { echo "fleet-stage: no /sbin/init in $rootfs (the fleet-runner-image artifact)" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "fleet-stage: the job is not root of its namespace: the runner gave no nested-containers" >&2; exit 2; }
@@ -202,6 +208,15 @@ if [ $need_fleet = 1 ] || [ $need_up = 1 ]; then
     for b in sleipnir drgnx-key drgnx-njosn drgnx-view "drgnx-px-$(uname -m)-linux-musl"; do
       [ ! -x "$target/debug/$b" ] || $F put "$target/debug/$b"
     done
+    # the fixtures' image into r1's own podman, before the rows: its time is in no row's limit
+    if [ -n "$fixture_tools" ]; then
+      echo "== the fixtures' image into r1"
+      share=$DRGNX_FLEET_DIR/$DRGNX_FLEET_RUN/share
+      tar --numeric-owner -C "$fixture_tools" -cf "$share/fixture-tools.tar" .
+      chmod 644 "$share/fixture-tools.tar"
+      if $F exec 1 -- podman import -q /fleet/share/fixture-tools.tar localhost/fixture-tools:1; then ok "fixture-tools"; else fail "fixture-tools"; fi
+      rm "$share/fixture-tools.tar"
+    fi
     for r in "$@"; do
       case $r in
         nested|up) ;;
