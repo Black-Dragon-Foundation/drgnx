@@ -13,15 +13,17 @@
 //! runner trust NAME mine|my-cloud|shared
 //! runner profile NAME [--role dedicated|shared] [--reserve-mib N] [--reserve-threads N] [--away-reserve-mib N]
 //!                 [--dedicated-reserve-mib N] [--dedicated-reserve-threads N] [--island CPUS] [--io-pct N]
-//!                 (a role or reserve change is applied at once, with no restart; the reserves are the machine's
-//!                 `jobs.sizing` keys: these flags write them, for either role)
+//!                 [--battery-ok on|off]
+//!                 (a role, reserve or battery change is applied at once, with no restart; the reserves are the machine's
+//!                 `jobs.sizing` keys: these flags write them, for either role; `--battery-ok off`: no job starts there
+//!                 on battery, on is the default)
 //! runner switch [--battery-ok on|off] [--heavy-for SPAN] [--jobs on|off]
 //!                                           (this machine's switches; `--jobs off`: no job runs here, every one goes to a runner)
 //! runner feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace|nested-containers on|off --project P   (a container feature for one project's jobs there)
 //! runner remove NAME [--yes]
 //! runner audit [--key K] [--job J] [--limit N] [--cursor C]   (the keys sent to jobs and read by them, oldest first, a page at a time; the answer's `next` is the next `--cursor`)
 //! runner disk [NAME] [--json]               (each runner's disk: free, the quota, btrfs, per kind, every item)
-//! runner reclaim NAME [--dry-run]           (its items past their age, not pinned or in use, removed)
+//! runner reclaim NAME [--dry-run]           (its items past their kind's max-age, not pinned or in use, removed; the whole list and its total, a dry run paged)
 //! runner pin NAME ID on|off                 (an item kept, or let go)
 //! runner net [NAME] [--json]                (each runner's interfaces: kind, MTU, addresses with their class; notes)
 //! runner top [NAME] [--every MS]            (live: the machine, its slots and jobs; redrawn until ended)
@@ -556,9 +558,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             want(
                 1,
                 "profile NAME [--role dedicated|shared] [--reserve-mib N] [--reserve-threads N] [--away-reserve-mib N] \
-                 [--dedicated-reserve-mib N] [--dedicated-reserve-threads N] [--island CPUS] [--io-pct N]",
+                 [--dedicated-reserve-mib N] [--dedicated-reserve-threads N] [--island CPUS] [--io-pct N] [--battery-ok on|off]",
             )?;
             let mut params = json!({"name": words[0]});
+            if let Some(v) = opt("battery-ok") {
+                params["battery_ok"] = json!(one_of("--battery-ok", v, &["on", "off"])? == "on");
+            }
             if let Some(v) = opt("role") {
                 params["role"] = json!(
                     one_of("--role", v, &ROLES)
@@ -1262,6 +1267,35 @@ fn format_fs(f: &Value) -> Vec<String> {
     out
 }
 
+/// A `reclaim`'s whole list: FIRST is the answer at offset 0; while the list holds fewer than the plan's `total`, NEXT
+/// answers the page at the next offset (a dry run only: a real order is sent once). A page that adds nothing ends it (the
+/// plan changed between the calls). Returns the ids and the total.
+pub fn reclaim_pages(
+    first: &Value,
+    next: &mut dyn FnMut(u64) -> villa::Result<Value>,
+) -> villa::Result<(Vec<String>, u64)> {
+    let ids = |v: &Value| -> Vec<String> {
+        v["ids"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let total = first["total"].as_u64().unwrap_or(0);
+    let mut all = ids(first);
+    while (all.len() as u64) < total {
+        let page = ids(&next(all.len() as u64)?);
+        if page.is_empty() {
+            break;
+        }
+        all.extend(page);
+    }
+    Ok((all, total))
+}
+
 /// What `remove` without `--yes` says.
 fn remove_note(name: &str) -> String {
     format!(
@@ -1604,9 +1638,11 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
     {
         return code;
     }
+    let asked = params.clone();
     match Client::user(b, env, Duration::from_secs(5))
         .and_then(|mut c| c.call(method, params, within))
     {
+        Ok(a) if method == "runners/reclaim" => reclaim_answer(b, env, &asked, &a),
         Ok(a) => {
             // the graph's chains and holders are lines of words
             let key = match method {
@@ -1660,12 +1696,72 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
     }
 }
 
+/// `runner reclaim`'s answer A to the call ASKED, printed whole: a dry run's list is paged past the wire's cap
+/// ([`reclaim_pages`]); a real order is sent once, so a list cut at the cap is said in words, with the plan's total.
+fn reclaim_answer(b: &saman::Blocking, env: &Env, asked: &Value, a: &Value) -> i32 {
+    let dry = a["dry_run"].as_bool() == Some(true);
+    let (ids, total) = if dry {
+        let mut next = |offset: u64| {
+            let mut p = asked.clone();
+            p["offset"] = json!(offset);
+            Client::user(b, env, Duration::from_secs(5))
+                .and_then(|mut c| c.call("runners/reclaim", p, CALL))
+        };
+        match reclaim_pages(a, &mut next) {
+            Ok(got) => got,
+            Err(e) => {
+                annall::err_line(&format!("ratatoskr runner: {e}"));
+                return 1;
+            }
+        }
+    } else {
+        let ids: Vec<String> = a["ids"]
+            .as_array()
+            .map(|v| {
+                v.iter()
+                    .filter_map(|s| s.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        (ids, a["total"].as_u64().unwrap_or(0))
+    };
+    if (ids.len() as u64) < total {
+        annall::err_line(&format!(
+            "ratatoskr runner: {total} item(s) {}; the first {} are listed",
+            if dry {
+                "in the plan"
+            } else {
+                "ordered removed"
+            },
+            ids.len()
+        ));
+    }
+    annall::out_line(&json!({"ids": ids, "dry_run": dry, "total": total}).to_string());
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn p(args: &[&str]) -> villa::Result<RunnerCommand> {
         parse(args.iter().map(OsString::from))
+    }
+
+    /// [D] pure (the desktop, 2026-12-22: a reclaim of 573 items answered 256, cut to the wire's cap with no word) A dry
+    /// reclaim lists the whole plan: the pages after the first are asked by offset until the list holds the total.
+    #[test]
+    fn a_dry_reclaim_pages_through_the_whole_plan() {
+        let first = json!({"ids": ["a", "b"], "total": 3, "dry_run": true});
+        let mut asked = vec![];
+        let (ids, total) = reclaim_pages(&first, &mut |offset| {
+            asked.push(offset);
+            Ok(json!({"ids": ["c"], "total": 3, "dry_run": true}))
+        })
+        .unwrap();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert_eq!(total, 3);
+        assert_eq!(asked, [2]);
     }
 
     /// [D] pure: `runner net` takes at most one runner and `--json`; its text shows each interface with its kind, state and
@@ -2345,6 +2441,16 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
                 params: json!({"name": "desktop", "io_pct": 35}),
             })
         );
+        for (word, on) in [("off", false), ("on", true)] {
+            assert_eq!(
+                p(&["profile", "desktop", "--battery-ok", word]),
+                Ok(RunnerCommand::Call {
+                    method: "runners/set",
+                    params: json!({"name": "desktop", "battery_ok": on}),
+                })
+            );
+        }
+        assert!(p(&["profile", "desktop", "--battery-ok", "maybe"]).is_err());
         assert!(p(&["add", "desktop", "--trust", "mine", "--io-pct", "lots"]).is_err());
         assert!(p(&["profile", "desktop", "--io-pct", "-1"]).is_err());
         // a container feature, per runner and per project

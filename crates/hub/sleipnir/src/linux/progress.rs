@@ -26,8 +26,13 @@ pub struct GuardLimits {
     pub wall_s: u64,
     pub cpu_floor: f64,
     /// The CPU time the job may use, in CPU seconds, from its history ([`forseti::history::cpu_limit_s`]); none: no such
-    /// limit (too little history, or a host that cannot read the CPU time of the job's processes).
+    /// limit (too little history, or a host that cannot read the CPU time of the job's processes). It counts the CPU
+    /// since the job's last row, and only from its first row: a job whose report passes rows makes progress, whatever CPU
+    /// its rows take, and the stretch before the first row (a build, warm or cold) is no work comparable across runs: the
+    /// stall and silent rules guard it.
     pub cpu_s: Option<u64>,
+    /// How many runs of its history [`GuardLimits::cpu_s`] came from, for the stop's words (0: not known).
+    pub cpu_runs: u32,
 }
 
 /// The defaults (design §5.7): stall 20 min, silent 45 min, below 10 % of a core; the wall is the job's time box.
@@ -49,6 +54,7 @@ impl GuardLimits {
             wall_s,
             cpu_floor: CPU_FLOOR,
             cpu_s: None,
+            cpu_runs: 0,
         }
     }
 }
@@ -101,6 +107,17 @@ impl Rule {
 pub struct Stop {
     pub rule: Rule,
     pub minutes: u64,
+    /// A [`Rule::Cpu`] stop's figures; none for the other rules.
+    pub cpu: Option<CpuUse>,
+}
+
+/// What a [`Rule::Cpu`] stop saw: the CPU seconds the job used since its last row, its limit,
+/// and how many runs of its history the limit came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CpuUse {
+    pub used_s: u64,
+    pub limit_s: u64,
+    pub runs: u32,
 }
 
 /// A job's progress so far.
@@ -116,7 +133,8 @@ pub struct Tracker {
     thrash_since: Option<Duration>,
     /// The share of one core the job used over the last reading's window.
     cpu_share: f64,
-    /// The slice's `cpu.stat usage_usec` at the first reading: what the job used is read from it.
+    /// The slice's `cpu.stat usage_usec` at the job's last row: the CPU rule reads what the job used since then (it is
+    /// armed only from the first row).
     start_cpu: u64,
 }
 
@@ -198,12 +216,17 @@ impl Tracker {
         if news || busy || io {
             self.active_at = r.at;
         }
+        // a row passed: the report's progress, so the CPU budget counts from here
+        if r.rows > self.last.rows {
+            self.start_cpu = r.cpu_usec;
+        }
         self.last = r;
         let since = |t: Duration| r.at.saturating_sub(t);
         let stop = |rule, s: Duration| {
             Some(Stop {
                 rule,
                 minutes: s.as_secs() / 60,
+                cpu: None,
             })
         };
         let secs = Duration::from_secs;
@@ -212,12 +235,23 @@ impl Tracker {
         {
             return stop(Rule::Thrash, since(t));
         }
-        // the CPU the job used, not the time it took: a loaded machine stretches the wall, never the CPU time
+        // the CPU the job used since its last row, not the time it took: a loaded machine stretches the wall, never the
+        // CPU time; a job whose report passes rows makes progress, whatever CPU its rows take (gates c51-all2/3)
+        let used = r.cpu_usec.saturating_sub(self.start_cpu);
         if let Some(limit) = l.cpu_s
             && r.cpu_usec > 0
-            && r.cpu_usec.saturating_sub(self.start_cpu) >= limit.saturating_mul(1_000_000)
+            && r.rows > 0
+            && used >= limit.saturating_mul(1_000_000)
         {
-            return stop(Rule::Cpu, since(self.start));
+            return Some(Stop {
+                rule: Rule::Cpu,
+                minutes: since(self.start).as_secs() / 60,
+                cpu: Some(CpuUse {
+                    used_s: used / 1_000_000,
+                    limit_s: limit,
+                    runs: l.cpu_runs,
+                }),
+            });
         }
         if since(self.active_at) >= secs(l.stall_s) {
             return stop(Rule::Stall, since(self.active_at));
@@ -247,15 +281,50 @@ pub fn verdict_text(s: &Stop) -> String {
 
 /// The line appended to the job's log on a stop.
 pub fn log_line(s: &Stop) -> String {
-    match s.rule {
-        Rule::Thrash => format!(
+    match (s.rule, s.cpu) {
+        (Rule::Thrash, _) => format!(
             "=== stopped as thrash ({} min): not a test result",
             s.minutes
         ),
-        r => format!(
+        (Rule::Cpu, Some(c)) => format!(
+            "=== stopped as stuck (cpu, {} min): {}: not a test result",
+            s.minutes,
+            cpu_words(&c)
+        ),
+        (r, _) => format!(
             "=== stopped as stuck ({}, {} min): not a test result",
             r.name(),
             s.minutes
+        ),
+    }
+}
+
+/// A CPU stop in words: the use since the last row, the limit, and the runs it came from.
+fn cpu_words(c: &CpuUse) -> String {
+    format!(
+        "{} CPU s since its last row, over its limit {} CPU s from {} runs of its history",
+        c.used_s, c.limit_s, c.runs
+    )
+}
+
+/// The first line of the stuck report: what the rule saw.
+fn headline(stop: &Stop) -> String {
+    match (stop.rule, stop.cpu) {
+        (Rule::Cpu, Some(c)) => format!("{}: {}\n", verdict_text(stop), cpu_words(&c)),
+        (Rule::Wall, _) => format!(
+            "{}: past its wall of {} min\n",
+            verdict_text(stop),
+            stop.minutes
+        ),
+        (Rule::Thrash, _) => format!(
+            "{}: at its memory cap and reclaiming for {} min\n",
+            verdict_text(stop),
+            stop.minutes
+        ),
+        _ => format!(
+            "{}: no progress for {} min\n",
+            verdict_text(stop),
+            stop.minutes
         ),
     }
 }
@@ -296,7 +365,7 @@ pub fn read(
     // no cgroups to read without the probe (Android): every slice is one that can't be read
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let stat = slice.map(|p| {
-        CgroupStat::read(b, p).map(|s| (s.cpu_usec, s.io_bytes, s.current, s.limit, s.max_events))
+        CgroupStat::read(b, p).map(|s| (s.cpu_usec, s.io.sum(), s.current, s.limit, s.max_events))
     });
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let stat: Option<io::Result<(u64, u64, u64, u64, u64)>> =
@@ -403,11 +472,7 @@ pub fn stuck_report(
     slice: Option<&Path>,
     log: &Path,
 ) -> io::Result<()> {
-    let mut t = format!(
-        "{}: no progress for {} min\n",
-        verdict_text(stop),
-        stop.minutes
-    );
+    let mut t = headline(stop);
     let (mut procs, mut containers) = (vec![], vec![]);
     if let Some(s) = slice {
         walk(b2, s, &mut procs, &mut containers);
@@ -600,7 +665,8 @@ mod tests {
                 21,
                 Stop {
                     rule: Rule::Stall,
-                    minutes: 20
+                    minutes: 20,
+                    cpu: None,
                 }
             ))
         );
@@ -640,7 +706,8 @@ mod tests {
         assert_eq!(
             verdict_text(&Stop {
                 rule: Rule::Stall,
-                minutes: 20
+                minutes: 20,
+                cpu: None,
             }),
             forseti::classify::infra::STUCK_STALL
         );
@@ -661,7 +728,8 @@ mod tests {
                 45,
                 Stop {
                     rule: Rule::Silent,
-                    minutes: 45
+                    minutes: 45,
+                    cpu: None,
                 }
             ))
         );
@@ -684,7 +752,8 @@ mod tests {
                 20,
                 Stop {
                     rule: Rule::Stall,
-                    minutes: 20
+                    minutes: 20,
+                    cpu: None,
                 }
             ))
         );
@@ -728,7 +797,8 @@ mod tests {
                 120,
                 Stop {
                     rule: Rule::Wall,
-                    minutes: 120
+                    minutes: 120,
+                    cpu: None,
                 }
             ))
         );
@@ -756,7 +826,8 @@ mod tests {
                 45,
                 Stop {
                     rule: Rule::Silent,
-                    minutes: 45
+                    minutes: 45,
+                    cpu: None,
                 }
             ))
         );
@@ -770,7 +841,8 @@ mod tests {
                 30,
                 Stop {
                     rule: Rule::Stall,
-                    minutes: 20
+                    minutes: 20,
+                    cpu: None,
                 }
             ))
         );
@@ -807,13 +879,18 @@ mod tests {
             ..GuardLimits::defaults(3600)
         };
         let run_with = |cpu_per_minute: u64, minutes: u64| {
-            let mut t = Tracker::new(Reading::default());
+            // past its first row at the start, so the rule is armed
+            let mut t = Tracker::new(Reading {
+                rows: 1,
+                ..Reading::default()
+            });
             for m in 1..=minutes {
                 let r = Reading {
                     at: Duration::from_secs(m * 60),
                     // output every minute: the stall and silent rules stay out of it
                     log_bytes: m,
                     cpu_usec: m * cpu_per_minute,
+                    rows: 1,
                     ..Reading::default()
                 };
                 if let Some(s) = t.see(r, &l) {
@@ -831,10 +908,95 @@ mod tests {
         assert_eq!(
             verdict_text(&Stop {
                 rule: Rule::Cpu,
-                minutes: 5
+                minutes: 5,
+                cpu: None,
             }),
             "stuck (cpu)"
         );
+    }
+
+    /// [D] pure (gates c51-all2 and c51-all3: a conformance shard that passed a row every few seconds was stopped as
+    /// `stuck (cpu)` at 3 min, its hubs' CPU over a history limit): a job whose report passes rows makes progress, so
+    /// the CPU budget counts from its last row; a job that passes no more rows and spins is still stopped, with its use,
+    /// its limit and the runs the limit came from in the stop.
+    #[test]
+    fn a_job_that_passes_rows_spends_its_cpu_budget_per_row() {
+        let l = GuardLimits {
+            cpu_s: Some(100),
+            cpu_runs: 12,
+            ..GuardLimits::defaults(3600)
+        };
+        let mut t = Tracker::new(Reading::default());
+        let at = |m: u64, rows: u64| Reading {
+            at: Duration::from_secs(m * 60),
+            log_bytes: m,
+            // a whole core and a half: 90 CPU seconds a minute
+            cpu_usec: m * MINUTE_USEC * 3 / 2,
+            rows,
+            ..Reading::default()
+        };
+        // a row each minute: 10 minutes, 900 CPU seconds, never 100 since a row
+        for m in 1..=10 {
+            assert_eq!(t.see(at(m, m), &l), None, "minute {m}: a row passed");
+        }
+        // no row in minute 11: 90 since the last; in minute 12: 180, over 100
+        assert_eq!(t.see(at(11, 10), &l), None);
+        let s = t
+            .see(at(12, 10), &l)
+            .expect("a spinner with no row is stopped");
+        assert_eq!(s.rule, Rule::Cpu);
+        assert_eq!(
+            s.cpu,
+            Some(CpuUse {
+                used_s: 180,
+                limit_s: 100,
+                runs: 12
+            })
+        );
+        let line = log_line(&s);
+        assert!(
+            line.contains("180 CPU s since its last row")
+                && line.contains("its limit 100 CPU s")
+                && line.contains("12 runs"),
+            "{line}"
+        );
+    }
+
+    /// [D] pure (gate c52-sm, 2026-12-22: three conformance shards stopped as stuck (cpu) before their first row, their
+    /// cargo build colder than its history): the stretch before a job's first row (its build) is no work comparable
+    /// across runs, so the CPU rule is armed only from the first row; before it the stall and silent rules guard the
+    /// build. From the first row the budget counts per row, as before.
+    #[test]
+    fn the_cpu_rule_is_armed_only_from_the_first_row() {
+        let l = GuardLimits {
+            cpu_s: Some(100),
+            cpu_runs: 12,
+            ..GuardLimits::defaults(3600)
+        };
+        let mut t = Tracker::new(Reading::default());
+        let at = |m: u64, rows: u64| Reading {
+            at: Duration::from_secs(m * 60),
+            log_bytes: m,
+            cpu_usec: m * MINUTE_USEC * 3 / 2,
+            rows,
+            ..Reading::default()
+        };
+        // the build: 10 minutes at a core and a half (900 CPU s), new lines each minute, no row
+        for m in 1..=10 {
+            assert_eq!(
+                t.see(at(m, 0), &l),
+                None,
+                "minute {m}: the build, before any row"
+            );
+        }
+        // the first row: the budget counts from it
+        assert_eq!(t.see(at(11, 1), &l), None);
+        assert_eq!(t.see(at(12, 1), &l), None, "90 CPU s since the row");
+        let s = t
+            .see(at(13, 1), &l)
+            .expect("a spinner after its first row is stopped");
+        assert_eq!(s.rule, Rule::Cpu);
+        assert_eq!(s.cpu.map(|c| c.used_s), Some(180));
     }
 
     /// [D] With history the wall is three p95s, at most the pack's maximum; without, the pack's.
@@ -955,6 +1117,7 @@ mod tests {
             let stop = Stop {
                 rule: Rule::Stall,
                 minutes: 20,
+                cpu: None,
             };
             stuck_report(b, d.path(), &stop, Some(&slice), &log).unwrap();
             let t = eitri::read_string(
@@ -1007,7 +1170,8 @@ mod tests {
                 5,
                 Stop {
                     rule: Rule::Thrash,
-                    minutes: 5
+                    minutes: 5,
+                    cpu: None,
                 }
             ))
         );
@@ -1071,6 +1235,7 @@ mod tests {
         let s = Stop {
             rule: Rule::Thrash,
             minutes: 5,
+            cpu: None,
         };
         assert_eq!(verdict_text(&s), "thrash");
         assert_eq!(
@@ -1084,7 +1249,11 @@ mod tests {
         };
         assert_eq!(classify(&ev), Verdict::Infra("thrash".into()));
         for rule in [Rule::Stall, Rule::Silent, Rule::Wall] {
-            let s = Stop { rule, minutes: 20 };
+            let s = Stop {
+                rule,
+                minutes: 20,
+                cpu: None,
+            };
             let ev = ExitEvidence {
                 kill_reason: Some(format!("infra: {}", verdict_text(&s))),
                 exit_code: Some(137),
@@ -1099,6 +1268,7 @@ mod tests {
         let s = Stop {
             rule: Rule::Stall,
             minutes: 20,
+            cpu: None,
         };
         assert_eq!(verdict_text(&s), "stuck (stall)");
         assert_eq!(

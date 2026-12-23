@@ -305,6 +305,9 @@ pub struct Derived {
     /// runner ([`crate::history::cpu_limit_s`]); none: no limit but the pack's wall time box.
     #[serde(default)]
     pub cpu_s: Option<u64>,
+    /// How many runs of the history `cpu_s` came from ([`crate::history::CpuLimit::runs`]), for a stop's words.
+    #[serde(default)]
+    pub cpu_runs: u32,
     /// The job writes the disk hard (a build, a cold test build): only such jobs wait on a network filesystem or a btrfs
     /// disk with little unallocated ([`crate::admit::machine_checks`]). The pack declares it.
     #[serde(default)]
@@ -399,6 +402,10 @@ pub struct Derived {
     /// gate's are the base pack's. Empty: the job has no network.
     #[serde(default)]
     pub hosts: Vec<String>,
+    /// A fetch's network lines: the plain substrings of its preset's `[fetch] net-errors` that a line of a failed
+    /// step's output holds when the network failed it ([`crate::classify::fetch_network`]). Empty for every other job.
+    #[serde(default)]
+    pub net_errors: Vec<String>,
     /// A networked entry's identity: the full SHA-256 (64 hex digits) over its command or steps, `env`, toolchain and
     /// hosts. Empty for an entry with no hosts.
     #[serde(default)]
@@ -446,6 +453,20 @@ impl JobSpec {
     /// Whether the job is marked heavy.
     pub fn heavy(&self) -> bool {
         self.weight == Weight::Heavy
+    }
+
+    /// The digest (`sha256:…`) of the image that the job's own container runs in, as the job's key names it: its
+    /// toolchain's. The hub sends this image and the runner starts no other, so a pass is of the image its key names.
+    /// None: the job names no toolchain, its image is an image artifact (run by its image ID and label), or no container
+    /// of its own runs it (a `host` stage, an image build).
+    pub fn image_digest(&self) -> Option<&str> {
+        let d = &self.derived;
+        let no_container = d.host || d.build.as_ref().is_some_and(|b| b.kind == "image");
+        let by_id = self
+            .artifacts
+            .iter()
+            .any(|u| u.kind == "image" && matches!(u.use_.as_str(), "image" | "toolchain"));
+        d.toolchain.as_deref().filter(|_| !no_container && !by_id)
     }
 }
 
@@ -503,37 +524,6 @@ impl Expected {
     }
 }
 
-/// Pressure (PSI `avg10`, in percent): system memory and CPU `some`, IO `full`, and the user's apps' memory `some`
-/// where the machine has them apart.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Psi {
-    pub mem_some10: f64,
-    pub cpu_some10: f64,
-    pub io_full10: f64,
-    pub app_mem_some10: Option<f64>,
-}
-
-impl Psi {
-    /// The reading a [`WaitReason::Pressure`] names by WHAT (`memory`, `app memory`, `cpu`, `io`); none: the machine did
-    /// not give it, or WHAT is no figure of it.
-    pub fn figure(&self, what: &str) -> Option<f64> {
-        match what {
-            "memory" => Some(self.mem_some10),
-            "app memory" => self.app_mem_some10,
-            "cpu" => Some(self.cpu_some10),
-            "io" => Some(self.io_full10),
-            _ => None,
-        }
-    }
-
-    /// Whether a refusal for the figure WHAT over LIMIT still stands on this reading: the figure is read and not under the
-    /// limit. A figure the machine does not give holds nothing: the one rule of the runner (which stops reading for it) and
-    /// the hub (which holds the job off the runner for it), so neither waits for a reading that never comes.
-    pub fn holds(&self, what: &str, limit: f64) -> bool {
-        self.figure(what).is_some_and(|v| v >= limit)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunningJob {
     pub id: JobId,
@@ -558,7 +548,6 @@ pub struct MachineState {
     pub boot_id: String,
     pub mem_total_mib: u64,
     pub mem_available_mib: u64,
-    pub psi: Psi,
     pub disk_free_gb: u64,
     pub disk_total_gb: u64,
     /// The running jobs' declared disk need they have not yet written, GB: admission counts it as taken
@@ -747,12 +736,16 @@ pub enum WaitReason {
         output: String,
     },
     /// A folder of the stage's output pool has a good layer closed and waits for its merge, and no other folder may be
-    /// taken or made: OUTPUT is the output's name.
+    /// taken or made: OUTPUT is the output's name. FOLDERS: the pool folders (their register ids) whose merge lets the
+    /// job start, the demand the hub sends back to the runner's settle scheduler (`demand` frame).
     MergeWaiting {
         output: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        folders: Vec<String>,
     },
     /// The runner could not read its output pool's record for the output OUTPUT (an I/O fault): it cannot tell whether a
     /// folder is free, so it says so and takes nothing, never "free". Ends at the runner's next state or a job's end there.
+    /// No runner gives this reason now (such a job gets a private folder): only old records have it.
     OutputsUnreadable {
         output: String,
     },
@@ -828,17 +821,22 @@ pub enum Way {
 /// Why no machine (or one machine, in a refusal) can make an input present (artifact placement spec §8).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Unreach {
-    /// A build needs FEATURE, which MACHINES lack for the project; COMMAND grants it.
+    /// A build needs FEATURE, which MACHINES lack for the project; COMMAND grants it. LOST: the allow-list that may have
+    /// granted it cannot be read, in words.
     NoGrant {
         feature: String,
         machines: Vec<String>,
         command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lost: Option<String>,
     },
-    /// The project's CLASS allow-list lacks VALUE; COMMAND adds it.
+    /// The project's CLASS allow-list lacks VALUE; COMMAND adds it. LOST: the list cannot be read, in words.
     NoAllow {
         class: String,
         value: String,
         command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lost: Option<String>,
     },
     /// MACHINE's trust (TRUST) may not hold it.
     TrustForbids { machine: String, trust: String },
@@ -923,8 +921,9 @@ impl Limits {
     ///
     /// - `dedicated`: floor 2 GiB, no user reserve;
     /// - `shared`: floor 1.5 GiB, the user's 4 GiB and 4 threads (taken by the controller only while the user is
-    ///   present), no jobs on battery.
+    ///   present).
     ///
+    /// Both take jobs on battery: the pause is the user's choice ([`Limits::with_battery_ok`]).
     /// Both count every core, take §4.8's stop floor ([`DEFAULT_STOP_FLOOR_GB`]) and every job.
     /// `mem_total_mib` isn't read by these values.
     pub fn for_role(role: MachineRole, _mem_total_mib: u64, cores: u32) -> Limits {
@@ -950,7 +949,7 @@ impl Limits {
                 io_full_pct: None,
                 disk_stop_gb: DEFAULT_STOP_FLOOR_GB,
                 light_only: false,
-                no_jobs_on_battery: true,
+                no_jobs_on_battery: false,
                 heavy_until: None,
             },
         }
@@ -966,8 +965,8 @@ impl Limits {
         }
     }
 
-    /// `battery_ok` (the runner's setting): jobs may start on battery. The product default stays "pause"; a run that
-    /// starts on battery is flagged ([`crate::admit::on_battery_run`]).
+    /// `battery_ok` (the runner's setting): jobs may start on battery, the product default; a run that starts on battery
+    /// is flagged ([`crate::admit::on_battery_run`]). False is the user's pause.
     pub fn with_battery_ok(self, ok: bool) -> Limits {
         Limits {
             no_jobs_on_battery: !ok,
@@ -1048,7 +1047,7 @@ mod tests {
         assert_eq!(w.reserve_user_mib, 4096);
         assert_eq!(w.reserve_user_threads, 4);
         assert_eq!(w.cores_usable, 16);
-        assert!(w.no_jobs_on_battery);
+        assert!(!w.no_jobs_on_battery, "nothing waits on battery by default");
     }
 
     /// [D] The reserve for the user can be set, to no less than 1024 MiB (or 0).
@@ -1100,6 +1099,51 @@ mod tests {
         assert_eq!(Priority::from_number(4).number(), 4);
     }
 
+    // [D] pure: the one rule that the hub sends an image by and the runner refuses one by: a stage's and a build's is the
+    // digest of the key; an image artifact, a `host` stage, an image build and a job with no toolchain have none
+    #[test]
+    fn the_image_of_a_job_is_its_toolchains_digest() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let mut stage = crate::testkit::spec("s");
+        stage.derived.toolchain = Some(digest.clone());
+        let build = |kind: &str| {
+            let mut s = stage.clone();
+            s.derived.build = Some(crate::artifact::ArtifactBuild {
+                kind: kind.into(),
+                key: crate::artifact::ArtifactKey("k".into()),
+                name: "n".into(),
+                steps: vec![],
+                keep: None,
+                image: None,
+            });
+            s
+        };
+        assert_eq!(stage.image_digest(), Some(digest.as_str()));
+        assert_eq!(build("command").image_digest(), Some(digest.as_str()));
+        assert_eq!(build("image").image_digest(), None);
+        let mut host = stage.clone();
+        host.derived.host = true;
+        assert_eq!(host.image_digest(), None);
+        let uses = |kind: &str, how: &str| {
+            let mut s = stage.clone();
+            s.artifacts = vec![ArtifactUse {
+                name: "a".into(),
+                kind: kind.into(),
+                use_: how.into(),
+                at: None,
+                key: crate::artifact::ArtifactKey("k".into()),
+                route: None,
+                build: None,
+            }]
+            .into();
+            s.image_digest().is_some()
+        };
+        assert!(!uses("image", "image") && !uses("image", "toolchain"));
+        assert!(uses("image", "ro") && uses("command", "ro"));
+        stage.derived.toolchain = None;
+        assert_eq!(stage.image_digest(), None);
+    }
+
     #[test]
     fn a_wait_reason_round_trips_through_json() {
         // [D] pure
@@ -1127,21 +1171,5 @@ mod tests {
             assert_eq!(serde_json::from_str::<WaitReason>(wire).unwrap(), r);
         }
         assert!(serde_json::from_str::<WaitReason>(r#""Occupied""#).is_err());
-    }
-
-    // [D] pure (C15 of the concurrency audit) A refusal for a pressure stands while its figure is read at or over the limit;
-    // a figure that is under it, or that the machine does not give, ends it: one rule for the runner and the hub.
-    #[test]
-    fn a_pressure_refusal_stands_only_on_a_figure_that_is_read_and_not_under_its_limit() {
-        let psi = Psi {
-            cpu_some10: 54.0,
-            io_full10: 2.0,
-            ..Default::default()
-        };
-        assert!(psi.holds("cpu", 40.0));
-        assert!(psi.holds("cpu", 54.0), "at the limit stands");
-        assert!(!psi.holds("io", 5.0), "under the limit");
-        assert!(!psi.holds("app memory", 1.0), "not given: ends the hold");
-        assert!(!psi.holds("swap", 1.0), "no such figure");
     }
 }

@@ -22,7 +22,7 @@ mod copies;
 pub mod follow_ups;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::coord::{self, Writer};
@@ -310,9 +310,9 @@ pub async fn put_parsed(
     let meta = TxMeta::new(actor, TxClass::System, "scan");
     // The list in force when the write runs, not the one read before the resolve: the one writer orders this write
     // after a revoke's excise, which a list read earlier would undo (call 8).
-    let now = g.deny.clone();
+    let shared = g.deny.clone();
     let written = write(&g.writer, meta, move |tx| {
-        let deny = now.read().unwrap_or_else(PoisonError::into_inner).clone();
+        let deny = shared.now();
         // the writer's thread is no runtime's: it takes its own token
         saman::entry(|b| parsed::put_with(b, tx, &deny, &mut projects, req))
             .map_err(|e| WriteError::Sql(e.to_string()))?
@@ -340,9 +340,9 @@ pub async fn record(
     let mut meta = coord::tx_meta(caller, "graph/record");
     meta.req = p.collected.as_ref().map(|k| k.to_string());
     // As in `put_parsed`: the list in force when the write runs.
-    let now = g.deny.clone();
+    let shared = g.deny.clone();
     let written = write(&g.writer, meta, move |tx| {
-        let deny = now.read().unwrap_or_else(PoisonError::into_inner).clone();
+        let deny = shared.now();
         // the writer's thread is no runtime's: it takes its own token
         saman::entry(|b| parsed::record(b, tx, &deny, &mut projects, p))
             .map_err(|e| WriteError::Sql(e.to_string()))?
@@ -2162,7 +2162,7 @@ async fn privacy(
             .await
             .map_err(|e| internal(e.to_string()))?,
     );
-    *g.deny.write().unwrap_or_else(|e| e.into_inner()) = Arc::clone(&new);
+    g.deny.set(Arc::clone(&new));
     let r = norn::privacy::apply(&g.writer, new)
         .await
         .map_err(|t| internal(format!("graph/privacy: {t}")))?;

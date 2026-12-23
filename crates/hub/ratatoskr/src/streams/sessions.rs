@@ -2,6 +2,9 @@
 //! (`agent_writer`, the same across its process epochs), its writes are takes of the stream of its task (or the branch's
 //! trunk) with the step's cause, and a session that has ended writes nothing.
 //!
+//! A session's write (`on_agent_write`) renames the file and records it in one call of the store, and a claim reads the
+//! disk in a call of its own: what a claim reads is always what the stream was told.
+//!
 //! A record of the port is a place in a stream's list: the number of events the list has after a take. `newest_caused`
 //! gives the place after the newest take of a session; `boundary` the length of the branch's trunk now.
 
@@ -9,7 +12,7 @@ use std::os::fd::AsFd;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use einherjar::history::{EditHistory, Flight, TreeHistory};
+use einherjar::history::{EditHistory, Flight, Landing, TreeHistory};
 use skra::TaskId;
 use spor::{Cause, TakeFrom};
 
@@ -204,8 +207,11 @@ impl TreeHistory for InTree {
         if plain_git {
             paths.extend(differing_from_head(b2, &self.root)?);
         }
+        // git lists the temporary file of a write that waits for its call of the store
         paths.retain(|p| {
-            !p.is_absolute() && p.components().all(|c| matches!(c, Component::Normal(_)))
+            !p.is_absolute()
+                && p.components().all(|c| matches!(c, Component::Normal(_)))
+                && !einherjar::pair::disk::is_temporary(p)
         });
         paths.sort();
         paths.dedup();
@@ -353,7 +359,7 @@ impl TreeHistory for InTree {
         bytes: &[u8],
         sid: &str,
         cause: Cause,
-        _now: f64,
+        landing: &Arc<Landing>,
     ) -> villa::Result<()> {
         self.live(sid)?;
         // a file that is not text is taken at the step's claim, as bytes
@@ -365,7 +371,9 @@ impl TreeHistory for InTree {
             sid: sid.to_owned(),
         };
         let task = task_of(&cause);
-        let root = self.root.clone();
+        let (root, landing) = (self.root.clone(), landing.clone());
+        // the rename and the record are one call of the store: a claim reads the disk in a call of its own, so it never
+        // sees the one without the other. Only the rename waits here; the bytes are on the disk already
         let done = self.svc.call_sync(b2, move |b, st| -> villa::Result<()> {
             let s = st.stream_for(b, task, &branch)?;
             // a file the stream does not have yet but the disk has: its text is the base the agent's write changes, so
@@ -383,6 +391,10 @@ impl TreeHistory for InTree {
                 }
             }
             let w = agent_writer(st, &who)?;
+            // a write that does not land has no record: the stream never says what the disk does not hold
+            if !landing.land(b) {
+                return Ok(());
+            }
             let evs = whole_text_events(b, st, s, w, task, &rel, Some(&text))?;
             if !evs.is_empty() {
                 st.take(b, s, &evs, &cause, TakeFrom::Tool)?;

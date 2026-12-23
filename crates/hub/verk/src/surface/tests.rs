@@ -265,6 +265,50 @@ fn the_surface_has_a_body_for_every_op() {
     }
 }
 
+/// Task 32: the manager's nine are listed to a bridge bound as a manager (with the setting on), and to no other outside
+/// bridge, at every tier; the others are refused with the one text that says who has them; a role change moves the list.
+#[test]
+fn only_a_manager_binding_is_served_the_managers_nine() {
+    use crate::MANAGER_TOOLS;
+    for tier in TIERS {
+        let worker = Caller::bound(tier, false);
+        let manager = worker.clone().with_manager(true);
+        let names = |c: &Caller| -> Vec<String> {
+            bodies_for(c).iter().map(|b| b.name().to_owned()).collect()
+        };
+        let (w, m) = (names(&worker), names(&manager));
+        for n in MANAGER_TOOLS {
+            assert!(
+                !w.iter().any(|x| x == n),
+                "{n} to a worker binding at {tier:?}"
+            );
+            assert!(
+                m.iter().any(|x| x == n),
+                "{n} not to a manager binding at {tier:?}"
+            );
+        }
+        assert_eq!(m.len(), w.len() + MANAGER_TOOLS.len(), "{tier:?}");
+        let e = Surface::of(&worker)
+            .refuse("agent_start", "")
+            .expect("a refusal");
+        assert_eq!(e.why, Why::ManagerOnly);
+        assert!(e.to_string().contains("agents.outside-manager"), "{e}");
+        assert_eq!(Surface::of(&manager).refuse("agent_start", ""), None);
+        assert_ne!(
+            Surface::of(&worker),
+            Surface::of(&manager),
+            "a role change moves the surface"
+        );
+    }
+    // an unbound bridge never has them
+    let unbound = Caller::unbound();
+    assert!(
+        !bodies_for(&unbound)
+            .iter()
+            .any(|b| MANAGER_TOOLS.contains(&b.name()))
+    );
+}
+
 /// The loaded set has one writer, and adding twice says it was there.
 #[test]
 fn loading_twice_is_idempotent() {

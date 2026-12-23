@@ -110,6 +110,15 @@ fn pass(cause: Cause, at: i64) -> Pass {
         head: Some("head".into()),
         at,
         mark: u64::MAX,
+        served: 0,
+    }
+}
+
+/// P with a ticket of now: its listing begins after every mark the store S has.
+async fn listed_now(s: &hrafn::CodeStore, p: &Pass) -> Pass {
+    Pass {
+        served: state::ticket(s).await.unwrap(),
+        ..p.clone()
     }
 }
 
@@ -119,7 +128,7 @@ async fn apply(fx: &Fx, tree: &Arc<Tree>, listed: &[Listed], p: &Pass) -> hrafn:
         Ok(listed.to_vec()),
         &tree.reader(),
         &[&fx.c, &fx.c2],
-        p,
+        &listed_now(&fx.s, p).await,
     )
     .await
     .unwrap()
@@ -407,7 +416,7 @@ fn f2_a_pass_cut_midway_leaves_whole_rows_and_resumes() {
             let before = snapshot(&fx.s).await;
             let read = tree.reader();
             let caches = [&fx.c];
-            let p2 = pass(Cause::Edit, T0 + 10);
+            let p2 = listed_now(&fx.s, &pass(Cause::Edit, T0 + 10)).await;
             // the pass is dropped at the block's end, as a kill ends it
             let done = {
                 let fut = state::apply(&fx.s, Ok(v2.clone()), &read, &caches, &p2);
@@ -530,7 +539,8 @@ fn due_waits_for_the_save_to_settle_and_git_for_its_lock() {
             state::index_state(&fx.s).await.unwrap(),
             IndexState::Due {
                 cause: Cause::Git,
-                at: T0 + 2000
+                at: T0 + 2000,
+                seq: 2,
             }
         );
     })
@@ -657,7 +667,8 @@ proptest::proptest! {
                         } else {
                             Err(io::Error::other("no listing"))
                         };
-                        let done = state::apply(&s, l, &tree.reader(), &[&cache], &pass(Cause::Edit, now)).await;
+                        let p = listed_now(&s, &pass(Cause::Edit, now)).await;
+                        let done = state::apply(&s, l, &tree.reader(), &[&cache], &p).await;
                         assert_eq!(done.is_ok(), lists, "a pass fails exactly when its listing does");
                     }
                     Ev::Restart => {
@@ -680,7 +691,8 @@ proptest::proptest! {
                 }
             }
             now += 1000;
-            state::apply(&s, Ok(listing(&version)), &tree.reader(), &[&cache], &pass(Cause::Edit, now))
+            let p = listed_now(&s, &pass(Cause::Edit, now)).await;
+            state::apply(&s, Ok(listing(&version)), &tree.reader(), &[&cache], &p)
                 .await
                 .unwrap();
             assert!(state::dirty(&s).await.unwrap().is_empty(), "the last pass serves every dirty row");

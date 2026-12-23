@@ -102,6 +102,9 @@ pub struct Candidate {
     pub speed: f64,
     /// The job's history rows (its key) from every machine.
     pub history: Vec<HistRow>,
+    /// The history counts of this machine (`jobs.sizing.history`) that its estimate reads the rows with.
+    #[serde(default)]
+    pub counts: crate::history::Counts,
     /// Set for a cloud machine: it counts only on the cloud's terms.
     pub cloud: Option<CloudTerms>,
 }
@@ -616,6 +619,7 @@ mod tests {
             wait_s: 0.0,
             speed: 1.0,
             history: vec![],
+            counts: Default::default(),
             cloud: None,
         }
     }
@@ -900,7 +904,7 @@ mod tests {
             verdict: crate::model::Verdict::Pass,
             disturbed: false,
             at: 1,
-            warm: true,
+            in_place: true,
             disk_gib: None,
             io_mib: 0,
             sz: Default::default(),

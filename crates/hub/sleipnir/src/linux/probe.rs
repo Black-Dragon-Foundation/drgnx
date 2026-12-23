@@ -4,8 +4,10 @@
 //! Every reader takes its roots from [`Probe`], so the tests point them at fixture trees; [`Probe::system`] is the
 //! real machine.
 
+use super::psi;
+pub use super::psi::{Pressure, PsiLine, parse as parse_pressure};
 use super::run;
-use forseti::{Limits, MachineRole, MachineState, Psi};
+use forseti::{Limits, MachineState};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -79,7 +81,7 @@ impl Probe {
         Ok(Probe {
             name: name.to_string(),
             proc_root: "/proc".into(),
-            sys_root: "/sys".into(),
+            sys_root: SYS.into(),
             manager: Path::new("/sys/fs/cgroup").join(manager),
             runtime_dir,
             folder: folder.to_path_buf(),
@@ -106,42 +108,30 @@ impl Probe {
         jobs: &[(String, String)],
     ) -> io::Result<PressureRead> {
         let mem = self.memory(b)?;
-        let total = |dir: &Path, file: &str, full: bool| -> u64 {
-            eitri::read_string(b, std::path::Path::new(&dir.join(file)), eitri::SMALL_FILE)
-                .ok()
-                .and_then(|t| parse_pressure(&t).ok())
-                .map_or(0, |p| {
-                    if full {
-                        p.full.map_or(0, |f| f.total)
-                    } else {
-                        p.some.total
-                    }
-                })
+        let total = |dir: &Path, kind: psi::Kind, full: bool| -> u64 {
+            psi::total(b, &psi::cgroup(dir, kind), full)
         };
-        let system = self.proc_root.join("pressure");
+        let system = |kind: psi::Kind, full: bool| -> u64 {
+            psi::total(b, &psi::system(&self.proc_root, kind), full)
+        };
         let work_dir = self.slice_dir(work);
         let user = |s: &str| self.manager.join(s);
         let (app, session) = (user("app.slice"), user("session.slice"));
+        let (mem_k, cpu_k) = (psi::Kind::Memory, psi::Kind::Cpu);
         let mut read = PressureRead {
             avail_mib: mem.available_mib,
             mem_total_mib: mem.total_mib,
             swap: self.swap(b).usable(),
             user_need_mib: self.user_session_need_mib(b),
-            mem_some_system_us: total(&system, "memory", false),
-            io_full_system_us: total(&system, "io", true),
-            mem_full_work_us: total(&work_dir, "memory.pressure", true),
-            cpu_some_work_us: total(&work_dir, "cpu.pressure", false),
-            mem_some_user_us: [
-                total(&app, "memory.pressure", false),
-                total(&session, "memory.pressure", false),
-            ],
-            cpu_some_user_us: [
-                total(&app, "cpu.pressure", false),
-                total(&session, "cpu.pressure", false),
-            ],
+            mem_some_system_us: system(mem_k, false),
+            io_full_system_us: system(psi::Kind::Io, true),
+            mem_full_work_us: total(&work_dir, mem_k, true),
+            cpu_some_work_us: total(&work_dir, cpu_k, false),
+            mem_some_user_us: [total(&app, mem_k, false), total(&session, mem_k, false)],
+            cpu_some_user_us: [total(&app, cpu_k, false), total(&session, cpu_k, false)],
             mem_some_system_slice_us: total(
                 &self.sys_root.join("fs/cgroup/system.slice"),
-                "memory.pressure",
+                mem_k,
                 false,
             ),
             work_cpus: eitri::read_string(
@@ -177,9 +167,9 @@ impl Probe {
             .unwrap_or_default()
     }
 
-    /// The machine at NOW, under LIMITS (which say whether the user's apps' pressure is read apart). What runs is the
-    /// scheduler's to fill in (`running`, `features`); another program's memory is only the lower
-    /// `MemAvailable`.
+    /// The machine at NOW, under LIMITS (its role). What runs is the scheduler's to fill in (`running`, `features`);
+    /// another program's memory is only the lower `MemAvailable`. No pressure: the pressure that decides is the look's
+    /// alone ([`Probe::pressure_read`], through `serve`'s one look; the module [`super::psi`]).
     pub fn machine(
         &self,
         b: &saman::Blocking,
@@ -189,17 +179,6 @@ impl Probe {
         let mem = self.memory(b)?;
         let disk = self.disk(b)?;
         let boot_id = self.boot_id(b)?;
-        let some = |what: &str| self.pressure(b, what).map(|p| p.some.avg10);
-        let psi = Psi {
-            mem_some10: some("memory")?,
-            cpu_some10: some("cpu")?,
-            io_full10: self.pressure(b, "io")?.full.map(|f| f.avg10).unwrap_or(0.0),
-            // the user's apps are read apart on a shared machine, where a person works
-            app_mem_some10: match limits.role {
-                MachineRole::Shared => self.app_pressure(b)?.map(|p| p.some.avg10),
-                MachineRole::Dedicated => None,
-            },
-        };
         let m = MachineState {
             name: self.name.clone(),
             role: limits.role,
@@ -207,7 +186,6 @@ impl Probe {
             boot_id,
             mem_total_mib: mem.total_mib,
             mem_available_mib: mem.available_mib,
-            psi,
             disk_free_gb: disk.free_gb,
             disk_total_gb: disk.size_gb,
             disk_unused_gib: 0,
@@ -232,12 +210,11 @@ impl Probe {
         if eitri::fs::present(b, self.folder.join(TEST_MACHINE)) {
             let mut m = MachineState {
                 name: String::new(),
-                role: MachineRole::Dedicated,
+                role: forseti::MachineRole::Dedicated,
                 now: 0,
                 boot_id: String::new(),
                 mem_total_mib: 0,
                 mem_available_mib: 0,
-                psi: Psi::default(),
                 disk_free_gb: d.free_gb,
                 disk_total_gb: d.size_gb,
                 disk_unused_gib: 0,
@@ -264,7 +241,6 @@ impl Probe {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Facts {
-            psi: Option<Psi>,
             disk_free_gb: Option<u64>,
             disk_total_gb: Option<u64>,
             mem_available_mib: Option<u64>,
@@ -282,7 +258,6 @@ impl Probe {
                 format!("{}: {e}", path.display()),
             )
         })?;
-        m.psi = f.psi.unwrap_or(m.psi);
         m.disk_free_gb = f.disk_free_gb.unwrap_or(m.disk_free_gb);
         m.disk_total_gb = f.disk_total_gb.unwrap_or(m.disk_total_gb);
         m.mem_available_mib = f.mem_available_mib.unwrap_or(m.mem_available_mib);
@@ -307,31 +282,6 @@ impl Probe {
             std::path::Path::new(&self.proc_root.join("meminfo")),
             eitri::SMALL_FILE,
         )?))
-    }
-
-    /// `/proc/pressure/WHAT` (`cpu`, `memory`, `io`).
-    pub fn pressure(&self, b: &saman::Blocking, what: &str) -> io::Result<Pressure> {
-        parse_pressure(&eitri::read_string(
-            b,
-            std::path::Path::new(&self.proc_root.join("pressure").join(what)),
-            eitri::SMALL_FILE,
-        )?)
-    }
-
-    /// The pressure of the user's own work: `app.slice` under the user manager (a shared machine's yardstick). None: this
-    /// host has no such slice (no user systemd, a container): there is no yardstick, which is no error.
-    pub fn app_pressure(&self, b: &saman::Blocking) -> io::Result<Option<Pressure>> {
-        match eitri::read_string(
-            b,
-            std::path::Path::new(&self.manager.join("app.slice/memory.pressure")),
-            eitri::SMALL_FILE,
-        )
-        .map_err(io::Error::from)
-        {
-            Ok(text) => parse_pressure(&text).map(Some),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
-        }
     }
 
     /// `/proc/sys/kernel/random/boot_id`.
@@ -464,7 +414,7 @@ impl Probe {
             battery: self.power(b).battery,
             swap_max_settable: self.swap_max_settable(b),
             net: super::netfacts::read(b, Path::new("/sys")),
-            share: crate::sync::share::probe(b, &self.folder),
+            share: crate::sync::share::probe(b, &self.folder).facts,
         }
     }
 
@@ -648,58 +598,6 @@ pub struct PressureRead {
     pub jobs: std::collections::BTreeMap<String, JobRead>,
 }
 
-/// One line of a pressure file.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct PsiLine {
-    pub avg10: f64,
-    pub avg60: f64,
-    pub avg300: f64,
-    /// Microseconds stalled, in all.
-    pub total: u64,
-}
-
-/// A pressure file (`/proc/pressure/*`, a cgroup's `*.pressure`): `some`, and `full` where the kernel has it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Pressure {
-    pub some: PsiLine,
-    pub full: Option<PsiLine>,
-}
-
-/// Reads the kernel's format: `some avg10=0.00 avg60=0.00 avg300=0.00 total=0`, then `full …`.
-pub fn parse_pressure(text: &str) -> io::Result<Pressure> {
-    let bad = || {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("not a pressure file: {text:?}"),
-        )
-    };
-    let line = |l: &str| -> Option<PsiLine> {
-        let mut p = PsiLine::default();
-        for kv in l.split_whitespace().skip(1) {
-            let (k, v) = kv.split_once('=')?;
-            match k {
-                "avg10" => p.avg10 = v.parse().ok()?,
-                "avg60" => p.avg60 = v.parse().ok()?,
-                "avg300" => p.avg300 = v.parse().ok()?,
-                "total" => p.total = v.parse().ok()?,
-                _ => {}
-            }
-        }
-        Some(p)
-    };
-    let mut out = Pressure::default();
-    let mut some = false;
-    for l in text.lines() {
-        if l.starts_with("some ") {
-            out.some = line(l).ok_or_else(bad)?;
-            some = true;
-        } else if l.starts_with("full ") {
-            out.full = Some(line(l).ok_or_else(bad)?);
-        }
-    }
-    if some { Ok(out) } else { Err(bad()) }
-}
-
 /// A kernel CPU list (`0-3,8,10-11`).
 pub fn parse_cpu_list(text: &str) -> io::Result<Vec<u32>> {
     let bad = || {
@@ -756,8 +654,8 @@ pub struct CgroupStat {
     pub limit: u64,
     /// `cpu.stat`'s `usage_usec`.
     pub cpu_usec: u64,
-    /// `io.stat`: bytes read and written, over every device.
-    pub io_bytes: u64,
+    /// `io.stat`: what it read and wrote on the disks ([`io_stat`]).
+    pub io: IoBytes,
     /// `memory.pressure`.
     pub memory_pressure: Pressure,
 }
@@ -797,11 +695,12 @@ impl CgroupStat {
             max_events: key(&events, "max"),
             limit: read("memory.max").map(|s| num(&s)).unwrap_or(0),
             cpu_usec: key(&read("cpu.stat").unwrap_or_default(), "usage_usec"),
-            io_bytes: io_bytes(&read("io.stat").unwrap_or_default()),
-            memory_pressure: read("memory.pressure")
-                .ok()
-                .and_then(|t| parse_pressure(&t).ok())
-                .unwrap_or_default(),
+            io: io_stat(
+                b,
+                &read("io.stat").unwrap_or_default(),
+                &mut Devices::of(Path::new(SYS)),
+            ),
+            memory_pressure: psi::read(b, &psi::cgroup(dir, psi::Kind::Memory)).unwrap_or_default(),
         })
     }
 
@@ -818,15 +717,98 @@ impl CgroupStat {
     }
 }
 
-/// `io.stat`'s `rbytes` and `wbytes` summed over its devices.
-fn io_bytes(text: &str) -> u64 {
-    text.split_whitespace()
-        .filter_map(|w| {
-            w.strip_prefix("rbytes=")
-                .or_else(|| w.strip_prefix("wbytes="))
-        })
-        .filter_map(|n| n.parse::<u64>().ok())
-        .sum()
+/// Where the kernel shows its devices.
+pub const SYS: &str = "/sys";
+
+/// Bytes read from the disks and written to them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IoBytes {
+    pub read: u64,
+    pub written: u64,
+}
+
+impl IoBytes {
+    pub fn sum(self) -> u64 {
+        self.read.saturating_add(self.written)
+    }
+
+    fn plus(self, o: IoBytes) -> IoBytes {
+        IoBytes {
+            read: self.read.saturating_add(o.read),
+            written: self.written.saturating_add(o.written),
+        }
+    }
+}
+
+/// Which block devices are virtual, as a `/sys` says. A reader of many cgroups shares one, and forgets it before its next
+/// round: a device's number can come back as another device's.
+pub struct Devices {
+    sys: PathBuf,
+    /// What `/sys` answered since the last [`Devices::forget`].
+    known: Vec<(String, bool)>,
+    /// The links read so far.
+    #[cfg(test)]
+    pub links: u64,
+}
+
+impl Devices {
+    pub fn of(sys: &Path) -> Devices {
+        Devices {
+            sys: sys.to_path_buf(),
+            known: Vec::new(),
+            #[cfg(test)]
+            links: 0,
+        }
+    }
+
+    /// The next question reads `/sys` again.
+    pub fn forget(&mut self) {
+        self.known.clear();
+    }
+
+    /// Whether DEVICE (`MAJ:MIN`) is virtual. One that `/sys` does not name is a real one.
+    fn is_virtual(&mut self, b: &saman::Blocking, device: &str) -> bool {
+        if let Some((_, is)) = self.known.iter().find(|(d, _)| d == device) {
+            return *is;
+        }
+        #[cfg(test)]
+        {
+            self.links += 1;
+        }
+        let is = eitri::fs::read_link(b, self.sys.join("dev/block").join(device))
+            .is_ok_and(|to| to.components().any(|c| c.as_os_str() == "virtual"));
+        self.known.push((device.to_string(), is));
+        is
+    }
+}
+
+/// What a cgroup read and wrote on the disks, from the TEXT of its `io.stat`, with DEVICES. The one reader of that file.
+///
+/// The kernel counts a byte at each device of a stack (an encrypted disk: at the mapper and at the disk under it), and
+/// compressed swap in memory is a device too. So a virtual device (`/sys/dev/block/MAJ:MIN` leads to `devices/virtual`)
+/// counts nothing beside a real one. A cgroup with virtual devices only (a multipath head hides its paths) counts the
+/// one that moved the most.
+pub fn io_stat(b: &saman::Blocking, text: &str, devices: &mut Devices) -> IoBytes {
+    let mut real: Option<IoBytes> = None;
+    let mut busiest = IoBytes::default();
+    for line in text.lines() {
+        let n = |k: &str| {
+            line.split(' ')
+                .find_map(|w| w.strip_prefix(k)?.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        let one = IoBytes {
+            read: n("rbytes="),
+            written: n("wbytes="),
+        };
+        let device = line.split(' ').next().unwrap_or_default();
+        if !devices.is_virtual(b, device) {
+            real = Some(real.unwrap_or_default().plus(one));
+        } else if one.sum() > busiest.sum() {
+            busiest = one;
+        }
+    }
+    real.unwrap_or(busiest)
 }
 
 /// The window of every PSI trigger, µs. The kernel accepts a trigger from an unprivileged user only when its window is
@@ -957,7 +939,8 @@ pub struct Power {
 }
 
 /// The power supplies under SYS_ROOT (`/sys`): whether one is a battery, and whether the machine is on mains power
-/// (true with no supply at all, as a desktop is).
+/// (true with no supply at all, as a desktop is). A supply whose `scope` is `Device` powers a device, not the machine (a
+/// wireless mouse's battery): it counts as neither.
 pub fn power_at(b: &saman::Blocking, sys_root: &std::path::Path) -> Power {
     let mut p = Power {
         battery: false,
@@ -977,6 +960,9 @@ pub fn power_at(b: &saman::Blocking, sys_root: &std::path::Path) -> Power {
             )
             .map(|s| s.trim().to_string())
         };
+        if read("scope").is_ok_and(|s| s == "Device") {
+            continue;
+        }
         match read("type").as_deref() {
             Ok("Battery") => p.battery = true,
             Ok("Mains") | Ok("USB") => mains_online |= read("online").is_ok_and(|s| s == "1"),
@@ -1263,6 +1249,9 @@ pub fn judge(o: &Observed) -> Result<Facts, Vec<Missing>> {
         net: f.net.clone(),
         share: f.share,
         key_facts: o.key_facts.clone(),
+        // set by `probe`, which runs the bundle's `drgnx-view`
+        view: false,
+        view_digest: String::new(),
     })
 }
 
@@ -1335,7 +1324,7 @@ pub fn contract(b: &saman::Blocking, probe: &Probe, podman: &Path) -> Result<Fac
     )
     .is_ok_and(|s| s == "yes");
     let cpuset_by_systemd = systemd_user.is_ok() && probe.cpuset_by_systemd(b).unwrap_or(false);
-    judge(&Observed {
+    let facts = judge(&Observed {
         uid: rustix::process::getuid().as_raw(),
         systemd_user,
         podman_info,
@@ -1346,13 +1335,25 @@ pub fn contract(b: &saman::Blocking, probe: &Probe, podman: &Path) -> Result<Fac
         selinux: super::confined::context(b),
         late,
         key_facts: key_facts(b),
+    });
+    // whether this host makes a per-unit view: the `drgnx-view` of the bundle (next to this program) runs `--probe`
+    let bundle = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    facts.map(|mut f| {
+        if let Some(dir) = bundle {
+            (f.view, f.view_digest) = crate::view::host_probe(b, &dir);
+        }
+        f
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use forseti::MachineRole;
 
+    mod io_stat;
     mod need;
     mod rk;
     mod trigger;
@@ -1600,7 +1601,7 @@ mod tests {
             ("cpu.stat", "usage_usec 2500000\nuser_usec 2000000\n"),
             (
                 "io.stat",
-                "8:0 rbytes=1000 wbytes=24 rios=1 wios=1 dbytes=7 dios=1\n259:0 rbytes=100 wbytes=900 rios=2 wios=3 dbytes=0 dios=0\n",
+                "8:0 rbytes=1000 wbytes=24 rios=1 wios=1 dbytes=7 dios=1\n8:16 rbytes=100 wbytes=900 rios=2 wios=3 dbytes=0 dios=0\n",
             ),
             (
                 "memory.pressure",
@@ -1624,8 +1625,8 @@ mod tests {
         );
         assert_eq!(s.need_mib(), 2);
         assert_eq!(s.memory_pressure.full.unwrap().avg10, 60.0);
-        // io.stat: read and written bytes over every device (discards are no progress)
-        assert_eq!(s.io_bytes, 2024);
+        // io.stat: read and written bytes of both disks (discards are no progress)
+        assert_eq!((s.io.read, s.io.written), (1100, 924));
 
         let probe = |sys: &Path| Probe {
             name: "m".into(),
@@ -1684,9 +1685,9 @@ mod tests {
             }
         );
 
-        // the machine state: memory, pressure (the user's apps' only when the limits read them), boot
+        // the machine state: memory, boot, power; no pressure (the look's alone): a host with no pressure files still
+        // gives its machine
         let pr = d.path().join("proc");
-        eitri::fs::create_dir_all(b, pr.join("pressure")).unwrap();
         eitri::fs::create_dir_all(b, pr.join("sys/kernel/random")).unwrap();
         eitri::replace_file(b,
             std::path::Path::new(&pr.join("meminfo")),
@@ -1698,49 +1699,93 @@ mod tests {
             "b1\n".as_bytes(),
         )
         .unwrap();
-        for (f, s) in [("memory", "3.00"), ("cpu", "12.50"), ("io", "1.00")] {
-            eitri::replace_file(b, std::path::Path::new(&pr.join("pressure").join(f)), format!("some avg10={s} avg60=0.00 avg300=0.00 total=1\nfull avg10=0.50 avg60=0.00 avg300=0.00 total=1\n").as_bytes())
-            .unwrap();
-        }
-        eitri::fs::create_dir_all(b, d.path().join("mgr/app.slice")).unwrap();
-        eitri::replace_file(b,
-            std::path::Path::new(&d.path().join("mgr/app.slice/memory.pressure")),
-            "some avg10=7.00 avg60=0 avg300=0 total=0\n".as_bytes(),
-        )
-        .unwrap();
         let p = probe(&laptop);
-        let m = p
-            .machine(b, 1000, &Limits::for_role(MachineRole::Dedicated, 8192, 4))
-            .unwrap();
-        assert_eq!(
-            (
-                m.mem_total_mib,
-                m.mem_available_mib,
-                m.boot_id.as_str(),
-                m.now,
-                m.on_ac
-            ),
-            (8192, 4096, "b1", 1000, true)
-        );
-        assert_eq!(
-            (
-                m.psi.mem_some10,
-                m.psi.cpu_some10,
-                m.psi.io_full10,
-                m.psi.app_mem_some10
-            ),
-            (3.0, 12.5, 0.5, None)
-        );
-        let m = p
-            .machine(b, 1000, &Limits::for_role(MachineRole::Shared, 8192, 4))
-            .unwrap();
-        assert_eq!(m.psi.app_mem_some10, Some(7.0));
-        assert!(m.running.is_empty());
+        for role in [MachineRole::Dedicated, MachineRole::Shared] {
+            let m = p.machine(b, 1000, &Limits::for_role(role, 8192, 4)).unwrap();
+            assert_eq!(
+                (
+                    m.mem_total_mib,
+                    m.mem_available_mib,
+                    m.boot_id.as_str(),
+                    m.now,
+                    m.on_ac
+                ),
+                (8192, 4096, "b1", 1000, true)
+            );
+            assert!(m.running.is_empty());
+        }
     }).unwrap();
     }
 
     // [D] pure (a fixture /dev and /sys): `kvm` for /dev/kvm, `gpu` for a render node of a real driver or NVIDIA's
     // control device with a card; a vgem or vkms node, NVIDIA's control device alone, or nothing gives none
+    /// The power that supplies give, each a name and its files in a stand-in `/sys`.
+    fn power_of(b: &saman::Blocking, supplies: &[(&str, &[(&str, &str)])]) -> Power {
+        let sys = tempfile::tempdir().unwrap();
+        for (name, files) in supplies {
+            let dir = sys.path().join("class/power_supply").join(name);
+            eitri::fs::create_dir_all(b, &dir).unwrap();
+            for (file, text) in *files {
+                eitri::fs::write(b, dir.join(file), format!("{text}\n")).unwrap();
+            }
+        }
+        power_at(b, sys.path())
+    }
+
+    /// The battery of a wireless mouse, as the desktop's kernel shows it (measured 2026-12-23).
+    const MOUSE: (&str, &[(&str, &str)]) = (
+        "hidpp_battery_0",
+        &[("type", "Battery"), ("scope", "Device"), ("online", "0")],
+    );
+
+    const MAINS_POWER: Power = Power {
+        battery: false,
+        on_ac: true,
+    };
+
+    const ON_BATTERY: Power = Power {
+        battery: true,
+        on_ac: false,
+    };
+
+    // [D] (the fleet's canary of 2026-12-23): the battery of a device is not the machine's, so a desktop with a wireless
+    // mouse is on mains power
+    #[test]
+    fn a_devices_battery_is_not_the_machines() {
+        saman::entry(|b| assert_eq!(power_of(b, &[MOUSE]), MAINS_POWER)).unwrap();
+    }
+
+    // [D]: nor is a device's supply the machine's mains: a laptop on battery stays so beside a mouse in its charger
+    #[test]
+    fn a_devices_supply_is_not_the_machines_mains() {
+        saman::entry(|b| {
+            let own: (&str, &[(&str, &str)]) =
+                ("BAT0", &[("type", "Battery"), ("scope", "System")]);
+            let charger: (&str, &[(&str, &str)]) = (
+                "mouse_charger",
+                &[("type", "USB"), ("scope", "Device"), ("online", "1")],
+            );
+            assert_eq!(power_of(b, &[MOUSE, own, charger]), ON_BATTERY);
+        })
+        .unwrap();
+    }
+
+    // [D]: a battery that says no scope, or `System`, is the machine's (most laptops have no `scope` file)
+    #[test]
+    fn a_battery_with_no_scope_is_the_machines() {
+        saman::entry(|b| {
+            assert_eq!(
+                power_of(b, &[MOUSE, ("BAT0", &[("type", "Battery")])]),
+                ON_BATTERY
+            );
+            assert_eq!(
+                power_of(b, &[("BAT0", &[("type", "Battery"), ("scope", "System")])]),
+                ON_BATTERY
+            );
+        })
+        .unwrap();
+    }
+
     /// [D] (perf-exclusive.sh) A user slice without the cpuset controller refuses an island with the reason and the
     /// fix; one with it is fine.
     #[test]

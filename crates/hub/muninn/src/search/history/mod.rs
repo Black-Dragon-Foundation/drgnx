@@ -352,14 +352,14 @@ impl History {
 
     async fn read<R: Send + 'static>(
         &self,
-        f: impl FnOnce(&urdr::Connection) -> rusqlite::Result<R> + Send + 'static,
+        f: impl FnOnce(&urdr::Connection) -> urdr::sql::Result<R> + Send + 'static,
     ) -> villa::Result<R> {
         self.handle.read(move |c| Ok(f(c)?)).await.map_err(db)
     }
 
     async fn write<R: Send + 'static>(
         &self,
-        f: impl FnOnce(&urdr::Connection) -> rusqlite::Result<R> + Send + 'static,
+        f: impl FnOnce(&urdr::Connection) -> urdr::sql::Result<R> + Send + 'static,
     ) -> villa::Result<R> {
         self.handle.write(move |c| Ok(f(c)?)).await.map_err(db)
     }
@@ -540,6 +540,30 @@ impl History {
                 &removed,
                 now_ms,
             )
+            .await
+            .map_err(io)
+    }
+
+    /// The paths it keeps hunks or definitions of.
+    pub(crate) async fn kept_paths(&self) -> villa::Result<Vec<String>> {
+        self.read(store::kept_paths).await
+    }
+
+    /// Of PATHS only the names stay (the deny-list names them now): their hunks and definitions go, in one transaction.
+    /// Their vectors go with [`History::forget`].
+    pub(crate) async fn names_only(&self, paths: Vec<String>) -> villa::Result<()> {
+        self.write(move |c| store::names_only(c, &paths)).await
+    }
+
+    /// The keys CACHE has the history as a holder of and that nothing of it has any more, forgotten with their vectors
+    /// ([`VectorCache::forget`]). How many vectors went.
+    pub(crate) async fn forget(&self, cache: &VectorCache) -> villa::Result<u32> {
+        let live = self.read(store::all_keys).await?;
+        let io = |e: hrafn::StoreError| villa::Error::io(format!("history: {e}"));
+        let held = cache.held(&self.holder, store::KIND).await.map_err(io)?;
+        let gone: Vec<[u8; 32]> = held.difference(&live).copied().collect();
+        cache
+            .forget(&self.holder, store::KIND, &gone)
             .await
             .map_err(io)
     }

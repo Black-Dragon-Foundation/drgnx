@@ -2,11 +2,11 @@
 //! writer, the tools over it, a caller whose folder is a project, and one task made at the start (the text `@T` in an
 //! input stands for its id).  Each input gets a fresh store, so a crash reproduces from its input alone.
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
 
 use mimir::{BoxFuture, Tool};
-use norn::deny::DenyList;
+use norn::deny::{DenyList, SharedDeny};
 use norn::identity::Identity;
 use norn::project::ProjectRef;
 use norn::store::CoordDb;
@@ -47,10 +47,7 @@ fn make(dir: &Path) -> World {
         let graph = GraphStore {
             writer: db.graph_writer().unwrap().clone(),
             pool: ReadPool::open(&file, 2),
-            deny: Arc::new(RwLock::new(Arc::new(DenyList::load(
-                &dir.join("home"),
-                &dir.join("config"),
-            )))),
+            deny: SharedDeny::new(DenyList::load(&dir.join("home"), &dir.join("config"))),
         };
         Arc::new(Coord::new(db, Arc::new(NoHub)).with_graph(graph))
     });

@@ -120,12 +120,6 @@ pub(super) fn committed(
         cost_s,
     }
 }
-/// How long a timer pass may spend sizing the register's items.
-const MEASURE_BUDGET: Duration = Duration::from_secs(5);
-
-/// How long a report may spend sizing the user's `disk.report-paths`.
-const FOREIGN_BUDGET: Duration = Duration::from_secs(5);
-
 /// What `serve` keeps of the disk between passes.
 pub(super) struct DiskState {
     /// The hub's last pins (`learned_at`: when they came).
@@ -146,11 +140,21 @@ pub(super) struct DiskState {
     /// The quota the last pass that planned it could not meet (none: met, or not planned yet): the `disk` report carries
     /// it, and the log tells it once per holder ([`Serve::quota_short`]).
     pub short: Option<fplan::Shortfall>,
+    /// The running pass's channel for the closed windows of the look (its pace's event, R3); none while no pass runs.
+    /// Set when a pass starts ([`Serve::guard_pass`]), dropped when it ends.
+    pub looks: Option<std::sync::mpsc::Sender<Option<f64>>>,
 }
 
 impl DiskState {
-    /// The state at `serve`'s start in ROOT: the pins the hub sent last, read back.
-    pub fn load(b: &saman::Blocking, root: &Path, now: Instant) -> DiskState {
+    /// The state at `serve`'s start in ROOT: the pins the hub sent last, read back. STEP hears each step and says whether
+    /// the start goes on: after a no, what is left is the next start's.
+    pub fn load(
+        b: &saman::Blocking,
+        root: &Path,
+        boot: &str,
+        now: Instant,
+        step: &mut dyn FnMut(&str) -> bool,
+    ) -> DiskState {
         let pins: Pins =
             eitri::read_string(b, std::path::Path::new(&root.join(PINS)), eitri::SMALL_FILE)
                 .ok()
@@ -162,24 +166,36 @@ impl DiskState {
             );
         }
         // what the last run left half done (a removal, an item being made) ends or goes back, read from the register
+        // the first check comes soon after the start: the policy's `disk.first-check` (the hub's last one, else the
+        // built-in value)
+        let mut first_check = Duration::from_secs(forseti::disk::policy::FIRST_CHECK_S);
         match Register::open(b, root) {
             Ok(mut reg) => {
-                let n = sg::restart(b, &mut reg);
+                if let Some(p) = reg.policy() {
+                    first_check = Duration::from_secs(p.first_check_s);
+                }
+                // a boot id other than the register's last is a reboot: the reboot rule runs in the same pass
+                let restarted = sg::restart_while(b, &mut reg, boot, step);
                 // an idle runner has no free-space timer: what the register holds for a folder that is not there (a moved
                 // or emptied runner folder) is read now, so the first pass never counts it
-                let gone = reg.forget_gone(b);
-                if !gone.is_empty() {
-                    annall::eline!(
-                        "sleipnir serve: {} register item(s) whose folders are gone dropped",
-                        gone.len()
-                    );
+                if restarted.is_some() && step("the disk register: the folders that are gone") {
+                    let gone = reg.forget_gone(b);
+                    if !gone.is_empty() {
+                        annall::eline!(
+                            "sleipnir serve: {} register item(s) whose folders are gone dropped",
+                            gone.len()
+                        );
+                    }
                 }
                 // an image of an artifact build that no entry names (a crash between its build and its owner) goes
-                let dropped = sg::sweep_unowned_images(b, &reg);
-                if dropped > 0 {
-                    annall::eline!("sleipnir serve: {dropped} image(s) no entry names removed");
+                if restarted.is_some() && step("the disk register: the images that no entry names")
+                {
+                    let dropped = sg::sweep_unowned_images(b, &reg, step);
+                    if dropped > 0 {
+                        annall::eline!("sleipnir serve: {dropped} image(s) no entry names removed");
+                    }
                 }
-                if n > 0 {
+                if let Some(n) = restarted.filter(|n| *n > 0) {
                     annall::eline!(
                         "sleipnir serve: the disk register: {n} item(s) finished after a restart"
                     );
@@ -192,35 +208,13 @@ impl DiskState {
             last_pass: now,
             pass: fpass::PassState::Idle,
             pending: vec![],
-            // the first check comes soon after the start
-            next_check: Some(FIRST_CHECK),
+            next_check: Some(first_check),
             last_free: None,
             copies: super::copies::Copies::default(),
             short: None,
+            looks: None,
         }
     }
-}
-
-/// The first free-space check after `serve`'s start.
-const FIRST_CHECK: Duration = Duration::from_secs(60);
-
-/// IO pressure now, `full avg10` percent, from `/proc/pressure/io` (0 where it can't be read).
-fn io_full10_now(b: &saman::Blocking) -> f64 {
-    eitri::read_string(
-        b,
-        std::path::Path::new("/proc/pressure/io"),
-        eitri::SMALL_FILE,
-    )
-    .ok()
-    .and_then(|t| {
-        t.lines()
-            .find(|l| l.starts_with("full"))?
-            .split_whitespace()
-            .find_map(|w| w.strip_prefix("avg10="))?
-            .parse()
-            .ok()
-    })
-    .unwrap_or(0.0)
 }
 
 /// Whether item ID is in use at its removal: LIVE (what runs here now) names it. A job folder's hold is read when the
@@ -289,8 +283,9 @@ fn plan_pins(b: &saman::Blocking, root: &Path, pins: &Pins, live: BTreeSet<Strin
 }
 
 /// The plan of the user's `reclaim` (spec §6.2): every item of ITEMS that the six steps may take now: not active, not
-/// pinned (by the hub or the user), not `Unknown`, and past the `min-age` of its kind or unused as long as its kind's
-/// `max-age`; the lowest value first, each with the step and rule that name it.
+/// pinned (by the hub or the user), not `Unknown`, and unused as long as its kind's `max-age` (a kind with no `max-age`
+/// never ages: none of its items is taken; the desktop, 2026-12-22: a reclaim past `min-age` alone planned 573 items, a
+/// fresh deps artifact among them); the lowest value first, each with the step and rule that name it.
 pub fn reclaim_plan(
     items: &[forseti::disk::value::Entry],
     pins: &PlanPins,
@@ -302,9 +297,11 @@ pub fn reclaim_plan(
         .iter()
         .filter(|e| {
             let k = policy.kind(e.item.kind);
+            let idle = now.saturating_sub(e.item.last_used);
             e.item.kind != ItemKind::Unknown
                 && k.style != forseti::disk::policy::Style::Never
-                && now.saturating_sub(e.item.last_used) >= k.min_age_s
+                && idle >= k.min_age_s
+                && k.max_age_s.is_some_and(|max| idle >= max)
                 && ![&pins.active, &pins.queued, &pins.newest, &pins.user]
                     .iter()
                     .any(|set| forseti::disk::names(set, &e.item.id))
@@ -594,7 +591,10 @@ impl Ctx {
         if self.platform.io_pressure_missing(b) {
             p.notices.push(forseti::disk::policy::Notice {
                 key: "disk.psi".into(),
-                text: "this machine has no IO pressure stall information (/proc/pressure/io is missing): the guard cannot tell when the disk is busy, so a removal never waits for a quiet disk".into(),
+                text: format!(
+                    "this machine has no IO pressure stall information (/proc/{} is missing): the guard cannot tell when the disk is busy, so a removal never waits for a quiet disk",
+                    crate::linux::psi::SYSTEM_IO
+                ),
             });
         }
         p
@@ -635,7 +635,8 @@ impl Ctx {
         let ours = forseti::disk::freed::ours(&items);
         // what other programs hold is read within a time budget and never planned
         let start = stund::now();
-        let out_of_time = || stund::now().saturating_sub(start) >= FOREIGN_BUDGET;
+        let budget = Duration::from_secs(policy.foreign_budget_s);
+        let out_of_time = || stund::now().saturating_sub(start) >= budget;
         // a pass that removes items adds no disk load of its own: podman's figures wait for the next report
         let mut foreign = probe_image_store
             .then(|| self.platform.podman_df(b))
@@ -709,8 +710,9 @@ impl Ctx {
         let (Ok(mut reg), Ok(df)) = (Register::open(b, root), self.platform.df(b, root)) else {
             return (None, 0);
         };
-        let measured = reg.measure(b, MEASURE_BUDGET);
-        let why = fpass::why_due(&reg.items(), &self.disk_policy_for(b, df.total), df, 0);
+        let policy = self.disk_policy_for(b, df.total);
+        let measured = reg.measure(b, Duration::from_secs(policy.measure_budget_s));
+        let why = fpass::why_due(&reg.items(), &policy, df, 0);
         (why, measured)
     }
 
@@ -836,6 +838,36 @@ struct GuardIn {
     events: Option<std::sync::mpsc::Sender<Event>>,
     /// The free-space check's clock started the pass, not an event: the quota is not enforced by it.
     clock: bool,
+    /// The IO full share of the last closed window of `serve`'s look (none: no pressure, or no window yet).
+    io: Option<f64>,
+    /// The next closed windows' IO full shares, while the pass runs ([`Serve::pace_looked`] sends them).
+    looks: std::sync::mpsc::Receiver<Option<f64>>,
+}
+
+/// The pace's look on a pass's thread (R3): WAIT none gives IO, the last window's share, at once; `Some(d)` waits for
+/// the next closed window on LOOKS, at most D. At D the pass asks `serve` for one more read on REREAD (a pressure that
+/// falls sends no event) and gives IO again. With LOOKS gone (`serve` ended) there is no pressure: the slice goes.
+fn pace_look(
+    b: &saman::Blocking,
+    io: &mut Option<f64>,
+    looks: &std::sync::mpsc::Receiver<Option<f64>>,
+    reread: Option<&std::sync::mpsc::Sender<Event>>,
+    wait: Option<Duration>,
+) -> Option<f64> {
+    let Some(d) = wait else {
+        return *io;
+    };
+    // timer: deadline — the pace's re-read time (one window, `pace-max` at most): a falling pressure sends no event
+    match saman::recv_timeout(b, looks, d) {
+        Ok(v) => *io = v,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            if reread.is_some_and(|tx| tx.send(Event::Pressure).is_err()) {
+                tracing::debug!("the disk guard's re-read came after serve ended");
+            }
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => *io = None,
+    }
+    *io
 }
 
 /// The step of the first removal of PLAN and the bytes its removals free ([`forseti::disk::freed::freed`]: the one bytes
@@ -879,10 +911,12 @@ impl Ctx {
                     rel.display()
                 );
             }
-            // the folders that vanished leave the register in `reconcile`; the sizes still unread are read now
-            reg.measure(b, MEASURE_BUDGET);
+            // the folders that vanished leave the register in `reconcile`; the sizes still unread are read now, within the
+            // policy's `disk.measure-budget` (the built-in policy's when `df` failed)
+            let policy = self.disk_policy_for(b, df.as_ref().map_or(0, |d| d.total));
+            reg.measure(b, Duration::from_secs(policy.measure_budget_s));
             if let Some(df) = df {
-                why = fpass::why_due(&reg.items(), &self.disk_policy_for(b, df.total), df, 0);
+                why = fpass::why_due(&reg.items(), &policy, df, 0);
             }
         }
         TimerRead { df, why }
@@ -898,6 +932,8 @@ impl Ctx {
             pins: hub_pins,
             events,
             clock,
+            mut io,
+            looks,
         } = g;
         let root = self.cfg.root.clone();
         let live = live_ids(b, &root, &hub_pins, held);
@@ -921,6 +957,10 @@ impl Ctx {
         let quota_planned = !clock && number.is_none();
         let planned = plan_pins(b, &root, &hub_pins, BTreeSet::new());
         let mut going: Vec<sg::Going> = vec![];
+        // the pace's look: the IO pressure of `serve`'s one look, never a pressure file read here (R3)
+        let reread = events.clone();
+        let mut look =
+            |wait: Option<Duration>| pace_look(b, &mut io, &looks, reread.as_ref(), wait);
         let done = match events {
             Some(tx) => {
                 // the loop learns what the pass frees before the first removal: an offer that waits names it
@@ -949,7 +989,7 @@ impl Ctx {
                     &mut sg::Means {
                         b,
                         df: &mut || sg::df(b, &root).map_err(statvfs_error),
-                        io_full10: &mut || io_full10_now(b),
+                        look: &mut look,
                         policy: &policy,
                         log: &mut log_outcome,
                     },
@@ -964,11 +1004,7 @@ impl Ctx {
                 &mut sg::Means {
                     b,
                     df: &mut || self.platform.df(b, &root).map_err(statvfs_error),
-                    io_full10: &mut || {
-                        self.platform
-                            .machine(b, epoch_s(), &self.limits)
-                            .map_or(0.0, |m| m.psi.io_full10)
-                    },
+                    look: &mut look,
                     policy: &policy,
                     log: &mut log_outcome,
                 },
@@ -1359,6 +1395,8 @@ impl<W: Write + 'static> Serve<W> {
             }
             return Next::Go;
         }
+        let (looks_tx, looks) = std::sync::mpsc::channel();
+        self.disk.looks = Some(looks_tx);
         let g = GuardIn {
             order,
             idle: self.live.is_empty(),
@@ -1366,6 +1404,8 @@ impl<W: Write + 'static> Serve<W> {
             pins: self.disk.pins.clone(),
             events: self.events.clone(),
             clock,
+            io: self.io_pct(),
+            looks,
         };
         let ctx = self.ctx();
         self.pass_step(fpass::Event::Start(why));
@@ -1438,6 +1478,20 @@ impl<W: Write + 'static> Serve<W> {
         self.disk.short = short;
     }
 
+    /// The look closed a window (FRESH): a running pass hears its IO full share, the event its pace waits for (R3).
+    pub(super) fn pace_looked(&mut self, fresh: bool) {
+        if !fresh {
+            return;
+        }
+        let io = self.io_pct();
+        if let Some(tx) = &self.disk.looks
+            && tx.send(io).is_err()
+        {
+            // the pass ended between its last wait and this window: its end drops the channel too
+            self.disk.looks = None;
+        }
+    }
+
     /// The running pass says what it frees (its first step, the bytes): the pass is `Freeing`.
     pub(super) fn freeing(&mut self, step: u8, bytes: u64) {
         self.pass_step(fpass::Event::Planned { step, bytes });
@@ -1445,6 +1499,7 @@ impl<W: Write + 'static> Serve<W> {
 
     /// No pass runs now: an order that waited runs next.
     fn guard_idle(&mut self) -> Next {
+        self.disk.looks = None;
         // a pass that planned nothing ends from `Planning`, one that failed from `Freeing` too; none runs after `guarded`
         match self.disk.pass {
             fpass::PassState::Planning { .. } => self.pass_step(fpass::Event::Nothing),
@@ -1462,6 +1517,7 @@ impl<W: Write + 'static> Serve<W> {
     /// A pass ended with DONE (for the hub's order NUMBER): the hub hears what went and what stayed, and the disk now;
     /// an order that waited runs next.
     pub(super) fn guarded(&mut self, number: Option<u64>, done: Vec<Evicted>) -> Next {
+        self.disk.looks = None;
         self.pass_step(fpass::Event::Ended);
         self.disk.last_pass = Instant::now();
         for e in done.iter().filter(|e| e.refused.is_none()) {
@@ -1941,13 +1997,61 @@ mod tests {
             queued: ["build:queued".to_string()].into(),
             ..Default::default()
         };
-        let plan = reclaim_plan(&items, &pins, &builtin(500 * GB), NOW);
+        let mut policy = builtin(500 * GB);
+        let cache = forseti::disk::policy::KindPolicy {
+            max_age_s: Some(7 * 86_400),
+            ..policy.kind(ItemKind::Cache)
+        };
+        policy.kinds.insert(ItemKind::Cache, cache);
+        let plan = reclaim_plan(&items, &pins, &policy, NOW);
         assert_eq!(
             plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
             ["cache:old"]
         );
         assert_eq!(plan[0].why, fplan::Why::Ordered("reclaim".into()));
         assert_eq!(plan[0].rule, "reclaim");
+    }
+
+    // [D] pure (the desktop, 2026-12-22: a `reclaim` with only `disk.kinds.output.max-age = 1m` removed 69 artifacts and
+    // 14 slots, every item not pinned) A `reclaim` takes only what is past its kind's `max-age`, as the guide says: an old
+    // output goes, a young one stays, and a kind with no `max-age` (an artifact here) is never taken, however old.
+    #[test]
+    fn a_reclaim_takes_only_what_is_past_its_kinds_max_age() {
+        const NOW: u64 = 100 * 86_400;
+        let entry = |id: &str, kind: ItemKind, age: u64| forseti::disk::value::Entry {
+            item: DiskItem {
+                last_used: NOW - age,
+                created: NOW - age,
+                bytes: GB,
+                ..item(id.into(), kind)
+            },
+            cost_s: None,
+            uses: 1.0,
+            decayed_at: NOW - age,
+        };
+        let items = vec![
+            entry("output:old", ItemKind::Output, 3600),
+            entry("output:young", ItemKind::Output, 30),
+            entry("artifact:old", ItemKind::Artifact, 30 * 86_400),
+        ];
+        let mut policy = builtin(500 * GB);
+        let output = forseti::disk::policy::KindPolicy {
+            max_age_s: Some(60),
+            min_age_s: 0,
+            ..policy.kind(ItemKind::Output)
+        };
+        policy.kinds.insert(ItemKind::Output, output);
+        let artifact = forseti::disk::policy::KindPolicy {
+            max_age_s: None,
+            min_age_s: 0,
+            ..policy.kind(ItemKind::Artifact)
+        };
+        policy.kinds.insert(ItemKind::Artifact, artifact);
+        let plan = reclaim_plan(&items, &PlanPins::default(), &policy, NOW);
+        assert_eq!(
+            plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["output:old"]
+        );
     }
 
     // [D] pure (spec §5.5): the wait text of a job that waits on the disk guard comes from the pass's plan: the step of
@@ -2035,6 +2139,8 @@ mod tests {
                 pins: Pins::default(),
                 events: Some(tx),
                 clock: false,
+                io: None,
+                looks: std::sync::mpsc::channel().1,
             };
             drop(s.ctx().guard(b, pass));
             let (step, bytes) = rx
@@ -2191,6 +2297,69 @@ mod tests {
     }
 
     const GB: u64 = 1_000_000_000;
+
+    // [D] tmpfs root (R4): the policy's first check sets the timer at the runner's start, its measure budget how many
+    // new items one look sizes (one at least), and its foreign budget how far a report reads the report paths
+    #[test]
+    fn the_free_space_timer_and_its_budgets_are_the_policys() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().join("root");
+            let user = d.path().join("user-folder");
+            eitri::fs::create_dir_all(b, &user).unwrap();
+            eitri::fs::write(b, user.join("f"), "x").unwrap();
+            let mut reg = Register::open(b, &root).unwrap();
+            let p = DiskPolicy {
+                first_check_s: 7,
+                measure_budget_s: 0,
+                foreign_budget_s: 0,
+                report_paths: vec![user.display().to_string()],
+                ..builtin(500 * GB)
+            };
+            reg.set_policy(b, &p).unwrap();
+            for n in ["a", "b"] {
+                let rel = format!("caches/{n}");
+                eitri::fs::create_dir_all(b, root.join(&rel)).unwrap();
+                reg.add(
+                    b,
+                    DiskItem {
+                        sizing: forseti::disk::freed::Sizing::Measuring,
+                        ..item(format!("cache:{n}"), ItemKind::Cache)
+                    },
+                    Path::new(&rel),
+                )
+                .unwrap();
+            }
+            drop(reg);
+            let cfg = crate::serve::Config {
+                root: root.clone(),
+                prefix: "t".into(),
+                hub_id: "hubA".into(),
+                name: "fake".into(),
+                watchdog: None,
+                allow: Default::default(),
+                io_pct: None,
+                island: None,
+                features: vec![],
+                exe: None,
+                light: false,
+            };
+            let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
+            let s = Serve::with_platform(b, cfg, std::io::sink(), Box::new(fake)).unwrap();
+            assert_eq!(s.disk.next_check, Some(Duration::from_secs(7)));
+            let (_, measured) = s.ctx().event_read(b);
+            assert_eq!(measured, 1, "a budget of 0 sizes one item, not both");
+            let read = s.ctx().disk_read(b, false, &BTreeMap::new()).unwrap();
+            assert!(
+                read.foreign
+                    .iter()
+                    .any(|f| f.what.ends_with("(not read to its end)")),
+                "{:?}",
+                read.foreign
+            );
+        })
+        .unwrap();
+    }
 
     fn builtin(total: u64) -> DiskPolicy {
         forseti::disk::policy::resolve(
@@ -2362,6 +2531,45 @@ mod tests {
         .unwrap();
     }
 
+    // [D] tmpfs root (the `git/` mirror kind rule, the manager 2026-12-22: 53 old fixture mirrors stood as `unknown` on
+    // the desktop): a `git/<lang>-<hash>` folder that no item names joins as a mirror, never `unknown`, last used at its
+    // own time; one that no job used within the mirror kind's max-age is freed by the pass with its reason, a used one
+    // stays
+    #[test]
+    fn a_stray_git_mirror_joins_as_a_mirror_and_goes_by_age() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            for n in ["py-1a2b", "rs-3c4d"] {
+                eitri::fs::create_dir_all(b, t.path().join("git").join(n).join("objects")).unwrap();
+            }
+            let mut reg = Register::open(b, t.path()).unwrap();
+            assert!(reg.reconcile(b).is_empty(), "no unknown item");
+            let (m, rel) = reg.get("mirror:py-1a2b").expect("a mirror");
+            assert_eq!(
+                (m.kind, rel),
+                (ItemKind::Mirror, std::path::PathBuf::from("git/py-1a2b"))
+            );
+            let later = m.last_used + 30 * 86_400;
+            reg.touch(b, "mirror:rs-3c4d", later).unwrap();
+            reg.measure(b, std::time::Duration::from_secs(60));
+            let pass = forseti::disk::plan::Pass {
+                df: df(400 * GB),
+                trash_pending: 0,
+                idle: true,
+                now: later,
+            };
+            let plan = sg::plan_pass(&reg, &builtin(500 * GB), &pass, &Default::default());
+            let ids: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(
+                ids,
+                ["mirror:py-1a2b"],
+                "the unused one goes, the used one stays"
+            );
+            assert_eq!(plan[0].why, forseti::disk::plan::Why::Age);
+        })
+        .unwrap();
+    }
+
     // [D] pure (spec §12): of the sidecar's images the current one, every newer one and the newest older one stay;
     // the older ones go, and an image of another name is not one of them
     #[test]
@@ -2428,6 +2636,59 @@ mod tests {
                 }
             );
             assert!(!content_digest(b, &dir).unwrap().is_empty());
+        })
+        .unwrap();
+    }
+
+    // [D] the fake machine (R3 of the control-loops standard: the pace waits on the closed windows of `serve`'s one look,
+    // never on a pressure file of its own): a running pass hears each window that closes with its IO full share, a look
+    // inside a window sends nothing, a machine with no pressure sends none, and the pass's end drops the channel
+    #[test]
+    fn a_running_pass_hears_each_closed_window_of_the_look() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let cfg = crate::serve::Config {
+                root: d.path().join("root"),
+                prefix: "t".into(),
+                hub_id: "hubA".into(),
+                name: "fake".into(),
+                watchdog: None,
+                allow: Default::default(),
+                io_pct: None,
+                island: None,
+                features: vec![],
+                exe: None,
+                light: false,
+            };
+            let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
+            let mut s = Serve::with_platform(b, cfg, Vec::new(), Box::new(fake)).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            s.disk.looks = Some(tx);
+            let mut p = forseti::control::Pressure::default();
+            p.pct.insert(forseti::control::Signal::IoFullSystem, 35.0);
+            s.link.last = Some(super::super::control_link::Last {
+                pressure: p,
+                psi: true,
+                ..Default::default()
+            });
+            s.pace_looked(true);
+            assert_eq!(rx.try_recv(), Ok(Some(35.0)));
+            s.pace_looked(false);
+            assert!(rx.try_recv().is_err(), "a look inside a window closes none");
+            if let Some(l) = s.link.last.as_mut() {
+                l.psi = false;
+            }
+            s.pace_looked(true);
+            assert_eq!(rx.try_recv(), Ok(None), "no pressure file: no pressure");
+            assert!(
+                s.guard_idle() == Next::Go,
+                "an idle guard keeps the loop going"
+            );
+            assert!(s.disk.looks.is_none());
+            assert_eq!(
+                rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Disconnected)
+            );
         })
         .unwrap();
     }

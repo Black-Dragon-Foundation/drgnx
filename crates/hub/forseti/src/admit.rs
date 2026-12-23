@@ -131,15 +131,23 @@ mod tests {
     }
 
     #[test]
-    fn workstation_refuses_on_battery() {
-        // [D] pure
+    fn a_machine_refuses_on_battery_only_when_the_pause_is_set() {
+        // [D] pure: of either role
         let j = job("j", Priority::P3, 0);
-        let mut m = machine(MachineRole::Shared);
-        m.on_ac = false;
-        let ws = Limits::for_role(MachineRole::Shared, 32768, 16);
-        assert_eq!(machine_checks(&j, &m, &ws), Err(WaitReason::OnBattery));
-        let ded = Limits::for_role(MachineRole::Dedicated, 32768, 16);
-        assert_eq!(machine_checks(&j, &m, &ded), Ok(()));
+        for role in [MachineRole::Shared, MachineRole::Dedicated] {
+            let mut m = machine(role);
+            m.on_ac = false;
+            let lim = Limits::for_role(role, 32768, 16);
+            assert_eq!(machine_checks(&j, &m, &lim), Ok(()), "{role:?}");
+            let paused = lim.with_battery_ok(false);
+            assert_eq!(
+                machine_checks(&j, &m, &paused),
+                Err(WaitReason::OnBattery),
+                "{role:?}"
+            );
+            m.on_ac = true;
+            assert_eq!(machine_checks(&j, &m, &paused), Ok(()), "{role:?}");
+        }
     }
 
     #[test]
@@ -251,20 +259,16 @@ mod tests {
         assert_eq!(machine_checks(&heavy, &m, &lifted), Ok(()));
     }
 
-    /// [D] pure (Task 33): `battery_ok` lets a job start on battery and the run is flagged; the default still pauses.
+    /// [D] pure (Task 33): a run that starts on battery is flagged; with the pause set none starts, so none is flagged.
     #[test]
-    fn battery_ok_lets_a_job_run_on_battery_and_flags_it() {
-        let j = job("j", Priority::P3, 0);
+    fn a_run_on_battery_is_flagged() {
         let mut m = machine(MachineRole::Shared);
         m.on_ac = false;
         let lim = Limits::for_role(MachineRole::Shared, 32768, 16);
-        assert_eq!(machine_checks(&j, &m, &lim), Err(WaitReason::OnBattery));
-        assert!(!on_battery_run(&lim, &m));
-        let ok = lim.with_battery_ok(true);
-        assert_eq!(machine_checks(&j, &m, &ok), Ok(()));
-        assert!(on_battery_run(&ok, &m));
+        assert!(on_battery_run(&lim, &m));
+        assert!(!on_battery_run(&lim.with_battery_ok(false), &m));
         m.on_ac = true;
-        assert!(!on_battery_run(&ok, &m));
+        assert!(!on_battery_run(&lim, &m));
     }
 
     /// [D] pure (Task 33): `heavy_until` lifts the light-only rule until its time and the rule is back by itself.

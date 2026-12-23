@@ -29,6 +29,33 @@ pub mod infra {
     /// The job was frozen (by the user or by its runner's controller) when the hub's deadline of the freeze passed: the
     /// machine's, never the job's, and no strike for the runner.
     pub const EXTERNAL_LOAD: &str = "external-load";
+    /// A fetch's step failed on the network (no name, no route, a time-out, a reset, a TLS fault), as a line of its
+    /// output that its preset's `net-errors` names says ([`fetch_network`](super::fetch_network)): the network's fault,
+    /// never the fetch's content, so no final red. The reason is `network: LINE`.
+    pub const NETWORK: &str = "network";
+}
+
+/// A stage's listing of its units failed or named none: the detail of the runner's error that says so, and the first words of
+/// the red that the attempt ends with. The stage's fault (its command said no), never the runner's.
+pub const LISTING: &str = "listing failed";
+
+/// VERDICT of a fetch whose step left TAIL, judged by its preset's network lines PATTERNS (`[fetch] net-errors`, plain
+/// substrings): a `Red` whose tail has a line that holds a pattern is [`infra::NETWORK`] with that line; any other
+/// verdict, and a red that names no network fault, stays as it is. The patterns are the preset's, so this code holds
+/// no tool's words.
+pub fn fetch_network(verdict: Verdict, tail: &[String], patterns: &[String]) -> Verdict {
+    if verdict != Verdict::Red {
+        return verdict;
+    }
+    let net = tail.iter().rev().find(|l| {
+        patterns
+            .iter()
+            .any(|p| !p.is_empty() && l.contains(p.as_str()))
+    });
+    match net {
+        Some(line) => Verdict::Infra(format!("{}: {}", infra::NETWORK, line.trim())),
+        None => verdict,
+    }
 }
 
 /// What is known about how a job's process ended.
@@ -155,6 +182,33 @@ mod tests {
             cant_start(&villa::Error::invalid("a bad image record")),
             infra::SETUP
         );
+    }
+
+    /// [D] pure (the manager, 2026-12-22: a Red fetch is final, so a network fault must not read as Red): a fetch's red
+    /// whose tail holds a line of its preset's network patterns is `infra: network: LINE`; a red that names no network
+    /// fault stays red, and a pass stays a pass
+    #[test]
+    fn a_fetch_red_on_a_network_line_is_infra_network() {
+        let pats = vec![
+            "Could not resolve host".to_string(),
+            "Connection timed out".to_string(),
+        ];
+        let tail = |l: &str| vec!["Cloning".to_string(), l.to_string()];
+        let dns =
+            "fatal: unable to access 'https://github.com/x/': Could not resolve host: github.com";
+        assert_eq!(
+            fetch_network(Verdict::Red, &tail(dns), &pats),
+            Verdict::Infra(format!("{}: {dns}", infra::NETWORK))
+        );
+        assert_eq!(
+            fetch_network(Verdict::Red, &tail("fatal: not a git repository"), &pats),
+            Verdict::Red
+        );
+        assert_eq!(
+            fetch_network(Verdict::Pass, &tail(dns), &pats),
+            Verdict::Pass
+        );
+        assert_eq!(fetch_network(Verdict::Red, &tail(dns), &[]), Verdict::Red);
     }
 
     fn ev() -> ExitEvidence {

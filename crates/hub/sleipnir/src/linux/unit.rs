@@ -20,6 +20,28 @@ pub enum UnitState {
 /// out of memory the kernel takes a container first and job-exec lives to write the verdict (at an equal score the kernel picks by size, and has taken job-exec first).
 pub const JOB_EXEC_OOM_SCORE: u32 = 900;
 
+/// A unit's `RuntimeMaxSec` past the job's timeout: job-exec's own timeout writes the verdict first.
+pub const UNIT_SLACK_S: u64 = 60;
+
+/// Tells systemd that this process's own unit may run FOR more, past its `RuntimeMaxSec` (`EXTEND_TIMEOUT_USEC`,
+/// sd_notify(3)): frozen time is not run time. The unit has `NotifyAccess=main`, so only job-exec's word counts, and the
+/// job never sees the socket (its environment is a list of names, `tool::tool_env`). With no socket nothing is sent.
+pub fn extend(more: std::time::Duration) {
+    let Some(at) = stig::var("NOTIFY_SOCKET").filter(|s| s.starts_with('/')) else {
+        return;
+    };
+    let msg = extend_msg(more);
+    let sent = std::os::unix::net::UnixDatagram::unbound()
+        .and_then(|s| s.send_to(msg.as_bytes(), std::path::Path::new(&at)));
+    if let Err(e) = sent {
+        annall::eline!("sleipnir job-exec: systemd did not get {msg}: {e}");
+    }
+}
+
+fn extend_msg(more: std::time::Duration) -> String {
+    format!("EXTEND_TIMEOUT_USEC={}", more.as_micros())
+}
+
 /// One attempt to start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnitReq {
@@ -84,6 +106,9 @@ pub fn run_args(r: &UnitReq) -> villa::Result<Vec<String>> {
         "OOMPolicy=kill",
         "--property",
         &format!("RuntimeMaxSec={}", r.runtime_max_s.max(1)),
+        // job-exec moves that limit when its job was frozen ([`extend`])
+        "--property",
+        "NotifyAccess=main",
         "--property",
         &format!("StandardOutput=append:{log}"),
         "--property",
@@ -264,6 +289,7 @@ mod tests {
             "OOMPolicy=kill",
             "MemorySwapMax=0",
             "RuntimeMaxSec=660",
+            "NotifyAccess=main",
             "StandardOutput=append:/r/jobs/a3f.1/a3f.1.log",
             "StandardError=append:/r/jobs/a3f.1/a3f.1.log",
             "--setenv=DRGNX_JOB=a3f",

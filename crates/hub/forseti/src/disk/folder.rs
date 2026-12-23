@@ -10,13 +10,19 @@
 //!   +--settle-begin--> Settling --end--> Free{content as it was}   (a restart leaves it Settling: the walk is owed)
 //!   +--layer-open--> Shared (layers: open, closed) --layer-close--> Shared
 //!                    Shared, none open, a good one closed --merge-begin(newest good)--> Changing(Merge)
-//!                         --end--> Free{Built or Unknown(NoEvidence)}, layers gone
+//!                         --merge-step(the chain's bottom layer)--> Changing(Merge), that layer gone
+//!                         --end--> Settling{Built or Unknown(NoEvidence)}, layers gone
 //!                         --failed--> Free{Unknown(Interrupted(Merge))}   (the host trashes the folder)
+//!                         --restart--> Changing(Merge) as it was   (the merge resumes from the record)
 //!                    Shared, none open, none good --layers-dropped--> Free{content as it was}
-//!                    Shared with a good layer closed takes no new layer (merge-waiting), but a read-only view that
-//!                    stacks on that layer (`over`, P6 B) unless a writer waits for the merge (`writer-waits`, ended by
-//!                    merge-begin and by a restart); the merge waits for the views as for any open layer
+//!                    Shared with a good layer closed takes no new layer that does not stack (merge-waiting); a layer
+//!                    that stacks on the newest good one (`over`: a writer while the chain is under its bound, a
+//!                    read-only view) is taken unless a writer waits for the merge (`writer-waits`, ended by
+//!                    merge-begin and by a restart); the merge waits for every open layer
 //! ```
+//!
+//! The chain of a closed layer is that layer and, through `over`, the layers under it, to one over the folder's files
+//! alone. A merge moves the chain of the newest good layer into the folder from the bottom, one `merge-step` a layer.
 //!
 //! The kernel's locks (`hold`, `seed`) say who is alive; this record says what the content is and what change is in
 //! progress. A content claim (`Built`) is made only by an event that carries the evidence that the job wrote in the folder.
@@ -25,6 +31,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::outputs::TrimDecl;
+use crate::settle::MergeRates;
 
 /// A change that rewrites files of a folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +57,9 @@ pub enum Why {
     SourceLost,
     /// No record of it (a folder from before the record, or one made by a copy of nothing).
     Unrecorded,
+    /// The machine started again (its boot id changed) while files of the folder were not known durable: a file written
+    /// before the reboot may be empty or short.
+    Reboot,
 }
 
 impl Why {
@@ -63,6 +73,7 @@ impl Why {
             Why::Interrupted(Op::Merge) => "a merge of a layer did not end",
             Why::SourceLost => "the record of its source is lost",
             Why::Unrecorded => "no record of what it holds",
+            Why::Reboot => "the machine started again before its files were known durable",
         }
     }
 }
@@ -128,8 +139,16 @@ pub enum LayerState {
         over: Option<String>,
     },
     /// The job's result is sent; nothing of it is merged yet. GOOD: the job ended well and wrote something (the evidence
-    /// rule); SOURCE names the record of the tree it built from, when GOOD.
-    Closed { source: Option<String>, good: bool },
+    /// rule); SOURCE names the record of the tree it built from, when GOOD. OVER: the layer it stacked on, kept from its
+    /// open state (the chain). ENTRIES: the entries of its upper, as its release counted them (a merge's cost).
+    Closed {
+        source: Option<String>,
+        good: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        over: Option<String>,
+        #[serde(default)]
+        entries: u64,
+    },
 }
 
 /// One layer over a folder: ID is its name under the folder (`l1`).
@@ -155,6 +174,32 @@ pub struct Folder {
     /// merge starts when the views that are open end. The merge's end (or its failure) and a restart clear it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub writer_waits: bool,
+    /// The newest layer of the chain that the merge moves, while it is `Changing(Merge)`: a merge that yielded or that a
+    /// restart found goes on from here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge: Option<String>,
+    /// What the folder's merges cost by kind of call (the settle scheduler's cost order), written at each `MergeEnd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rates: Option<MergeRates>,
+    /// What of the folder is known durable: written to the disk by a sync that the record saw (docs/develop/sleipnir.md,
+    /// "Known durable"). After a reboot a folder that holds anything not covered goes.
+    #[serde(default)]
+    pub durable: Durable,
+    /// The count of the changes of the folder's own files (a release, each start of a merge and its end, a prune): a sync
+    /// covers them only when no change came between its look and its record.
+    #[serde(default)]
+    pub changes: u64,
+}
+
+/// What of a folder a sync covered.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Durable {
+    /// The folder's own files (its data, under the layers).
+    #[serde(default)]
+    pub data: bool,
+    /// The closed layers whose files are on the disk.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<String>,
 }
 
 impl Folder {
@@ -167,6 +212,10 @@ impl Folder {
             trim: TrimDecl::default(),
             layers: vec![],
             writer_waits: false,
+            merge: None,
+            rates: None,
+            durable: Durable::default(),
+            changes: 0,
         }
     }
 
@@ -203,11 +252,124 @@ impl Folder {
         self.merge_waiting().then(|| self.newest_good()).flatten()
     }
 
+    /// The chain of layer ID, bottom first: the layers it stacks on through `over`, then itself. A name the record does
+    /// not hold ends the chain there (the layers under it were merged).
+    pub fn chain(&self, id: &str) -> Vec<String> {
+        let mut out = vec![];
+        let mut at = Some(id.to_string());
+        while let Some(name) = at.take() {
+            let Some(l) = self.layers.iter().find(|l| l.id == name) else {
+                break;
+            };
+            // a loop in the record cannot be made by `transition` (a layer stacks only on one that is closed already)
+            if out.contains(&name) {
+                break;
+            }
+            at = match &l.state {
+                LayerState::Open { over, .. } | LayerState::Closed { over, .. } => over.clone(),
+            };
+            out.push(name);
+        }
+        out.reverse();
+        out
+    }
+
+    /// What the restart that made AFTER of this folder dropped from it, in words: its content with the reason, and each layer
+    /// that left the record or that closed because its job is gone. None: nothing.
+    pub fn dropped(&self, after: &Folder) -> Option<String> {
+        let mut words = vec![];
+        if let Content::Unknown { why } = &after.content
+            && after.content != self.content
+        {
+            words.push(format!("its content is not known now ({})", why.text()));
+        }
+        for l in &self.layers {
+            let stays = after.layers.iter().find(|a| a.id == l.id);
+            let why = match (&l.state, stays.map(|a| &a.state)) {
+                (LayerState::Open { .. }, None | Some(LayerState::Closed { .. })) => {
+                    "its job is gone"
+                }
+                (LayerState::Closed { good: true, .. }, None) => "no sync covered it",
+                (LayerState::Closed { .. }, None) => "its job did not end well",
+                (_, Some(_)) => continue,
+            };
+            words.push(format!("layer {} ({why})", l.id));
+        }
+        (!words.is_empty()).then(|| words.join(", "))
+    }
+
+    /// The good closed layers that the merge of layer TOP leaves out: they are not in its chain, and the end of the merge
+    /// forgets them with what their jobs built.
+    pub fn left_out(&self, top: &str) -> Vec<String> {
+        let chain = self.chain(top);
+        self.layers
+            .iter()
+            .filter(|l| matches!(l.state, LayerState::Closed { good: true, .. }))
+            .filter(|l| !chain.contains(&l.id))
+            .map(|l| l.id.clone())
+            .collect()
+    }
+
+    /// The depth of the chain of the newest good layer (0: none).
+    pub fn depth(&self) -> u32 {
+        self.newest_good()
+            .map_or(0, |l| self.chain(&l.id).len() as u32)
+    }
+
+    /// The entries of the chain of the newest good layer, as the releases counted them.
+    pub fn chain_entries(&self) -> u64 {
+        let Some(l) = self.newest_good() else {
+            return 0;
+        };
+        self.chain(&l.id)
+            .iter()
+            .filter_map(|id| self.layers.iter().find(|l| l.id == *id))
+            .map(|l| match l.state {
+                LayerState::Closed { entries, .. } => entries,
+                LayerState::Open { .. } => 0,
+            })
+            .sum()
+    }
+
     /// A layer of a job is open.
     pub fn layer_open(&self) -> bool {
         self.layers
             .iter()
             .any(|l| matches!(l.state, LayerState::Open { .. }))
+    }
+
+    /// Everything the folder holds is known durable: its own files (when a change wrote any) and each closed good layer were
+    /// on the disk at a sync the record saw. An open layer is a job's of this boot, whose end no reboot keeps.
+    pub fn known_durable(&self) -> bool {
+        // no change since the folder was made, or content that claims nothing: nothing of its own to lose
+        let data = self.changes == 0
+            || self.durable.data
+            || matches!(self.content, Content::Unknown { .. });
+        let layers = self.layers.iter().all(|l| match &l.state {
+            LayerState::Closed { good: true, .. } => self.durable.layers.contains(&l.id),
+            _ => true,
+        });
+        data && layers
+    }
+
+    /// After a reboot the folder's own files may be empty or short: a change wrote them (or moved them in from a layer that no
+    /// sync covered) and no sync covered them since, whatever the record says of their content. No job may meet them.
+    pub fn lost_to_reboot(&self) -> bool {
+        let covered = self.changes == 0 || self.durable.data;
+        let moved = self.phase == Phase::Changing(Op::Merge)
+            && self.merge.as_ref().is_some_and(|top| {
+                self.chain(top)
+                    .iter()
+                    .any(|l| !self.durable.layers.contains(l))
+            });
+        // a job of the old boot wrote in it to the end
+        self.phase == Phase::Lent || !covered || moved
+    }
+
+    /// The folder's files went with a reboot ([`Folder::lost_to_reboot`]) and the folder is still there: no job takes it, and
+    /// the guard sets it aside.
+    pub fn is_lost(&self) -> bool {
+        self.content == Content::Unknown { why: Why::Reboot }
     }
 
     /// A pass may plan the folder for removal: no job and no change holds it.
@@ -249,25 +411,33 @@ pub enum Event {
     },
     /// A writer of the folder's stage found it waiting for its merge and waits too: new views stack on it no more.
     WriterWaits,
-    /// The job of layer ID ended; GOOD and SOURCE as in `LayerState::Closed`.
+    /// The job of layer ID ended; GOOD, SOURCE and ENTRIES as in `LayerState::Closed`.
     LayerClose {
         id: String,
         source: Option<String>,
         good: bool,
+        entries: u64,
     },
     /// No layer is open and none is good: the layers are removed and the folder is as it was.
     LayersDropped,
     PruneBegin,
     PruneEnd,
     PruneFailed,
-    /// The merge of layer ID (the newest good closed one) into the folder begins.
+    /// The merge of the chain of layer ID (the newest good closed one) into the folder begins, or goes on after an
+    /// interruption: from here on files move, so a sync that began before covers nothing of the folder.
     MergeBegin {
         id: String,
     },
-    /// The layer is in the folder; SOURCE as in `Release`.
+    /// Layer ID, the bottom of the chain that the merge moves, is in the folder: it leaves the record.
+    MergeStep {
+        id: String,
+    },
+    /// The chain is in the folder, which owes its walk (`Settling`); SOURCE as in `Release`; RATES: the folder's merge rates
+    /// with this merge learned.
     MergeEnd {
         worktree: String,
         source: Option<String>,
+        rates: Option<MergeRates>,
     },
     MergeFailed,
     /// The folder is free and its files are owed their write bits.
@@ -283,7 +453,21 @@ pub enum Event {
         hold_live: bool,
         /// The layers (names) whose `seed` lock a `job-exec` still holds.
         live_layers: Vec<String>,
+        /// The machine's boot id is not the one the register last saw: the machine started again.
+        rebooted: bool,
     },
+    /// A sync of the file system ended, which the host began after it read the folder at CHANGES (its change count) with
+    /// the closed LAYERS: those layers are durable, and the folder's own files too when no change came since.
+    Synced {
+        changes: u64,
+        layers: Vec<String>,
+    },
+}
+
+/// A merge call starts to move files into the folder N: a change for a sync that runs now. What a sync covered of the folder's
+/// own files stays covered: a rename loses none of them.
+fn merge_starts(n: &mut Folder) {
+    n.changes += 1;
 }
 
 /// The folder after event E. An exit the diagram has not is refused, with the phase and the event named.
@@ -295,7 +479,31 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
             event_word(e)
         ))
     };
+    // the reboot rule (docs/develop/sleipnir.md, "Known durable"): after a reboot a folder whose own files no sync covered
+    // goes, whatever its phase (no job of the old boot lives)
+    let rebooted = matches!(e, Event::Restart { rebooted: true, .. });
+    if rebooted && f.lost_to_reboot() {
+        return Ok(Folder {
+            content: Content::Unknown { why: Why::Reboot },
+            owner: f.owner.clone(),
+            trim: f.trim.clone(),
+            rates: f.rates.clone(),
+            changes: f.changes + 1,
+            ..Folder::new()
+        });
+    }
     let mut n = f.clone();
+    // the covered files under a layer that no sync covered stay a build: the layer goes, with the layers over it
+    if rebooted {
+        let uncovered = |id: &String| {
+            f.layers.iter().any(|l| {
+                l.id == *id
+                    && matches!(l.state, LayerState::Closed { good: true, .. })
+                    && !f.durable.layers.contains(id)
+            })
+        };
+        n.layers.retain(|l| !f.chain(&l.id).iter().any(uncovered));
+    }
     let unknown = |why| Content::Unknown { why };
     match (f.phase, e) {
         (Phase::Free, Event::Lend { owner, trim }) => {
@@ -362,7 +570,15 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
         }
         // P6 B: a writer of the folder's stage waits for the merge; new views stack on it no more
         (Phase::Shared, Event::WriterWaits) if f.merge_waiting() => n.writer_waits = true,
-        (Phase::Shared, Event::LayerClose { id, source, good }) => {
+        (
+            Phase::Shared,
+            Event::LayerClose {
+                id,
+                source,
+                good,
+                entries,
+            },
+        ) => {
             let Some(at) = f
                 .layers
                 .iter()
@@ -371,9 +587,15 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
                 return Err(refuse());
             };
             let mut l = n.layers.remove(at);
+            let over = match l.state {
+                LayerState::Open { over, .. } => over,
+                LayerState::Closed { .. } => None,
+            };
             l.state = LayerState::Closed {
                 source: source.clone().filter(|_| *good),
                 good: *good,
+                over,
+                entries: *entries,
             };
             n.layers.push(l);
         }
@@ -382,8 +604,25 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
                 return Err(refuse());
             }
             n.phase = Phase::Changing(Op::Merge);
+            n.merge = Some(id.clone());
             // the writer's wait is over: the merge runs, and its end lends the folder
             n.writer_waits = false;
+            merge_starts(&mut n);
+        }
+        // a merge that was interrupted (a yield, an error, a restart) goes on
+        (Phase::Changing(Op::Merge), Event::MergeBegin { id }) => {
+            if f.merge.as_ref() != Some(id) {
+                return Err(refuse());
+            }
+            merge_starts(&mut n);
+        }
+        // the bottom of the chain only, and never its top: the end records the top with the folder's new content
+        (Phase::Changing(Op::Merge), Event::MergeStep { id }) => {
+            let chain = f.merge.as_deref().map(|m| f.chain(m)).unwrap_or_default();
+            if chain.len() < 2 || chain[0] != *id {
+                return Err(refuse());
+            }
+            n.layers.retain(|l| l.id != *id);
         }
         (Phase::Shared, Event::LayersDropped) => {
             if f.layer_open() || f.newest_good().is_some() {
@@ -392,9 +631,21 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
             n.phase = Phase::Free;
             n.layers.clear();
         }
-        (Phase::Changing(Op::Merge), Event::MergeEnd { worktree, source }) => {
-            n.phase = Phase::Free;
+        (
+            Phase::Changing(Op::Merge),
+            Event::MergeEnd {
+                worktree,
+                source,
+                rates,
+            },
+        ) => {
+            // the layer's files keep the modes that the job's tool gave them: the walk is owed by this same record
+            n.phase = Phase::Settling;
             n.layers.clear();
+            n.merge = None;
+            if rates.is_some() {
+                n.rates = rates.clone();
+            }
             n.owner.worktree = worktree.clone();
             n.content = match source {
                 Some(source) => Content::Built {
@@ -406,6 +657,7 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
         (Phase::Changing(Op::Merge), Event::MergeFailed) => {
             n.phase = Phase::Free;
             n.layers.clear();
+            n.merge = None;
             n.content = unknown(Why::Interrupted(Op::Merge));
         }
         (Phase::Free, Event::SettleBegin) => n.phase = Phase::Settling,
@@ -432,6 +684,8 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
             n.phase = Phase::Free;
             n.content = unknown(Why::Crashed);
         }
+        // a merge resumes from its record: each entry is in one place after each rename, so the next merge moves the rest
+        (Phase::Changing(Op::Merge), Event::Restart { .. }) => {}
         (Phase::Changing(op), Event::Restart { .. }) => {
             n.phase = Phase::Free;
             n.layers.clear();
@@ -443,10 +697,14 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
             // a waiting writer is a job of the hub's queue: it asks again after the restart
             n.writer_waits = false;
             for l in &mut n.layers {
-                if matches!(l.state, LayerState::Open { .. }) && !live_layers.contains(&l.id) {
+                if let LayerState::Open { over, .. } = &l.state
+                    && !live_layers.contains(&l.id)
+                {
                     l.state = LayerState::Closed {
                         source: None,
                         good: false,
+                        over: over.clone(),
+                        entries: 0,
                     };
                 }
             }
@@ -458,8 +716,44 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
         // a walk that did not end is owed still: it changes modes only, so the content is as it was
         (Phase::Settling, Event::Restart { .. }) => {}
         (Phase::Free, Event::Restart { .. }) => {}
+        // a merge call moved files from the layers to the folder while the sync read them: the sync may have missed some
+        (Phase::Changing(Op::Merge), Event::Synced { changes, .. }) if *changes != f.changes => {}
+        // a sync the host began after it read the folder: the layers closed then are durable, and the folder's own
+        // files when no change came since
+        (_, Event::Synced { changes, layers }) => {
+            for id in layers {
+                let closed = f
+                    .layers
+                    .iter()
+                    .any(|l| l.id == *id && matches!(l.state, LayerState::Closed { .. }));
+                if closed && !n.durable.layers.contains(id) {
+                    n.durable.layers.push(id.clone());
+                }
+            }
+            if *changes == f.changes {
+                n.durable.data = true;
+            }
+        }
         _ => return Err(refuse()),
     }
+    // a change of the folder's own files: no sync before it covers them
+    if matches!(
+        e,
+        Event::Lend { .. }
+            | Event::Release { .. }
+            | Event::Unfinished { .. }
+            | Event::MergeStep { .. }
+            | Event::MergeEnd { .. }
+            | Event::MergeFailed
+            | Event::PruneEnd
+            | Event::PruneFailed
+    ) {
+        n.changes += 1;
+        n.durable.data = false;
+    }
+    // a layer that left the record leaves what is durable too
+    let kept: Vec<String> = n.layers.iter().map(|l| l.id.clone()).collect();
+    n.durable.layers.retain(|id| kept.contains(id));
     Ok(n)
 }
 
@@ -487,6 +781,7 @@ fn event_word(e: &Event) -> &'static str {
         Event::PruneEnd => "prune-end",
         Event::PruneFailed => "prune-failed",
         Event::MergeBegin { .. } => "merge-begin",
+        Event::MergeStep { .. } => "merge-step",
         Event::MergeEnd { .. } => "merge-end",
         Event::MergeFailed => "merge-failed",
         Event::SettleBegin => "settle-begin",
@@ -494,5 +789,6 @@ fn event_word(e: &Event) -> &'static str {
         Event::Plan => "plan",
         Event::SourceLost => "source-lost",
         Event::Restart { .. } => "restart",
+        Event::Synced { .. } => "synced",
     }
 }

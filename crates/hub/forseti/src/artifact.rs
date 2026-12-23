@@ -39,6 +39,7 @@ pub const SCHEDULING_ONLY: &[&str] = &[
     "sharing",
     "tmp",
     "progress",
+    "net-errors",
     "stats",
     "outputs-share",
     "outputs-mode",
@@ -101,6 +102,7 @@ pub const FIELDS: &[&str] = &[
     "after",
     "split",
     "split-select",
+    "keep-going",
     "scope-from",
     "scope-features",
     "trace",
@@ -117,6 +119,7 @@ pub const FIELDS: &[&str] = &[
     "path",
     "tmp",
     "hosts",
+    "net-errors",
     "pins",
     "config",
     "tree",
@@ -125,6 +128,11 @@ pub const FIELDS: &[&str] = &[
     "deps",
     "closure",
     "prune",
+    "keys",
+    "build",
+    "view-extra",
+    "view-extra-all",
+    "view-git",
     "key-toolchain",
     "stats",
     "priority",
@@ -471,21 +479,27 @@ pub struct ImageBuild {
     pub allow: Vec<String>,
 }
 
+/// The `image` allow-list entry that allows every image of its project. It opens the permission only: an image is still
+/// pulled and run by its digest.
+pub const ANY_IMAGE: &str = "any";
+
 /// Whether ENTRY is an `image` allow-list entry: one digest, `sha256:<64 lower-case hex>` (a platform digest, or an
-/// index digest, which allows every platform it lists). The one format the hub's list holds and the runner reads.
+/// index digest, which allows every platform it lists), or [`ANY_IMAGE`]. The one format the hub's list holds and the
+/// runner reads.
 pub fn image_entry_ok(entry: &str) -> bool {
-    entry.strip_prefix("sha256:").is_some_and(|h| {
-        h.len() == 64
-            && h.bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    })
+    entry == ANY_IMAGE
+        || entry.strip_prefix("sha256:").is_some_and(|h| {
+            h.len() == 64
+                && h.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
 }
 
 /// Whether an `image` allow-list (ON_LIST says if it holds an entry) lets a job pull the image of platform digest
-/// DIGEST, listed by index digest INDEX when the registry has one: either digest on the list. Both the hub (before it
-/// places) and the runner (before it pulls) decide with this.
+/// DIGEST, listed by index digest INDEX when the registry has one: either digest on the list, or [`ANY_IMAGE`]. Both the
+/// hub (before it places) and the runner (before it pulls) decide with this.
 pub fn image_allowed(on_list: impl Fn(&str) -> bool, digest: &str, index: Option<&str>) -> bool {
-    on_list(digest) || index.is_some_and(&on_list)
+    on_list(digest) || index.is_some_and(&on_list) || on_list(ANY_IMAGE)
 }
 
 #[cfg(test)]
@@ -522,6 +536,20 @@ mod tests {
         let list = [plat.clone()];
         let on = |e: &str| list.iter().any(|l| l == e);
         assert!(image_allowed(on, &plat, None));
+    }
+
+    // [D] pure (the user, 2026-12-23: a way past the image permission): the one entry `any` allows every digest; no other
+    // word does, and a list without it allows only its digests
+    #[test]
+    fn the_entry_any_allows_every_digest() {
+        let plat = format!("sha256:{}", "a".repeat(64));
+        assert!(image_entry_ok("any"));
+        for bad in ["Any", "all", "*", "", "any ", "registry.example/any"] {
+            assert!(!image_entry_ok(bad), "{bad:?} was taken");
+        }
+        assert!(image_allowed(|e| e == "any", &plat, None));
+        assert!(!image_allowed(|e| e == "all", &plat, None));
+        assert!(!image_allowed(|_| false, &plat, Some(&plat)));
     }
 
     fn pl(kv: &[(&str, Canon)]) -> Canon {
@@ -588,15 +616,15 @@ mod tests {
 
     #[test]
     fn scheduling_only_fields_keep_the_key() {
-        // [D] pure: each of the 23 changed (or added) at the top and inside a cache: the same key (the two that the output
-        // pool's scratch lease and the artifact's order added: `outputs-mode` and `after`; `unit-mib` went with the one
-        // estimator, which reads the stage's measured rows)
-        for f in ["outputs-mode", "after"] {
+        // [D] pure: each of the 24 changed (or added) at the top and inside a cache: the same key (the two that the output
+        // pool's scratch lease and the artifact's order added: `outputs-mode` and `after`; `net-errors`, which only says
+        // why a fetch failed; `unit-mib` went with the one estimator, which reads the stage's measured rows)
+        for f in ["outputs-mode", "after", "net-errors"] {
             assert!(SCHEDULING_ONLY.contains(&f), "{f} is not scheduling-only");
             assert!(FIELDS.contains(&f), "{f} is not in FIELDS");
         }
         assert!(!FIELDS.contains(&"unit-mib"), "unit-mib is no field");
-        assert_eq!(SCHEDULING_ONLY.len(), 23);
+        assert_eq!(SCHEDULING_ONLY.len(), 24);
         let entry = |extra: Option<(&str, Canon)>| {
             let mut kv = vec![("steps".to_string(), Canon::List(vec![s("make")]))];
             let mut cache = vec![("env".to_string(), s("A=1"))];

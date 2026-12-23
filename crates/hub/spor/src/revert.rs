@@ -194,8 +194,8 @@ fn state_of_json(text: &str) -> villa::Result<RevertState> {
 }
 
 fn row_of(
-    r: &rusqlite::Row<'_>,
-) -> rusqlite::Result<(i64, String, i64, i64, String, String, String)> {
+    r: &urdr::sql::Row<'_>,
+) -> urdr::sql::Result<(i64, String, i64, i64, String, String, String)> {
     Ok((
         r.get(0)?,
         r.get(1)?,
@@ -222,8 +222,8 @@ fn make_row(t: (i64, String, i64, i64, String, String, String)) -> villa::Result
 }
 
 fn rows_of(
-    st: &mut rusqlite::Statement<'_>,
-    p: impl rusqlite::Params,
+    st: &mut urdr::sql::Statement<'_>,
+    p: impl urdr::sql::Params,
 ) -> villa::Result<Vec<RevertRow>> {
     let rows = st
         .query_map(p, row_of)
@@ -576,7 +576,8 @@ impl Store {
             BTreeSet::new(),
         )?;
         let id: i64 = self
-            .conn
+            .owned
+            .conn()
             .query_row(
                 "select max(id) from reverts where stream = ?1",
                 [stream.0 as i64],
@@ -604,19 +605,19 @@ impl Store {
 
     /// The revert `id`.
     pub fn revert_row(&mut self, id: i64) -> villa::Result<Option<RevertRow>> {
-        read_row(&self.conn, id)
+        read_row(self.owned.conn(), id)
     }
 
     /// The reverts that run now (a restart finds them here).
     pub fn reverts_running(&mut self) -> villa::Result<Vec<RevertRow>> {
-        read_running(&self.conn, None)
+        read_running(self.owned.conn(), None)
     }
 
     /// The cards of session `sid` that no revert has used: each ends as failed with REASON (a newer preview, or the
     /// session's end).  Their ids.
     pub fn reverts_end_planned(&mut self, sid: &str, reason: &str) -> villa::Result<Vec<i64>> {
         let mut ended = Vec::new();
-        for row in read_planned(&self.conn, sid)? {
+        for row in read_planned(self.owned.conn(), sid)? {
             self.revert_event(
                 row.id,
                 &RevertEvent::Fail {
@@ -630,6 +631,8 @@ impl Store {
 
     /// Whether a revert of session `sid` runs.
     pub fn revert_running_of(&mut self, sid: &str) -> villa::Result<Option<RevertRow>> {
-        Ok(read_running(&self.conn, Some(sid))?.into_iter().next())
+        Ok(read_running(self.owned.conn(), Some(sid))?
+            .into_iter()
+            .next())
     }
 }

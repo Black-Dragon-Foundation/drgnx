@@ -1,6 +1,7 @@
 //! The local engine (MP-8): `llama-server` of a pinned llama.cpp release ([`super::engine_install`]), a process the hub
 //! starts when a request needs it and ends after [`IDLE`] without one, like the built-in model's worker; with
-//! `search.engine.keep-warm = "always"` ([`KeepWarm::Always`]) it stays up from its first request until the hub stops.
+//! `search.engine.keep-warm = "always"` ([`KeepWarm::Always`]) it is started when the hub chooses it
+//! ([`LocalEngine::warm`]) and stays up until the hub stops, except on battery ([`LocalEngine::rest`]).
 //!
 //! - **One owner.** Each engine is one task (its owner) that holds the process, the refusal, the queue and the hold;
 //!   callers send it requests and read its state ([`EngineState`], written by the owner alone). A caller that gives up
@@ -282,9 +283,10 @@ pub struct EngineSpec {
 /// `search.engine.keep-warm`: whether the engine stays up between requests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KeepWarm {
-    /// Up from its first request until the hub stops (a question's vector in milliseconds, not a start's half second;
-    /// it holds its video memory: [`super::engine_limits::vram_need_mib`] of its context, about 1.9 GB for the 0.6B
-    /// model at 8,192 tokens). The default: Task 33 measured a start at 543 ms
+    /// Started when the hub chooses it, before any request, and up until the hub stops (a question's vector in
+    /// milliseconds, not a start's half second; it holds its video memory:
+    /// [`super::engine_limits::vram_need_mib`] of its context, about 1.9 GB for the 0.6B model at 8,192 tokens). The
+    /// default: Task 33 measured a start at 543 ms
     /// (RX 7900 XTX) and 1.7 s (RTX 2060), past a fresh query's whole time limit.
     #[default]
     Always,
@@ -356,6 +358,8 @@ struct Seen {
     held: Option<String>,
     /// The engine's place under the supervisor ([`LocalEngine::child_state`]).
     child: saman::supervise::ChildState,
+    /// It stays up between requests: kept warm, and not on battery ([`LocalEngine::rest`]).
+    stay: bool,
 }
 
 /// What the engine's handle and its owner share: the owner writes both.
@@ -393,6 +397,10 @@ enum Cmd {
     Stop {
         reply: oneshot::Sender<()>,
     },
+    /// The engine is started now, with no request, so that the first question finds it up ([`LocalEngine::warm`]).
+    Warm,
+    /// The engine ends after its idle time from now on ([`LocalEngine::rest`]).
+    Rest,
 }
 
 /// Where a job's answer goes.
@@ -1035,6 +1043,9 @@ struct Owner {
     report_at: Option<stund::Instant>,
     /// The lines of llama-server's stderr that were said already.
     said: HashSet<String>,
+    /// The answer of the start that [`Cmd::Warm`] asked for: kept so that the job it made stays alive (a job whose caller
+    /// is gone is dropped); nobody reads it, the start's own log line says how it ended.
+    warm: Option<oneshot::Receiver<Result<f32, EmbedError>>>,
 }
 
 impl Owner {
@@ -1166,6 +1177,21 @@ impl Owner {
                     );
                     self.questions.push_back(job);
                 }
+                Woke::Cmd(Some(Cmd::Warm)) => {
+                    self.publish(|s| s.stay = true);
+                    // a self-check is the smallest job that needs the process: it starts it (with the spec's whole
+                    // context when the device allows) and ends at once when it is up already
+                    let (reply, rx) = oneshot::channel();
+                    self.warm = Some(rx);
+                    self.questions.push_back(Job::new(
+                        Vec::new(),
+                        true,
+                        "warm-up".to_owned(),
+                        Answer::Cosine(reply),
+                        self.spec.ubatch,
+                    ));
+                }
+                Woke::Cmd(Some(Cmd::Rest)) => self.publish(|s| s.stay = false),
                 Woke::Cmd(Some(Cmd::Count {
                     text,
                     caller,
@@ -1256,14 +1282,14 @@ impl Owner {
         }
     }
 
-    /// When an on-demand engine with nothing to do ends; none while it works or stays warm.
+    /// When an engine with nothing to do ends; none while it works or stays warm.
     fn idle_wait(&self, w: &Slots) -> Option<stund::Instant> {
         let quiet = w.start.is_none()
             && w.doc.is_none()
             && w.ask.is_none()
             && self.questions.is_empty()
             && saman::lock(&self.shared.docs).is_empty();
-        (self.spec.keep_warm == KeepWarm::OnDemand && self.running.is_some() && quiet)
+        (!self.shared.seen.borrow().stay && self.running.is_some() && quiet)
             .then(|| self.last_use + self.spec.idle)
     }
 
@@ -1702,6 +1728,7 @@ fn state_word(s: &EngineState) -> &'static str {
 impl LocalEngine {
     pub fn new(spec: EngineSpec) -> LocalEngine {
         let identity = Identity::new(spec.record.clone(), spec.label.as_str());
+        let stay = spec.keep_warm == KeepWarm::Always;
         LocalEngine {
             spec: Arc::new(spec),
             shared: Arc::new(Shared {
@@ -1709,6 +1736,7 @@ impl LocalEngine {
                     state: EngineState::Absent,
                     held: None,
                     child: saman::supervise::ChildState::Starting,
+                    stay,
                 }),
                 docs: Mutex::new(VecDeque::new()),
                 callers: Mutex::new(None),
@@ -1740,6 +1768,7 @@ impl LocalEngine {
                 usage: BTreeMap::new(),
                 report_at: None,
                 said: HashSet::new(),
+                warm: None,
             };
             // untracked: its start waits on the process in real time, and an advance of the hub's clock must not wait
             // for it (each caller waits on its own answer)
@@ -1882,6 +1911,37 @@ impl LocalEngine {
         self.answer(rx).await
     }
 
+    /// A kept-warm engine ([`KeepWarm::Always`]) is started now, with no request: a start takes 0.5 to 1.7 s, past a
+    /// question's [`QUESTION_WAIT`], so a first search that had to start it went without vectors. An engine that is not
+    /// kept warm starts with its first request, as before. The start's end is the engine's state, as for any start.
+    pub fn warm(&self) {
+        if self.spec.keep_warm == KeepWarm::Always {
+            self.send(Cmd::Warm);
+        }
+    }
+
+    /// The machine is on battery: a kept-warm engine ends after its idle time, as an on-demand one, and starts again with
+    /// a request, until [`LocalEngine::warm`].
+    pub fn rest(&self) {
+        if self.spec.keep_warm == KeepWarm::Always {
+            self.send(Cmd::Rest);
+        }
+    }
+
+    /// What the engine's process does now, in a word, from the owner's state (never from the setting alone):
+    /// `starting`, `kept warm` (up, and set to stay up), `up` (up, and ended after idle time), `stopping`, `refused`,
+    /// `stopped`.
+    pub fn warmth(&self) -> &'static str {
+        match self.state() {
+            EngineState::Starting { .. } | EngineState::SelfChecking { .. } => "starting",
+            EngineState::Ready { .. } if self.shared.seen.borrow().stay => "kept warm",
+            EngineState::Ready { .. } => "up",
+            EngineState::Draining => "stopping",
+            EngineState::Refused { .. } => "refused",
+            EngineState::Absent => "stopped",
+        }
+    }
+
     /// The engine ends for good (the hub's stop): its process ends (as [`LocalEngine::close`] does), then its owner's
     /// task, and every request after it is answered "has ended". A second stop finds nothing to do.
     pub async fn stop(&self) {
@@ -1962,12 +2022,24 @@ impl super::DocEmbedder for LocalEngine {
 }
 
 impl super::engine_pool::Lane for LocalEngine {
+    fn warmth(&self) -> Option<&'static str> {
+        Some(LocalEngine::warmth(self))
+    }
+
     fn count<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<usize, EmbedError>> {
         Box::pin(self.count_tokens(text))
     }
 
     fn holding(&self) -> Option<String> {
         LocalEngine::holding(self)
+    }
+
+    fn warm(&self) {
+        LocalEngine::warm(self);
+    }
+
+    fn rest(&self) {
+        LocalEngine::rest(self);
     }
 
     fn stop(&self) -> BoxFuture<'_, ()> {
@@ -1991,6 +2063,14 @@ impl super::engine_pool::Lane for LocalEngine {
 }
 
 impl Embedder for LocalEngine {
+    fn embed_query<'a>(
+        &'a self,
+        q: &'a str,
+        instruction: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<f32>, EmbedError>> {
+        Box::pin(LocalEngine::embed_query(self, q, instruction))
+    }
+
     fn embed<'a>(
         &'a self,
         texts: &'a [String],

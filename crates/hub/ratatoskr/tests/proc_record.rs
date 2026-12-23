@@ -568,7 +568,7 @@ fn a_row_of_a_reused_pid_is_never_killed() {
         db.write(move |c| {
             Ok(c.execute(
                 "insert into proc (purpose, pid, start_time, pgid, boot_id, at) values ('child', ?1, ?2, ?1, ?3, 1.5)",
-                rusqlite::params![pid, st, boot],
+                urdr::sql::params![pid, st, boot],
             )?)
         })
         .await

@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! cargo test -p ratatoskr --features fleet --test fleet --no-run
-//! cargo build -p sleipnir --features test-hooks --bin sleipnir --bin drgnx-key   # fleet.sh test shares both
+//! # the bundle each row installs, in the fleet's share (`fleet.sh put`): the programs of tests/support/fleet_root.rs
 //! fleet.sh up --runners 1
 //! DRGNX_FLEET_TEST_BIN=<the test binary> fleet.sh test --test-threads=1 fleet_keys::
 //! ```
@@ -32,7 +32,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 const WAIT: u64 = 120;
 
 /// The machine the rows' runners report to admission: idle, with room.
-const QUIET_MACHINE: &str = r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+const QUIET_MACHINE: &str = r#"{
 "disk_free_gb": 100, "disk_total_gb": 200, "mem_available_mib": 8192}"#;
 
 fn ssh_config() -> String {
@@ -54,32 +54,9 @@ fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// A fresh runner root at ~/NAME on RUNNER: the shared bundle (`sleipnir`, `drgnx-key` and the static relay sidecar
-/// `serve` builds a job's proxy image from) as bundle `test`, and the quiet machine.
-fn root(b2: &saman::Blocking, runner: &str, name: &str) -> String {
-    let share =
-        stig::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
-    let px = format!("drgnx-px-{}-linux-musl", std::env::consts::ARCH);
-    let bundle = ["sleipnir", "drgnx-key", px.as_str()];
-    for b in bundle {
-        assert!(
-            eitri::fs::present(b2, PathBuf::from(&share).join(b)),
-            "fleet.sh test puts {b} in the share"
-        );
-    }
-    let from: Vec<String> = bundle.iter().map(|b| format!("/fleet/share/{b}")).collect();
-    let home = sh(b2, runner, "echo $HOME");
-    let root = format!("{home}/{name}");
-    sh(
-        b2,
-        runner,
-        &format!(
-            "rm -rf {root} && mkdir -p {root}/bin/test && cp {} {root}/bin/test/ && printf %s '{QUIET_MACHINE}' > \
-             {root}/test-machine.json",
-            from.join(" ")
-        ),
-    );
-    root
+/// A fresh runner root NAME on RUNNER, with the quiet machine.
+fn root(b: &saman::Blocking, runner: &str, name: &str) -> String {
+    crate::fleet_root::install(b, name, QUIET_MACHINE, |script| sh(b, runner, script))
 }
 
 /// The fake runner's base image, by digest.
@@ -295,7 +272,13 @@ fn queue_r1_with(
     if drop_keys {
         channels.control.tx = without_key_frames(channels.control.tx);
     }
-    let session = Session::start("r1", channels, q.route(), q.link_events());
+    let session = Session::start(
+        "r1",
+        Default::default(),
+        channels,
+        q.route(),
+        q.link_events(),
+    );
     q.add_runner_on_owner(
         RemoteRunner {
             os: Default::default(),
@@ -643,7 +626,7 @@ mod keys {
                     .then_some(())
             })
             .await;
-            let c = format!("{prefix}-xinsp");
+            let c = format!("{prefix}-xinsp_1");
             let inspect = sh(b, "r1",&format!("podman inspect {c}"));
             assert!(inspect.contains("FLEET_TOKEN"), "the name is there");
             assert!(!inspect.contains(&v), "the value is not");

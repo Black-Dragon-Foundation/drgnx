@@ -14,6 +14,7 @@ use super::{
 use crate::linux::jobexec::KEY_USE;
 use crate::linux::result::RESULT;
 use crate::proto::{Frame, JobRef, MAX_CHUNK};
+use crate::sync::outputs::Left;
 use forseti::Verdict;
 use forseti::classify::infra;
 use std::io::{self, Seek, SeekFrom, Write};
@@ -92,6 +93,45 @@ pub(super) struct Ending {
 struct Finished {
     result: serde_json::Value,
     returned: Vec<Returned>,
+}
+
+/// Puts the views that the wrapper could not make in the attempt in DIR into RESULT, as `view_failures` (a list of
+/// `{unit, step, error}`, by unit), with the units that the wrapper never started: the hub writes no pass for those units.
+/// The wrapper's records are small files in one folder, at most one for each unit; what is not a record is left out. An
+/// attempt with a view table also says `views`: true; one without has no folder of it and says nothing.
+pub(super) fn add_view_failures(b: &saman::Blocking, dir: &Path, result: &mut serde_json::Value) {
+    use crate::viewtable::{
+        FAILURE_BYTES, FAILURES_FOLDER, MOST_FAILURES, TABLE_FOLDER, ViewFailure,
+    };
+    // the hub keeps a record at an output key only for a run that had its views
+    if eitri::fs::present(b, dir.join(TABLE_FOLDER))
+        && let Some(o) = result.as_object_mut()
+    {
+        o.insert("views".into(), true.into());
+    }
+    let mut found: Vec<ViewFailure> = match eitri::fs::read_dir(b, dir.join(FAILURES_FOLDER)) {
+        Ok(entries) => entries
+            .flatten()
+            .take(MOST_FAILURES)
+            .filter_map(|e| {
+                let text = eitri::read_string(b, &e.path(), FAILURE_BYTES).ok()?;
+                serde_json::from_str::<ViewFailure>(&text).ok()
+            })
+            .collect(),
+        Err(_) => vec![],
+    };
+    for f in crate::viewtable::never_seen(b, dir) {
+        if !found.iter().any(|x| x.unit == f.unit) {
+            found.push(f);
+        }
+    }
+    if found.is_empty() {
+        return;
+    }
+    found.sort_by(|a, b| a.unit.cmp(&b.unit));
+    if let (Some(o), Ok(v)) = (result.as_object_mut(), serde_json::to_value(&found)) {
+        o.insert("view_failures".into(), v);
+    }
 }
 
 /// Appends LINE to the attempt's log in DIR.
@@ -278,16 +318,29 @@ impl Ctx {
     ///
     /// Two calls, so the hub hears the artifact as soon as it is in the store: [`Ctx::commit`] makes the result whole and
     /// commits (its `committed` frame goes at once), then this settles the books (sizes, the register, what it gives
-    /// back), which no consumer waits for.
+    /// back), which no consumer waits for. PARALLEL: the parallelism a job in the jobserver had (the loop's count), kept
+    /// in `result.json` here too, the file a proof reads on the runner: its write syncs, so it never runs on the loop.
     fn finish(
         &self,
         b2: &saman::Blocking,
         dir: &Path,
         meta: &Meta,
-        mut result: serde_json::Value,
+        (mut result, parallel): (serde_json::Value, Option<serde_json::Value>),
         pruned: crate::sync::outputs::Released,
     ) -> Finished {
         let who = format!("{}.{}", meta.r.job, meta.r.attempt);
+        add_view_failures(b2, dir, &mut result);
+        if let (Some(p), Some(o)) = (parallel, result.as_object_mut()) {
+            o.insert("parallel".into(), p);
+            let path = dir.join(RESULT);
+            let text = result.to_string();
+            if let Err(e) = eitri::replace_file(b2, std::path::Path::new(&path), text.as_bytes()) {
+                annall::eline!(
+                    "sleipnir serve: {}: parallel not written: {e}",
+                    path.display()
+                );
+            }
+        }
         // a private cache's removal and what the attempt gives back
         timed(&who, "private caches", || {
             note(
@@ -358,9 +411,16 @@ impl Ctx {
             );
         }
         let (had_pool, lap) = (pool.is_some(), stund::Lap::start());
+        let mut layers = vec![];
         let pruned = timed(&who, "release pool", || {
-            pool.map_or_else(Default::default, |p| self.release_pool(b2, p, &result))
+            pool.map_or_else(Default::default, |p| {
+                self.release_pool(b2, p, &result, &mut layers)
+            })
         });
+        annall::eline!(
+            "{}",
+            super::disk_line::line(&who, &meta.spec.name, &result, &layers)
+        );
         // the release has its own phase rows, so a slow end of an attempt says what it was made of
         if had_pool && let Some(o) = result.as_object_mut() {
             let rows = o.entry("phases").or_insert_with(|| serde_json::json!([]));
@@ -741,6 +801,13 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Go;
         };
         let (dir, meta) = (l.dir.clone(), l.meta.clone());
+        // a job in the jobserver returns the parallelism it had (the pool's tokens, its most compilers, its `{jobs}`)
+        let parallel = l
+            .meta
+            .spec
+            .derived
+            .jobserver
+            .then(|| l.parallel.report(l.meta.jobs));
         if let Some(f) = &c.committed
             && self.send(f) == Next::Stop
         {
@@ -753,7 +820,7 @@ impl<W: Write + 'static> Serve<W> {
             &calls::END,
             "finish",
             Some(key),
-            move |b| ctx.finish(b, &dir, &meta, result, pruned),
+            move |b| ctx.finish(b, &dir, &meta, (result, parallel), pruned),
             move |s, b, done| match done {
                 Ok(f) => s.finished(b, &k, f),
                 Err(e) => s.end_failed(&k, &e),
@@ -881,11 +948,12 @@ impl<W: Write + 'static> Serve<W> {
         Next::Go
     }
 
-    /// The merges of the layers the releases closed and the walks the released pool folders owe (the write bits of their
-    /// files): one call on the guard class, never in a job's release time (P6 step A: the result goes first). A settle asked
-    /// while one runs is owed (`settle_due`): the one in flight took its list before, and its end starts the owed one. A
-    /// settle that ended makes folders lendable: it says `outputs-free` to the hub, which gives back the jobs refused for an
-    /// output folder, and the offers are read again (an event, no timer).
+    /// A look of the settle (docs/develop/sleipnir.md, "The settle scheduler"): the walks the released pool folders owe
+    /// (the write bits of their files) and the scheduler's facts of the folders, one call on the settle class, never in a
+    /// job's release time (P6 step A: the result goes first). Its end runs the scheduler, whose merges are calls of their
+    /// own ([`Serve::merges_looked`]). A look asked while one runs is owed (`settle_due`): the one in flight took its facts
+    /// before, and its end starts the owed one. After its walks it reads the folders that refusals named: each that a job can
+    /// use now is said to the hub by `outputs-free` ([`Serve::folders_free`]).
     pub(super) fn settle_folders(&mut self, _b: &saman::Blocking) -> Next {
         if self.running("settle") {
             self.settle_due = true;
@@ -893,25 +961,27 @@ impl<W: Write + 'static> Serve<W> {
         }
         self.settle_due = false;
         let ctx = self.ctx();
+        let running = self.merges.running();
+        let named = self.folder_waits.named();
         self.call(
             &calls::SETTLE,
             "settle",
             None,
-            move |b| ctx.settle_folders(b),
+            move |b| ctx.settle_look(b, &running, named),
             |s, b, done| s.settled(b, done),
         )
     }
 
-    /// A settle's end DONE (its merges and walks, or its class's refusal). A refused settle is owed again and waits for a
+    /// A look's end DONE (its walks and facts, or its class's refusal). A refused look is owed again and waits for a
     /// call's end (`settle_refused`), so it is never lost. After `outputs-free`, the files of the finished layers go
     /// ([`Serve::remove_gone`]): the folders are free before any of them is deleted.
     pub(super) fn settled(
         &mut self,
         b: &saman::Blocking,
-        done: villa::Result<Vec<(&'static str, String, f64)>>,
+        done: villa::Result<super::merges::Look>,
     ) -> Next {
-        let walks = match done {
-            Ok(walks) => walks,
+        let mut look = match done {
+            Ok(look) => look,
             Err(e) => {
                 annall::eline!("sleipnir serve: the settle is owed again: {e}");
                 self.settle_due = true;
@@ -919,47 +989,94 @@ impl<W: Write + 'static> Serve<W> {
                 return Next::Go;
             }
         };
-        for (phase, id, secs) in &walks {
+        let free = std::mem::take(&mut look.free);
+        // the layer of a job that runs is held by its lease, whose end owes a look by itself; a lock whose start still runs is
+        // in no attempt yet, so it gets a waiter, and that costs one look more at the job's end
+        let leased: Vec<PathBuf> = self
+            .live
+            .values()
+            .filter_map(|l| l.pool.as_ref())
+            .flat_map(|p| p.leases.iter().map(crate::sync::outputs::Lease::hold_path))
+            .collect();
+        self.merges.errors_in(&mut look);
+        // the first look that met no file error ends the deadline of the ones before it; a waiter below that cannot start sets
+        // it again, so the clear comes first
+        let failed = |(_, why): &(String, Left)| matches!(why, Left::Failed(_));
+        if !look.left.iter().any(failed) {
+            self.look_again = None;
+        }
+        for (_, why) in &look.left {
+            match why {
+                Left::Held(lock) if leased.contains(lock) => {}
+                Left::Held(lock) => self.wait_output(lock.clone()),
+                // the call that this runner makes for it owes the next look at its end
+                Left::Change => {}
+                Left::Failed(_) => self.look_later(),
+            }
+        }
+        for (phase, id, secs) in &look.walks {
             annall::eline!("sleipnir serve: {phase}: {id} took {secs:.1} s");
         }
-        if !walks.is_empty() {
-            // the hub gives back the jobs refused for an output folder: a job that waits for its share's folder
-            // starts now, with no timer and no other job's end
-            let folders = u32::try_from(walks.len()).unwrap_or(u32::MAX);
-            if self.send(&Frame::OutputsFree { folders }) == Next::Stop {
-                return Next::Stop;
-            }
-            if self.ready(b) == Next::Stop {
-                return Next::Stop;
-            }
-            // a start that waits for a folder that settled borrows it now
-            if self.settled_starts() == Next::Stop {
-                return Next::Stop;
-            }
+        // the scheduler's step on this look's facts: its merges start as calls of their own
+        if self.merges_looked(look) == Next::Stop {
+            return Next::Stop;
+        }
+        // the hub gives back the jobs refused for one of these folders: they are offered again now
+        if self.folders_free(b, free) == Next::Stop {
+            return Next::Stop;
+        }
+        // the private folders whose removal the guard's class refused are given to it again
+        if self.private_owed_go() == Next::Stop {
+            return Next::Stop;
         }
         self.remove_gone()
     }
 
-    /// The files of the output pool's finished layers removed, on the guard's class (the disk's one remover, at the idle
-    /// I/O class). One at a time; a refused or skipped one loses nothing: the files stay, and the next settle's end
-    /// removes them.
+    /// The files of what ended removed ([`Ctx::remove_gone`]), on the guard's class (the disk's one remover, at the idle I/O
+    /// class). One at a time: one asked while it runs starts at its end. One that the class refused owes a look again, after
+    /// a call's end, and that look asks for it. A scratch folder whose job ended and that its `job-exec` still holds gets a
+    /// waiter: the end of that process owes the next look.
     fn remove_gone(&mut self) -> Next {
         if self.running("gone") {
+            self.gone_again = true;
             return Next::Go;
         }
+        self.gone_again = false;
         let ctx = self.ctx();
         self.call(
             &calls::GUARD,
             "gone",
             None,
             move |b| ctx.remove_gone(b),
-            |_, _, done| {
+            |s, _, done| {
                 match done {
-                    Ok(0) => {}
-                    Ok(n) => {
-                        annall::eline!("sleipnir serve: outputs-gone: {n} finished layers removed")
+                    Ok((gone, held)) => {
+                        if gone > 0 {
+                            annall::eline!(
+                                "sleipnir serve: outputs-gone: {gone} finished folders removed"
+                            );
+                        }
+                        // the scratch of a job that runs is held by its lease, whose end owes a look by itself
+                        let leased = |id: &str| {
+                            s.live
+                                .values()
+                                .filter_map(|l| l.pool.as_ref())
+                                .any(|p| p.leases.iter().any(|l| l.id == id))
+                        };
+                        let ended: Vec<String> =
+                            held.into_iter().filter(|id| !leased(id)).collect();
+                        for id in ended {
+                            s.wait_output(crate::sync::outputs::hold_of(&s.cfg.root, &id));
+                        }
                     }
-                    Err(e) => annall::eline!("sleipnir serve: the finished layers wait: {e}"),
+                    Err(e) => {
+                        annall::eline!("sleipnir serve: the finished folders wait: {e}");
+                        s.settle_due = true;
+                        s.settle_refused = true;
+                    }
+                }
+                if s.gone_again {
+                    return s.remove_gone();
                 }
                 Next::Go
             },
@@ -973,28 +1090,9 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Go;
         };
         let r = l.meta.r.clone();
-        // a job in the jobserver returns the parallelism it had (the pool's tokens, its most compilers, its `{jobs}`)
-        let parallel = l
-            .meta
-            .spec
-            .derived
-            .jobserver
-            .then(|| l.parallel.report(l.meta.jobs));
         // what it gives back goes before its rows, through the same queue: a chunk waits for the writer as a row does
         let mut queue = returned_frames(&r, f.returned);
-        let mut result = f.result;
-        if let (Some(p), Some(o)) = (parallel, result.as_object_mut()) {
-            o.insert("parallel".into(), p);
-            // the file a proof reads on the runner has it too: the frame is the hub's, `result.json` the attempt's
-            let path = l.dir.join(RESULT);
-            let text = result.to_string();
-            if let Err(e) = eitri::replace_file(b, std::path::Path::new(&path), text.as_bytes()) {
-                annall::eline!(
-                    "sleipnir serve: {}: parallel not written: {e}",
-                    path.display()
-                );
-            }
-        }
+        let result = f.result;
         let rows = result["rows"].as_array().cloned().unwrap_or_default();
         queue.extend(rows.into_iter().map(|row| Frame::Row {
             r: r.clone(),
@@ -1014,14 +1112,27 @@ impl<W: Write + 'static> Serve<W> {
 
     /// Attempt KEY's end E, its rows all sent: its outputs are given back and `finished` goes.
     fn end_tail(&mut self, b: &saman::Blocking, key: &AttemptKey, e: Ending) -> Next {
-        let Ending { r, mut result, .. } = e;
+        let Ending { r, result, .. } = e;
         // its outputs are given back: its result is kept for the hub (an attempt the hub dropped has none to keep and is
-        // closed), and it is no longer live here
-        if self.attempt_step(key, forseti::attempt::Event::Given) == Next::Stop {
-            return Next::Stop;
-        }
+        // closed), and once that record is on the disk it is no longer live here and `finished` goes
+        let k = key.clone();
+        self.attempt_step_then(b, key, forseti::attempt::Event::Given, move |s, b| {
+            s.end_told(b, &k, r, result)
+        })
+    }
+
+    /// Attempt KEY's record says its end ([`Serve::end_tail`]): it is no longer live here, `finished` goes with R and
+    /// RESULT, and what an end sets off runs (a cleanup, the owed walks, a disk event, a `ready`).
+    fn end_told(
+        &mut self,
+        b: &saman::Blocking,
+        key: &AttemptKey,
+        r: JobRef,
+        mut result: serde_json::Value,
+    ) -> Next {
         self.forget(key);
         self.end_tries.remove(key);
+        self.ends += 1;
         if self.send(&Frame::Finished {
             r,
             result: std::mem::take(&mut result),

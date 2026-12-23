@@ -63,6 +63,9 @@ pub enum NotRecorded {
     NoRecording,
     /// The result's `recorded` part does not read as a recording.
     BadRecording,
+    /// An output-keyed stage passed and no unit had a key: its units ran whole and no record was written (the reasons
+    /// are in the hub's log).
+    NoOutputKey,
 }
 
 impl NotRecorded {
@@ -349,9 +352,14 @@ pub fn no_record_line(
         .strip_prefix("not recorded (")
         .and_then(|r| r.strip_suffix(')'))
     {
+        // a reason in words is of the listing, which `jobs why` shows; a name is of the recording
+        let (reason, look) = if reason.contains(' ') {
+            (reason.to_string(), "why")
+        } else {
+            (kebab(reason), "reads")
+        };
         return Some(format!(
-            "warning: {stage}: not recorded ({}): every unit runs again: ratatoskr jobs reads {job}",
-            kebab(reason)
+            "warning: {stage}: not recorded ({reason}): every unit runs again: ratatoskr jobs {look} {job}"
         ));
     }
     // the silent case: units passed and the recorder has no reads for any of them, so no unit has a report at all

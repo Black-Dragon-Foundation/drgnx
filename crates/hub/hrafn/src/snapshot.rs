@@ -115,8 +115,10 @@ pub enum Change {
     Dirty { path: String, cause: Cause, at: i64 },
     /// Tier 1's: the pass's state.
     IndexState(IndexState),
-    /// Tier 1's: a pass that served the dirty rows up to SERVED ended.
-    EndPass { served: i64, pass: Pass },
+    /// Tier 1's: a pass that has its listing begins to write.
+    BeginPass(Pass),
+    /// Tier 1's: a pass ended.
+    EndPass(Pass),
     /// A worktree's saves of PATHS, re-checked into TREE's rows, are an edit at AT.
     EditStamp {
         tree: TreeId,
@@ -539,11 +541,13 @@ fn moves_files(ch: &Change) -> bool {
     )
 }
 
-/// What the batch's changes share as they are made: the effects on the base view's files, and the pass's guard.
+/// What the batch's changes share as they are made: the effects on the base view's files, the pass's guard and
+/// the edit stamps.
 struct Ctx {
     fx: Effects,
     /// A base row whose save is newer than this is not written by a `Put` (a pass's).
     guard: u64,
+    stamps: tier1::Stamps,
 }
 
 /// The batch in the caller's transaction: every change in order, inside a savepoint that a refused batch rolls back. The
@@ -553,6 +557,7 @@ fn apply_in(c: &Connection, changes: &[Change]) -> urdr::Result<(Applied, Effect
     let mut ctx = Ctx {
         fx: Effects::default(),
         guard: u64::MAX,
+        stamps: tier1::Stamps::default(),
     };
     let mut outcomes = Vec::with_capacity(changes.len());
     let mut missed = Vec::new();
@@ -804,7 +809,7 @@ fn change(
                 s.map(|s| s.ctime_ns),
                 at
             ])?;
-            tier1::mark(c, &row.path, Cause::Edit, *save_at)?;
+            tier1::mark(c, &mut ctx.stamps, &row.path, Cause::Edit, *save_at)?;
             if tree == 0 {
                 ctx.fx.put(row.path.clone(), entry_of(c, row, owed, s)?);
             }
@@ -936,7 +941,7 @@ fn change(
             Ok(Outcome::Done)
         }
         Change::Dirty { path, cause, at } => {
-            tier1::mark(c, path, *cause, *at)?;
+            tier1::mark(c, &mut ctx.stamps, path, *cause, *at)?;
             Ok(Outcome::Done)
         }
         Change::IndexState(s) => {
@@ -944,10 +949,15 @@ fn change(
             Ok(Outcome::Done)
         }
         Change::Due { cause, at } => {
-            tier1::due(c, *cause, *at)?;
+            tier1::due(c, &mut ctx.stamps, *cause, *at)?;
             Ok(Outcome::Done)
         }
-        Change::CatchUp { listed, at } => Ok(Outcome::Marked(tier1::catch_up(c, listed, *at)?)),
+        Change::CatchUp { listed, at } => Ok(Outcome::Marked(tier1::catch_up(
+            c,
+            &mut ctx.stamps,
+            listed,
+            *at,
+        )?)),
         Change::SkipKey {
             fp,
             kind,
@@ -959,8 +969,12 @@ fn change(
             Ok(Outcome::Done)
         }
         Change::ReviveKeys { fp, now } => Ok(Outcome::Revived(tier1::revive_keys(c, fp, *now)?)),
-        Change::EndPass { served, pass } => {
-            tier1::end_pass(c, *served, pass)?;
+        Change::BeginPass(pass) => {
+            tier1::begin_pass(c, pass)?;
+            Ok(Outcome::Done)
+        }
+        Change::EndPass(pass) => {
+            tier1::end_pass(c, pass)?;
             // the pass listed the tree after every save up to its mark: a deleted path's sequence is no longer needed
             c.execute(
                 "delete from gone where seq <= ?1",

@@ -506,6 +506,22 @@ fn stage_over(map: &BTreeMap<Signal, f64>, f: &Facts, skip_others: bool) -> bool
     })
 }
 
+/// Whether a hold target of TG holds a start after the state of C, on a machine in MODE: the IO pressure of a machine that
+/// runs no job of ours and has no user at it holds nothing (that IO is not ours, and the hold would leave the machine
+/// idle), and a hold that C holds for ends only under its target less its band.
+fn hold_over(tg: &forseti::control::StageTargets, f: &Facts, mode: Mode, c: &Ctl) -> bool {
+    let mut hold = tg.hold.clone();
+    if f.running.is_empty() && mode == Mode::Away {
+        hold.remove(&Signal::IoFullSystem);
+    }
+    if let State::Hold(Reason::Over { signal, .. }) = &c.state
+        && let (Some(target), Some(band)) = (hold.get_mut(signal), tg.hold_band.get(signal))
+    {
+        *target -= band;
+    }
+    stage_over(&hold, f, true)
+}
+
 /// The value of S as the design defines it (5.3.2): with PSI, the memory row is the others' (outside the work slice and
 /// the jobs that are not slowed), never the system's file.
 fn value(s: Signal, f: &Facts) -> f64 {
@@ -634,7 +650,7 @@ fn check(
                 frame
             );
             prop_assert!(
-                !stage_over(&tg.hold, f, true),
+                !hold_over(tg, f, mode, c),
                 "invariant 2: no start over a hold target"
             );
             if cand.mem_p95_mib.is_none() {
@@ -699,7 +715,7 @@ fn check(
         && f.psi
         && !calm
         && !matches!(e, Event::WorkEvents { oom_grew: true })
-        && !stage_over(&tg.hold, f, true)
+        && !hold_over(tg, f, mode, c)
         && !stage_over(&tg.slow, f, true)
         && !stage_over(&tg.shed, f, true)
         && !stage_over(&tg.freeze, f, true)

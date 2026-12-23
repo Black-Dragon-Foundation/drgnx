@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::run::Output;
+use crate::ownvar::OwnVar;
 
 /// Why a container job is not run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +59,7 @@ pub use forseti::outputs::OUTPUTS_INSIDE;
 
 mod conf;
 pub mod nested;
+mod roviews;
 pub mod trace;
 pub use conf::{allowed_for, fs_matrix, kvm_projects};
 /// Where `drgnx-key` appears.
@@ -176,7 +178,7 @@ pub struct ContainerReq {
 pub struct RunnerMounts {
     /// The source is the job's private copy, which it may write.
     pub writes_tree: bool,
-    /// The attempt's own writable layer over the read-only source (podman's overlay volume, `:O`): what the stage
+    /// The attempt's own writable layer over the read-only source (the runner's own mount, [`own_mounts`]): what the stage
     /// writes in its tree (a lock file, a report, a build folder) lands there and never in the source, another stage
     /// or the cache keys. None: the source is mounted read-only, as it is.
     pub overlay: Option<Overlay>,
@@ -203,13 +205,69 @@ pub struct RunnerMounts {
 
 pub use crate::linux::overlay::Overlay;
 
+/// The writable layers of REQ that the runner mounts itself before the container starts
+/// ([`crate::linux::ownmount`]): the attempt's layer over its source, each output folder's layer and each `cow` use, in
+/// the order of their `-v` arguments. Empty: the container needs no mount of the runner's own (`podman run`).
+pub fn own_mounts(req: &ContainerReq) -> Vec<crate::linux::ownmount::OwnMount> {
+    use crate::linux::ownmount::OwnMount;
+    let Some(m) = &req.runner else {
+        return vec![];
+    };
+    let mut out = vec![];
+    if let (Some(o), false) = (&m.overlay, m.writes_tree) {
+        out.push(OwnMount {
+            lowers: vec![req.worktree.clone()],
+            upper: Some(o.upper.clone()),
+            work: o.work.clone(),
+            file: None,
+        });
+    }
+    for o in &m.outputs {
+        if let Some(l) = &o.layer {
+            out.push(OwnMount {
+                lowers: vec![o.host.clone()],
+                upper: Some(l.upper.clone()),
+                work: l.work.clone(),
+                file: None,
+            });
+        }
+    }
+    for u in &m.uses {
+        if let UseMount::Cow {
+            host, upper, work, ..
+        } = u
+        {
+            out.push(OwnMount {
+                lowers: vec![host.clone()],
+                upper: Some(upper.clone()),
+                work: work.clone(),
+                file: None,
+            });
+        }
+    }
+    out
+}
+
+/// The `-v` value at DST of the runner's own mount of the layer UPPER and WORK over LOWER: the mount point, bound in
+/// plain. No `z`: the mount carries the container's own label (`context=`), and a relabel would write every file of the
+/// layer. Each folder is one a mount option carries, or the job is refused here, before any mount.
+fn own_volume(lower: &Path, upper: &Path, work: &Path, dst: &str) -> Result<String, Refusal> {
+    for p in [lower, upper, work] {
+        mount_source(p)?;
+    }
+    Ok(format!(
+        "{}:{dst}:rw",
+        mount_source(&crate::linux::ownmount::point(work))?
+    ))
+}
+
 /// One build-output folder of the job: a host folder at its fixed path inside ([`forseti::outputs::inside_of`]). How the
 /// tool finds it (an env var or a flag) is the stage's `env` and argv, expanded from `{out:NAME}`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputMount {
     pub host: PathBuf,
     pub inside: String,
-    /// The folder is the lower layer of the job's own layer (podman's overlay volume, `:O`): what the job writes lands
+    /// The folder is the lower layer of the job's own layer (the runner's own mount, [`own_mounts`]): what the job writes lands
     /// in the layer, which the runner merges into the folder or drops at the job's end ([`crate::sync::outputs`]).
     pub layer: Option<crate::sync::outputs::Layer>,
 }
@@ -323,7 +381,33 @@ pub struct RunnerArgs {
     /// A job's `/tmp` on disk (a pack's `tmp = "disk"`): this host folder, mounted `rw,Z` at `/tmp` in place of the
     /// default tmpfs, so a big fixture is no memory and no tmpfs quota ([[fedora45-tmp-usrquota]]). A runner only.
     pub tmp: Option<PathBuf>,
+    /// The view of an output-keyed stage's test processes: the wrapper and its table, mounted read-only. A runner only.
+    pub view: Option<ViewMounts>,
+    /// The attempt's folder for the read-only views of a `nested-containers` job ([`roviews`]); such a job is refused
+    /// without it. A runner only.
+    pub views: Option<PathBuf>,
+    /// What the runner itself sets for the attempt, after the job's own variables: the one way to a `DRGNX_` name of the
+    /// runner's. A runner only.
+    pub own: Vec<OwnVar>,
 }
+
+/// The job's own copy of the `drgnx-view` binary on the host, and the folder of its view table: mounted `ro,Z` at
+/// [`VIEW_HELPER`] and [`VIEW_TABLE`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewMounts {
+    pub helper: PathBuf,
+    pub table: PathBuf,
+    /// The attempt's folder of view failures, mounted writable (the wrapper's records are the only thing in it).
+    pub failures: PathBuf,
+    /// The attempt's folder of the wrapper's seen records, mounted writable.
+    pub seen: PathBuf,
+}
+
+/// Where `drgnx-view`, its table and its folders of failures and of seen records appear.
+pub use crate::viewtable::{
+    FAILURES_DIR as VIEW_FAILURES, HELPER as VIEW_HELPER, SEEN_DIR as VIEW_SEEN,
+    TABLE_DIR as VIEW_TABLE,
+};
 
 /// The variable that holds a job's deadline, in epoch seconds.
 pub const DEADLINE_ENV: &str = "DRGNX_JOB_DEADLINE";
@@ -342,6 +426,9 @@ impl RunnerArgs {
             fs_matrix: None,
             installed_bundle: None,
             tmp: None,
+            view: None,
+            views: None,
+            own: vec![],
         }
     }
 
@@ -358,6 +445,9 @@ impl RunnerArgs {
             fs_matrix: None,
             installed_bundle: None,
             tmp: None,
+            view: None,
+            views: None,
+            own: vec![],
         }
     }
 }
@@ -716,7 +806,11 @@ impl Feature {
 pub const SANDBOX_ARGS: [&str; 2] = ["--security-opt=unmask=ALL", "--security-opt=label=disable"];
 
 /// The `podman run` arguments for the features REQ asks for: each only when RA allows it, else a refusal.
-fn feature_args(req: &ContainerReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Refusal> {
+fn feature_args(
+    req: &ContainerReq,
+    ra: &RunnerArgs,
+    binds: &mut roviews::Binds,
+) -> Result<Vec<OsString>, Refusal> {
     let mut a: Vec<OsString> = vec![];
     for f in &req.features {
         // the matrix and the installed bundle are the runner's own: no per-project opt-in
@@ -760,7 +854,7 @@ fn feature_args(req: &ContainerReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Re
                     .as_deref()
                     .ok_or_else(|| refuse("this runner runs from no bundle folder"))?;
                 a.push("-v".into());
-                a.push(format!("{}:{INSTALLED_BUNDLE_INSIDE}:ro,z", mount_source(dir)?).into());
+                a.push(binds.ro(dir, INSTALLED_BUNDLE_INSIDE, 'z')?);
                 a.push("-e".into());
                 a.push(format!("DRGNX_TEST_INSTALLED_BUNDLE={INSTALLED_BUNDLE_INSIDE}").into());
                 continue;
@@ -788,6 +882,27 @@ fn feature_args(req: &ContainerReq, ra: &RunnerArgs) -> Result<Vec<OsString>, Re
 
 /// The `podman run` arguments (without the program) for REQ under CAPS, placed by RA.
 pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsString>, Refusal> {
+    built(req, caps, ra).map(|(args, _)| args)
+}
+
+/// [`argv`], with every mount that the runner makes itself before the container starts: the writable layers
+/// ([`own_mounts`]), then the read-only views of a `nested-containers` job. With none the arguments are `podman run`'s,
+/// else `podman create`'s.
+pub fn built(
+    req: &ContainerReq,
+    caps: &Caps,
+    ra: &RunnerArgs,
+) -> Result<(Vec<OsString>, Vec<crate::linux::ownmount::OwnMount>), Refusal> {
+    let nested = req.features.contains(&Feature::NestedContainers);
+    let mut binds = roviews::Binds::new(match (nested, &ra.views) {
+        (false, _) => None,
+        (true, Some(dir)) => Some(dir.clone()),
+        (true, None) => {
+            return Err(refuse(
+                "a nested-containers job needs a folder for its read-only views",
+            ));
+        }
+    });
     if req.argv.is_empty() || req.argv[0].is_empty() {
         return Err(refuse_job("a container job needs a command"));
     }
@@ -820,6 +935,9 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
             Some(p.sidecar.as_str())
         }
     };
+    // a container with layers of the runner's own is made first and started after their mounts (`ownmount`): the mounts
+    // carry its mount label, which podman picks at the create
+    let mut own = own_mounts(req);
     let mut a: Vec<OsString> = [
         "run",
         "--rm",
@@ -828,7 +946,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
         "--pull=never",
         // a nested-containers job is id 0 of podman's default rootless map, so id 0 is the runner's user (keep-id maps
         // it to a subuid); the feature's grant is checked in `feature_args`, which refuses the job without it
-        if req.features.contains(&Feature::NestedContainers) {
+        if nested {
             nested::NESTED_USER
         } else {
             "--userns=keep-id"
@@ -888,7 +1006,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
         a.push("--label".into());
         a.push(format!("drgnx.runner={hub}").into());
     }
-    a.extend(feature_args(req, ra)?);
+    a.extend(feature_args(req, ra, &mut binds)?);
     a.push(
         match sidecar {
             Some(s) => format!("--network=container:{s}"),
@@ -915,17 +1033,12 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
         Some(m) => {
             a.push("-v".into());
             // the slot is shared by the jobs of one slot key: `z` (shared label) and read-only; a private copy is the
-            // job's own; an overlay keeps the slot as its read-only lower layer and the attempt's writes in its upper
+            // job's own; an overlay keeps the slot as its read-only lower layer and the attempt's writes in its upper (the
+            // runner's own `volatile` mount, `ownmount`)
             a.push(match (&m.overlay, m.writes_tree) {
                 (_, true) => format!("{source}:{WORK}:rw,Z").into(),
-                // podman takes no `z` with `O`: the layer's mount carries the container's own label
-                (Some(o), false) => format!(
-                    "{source}:{WORK}:O,upperdir={},workdir={}",
-                    mount_source(&o.upper)?,
-                    mount_source(&o.work)?
-                )
-                .into(),
-                (None, false) => format!("{source}:{WORK}:ro,z").into(),
+                (Some(o), false) => own_volume(&req.worktree, &o.upper, &o.work, WORK)?.into(),
+                (None, false) => binds.ro(&req.worktree, WORK, 'z')?,
             });
             // the stage's declared outputs, each at its fixed path; how the tool finds one is the stage's own `env`
             // and argv (from its preset), never the builder's
@@ -941,14 +1054,8 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                 a.push("-v".into());
                 a.push(
                     match &o.layer {
-                        // podman takes no `z` with `O`: the layer's mount carries the container's own label
-                        Some(l) => format!(
-                            "{}:{}:O,upperdir={},workdir={}",
-                            mount_source(&o.host)?,
-                            o.inside,
-                            mount_source(&l.upper)?,
-                            mount_source(&l.work)?
-                        ),
+                        // the folder (or a view's stack) is the lower of the runner's own mount of the layer
+                        Some(l) => own_volume(&o.host, &l.upper, &l.work, &o.inside)?,
                         None => format!("{}:{}:rw,Z", mount_source(&o.host)?, o.inside),
                     }
                     .into(),
@@ -962,17 +1069,10 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                     ));
                 }
                 a.push("-v".into());
-                a.push(format!("{}:{GIT_DIR_INSIDE}:ro,z", mount_source(&g.dir)?).into());
+                a.push(binds.ro(&g.dir, GIT_DIR_INSIDE, 'z')?);
                 // the objects its alternates name: the host path of the mirror is not in the container
                 a.push("-v".into());
-                a.push(
-                    format!(
-                        "{}:{}:ro,z",
-                        mount_source(&g.objects)?,
-                        crate::gitro::GIT_OBJECTS_INSIDE
-                    )
-                    .into(),
-                );
+                a.push(binds.ro(&g.objects, crate::gitro::GIT_OBJECTS_INSIDE, 'z')?);
             }
             if let Some(j) = &m.jobserver {
                 a.push("-v".into());
@@ -991,9 +1091,9 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                 a.push(format!("--security-opt={}", trace::label_arg()).into());
                 // read-only: the shim is run, and `connect` on a socket needs no write on its file system
                 a.push("-v".into());
-                a.push(format!("{}:{}:ro,z", mount_source(&t.shim)?, trace::SHIM_INSIDE).into());
+                a.push(binds.ro_file(&t.shim, trace::SHIM_INSIDE, 'z')?);
                 a.push("-v".into());
-                a.push(format!("{}:{}:ro,z", mount_source(&t.sock)?, trace::SOCK_INSIDE).into());
+                a.push(binds.ro_file(&t.sock, trace::SOCK_INSIDE, 'z')?);
             }
             for c in &m.caches {
                 let inside = &c.inside;
@@ -1020,8 +1120,9 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                 // `z`, never `Z`: the project's jobs that run at once share the folder, and `Z` takes its label from
                 // every other running one (they then cannot make a new file in it)
                 a.push(format!("{}:{inside}:rw,z", mount_source(&c.host)?).into());
-                // an author's job reads the gate's partition, never writes it
-                if let Some((gate, name)) = &c.gate_ro {
+                // an author's job reads the gate's partition, never writes it. A nested-containers job does not get it: a
+                // gate's jobs write there while it runs, and the lower folder of a view may not change
+                if let (false, Some((gate, name))) = (nested, &c.gate_ro) {
                     let at = format!("{GATE_CACHE_INSIDE}/{name}");
                     if !word(name) || !under(GATE_CACHE_INSIDE, &at) {
                         return Err(refuse_job(format!(
@@ -1029,7 +1130,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                         )));
                     }
                     a.push("-v".into());
-                    a.push(format!("{}:{at}:ro,z", mount_source(gate)?).into());
+                    a.push(binds.ro(gate, &at, 'z')?);
                 }
             }
             // the artifacts the job uses: read-only, each at its own path
@@ -1043,7 +1144,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                             )));
                         }
                         a.push("-v".into());
-                        a.push(format!("{}:{at}:ro,z", mount_source(host)?).into());
+                        a.push(binds.ro(host, &at, 'z')?);
                     }
                     UseMount::Image { id, name } => {
                         let at = format!("{ART_INSIDE}/{name}");
@@ -1064,10 +1165,10 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                             )));
                         }
                         a.push("-v".into());
-                        a.push(format!("{}:{inside}:ro,z", mount_source(host)?).into());
+                        a.push(binds.ro(host, &inside, 'z')?);
                     }
-                    // an overlay volume: the artifact is the lower layer and is never written; the changes are the
-                    // attempt's own folders
+                    // the runner's own mount: the artifact is the lower layer and is never written; the changes are
+                    // the attempt's own folders
                     UseMount::Cow {
                         host,
                         name,
@@ -1086,15 +1187,7 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
                             )));
                         }
                         a.push("-v".into());
-                        a.push(
-                            format!(
-                                "{}:{inside}:O,upperdir={},workdir={}",
-                                mount_source(host)?,
-                                mount_source(upper)?,
-                                mount_source(work)?
-                            )
-                            .into(),
-                        );
+                        a.push(own_volume(host, upper, work, &inside)?.into());
                     }
                 }
             }
@@ -1122,9 +1215,25 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
             }
         }
     }
+    for v in &ra.own {
+        let (name, value) = v.pair();
+        a.push("-e".into());
+        a.push(format!("{name}={value}").into());
+    }
     if let Some(k) = &req.keys {
         a.push("-v".into());
-        a.push(format!("{}:{KEY_HELPER}:ro,Z", mount_source(&k.helper)?).into());
+        a.push(binds.ro_file(&k.helper, KEY_HELPER, 'Z')?);
+    }
+    // the view of the test processes: the wrapper and the table the runner wrote (read-only, as the keys' helper is)
+    if let Some(v) = &ra.view {
+        a.push("-v".into());
+        a.push(binds.ro_file(&v.helper, VIEW_HELPER, 'Z')?);
+        a.push("-v".into());
+        a.push(binds.ro(&v.table, VIEW_TABLE, 'Z')?);
+        a.push("-v".into());
+        a.push(format!("{}:{VIEW_FAILURES}:rw,Z", mount_source(&v.failures)?).into());
+        a.push("-v".into());
+        a.push(format!("{}:{VIEW_SEEN}:rw,Z", mount_source(&v.seen)?).into());
     }
     a.push("-w".into());
     a.push(if req.subdir.as_os_str().is_empty() {
@@ -1178,7 +1287,11 @@ pub fn argv(req: &ContainerReq, caps: &Caps, ra: &RunnerArgs) -> Result<Vec<OsSt
         ),
         None => a.extend(req.argv.iter().map(OsString::from)),
     }
-    Ok(a)
+    own.append(&mut binds.views);
+    if !own.is_empty() {
+        a[0] = "create".into();
+    }
+    Ok((a, own))
 }
 
 /// Where an image build sees the runner's package cache (the recipe's scripts read this path).
@@ -1386,6 +1499,7 @@ mod tests {
     use argv::{TAG, caps, on_runner, rcaps, req, strs, with_runner};
     mod fs_layers;
     mod rk;
+    mod roviews;
     mod run_limit;
     mod store_mounts;
 }

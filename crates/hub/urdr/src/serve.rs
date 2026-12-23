@@ -1,9 +1,10 @@
 //! The store thread's body (store batch 6, step 6a): the one commit loop of every store. It takes the requests by lane
 //! (every waiting interactive request before a background one), runs a read on its own, and runs the writes in groups:
 //! the first write it takes, then every write already queued behind it in the same lane, up to the store's group limit,
-//! in one `BEGIN IMMEDIATE … COMMIT`. It never waits for more writes on a clock. After the commit: the publish hook, the
-//! reads after commit, then the answers and the acks. Once for each group it looks whether another file stands at the
-//! path, and opens it again.
+//! in one `BEGIN IMMEDIATE … COMMIT`. It never waits for more writes on a clock. A group in which no write changed the
+//! file is rolled back in place of the `COMMIT`, which writes the log also for an empty change. After the commit: the
+//! publish hook, the reads after commit, then the answers and the acks. Once for each group it looks whether another file
+//! stands at the path, and opens it again.
 
 use crate::keeper::Keeper;
 use crate::lease::Lease;
@@ -23,15 +24,48 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 /// What a request runs on the store thread, its type erased: it runs (or is refused), then answers.
 pub(crate) trait Asked: Send {
-    /// Run on CONN as the write SEQ (0 for a read); answers whether it ended well (a write's closure answered `Ok`).
-    fn run(&mut self, conn: &mut Connection, seq: Seq) -> bool;
+    /// Run on CONN as the write SEQ (0 for a read).
+    fn run(&mut self, conn: &mut Connection, seq: Seq) -> Ran;
     /// Answer: its own outcome, or REFUSED (its group failed, or the store does not take it).
     fn end(self: Box<Self>, refused: Option<Error>);
 }
 
-/// A request's closure, with its write's number (0 for a read): an owner whose publish hook joins what its writes did
-/// with the group's [`Done`] rows keys it by that number (the graph writer).
-pub(crate) type Body<R> = Box<dyn FnOnce(&mut Connection, Seq) -> Result<R> + Send>;
+/// How a request's closure ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ran {
+    /// It answered an error, or it panicked.
+    Failed,
+    /// It ended well, and says that the file is as it was ([`Turn::unchanged`]).
+    Unchanged,
+    /// It ended well: the file may have changed.
+    Wrote,
+}
+
+/// What a request's closure is told, and what it says of itself.
+pub(crate) struct Turn {
+    /// Its write's number (0 for a read): an owner whose publish hook joins what its writes did with the group's
+    /// [`Done`] rows keys it by that number (the graph writer).
+    pub(crate) seq: Seq,
+    unchanged: bool,
+}
+
+impl Turn {
+    fn of(seq: Seq) -> Turn {
+        Turn {
+            seq,
+            unchanged: false,
+        }
+    }
+
+    /// The write leaves the file as it was: it only read, or it rolled its own savepoint back. Only the closure can say so
+    /// (SQLite counts no row for a table it makes or a pragma it sets), and one that says nothing counts as a change.
+    pub(crate) fn unchanged(&mut self) {
+        self.unchanged = true;
+    }
+}
+
+/// A request's closure.
+pub(crate) type Body<R> = Box<dyn FnOnce(&mut Connection, &mut Turn) -> Result<R> + Send>;
 
 /// What a write runs after its group ended: the committed value, or none.
 pub(crate) type Then<R> = Box<dyn FnOnce(Option<&R>) + Send>;
@@ -47,15 +81,21 @@ pub(crate) struct Ask<R> {
 }
 
 impl<R: Send + 'static> Asked for Ask<R> {
-    fn run(&mut self, conn: &mut Connection, seq: Seq) -> bool {
+    fn run(&mut self, conn: &mut Connection, seq: Seq) -> Ran {
         let Some(f) = self.f.take() else {
             self.out = Some(Err(Error::Panicked));
-            return false;
+            return Ran::Failed;
         };
-        let out = catch_unwind(AssertUnwindSafe(|| f(conn, seq))).unwrap_or(Err(Error::Panicked));
-        let ok = out.is_ok();
+        let mut turn = Turn::of(seq);
+        let out =
+            catch_unwind(AssertUnwindSafe(|| f(conn, &mut turn))).unwrap_or(Err(Error::Panicked));
+        let ran = match &out {
+            Err(_) => Ran::Failed,
+            Ok(_) if turn.unchanged => Ran::Unchanged,
+            Ok(_) => Ran::Wrote,
+        };
         self.out = Some(out);
-        ok
+        ran
     }
 
     fn end(mut self: Box<Self>, refused: Option<Error>) {
@@ -210,6 +250,7 @@ pub(crate) fn open_owner(
     let mut conn = Connection::open_with_flags(&spec.path, flags)?;
     conn.busy_timeout(RULE_BUSY)?;
     conn.pragma_update(None, "journal_mode", "wal")?;
+    crate::open::keys_on(&conn)?;
     let out =
         catch_unwind(AssertUnwindSafe(|| rule(b, &mut conn, &spec.path))).unwrap_or_else(|p| {
             let text = p
@@ -376,7 +417,12 @@ impl Serve {
             };
             match req.kind {
                 Kind::Read => self.read(req, &mut keeper, beat),
-                Kind::After(seq) if seq > self.floor => self.parked.push((seq, req)),
+                Kind::After(seq) if seq > self.floor => match self.refusal() {
+                    // the store ended with that write, or before it: it never commits, and no group drains the parked
+                    // reads again. The read ends here, unrun
+                    Some(ended @ Error::Ended(_)) => req.ask.end(Some(ended)),
+                    _ => self.parked.push((seq, req)),
+                },
                 Kind::After(_) => self.read(req, &mut keeper, beat),
                 Kind::Write(seq) => {
                     // the group: this write, then every write already queued behind it in its lane
@@ -404,6 +450,16 @@ impl Serve {
         for (_, req) in self.parked.drain(..) {
             req.ask.end(Some(Error::Closed));
         }
+        // the owner of an `EndStore` store may open the file again after this end: a file that was moved or replaced since the
+        // last write is said here, not left for that open to find out
+        if self.writes.on_fail == OnFail::EndStore
+            && self.id.is_some()
+            && let Some(why) = self.changed(b)
+        {
+            self.track
+                .transition(Input::EndedByFile(self.moved_text(&why)));
+        }
+        // an end stays an end
         self.track.transition(Input::Closed);
         // every connection of the file closes before the thread's end signal: the readers' and the sync thread's too
         if let Some(r) = self.readers.take() {
@@ -438,6 +494,18 @@ impl Serve {
         }
     }
 
+    /// What happened to the file at the path, for the end of a store in `EndStore`.
+    fn moved_text(&self, why: &NotReady) -> String {
+        format!(
+            "{} was {} while it was open",
+            self.spec.path.display(),
+            match why {
+                NotReady::Replaced => "replaced by another file",
+                _ => "moved away or deleted",
+            }
+        )
+    }
+
     /// The file at the path is opened again (WHY: another file, or none, stands there; none: the owner's rule said "not
     /// ready" and runs again, or the file could not be opened before): the owner connection, the read lane and the sync
     /// thread move to it, and the state is what the open decided. The connections of a replaced or missing file close
@@ -450,7 +518,7 @@ impl Serve {
             // SQLite skips the close's checkpoint and the delete of `-wal`/`-shm` when the file has moved (pager.c,
             // `databaseIsUnmoved`; test `a_new_file_keeps_its_log_when_the_old_connections_close`). Until the open, the
             // owner holds a stand-in that serves nothing (the state refuses every group: the next one opens again).
-            match crate::open::open_memory() {
+            match crate::open::stand_in() {
                 Ok(stand_in) => self.conn = stand_in,
                 Err(e) => tracing::warn!("urdr: no stand-in connection: {e}"),
             }
@@ -515,7 +583,7 @@ impl Serve {
     fn refusal(&self) -> Option<Error> {
         match self.track.now() {
             crate::StoreState::Ended(end) => Some(Error::Ended(match end {
-                crate::state::End::Failed(t) => t,
+                crate::state::End::Failed(t) | crate::state::End::FileChanged(t) => t,
                 other => format!("{other:?}"),
             })),
             crate::StoreState::NotReady(NotReady::Refused(text)) => Some(Error::NotReady(text)),
@@ -580,8 +648,8 @@ impl Serve {
         }
     }
 
-    /// One group: `BEGIN IMMEDIATE`, each write (in its own savepoint for `Isolate`), `COMMIT`, then the publish hook,
-    /// the reads after commit and the answers.
+    /// One group: `BEGIN IMMEDIATE`, each write (in its own savepoint for `Isolate`), `COMMIT` (`ROLLBACK` when no write
+    /// changed the file), then the publish hook, the reads after commit and the answers.
     fn group(
         &mut self,
         b: &saman::Blocking,
@@ -608,6 +676,12 @@ impl Serve {
             });
         }
         if let Some(why) = self.changed(b) {
+            if self.writes.on_fail == OnFail::EndStore {
+                // the owner of such a store counts on the acks, and the file that is there now does not hold what it wrote:
+                // the store ends, makes no file and opens none. Its connections stay on the old file until the close
+                let what = self.moved_text(&why);
+                return self.end_store(group, Input::EndedByFile(what.clone()), &what);
+            }
             // the group that sees another file is refused: its writes were meant for the file that was there. The new file
             // is opened first (owner, read lane, sync thread), then the refusal is answered: a caller's next read or
             // write, sent after the answer, finds only the new file's connections
@@ -624,22 +698,30 @@ impl Serve {
         *saman::lock(&self.running) = None;
         match ended {
             Grouped::Committed { answered, took } => {
-                keeper.feed(Event::Commit(took));
-                keeper.committed();
+                // a group that was rolled back flushed nothing and left no frame in the log: no evidence for the pressure
+                if let Some(took) = took {
+                    keeper.feed(Event::Commit(took));
+                    keeper.committed();
+                }
                 self.answer(answered, keeper, beat);
             }
             Grouped::Failed { answered } => self.answer(answered, keeper, beat),
             Grouped::Ended { group, what } => {
-                self.track.transition(Input::Grouped(Some(what.clone())));
-                Serve::refuse(group, || Error::Ended(what.clone()));
-                // reads after commit that wait for a write of a store that ended get no write
-                for (_, req) in self.parked.drain(..) {
-                    req.ask.end(Some(Error::Ended(what.clone())));
-                }
-                // the owner learns the end as it learns an ack: it reads the state when woken
-                self.wake_owner();
+                self.end_store(group, Input::Grouped(Some(what.clone())), &what);
             }
         }
+    }
+
+    /// The store ends by INPUT, in `EndStore`: no write of GROUP is answered as written, WHAT says why.
+    fn end_store(&mut self, group: Vec<(Seq, Req)>, input: Input, what: &str) {
+        self.track.transition(input);
+        Serve::refuse(group, || Error::Ended(what.to_string()));
+        // reads after commit that wait for a write of a store that ended get no write
+        for (_, req) in self.parked.drain(..) {
+            req.ask.end(Some(Error::Ended(what.to_string())));
+        }
+        // the owner learns the end as it learns an ack: it reads the state when woken
+        self.wake_owner();
     }
 
     /// The transaction of one group.
@@ -659,16 +741,21 @@ impl Serve {
         }
         let mut ran: Vec<(Seq, Req, bool)> = Vec::with_capacity(group.len());
         let mut done: Vec<Done> = Vec::new();
+        // whether a write of the group may have changed the file: only then is there something to commit
+        let mut wrote = false;
         let mut rest = group.into_iter();
         while let Some((seq, mut req)) = rest.next() {
             if let Some(t) = &self.touched {
                 saman::lock(t).clear();
             }
-            let ok = match on_fail {
+            let ran_as = match on_fail {
                 OnFail::Isolate => {
                     let sp = self.conn.execute_batch("SAVEPOINT urdr_write");
-                    let ok = sp.is_ok() && req.ask.run(&mut self.conn, seq);
-                    if !ok
+                    let ran_as = match sp {
+                        Ok(()) => req.ask.run(&mut self.conn, seq),
+                        Err(_) => Ran::Failed,
+                    };
+                    if ran_as == Ran::Failed
                         && !self.conn.is_autocommit()
                         && let Err(e) = self.conn.execute_batch("ROLLBACK TO urdr_write")
                     {
@@ -679,10 +766,12 @@ impl Serve {
                     {
                         tracing::debug!(error = %e, "urdr: a write's savepoint was not released");
                     }
-                    ok
+                    ran_as
                 }
                 OnFail::EndStore => req.ask.run(&mut self.conn, seq),
             };
+            let ok = ran_as != Ran::Failed;
+            wrote |= ran_as == Ran::Wrote;
             if self.conn.is_autocommit() {
                 // SQLite rolled the whole transaction back (a full disk, an I/O error): nothing of the group stays
                 ran.push((seq, req, ok));
@@ -716,20 +805,27 @@ impl Serve {
             }
             ran.push((seq, req, ok));
         }
-        #[cfg(any(test, feature = "test-hooks"))]
-        if let Some(h) = &self.writes.before_commit {
-            h(ran.len());
-        }
-        let began = stund::real::instant();
-        if let Err(e) = commit(&self.conn, beat) {
-            // a failed COMMIT can leave the transaction open (a deferred constraint, BUSY): end it
-            if !self.conn.is_autocommit() {
-                rollback(&self.conn);
+        let took = if wrote {
+            #[cfg(any(test, feature = "test-hooks"))]
+            if let Some(h) = &self.writes.before_commit {
+                h(ran.len());
             }
-            let group = ran.into_iter().map(|(s, r, _)| (s, r)).collect();
-            return fail(group, e.to_string(), busy(&e));
-        }
-        let took = began.elapsed();
+            let began = stund::real::instant();
+            if let Err(e) = commit(&self.conn, beat) {
+                // a failed COMMIT can leave the transaction open (a deferred constraint, BUSY): end it
+                if !self.conn.is_autocommit() {
+                    rollback(&self.conn);
+                }
+                let group = ran.into_iter().map(|(s, r, _)| (s, r)).collect();
+                return fail(group, e.to_string(), busy(&e));
+            }
+            Some(began.elapsed())
+        } else {
+            // no write changed the file. A COMMIT here still writes the log (a page that a rolled-back savepoint touched
+            // stays dirty: two frames, 8 KB), and that write wakes who watches the file's folder
+            rollback(&self.conn);
+            None
+        };
         if let Some(publish) = &self.writes.publish
             && !done.is_empty()
             && catch_unwind(AssertUnwindSafe(|| publish(&self.conn, &done, took))).is_err()
@@ -745,10 +841,11 @@ impl Serve {
 
 /// How a group's transaction ended.
 enum Grouped {
-    /// Committed: every write answers its own outcome.
+    /// Ended well: every write answers its own outcome. TOOK is the time of the `COMMIT`; none: no write changed the file,
+    /// and the group was rolled back.
     Committed {
         answered: Vec<(Seq, Req, Option<Error>)>,
-        took: std::time::Duration,
+        took: Option<std::time::Duration>,
     },
     /// Not committed, in `Isolate`: every write answers the group's failure.
     Failed {

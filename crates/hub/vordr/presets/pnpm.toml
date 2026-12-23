@@ -1,5 +1,5 @@
 # pnpm: a reused node_modules (a bind mount), only for the same lockfile hash.
-tools = ["node", "pnpm"]
+tools = ["node"]
 
 [outputs.node_modules]
 path = "node_modules"
@@ -19,11 +19,14 @@ const w = JSON.parse(fs.readFileSync("package.json")).workspaces || [];
 const dirs = [];
 for (const x of Array.isArray(w) ? w : w.packages || []) {
   if (x.endsWith("/*")) {
-    const b = x.slice(0, -2);
-    for (const n of fs.readdirSync(b)) if (fs.existsSync(`${b}/${n}/package.json`)) dirs.push(`${b}/${n}`);
-  } else if (fs.existsSync(`${x}/package.json`)) dirs.push(x);
+    // no template string with a lone name here: the runner reads its braces as a placeholder
+    const b = x.slice(0, -1);
+    for (const n of fs.readdirSync(b)) if (fs.existsSync(b + n + "/package.json")) dirs.push(b + n);
+  } else if (fs.existsSync(x + "/package.json")) dirs.push(x);
 }
-const pk = dirs.map((d) => [d, JSON.parse(fs.readFileSync(`${d}/package.json`))]);
+const pk = dirs.map((d) => [d, JSON.parse(fs.readFileSync(d + "/package.json"))]);
+// no workspaces: the project is the one unit
+if (!pk.length) console.log(`${JSON.parse(fs.readFileSync("package.json")).name || "project"} .`);
 const names = pk.map(([, v]) => v.name);
 const tables = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 for (const [d, v] of pk) {
@@ -33,12 +36,10 @@ for (const [d, v] of pk) {
 ''']
 reader = "lines"
 dialect = "args:--filter={name}"
-name = "the workspace name"
 
 [results]
 parser = "junit"
 report = "junit.xml"
-unit = "workspace"
 
 # The packages a stage installs, offline (`deps = true`): `pnpm fetch` fills the store from the lock file alone.
 [fetch]
@@ -46,6 +47,17 @@ shape = "cache"
 pins = ["pnpm-lock.yaml", "pnpm-workspace.yaml", "**/package.json"]
 config = [".npmrc"]
 hosts = ["registry.npmjs.org:443"]
+# the lines of a failed step that say the network failed it: `infra: network`, never a final red
+net-errors = [
+  "ETIMEDOUT",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "ENETUNREACH",
+  "socket hang up",
+  "network timeout",
+]
 steps = [["pnpm", "fetch"]]
 fetch-env = { npm_config_store_dir = "{out}" }
 use = { mode = "cow" }

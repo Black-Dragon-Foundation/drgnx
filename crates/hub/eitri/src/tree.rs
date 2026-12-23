@@ -184,6 +184,8 @@ pub(crate) fn entries(dir: &OwnedFd) -> io::Result<Vec<std::ffi::OsString>> {
             names.push(OsStr::from_bytes(n).to_os_string());
         }
     }
+    // one unit of the control plane's work meter per entry (prevention D, the scale check)
+    saman::plane::spend(names.len() as u64);
     Ok(names)
 }
 

@@ -31,6 +31,8 @@ pub mod keyline;
 pub mod linux;
 #[cfg(feature = "runner")]
 pub mod net;
+#[cfg(feature = "linux")]
+pub mod ownvar;
 #[cfg(feature = "proto")]
 pub mod proto;
 #[cfg(any(feature = "linux", feature = "sync"))]
@@ -42,5 +44,9 @@ mod shape;
 pub mod sync;
 #[cfg(any(feature = "linux", feature = "sync"))]
 pub mod tool;
+#[cfg(all(feature = "linux", target_os = "linux"))]
+pub mod view;
+#[cfg(all(feature = "proto", feature = "sync"))]
+pub mod viewtable;
 #[cfg(all(feature = "runner", any(target_os = "linux", target_os = "macos")))]
 pub mod watchdog;

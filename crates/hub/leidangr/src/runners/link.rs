@@ -12,13 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc;
-use zeroize::Zeroize;
-
-/// A `ping` this often, each way.
-pub const PING_EVERY: Duration = Duration::from_secs(10);
-/// The link is lost after this long without a frame.
-pub const LOST_AFTER: Duration = Duration::from_secs(45);
+use tokio::sync::{mpsc, oneshot};
+use zeroize::{Zeroize, Zeroizing};
 
 /// Where a runner's log frames go: the log file of an attempt the hub placed on that runner with that nonce, or
 /// `None` (the frame is ignored with a notice).
@@ -205,7 +200,8 @@ pub enum LinkEvent {
         slow: Option<sleipnir::proto::SlowCall>,
         watch: Option<String>,
     },
-    /// The link is lost (no frame for 45 s, an EOF without `bye`, a channel error): never a job's result.
+    /// The link is lost (no frame for `jobs.sizing.link.lost-s`, an EOF without `bye`, a channel error): never a job's
+    /// result.
     Lost { runner: String, why: String },
     /// The runner said `bye`.
     Bye { runner: String },
@@ -233,11 +229,60 @@ struct Shared {
     tasks: std::sync::Mutex<Vec<crate::clock::Spawned<()>>>,
     /// The queue's ack gate: a frame about a job waits in it for the ack of the batch that decided it.
     gate: std::sync::Mutex<Option<Arc<super::queue::gate::Gate>>>,
+    /// Set once the link closes ([`Session::close`]): its writer and its reader then give back what they hold.
+    closing: saman::Cancel,
+    /// Where they give it back, for the one close; none: a session with no tasks, or one that closes.
+    backs: std::sync::Mutex<Option<Backs>>,
+    /// How the close ended: a second one at the same time waits for the first.
+    closed: tokio::sync::OnceCell<Closed>,
 }
 
 impl Shared {
     fn tasks(&self) -> std::sync::MutexGuard<'_, Vec<crate::clock::Spawned<()>>> {
         saman::lock(&self.tasks)
+    }
+}
+
+/// The writer's part of a link: the control session's input, the bulk sessions, and what keeps the control session open.
+type WriterPart = (
+    Writer,
+    [super::transport::Channel; 2],
+    super::transport::Hold,
+);
+
+/// What the tasks of a link that closes give back; an error: the task had ended before (a lost link).
+struct Backs {
+    writer: oneshot::Receiver<WriterPart>,
+    reader: oneshot::Receiver<Reader>,
+}
+
+/// How a task of a link hears that the link closes, and gives back its part T.
+struct OnClose<T> {
+    closing: saman::Cancel,
+    back: oneshot::Sender<T>,
+}
+
+impl<T> OnClose<T> {
+    fn new(closing: &saman::Cancel) -> (OnClose<T>, oneshot::Receiver<T>) {
+        let (back, given) = oneshot::channel();
+        let closing = closing.clone();
+        (OnClose { closing, back }, given)
+    }
+
+    /// PART given back; a close that was dropped takes none, and the part goes.
+    fn give(self, part: T) {
+        drop(self.back.send(part));
+    }
+}
+
+/// The tasks of a link that closes: a close that is dropped midway ends them.
+struct Tasks(Vec<crate::clock::Spawned<()>>);
+
+impl Drop for Tasks {
+    fn drop(&mut self) {
+        for t in &self.0 {
+            t.abort();
+        }
     }
 }
 
@@ -250,10 +295,12 @@ impl Drop for Shared {
 }
 
 impl Session {
-    /// Starts the session on CHANNELS for RUNNER: its events go to EVENTS, its log frames through ROUTE. The bulk
+    /// Starts the session on CHANNELS for RUNNER, with the timers LINK (`jobs.sizing.link` of RUNNER's machine, read
+    /// at the start: a change applies at the next link): its events go to EVENTS, its log frames through ROUTE. The bulk
     /// channels are held for the session's life (sync uses them).
     pub fn start(
         runner: &str,
+        link: forseti::sizing::Link,
         channels: Channels,
         route: Arc<dyn Route>,
         events: mpsc::UnboundedSender<LinkEvent>,
@@ -267,10 +314,18 @@ impl Session {
         let id = NEXT_LINK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let transport = control.transport().map(Path::to_path_buf);
         let (tx, rx, err, hold) = control.split();
+        let closing = saman::Cancel::new();
+        let (writer_end, writer_back) = OnClose::new(&closing);
+        let (reader_end, reader_back) = OnClose::new(&closing);
         // the control session's hold lives with the writer: dropping it would end the session under the link
         let writer = crate::clock::spawn(
             "runners:link-write",
-            write_loop(tx, queued, (bulk_in, bulk_out, hold)),
+            write_loop(
+                (tx, [bulk_in, bulk_out], hold),
+                queued,
+                link.ping(),
+                writer_end,
+            ),
         );
         // the reader never waits for a disk: what follows a frame is queued, in order, for the pump
         let (seq, pumped) = mpsc::unbounded_channel();
@@ -280,7 +335,15 @@ impl Session {
         });
         let reader = crate::clock::spawn(
             "runners:link-read",
-            read_loop(runner.to_string(), id, rx, seq, out.clone(), stats.clone()),
+            read_loop(
+                runner.to_string(),
+                id,
+                rx,
+                seq,
+                out.clone(),
+                stats.clone(),
+                (link.lost(), reader_end),
+            ),
         );
         let pump = crate::clock::spawn(
             "runners:link-pump",
@@ -310,6 +373,30 @@ impl Session {
             out,
             tasks: std::sync::Mutex::new(tasks),
             gate: std::sync::Mutex::new(None),
+            closing,
+            backs: std::sync::Mutex::new(Some(Backs {
+                writer: writer_back,
+                reader: reader_back,
+            })),
+            closed: tokio::sync::OnceCell::new(),
+        }))
+    }
+
+    /// A session for RUNNER with no transport and no tasks (the runner model, prevention D): what it sends goes to OUT,
+    /// the model network, which the test reads in its own order; a frame about a job still waits for its batch's ack
+    /// (the gate). Frames from the runner go to the queue as from a real link (`Queue::on_link`). It ends when OUT's
+    /// reader is dropped (the model's cut).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn wired(runner: &str, out: mpsc::UnboundedSender<Frame>) -> Session {
+        Session(Arc::new(Shared {
+            runner: runner.into(),
+            id: NEXT_LINK.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            out,
+            tasks: std::sync::Mutex::new(vec![]),
+            gate: std::sync::Mutex::new(None),
+            closing: saman::Cancel::new(),
+            backs: std::sync::Mutex::new(None),
+            closed: tokio::sync::OnceCell::new(),
         }))
     }
 
@@ -328,9 +415,28 @@ impl Session {
         self.0.id
     }
 
-    /// Whether the link has ended (lost, or closed): nothing more will arrive on it.
+    /// Whether the link has ended (lost, or closed) or closes now: nothing more will arrive on it.
     pub fn ended(&self) -> bool {
-        self.0.tasks().get(1).is_none_or(|t| t.is_finished())
+        if self.0.closing.is_cancelled() {
+            return true;
+        }
+        match self.0.tasks().get(1) {
+            Some(reader) => reader.is_finished(),
+            // closed, or wired (no task): ended once nothing reads what it sends
+            None => self.0.out.is_closed(),
+        }
+    }
+
+    /// Whether what the session sends goes nowhere now: its writer has ended (or, with no task, nothing reads its
+    /// frames).
+    fn writer_ended(&self) -> bool {
+        if self.0.closing.is_cancelled() {
+            return true;
+        }
+        match self.0.tasks().first() {
+            Some(writer) => writer.is_finished(),
+            None => self.0.out.is_closed(),
+        }
     }
 
     /// Queues F for the runner; false once the link has ended. A frame about a job waits for the ack of the batch that
@@ -339,7 +445,7 @@ impl Session {
         let gate = saman::lock(&self.0.gate).clone();
         match gate {
             Some(gate) if f.job().is_some() => {
-                let ended = self.0.tasks().first().is_none_or(|t| t.is_finished());
+                let ended = self.writer_ended();
                 let this = self.clone();
                 gate.push(Box::new(move |_, _, _| {
                     this.send_now(f);
@@ -353,19 +459,100 @@ impl Session {
     /// Queues F for the runner at once, whatever the job store's writer has acknowledged: what answers nothing the store
     /// holds (and the tests' marker frames).
     pub fn send_now(&self, f: Frame) -> bool {
-        let ended = self.0.tasks().first().is_none_or(|t| t.is_finished());
-        !ended && self.0.out.send(f).is_ok()
+        !self.writer_ended() && self.0.out.send(f).is_ok()
+    }
+
+    /// Closes the link and returns once its sessions have ended on the runner, so a new link may take their places there and
+    /// its `serve` the runner's folder; at most [`SERVE_END`]. From its begin the link takes and tells nothing more: the
+    /// runner says again at its next `hello` what it still says now. Every copy of the session is closed, and a close at the
+    /// same time waits for this one. After a loss it waits for nothing, as the runner may be gone.
+    pub async fn close(&self) -> Closed {
+        self.0.closed.get_or_init(|| self.end()).await.clone()
+    }
+
+    async fn end(&self) -> Closed {
+        let backs = saman::lock(&self.0.backs).take();
+        let tasks = Tasks(std::mem::take(&mut *self.0.tasks()));
+        let mut closed = Closed::Ended;
+        if let Some(backs) = backs {
+            // the pump goes first: no event of this link comes after its close began
+            if let Some(pump) = tasks.0.get(2) {
+                annall::done(pump.stop().await, "link");
+            }
+            self.0.closing.cancel();
+            if let (Ok((tx, bulk, _hold)), Ok(rx)) = tokio::join!(backs.writer, backs.reader) {
+                closed = sessions_ended((tx, rx), bulk).await;
+            }
+        }
+        // `stop`, not `abort`: an aborted task's future is dropped later, and the next dial was refused meanwhile
+        for t in &tasks.0 {
+            annall::done(t.stop().await, "link");
+        }
+        closed
     }
 
     /// Ends the session now and returns once its tasks are gone, so the channels they held (and a transport's
-    /// sessions with them) are free for a new link. Every copy of the session is ended; one that is ended is left as
-    /// it is.
-    pub async fn close(&self) {
+    /// sessions with them) are free here; what still runs on the runner ends later. Every copy of the session is ended;
+    /// one that is ended is left as it is. The hub's own stop: its next start waits for what is left there.
+    pub async fn cut(&self) {
         let tasks = std::mem::take(&mut *self.0.tasks());
         // `stop`, not `abort`: an aborted task's future is dropped later, and the next dial was refused meanwhile
         for t in &tasks {
             annall::done(t.stop().await, "link");
         }
+    }
+}
+
+/// How long a runner's sessions may take to end once their input has ended. `serve` takes nothing more then and ends at its
+/// next event; a call that hangs stays on its own thread and does not hold it. The fleet's took 110 ms (2026-12-23); the
+/// rest is for a machine under load.
+pub(super) const SERVE_END: Duration = Duration::from_secs(10);
+
+/// How the close of a link ended ([`Session::close`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Closed {
+    /// Each session has ended on the runner, or the runner had gone before.
+    Ended,
+    /// These did not end within [`SERVE_END`] and may still hold their places there.
+    StillOpen(Vec<&'static str>),
+}
+
+/// A runner's three sessions brought to their end: the input of CONTROL and of each of BULK (to the runner, from it) ends,
+/// and each command is waited for, within [`SERVE_END`]. sshd counts a session until its command has ended, whoever has let
+/// it go, so three more sessions are refused ("no more sessions") where `MaxSessions` has no room for both.
+pub(super) async fn sessions_ended(
+    control: (Writer, Reader),
+    bulk: [super::transport::Channel; 2],
+) -> Closed {
+    const NAMES: [&str; 3] = [
+        "its control session (`serve`)",
+        "its bulk session to the runner",
+        "its bulk session from the runner",
+    ];
+    let [a, b] = bulk;
+    // what keeps the bulk sessions open stays here until they have ended
+    let ((a_tx, a_rx, _a_err, _a), (b_tx, b_rx, _b_err, _b)) = (a.split(), b.split());
+    let (tx, rx) = control;
+    let open = std::sync::Mutex::new(NAMES.to_vec());
+    let read_out = async |name: &'static str, mut rx: Reader| {
+        // what the runner still says is for a link, and this is none
+        let said = tokio::io::copy(&mut rx, &mut tokio::io::sink()).await;
+        annall::done(said, "a session's end");
+        saman::lock(&open).retain(|n| *n != name);
+    };
+    let end = async {
+        // the drop, not `shutdown`: the input over ssh is a pipe, whose `shutdown` closes nothing
+        drop((tx, a_tx, b_tx));
+        tokio::join!(
+            read_out(NAMES[0], rx),
+            read_out(NAMES[1], a_rx),
+            read_out(NAMES[2], b_rx)
+        );
+    };
+    // timer: deadline — SERVE_END: a command that hangs on the runner sends no event
+    match crate::clock::timeout(SERVE_END, end).await {
+        Ok(()) => Closed::Ended,
+        Err(stund::Elapsed) => Closed::StillOpen(saman::lock(&open).clone()),
     }
 }
 
@@ -376,17 +563,29 @@ pub(crate) fn wall_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-/// Writes the queued frames, and a `ping` every [`PING_EVERY`], until the queue or the channel ends.
+/// Writes the queued frames ([`write_frames`]) to PART's input until the queue or the channel ends; at the link's close
+/// PART goes back through END, at once, also in the middle of a write that the runner does not read.
 async fn write_loop(
-    mut tx: Writer,
+    mut part: WriterPart,
     mut queued: mpsc::UnboundedReceiver<Frame>,
-    _held: (
-        super::transport::Channel,
-        super::transport::Channel,
-        super::transport::Hold,
-    ),
+    ping: Duration,
+    end: OnClose<WriterPart>,
 ) {
-    let mut ping = crate::clock::interval(PING_EVERY);
+    tokio::select! {
+        biased;
+        () = end.closing.cancelled() => return end.give(part),
+        () = write_frames(&mut part.0, &mut queued, ping) => {}
+    }
+    annall::done(part.0.shutdown().await, "link");
+}
+
+/// Writes the queued frames, and a `ping` every PING, until the queue or the channel ends.
+async fn write_frames(
+    tx: &mut Writer,
+    queued: &mut mpsc::UnboundedReceiver<Frame>,
+    ping: Duration,
+) {
+    let mut ping = crate::clock::interval(ping);
     loop {
         let f = tokio::select! {
             f = queued.recv() => match f {
@@ -394,7 +593,7 @@ async fn write_loop(
                 None => break,
             },
             // timer: peer-may-vanish — a runner whose machine is off or whose cable is pulled sends no notice; the missing
-            // `pong` is how the hub (and the runner, by its 45 s without a frame) learns that the link is gone
+            // `pong` is how the hub (and the runner, by its `lost-s` without a frame) learns that the link is gone
             _ = ping.tick() => Frame::Ping { at: crate::clock::wall_secs() as u64, ms: wall_ms() },
         };
         let mut w = FrameWriter::new(Vec::new());
@@ -402,20 +601,17 @@ async fn write_loop(
             tracing::warn!("runners: a frame not written: {e}");
             continue;
         }
-        let mut bytes = w.into_inner();
+        // wiped when it goes, also when the link closes in the middle of the write: a `key` frame holds a key
+        let bytes = Zeroizing::new(w.into_inner());
         let sent = async {
             tx.write_all(&bytes).await?;
             tx.flush().await
         }
         .await;
-        if matches!(f, Frame::Key(_)) {
-            bytes.zeroize();
-        }
         if sent.is_err() || matches!(f, Frame::Bye { .. }) {
             break;
         }
     }
-    annall::done(tx.shutdown().await, "link");
 }
 
 /// What the reader hands to the pump, in the order it read it: the order of a log's `Logged` and of the frame that
@@ -508,7 +704,7 @@ async fn pump_loop(
 }
 
 /// Reads frames until the channel ends: pings answered, logs and the rest queued for [`pump_loop`]; the link lost after
-/// [`LOST_AFTER`] without a frame or at an end without `bye`.
+/// LOST without a frame or at an end without `bye`. At the link's close RX goes back through END, and no loss is told.
 async fn read_loop(
     runner: String,
     link: u64,
@@ -516,6 +712,7 @@ async fn read_loop(
     seq: mpsc::UnboundedSender<(u64, Seq)>,
     out: mpsc::UnboundedSender<Frame>,
     stats: Arc<LinkStats>,
+    (lost, end): (Duration, OnClose<Reader>),
 ) {
     use std::sync::atomic::Ordering::Relaxed;
     // each frame queued for the pump is counted and stamped, so a loss can say how deep and how old the queue was
@@ -531,9 +728,14 @@ async fn read_loop(
         // read", and nothing on the hub could say it did)
         let in_hand = !rx.buffer().is_empty();
         let began = wall_ms();
-        // timer: peer-may-vanish — a runner that is gone or stuck sends no notice; a link with no frame is lost
-        let f = match crate::clock::timeout(LOST_AFTER, read_frame(&mut rx)).await {
-            Err(_) => break format!("no frame for {} s", LOST_AFTER.as_secs()),
+        let read = tokio::select! {
+            biased;
+            () = end.closing.cancelled() => return end.give(Box::new(rx)),
+            // timer: peer-may-vanish — a runner that is gone or stuck sends no notice; a link with no frame is lost
+            read = crate::clock::timeout(lost, read_frame(&mut rx)) => read,
+        };
+        let f = match read {
+            Err(_) => break format!("no frame for {} s", lost.as_secs()),
             Ok(Ok(None)) => break "the channel ended without bye".to_string(),
             Ok(Err(e)) => break format!("the channel: {e}"),
             Ok(Ok(Some(f))) => f,
@@ -863,24 +1065,183 @@ pub(super) mod tests {
                 let p = budget.clone().try_acquire_owned().unwrap();
                 Box::new(Held::new(tokio::io::empty(), p)) as Reader
             };
-            // the control channel stays open (the test keeps its far end), so only `close` ends the session
-            let (rx, _far) = tokio::io::duplex(64);
+            // the control channel stays open until its command, played here, sees the end of its input
+            let (rx, far) = tokio::io::duplex(64);
+            let (tx, mut input) = tokio::io::duplex(1 << 16);
             let p = budget.clone().try_acquire_owned().unwrap();
             let channels = Channels {
-                control: Channel::new(Box::new(tokio::io::sink()), Box::new(Held::new(rx, p))),
+                control: Channel::new(Box::new(tx), Box::new(Held::new(rx, p))),
                 bulk_in: Channel::new(Box::new(tokio::io::sink()), held()),
                 bulk_out: Channel::new(Box::new(tokio::io::sink()), held()),
             };
             let (events, _heard) = mpsc::unbounded_channel();
-            let s = Session::start("r1", channels, Arc::new(NoRoute), events);
+            let s = Session::start(
+                "r1",
+                Default::default(),
+                channels,
+                Arc::new(NoRoute),
+                events,
+            );
             assert_eq!(budget.available_permits(), 0, "the session holds all three");
-            s.close().await;
+            let command = async move {
+                let read = tokio::io::copy(&mut input, &mut tokio::io::sink()).await;
+                annall::done(read, "the test's command");
+                drop(far);
+            };
+            let (closed, ()) = tokio::join!(s.close(), command);
+            assert_eq!(closed, Closed::Ended);
             assert_eq!(
                 budget.available_permits(),
                 3,
                 "the channels are gone when close returns"
             );
             assert!(s.ended());
+        })
+    }
+
+    /// A link whose three commands on the runner are played by the test.
+    struct Far {
+        s: Session,
+        /// The input of the control command, and of each bulk one.
+        inputs: Vec<tokio::io::DuplexStream>,
+        /// The output of each, in the same order: a command ends when its output is dropped.
+        outputs: Vec<Option<tokio::io::DuplexStream>>,
+        events: mpsc::UnboundedReceiver<LinkEvent>,
+    }
+
+    fn far() -> Far {
+        let (mut inputs, mut outputs) = (vec![], vec![]);
+        let mut channel = || {
+            let (tx, input) = tokio::io::duplex(1 << 16);
+            let (output, rx) = tokio::io::duplex(1 << 16);
+            inputs.push(input);
+            outputs.push(Some(output));
+            Channel::new(Box::new(tx), Box::new(rx))
+        };
+        let channels = Channels {
+            control: channel(),
+            bulk_in: channel(),
+            bulk_out: channel(),
+        };
+        let (tx, events) = mpsc::unbounded_channel();
+        let s = Session::start("r1", Default::default(), channels, Arc::new(NoRoute), tx);
+        Far {
+            s,
+            inputs,
+            outputs,
+            events,
+        }
+    }
+
+    /// CLOSE does not return while every task of this runtime takes many turns.
+    async fn waits<F: Future<Output = Closed>>(close: std::pin::Pin<&mut F>, what: &str) {
+        let mut close = close;
+        for _ in 0..1000 {
+            let early = tokio::select! {
+                biased;
+                c = close.as_mut() => Some(c),
+                () = tokio::task::yield_now() => None,
+            };
+            assert_eq!(early, None, "{what}");
+        }
+    }
+
+    // [D] (the desktop and the fleet, December 2026: a step after a close met "no more sessions", and the next `serve` the
+    // lock of the old one) sshd counts a session until its command has ended: a close ends the input of all three commands
+    // and returns only when each one has ended, whichever is the last. What the runner still says reaches nobody, and a second
+    // close at the same time waits as the first does.
+    #[test]
+    fn a_close_returns_only_when_each_command_has_ended() {
+        saman::block_on_current(async move {
+            for last in 0..3 {
+                let Far {
+                    s,
+                    inputs,
+                    mut outputs,
+                    mut events,
+                } = far();
+                let other = s.clone();
+                let (mut one, mut two) = (std::pin::pin!(s.close()), std::pin::pin!(other.close()));
+                waits(one.as_mut(), "a close returned with three commands at work").await;
+                waits(two.as_mut(), "a second close did not wait").await;
+                for mut input in inputs {
+                    let mut rest = vec![];
+                    let read = input.read_to_end(&mut rest);
+                    // real time, only for a failure
+                    let read = stund::real::timeout(Duration::from_secs(20), read).await;
+                    assert!(read.is_ok(), "a command got no end of its input");
+                }
+                assert!(s.ended(), "a link that closes takes nothing more");
+                let mut w = FrameWriter::new(Vec::new());
+                w.write(&Frame::ItemFree { item: "x".into() }).unwrap();
+                let said = w.into_inner();
+                let out = outputs[0].as_mut().unwrap();
+                out.write_all(&said).await.unwrap();
+                for i in (0..3).filter(|i| *i != last) {
+                    outputs[i] = None;
+                }
+                waits(one.as_mut(), "a close returned with one command at work").await;
+                outputs[last] = None;
+                assert_eq!((one.await, two.await), (Closed::Ended, Closed::Ended));
+                assert!(events.recv().await.is_none(), "a closed link spoke");
+            }
+        })
+    }
+
+    // [D] virtual clock: a command that hangs holds a close for a bound, and the close names it
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn a_close_names_the_command_that_did_not_end_at_its_bound() {
+        crate::clock::on_virtual(async {
+            for (hangs, name) in [
+                (0, "its control session (`serve`)"),
+                (1, "its bulk session to the runner"),
+                (2, "its bulk session from the runner"),
+            ] {
+                // the inputs stay open: a link whose writer met a closed one is lost, and its close waits for nothing
+                let Far {
+                    s,
+                    inputs: _inputs,
+                    mut outputs,
+                    events: _events,
+                } = far();
+                let close = crate::clock::spawn("test:close", async move { s.close().await });
+                crate::clock::barrier().await;
+                assert!(
+                    !close.is_finished(),
+                    "a close returned with three commands at work"
+                );
+                for i in (0..3).filter(|i| *i != hangs) {
+                    outputs[i] = None;
+                }
+                let last = Duration::from_millis(1);
+                crate::clock::advance(SERVE_END - last).await;
+                assert!(!close.is_finished(), "a close returned before its bound");
+                crate::clock::advance(last).await;
+                assert_eq!(close.await.unwrap(), Closed::StillOpen(vec![name]));
+            }
+        })
+    }
+
+    // [D] virtual clock: a runner that went silent may be gone, so no end of its commands comes: after such a loss a close
+    // waits for none
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn a_close_after_a_silent_loss_waits_for_nothing() {
+        crate::clock::on_virtual(async {
+            let mut f = far();
+            crate::clock::barrier().await;
+            crate::clock::advance(forseti::sizing::Link::default().sane().lost()).await;
+            let ev = f.events.recv().await;
+            assert!(matches!(ev, Some(LinkEvent::Lost { .. })), "{ev:?}");
+            let s = f.s.clone();
+            let close = crate::clock::spawn("test:close", async move { s.close().await });
+            crate::clock::barrier().await;
+            assert!(
+                close.is_finished(),
+                "the close waits for a runner that is gone"
+            );
+            assert_eq!(close.await.unwrap(), Closed::Ended);
         })
     }
 
@@ -899,7 +1260,13 @@ pub(super) mod tests {
                 bulk_out: c(),
             };
             let (events, mut heard_events) = mpsc::unbounded_channel();
-            let _s = Session::start("r1", channels, Arc::new(NoRoute), events);
+            let _s = Session::start(
+                "r1",
+                Default::default(),
+                channels,
+                Arc::new(NoRoute),
+                events,
+            );
             // the hub's first ping, answered with its own time: this runner's clock is the hub's
             let mut lines = BufReader::new(Box::new(heard) as Reader);
             let (at, ms) = loop {
@@ -969,7 +1336,13 @@ pub(super) mod tests {
                     bulk_in: c(),
                     bulk_out: c(),
                 };
-                Session::start("r1", channels, Arc::new(AtPath(log.clone())), events)
+                Session::start(
+                    "r1",
+                    Default::default(),
+                    channels,
+                    Arc::new(AtPath(log.clone())),
+                    events,
+                )
             });
             let r = JobRef {
                 job: "j1".into(),
@@ -1036,7 +1409,13 @@ pub(super) mod tests {
                 bulk_in: c(),
                 bulk_out: c(),
             };
-            let s = Session::start("r1", channels, Arc::new(AtPath(log.clone())), events);
+            let s = Session::start(
+                "r1",
+                Default::default(),
+                channels,
+                Arc::new(AtPath(log.clone())),
+                events,
+            );
             // what the hub writes, read for its pongs
             let mut lines = BufReader::new(Box::new(heard_out) as Reader);
             let _reader = crate::clock::spawn("test:hub-out", async move {

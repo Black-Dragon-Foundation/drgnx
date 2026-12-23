@@ -9,6 +9,7 @@
 #![cfg(feature = "test-hooks")]
 
 use hrafn_embed::fingerprint::{FingerprintRecord, Pooling};
+use norn::deny::SharedDeny;
 use ratatoskr::clock;
 use ratatoskr::search::engine::{
     EngineSpec, EngineState, KeepWarm, LocalEngine, REFUSED_RETRY, REPORT_EVERY, Refusal,
@@ -636,6 +637,123 @@ fn keep_warm_always_keeps_the_engine_past_idle() {
     .unwrap();
 }
 
+/// A kept-warm engine is started by `warm` with no request, so that the first question finds it up (a start is slower
+/// than a question may wait: the first search of a hub went without vectors); the first question then adds no start. An
+/// engine that is not kept warm starts only with its first request.
+#[test]
+fn a_kept_warm_engine_is_started_before_its_first_request() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let r = Rig::new(b, &[]);
+            let mut spec = r.spec();
+            spec.keep_warm = KeepWarm::Always;
+            let e = LocalEngine::new(spec);
+            assert_eq!(e.pid(), None, "nothing runs before the warm-up");
+            e.warm();
+            // its pid is there before it is up
+            skuld::wait_until("the warmed engine is up", 30, || {
+                (e.warmth() == "kept warm").then_some(())
+            });
+            assert_eq!(r.starts(b).len(), 1);
+            e.embed_docs(&texts(&["a"])).await.unwrap();
+            assert_eq!(r.starts(b).len(), 1, "the first request adds no start");
+            e.close().await;
+
+            let on_demand = Rig::new(b, &[]);
+            let mut spec = on_demand.spec();
+            spec.keep_warm = KeepWarm::OnDemand;
+            let e = LocalEngine::new(spec);
+            e.warm();
+            e.embed_docs(&texts(&["a"])).await.unwrap();
+            assert_eq!(
+                on_demand.starts(b).len(),
+                1,
+                "one start, made by the request"
+            );
+            e.close().await;
+        })
+    })
+    .unwrap();
+}
+
+/// On battery a kept-warm engine ends after its idle time and is not started again before a request asks; the charger starts
+/// it again, and it stays. Its label says `up` meanwhile, not `kept warm`.
+#[test]
+fn a_kept_warm_engine_rests_on_battery_until_the_charger_comes() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let r = Rig::new(b, &[]);
+            let mut spec = r.spec();
+            spec.keep_warm = KeepWarm::Always;
+            let e = LocalEngine::new(spec);
+            e.embed_docs(&texts(&["a"])).await.unwrap();
+            let pid = e.pid().expect("running");
+            e.rest();
+            skuld::wait_until("the engine rests", 30, || {
+                (e.warmth() == "up").then_some(())
+            });
+            assert!(alive(pid), "not before its idle time");
+            clock::advance(IDLE).await;
+            skuld::wait_until("the engine exits after its idle time", 30, || {
+                (!alive(pid)).then_some(())
+            });
+            assert_eq!(r.starts(b).len(), 1, "no request, no start");
+
+            // a request starts it, and it rests again
+            e.embed_docs(&texts(&["b"])).await.unwrap();
+            assert_eq!(r.starts(b).len(), 2);
+            assert_eq!(e.warmth(), "up");
+
+            e.warm();
+            skuld::wait_until("the engine is kept warm", 30, || {
+                (e.warmth() == "kept warm").then_some(())
+            });
+            let pid = e.pid().expect("running");
+            clock::advance(IDLE * 3).await;
+            assert!(alive(pid), "still up after three idle times");
+            assert_eq!(r.starts(b).len(), 2);
+            e.close().await;
+        })
+    })
+    .unwrap();
+}
+
+/// The pool's label says what the engine's process does now, from its state: `stopped` before the warm-up, `starting`
+/// while the process starts (held here by the mock), `kept warm` once it is up. It never says `kept warm` from the
+/// setting alone.
+#[test]
+fn the_pools_label_follows_the_engines_own_state() {
+    use ratatoskr::search::engine_pool::{EnginePool, Lane};
+    use std::sync::Arc;
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let r = Rig::new(b, &["--start-hold", "{dir}/go"]);
+            let mut spec = r.spec();
+            spec.keep_warm = KeepWarm::Always;
+            spec.label = "the engine (m on gpu)".into();
+            let e = Arc::new(LocalEngine::new(spec));
+            let lane: Arc<dyn Lane> = e.clone();
+            let pool = EnginePool::new(vec![("mock".into(), lane, 1.0)], e.identity(), None);
+            assert_eq!(pool.identity().label, "the engine (m on gpu, stopped)");
+            e.warm();
+            skuld::wait_until("the process starts", 30, || {
+                (!r.starts(b).is_empty()).then_some(())
+            });
+            assert_eq!(pool.identity().label, "the engine (m on gpu, starting)");
+            eitri::fs::write_async(r.dir.path().join("go"), "")
+                .await
+                .unwrap();
+            // its pid is there before it is up
+            skuld::wait_until("the engine is up", 30, || {
+                (e.warmth() == "kept warm").then_some(())
+            });
+            assert_eq!(pool.identity().label, "the engine (m on gpu, kept warm)");
+            e.close().await;
+        })
+    })
+    .unwrap();
+}
+
 /// Hrafn Task 36: `search.engine.keep-warm = on-demand` ends the engine after its idle time, as before.
 #[test]
 fn keep_warm_on_demand_stops_the_engine_when_idle() {
@@ -822,8 +940,7 @@ fn a_project_beside_the_engine_pool_hears_its_first_pass_under_the_real_pressure
                 root: root.clone(),
                 caches: ratatoskr::search::caches::Caches::new(state.path()),
                 state: state.path().to_path_buf(),
-                home: home.path().to_path_buf(),
-                config_dir: home.path().join(".config/drgnx"),
+                deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
                 parsers: ratatoskr::parse_worker::test_parsers(b),
                 config: hrafn::Config::default(),
                 embedders: Vec::new(),
@@ -907,8 +1024,7 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
                 root: root.clone(),
                 caches: ratatoskr::search::caches::Caches::new(state.path()),
                 state: state.path().to_path_buf(),
-                home: home.path().to_path_buf(),
-                config_dir: home.path().join(".config/drgnx"),
+                deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
                 parsers: ratatoskr::parse_worker::test_parsers(b),
                 config: hrafn::Config::default(),
                 embedders: Vec::new(),

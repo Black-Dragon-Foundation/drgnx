@@ -129,8 +129,10 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// Act, check, then record: ACT (none: a record with no act, the cooldown) runs on the control class as LABEL; once
-    /// it took, RECORD changes JOB's record and the record is written in the attempt's folder. An act that failed changes
-    /// nothing. THEN gets the act's result on the owner. A job with no live attempt is not acted on.
+    /// it took, RECORD changes JOB's record and the record is written in the attempt's folder, on the record class (one
+    /// thread, so the writes land in their order; never on the loop: the desktop, 2026-12-22, a record's write under
+    /// memory pressure held the loop past a second). An act that failed changes nothing. THEN gets the act's result on
+    /// the owner, once the record landed (a write that failed is said). A job with no live attempt is not acted on.
     fn acted(
         &mut self,
         label: &'static str,
@@ -143,25 +145,44 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Go;
         };
         let job = job.clone();
-        let done = move |s: &mut Serve<W>, b: &saman::Blocking, r: villa::Result<()>| {
+        let done = move |s: &mut Serve<W>, r: villa::Result<()>| {
             if r.is_ok()
                 && let Some(rec) = s.set_control(&job, record)
             {
-                note_err("the control record", rec.write(b, &dir));
+                // THEN goes once the record landed: a shed's kill never comes before its record
+                return s.write_record(rec, dir, move |s| then(s, Ok(())));
             }
             then(s, r)
         };
         match act {
-            Some(act) => self.call(&calls::CONTROL, label, None, act, move |s, b, r| {
-                done(s, b, r.and_then(|d| d))
+            Some(act) => self.call(&calls::CONTROL, label, None, act, move |s, _b, r| {
+                done(s, r.and_then(|d| d))
             }),
-            None => saman::entry(|b| done(self, b, Ok(()))).unwrap_or_else(|e| {
-                annall::eline!(
-                    "sleipnir serve: the record of `{label}` cannot be written here: {e}"
-                );
-                Next::Go
-            }),
+            None => done(self, Ok(())),
         }
+    }
+
+    /// Writes REC, an attempt's control record, in its folder DIR on the record class (one thread: the writes land in the
+    /// order they were made), then AFTER on the owner. A write that failed is said, and AFTER still runs.
+    fn write_record(
+        &mut self,
+        rec: jobexec::Control,
+        dir: PathBuf,
+        after: impl FnOnce(&mut Serve<W>) -> Next + 'static,
+    ) -> Next {
+        self.call(
+            &calls::RECORD,
+            "record",
+            None,
+            move |b| rec.write(b, &dir),
+            move |s, _, r| {
+                match r {
+                    Ok(w) => note_err("the control record", w),
+                    Err(e) => note_err("the control record", Err::<(), _>(e)),
+                }
+                after(s)
+            },
+        )
     }
 
     /// Does the controller's action A (the frame and the settle are done by the link): WHY is what a freeze is for, and
@@ -207,7 +228,7 @@ impl<W: Write + 'static> Serve<W> {
             let slice = platform.weight_unit(b, &id).ok_or_else(|| {
                 villa::Error::not_found(format!("the slice of job {id} is not found"))
             })?;
-            let (unit, props) = pool::Order::JobSlow { slice, mib }.order();
+            let (unit, props) = pool::Order::JobSlow { slice, mib }.order()?;
             platform.set_properties(b, &unit, &props)
         });
         let failed = job.clone();
@@ -237,7 +258,8 @@ impl<W: Write + 'static> Serve<W> {
 
     /// Sheds JOB for WHY (and the one-job kill of a present runner): one log line, then the record (its act, and
     /// `killed`, so a restarted `serve` does not act on it again while it ends), then the kill with the reason
-    /// `evicted`; job-exec's verdict is `shed`, and the hub requeues it.
+    /// `evicted`; job-exec's verdict is `shed`, and the hub requeues it. The kill goes when the record landed
+    /// ([`Serve::acted`]).
     fn shed(&mut self, job: &JobId, why: FreezeWhy) {
         let Some((r, dir)) = self.acted_on(job) else {
             return;
@@ -387,7 +409,8 @@ impl<W: Write + 'static> Serve<W> {
     /// The user's `jobs pause` (the hub's `freeze` frame) of attempt R by BY: the `disturbed` mark and the freezer, then
     /// (once it took) the record's `by_user` (the pause's one store: a restart reads it there) and the hub's `froze` with
     /// BY. A freeze the platform refused records nothing and tells the hub nothing, so the next `freeze` asks again. Only
-    /// the hub's `thaw` lets it go. An attempt the user paused already is not frozen again.
+    /// the hub's `thaw` lets it go. An attempt the user paused already is not frozen again. The paused time is no run time
+    /// ([`jobexec::Control::paused`]): neither the time box nor the progress guard ends a paused job.
     pub(super) fn user_pause(&mut self, r: &JobRef, by: String) {
         let job = JobId(r.job.clone());
         let (Some((r, dir)), Some(rec)) = (self.acted_on(&job), self.control_of(&job)) else {
@@ -408,7 +431,8 @@ impl<W: Write + 'static> Serve<W> {
             "pause",
             &job,
             Some(act),
-            move |c| c.by_user = Some(who),
+            // from when it took: the job ran until then
+            move |c| c.paused(who, jobexec::wall_ms()),
             move |s, done| match done {
                 Ok(()) => {
                     s.mark(&r.job, "paused", &by);
@@ -444,11 +468,13 @@ impl<W: Write + 'static> Serve<W> {
         };
         let (platform, id) = (self.platform.clone(), r.run_id());
         let act: Work = Box::new(move |b| platform.unpause(b, &id));
+        // to before the act: from then on the job may run
+        let now = jobexec::wall_ms();
         self.acted(
             "resume",
             &job,
             Some(act),
-            |c| c.by_user = None,
+            move |c| c.resumed(now),
             move |s, done| {
                 match done {
                     Ok(()) => s.mark(&r.job, "resumed", ""),

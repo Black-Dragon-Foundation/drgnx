@@ -2,7 +2,7 @@
 //!
 //! The slot is the frozen tree, shared read-only by the stages of one slot key. Real projects write all over their tree
 //! (a lock file, a junit report at the top, pnpm's `node_modules` in every workspace package, a second build folder), so
-//! each container attempt mounts the slot through podman's overlay volume (`-v SLOT:/work:O,upperdir=U,workdir=W`): the
+//! each container attempt mounts the slot as the lower of the runner's own overlay ([`super::ownmount`]): the
 //! slot is the lower layer, and what the stage writes lands in U, the attempt's own, on the runner's disk under its
 //! attempt folder (so the disk watch counts it, and `disk_gib` caps it). Nothing written reaches the slot, another stage
 //! or the cache keys, which stay the tree's content and the command. The preset's report is read from U (or from the
@@ -61,29 +61,34 @@ pub fn make(b: &saman::Blocking, dir: &Path, name: &str) -> villa::Result<Overla
 /// attempt folder later.
 pub fn remove(b: &saman::Blocking, o: &Overlay) {
     for d in [&o.upper, &o.work] {
-        if eitri::fs::symlink_metadata(b, d).is_err() {
-            continue;
-        }
-        open_up(b, d);
-        if eitri::fs::remove_dir_all(b, d).is_ok() {
-            continue;
-        }
-        let args = [
-            std::ffi::OsStr::new("unshare"),
-            "rm".as_ref(),
-            "-r".as_ref(),
-            "--".as_ref(),
-            d.as_os_str(),
-        ];
-        match crate::tool::limited(b, Path::new("podman"), &args, &[], UNSHARE_LIMIT) {
-            Ok(out) if out.status.success() => {}
-            Ok(out) => annall::eline!(
-                "sleipnir: the layer {}: {}",
-                d.display(),
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
-            Err(e) => annall::eline!("sleipnir: the layer {}: {e}", d.display()),
-        }
+        remove_dir(b, d);
+    }
+}
+
+/// One folder D of a layer removed, as [`remove`] says.
+pub(super) fn remove_dir(b: &saman::Blocking, d: &Path) {
+    if eitri::fs::symlink_metadata(b, d).is_err() {
+        return;
+    }
+    open_up(b, d);
+    if eitri::fs::remove_dir_all(b, d).is_ok() {
+        return;
+    }
+    let args = [
+        std::ffi::OsStr::new("unshare"),
+        "rm".as_ref(),
+        "-r".as_ref(),
+        "--".as_ref(),
+        d.as_os_str(),
+    ];
+    match crate::tool::limited(b, Path::new("podman"), &args, &[], UNSHARE_LIMIT) {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => annall::eline!(
+            "sleipnir: the layer {}: {}",
+            d.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+        Err(e) => annall::eline!("sleipnir: the layer {}: {e}", d.display()),
     }
 }
 

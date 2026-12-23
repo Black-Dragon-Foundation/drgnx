@@ -7,13 +7,14 @@
 
 use super::disk_pins::frames_heard;
 use super::*;
+use sleipnir::proto::{AttemptInfo, AttemptState};
 use std::future::Future;
 use std::task::{Context, Poll};
 
 type Heard = tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>;
 
 /// F polled once: its output when it is ready, none when it waits.
-fn polled<F: Future + Unpin>(f: &mut F) -> Option<F::Output> {
+pub(super) fn polled<F: Future + Unpin>(f: &mut F) -> Option<F::Output> {
     let mut cx = Context::from_waker(std::task::Waker::noop());
     match std::pin::Pin::new(f).poll(&mut cx) {
         Poll::Ready(v) => Some(v),
@@ -41,7 +42,7 @@ fn clock() -> (stund::Manual, stund::ThreadClock) {
 }
 
 /// F awaited with a bound that only a failure reaches: a lost ack fails the test in seconds, it never hangs it.
-async fn bounded<F: Future>(what: &str, f: F) -> F::Output {
+pub(super) async fn bounded<F: Future>(what: &str, f: F) -> F::Output {
     match stund::real::timeout(std::time::Duration::from_secs(10), f).await {
         Ok(v) => v,
         Err(_) => panic!("{what} never came"),
@@ -65,11 +66,12 @@ async fn heard_now(q: &Queue, runner: &str, lines: &mut Heard, mark: u64) -> Vec
         if f["t"] == "ping" && f["at"] == mark {
             return heard;
         }
-        // the link's own `machine`, `hello`, `pins` and `named` are not gated: they are no effect of a job
+        // the link's own `machine`, `hello`, `rules`, `pins` and `named` are not gated: they are no effect of a job
         if ![
             "ping",
             "machine",
             "hello",
+            "rules",
             "pins",
             "named",
             "job-waiting",
@@ -175,9 +177,10 @@ fn a_crash_between_queue_and_ack_sends_no_frame_and_stores_the_old_state() {
             let sent = heard_now(&q, "r1", &mut heard, 1).await;
             assert!(sent.is_empty(), "no offer left: {sent:?}");
             hold.crash();
-            // the process's end closed the file: the writer has ended (the next hub's writer opens only then)
-            let ended = q.hand(|b, _, st| st.store.close(b, jb::CLOSE_BOUND));
-            assert_eq!(ended, urdr::StoreState::Ended(urdr::state::End::Panicked));
+            // the writer's crash stops the queue's owner on its own (owner.rs, `Msg::Acked`: a failed writer stops the
+            // queue), at a time the test does not know: no ask goes to the owner after the crash (c51-all2: one that came
+            // after the owner's stop found it ended). The end joins the owner in either order and gives the file's end,
+            // which the writer gives only once its thread has ended (the next hub's writer opens only then)
             assert!(
                 q.end(b2).is_some(),
                 "the queue ended and gave its file's end"
@@ -352,6 +355,124 @@ fn a_failed_commit_ends_the_owner_and_the_restart_reads_the_old_state() {
     .unwrap();
 }
 
+/// Every file of the job store at NAME in DIR moved to the name TO: `NAME`, `NAME-wal`, `NAME-shm`.
+pub(super) fn move_store(b: &saman::Blocking, dir: &std::path::Path, name: &str, to: &str) {
+    for suffix in ["", "-wal", "-shm"] {
+        let from = dir.join(format!("{name}{suffix}"));
+        if eitri::fs::present(b, &from) {
+            eitri::rename_file(b, &from, &dir.join(format!("{to}{suffix}"))).unwrap();
+        }
+    }
+}
+
+// [D] pure: another file stands at `jobs.db` when a runner's result comes. The result is not on the disk, so the runner
+// gets no `done` for it; the queue stops, and says why and what to do, never that the store is slow. The user puts the
+// moved file back: the restarted hub still holds the job, and takes the result that the runner sends again, one time.
+#[test]
+fn a_replaced_jobs_db_stops_the_queue_and_the_result_is_taken_after_the_restart() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let (_clock, _on) = clock();
+            let dir = tempfile::tempdir().unwrap();
+            let (q, mut heard, _answer) = one_runner(b, dir.path());
+            q.submit_on_owner(job("xa", Priority::P4, T0), T0);
+            q.tick(T0);
+            q.settle(b);
+            let r = current(&q, "xa");
+            admitted(&q, "r1", &r, 64, T0 + 1);
+            started(&q, "r1", &r, T0 + 2);
+            q.settle(b);
+            let session = q.core(|st| st.runners["r1"].session.clone());
+            let link = link_of(&q, "r1");
+
+            let mut other = jb::Store::open_writer(b, &dir.path().join("other.db")).unwrap();
+            other.close(b, jb::CLOSE_BOUND);
+            move_store(b, dir.path(), "jobs.db", "moved.db");
+            move_store(b, dir.path(), "other.db", "jobs.db");
+            let result = || Frame::Finished {
+                r: r.clone(),
+                result: json!({ "verdict": "Pass" }),
+            };
+            q.send_link(LinkEvent::Frame {
+                runner: "r1".into(),
+                link,
+                frame: result(),
+            })
+            .await;
+            let e = bounded(
+                "the end of an ask that writes",
+                q.submit_owned(job("xb", Priority::P4, T0)),
+            )
+            .await
+            .map(|_| ())
+            .expect_err("nothing is written into another file");
+            for word in [
+                "jobs.db",
+                "replaced",
+                "ratatoskr stop",
+                "ratatoskr ensure",
+                "ratatoskr store restore jobs.db",
+            ] {
+                assert!(e.message().contains(word), "{word:?} not in {e:?}");
+            }
+            assert!(!e.message().contains("too slow"), "{e:?}");
+            assert!(q.end(b).is_some(), "the queue ended");
+            // the session's own order: what the queue had sent the runner comes before this ping
+            assert!(session.send_now(Frame::Ping { at: 9, ms: 0 }));
+            loop {
+                let line = bounded("the ping", heard.next_line()).await.unwrap();
+                let f: Value = serde_json::from_str(&line.expect("the link is up")).unwrap();
+                assert!(f["t"] != "done", "no `done` for a result not on the disk");
+                if f["t"] == "ping" && f["at"] == 9 {
+                    break;
+                }
+            }
+
+            move_store(b, dir.path(), "jobs.db", "other.db");
+            move_store(b, dir.path(), "moved.db", "jobs.db");
+            let (again, _rx) = test_queue_unrestored(b, dir.path(), None, true);
+            let alive = ["xbusy".to_string()].into_iter().collect();
+            bounded("the restore", again.restore_owned(Kept::default(), alive))
+                .await
+                .unwrap();
+            let phase = again.job_on_owner("xa").expect("the job is kept").phase;
+            assert!(phase.ended().is_none(), "no result was taken: {phase:?}");
+            add(&again, "r1", 600);
+            frame(
+                &again,
+                "r1",
+                Frame::HelloOk {
+                    version: PROTO_VERSION,
+                    bundle: String::new(),
+                    hub_id: "h".into(),
+                    runner_id: String::new(),
+                    boot_id: String::new(),
+                    linger: true,
+                    attempts: vec![AttemptInfo {
+                        r: r.clone(),
+                        state: AttemptState::Running,
+                        log_offset: 0,
+                        frozen: None,
+                    }],
+                    missing: vec![],
+                    ceiling_mib: 0,
+                },
+                T0 + 20,
+            );
+            let taken = |out: Vec<Outcome>| {
+                out.iter()
+                    .filter(|o| matches!(o, Outcome::Done { id, .. } if id == "xa"))
+                    .count()
+            };
+            assert_eq!(taken(frame(&again, "r1", result(), T0 + 21)), 1);
+            assert_eq!(taken(frame(&again, "r1", result(), T0 + 22)), 0, "one time");
+            let phase = again.job_on_owner("xa").expect("the job").phase;
+            assert!(phase.ended().is_some(), "{phase:?}");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (the `Starting` phase, test 4's queue half): a placing on a runner is stored as starting; its offer leaves
 // after the ack of that batch, and only then is the job offered. The offer goes once.
 #[test]
@@ -470,7 +591,7 @@ fn a_store_behind_holds_new_starts_with_its_reason() {
         // the job's write waits for the held writer; once it is older than the bound the store is behind, and the owner's
         // pass for the tick decides no start for it
         entered(&q, "xs");
-        clock.advance(jb::WRITER_AGE_MAX + std::time::Duration::from_secs(1));
+        clock.advance(std::time::Duration::from_secs(forseti::sizing::StoreBounds::default().age_max_s + 1));
         q.tick_soon();
         // the tick's pass ends the batch that holds it: a read after it is answered once that batch ends
         q.job_on_owner("xs");
@@ -508,9 +629,15 @@ fn an_ask_past_its_bound_gets_store_too_slow() {
             owner_idle(&q);
             // the owner ended messages in the first window (the read above): it made progress, so the bound is on the
             // silence of the window after it, with the owner idle and the writer held
-            clock.advance(jb::ASK_ACK_BOUND + std::time::Duration::from_secs(1));
+            clock.advance(
+                forseti::sizing::StoreBounds::default().ask_bound()
+                    + std::time::Duration::from_secs(1),
+            );
             assert!(polled(&mut ask).is_none(), "the first window had progress");
-            clock.advance(jb::ASK_ACK_BOUND + std::time::Duration::from_secs(1));
+            clock.advance(
+                forseti::sizing::StoreBounds::default().ask_bound()
+                    + std::time::Duration::from_secs(1),
+            );
             let answer = bounded("the ask's end", ask).await;
             let err = answer.expect_err("past its bound");
             assert_eq!(err.kind(), villa::Kind::Timeout);
@@ -589,9 +716,15 @@ fn an_ask_past_its_bound_names_the_message_the_owner_is_in() {
             // the owner is in a `finished` message and stays there
             q.kinds.begin("finished");
             // the messages the owner ended before this (the reads above) count as progress of the first window
-            clock.advance(jb::ASK_ACK_BOUND + std::time::Duration::from_secs(1));
+            clock.advance(
+                forseti::sizing::StoreBounds::default().ask_bound()
+                    + std::time::Duration::from_secs(1),
+            );
             assert!(polled(&mut ask).is_none(), "the first window had progress");
-            clock.advance(jb::ASK_ACK_BOUND + std::time::Duration::from_secs(1));
+            clock.advance(
+                forseti::sizing::StoreBounds::default().ask_bound()
+                    + std::time::Duration::from_secs(1),
+            );
             let err = bounded("the ask's end", ask)
                 .await
                 .expect_err("no progress");

@@ -66,6 +66,13 @@ impl EngineSettings {
     }
 }
 
+/// Whether the built-in model's worker takes the measured device on battery, by the settings V: the local sources run on
+/// battery and the chosen GPUs do too (`dgpu`). A value that keeps the discrete GPU asleep (`pause`, `igpu`), or
+/// `search.battery-engine` off, keeps the worker on the CPU path there.
+pub fn builtin_gpu_on_battery(v: &Values) -> bool {
+    v.search_battery_engine && EngineSettings::from_values(v).cfg.battery == BatteryGpu::Discrete
+}
+
 /// An asset of the plan and where it stands.
 #[derive(Clone, Debug)]
 pub struct AssetState {

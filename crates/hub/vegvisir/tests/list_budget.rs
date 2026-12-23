@@ -3,7 +3,7 @@
 
 use vegvisir::list::{self, ListChip};
 use vegvisir::model::{ItemBudget, Num};
-use vegvisir::{Core, Event, GraphFact, Instant, ViewState};
+use vegvisir::{Core, Event, GraphFact, TargetDate, ViewState};
 
 fn budget(item: &str, spent: f64, limit: Option<f64>, state: &str) -> Event {
     Event::Graph(GraphFact::Budget {
@@ -110,12 +110,18 @@ fn targets_only_on_spec_and_plan_entries() {
     for item in ["spec:s1", "plan:p1", "task:t1"] {
         c.step(Event::Graph(GraphFact::Target {
             item: item.into(),
-            at: Some(Instant(1_700_000_000.0)),
+            at: Some(TargetDate(1_700_000_000.0)),
         }));
     }
     let es = entries(&c);
-    assert_eq!(of(&es, "spec:s1").target_at, Some(Instant(1_700_000_000.0)));
-    assert_eq!(of(&es, "plan:p1").target_at, Some(Instant(1_700_000_000.0)));
+    assert_eq!(
+        of(&es, "spec:s1").target_at,
+        Some(TargetDate(1_700_000_000.0))
+    );
+    assert_eq!(
+        of(&es, "plan:p1").target_at,
+        Some(TargetDate(1_700_000_000.0))
+    );
     assert_eq!(
         of(&es, "task:t1").target_at,
         None,

@@ -5,6 +5,8 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use ratatoskr::lock::HoldError;
+use ratatoskr::update::host::RealHost;
 use ratatoskr::update::kits::KitDrift;
 use ratatoskr::update::manifest::{self, Manifest};
 use ratatoskr::update::plan::{self, Act, Applied, StorePlan};
@@ -172,6 +174,8 @@ struct Fake {
     lock_after_stop: Cell<u32>,
     /// The update holds the hub's lock (`hold_lock` until the next `start`).
     holding: Cell<bool>,
+    /// `hold_lock` takes the hub's lock of `env` as the real host does (and lets it go at once), not a played one.
+    real_lock: Cell<bool>,
     paused: Cell<Duration>,
     said: RefCell<Vec<String>>,
     calls: RefCell<Vec<String>>,
@@ -215,6 +219,7 @@ impl Fake {
             lock_held: Cell::new(0),
             lock_after_stop: Cell::new(0),
             holding: Cell::new(false),
+            real_lock: Cell::new(false),
             paused: Cell::new(Duration::ZERO),
             said: RefCell::new(vec![]),
             calls: RefCell::new(vec![]),
@@ -349,11 +354,14 @@ impl Host for Fake {
         })
     }
 
-    fn lock_free(&self, b: &saman::Blocking) -> bool {
+    fn hold_lock(&self, b: &saman::Blocking) -> Result<(), HoldError> {
         let held = self.lock_held.get();
         if held > 0 {
             self.lock_held.set(held - 1);
-            return false;
+            return Err(HoldError::Held);
+        }
+        if self.real_lock.get() {
+            RealHost::new(&self.env, false).hold_lock(b)?;
         }
         // what the engine had written when the lock came free
         let snap = urdr::schema::snapshot_path(
@@ -365,10 +373,6 @@ impl Host for Fake {
             "lock-free snapshot={}",
             eitri::fs::present(b, &snap)
         ));
-        true
-    }
-
-    fn hold_lock(&self, _b: &saman::Blocking) -> villa::Result<()> {
         self.note("hold-lock");
         self.holding.set(true);
         Ok(())
@@ -548,6 +552,45 @@ fn a_commit_without_a_green_record_is_refused_unless_force() {
     .unwrap();
 }
 
+/// The permission bits of P itself.
+fn mode_of(b: &saman::Blocking, p: &Path) -> u32 {
+    let m = eitri::fs::symlink_metadata(b, p).unwrap();
+    std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777
+}
+
+// [D] real files (the fleet's update row of 2026-12-23): the update's lock is in the data folder, and an `ensure` believes a
+// lock only in a private folder. An update makes the folder so, on a first install and on one that is there
+#[test]
+fn an_update_keeps_its_lock_in_a_private_folder() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        let root = fake.layout.root.clone();
+        let from = fake.from(&build(b, d.path(), "c1"));
+        // the folders above it are the user's
+        eitri::fs::create_dir_all(b, root.parent().unwrap()).unwrap();
+        let above = mode_of(b, root.parent().unwrap());
+        assert!(!eitri::fs::present(b, &root), "a first install");
+        let end = fake.update(b, &from);
+        assert_eq!(end.code(), 0, "{end:?} {}", fake.said());
+        assert_eq!(mode_of(b, &root), 0o700, "a first install");
+        assert!(!fake.said().contains("is now private"), "{}", fake.said());
+        eitri::fs::set_permissions(
+            b,
+            &root,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let end = fake.update(b, &fake.from(&build(b, d.path(), "c2")));
+        assert_eq!(end.code(), 0, "{end:?} {}", fake.said());
+        assert_eq!(mode_of(b, &root), 0o700, "an install that is there");
+        let line = "is now private (mode 700, it was 755)";
+        assert_eq!(fake.said().matches(line).count(), 1, "{}", fake.said());
+        assert_eq!(mode_of(b, root.parent().unwrap()), above);
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_data_loss_plan_without_accept_loss_exits_2_and_changes_nothing() {
     saman::entry(|b2| {
@@ -635,6 +678,133 @@ fn a_busy_hub_that_goes_idle_lets_the_update_go_on() {
             fake.said()
         );
         assert_eq!(fake.current_commit(b2), "c1");
+    })
+    .unwrap();
+}
+
+/// A played host with no hub, whose lock is the real one: the runtime folder is there, and no hub has made its own
+/// folder in it. The path is the hub's lock file.
+fn with_the_real_lock(b: &saman::Blocking, dir: &Path) -> (Fake, PathBuf) {
+    let fake = Fake::new(dir);
+    fake.running.set(false);
+    fake.real_lock.set(true);
+    let run = dir.join("run");
+    eitri::fs::create_dir_all(b, &run).unwrap();
+    let lock = paths::lock_path(&paths::socket_path(b, &fake.env));
+    assert_eq!(lock.parent(), Some(run.join("drgnx").as_path()));
+    assert!(!eitri::fs::present(b, lock.parent().unwrap()));
+    (fake, lock)
+}
+
+/// The words of an update that stopped at the hub's lock.
+fn stopped_at_the_lock(b: &saman::Blocking, dir: &Path, fake: &Fake) -> String {
+    let build = build(b, dir, "c1");
+    match fake.update(b, &fake.from(&build)) {
+        UpdateEnd::Refused { at, code, why } => {
+            assert_eq!((at, code), (Step::Stop, 1), "{why}");
+            assert_eq!(fake.layout.current_id(b), None, "nothing is installed");
+            why
+        }
+        other => panic!("{other:?}: {}", fake.said()),
+    }
+}
+
+// [D] the fleet's row `install` of 2026-12-23: the first install on a machine, and an update after the machine started
+// again, find no folder of the hub in the runtime folder
+#[test]
+fn an_update_with_no_hub_folder_in_the_runtime_folder_makes_it() {
+    saman::entry(|b2| {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (fake, lock) = with_the_real_lock(b2, d.path());
+        let b = build(b2, d.path(), "c1");
+        let end = fake.update(b2, &fake.from(&b));
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        assert_eq!(fake.current_commit(b2), "c1");
+        let folder = eitri::fs::metadata(b2, lock.parent().unwrap()).unwrap();
+        assert_eq!(folder.permissions().mode() & 0o777, 0o700);
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_update_that_cannot_make_the_locks_folder_says_so() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, lock) = with_the_real_lock(b, d.path());
+        // a file stands where the folder goes
+        let folder = lock.parent().unwrap();
+        eitri::fs::write(b, folder, "x").unwrap();
+        let why = stopped_at_the_lock(b, d.path(), &fake);
+        assert!(!why.contains("still held"), "nobody holds it: {why}");
+        assert!(why.contains("folder"), "{why}");
+        assert!(why.contains(&folder.display().to_string()), "{why}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_update_that_cannot_open_the_lock_file_says_so() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, lock) = with_the_real_lock(b, d.path());
+        // a folder stands where the lock file goes
+        paths::private_dir(b, lock.parent().unwrap()).unwrap();
+        eitri::fs::create_dir_all(b, &lock).unwrap();
+        let why = stopped_at_the_lock(b, d.path(), &fake);
+        assert!(!why.contains("still held"), "nobody holds it: {why}");
+        assert!(why.contains("lock file"), "{why}");
+        assert!(why.contains(&lock.display().to_string()), "{why}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_update_whose_hub_keeps_the_lock_says_that_it_is_still_held() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, lock) = with_the_real_lock(b, d.path());
+        paths::private_dir(b, lock.parent().unwrap()).unwrap();
+        let _hub = ratatoskr::lock::acquire(b, &lock).unwrap();
+        let why = stopped_at_the_lock(b, d.path(), &fake);
+        assert!(why.contains("the hub's lock is still held"), "{why}");
+        assert!(
+            fake.paused.get() >= Duration::from_secs(59),
+            "the update waited for the hub first: {:?}",
+            fake.paused
+        );
+    })
+    .unwrap();
+}
+
+// [D] `update --back` has stopped the hub when it finds the lock held: nothing has changed, and the words name the command
+// that starts the hub again. With no hub before it, there is none to start
+#[test]
+fn a_back_that_does_not_get_the_lock_names_the_command_that_starts_the_hub_again() {
+    saman::entry(|b| {
+        for was_running in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let (fake, _) = installed_twice(b, d.path());
+            fake.running.set(was_running);
+            // held now, and also after a `stop` (which sets it again)
+            fake.lock_held.set(u32::MAX);
+            fake.lock_after_stop.set(u32::MAX);
+            let args = Args {
+                back: true,
+                accept_loss: true,
+                ..Args::default()
+            };
+            match fake.update(b, &args) {
+                UpdateEnd::Refused { at, code, why } => {
+                    assert_eq!((at, code), (Step::Stop, 1), "{why}");
+                    assert!(why.contains("the hub's lock is still held"), "{why}");
+                    assert!(why.contains("nothing has changed"), "{why}");
+                    assert_eq!(why.contains("`ratatoskr ensure`"), was_running, "{why}");
+                }
+                other => panic!("{other:?}: {}", fake.said()),
+            }
+            assert_eq!(fake.current_commit(b), "c2", "no version has changed");
+        }
     })
     .unwrap();
 }
@@ -1552,6 +1722,55 @@ fn update_back_carries_the_lists_of_jobs_db_into_the_restored_runtime_db() {
             "{}",
             fake.said()
         );
+    })
+    .unwrap();
+}
+
+// [D] a list of the current file that cannot be read does not take the others with it: they are carried, and the update's
+// last lines name the bad row's table and key. The backup's older list of the same key allows nothing: what the user took
+// out of it since cannot be known
+#[test]
+fn update_back_carries_the_good_lists_and_names_the_bad_one() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, file) = runtime_installed_twice(b, d.path());
+        urdr::open_fixture(&file)
+            .unwrap()
+            .execute(
+                "update runner_allow set body = '{' where project = 'p' and class = 'net'",
+                [],
+            )
+            .unwrap();
+        let end = fake.update(
+            b,
+            &Args {
+                back: true,
+                accept_loss: true,
+                ..Args::default()
+            },
+        );
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        assert_eq!(
+            allow_rows(&file),
+            vec![
+                row("p", "tool", r#"["t1"]"#),
+                row("q", "host", r#"["make-docs"]"#)
+            ],
+            "{}",
+            fake.said()
+        );
+        let said = fake.said();
+        assert!(
+            said.lines()
+                .next_back()
+                .is_some_and(|l| l.contains("WARNING")
+                    && l.contains("`runner_allow`")
+                    && l.contains("p/net")
+                    // the backup that still holds the older list, by its path
+                    && l.contains("/pre-")),
+            "{said}"
+        );
+        assert!(said.contains("allow-lists kept: 1"), "{said}");
     })
     .unwrap();
 }

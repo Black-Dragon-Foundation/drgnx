@@ -55,7 +55,7 @@ async fn opened(svc: &Arc<Service>, root: &Path) {
 }
 
 /// A session's write lands in the stream of its task, as the session's own writer, with the whole cause (session, step,
-/// task, decision) on the batch's row, whether the hub records it before it lands (`on_agent_write`) or claims the
+/// task, decision) on the batch's row, whether the hub records it as it lands (`on_agent_write`) or claims the
 /// file the agent wrote (`claim`).
 #[test]
 fn an_agents_step_write_carries_its_cause_into_the_stream() {
@@ -71,7 +71,8 @@ fn an_agents_step_write_carries_its_cause_into_the_stream() {
             let tree = Sessions::new(s2, alive())
                 .of_tree(b, &r2)
                 .expect("a checkout the editor opened");
-            tree.on_agent_write(b, "a.txt", b"one\n", "a1", cause("3"), 10.5)
+            let landed = Landing::landed();
+            tree.on_agent_write(b, "a.txt", b"one\n", "a1", cause("3"), &landed)
                 .unwrap();
             eitri::fs::write(b, r2.join("b.txt"), "two\n").unwrap();
             tree.claim(b, &["b.txt".to_string()], false, "a1", cause("4"), 11.0)
@@ -126,7 +127,7 @@ fn a_session_keeps_one_writer_across_epochs() {
                     step: Some(epoch.to_string()),
                     ..Cause::default()
                 };
-                tree.on_agent_write(b, "a.txt", text.as_bytes(), "a1", c, f64::from(epoch))
+                tree.on_agent_write(b, "a.txt", text.as_bytes(), "a1", c, &Landing::landed())
                     .unwrap();
             }
         })
@@ -168,7 +169,8 @@ fn an_ended_sessions_write_is_refused() {
         let (p2, r2) = (port.clone(), root.clone());
         crate::clock::blocking(move |b| {
             let tree = p2(b);
-            let r = tree.on_agent_write(b, "a.txt", b"one\n", "a1", cause("1"), 1.0);
+            let landed = Landing::landed();
+            let r = tree.on_agent_write(b, "a.txt", b"one\n", "a1", cause("1"), &landed);
             assert!(r.is_err(), "an ended session may not write");
             let e = r.unwrap_err();
             assert_eq!(e.kind(), villa::Kind::Refused, "{e}");
@@ -184,12 +186,149 @@ fn an_ended_sessions_write_is_refused() {
         assert!(events_of(&svc, s).await.is_empty(), "no event");
         // another session still writes
         crate::clock::blocking(move |b| {
+            let landed = Landing::landed();
             port(b)
-                .on_agent_write(b, "c.txt", b"y\n", "a2", Cause::default(), 3.0)
+                .on_agent_write(b, "c.txt", b"y\n", "a2", Cause::default(), &landed)
                 .unwrap()
         })
         .await
         .unwrap();
         assert!(!events_of(&svc, s).await.is_empty());
+    })
+}
+
+/// The cause a step's claim gives: the step's, never a decision.
+fn claimed(step: &str) -> Cause {
+    Cause {
+        decision: None,
+        ..cause(step)
+    }
+}
+
+/// The takes of task 7's stream and the text of `a.txt` in it.
+async fn told(svc: &Service) -> (Vec<Cause>, String) {
+    let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+    svc.call(move |b, st| {
+        let takes = st.takes(b, s).unwrap();
+        let text = st.text(b, s, Path::new("a.txt")).unwrap().unwrap();
+        (
+            takes.into_iter().map(|t| t.cause).collect(),
+            String::from_utf8(text).unwrap(),
+        )
+    })
+    .await
+    .unwrap()
+}
+
+/// The claim of an earlier step that comes late, while a later write is under way, takes nothing back: the write's
+/// record and its file are one step of the store, and a claim reads the disk in such a step. The order is forced: the
+/// landing runs the late claim just before the file changes, wherever a claim could run there (anywhere but on the
+/// store's own thread, which serves no claim meanwhile). The write's line keeps the write's reason.
+#[test]
+fn a_late_claim_never_comes_between_a_writes_record_and_its_file() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("work");
+        eitri::fs::create_dir_all_async(&root).await.unwrap();
+        let svc = service(d.path()).await;
+        opened(&svc, &root).await;
+        let (s2, file) = (svc.clone(), root.join("a.txt"));
+        crate::clock::blocking(move |b| {
+            let tree = Sessions::new(s2.clone(), alive())
+                .of_tree(b, &root)
+                .expect("a checkout the editor opened");
+            eitri::fs::write(b, &file, "one\n").unwrap();
+            tree.on_agent_write(b, "a.txt", b"one\n", "a1", cause("3"), &Landing::landed())
+                .unwrap();
+            let store = s2.call_sync(b, |_, _| std::thread::current().id()).unwrap();
+            let named = ["a.txt".to_string()];
+            let landing = Landing::new({
+                let (tree, named) = (tree.clone(), named.clone());
+                move |b| {
+                    if std::thread::current().id() != store {
+                        tree.claim(b, &named, false, "a1", claimed("5"), 11.0)?;
+                    }
+                    Ok(eitri::fs::write(b, &file, "one\ntwo\n")?)
+                }
+            });
+            tree.on_agent_write(b, "a.txt", b"one\ntwo\n", "a1", cause("7"), &landing)
+                .unwrap();
+            landing.end(b).unwrap();
+            // the late claim behind the write, then the claim of the write's own step
+            for step in ["5", "7"] {
+                tree.claim(b, &named, false, "a1", claimed(step), 12.0)
+                    .unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        let (causes, text) = told(&svc).await;
+        assert_eq!(text, "one\ntwo\n");
+        assert_eq!(causes, [cause("3"), cause("7")], "a claim found nothing");
+    })
+}
+
+/// A write that does not land has no record: the stream says what is on the disk.
+#[test]
+fn a_write_that_does_not_land_is_not_recorded() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("work");
+        eitri::fs::create_dir_all_async(&root).await.unwrap();
+        let svc = service(d.path()).await;
+        opened(&svc, &root).await;
+        let s2 = svc.clone();
+        crate::clock::blocking(move |b| {
+            let tree = Sessions::new(s2, alive())
+                .of_tree(b, &root)
+                .expect("a checkout the editor opened");
+            tree.on_agent_write(b, "a.txt", b"one\n", "a1", cause("3"), &Landing::landed())
+                .unwrap();
+            let full = Landing::new(|_| Err(villa::Error::io("no space left on the disk")));
+            tree.on_agent_write(b, "a.txt", b"one\ntwo\n", "a1", cause("7"), &full)
+                .unwrap();
+            let e = full.end(b).unwrap_err();
+            assert_eq!(e.message(), "no space left on the disk");
+        })
+        .await
+        .unwrap();
+        let (causes, text) = told(&svc).await;
+        assert_eq!(text, "one\n");
+        assert_eq!(causes, [cause("3")]);
+    })
+}
+
+/// The temporary file of a write that waits for its step is no file of the agent's: a claim that found its name (git
+/// lists it as untracked) takes nothing.
+#[test]
+fn a_claim_leaves_out_the_temporary_file_of_a_write() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("work");
+        eitri::fs::create_dir_all_async(&root).await.unwrap();
+        let svc = service(d.path()).await;
+        opened(&svc, &root).await;
+        let s2 = svc.clone();
+        crate::clock::blocking(move |b| {
+            let tree = Sessions::new(s2, alive())
+                .of_tree(b, &root)
+                .expect("a checkout the editor opened");
+            let names = [".drgnx-pair-4242-0", "a.txt"].map(str::to_owned);
+            for n in &names {
+                eitri::fs::write(b, root.join(n), "one\n").unwrap();
+            }
+            tree.claim(b, &names, false, "a1", claimed("5"), 11.0)
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
+        let paths = svc
+            .call(move |b, st| st.paths(b, s))
+            .await
+            .unwrap()
+            .unwrap();
+        let paths: Vec<PathBuf> = paths.into_keys().collect();
+        assert_eq!(paths, [PathBuf::from("a.txt")]);
     })
 }

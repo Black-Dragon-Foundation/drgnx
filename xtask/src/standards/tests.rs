@@ -72,8 +72,7 @@ fn a_changed_rust_file_reads_only_its_crate() {
             members.push(Member {
                 name: name.into(),
                 dir,
-                deps: Vec::new(),
-                dev_deps: Vec::new(),
+                ..Member::default()
             });
         }
         let ch = changed(&["crates/beta/src/f1.rs"]);

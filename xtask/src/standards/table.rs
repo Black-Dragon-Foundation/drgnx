@@ -53,6 +53,11 @@ pub const SCAN_RULES: &[&str] = &[
     "raw-graph-write",
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
+    "reopen-without-end",
+    "no-raw-connection",
+    "no-pragma",
+    // the store's dependency rule (`deps.rs`): enforced on a crate marked `state`, as the store rules are
+    "no-sqlite-dep",
     "no-content-length-framing",
     "no-listener-outside-owner",
     // the state types' rule (`state_types.rs`): the `[[state_type]]` rows, always enforced
@@ -60,6 +65,8 @@ pub const SCAN_RULES: &[&str] = &[
     "act-then-record",
     // the control plane's rule (`plane.rs`): the `[control_plane]` entries, always enforced
     "no-blocking-on-plane",
+    // the one-caller rule (`one_caller.rs`): the `[[one_caller]]` rows, enforced in every crate
+    "one-caller",
 ];
 
 #[derive(Debug, Default, Deserialize)]
@@ -82,9 +89,21 @@ pub struct Table {
     /// The control plane's threads and the calls that wait (`plane.rs`, rule `no-blocking-on-plane`).
     #[serde(default)]
     pub control_plane: super::plane::ControlPlane,
+    /// The APIs that one function only may call (`one_caller.rs`, rule `one-caller`).
+    #[serde(default)]
+    pub one_caller: Vec<super::one_caller::OneCaller>,
     /// The concurrency standard's tables.
     #[serde(default)]
     pub concurrency: Concurrency,
+    /// The control loops (`loops.rs`, rules `loop-*`).
+    #[serde(default)]
+    pub control_loop: Vec<super::loops::ControlLoop>,
+    /// The machine signals and their one reader (`loops.rs`, rule `one-signal-reader`).
+    #[serde(default)]
+    pub signal: Vec<super::loops::Signal>,
+    /// The control-loops rules' tree-wide entries (`loops.rs`, rule `one-backoff`).
+    #[serde(default)]
+    pub control_loops: super::loops::LoopsTable,
 }
 
 /// `[concurrency]`: the concurrency standard's tables.
@@ -256,7 +275,7 @@ impl Table {
 }
 
 /// A workspace member, from `cargo metadata`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Member {
     pub name: String,
     pub dir: PathBuf,
@@ -264,6 +283,10 @@ pub struct Member {
     pub deps: Vec<String>,
     /// Its dev-dependencies, by package name.
     pub dev_deps: Vec<String>,
+    /// The features that its normal and build dependencies turn on: (package name, kind: none or `build`, features).
+    pub dep_features: Vec<(String, Option<String>, Vec<String>)>,
+    /// Its own `[features]`: name and what each turns on.
+    pub features: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -276,12 +299,16 @@ struct Package {
     name: String,
     manifest_path: PathBuf,
     dependencies: Vec<Dep>,
+    #[serde(default)]
+    features: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize)]
 struct Dep {
     name: String,
     kind: Option<String>,
+    #[serde(default)]
+    features: Vec<String>,
 }
 
 /// The workspace's members (`cargo metadata --no-deps`: no resolution, no network, no lock written).
@@ -329,6 +356,13 @@ pub fn members(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<Member>> {
                 .filter(|d| d.kind.as_deref() == Some("dev"))
                 .map(|d| d.name.clone())
                 .collect(),
+            dep_features: p
+                .dependencies
+                .iter()
+                .filter(|d| d.kind.as_deref() != Some("dev") && !d.features.is_empty())
+                .map(|d| (d.name.clone(), d.kind.clone(), d.features.clone()))
+                .collect(),
+            features: p.features,
         })
         .collect())
 }
@@ -484,8 +518,7 @@ fn manifests_under(b: &saman::Blocking, dir: &Path, out: &mut Vec<Member>) {
         out.push(Member {
             name,
             dir: dir.to_path_buf(),
-            deps: Vec::new(),
-            dev_deps: Vec::new(),
+            ..Member::default()
         });
         return;
     }

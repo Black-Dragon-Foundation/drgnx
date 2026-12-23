@@ -13,8 +13,8 @@ publish = false
 test-hooks = ["eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "urdr/test-hooks"]
 # Other crates' tests: a session's job run as the user's (`Hooks::plain_sessions`), `Live::started`, and the in-process
 # runner on sleipnir's double of the OS (`Hooks::default`), with no systemd, and the job store's crash before a commit
-# (urdr's `before_commit`).
-test-support = ["sleipnir/fake-platform", "urdr/test-hooks"]
+# (urdr's `before_commit`). The in-process runner writes its lines to its own `serve.err` (saman's log scope).
+test-support = ["sleipnir/fake-platform", "urdr/test-hooks", "annall/test-support"]
 
 [dependencies]
 stofn = { path = "../stofn", version = "0.1.0" }
@@ -72,7 +72,7 @@ openssh.workspace = true
 [dev-dependencies]
 stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }  # exe::pin_exe_for_test
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
-urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks"] }
+urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks", "test-support"] }
 norn = { path = "../norn", version = "0.1.0", features = ["test-hooks"] }  # `Door::with_git`: the projects' rows read a git that answers when the row says
 sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["fake-platform"] }  # the in-process runner on a double of the OS, no systemd
 tokio = { workspace = true, features = ["test-util"] }

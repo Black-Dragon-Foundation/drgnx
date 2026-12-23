@@ -2545,6 +2545,57 @@ fn a_steer_queued_during_a_turn_runs_when_the_turn_ends() {
     assert!(starts(&fx, "notice"), "{fx:?}");
 }
 
+/// How many times the clear steer waits in C's queue.
+fn clear_steers(c: &TurnCore) -> usize {
+    c.queue()
+        .texts()
+        .iter()
+        .filter(|t| t.as_str() == super::CLEAR_STEER)
+        .count()
+}
+
+/// Pure (D). Task 20: the session's context nears the clearing trigger: the agent is told once for each clear cycle. The
+/// row that counts the cycles is `TurnCore::clears` (applied clears) with `TurnCore::steered`, the cycle already told.
+#[test]
+fn the_capture_steer_is_sent_once_per_clear_cycle() {
+    let mut c = TurnCore::new();
+    c.ready();
+    c.step(send("a"));
+    c.step(TurnEvent::ContextInput {
+        tokens: 50_000,
+        trigger: 60_000,
+    });
+    assert_eq!(clear_steers(&c), 1, "80 % of the trigger tells the agent");
+    c.step(TurnEvent::ContextInput {
+        tokens: 55_000,
+        trigger: 60_000,
+    });
+    assert_eq!(clear_steers(&c), 1, "the same cycle is told once");
+    c.step(TurnEvent::Cleared);
+    c.step(TurnEvent::ContextInput {
+        tokens: 50_000,
+        trigger: 60_000,
+    });
+    assert_eq!(clear_steers(&c), 2, "a new cycle is told again");
+}
+
+/// Pure (D). Task 20: below 80 % of the trigger, and with clearing off, nothing is said.
+#[test]
+fn no_capture_steer_below_eighty_percent_or_with_clearing_off() {
+    let mut c = TurnCore::new();
+    c.ready();
+    c.step(send("a"));
+    c.step(TurnEvent::ContextInput {
+        tokens: 47_000,
+        trigger: 60_000,
+    });
+    c.step(TurnEvent::ContextInput {
+        tokens: 90_000,
+        trigger: 0,
+    });
+    assert_eq!(clear_steers(&c), 0);
+}
+
 /// Pure (D). Hypothesis 3, the late case: a steer the hub queues when no turn runs (the after-edit hook task ends after
 /// the turn did) reaches the agent too; a queue that waits on an idle, unheld session is a stall.
 #[test]

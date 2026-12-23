@@ -17,6 +17,7 @@ use super::probe::CgroupStat;
 use super::progress::{self, GuardLimits, Tracker};
 use super::result::{ResultJson, RowResult};
 use super::slices;
+use super::unit;
 use forseti::classify::{ExitEvidence, infra};
 use forseti::phase_row::name;
 use forseti::{Expect, Grant, Verdict};
@@ -79,6 +80,9 @@ pub struct JobExec {
     /// limit (too few cold runs, or a host that does not read CPU time).
     #[serde(default)]
     pub cpu_s: Option<u64>,
+    /// How many runs of its history `cpu_s` came from, for a stop's words (0: not known).
+    #[serde(default)]
+    pub cpu_runs: u32,
     /// The preset's `unit-from-argv` pattern: how the peaks name a process's unit (none: its first path argument).
     #[serde(default)]
     pub unit_from_argv: Option<String>,
@@ -92,6 +96,51 @@ pub struct JobExec {
     /// Why the job is not recorded (recorded keys): its slot does not hold the tree the hub keyed. The recorder reads it.
     #[serde(default)]
     pub no_trace: Option<forseti::recorded::NoTraceReason>,
+    /// The container is made before the command and its layers are the runner's own mounts
+    /// ([`crate::linux::ownmount`]): job-exec runs the create, mounts them with the container's label, then runs `argv`
+    /// (which starts it), and unmounts them when the command has ended. None: `argv` runs the container itself.
+    #[serde(default)]
+    pub own: Option<OwnStart>,
+}
+
+/// A container that starts after the runner's own mounts of its layers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OwnStart {
+    /// `podman create ...`, after `podman`.
+    pub create: Vec<String>,
+    pub mounts: Vec<crate::linux::ownmount::OwnMount>,
+}
+
+/// How the container named CONTAINER of REQ (under CAPS, placed by RA) starts: the command line (`podman run …`), or, with
+/// layers of the runner's own, `podman start -a CONTAINER` and what comes before it ([`JobExec::own`]).
+pub fn container_start(
+    req: &super::podman::ContainerReq,
+    caps: &super::podman::Caps,
+    ra: &super::podman::RunnerArgs,
+    container: &str,
+) -> villa::Result<(Vec<String>, Option<OwnStart>)> {
+    let mut args = vec![];
+    let (words, mounts) =
+        super::podman::built(req, caps, ra).map_err(super::podman::Refusal::into_error)?;
+    for a in words {
+        args.push(
+            a.into_string()
+                .map_err(|_| villa::Error::invalid("a podman argument is not UTF-8"))?,
+        );
+    }
+    let mut argv = vec!["podman".to_string()];
+    if mounts.is_empty() {
+        argv.append(&mut args);
+        return Ok((argv, None));
+    }
+    argv.extend(["start".into(), "-a".into(), container.into()]);
+    Ok((
+        argv,
+        Some(OwnStart {
+            create: args,
+            mounts,
+        }),
+    ))
 }
 
 /// What the job helper serves the job: `sleipnir job-helper` in the job's own service, ended with job-exec.
@@ -229,9 +278,31 @@ pub struct Control {
     /// one store (a restart reads it here), written only after the pause took.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by_user: Option<String>,
+    /// Paused by the user since this time (the wall clock, ms); its time joins `frozen_ms` at the resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_since_ms: Option<u64>,
 }
 
 impl Control {
+    /// The attempt is held now, by the controller's freeze or by the user's pause: its processes stand still.
+    pub fn held(&self) -> bool {
+        self.frozen_since_ms.is_some() || self.by_user.is_some()
+    }
+
+    /// BY paused it at NOW_MS (the user's `jobs pause`).
+    pub fn paused(&mut self, by: String, now_ms: u64) {
+        self.by_user = Some(by);
+        self.paused_since_ms = Some(now_ms);
+    }
+
+    /// The user's pause ended at NOW_MS: its time is frozen time from here on.
+    pub fn resumed(&mut self, now_ms: u64) {
+        self.by_user = None;
+        if let Some(since) = self.paused_since_ms.take() {
+            self.frozen_ms += now_ms.saturating_sub(since);
+        }
+    }
+
     /// The record in DIR; an attempt with none (or one that does not read) has had nothing done to it.
     pub fn read(b: &saman::Blocking, dir: &Path) -> Control {
         eitri::fs::read_to_string(b, dir.join(CONTROL))
@@ -246,9 +317,11 @@ impl Control {
         write_atomic(b, dir, CONTROL, text.as_bytes())
     }
 
-    /// All the time it was frozen at NOW_MS (the wall clock): the freezes that ended and the one that stands.
+    /// All the time it was held at NOW_MS (the wall clock): the freezes and the pauses that ended and the one that stands
+    /// (the freezer takes only one at a time).
     pub fn frozen_total_ms(&self, now_ms: u64) -> u64 {
-        self.frozen_ms + self.frozen_since_ms.map_or(0, |s| now_ms.saturating_sub(s))
+        let since = self.frozen_since_ms.or(self.paused_since_ms);
+        self.frozen_ms + since.map_or(0, |s| now_ms.saturating_sub(s))
     }
 }
 
@@ -649,6 +722,8 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     let mut next = period;
     // the frozen time of the last thaw the guard was started again for
     let mut thawed_ms = Control::read(b, dir).frozen_ms;
+    // where systemd ends the unit, in the job's run time ([`unit_end`])
+    let mut unit_ends = Duration::from_secs(spec.timeout_s + unit::UNIT_SLACK_S);
     // the setup ends here: the command starts (or never will)
     rows.push(phases::row(name::SETUP, &setup_lap));
     let command_lap = stund::Lap::start();
@@ -681,8 +756,18 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
             stderr: draugr::Redirect::Inherit,
             ..draugr::Opts::default()
         };
-        match draugr::spawn_direct(b, &job, &opts) {
-            Err(e) => seen.setup = Some(format!("{}: {e}", spec.argv[0])),
+        // a container with layers of the runner's own is made and its layers mounted first; the command starts it
+        let made = match &spec.own {
+            Some(o) => crate::linux::ownmount::create_and_mount(b, &o.create, &env, &o.mounts)
+                .map(|_| ())
+                .map_err(|e| format!("the container's own mounts: {e}")),
+            None => Ok(()),
+        };
+        let spawned = made.and_then(|()| {
+            draugr::spawn_direct(b, &job, &opts).map_err(|e| format!("{}: {e}", spec.argv[0]))
+        });
+        match spawned {
+            Err(e) => seen.setup = Some(e),
             Ok(mut child) => {
                 // the loop waits for a word, not a tick: the command's end (a pidfd), a file made in the attempt's folder
                 // (the scheduler's kill reason) and a write of the slice's `memory.events` (a limit counted); the three
@@ -740,14 +825,19 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                         break;
                     }
                     let at = t0.elapsed();
-                    if ctl.frozen_since_ms.is_none() && ctl.frozen_ms != thawed_ms {
+                    // systemd's own limit on the unit counts the frozen time: it is moved with the box
+                    if let Some(end) = unit_end(boxed, spec.timeout_s, unit_ends) {
+                        unit_ends = end;
+                        unit::extend(end.saturating_sub(at));
+                    }
+                    if !ctl.held() && ctl.frozen_ms != thawed_ms {
                         // a thaw: the guard starts again from now, so the frozen time is no stall
                         thawed_ms = ctl.frozen_ms;
                         last = progress::read(b, at, slice_dir, &logs, &last);
                         tracker = Tracker::new(last);
                         next = at + period;
                     }
-                    if ctl.frozen_since_ms.is_none() && at >= next {
+                    if !ctl.held() && at >= next {
                         next = at + period;
                         last = progress::read(b, at, slice_dir, &logs, &last);
                         let stopped = tracker.see(last, &limits);
@@ -778,8 +868,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                     }
                     // wait for the next word; the bounds with no event are the guard's next reading, the time box and the
                     // look at the job's memory ([`jobwait::PEAK_EVERY`])
-                    let within =
-                        wait_bound(t0.elapsed(), next, boxed, ctl.frozen_since_ms.is_some());
+                    let within = wait_bound(t0.elapsed(), next, boxed, ctl.held());
                     match &wait {
                         Some(w) => {
                             w.until(b, within);
@@ -793,6 +882,11 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     }
     if commanded {
         rows.push(phases::row(name::COMMAND, &command_lap));
+    }
+    // the container has ended: the layers of the runner's own are unmounted (`volatile`: no sync, milliseconds) before
+    // the results are read from their uppers and the output pool merges or drops them
+    if let Some(o) = &spec.own {
+        crate::linux::ownmount::unmount_all(b, &o.mounts);
     }
     let results_lap = stund::Lap::start();
     let mut recorded = None;
@@ -886,6 +980,7 @@ fn guard_limits(spec: &JobExec) -> GuardLimits {
         stall_s: spec.stall_s.unwrap_or(progress::STALL_S),
         silent_s: spec.silent_s.unwrap_or(progress::SILENT_S),
         cpu_s: spec.cpu_s,
+        cpu_runs: spec.cpu_runs,
         ..GuardLimits::defaults(spec.timeout_s.max(1))
     }
 }
@@ -1091,8 +1186,14 @@ fn judge_run(
         }) / (1024 * 1024),
         peak_with_cache_mib: after.peak / (1024 * 1024),
         io_mib: after
-            .io_bytes
-            .saturating_sub(before.io_bytes)
+            .io
+            .sum()
+            .saturating_sub(before.io.sum())
+            .div_ceil(1024 * 1024),
+        written_mib: after
+            .io
+            .written
+            .saturating_sub(before.io.written)
             .div_ceil(1024 * 1024),
         mem_overshoot_mib: None,
         peaks: vec![],
@@ -1102,6 +1203,16 @@ fn judge_run(
         disturbed,
         log: spec.log.display().to_string(),
     }
+}
+
+/// The new end of the unit (`RuntimeMaxSec`, in the job's run time) when the time box BOXED of a job with a limit of
+/// TIMEOUT_S seconds has grown by frozen time: the slack past the box, as at the unit's start. None while the end TOLD last
+/// is at most half the slack short of it (one word to systemd for each half minute of a freeze), and for a job never
+/// frozen.
+fn unit_end(boxed: Duration, timeout_s: u64, told: Duration) -> Option<Duration> {
+    let slack = Duration::from_secs(unit::UNIT_SLACK_S);
+    (boxed > Duration::from_secs(timeout_s.max(1)) && told < boxed + slack / 2)
+        .then(|| boxed + slack)
 }
 
 /// How long job-exec's wait may last at AT (the job's run time): the look at the job's memory
@@ -1166,10 +1277,12 @@ mod tests {
             stall_s: None,
             silent_s: None,
             cpu_s: None,
+            cpu_runs: 0,
             unit_from_argv: None,
             helper: None,
             cache_stats: None,
             no_trace: None,
+            own: None,
         }
     }
 
@@ -1642,6 +1755,38 @@ mod tests {
             );
         })
         .unwrap();
+    }
+
+    /// [D] (desktop, 2026-12-22: two jobs the user had paused ended `infra: stuck (stall)` after 20 minutes) A user's pause
+    /// holds the job as a freeze does: the guard does not read it, and its time is not run time, while it stands and after.
+    #[test]
+    fn a_users_pause_is_not_run_time() {
+        let mut c = Control::default();
+        assert!(!c.held());
+        c.paused("you".into(), 1_000_000);
+        assert!(c.held(), "the guard leaves a paused job alone");
+        assert_eq!(time_box(600, &c, 1_030_000), Duration::from_secs(630));
+        c.resumed(1_120_000);
+        assert!(!c.held());
+        assert_eq!(c.by_user, None);
+        assert_eq!(c.frozen_ms, 120_000, "the guard starts again at the resume");
+        assert_eq!(time_box(600, &c, 9_000_000), Duration::from_secs(720));
+    }
+
+    /// [D] pure: systemd's limit on the unit is 60 s past the box, so a long freeze moves it with the box; a job never
+    /// frozen sends no word, and a freeze one word for each half of the slack.
+    #[test]
+    fn the_units_own_limit_moves_with_the_box_of_a_frozen_job() {
+        let s = Duration::from_secs;
+        assert_eq!(unit_end(s(600), 600, s(660)), None);
+        assert_eq!(
+            unit_end(s(620), 600, s(660)),
+            None,
+            "half the slack is left"
+        );
+        assert_eq!(unit_end(s(640), 600, s(660)), Some(s(700)));
+        assert_eq!(unit_end(s(660), 600, s(700)), None);
+        assert_eq!(unit_end(s(7200), 600, s(700)), Some(s(7260)));
     }
 
     const MIB: u64 = 1024 * 1024;

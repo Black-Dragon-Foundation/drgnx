@@ -166,8 +166,22 @@ impl Queue {
         let id = id.to_string();
         // the chain may reach any live job: the writer reads each one's history, then the owner walks the chain
         let hist = self.histories(None).await?;
-        self.ask_owner(move |_, q, st| q.why_in(st, &id, &hist))
-            .await
+        // an output-keyed job's keys: the part that differs from the stage's last record, read by the writer
+        let job = id.clone();
+        let later = self
+            .ask_owner(move |_, _, st| {
+                st.store
+                    .read_later(move |c| jb::passes::output_why_in(c, &job))
+            })
+            .await?;
+        let keys = jb::answered(later).await?;
+        let mut steps = self
+            .ask_owner(move |_, q, st| q.why_in(st, &id, &hist))
+            .await?;
+        if let (Some(first), false) = (steps.first_mut(), keys.is_empty()) {
+            first.text = format!("{} [{}]", first.text, keys.join("; "));
+        }
+        Ok(steps)
     }
 
     /// The phase histories of job ID, or of every live job (none), read by the writer: the owner reads no file.
@@ -454,6 +468,17 @@ impl Queue {
             .await
     }
 
+    /// What to say of PROJECT's CLASS allow-list when its row cannot be read; none for a list that can.
+    pub async fn allow_lost(
+        &self,
+        project: &ProjectId,
+        class: &str,
+    ) -> villa::Result<Option<String>> {
+        let (project, class) = (project.clone(), class.to_string());
+        self.ask_owner(move |_, _, st| st.allow.lost(&project, &class))
+            .await
+    }
+
     /// `jobs records prune`: the jobs ended for [`PASSES_KEPT_S`] go with their passes; how many went.
     pub async fn prune_records(&self, now: u64) -> villa::Result<usize> {
         self.ask_owner(move |_, q, st| q.prune_records_in(st, now))
@@ -467,7 +492,8 @@ impl Queue {
         name: String,
         project: Option<String>,
     ) -> villa::Result<Vec<super::super::job::Forgotten>> {
-        self.ask_owner(move |b, _, st| st.store.forget(b, &name, project.as_deref()))
+        let bound = self.local.store_bounds().ask_bound();
+        self.ask_owner(move |b, _, st| st.store.forget(b, &name, project.as_deref(), bound))
             .await?
     }
 
@@ -734,6 +760,14 @@ impl Queue {
         });
     }
 
+    /// The settings changed: each queued job goes by its project's send mode as MODE (the project's id) says it now
+    /// ([`Queue::send_modes_in`]). Told: the settings' event waits for nothing.
+    pub fn send_modes_changed(&self, mode: impl Fn(&str) -> Option<SendMode> + Send + 'static) {
+        self.tell_owner(move |_, q, st| {
+            q.send_modes_in(st, &mode);
+        });
+    }
+
     /// How many jobs are offered to, or running on, runner NAME.
     pub async fn runner_jobs(&self, name: &str) -> villa::Result<u32> {
         let name = name.to_string();
@@ -786,6 +820,13 @@ impl Queue {
     pub async fn set_paused(&self, name: &str, on: bool) -> villa::Result<()> {
         let name = name.to_string();
         self.ask_owner(move |_, q, st| q.set_paused_in(st, &name, on))
+            .await
+    }
+
+    /// Runner NAME's battery pause set (ON) or not, as the registry's record says.
+    pub async fn set_battery_pause(&self, name: &str, on: bool) -> villa::Result<()> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.set_battery_pause_in(st, &name, on))
             .await
     }
 

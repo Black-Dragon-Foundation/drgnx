@@ -271,6 +271,7 @@ fn a_pass_listed_before_a_save_does_not_overwrite_it() {
                 head: None,
                 at: 0,
                 mark: 0,
+                served: 0,
             };
             let root = r.root.clone();
             let read_all = hrafn::read_with(move |b, p| {

@@ -10,6 +10,9 @@
 //!   `Failed{failure, retry_at}`. A pass writes its files in batches, each one transaction holding whole files (the row,
 //!   its chunks, symbols, references and path keys), so a kill between two leaves whole files and `Building`; the next
 //!   pass over the same listing ends where an uncut one ends. The dirty rows a pass served go in its last transaction.
+//! - **What a pass served** is what was marked before its listing began, and nothing later: each mark (a dirty row, a
+//!   `Due`) has an edit stamp from one count that only grows, [`ticket`] reads the count before the listing, and the pass
+//!   takes away the marks up to it (`Pass::served`). No clock decides the order.
 //! - **The restart story:** `Idle` and `Due` stay; `Building` is due at once (the pass resumes); `Failed` is due at its
 //!   `retry_at`. The catch-up at open ([`catch_up`]) marks what changed while the hub was down; a second marks nothing.
 //! - **Fresh** is a query too: the files an edit's pass wrote (`file.edit_at`, within [`FRESH_WINDOW`]) whose keys a
@@ -19,7 +22,7 @@
 
 use crate::cache::VectorCache;
 use crate::files::Listed;
-use crate::index::Refresh;
+use crate::index::{META_CHUNKER, Refresh};
 use crate::snapshot::{Change, Outcome};
 use crate::store::{CodeStore, KeyKind, StoreError};
 use rusqlite::Connection;
@@ -35,6 +38,8 @@ pub const RETRY: Duration = Duration::from_secs(30);
 
 /// The meta row of [`IndexState`].
 pub(crate) const META_STATE: &str = "tier1_state";
+/// The meta row of the newest edit stamp given. It outlives the marks, so a stamp is never given twice.
+pub(crate) const META_STAMP: &str = "tier1_stamp";
 
 pub(crate) fn ms(d: Duration) -> i64 {
     i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
@@ -119,9 +124,19 @@ pub struct Failure {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IndexState {
     Idle,
-    Due { cause: Cause, at: i64 },
-    Building { since: i64 },
-    Failed { failure: Failure, retry_at: i64 },
+    /// A pass over everything waits; its last mark is the edit stamp `seq` (the dirty rows' own count).
+    Due {
+        cause: Cause,
+        at: i64,
+        seq: i64,
+    },
+    Building {
+        since: i64,
+    },
+    Failed {
+        failure: Failure,
+        retry_at: i64,
+    },
 }
 
 /// One row of the dirty set.
@@ -158,6 +173,8 @@ pub struct Pass {
     /// The watcher's sequence when the pass's listing began: a row whose save is newer (`file.seq` above it) is not
     /// overwritten by the pass, which listed the file before that save. `u64::MAX`: no guard.
     pub mark: u64,
+    /// The [`ticket`] taken before the pass's listing began: the marks up to it are the pass's to take away.
+    pub served: i64,
 }
 
 /// Why a key is skipped.
@@ -205,7 +222,7 @@ pub struct Skipped {
 pub(crate) fn encode(s: &IndexState) -> String {
     match s {
         IndexState::Idle => "idle".into(),
-        IndexState::Due { cause, at } => format!("due {} {at}", cause.as_str()),
+        IndexState::Due { cause, at, seq } => format!("due {} {at} {seq}", cause.as_str()),
         IndexState::Building { since } => format!("building {since}"),
         IndexState::Failed { failure, retry_at } => {
             format!(
@@ -226,11 +243,12 @@ fn decode(v: Option<&str>) -> IndexState {
     let num = |s: Option<&str>| s.and_then(|s| s.parse::<i64>().ok());
     let s = match w.next() {
         Some("idle") => Some(IndexState::Idle),
-        Some("due") => w
-            .next()
-            .and_then(Cause::parse)
-            .zip(num(w.next()))
-            .map(|(cause, at)| IndexState::Due { cause, at }),
+        Some("due") => {
+            let mark = w.next().and_then(Cause::parse).zip(num(w.next()));
+            // a row with no stamp is of a build before the stamps: every listing from now on is after it
+            let seq = num(w.next()).unwrap_or(0);
+            mark.map(|(cause, at)| IndexState::Due { cause, at, seq })
+        }
         Some("building") => num(w.next()).map(|since| IndexState::Building { since }),
         Some("failed") => {
             let kind = w.next().and_then(FailKind::parse);
@@ -253,19 +271,30 @@ pub(crate) fn read_state(c: &Connection) -> urdr::Result<IndexState> {
     Ok(decode(urdr::meta(c, META_STATE)?.as_deref()))
 }
 
-/// The dirty rows: path to cause, and the newest stamp.
-pub(crate) fn dirty_causes(c: &Connection) -> urdr::Result<(HashMap<String, Cause>, i64)> {
+/// The newest edit stamp given (the rows' own too: a store of a build before [`META_STAMP`] has only those).
+pub(crate) fn newest_stamp(c: &Connection) -> urdr::Result<i64> {
+    let kept = urdr::meta(c, META_STAMP)?
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0);
+    let rows: i64 = c.query_row("select coalesce(max(seq), 0) from dirty", [], |r| r.get(0))?;
+    Ok(kept.max(rows))
+}
+
+/// What a listing that begins now can have seen: the newest edit stamp ([`Pass::served`]). Read it before the listing.
+pub async fn ticket(store: &CodeStore) -> Result<i64, StoreError> {
+    Ok(store.handle().read(newest_stamp).await?)
+}
+
+/// The dirty rows: path to cause.
+pub(crate) fn dirty_causes(c: &Connection) -> urdr::Result<HashMap<String, Cause>> {
     let mut st = c.prepare("select path, cause from dirty")?;
     let rows = st
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
         .collect::<Result<Vec<_>, _>>()?;
-    let max: i64 = c.query_row("select coalesce(max(seq), 0) from dirty", [], |r| r.get(0))?;
-    Ok((
-        rows.into_iter()
-            .map(|(p, k)| (p, Cause::parse(&k).unwrap_or(Cause::Startup)))
-            .collect(),
-        max,
-    ))
+    Ok(rows
+        .into_iter()
+        .map(|(p, k)| (p, Cause::parse(&k).unwrap_or(Cause::Startup)))
+        .collect())
 }
 
 /// PATHS are dirty for CAUSE since AT (milliseconds): one transaction.
@@ -325,6 +354,20 @@ pub async fn dirty(store: &CodeStore) -> Result<Vec<DirtyRow>, StoreError> {
         .await?)
 }
 
+/// Whether tier 1 has work that no missing key shows: the base was never built or is built again (a pass writes the
+/// chunker's version when it is through), or a file waits for its pass.
+pub async fn tier1_waits(store: &CodeStore) -> Result<bool, StoreError> {
+    Ok(store
+        .handle()
+        .read(|c| {
+            if urdr::meta(c, META_CHUNKER)?.is_none() {
+                return Ok(true);
+            }
+            Ok(c.query_row("select exists (select 1 from dirty)", [], |r| r.get(0))?)
+        })
+        .await?)
+}
+
 /// The pass's state.
 pub async fn index_state(store: &CodeStore) -> Result<IndexState, StoreError> {
     Ok(store.handle().read(read_state).await?)
@@ -351,6 +394,7 @@ pub async fn due(
                 IndexState::Due {
                     cause: Cause::Git,
                     at,
+                    ..
                 } => (!locked && now >= at.saturating_add(git)).then_some(Due::All(Cause::Git)),
                 IndexState::Due { cause, .. } => Some(Due::All(cause)),
                 IndexState::Idle => {
@@ -387,6 +431,7 @@ pub async fn due_in(
                 IndexState::Due {
                     cause: Cause::Git,
                     at,
+                    ..
                 } => (!locked).then(|| left(at.saturating_add(git))),
                 IndexState::Due { .. } => None,
                 IndexState::Idle => {

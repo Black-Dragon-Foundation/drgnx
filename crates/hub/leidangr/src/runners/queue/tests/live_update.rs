@@ -272,10 +272,44 @@ fn a_link_lost_in_a_planned_restart_is_no_strike() {
                 "a planned restart is no strike: {r1:?}"
             );
             q.restart_done_on_owner("r1");
+            hello_running(&q, "r1", &a, 118);
             // the day's second loss outside a restart is a strike again
             lost(&q, "r1", 120);
             let r1 = q.runner_on_owner("r1").unwrap();
             assert_eq!(r1.strikes, 1, "a loss after the restart counts: {r1:?}");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (desktop, 2026-12-22: the runner's loop stood still, its link was lost, and the next dial's link ended with no
+// `hello-ok` because the old `serve` still held the runner folder; the hub counted both and benched the runner): one
+// outage is one loss, however many links are dialled and end before a `hello-ok`; a link that said it counts again
+#[test]
+fn a_link_that_never_said_hello_is_no_new_loss() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            q.submit_on_owner(job("x1", Priority::P3, 64), 100);
+            assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
+            let a = current(&q, "x1");
+            admitted(&q, "r1", &a, 256, 101);
+            started(&q, "r1", &a, 101);
+            // the outage, then two dials that end before their `hello-ok`
+            lost(&q, "r1", 105);
+            lost(&q, "r1", 150);
+            lost(&q, "r1", 155);
+            let r1 = q.runner_on_owner("r1").unwrap();
+            assert_eq!(r1.strikes, 0, "one outage is one loss: {r1:?}");
+            // the runner is back, then lost again with the job there: the day's second loss
+            hello_running(&q, "r1", &a, 160);
+            lost(&q, "r1", 170);
+            let r1 = q.runner_on_owner("r1").unwrap();
+            assert_eq!(r1.strikes, 1, "a second outage counts: {r1:?}");
         })
     })
     .unwrap();

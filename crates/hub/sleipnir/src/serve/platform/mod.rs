@@ -7,6 +7,7 @@
 use super::Pins;
 use super::attempts::Meta;
 use super::cleanup;
+use crate::ownvar::OwnVar;
 use crate::proto::{Facts, Missing};
 use crate::serve::pool;
 use forseti::{Limits, MachineRole, MachineState};
@@ -175,7 +176,8 @@ pub struct LaunchReq {
     pub meta: Meta,
     pub src: PathBuf,
     pub image: Option<String>,
-    pub env: Vec<(String, String)>,
+    /// What the runner itself sets for the job ([`crate::ownvar`]): never a name that a frame brought.
+    pub env: Vec<OwnVar>,
     pub net_hosts: Vec<String>,
     pub pins: Pins,
     pub parser: String,
@@ -191,6 +193,30 @@ pub struct LaunchReq {
     pub guard_mib: u64,
     /// The machine's role at the launch: a shared machine's jobs yield to its user.
     pub role: forseti::MachineRole,
+    /// The view of the job's test processes: the folder of its table, mounted read-only with the wrapper.
+    pub view: Option<ViewMount>,
+}
+
+/// The view table of an attempt, written before its run ([`crate::viewtable::write_table`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewMount {
+    /// The folder that appears as `/run/drgnx/view.d`.
+    pub table: PathBuf,
+    /// The folder that appears, writable, as `/run/drgnx/view.f`: the wrapper leaves a record there for a view it could not
+    /// make ([`crate::viewtable::ViewFailure`]).
+    pub failures: PathBuf,
+    /// The folder that appears, writable, as `/run/drgnx/view.s`: the wrapper leaves a record there for each program it
+    /// hashed ([`crate::viewtable::Seen`]), so that a program is hashed once for each attempt.
+    pub seen: PathBuf,
+}
+
+/// What a build phase made of its run ([`Platform::run_phase`]).
+#[derive(Debug)]
+pub struct PhaseRun {
+    /// The build ended with code 0.
+    pub ok: bool,
+    /// Its output (stdout then stderr), for the attempt's log.
+    pub log: Vec<u8>,
 }
 
 /// The kind of storage a runner works on.
@@ -242,14 +268,40 @@ pub trait Platform: Send + Sync {
     /// under (its unit) and job-exec's pid (0 when unknown).
     fn launch(&self, b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)>;
     /// Runs ARGV (a stage's units command) as the attempt would run its command (REQ's image, source and mounts, with
-    /// no keys and no network) and returns its output, within a time limit. An error means the job runs with no pass
-    /// records.
+    /// no keys and no network) and returns its output, within a time limit. A command that ran and failed is an error with
+    /// the detail [`forseti::classify::LISTING`]: the stage's fault. Any other error is the runner's, which could not run it.
     fn list_units(
         &self,
         b: &saman::Blocking,
         req: &LaunchReq,
         argv: &[String],
     ) -> villa::Result<String>;
+    /// Runs ARGV (the stage's build) as [`Platform::list_units`] runs its command (the attempt's image, source and mounts,
+    /// no keys, no network), to completion, with no limit but a window with no progress. A build that ends with a code
+    /// that is not zero is an answer ([`PhaseRun::ok`] false), not an error; an error means the build could not run.
+    fn run_phase(
+        &self,
+        b: &saman::Blocking,
+        req: &LaunchReq,
+        argv: &[String],
+    ) -> villa::Result<PhaseRun>;
+    /// Whether a stage's output keys work here. They are off until after v1 on every real platform (a start that has them is
+    /// refused); only the fake of their own rows says yes.
+    fn output_keys(&self) -> bool {
+        false
+    }
+    /// Whether this runner makes views for its test processes (its facts' `view`).
+    fn can_view(&self) -> bool {
+        false
+    }
+    /// The mount points of REQ's container by class, for the view's table; none: the runner makes no view for it.
+    fn view_classes(
+        &self,
+        _b: &saman::Blocking,
+        _req: &LaunchReq,
+    ) -> villa::Result<Option<crate::viewtable::MountClasses>> {
+        Ok(None)
+    }
     /// Whether the attempt running under UNIT is still up.
     fn active(&self, b: &saman::Blocking, unit: &str) -> bool;
     /// [`Platform::active`] with a look that failed told apart: a platform that cannot fail the look answers as it does.

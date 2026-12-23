@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 thread_local! {
     /// The control-plane thread this is, if it is one.
     static PLANE: Cell<Option<&'static str>> = const { Cell::new(None) };
+    /// The units of work this thread's turns spent since the last read ([`spend`], [`turn_spent`]).
+    static SPENT: Cell<u64> = const { Cell::new(0) };
 }
 
 /// A check on a marked thread panics (raun's sandbox sets it).
@@ -46,6 +48,14 @@ pub fn enter(name: &'static str) -> Plane {
     }
 }
 
+/// This thread is no control-plane thread until the guard drops: the work of a blocking class that a test, driving its
+/// owner by hand, runs on the owner's own thread (the work is the class's, never the plane's).
+pub fn off() -> Plane {
+    Plane {
+        before: PLANE.with(|p| p.replace(None)),
+    }
+}
+
 /// FUT, with the mark NAME on the thread only while FUT is polled: an async owner (the registry's turn of a runner)
 /// is on the control plane in each of its steps, and the thread is free again between them.
 pub async fn marked<F: std::future::Future>(name: &'static str, fut: F) -> F::Output {
@@ -65,6 +75,21 @@ pub fn on() -> Option<&'static str> {
 /// Whether a check on a marked thread panics from now on (ON).
 pub fn strict(on: bool) {
     STRICT.store(on, Ordering::SeqCst);
+}
+
+/// N units of work that grows with data (an entry of a tree walk, a row of the job store, a step of a key's walk) on
+/// this thread: counted for the turn of a control-plane thread ([`turn_spent`]); off such a thread nothing is counted.
+/// The model test reads the count to find a turn whose work grows with the data (prevention D, the scale check).
+/// A release build counts nothing (the call costs one test of a constant); a debug build, which the tests run, counts.
+pub fn spend(n: u64) {
+    if cfg!(debug_assertions) && on().is_some() {
+        SPENT.with(|s| s.set(s.get().saturating_add(n)));
+    }
+}
+
+/// The units [`spend`] counted on this thread since the last call, and the count cleared.
+pub fn turn_spent() -> u64 {
+    SPENT.with(|s| s.replace(0))
 }
 
 /// WHAT (a blocking call: `eitri::remove_dir_all`, `draugr::run`) is about to wait: a fault on a control-plane thread.
@@ -105,6 +130,11 @@ mod tests {
             text.contains("eitri::remove_dir_all") && text.contains("`owner`"),
             "{text}"
         );
+        // the work of a blocking class run by hand on the marked thread is no fault
+        let off = off();
+        check("eitri::remove_dir_all");
+        drop(off);
+        assert_eq!(on(), Some("owner"));
         drop(guard);
         assert_eq!(on(), None);
         check("after the guard");
@@ -131,5 +161,22 @@ mod tests {
         let seen = pollster::block_on(marked("registry", async { on() }));
         assert_eq!(seen, Some("registry"));
         assert_eq!(on(), None);
+    }
+
+    // [D] the work meter counts only on a marked thread, per turn: a read gives the units since the last read and clears
+    // them
+    #[test]
+    fn the_meter_counts_only_on_a_marked_thread() {
+        spend(3);
+        assert_eq!(turn_spent(), 0, "an unmarked thread counts nothing");
+        let guard = enter("owner");
+        spend(5);
+        spend(2);
+        assert_eq!(turn_spent(), 7);
+        assert_eq!(turn_spent(), 0, "the read cleared the count");
+        spend(4);
+        drop(guard);
+        spend(9);
+        assert_eq!(turn_spent(), 4, "only what the marked turn spent");
     }
 }

@@ -83,10 +83,10 @@ impl Queue {
     /// it; PASS makes this settle one of them (what the others asked is made then).
     pub fn settle_owner(&self, pass: bool) -> Ticked {
         let mut seen = Ticked::default();
-        match self
-            .mail
-            .ask_within(|reply| Msg::Settle(pass, reply), jb::ASK_ACK_BOUND)
-        {
+        match self.mail.ask_within(
+            |reply| Msg::Settle(pass, reply),
+            self.local.store_bounds().ask_bound(),
+        ) {
             Ok(mut link_outcomes) => seen.outcomes.append(&mut link_outcomes),
             Err(e) => panic!("the queue's owner did not settle: {}", e.message()),
         }
@@ -148,6 +148,29 @@ impl Queue {
         self.sync_clock(now);
         self.mail.tell(Msg::Link(Box::new(ev)));
         Ok(self.settle_owner(false).outcomes)
+    }
+
+    /// The task `test:links`: each event of LINKS fed to the owner at NOW ([`Queue::on_link`]), and beside it one that takes
+    /// the owner's output and drops it, as the hub's job layer does. An output holds the wait marks of the messages it
+    /// follows, and a settle with no pass is answered before it leaves: one that nobody takes keeps a test's barrier
+    /// waiting. The calls of this queue then answer no starts, outcomes or evictions ([`Queue::settle_owner`]).
+    pub fn feed_links(
+        self: &Arc<Self>,
+        mut links: mpsc::UnboundedReceiver<LinkEvent>,
+        now: u64,
+    ) -> crate::clock::Spawned<()> {
+        let mut outs = self
+            .take_out()
+            .expect("the queue's output is taken already");
+        crate::clock::spawn("test:job-layer", async move {
+            while outs.recv().await.is_some() {}
+        });
+        let q = self.clone();
+        crate::clock::spawn("test:links", async move {
+            while let Some(ev) = links.recv().await {
+                q.on_link(ev, now);
+            }
+        })
     }
 
     /// The checks that ended and were not told yet, told to their callbacks and returned, then acknowledged.
@@ -286,6 +309,13 @@ impl Queue {
         self.hand(move |_, q, st| q.reprioritize_in(st, &ids, number))
     }
 
+    pub fn send_modes_on_owner(
+        &self,
+        mode: impl Fn(&str) -> Option<SendMode> + Send + 'static,
+    ) -> Vec<String> {
+        self.hand(move |_, q, st| q.send_modes_in(st, &mode))
+    }
+
     pub fn bump_on_owner(&self, id: &str) -> bool {
         let id = id.to_string();
         self.hand(move |_, q, st| q.bump_in(st, &id))
@@ -338,6 +368,12 @@ impl Queue {
             let name = r.name.clone();
             q.set_session_in(b, st, &name, session, Some(r))
         })
+    }
+
+    /// The demand for runner NAME's pool folders, as the `demand` frame carries it.
+    pub fn demand_on_owner(&self, name: &str) -> Vec<forseti::settle::Demand> {
+        let name = name.to_string();
+        self.hand(move |_, _, st| Self::demand_of(st, &name))
     }
 
     pub fn set_features_on_owner(&self, name: &str, features: Vec<String>) {
@@ -435,6 +471,16 @@ impl Queue {
     pub fn paused_on_owner(&self, name: &str) -> bool {
         let name = name.to_string();
         self.hand(move |_, q, st| q.paused_in(st, &name))
+    }
+
+    pub fn set_battery_pause_on_owner(&self, name: &str, on: bool) {
+        let name = name.to_string();
+        self.hand(move |_, q, st| q.set_battery_pause_in(st, &name, on))
+    }
+
+    pub fn battery_paused_on_owner(&self, name: &str) -> bool {
+        let name = name.to_string();
+        self.hand(move |_, _, st| st.battery_paused.contains(&name))
     }
 
     pub fn local_feature_on_owner(&self, project: &ProjectId, feature: Feature) -> bool {
@@ -638,7 +684,10 @@ impl Queue {
     pub(super) fn settle(&self, b: &saman::Blocking) {
         for _ in 0..3 {
             for _ in 0..3 {
-                self.hand(|b, _, st| st.store.flush(b));
+                self.hand(|b, _, st| {
+                    st.store
+                        .flush(b, forseti::sizing::StoreBounds::default().ask_bound())
+                });
             }
             self.files_idle(b);
         }
@@ -646,7 +695,10 @@ impl Queue {
             if self.held_effects() == 0 {
                 return;
             }
-            self.hand(|b, _, st| st.store.flush(b));
+            self.hand(|b, _, st| {
+                st.store
+                    .flush(b, forseti::sizing::StoreBounds::default().ask_bound())
+            });
         }
     }
 

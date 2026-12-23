@@ -12,6 +12,7 @@
 
 use hrafn::{KeyKind, QuantRow, Query, Scope, WatchEvent};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
+use norn::deny::SharedDeny;
 use ratatoskr::clock;
 use ratatoskr::search::project::{Fault, FreshWhy, Project, ProjectSpec, Status, Tier2, Wait};
 use ratatoskr::search::sources::{Item, Source, SourceKind};
@@ -163,6 +164,9 @@ impl Source for Meaning {
 /// A watcher the test feeds: the events it sends are the project's.
 struct Feed {
     rx: Mutex<Option<Receiver<WatchEvent>>>,
+    /// The stream's sender, for a watcher that proves its events: a cookie comes back at once, after every event sent.
+    proof: Option<Sender<WatchEvent>>,
+    cookies: std::sync::atomic::AtomicU64,
 }
 
 impl hrafn::Watch for Feed {
@@ -177,6 +181,16 @@ impl hrafn::Watch for Feed {
         Ok(())
     }
     fn remove_tree(&self, _key: &str) {}
+    fn cookie(&self, _b: &saman::Blocking, key: &str) -> Option<u64> {
+        let tx = self.proof.as_ref()?;
+        let id = self.cookies.fetch_add(1, Ordering::SeqCst);
+        tx.send(WatchEvent::Cookie {
+            tree: key.into(),
+            id,
+        })
+        .ok()?;
+        Some(id)
+    }
 }
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
@@ -275,13 +289,17 @@ async fn open_at(
     limits: Option<urdr::pressure::Limits>,
 ) -> Project {
     let ((home, state), (power_root, permits)) = (dirs, power);
+    let deny = SharedDeny::load(b, home, &home.join(".config/drgnx"));
+    // the user bypasses the problem of a list that has one
+    if let Err(broken) = deny.search() {
+        assert!(deny.bypass(broken.mark()));
+    }
     Project::open(ProjectSpec {
         door: norn::project::Door::in_dir(b, state),
         root: home.join("src/p"),
         caches: ratatoskr::search::caches::Caches::new(state),
         state: state.to_path_buf(),
-        home: home.to_path_buf(),
-        config_dir: home.join(".config/drgnx"),
+        deny,
         parsers: ratatoskr::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
@@ -673,14 +691,31 @@ fn watched(b: &saman::Blocking, p: &Project) -> Sender<WatchEvent> {
 
 /// [`watched`] with EVENTS already in the channel when the watcher is set (they are there when its wake runs a round).
 fn watched_with(b: &saman::Blocking, p: &Project, events: Vec<WatchEvent>) -> Sender<WatchEvent> {
+    watched_by(b, p, events, false)
+}
+
+/// [`watched`] by a watcher that proves its events: the gate trusts it, and lists nothing itself.
+fn watched_proved(b: &saman::Blocking, p: &Project) -> Sender<WatchEvent> {
+    watched_by(b, p, Vec::new(), true)
+}
+
+fn watched_by(
+    b: &saman::Blocking,
+    p: &Project,
+    events: Vec<WatchEvent>,
+    proves: bool,
+) -> Sender<WatchEvent> {
     let (tx, rx) = channel();
     for e in events {
         tx.send(e).unwrap();
     }
     let slot = Mutex::new(Some(rx));
+    let proof = proves.then(|| tx.clone());
     let w = Arc::new(hrafn::ProjectWatch::new(move || {
         Ok(Arc::new(Feed {
             rx: Mutex::new(saman::lock(&slot).take()),
+            proof: proof.clone(),
+            cookies: 0.into(),
         }) as Arc<dyn hrafn::Watch>)
     }));
     w.add_tree(b, hrafn::TreeSpec::main(p.root())).unwrap();
@@ -915,6 +950,373 @@ fn a_branch_switch_goes_through_the_batch_path() {
     .unwrap()
 }
 
+// ---- A save taken is a save written: the watcher's events between the queue and the store ----
+
+/// A project of one save (the suitcase in `core/alpha.el`) whose event has come in, under a watcher the gate trusts.
+async fn one_save(b: &saman::Blocking) -> (Arc<Fx>, Sender<WatchEvent>) {
+    let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+    let tx = watched_proved(b, &fx.p);
+    // the pass after the first commit has run and nothing is due: from here only the save can change an answer
+    let first = fx.p.view_for(&fx.root, false).await.unwrap();
+    assert!(first.fresh.exact(), "{:?}", first.fresh);
+    append(b, &fx.root, "core/alpha.el", SUITCASE);
+    heard(&fx.p, &tx, saved("core/alpha.el")).await;
+    (Arc::new(fx), tx)
+}
+
+/// Whether the index has the save's definition.
+async fn has_suitcase(p: &Project) -> bool {
+    p.store()
+        .handle()
+        .read(|c| {
+            Ok(c.query_row(
+                "select count(*) from symbol where name = 'pack-the-suitcase'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )? > 0)
+        })
+        .await
+        .unwrap()
+}
+
+/// A query of the main checkout as a task of the hub's clock.
+fn query(fx: &Arc<Fx>) -> clock::Spawned<hrafn::Freshness> {
+    let fx = fx.clone();
+    clock::spawn("test:query", async move {
+        fx.p.view_for(&fx.root, false).await.unwrap().fresh
+    })
+}
+
+/// The answer of ASKED while a step is held: the hub's clock moves until it comes, so the gate's limit passes.
+async fn limited(asked: clock::Spawned<hrafn::Freshness>) -> hrafn::Freshness {
+    until("the query answers", || asked.is_finished()).await;
+    asked.await.expect("the query ran")
+}
+
+/// The next query with nothing held, and the save: the clock stands still, so no limit passes, and the answer is exact.
+async fn answers_with_the_save(fx: &Fx) {
+    let next = real_bound(BOUND, fx.p.view_for(&fx.root, false)).await;
+    let fresh = next.expect("the next query answers").unwrap().fresh;
+    assert!(has_suitcase(&fx.p).await, "the save is in the index");
+    assert!(fresh.exact(), "{fresh:?}");
+}
+
+/// A save that another caller has taken and not written yet is not lost for a query that comes meanwhile: the query waits
+/// for it or names a lag, and never answers from the rows before the save as if they were exact (it found an empty queue
+/// and nothing due).
+#[test]
+fn a_query_while_a_save_is_taken_and_not_written_never_answers_as_exact() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (fx, _tx) = one_save(b).await;
+            let hold = fx.p.hold_events();
+            // the other caller: tier 1's driver
+            let driver = {
+                let fx = fx.clone();
+                clock::spawn("test:driver", async move {
+                    fx.p.run_due().await.map(drop).unwrap();
+                })
+            };
+            let held = real_bound(BOUND, hold.reached(1)).await;
+            assert!(held.is_some(), "the save was taken");
+            let fresh = limited(query(&fx)).await;
+            assert!(
+                has_suitcase(&fx.p).await || !fresh.exact(),
+                "an answer without the save says that it lags: {fresh:?}"
+            );
+            hold.let_go();
+            let ended = real_bound(BOUND, driver).await;
+            ended.expect("the driver's step ends").unwrap();
+            answers_with_the_save(&fx).await;
+        })
+    })
+    .unwrap()
+}
+
+/// A query's own limit that passes while it takes a save loses nothing: the answer names a lag, the step goes on without
+/// the query, and the next query has the save (the step was dropped at the limit, and the save with it).
+#[test]
+fn a_query_that_stops_waiting_while_it_takes_a_save_does_not_lose_it() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (fx, _tx) = one_save(b).await;
+            let hold = fx.p.hold_events();
+            let asked = query(&fx);
+            let held = real_bound(BOUND, hold.reached(1)).await;
+            assert!(held.is_some(), "the query took the save");
+            let fresh = limited(asked).await;
+            assert!(
+                fresh.lags.iter().any(|l| l.why == hrafn::LagWhy::BasePass),
+                "the answer names the pass it did not wait for: {fresh:?}"
+            );
+            hold.let_go();
+            answers_with_the_save(&fx).await;
+        })
+    })
+    .unwrap()
+}
+
+/// An error after the take loses nothing, whatever fails: here the store refuses the write. The save is written by the
+/// next step, and the worktree the watcher lost meanwhile is unwatched then.
+#[test]
+fn a_store_error_after_the_take_loses_no_save_and_no_lost_tree() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (fx, tx) = one_save(b).await;
+            let tree = fx.root.with_file_name("tree");
+            let named = tree.to_str().unwrap();
+            git(b, &fx.root, &["worktree", "add", "-q", "-b", "w", named]);
+            // the seed of the worktree takes the first save: another one is in the queue for the step that fails
+            let v = fx.p.view_for(&tree, false).await.unwrap();
+            let key = v.worktree.expect("a linked worktree has a key");
+            fx.p.settle_trees().await;
+            assert!(fx.p.tree_status().await.unwrap()[0].watched);
+            assert!(dirty(&fx.p).await.is_empty(), "the first save's pass ran");
+            append(b, &fx.root, "core/beta.el", ";;; more\n");
+            heard(&fx.p, &tx, saved("core/beta.el")).await;
+            let lost = WatchEvent::Lost {
+                tree: key,
+                why: "ENOSPC".into(),
+            };
+            heard(&fx.p, &tx, lost).await;
+            fx.p.fail_events_once();
+            assert!(fx.p.run_due().await.is_err(), "the step fails");
+            assert!(dirty(&fx.p).await.is_empty(), "nothing was written");
+            // no new event: what the failed step had taken is there for the next one
+            fx.p.run_due().await.unwrap();
+            assert_eq!(dirty(&fx.p).await, ["core/beta.el"], "the save");
+            fx.p.settle_trees().await;
+            let t = &fx.p.tree_status().await.unwrap()[0];
+            assert!(!t.watched, "the lost tree");
+            assert_eq!(
+                t.state,
+                hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::Lost)
+            );
+        })
+    })
+    .unwrap()
+}
+
+/// While the step fails, an answer names a lag and is never exact: here the driver's step fails, then the query's own. The
+/// first query whose step writes the save is exact, and has it.
+#[test]
+fn a_query_whose_step_fails_names_a_lag_and_the_next_has_the_save() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (fx, _tx) = one_save(b).await;
+            fx.p.fail_events_once();
+            assert!(fx.p.run_due().await.is_err(), "the driver's step fails");
+            fx.p.fail_events_once();
+            let v = fx.p.view_for(&fx.root, false).await.unwrap();
+            assert!(!has_suitcase(&fx.p).await, "the save is not written yet");
+            assert!(
+                v.fresh
+                    .lags
+                    .iter()
+                    .any(|l| l.why == hrafn::LagWhy::BasePass),
+                "the answer names the lag: {:?}",
+                v.fresh
+            );
+            answers_with_the_save(&fx).await;
+        })
+    })
+    .unwrap()
+}
+
+/// The same with a real cause outside the store: the checkout is away while the step reads the save.
+#[test]
+fn a_checkout_that_is_away_during_the_take_loses_no_save() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (fx, _tx) = one_save(b).await;
+            let away = fx.root.with_file_name("away");
+            eitri::fs::rename(b, &fx.root, &away).unwrap();
+            assert!(fx.p.run_due().await.is_err(), "the save cannot be read");
+            eitri::fs::rename(b, &away, &fx.root).unwrap();
+            fx.p.run_due().await.unwrap();
+            assert_eq!(dirty(&fx.p).await, ["core/alpha.el"], "the save");
+        })
+    })
+    .unwrap()
+}
+
+/// The text of a file that the save's fast path leaves to the pass (over its size limit), so that nothing but its dirty row
+/// says that it waits.
+fn big_text() -> String {
+    let padding = ";;; a line of the big file\n".repeat(12_000);
+    assert!(padding.len() as u64 > hrafn::save::MAX_FAST_BYTES);
+    padding
+}
+
+/// `core/big.el`, of [`big_text`], in the index of a project with a watcher that proves its events, and nothing due.
+async fn big_file(b: &saman::Blocking) -> (Arc<Fx>, Sender<WatchEvent>) {
+    let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+    eitri::fs::write(b, fx.root.join("core/big.el"), big_text()).unwrap();
+    fx.p.refresh_now().await.unwrap();
+    let tx = watched_proved(b, &fx.p);
+    let first = fx.p.view_for(&fx.root, false).await.unwrap();
+    assert!(first.fresh.exact(), "{:?}", first.fresh);
+    (Arc::new(fx), tx)
+}
+
+/// A pass as a task of the hub's clock.
+fn pass(fx: &Arc<Fx>) -> clock::Spawned<()> {
+    let fx = fx.clone();
+    clock::spawn("test:pass", async move {
+        fx.p.refresh_now().await.map(drop).unwrap();
+    })
+}
+
+/// A pass takes away only what its listing can have seen. The driver takes a save while a pass has listed and not written:
+/// the save's dirty row stays for the next pass (the pass read its stamp after the listing, deleted it, and every later
+/// answer was of the old rows and exact). The save is of a new file: a listed one that changed is read again by the pass.
+#[test]
+fn a_save_during_a_passs_listing_is_not_lost_with_the_pass() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (fx, tx) = big_file(b).await;
+            let hold = fx.p.hold_pass();
+            let running = pass(&fx);
+            let held = real_bound(BOUND, hold.reached(1)).await;
+            assert!(held.is_some(), "the pass has listed");
+            let text = big_text() + SUITCASE;
+            eitri::fs::write(b, fx.root.join("core/new.el"), text).unwrap();
+            heard(&fx.p, &tx, saved("core/new.el")).await;
+            // the save has not been quiet for its period, so the driver starts no pass of its own
+            fx.p.run_due().await.unwrap();
+            assert_eq!(dirty(&fx.p).await, ["core/new.el"]);
+            hold.let_go();
+            real_bound(BOUND, running)
+                .await
+                .expect("the pass ends")
+                .unwrap();
+            answers_with_the_save(&fx).await;
+        })
+    })
+    .unwrap()
+}
+
+/// The same for a pass over everything that becomes due during the listing: git's own rules moved a file out of the tree.
+/// The running pass listed before that, so the mark stays (the pass wrote its own state over it).
+#[test]
+fn a_git_change_during_a_passs_listing_is_not_lost_with_the_pass() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+            eitri::fs::write(b, fx.root.join("core/loose.el"), SUITCASE).unwrap();
+            fx.p.refresh_now().await.unwrap();
+            let tx = watched_proved(b, &fx.p);
+            let first = fx.p.view_for(&fx.root, false).await.unwrap();
+            assert!(first.fresh.exact(), "{:?}", first.fresh);
+            assert!(has_suitcase(&fx.p).await, "an untracked file is indexed");
+            let fx = Arc::new(fx);
+            let hold = fx.p.hold_pass();
+            let running = pass(&fx);
+            let held = real_bound(BOUND, hold.reached(1)).await;
+            assert!(held.is_some(), "the pass has listed");
+            let exclude = fx.root.join(".git/info/exclude");
+            eitri::fs::write(b, &exclude, "core/loose.el\n").unwrap();
+            let git = WatchEvent::Git {
+                tree: hrafn::MAIN_TREE.into(),
+            };
+            heard(&fx.p, &tx, git).await;
+            // the gitdir has not been quiet for its period, so the driver starts no pass of its own
+            fx.p.run_due().await.unwrap();
+            hold.let_go();
+            real_bound(BOUND, running)
+                .await
+                .expect("the pass ends")
+                .unwrap();
+            let next = real_bound(BOUND, fx.p.view_for(&fx.root, false)).await;
+            let fresh = next.expect("the next query answers").unwrap().fresh;
+            assert!(fresh.exact(), "{fresh:?}");
+            assert!(!has_suitcase(&fx.p).await, "the file is ignored now");
+        })
+    })
+    .unwrap()
+}
+
+/// The file changes again between the listing and the read of the query's own pass: the pass leaves it dirty, and the
+/// answer says that it lags. The next query has it.
+#[test]
+fn a_file_that_changes_after_its_listing_is_a_lag_of_the_answer() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (fx, tx) = big_file(b).await;
+            append(b, &fx.root, "core/big.el", SUITCASE);
+            heard(&fx.p, &tx, saved("core/big.el")).await;
+            let hold = fx.p.hold_pass();
+            let asked = query(&fx);
+            let held = real_bound(BOUND, hold.reached(1)).await;
+            assert!(held.is_some(), "the query's pass has listed");
+            append(b, &fx.root, "core/big.el", ";;; again\n");
+            hold.let_go();
+            let ended = real_bound(BOUND, asked).await;
+            let fresh = ended.expect("the query answers").unwrap();
+            assert!(!has_suitcase(&fx.p).await, "the pass left the file");
+            assert!(
+                fresh
+                    .lags
+                    .iter()
+                    .any(|l| l.why == hrafn::LagWhy::BasePass
+                        && l.files == ["core/big.el".to_string()]),
+                "the answer names the file: {fresh:?}"
+            );
+            heard(&fx.p, &tx, saved("core/big.el")).await;
+            answers_with_the_save(&fx).await;
+        })
+    })
+    .unwrap()
+}
+
+/// A worktree's save whose re-check fails is no lost save: the answer lags, and the next query checks the tree again.
+#[test]
+fn a_worktrees_save_whose_check_fails_is_a_lag_until_a_check_ends_well() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (fx, tx) = one_save(b).await;
+            let tree = fx.root.with_file_name("tree");
+            let named = tree.to_str().unwrap();
+            git(b, &fx.root, &["worktree", "add", "-q", "-b", "w", named]);
+            let v = fx.p.view_for(&tree, false).await.unwrap();
+            let key = v.worktree.expect("a linked worktree has a key");
+            fx.p.settle_trees().await;
+            let first = fx.p.view_for(&tree, false).await.unwrap();
+            assert!(first.fresh.exact(), "{:?}", first.fresh);
+            let rows = async || {
+                fx.p.store()
+                    .handle()
+                    .read(|c| {
+                        Ok(c.query_row(
+                            "select count(*) from file where tree > 0 and path = 'core/beta.el'",
+                            [],
+                            |r| r.get::<_, i64>(0),
+                        )?)
+                    })
+                    .await
+                    .unwrap()
+            };
+            append(b, &tree, "core/beta.el", ";;; more\n");
+            let save = WatchEvent::File {
+                tree: key,
+                rel: "core/beta.el".into(),
+            };
+            heard(&fx.p, &tx, save).await;
+            fx.p.fail_tree_job_once();
+            let v = fx.p.view_for(&tree, false).await.unwrap();
+            assert!(
+                rows().await == 1 || !v.fresh.exact(),
+                "an answer without the save says that it lags: {:?}",
+                v.fresh
+            );
+            let v = fx.p.view_for(&tree, false).await.unwrap();
+            assert_eq!(rows().await, 1, "the next query's check has the save");
+            assert!(v.fresh.exact(), "{:?}", v.fresh);
+        })
+    })
+    .unwrap()
+}
+
 // ---- Task 36: the gates hold back only the backlog ----
 
 /// Task 36. While the user types (the signal again every 10 ms), a fresh edit is still embedded: typing holds only the
@@ -1108,6 +1510,30 @@ fn f1b_an_edit_while_the_hub_was_down_is_caught_up_at_open() {
     .unwrap()
 }
 
+/// Pattern B. The listing of the open fails (git cannot read its index then), so the open does not know what changed while
+/// the hub was down: a pass over everything is due, and the first answer has the edit. With nothing due and a watcher that
+/// proves its events, the answer was of the old rows and said that it is exact.
+#[test]
+fn an_open_that_cannot_list_the_files_answers_with_the_edit() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+            let index = fx.root.join(".git/index");
+            let good = eitri::fs::read(b, &index).unwrap();
+            let fx = reopen(b, fx, Vec::new(), Path::new("/nonexistent"), 0, |root| {
+                append(b, root, "core/alpha.el", SUITCASE);
+                eitri::fs::write(b, root.join(".git/index"), "no index").unwrap();
+            })
+            .await;
+            eitri::fs::write(b, &index, good).unwrap();
+            assert!(dirty(&fx.p).await.is_empty(), "the open's listing failed");
+            let _tx = watched_proved(b, &fx.p);
+            answers_with_the_save(&fx).await;
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern B. F1c: a fresh edit whose pass filled nothing (the source did not answer) stays fresh: once the source is
 /// back it is embedded on battery, where only fresh edits go (the set was cleared on "nothing filled", and the edit
 /// waited with the backlog).
@@ -1236,6 +1662,46 @@ fn f5_index_now_survives_a_restart() {
                 s.tier2 == Tier2::Waiting(Wait::Battery)
             })
             .await;
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern B. While the user bypasses a problem of the deny-list no text goes to a model: tier 2 waits and says why, also for
+/// `index now`, and a question's fresh step leaves its keys. A text that the right list denies cannot be taken back.
+#[test]
+fn a_bypass_of_the_deny_list_gives_no_text_to_a_model() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let nowhere = Path::new("/nonexistent");
+            let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+            let fx = fixture(b, Vec::new(), nowhere, 1000).await;
+            fx.p.index_now().await.unwrap();
+            let fx = reopen(b, fx, vec![m.clone()], nowhere, 1000, |root| {
+                let config = root.ancestors().nth(2).unwrap().join(".config/drgnx");
+                eitri::fs::create_dir_all(b, &config).unwrap();
+                eitri::fs::write(b, config.join(norn::deny::DENY_FILE), "{").unwrap();
+            })
+            .await;
+            fx.p.start_tier2();
+            status_until(&fx.p, "the deny-list holds it", |s| {
+                s.tier2 == Tier2::Waiting(Wait::DenyList)
+            })
+            .await;
+            append(b, &fx.root, "core/alpha.el", SUITCASE);
+            fx.p.fresh_for_query().await.unwrap();
+            let cache = fx.p.cache(&ident()).await.unwrap();
+            let done =
+                fx.p.embed_dirty(&cache, Duration::from_millis(150))
+                    .await
+                    .unwrap();
+            assert_eq!(
+                (done.embedded, done.why),
+                (0, Some(FreshWhy::DenyList)),
+                "{} left",
+                done.left
+            );
+            assert!(m.texts().is_empty(), "{:?}", m.texts());
         })
     })
     .unwrap()

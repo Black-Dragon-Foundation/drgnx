@@ -160,7 +160,7 @@ fn claude_gets_its_servers_hook_skills_and_block_and_keeps_the_users_own() {
     for (agent_event, event, matcher) in [
         ("PreToolUse", "pre-monitor", json!("Monitor")),
         // Claude Code's own search tools: a content search over code is judged as the shell's grep is, a Glob is allowed
-        ("PreToolUse", "pre-grep", json!("Grep|Glob")),
+        ("PreToolUse", "pre-grep", json!("Grep|Glob|Read")),
         (
             "PreToolUse",
             "pre-edit",

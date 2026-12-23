@@ -6,10 +6,13 @@
 /// of the runner user's rootless podman, so none reaches the initial one): SETUID and SETGID write a child's many-id
 /// map, SETFCAP maps its id 0, SYS_ADMIN mounts in its own mount namespace, NET_ADMIN makes a bridge in its own network
 /// namespace (no uplink), CHOWN, DAC_OVERRIDE and FOWNER unpack image layers with their owners, SYS_CHROOT lets its
-/// podman unpack a layer in a chroot of the layer folder (proof b14-fleet4; the user's grant of 2026-12-21), KILL stops
-/// what it started. The one owner of these arguments; `no-new-privileges` and the default seccomp profile stay.
+/// podman unpack a layer in a chroot of the layer folder (proof b14-fleet4; the user's grant of 2026-12-21), SETPCAP lets
+/// its crun drop capabilities from a container's bounding set (run r-fleet3; the user's grant of 2026-12-22; it also
+/// permits to add one from the bounding set to the inheritable set and to change the securebits, capabilities(7), and
+/// never to add to the bounding set), KILL stops what it started. The one owner of these arguments; `no-new-privileges`
+/// and the default seccomp profile stay.
 pub const NESTED_ARGS: [&str; 1] = [
-    "--cap-add=CHOWN,DAC_OVERRIDE,FOWNER,SETUID,SETGID,SETFCAP,SYS_ADMIN,NET_ADMIN,KILL,SYS_CHROOT",
+    "--cap-add=CHOWN,DAC_OVERRIDE,FOWNER,SETUID,SETGID,SETFCAP,SETPCAP,SYS_ADMIN,NET_ADMIN,KILL,SYS_CHROOT",
 ];
 
 /// In place of `--userns=keep-id`: podman's default rootless map with id 0 as the job's user, so id 0 in the job is the

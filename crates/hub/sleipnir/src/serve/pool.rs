@@ -51,9 +51,19 @@ impl Order {
     /// The cgroup and the properties of this order.
     /// The runner's two slices get `MemoryLow` 0 with their first write, so a drop-in that an older runner or a hand
     /// left (`MemoryLow=infinity`) protects nothing (the allocator design 5.4: no `memory.low`; L3 of the 2026-12-21
-    /// utilization audit).
-    pub(crate) fn order(&self) -> (Unit, Props) {
-        match self {
+    /// utilization audit). A slow at 0 MiB is refused (`Invalid`, the slice named): a `MemoryHigh` of 0 stops the job, it
+    /// does not slow it, and the controller never asks it (a job whose memory reads 0 is no candidate).
+    pub(crate) fn order(&self) -> villa::Result<(Unit, Props)> {
+        if let Order::JobSlow {
+            slice,
+            mib: Some(0),
+        } = self
+        {
+            return Err(villa::Error::invalid(format!(
+                "a slow of {slice} at 0 MiB: its memory reads 0, so it has no figure to slow it at"
+            )));
+        }
+        Ok(match self {
             Order::WorkMax { mib } => (
                 Unit::Work,
                 vec![("MemoryMax", format!("{mib}M")), ("MemoryLow", "0".into())],
@@ -76,7 +86,7 @@ impl Order {
                     ],
                 },
             ),
-        }
+        })
     }
 }
 
@@ -433,7 +443,7 @@ impl<W: Write + 'static> Serve<W> {
             "pool-write",
             None,
             move |b| {
-                let (unit, props) = order.order();
+                let (unit, props) = order.order()?;
                 platform.set_properties(b, &unit, &props)
             },
             move |s, _b, done| {

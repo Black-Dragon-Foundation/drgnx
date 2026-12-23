@@ -72,6 +72,39 @@ fn checks_shown_is_a_setting() {
     assert_eq!(overrides::to_json("jobs.checks-shown", &v), Some(json!(50)));
 }
 
+// [D] on battery the search index runs on the fast GPU when the user's file says nothing; what the file says stays, each key
+// on its own
+#[test]
+fn search_uses_the_fast_gpu_on_battery_unless_the_user_says_otherwise() {
+    saman::entry(|b| {
+        for (text, engine, gpu) in [
+            ("", true, "dgpu"),
+            // the shipped values, set by the user: they stay as set
+            (
+                "[search]\nbattery-engine = true\nbattery-gpu = \"dgpu\"\n",
+                true,
+                "dgpu",
+            ),
+            ("[search]\nbattery-engine = false\n", false, "dgpu"),
+            ("[search]\nbattery-gpu = \"igpu\"\n", true, "igpu"),
+            // `pause` alone goes on holding every local source on battery, the built-in model too, as it did
+            ("[search]\nbattery-gpu = \"pause\"\n", false, "pause"),
+            // the two set together are taken as they are
+            (
+                "[search]\nbattery-engine = true\nbattery-gpu = \"pause\"\n",
+                true,
+                "pause",
+            ),
+        ] {
+            let dir = config(b, text);
+            let v = Settings::load(b, dir.path(), &Kv::default()).values;
+            assert_eq!(v.search_battery_engine, engine, "{text:?}");
+            assert_eq!(v.search_battery_gpu.as_deref(), Some(gpu), "{text:?}");
+        }
+    })
+    .unwrap();
+}
+
 // [D] pure (c45 item b; L2 of the 2026-12-21 utilization audit): `jobs.sizing` refuses at set time a key that is no
 // sizing setting, in the whole table and in a machine's own, and the error names the key; a table of known keys is kept
 #[test]
@@ -325,7 +358,7 @@ layers = ["vscode"]
         assert_eq!(or.zdr, Some(true));
         assert_eq!(v.ai_roles[0].chain.len(), 2);
         // what is not a runtime setting has no place to go: RUNTIME is the whole list
-        assert_eq!(RUNTIME_NAMES.len(), 109);
+        assert_eq!(RUNTIME_NAMES.len(), 113);
         assert!(RUNTIME_NAMES.iter().all(|n| {
             [
                 "agents.",

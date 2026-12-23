@@ -14,7 +14,7 @@ use crate::sync::guard::{Df, GB};
 use forseti::safety::Level;
 use forseti::{Grant, Limits, MachineRole, Verdict};
 use std::collections::{BTreeSet, VecDeque};
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -50,6 +50,9 @@ pub struct Calls {
     pub slow_fails: bool,
     /// The jobs let go on after a freeze.
     pub unpaused: Vec<String>,
+    /// The jobs whose processes stand still now: a freeze that worked puts one here, a thaw that worked or a kill takes it
+    /// out.
+    pub frozen: BTreeSet<String>,
     /// Each reclaim asked of a frozen job: the job and the MiB.
     pub reclaimed: Vec<(String, u64)>,
     /// The MiB each reclaim truly frees: the fake's available memory rises by it (0: a reclaim that moves nothing).
@@ -78,8 +81,6 @@ pub struct Calls {
     pub end_tries: Option<u32>,
     /// Whether the fake says it has no IO pressure stall information.
     pub no_psi: bool,
-    /// The memory pressure (`some`, avg10, percent) the fake machine reads: a test changes it while `serve` runs.
-    pub mem_psi: f64,
     /// Whether the fake can arm a memory-pressure trigger for the runner's own cgroup (`ready` then wakes on the event).
     pub psi_trigger: bool,
     /// Each trigger `serve` armed: its file, its kind and its stall.
@@ -95,10 +96,31 @@ pub struct Calls {
     pub fs: Vec<forseti::disk::FsReading>,
     /// The kind of storage it says it works on.
     pub storage: Storage,
-    /// What the fake's units command prints (none: it fails).
+    /// What the fake's units command prints (none: it can't start).
     pub units: Option<String>,
+    /// What a units command that ran and failed left: its exit, then its words (none: it does not fail).
+    pub units_err: Option<String>,
+    /// Why the units command is refused before it runs, for a fault of the pack (none: it is not).
+    pub units_refused: Option<String>,
+    /// Whether output keys work on the fake: off, as on every real platform; their own rows set it.
+    pub output_keys: bool,
     /// Each units command it was asked to run.
     pub listed: Vec<Vec<String>>,
+    /// What a units command prints when its words (joined by a space) hold the key: the first that fits answers, else
+    /// [`Calls::units`].
+    pub answers: Vec<(String, String)>,
+    /// Whether the fake says it makes views.
+    pub view: bool,
+    /// Whether the fake's build ends with a code that is not zero.
+    pub build_fails: bool,
+    /// Whether the fake's removal of the program lists (`rm`) ends with a code that is not zero.
+    pub rm_fails: bool,
+    /// Each build command it was asked to run.
+    pub built: Vec<Vec<String>>,
+    /// The mount classes it gives for the view's table (none: no view).
+    pub classes: Option<crate::viewtable::MountClasses>,
+    /// The view table folder of each launched attempt, in order (none: no view).
+    pub view_tables: Vec<Option<PathBuf>>,
     /// The command each launched attempt ran with, in order.
     pub commands: Vec<Vec<String>>,
     /// How many times the image store's `df` was asked for.
@@ -252,6 +274,7 @@ impl Fake {
             mem_peak_mib: 0,
             peak_with_cache_mib: 0,
             io_mib: 0,
+            written_mib: 0,
             mem_overshoot_mib: None,
             peaks: vec![],
             cache: None,
@@ -280,8 +303,6 @@ impl Platform for Fake {
             self.at(b, "machine");
         }
         // the free space is what `df` reads next: admission and the disk guard see one disk
-        // read before the literal below: a lock taken inside it lives to its end, where `on_ac` takes it again
-        let mem_some10 = saman::lock(&self.calls).mem_psi;
         // as the Linux platform reads it: what the work disk's filesystem says of itself
         let disk_health = saman::lock(&self.calls)
             .fs
@@ -299,10 +320,6 @@ impl Platform for Fake {
             boot_id: self.boot_id.clone(),
             mem_total_mib: 32_768,
             mem_available_mib: *saman::lock(&self.avail_mib),
-            psi: forseti::Psi {
-                mem_some10,
-                ..Default::default()
-            },
             disk_free_gb,
             disk_total_gb: 1000,
             disk_unused_gib: 0,
@@ -354,19 +371,74 @@ impl Platform for Fake {
     ) -> villa::Result<String> {
         let mut c = saman::lock(&self.calls);
         c.listed.push(argv.to_vec());
+        let words = argv.join(" ");
+        if let Some((_, text)) = c.answers.iter().find(|(k, _)| words.contains(k.as_str())) {
+            return Ok(text.clone());
+        }
+        if let Some(err) = &c.units_refused {
+            return Err(
+                villa::Error::invalid(err.clone()).with_detail(forseti::classify::infra::PACK)
+            );
+        }
+        if let Some(err) = &c.units_err {
+            return Err(villa::Error::invalid(err.clone()).with_detail(forseti::classify::LISTING));
+        }
         c.units
             .clone()
-            .ok_or_else(|| villa::Error::unavailable("the fake's units command fails"))
+            .ok_or_else(|| villa::Error::unavailable("the fake can't start the units command"))
+    }
+    fn output_keys(&self) -> bool {
+        saman::lock(&self.calls).output_keys
+    }
+    fn run_phase(
+        &self,
+        _b: &saman::Blocking,
+        _req: &LaunchReq,
+        argv: &[String],
+    ) -> villa::Result<super::PhaseRun> {
+        let mut c = saman::lock(&self.calls);
+        c.built.push(argv.to_vec());
+        let fails = if argv.first().is_some_and(|a| a == "rm") {
+            c.rm_fails
+        } else {
+            c.build_fails
+        };
+        Ok(super::PhaseRun {
+            ok: !fails,
+            log: b"the fake's build log\n".to_vec(),
+        })
+    }
+    fn can_view(&self) -> bool {
+        saman::lock(&self.calls).view
+    }
+    fn view_classes(
+        &self,
+        _b: &saman::Blocking,
+        _req: &LaunchReq,
+    ) -> villa::Result<Option<crate::viewtable::MountClasses>> {
+        Ok(saman::lock(&self.calls).classes.clone())
     }
     fn launch(&self, b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)> {
         self.at(b, "launch");
+        // as the real platforms do; the rows of output keys alone go on
+        if !saman::lock(&self.calls).output_keys {
+            crate::ownvar::carried(&req.env)?;
+        }
         let unit = format!("fake-{}", req.meta.r.job);
         {
             let mut c = saman::lock(&self.calls);
             c.commands.push(req.meta.spec.command.clone());
+            c.view_tables
+                .push(req.view.as_ref().map(|v| v.table.clone()));
             c.launched
                 .push((req.meta.r.job.clone(), req.src.to_path_buf()));
-            c.envs.push(req.env.clone());
+            c.envs.push(
+                req.env
+                    .iter()
+                    .map(|v| v.pair())
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            );
             c.dirs.push(req.dir.to_path_buf());
             c.start_limits.push((
                 req.meta.r.job.clone(),
@@ -376,13 +448,11 @@ impl Platform for Fake {
                     .collect(),
             ));
         }
-        // what job-exec would leave: its log and its result
-        eitri::replace_file(
-            b,
-            std::path::Path::new(&req.dir.join(LOG)),
-            b"hello from the fake\n",
-        )
-        .map_err(|e| villa::Error::io(e.to_string()).with_source(e))?;
+        // what job-exec would leave: its result, and its log after what is there (it appends too)
+        eitri::open_append(b, &req.dir.join(LOG), Some(0o644))
+            .map_err(std::io::Error::from)
+            .and_then(|mut f| f.write_all(b"hello from the fake\n"))
+            .map_err(|e| villa::Error::io(e.to_string()).with_source(e))?;
         if self.ends {
             self.passing(req.meta.r.attempt, req.meta.grant)
                 .write(b, &req.dir)
@@ -437,7 +507,11 @@ impl Platform for Fake {
     fn kill(&self, b: &saman::Blocking, _dir: &Path, id: &str) -> villa::Result<()> {
         // recorded before the gate hears it: a test that heard the kill reads it in `killed` (said first, a loaded
         // machine let the test read `killed` between the two)
-        saman::lock(&self.calls).killed.push(id.to_string());
+        {
+            let mut c = saman::lock(&self.calls);
+            c.killed.push(id.to_string());
+            c.frozen.remove(id);
+        }
         self.at(b, "kill");
         Ok(())
     }
@@ -447,6 +521,7 @@ impl Platform for Fake {
         if c.pause_fails {
             return Err(villa::Error::io(format!("podman pause {id}: refused")));
         }
+        c.frozen.insert(id.to_string());
         Ok(())
     }
     fn unpause(&self, _b: &saman::Blocking, id: &str) -> villa::Result<()> {
@@ -455,6 +530,7 @@ impl Platform for Fake {
         if c.unpause_fails {
             return Err(villa::Error::io(format!("podman unpause {id}: refused")));
         }
+        c.frozen.remove(id);
         Ok(())
     }
     fn reclaim(&self, _b: &saman::Blocking, id: &str, _file: &str, mib: u64) -> villa::Result<()> {

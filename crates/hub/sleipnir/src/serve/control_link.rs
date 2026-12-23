@@ -29,6 +29,7 @@ use crate::proto::{Frame, JobRef};
 const EPOCH_FILE: &str = "state-epoch";
 
 /// The kernel's window of a pressure trigger, µs ([`crate::linux::probe::PSI_WINDOW_US`]).
+// fixed: unit — the look's window (`forseti::control::WINDOW_MS`) in µs
 const WINDOW_US: f64 = (WINDOW_MS * 1000) as f64;
 
 /// The stall of a trigger for a target of PCT percent of a window, µs (at least 1 ms).
@@ -609,9 +610,9 @@ impl<W: Write + 'static> Serve<W> {
             .map_or(Next::Go, |(_, n)| n)
     }
 
-    /// The controller is in `fill` and no job is in flight: the runner pulls, with the free-for-jobs figure of its state
-    /// frame. One pull stands at a time; a new figure replaces it. Out of `fill` no pull stands (the hub ends it at the
-    /// state that says so).
+    /// The controller takes jobs (`StateFrame::takes_pulls`) and no job is in flight: the runner pulls, with the
+    /// free-for-jobs figure of its state frame. One pull stands at a time; a new figure replaces it. In any other state no
+    /// pull stands (the hub ends it at the state that says so).
     pub(super) fn fill_pull(&mut self) -> Next {
         if self.link.defer || !self.offers_wait.is_empty() || self.running("offer") {
             return Next::Go;
@@ -619,7 +620,8 @@ impl<W: Write + 'static> Serve<W> {
         let Some(c) = self.link.ctl.as_ref() else {
             return Next::Go;
         };
-        // in `fill`, or draining with a backfill window: the frame sent says it (`takes_pulls`, the hub's rule too)
+        // in `fill`, draining with a backfill window, or holding for the disk's pressure (which holds no light job): the
+        // frame sent says it (`takes_pulls`, the hub's rule too)
         let fill =
             c.sent.as_ref().is_some_and(StateFrame::takes_pulls) && c.settle_until_ms.is_none();
         let free = match self.free_now() {
@@ -788,6 +790,8 @@ impl<W: Write + 'static> Serve<W> {
             on_battery: !m.on_ac,
             disk,
         });
+        // a disk pass that waits for a quiet disk hears the window (its pace's event)
+        self.pace_looked(fresh);
         // a change of the mode (a person came or left) acts on no job: its own event; else a window or a plain read
         let mode = self.presence.mode();
         let was = self.link.mode.replace(mode);
@@ -817,17 +821,13 @@ impl<W: Write + 'static> Serve<W> {
         }
     }
 
-    /// The hub's live switches for a light runner, from the next admission on: jobs may start on battery, the
-    /// laptop-only mode ends at HEAVY_UNTIL. Any other runner keeps its own rules.
+    /// The hub's live switches, from the next admission on: jobs may start on battery, and on a light runner the
+    /// laptop-only mode ends at HEAVY_UNTIL.
     pub(super) fn rules(&mut self, battery_ok: bool, heavy_until: Option<u64>) -> Next {
-        if !self.cfg.light {
-            annall::eline!("sleipnir serve: rules are a light runner's: ignored here");
-            return Next::Go;
+        self.limits = self.limits.with_battery_ok(battery_ok);
+        if self.cfg.light {
+            self.limits = self.limits.with_heavy_until(heavy_until);
         }
-        self.limits = self
-            .limits
-            .with_battery_ok(battery_ok)
-            .with_heavy_until(heavy_until);
         Next::Go
     }
 
@@ -962,5 +962,45 @@ mod tests {
         let user = w.iter().find(|w| w.file == WatchFile::UserMemory).unwrap();
         // 0.1 % of 2 s
         assert_eq!(user.stall_us, 2_000);
+    }
+
+    // [D] tmpfs root, the clock held (R14 of the control-loops inventory): the link's lost bound is the machine frame's
+    // `jobs.sizing.link.lost-s`, the same key the hub reads; before the frame it is the default of both sides
+    #[test]
+    fn the_link_is_lost_after_the_machine_frames_bound() {
+        saman::entry(|b| {
+            let clock = stund::Manual::default();
+            let _on = clock.on_this_thread();
+            let d = tempfile::tempdir().unwrap();
+            let cfg = crate::serve::Config {
+                root: d.path().join("root"),
+                prefix: "t".into(),
+                hub_id: "hubA".into(),
+                name: "fake".into(),
+                watchdog: None,
+                allow: Default::default(),
+                io_pct: None,
+                island: None,
+                features: vec![],
+                exe: None,
+                light: false,
+            };
+            let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
+            let mut s = Serve::with_platform(b, cfg, std::io::sink(), Box::new(fake)).unwrap();
+            let mut sizing = forseti::SizingSettings::default();
+            sizing.link = forseti::sizing::Link {
+                ping_s: 1,
+                lost_s: 2,
+            };
+            let role = s.limits.role;
+            assert!(s.machine(b, role, sizing) == Next::Go);
+            s.last_frame = stund::Instant::now();
+            clock.advance(std::time::Duration::from_secs(3));
+            assert!(
+                s.tick(b) == Next::Stop,
+                "3 s without a frame, past a bound of 2 s"
+            );
+        })
+        .unwrap();
     }
 }

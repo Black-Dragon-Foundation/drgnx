@@ -407,23 +407,57 @@ pub fn may_backfill(est: &KeyEstimate, frame: &StateFrame) -> bool {
 }
 
 /// The reason FRAME's state holds JOB, with estimate EST, off its machine: [`State::holds`], except that a job that may
-/// backfill ([`may_backfill`]) is not held by the drain for another head.
-pub fn holds_for<'a>(frame: &'a StateFrame, job: &JobId, est: &KeyEstimate) -> Option<&'a Reason> {
+/// backfill ([`may_backfill`]) is not held by the drain for another head, and a light job (not HEAVY) with a memory
+/// estimate is not held by the disk's pressure on a machine no user sits at ([`StateFrame::lets_light`]). One with no
+/// estimate is held: the settle that guards such a start runs in `fill` only.
+pub fn holds_for<'a>(
+    frame: &'a StateFrame,
+    job: &JobId,
+    est: &KeyEstimate,
+    heavy: bool,
+) -> Option<&'a Reason> {
     match frame.state.holds(job) {
         Some(Reason::Drain { .. }) if may_backfill(est, frame) => None,
+        Some(_) if !heavy && est.mem_p95_mib.is_some() && frame.lets_light() => None,
         other => other,
     }
 }
 
 impl StateFrame {
-    /// Whether the runner that said this frame may pull a job: in `fill`, or while it drains with a backfill window. The
-    /// runner's pull and the hub's standing pull read this one rule.
+    /// Whether the runner that said this frame holds, slows, sheds or freezes for a pressure over its target.
+    pub fn over_target(&self) -> bool {
+        match &self.state {
+            State::Fill => false,
+            State::Hold(reason)
+            | State::Slow { reason, .. }
+            | State::Shed { reason, .. }
+            | State::Freeze { reason, .. } => matches!(reason, Reason::Over { .. }),
+        }
+    }
+
+    /// Whether the runner that said this frame may pull a job: in `fill`, while it drains with a backfill window, or
+    /// while it holds for the disk's pressure and lets light jobs in. The runner's pull and the hub's standing pull read
+    /// this one rule; which job a pull gets is [`holds_for`]'s.
     pub fn takes_pulls(&self) -> bool {
         match &self.state {
             State::Fill => true,
             State::Hold(Reason::Drain { .. }) => self.backfill.is_some(),
-            _ => false,
+            _ => self.lets_light(),
         }
+    }
+
+    /// Whether the state is a hold for the disk's pressure on an away or dedicated machine: a light job (a formatter, a
+    /// check of a file) adds no load that such a hold is for (desktop, 2026-12-22: a `fmt` waited for "io pressure").
+    /// A present user is protected from its reads too.
+    fn lets_light(&self) -> bool {
+        self.mode == Mode::Away
+            && matches!(
+                &self.state,
+                State::Hold(Reason::Over {
+                    signal: Signal::IoFullSystem,
+                    ..
+                })
+            )
     }
 }
 

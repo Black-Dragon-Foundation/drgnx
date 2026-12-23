@@ -203,6 +203,60 @@ pub struct Facts {
     /// recording uses. Empty: none read (a host that cannot trace, a Mac).
     #[serde(default)]
     pub key_facts: std::collections::BTreeMap<String, String>,
+    /// Whether the host can make a per-unit view (a mount namespace for each test process): a probe of `drgnx-view`.
+    /// False: an output-keyed stage uses the tree key only on this runner.
+    pub view: bool,
+    /// The sha256 of the `drgnx-view` program of the runner's bundle: it is in the scheme of every output key, so a
+    /// different wrapper misses every old record. Empty: the runner has none.
+    pub view_digest: String,
+}
+
+/// What the stage tells the runner about its output keys (`units-ask`): the commands and names the runner needs, with no
+/// project logic in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputSpec {
+    /// The stage's `build` argv: phase A of the attempt.
+    pub build: Vec<String>,
+    /// The preset's command that lists the programs of the build as `UNIT<TAB>KIND<TAB>PATH` lines.
+    pub executables: Vec<String>,
+    /// The environment variable that puts the view program in front of each test process (the runner's architecture is
+    /// resolved by the hub), or none.
+    pub view_hook_env: Option<String>,
+    /// The arguments of a test listing: the view program runs the program with no view.
+    pub view_skip_args: Vec<String>,
+    /// The folder in the container where the programs' listing leaves what the run step reads. The runner removes it
+    /// before the build, so a run never reads the lists of another attempt.
+    #[serde(default)]
+    pub lists: Option<String>,
+}
+
+/// Which answer of the units round trip a `units` frame is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UnitsPhase {
+    /// The listing, before the job (as before).
+    #[default]
+    Listed,
+    /// The programs of the build, after phase A.
+    Built,
+}
+
+/// What a `units-plan` asks the runner to do before it runs the planned command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Then {
+    /// Run the stage's build, list and hash its programs, and answer `units` with `phase: built`.
+    Build,
+}
+
+/// One file of the build with its digest: the runner hashes it, the hub keys it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramDigest {
+    pub unit: String,
+    pub kind: forseti::unitkey::ProgramKind,
+    /// The path relative to the runner's output folder.
+    pub path: String,
+    pub sha256: String,
 }
 
 /// One thing the host lacks, and what the user runs there to fix it.
@@ -350,6 +404,10 @@ pub enum Frame {
     // ---- connection
     /// hub → runner, first on a new channel.
     Hello { version: u32, hub_id: String },
+    /// runner → hub, before its `hello-ok`: the start of its `serve` comes to STEP (words for a person: it waits for the
+    /// `serve` before it, it reads the disk register). A start may take longer than a silent link lives; this is no
+    /// silence.
+    Starting { step: String },
     /// runner → hub: who it is, whether its jobs outlive the link, its attempts, and what the contract finds missing
     /// (re-probed at every hello).
     HelloOk {
@@ -469,6 +527,20 @@ pub enum Frame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         head: Option<forseti::control::RoomHead>,
     },
+    /// hub → runner, on change and after each `hello-ok`: the demand for its pool folders (the settle scheduler's rule
+    /// 1): per folder that a job's `merge-waiting` refusal names, the highest effective priority of the jobs that wait,
+    /// the most dependents of one of them and how many wait. Empty: no job waits for a merge there.
+    Demand {
+        #[serde(default)]
+        folders: Vec<forseti::settle::Demand>,
+    },
+    /// runner → hub, on change and after each `hello-ok`: the settle scheduler's view (standard rule 5), the last
+    /// decision for each pool folder that has layers or jobs that wait for it, whole. The hub replaces its copy with
+    /// each frame and drops it with the link; `jobs why` says it for a job that waits for one of those folders.
+    Settle {
+        #[serde(default)]
+        folders: Vec<forseti::settle::Why>,
+    },
     /// runner → hub: the attempt is in (its folder and record are made), with the grant its job holds.
     Admit { r: JobRef, grant: Grant },
     /// runner → hub: the attempt could not start here, and why: a check that no pull can know (its output folders, its
@@ -480,10 +552,10 @@ pub enum Frame {
         reason: Option<WaitReason>,
     },
 
-    /// hub → runner, after `hello-ok` and at every change: the hub's live switches for a light runner (the hub's own
-    /// machine): BATTERY_OK lets jobs start on battery, and HEAVY_UNTIL (unix seconds) ends the laptop-only mode. The
-    /// per-job ceiling is no switch: `serve` reads the machine's `max-job-mib` key from the `machine` frame. Any other
-    /// runner ignores it.
+    /// hub → runner, after `hello-ok` and at every change: the user's live switches of the runner: BATTERY_OK lets jobs start
+    /// on battery (false is the user's pause), and HEAVY_UNTIL (unix seconds) ends the laptop-only mode of a light runner
+    /// (the hub's own machine; any other ignores it). The per-job ceiling is no switch: `serve` reads the machine's
+    /// `max-job-mib` key from the `machine` frame.
     Rules {
         #[serde(default)]
         battery_ok: bool,
@@ -503,10 +575,11 @@ pub enum Frame {
     /// runner → hub: the machine's ceiling changed (a new `machine` frame): MIB is the one figure of
     /// [`forseti::ceiling::machine`]; the `hello-ok`'s `ceiling_mib` is the first one.
     Ceiling { mib: u64 },
-    /// runner → hub: a settle ended (the merges and the walks of the output pool, after a job's result), and FOLDERS
-    /// folders are lendable again. The jobs it refused for an output folder (`output-busy`, `merge-waiting`) may start
-    /// now: the hub gives them to it again. Sent at that end only, never on an interval.
-    OutputsFree { folders: u32 },
+    /// runner → hub: FOLDERS (their register ids) of the output pool can be used again, or are gone: the merge, the prune
+    /// and the walk that a job waited for ended. The hub gives back the jobs whose `merge-waiting` names one of them, and
+    /// no other job. With no folder: the attempt's end that the jobs refused `output-busy` wait for came before their refusal,
+    /// so they are given back. Sent at that end only, never on an interval.
+    OutputsFree { folders: Vec<String> },
 
     // ---- sync
     /// hub → runner: what the attempt's inputs are: the commit of repository REPO (its mirror's id) and the overlay
@@ -597,25 +670,50 @@ pub enum Frame {
     /// ARGV (the stage's `[units]` command) in the attempt's image and mounts and answers with `units`; it then waits
     /// for `units-plan` before it runs the job. A runner that does not know this frame ignores it and runs the job
     /// whole.
-    UnitsAsk { r: JobRef, argv: Vec<String> },
+    ///
+    /// OUTPUT: the stage has output keys (`keys = "output"`): after the plan the runner may be asked to build first
+    /// (`then`), and it lists and hashes the programs of the build (`docs/develop/sleipnir.md`, "The units round trip").
+    /// None: a declared or traced stage, as before.
+    UnitsAsk {
+        r: JobRef,
+        argv: Vec<String>,
+        #[serde(default)]
+        output: Option<OutputSpec>,
+    },
     /// runner → hub: what the units command printed (TEXT), or why it could not run (ERR): the hub then runs the job
-    /// whole with no cache.
+    /// whole with no cache. PHASE `built`: the second answer of an output-keyed stage, after the build: PROGRAMS are the
+    /// files that the build made, each with its sha256, and NO_KEY the units that have a typed reason for no key.
     Units {
         r: JobRef,
         #[serde(default)]
         text: String,
         #[serde(default)]
         err: Option<String>,
+        #[serde(default)]
+        phase: UnitsPhase,
+        #[serde(default)]
+        programs: Vec<ProgramDigest>,
+        #[serde(default)]
+        no_key: Vec<(String, forseti::unitkey::Unkeyed)>,
     },
     /// hub → runner: the command to run in place of the job's own (the units without a pass record at their keys), or
     /// none: run the job as it is. SKIP: every unit has a record, so nothing runs and the attempt passes, with none of
-    /// the job's row expectations (`min-ran`).
+    /// the job's row expectations (`min-ran`). THEN `build`: no tree key hit for every unit, so the runner runs the
+    /// stage's build first and answers `units` again with `phase: built`; no `argv` runs yet. VIEWS: of an output-keyed
+    /// stage, the resolved view of each unit that runs (the runner binds exactly these). WHY: the reason that the job
+    /// makes no pass record, in words for its log.
     UnitsPlan {
         r: JobRef,
+        #[serde(default)]
+        why: Option<String>,
         #[serde(default)]
         argv: Option<Vec<String>>,
         #[serde(default)]
         skip: bool,
+        #[serde(default)]
+        then: Option<Then>,
+        #[serde(default)]
+        views: Vec<forseti::unitkey::UnitView>,
     },
     /// runner → hub: its unit runs.
     Started {
@@ -975,6 +1073,36 @@ pub enum Frame {
 }
 
 impl Frame {
+    /// The `units` answer of a listing: TEXT, or ERR when the command could not run.
+    pub fn units_listed(r: JobRef, text: String, err: Option<String>) -> Frame {
+        Frame::Units {
+            r,
+            text,
+            err,
+            phase: UnitsPhase::Listed,
+            programs: vec![],
+            no_key: vec![],
+        }
+    }
+
+    /// The second `units` answer of an output-keyed stage, after the build: the PROGRAMS with their digests, the units
+    /// that have a typed reason for no key (NO_KEY), or ERR when the programs could not be listed at all.
+    pub fn units_built(
+        r: JobRef,
+        programs: Vec<ProgramDigest>,
+        no_key: Vec<(String, forseti::unitkey::Unkeyed)>,
+        err: Option<String>,
+    ) -> Frame {
+        Frame::Units {
+            r,
+            text: String::new(),
+            err,
+            phase: UnitsPhase::Built,
+            programs,
+            no_key,
+        }
+    }
+
     /// The frame as a log line may show it, without its bytes; `None` for a `key` frame, which is never logged.
     pub fn loggable(&self) -> Option<String> {
         match self {

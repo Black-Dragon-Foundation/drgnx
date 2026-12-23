@@ -1,0 +1,5 @@
+name = "sleipnir-merge-copies-without-partition-lock"
+start = "8f5b7c51a"
+brief = "The test `a_merge_copies_with_the_partition_lock_free_and_the_folder_marked_merging` fails. Fix the code so it passes. Do not change the test."
+check = "ratatoskr jobs check . nextest='test(=a_merge_copies_with_the_partition_lock_free_and_the_folder_marked_merging)'"
+allowed = ["crates/hub/sleipnir/src/", "crates/hub/forseti/src/", "crates/hub/leidangr/src/"]

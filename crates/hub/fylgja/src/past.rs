@@ -1023,7 +1023,7 @@ fn index_one(
 
 const COLUMNS: &str = "provider, sid, title, cwd, branch, started, updated, turns";
 
-fn session_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<PastSession> {
+fn session_of(r: &urdr::sql::Row<'_>) -> urdr::sql::Result<PastSession> {
     let provider: String = r.get(0)?;
     Ok(PastSession {
         provider: past_of(Provider::from_name(&provider).unwrap_or(Provider::Claude)),

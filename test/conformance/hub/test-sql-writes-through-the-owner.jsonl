@@ -1,0 +1,10 @@
+{"scenario": "hub/test-sql-writes-through-the-owner", "requires": ["v1"], "doc": "__test_sql (test-hooks) is a harness's write into a store while its hub runs: the store's owner makes the write in one transaction and answers with the store's version after it, so no outside connection writes a live store. A store with no such door is refused."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "__test_sql", "params": {"store": "work.db", "sql": ["insert into event (at, kind, summary) values (1.0, 'edit', 'through the owner')"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"store": "work.db", "version": "$number"}}}
+{"do": "sql_expect", "path": "$DATA/work.db", "sql": "select count(*) from event where summary = 'through the owner'", "rows": [[1]]}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "__test_sql", "params": {"store": "jobs.db", "sql": ["select 1"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "invalid-params"}}}

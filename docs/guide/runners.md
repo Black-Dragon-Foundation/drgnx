@@ -14,7 +14,8 @@ ratatoskr runner resume NAME     # NAME takes jobs again
 
 A paused runner gets no new job and no build or copy of an artifact. The jobs that run on it when you pause it run to
 their end. Its health checks wait too, and `resume` makes the next one due at once. A job that only the paused runner can
-take waits, and `ratatoskr jobs why J` says `NAME: paused by user (ratatoskr runner resume NAME)`. `ratatoskr runner
+take waits, and `ratatoskr jobs why J` says `NAME: paused by user (ratatoskr runner resume NAME)`. A job that may not go
+to the paused runner (you fixed it to another machine, for example) does not wait for the `resume`. `ratatoskr runner
 list` shows `paused by user: no new job (ratatoskr runner resume NAME)` under the runner. For this machine,
 `runner pause local` is the same as `runner switch --jobs off` ([jobs](jobs.md), "This machine's switches").
 
@@ -119,7 +120,9 @@ A runner you just added, or one with a new bundle, takes no job until its health
 once, and the list shows `unproven: its health check runs` meanwhile. When the check fails, the list says why
 (`unproven: its health check failed: …`); fix it and run `ratatoskr runner check NAME`, or wait for the next check five
 minutes later. A runner that passed is checked again only on an event: a new link, a failed job that counts as a strike
-against it, `ratatoskr runner check NAME`, or `ratatoskr runner resume NAME`. A paused runner is not checked.
+against it, `ratatoskr runner check NAME`, or `ratatoskr runner resume NAME`. A paused runner is not checked. A check
+whose test container ran out of time while the machine was over its memory, CPU or IO target proves nothing: it is no
+strike, and the runner is checked again when its pressure is under the target, after five minutes at the latest.
 
 ## Disk
 
@@ -166,6 +169,9 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   `ratatoskr runner profile NAME --io-pct N` sets it (1 to 100; without it, the role's). IO priority needs the
   `io.cost` controller: `sleipnir setup io --root <runner folder>`, as root, turns it on, and the runner says when the
   disk has none.
+- **On battery.** A runner takes jobs on battery too. `ratatoskr runner profile NAME --battery-ok off` pauses that: no
+  job starts there until mains power is back, and `jobs why J` names the battery. It applies at once, stays over a
+  restart and an update, and `--battery-ok on` ends it. For this machine use `ratatoskr runner switch --battery-ok off`.
 - **A role and a reserve for you.** A runner is `dedicated` (only jobs run there) or `shared` (a person works at it too,
   and the jobs give way). A machine added with `runner add` is `shared`; one that drgnx starts in your cloud is
   `dedicated`; `--role dedicated|shared` sets it, and `ratatoskr runner profile NAME --role shared` changes it at
@@ -197,7 +203,7 @@ See and steer it from a terminal:
 | Command | What it does |
 |---|---|
 | `ratatoskr runner disk [NAME] [--json]` | each runner's free space, what drgnx keeps, your quota, btrfs's unallocated space, the floors `S`, `F_low` and `F_high` and the most drgnx may keep, the use per kind (with its budget, and how much may go now), and every item with its size and state: `active`, `idle`, `evictable`, `pinned`, its reason, its value per gigabyte (`(prior)` until a cost is measured), cost, uses and style |
-| `ratatoskr runner reclaim NAME [--dry-run]` | removes now what is past its age and not pinned or in use; `--dry-run` only lists it |
+| `ratatoskr runner reclaim NAME [--dry-run]` | removes now what is unused as long as its kind's max-age (a kind with no max-age is never taken) and not pinned or in use; `--dry-run` only lists it. The answer is the whole list and its `total`: a dry run is asked page by page, and a real order whose list was cut says how many it removed |
 | `ratatoskr runner disk-why NAME ID` | says why an item (its id from `runner disk`) is in its state: the state and its reason, the step and the setting that planned it, a refusal, and the `disk.*` settings that name it |
 | `ratatoskr runner pin NAME ID on\|off` | keeps an item (its id from `runner disk`) whatever its age, or lets it go again; a pin of yours holds even over your quota, where a queued job's need does not |
 | `ratatoskr runner net [NAME] [--json]` | each runner's network as its last probe read it: every interface with its kind (`ethernet`, `wireguard`, `tun`, `bridge`), state and MTU, each address with its class (`lan`, `cgnat` for a tailnet, `public`, ...), the overlay tool its name suggests (a guess), and notes: a tunnel that is down, a tunnel MTU that leaves no room for its header. It reads facts and changes nothing |
@@ -266,8 +272,7 @@ pump falls back to a 100 ms look`, and the hub's log gets one warning. Raise `fs
 
 Every runner job records its biggest processes by memory peak, sampled from its cgroup every 50 ms and read once more
 as each process ends, so a short-lived compiler shows too. `ratatoskr jobs peaks [JOB] [--top N] [--cursor C] [--over 3G]` lists them
-biggest first, by command and the unit it worked on (a crate, a source file; the preset says how, `unit-from-argv`),
-for one job or for every job. `--over 3G` lists only the units above that size. The hub also learns a stage's expected
+biggest first, by command and the unit it worked on (the first path on its command line), for one job or for every job. `--over 3G` lists only the units above that size. The hub also learns a stage's expected
 memory from the p95 of its last 10 runs' peaks, so the declared memory is only the first guess.
 
 ## Projects
@@ -321,10 +326,16 @@ whether it is there).
 **Containers inside a job: `nested-containers`.** A stage that names it (`features = ["nested-containers"]`) runs its own
 podman containers, for example a fleet of fake runners. Its job is id 0 of its own user namespace, which is your user on
 the machine: `--user=0:0` in place of `--userns=keep-id`, the capabilities CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID,
-SETFCAP, SYS_ADMIN, NET_ADMIN, KILL and SYS_CHROOT (its podman unpacks image layers in a chroot) inside that namespace
-only, and the `sandbox` arguments. `no-new-privileges`, the
-default seccomp profile and "no network" stay. Everything it starts is in its own cgroup, so its memory and CPU caps
-cover it. It is off by default:
+SETFCAP, SETPCAP, SYS_ADMIN, NET_ADMIN, KILL and SYS_CHROOT (its podman unpacks image layers in a chroot) inside that
+namespace only, and the `sandbox` arguments. SETPCAP is there because the job's own podman takes capabilities away from
+the containers it starts. It permits three things (capabilities(7)): to drop a capability from the bounding set, to add
+one from the bounding set to the inheritable set, and to change the securebits flags. It cannot add to the bounding set,
+so it gives the job no capability in that namespace that is not in this list. `no-new-privileges`, the default seccomp
+profile and "no network" stay. The job's tree is a layer of its own, for this job as for each other: what it or its
+containers write in `/work` goes away with the job, and the source under it is not changed. What it gets read-only (its
+artifacts, `/work/.git` and the git objects) is a read-only file system of its own over the runner's folder, so the job
+cannot make it writable. It does not get the gate's part of a compiler cache (`/cache-gate`). Everything it starts is in
+its own cgroup, so its memory and CPU caps cover it. It is off by default:
 - the machine offers it only when its podman is rootless, it has cgroup v2, unprivileged user namespaces (and no AppArmor
   rule against them), 65536 ids for your user in `/etc/subuid` and `/etc/subgid`, and a kernel of 5.13 or later. The
   runner list shows `nested-containers`, or `nested-containers-no:WORD` with the reason (`off`, `root`, `cgroup-v1`,
@@ -345,6 +356,13 @@ Each runner also offers the bundle it runs from (`<folder>/bin/<version>/`, the 
 A runner whose folder is on a file system that can neither clone files nor mount an overlay says so in `runner disk`
 ("jobs on this machine build cold"): put the folder on btrfs, xfs (`reflink=1`) or a file system that overlay mounts in a
 user namespace.
+
+**A stage's image by digest needs one allow.** A stage whose toolchain is an image by digest runs in that image, and only
+when the digest is on the project's `image` list. Earlier releases ran such a stage in `runners.image`, with no question. So
+after this release a project with an image by digest waits once for `ratatoskr jobs allow P image sha256:DIGEST` (the
+row names it), and its first check runs every stage again: records from an image that did not run do not count. The
+image must be on the runner ([job packs](job-packs.md#the-image-of-a-stage)). `ratatoskr jobs allow P image any` allows
+every image of P ([jobs](jobs.md)).
 
 **Base images are artifacts too.** A Containerfile line `FROM REPO@sha256:DIGEST` makes that base an input of the
 image's build: it is copied from a machine that has it, or pulled where its digest is on P's `image` list (else the row

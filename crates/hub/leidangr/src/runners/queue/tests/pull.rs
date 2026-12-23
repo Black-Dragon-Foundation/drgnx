@@ -116,6 +116,74 @@ fn a_standing_pull_holds_through_a_drain_only_with_a_backfill_window() {
     .unwrap();
 }
 
+// [D] pure (desktop, 2026-12-22 10:20Z: a `fmt` job waited for "desktop: io pressure"): a runner that holds for the disk's
+// pressure keeps its pull, and the hub gives it a light job; a heavy job ahead of it in the order stays, with the pressure
+// as its reason, and starts when the runner fills again
+#[test]
+fn a_light_job_goes_to_a_runner_that_holds_for_the_disks_pressure() {
+    use forseti::control::{Reason, Signal, State};
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            // both jobs ran before: their estimates have rows
+            for id in ["heavy", "light"] {
+                let ran = json!({"verdict": "Pass", "wall_s": 5.0, "cpu_s": 5.0, "mem_peak_mib": 64, "jobs": 1});
+                let spec = job(id, Priority::P2, 64).spec;
+                q.hand(move |_, q, st| q.record_run(st, &spec, "r1", &ran, 50));
+            }
+            let said = says::Said {
+                free_mib: 20_000,
+                avail_mib: 30_000,
+                ..Default::default()
+            };
+            let state = |counter: u64, state: State| {
+                let version = forseti::attempt::Version { epoch: 1, counter };
+                let mut f = says::state_frame_at(version, &said, vec![]);
+                if let Frame::State { frame, .. } = &mut f {
+                    frame.state = state;
+                }
+                f
+            };
+            let over = State::Hold(Reason::Over {
+                signal: Signal::IoFullSystem,
+                pct: 32.7,
+                target: 30.0,
+            });
+            frame(&q, "r1", state(1000, over), 101);
+            let mut heavy = job("heavy", Priority::P1, 64);
+            heavy.spec.weight = forseti::Weight::Heavy;
+            q.submit_on_owner(heavy, 101);
+            q.submit_on_owner(job("light", Priority::P4, 64), 101);
+            q.tick(101);
+            assert_eq!(machine(&q, "heavy"), None, "the disk is over its target");
+            let waiting = q.row_on_owner("heavy").unwrap().waiting.unwrap_or_default();
+            assert!(waiting.contains("io"), "{waiting}");
+            assert_eq!(machine(&q, "light").as_deref(), Some("r1"));
+            let r = current(&q, "light");
+            admitted(&q, "r1", &r, 64, 102);
+            frame(&q, "r1", state(2000, State::Fill), 103);
+            frame(
+                &q,
+                "r1",
+                Frame::Pull {
+                    version: forseti::attempt::Version {
+                        epoch: 1,
+                        counter: 2000,
+                    },
+                    free_for_jobs_mib: 20_000,
+                },
+                103,
+            );
+            q.tick(103);
+            assert_eq!(machine(&q, "heavy").as_deref(), Some("r1"));
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (R-G 2 part 2): a job whose least memory is more than a runner's ceiling for one job is refused there with
 // `BelowFloor` (it never fits, whatever is free) and runs on a runner whose ceiling covers it
 #[test]

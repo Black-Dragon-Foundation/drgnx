@@ -9,7 +9,7 @@ EnvironmentFile=/etc/drgnx/watchdog.env
 # --root is the runner's folder (the build makes it, owned by the runner user), where `serve` writes the hub's
 # heartbeat; --dir is the watchdog's own folder, where `serve --watchdog` reads what it noticed.
 StateDirectory=drgnx/watchdog
-ExecStart=/usr/local/bin/sleipnir watchdog --idle ${DRGNX_WATCHDOG_IDLE} --lifetime ${DRGNX_WATCHDOG_LIFETIME} --unattended ${DRGNX_WATCHDOG_UNATTENDED} --provider ${DRGNX_WATCHDOG_PROVIDER} --root /var/lib/drgnx/runner --dir /var/lib/drgnx/watchdog
+ExecStart=/usr/local/bin/sleipnir watchdog --idle ${DRGNX_WATCHDOG_IDLE} --lifetime ${DRGNX_WATCHDOG_LIFETIME} --unattended ${DRGNX_WATCHDOG_UNATTENDED} --poll ${DRGNX_WATCHDOG_POLL} --poweroff-limit ${DRGNX_WATCHDOG_POWEROFF_LIMIT} --provider ${DRGNX_WATCHDOG_PROVIDER} --root /var/lib/drgnx/runner --dir /var/lib/drgnx/watchdog
 Restart=always
 RestartSec=2
 

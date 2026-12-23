@@ -274,9 +274,10 @@ also gives the thread's token and `&mut Connection`.
   one closure per step rather than one for its whole run.
 - A connection the closure leaves inside a transaction is closed and replaced: an open read transaction pins a WAL
   snapshot and would block checkpoints.
-- **A caller that keeps its own connection** (spor's `streams.db`: its mailbox thread writes, in an order the segment files
-  and the SQL share) opens with `urdr::open_owned(b, spec, disks)`: it gets the `Connection` and an `Owned`. The caller
-  stays the file's only writer; urdr's sync thread only checkpoints (on a connection of its own, `wal_autocheckpoint` is 0,
+- **A caller that writes on its own thread** (spor's `streams.db`: its mailbox thread writes, in an order the segment
+  files and the SQL share) opens with `urdr::open_owned(b, spec, disks)`: it gets an `Owned`, which keeps the writing
+  connection and lends it (`Owned::conn`, `Owned::conn_mut`); no caller holds a `Connection` (`no-raw-connection`), and
+  `Owned::end` closes it before the lease is free. The caller stays the file's only writer; urdr's sync thread only checkpoints (on a connection of its own, `wal_autocheckpoint` is 0,
   so no commit waits for the flush); the lane (`Owned::lane`) only reads. The one hook: the owner calls
   `Owned::committed()` after each job it ran (a call after a job that committed nothing does nothing: SQLite's WAL hook
   is the event). It takes in the checkpoints that ran, gives the commits' frames to the pressure gauge, asks the sync
@@ -333,8 +334,10 @@ schema table, before its own code), `Deadline`, `TooManyStatements`, or `Sql(tex
 
 - **Schedule.** `ratatoskr::backup_timer` (pure `due(now, last_ok, since_attempt)`, the clock injected): a copy
   is due when the local time is 03:00 or later, no good copy was made today, and the last try is over an hour old (a
-  failure is retried hourly, not every tick). The hub's 2 s schema tick asks it, so a hub that was off at 03:00 copies
-  at its first tick after it is ready and has run five minutes (`SETTLE`: the copy is a request on the store's writer, which a shutdown waits out, so a hub stopped in its first minutes never waits for one; a `test-hooks` hub with `DRGNX_TEST_BACKUP_SETTLE_SECS=N` counts as settled after N seconds, for the live row). At start the newest `work-*.db` seeds the record, so a restart does not copy
+  failure is retried hourly). The hub's task `server:watch-schema` asks it at each look and then waits once for the time
+  that it says (no tick). A look comes from a change in work.db's folder or in the config folder; a config folder that is
+  not there yet, or that is made again, is heard of when it is made (`dirwatch::FolderWatch`), and no folder is needed for
+  the copy. So a hub that was off at 03:00 copies at its first look after it is ready and has run five minutes (`SETTLE`: the copy is a request on the store's writer, which a shutdown waits out, so a hub stopped in its first minutes never waits for one; a `test-hooks` hub with `DRGNX_TEST_BACKUP_SETTLE_SECS=N` counts as settled after N seconds, for the live row). At start the newest `work-*.db` seeds the record, so a restart does not copy
   twice a day. No copy starts while an excise runs (`backup_timer::excising`) or the writer is not `Ready`.
 - **Record.** `graph::run_backup` (the body of `graph/backup` and of the timer) logs and records the outcome;
   `status.store.last_backup` (RFC 3339) and `backup_ok` come from it.
@@ -430,8 +433,8 @@ own daily and weekly copies; the register only removes what is old and unneeded 
 one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak` is denied).
 
 - **`DenyList::load(home, config_dir)`** is the only constructor; nothing sets a list's contents (a test reads the
-  source to keep it so). The hub keeps the current list in a `SharedDeny` (`Arc<RwLock<Arc<DenyList>>>`): a reload
-  replaces it whole, readers take a snapshot.
+  source to keep it so). The hub keeps the current list in one `SharedDeny` (a `tokio::sync::watch`): a reload
+  replaces it whole, readers take a snapshot, and a list that says something else is an event for its followers.
 - **Two tiers.** The hard tier is `HOME/org/notes.org`; under `HOME/org/` at any depth, a file whose name starts with
   `notes`, `journal`, `diary` or `personal` (any case), or anything under a folder so named (`HARD_PATTERNS`); and
   the user's own entries. The soft tier is the rest of `HOME/org/`. `check` tries the hard tier before the opt-ins,
@@ -448,7 +451,9 @@ one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak`
 - **Failing closed.** A missing file means none. An opt-in file that is unreadable, malformed or writable by group
   or others opens nothing. A deny file that is unreadable or malformed leaves the built-ins; one writable by group
   or others still applies its entries; a bad entry is skipped. Any of those also drops every opt-in, since what the
-  user meant to keep out is not known. Each problem is a warning (`warnings()`, for the doctor).
+  user meant to keep out is not known. Each problem is a warning (`warnings()`, for the doctor). A deny file or an
+  entry that cannot be read also makes the list `Broken`, which stops the search: `SharedDeny::search` gives an error
+  then. The work graph reads `SharedDeny::now` and goes on with the entries that could be read.
 - **Paths are resolved, never trusted as text.** `check` resolves `..`, doubled slashes, a trailing `/` and links
   with `std::fs::canonicalize` (no `/proc`); a path that does not exist is resolved from its nearest existing parent,
   and a dangling link is followed to its target. A path is denied when its resolved form is, and also when the name

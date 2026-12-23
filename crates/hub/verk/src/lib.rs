@@ -266,6 +266,13 @@ pub trait Hub: Send + Sync {
         Box::pin(async { mimir::ToolResult::Err("the code index is the hub's: none here".into()) })
     }
 
+    /// The digest of what changed since the last look of the outside manager SID (Task 32: the hub cannot start an
+    /// outside agent's turn, so its wake is its inbox, made when it reads it). `None`: SID is no outside manager, the
+    /// setting `agents.outside-manager` is off, or nothing changed. The default (no hub): none.
+    fn inbox_digest(&self, _sid: &str) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async { None })
+    }
+
     /// Whether only the manager writes the loop's records (`work.loop-records-need-manager`), read now. The default (no
     /// hub): no.
     fn loop_records_need_manager(&self) -> bool {
@@ -472,9 +479,7 @@ impl Coord {
 
     /// The deny-list in force now (a snapshot: a reload replaces the list, never edits it).
     pub fn deny(&self) -> Option<Arc<DenyList>> {
-        self.graph
-            .as_ref()
-            .map(|g| g.deny.read().unwrap_or_else(|e| e.into_inner()).clone())
+        self.graph.as_ref().map(|g| g.deny.now())
     }
 
     /// The store the tools write through.

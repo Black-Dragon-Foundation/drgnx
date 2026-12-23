@@ -2,7 +2,6 @@
 //! hands it) decoded into [`forseti::SizingSettings`], per machine. `forseti` is pure and takes no JSON, so the decode
 //! lives here, beside the queue that asks for it.
 
-use forseti::control::Targets;
 use forseti::{RerunMode, SizingSettings};
 use serde_json::Value;
 
@@ -52,9 +51,13 @@ fn merge(base: &mut Value, over: &Value) {
     }
 }
 
-/// The controller's targets of TABLE (`[jobs.sizing.control]`: `dedicated`, `away` and `present`, each with its stages
-/// `hold`, `slow`, `shed` and `freeze` of signal names and percents, and `runner-weight`) put over BASE.
-fn control_from(base: &Targets, table: &Value) -> Result<Targets, String> {
+/// A loop's table TABLE put over BASE, key by key: the controller's targets (`[jobs.sizing.control]`: `dedicated`, `away`
+/// and `present`, each with its stages `hold`, `slow`, `shed` and `freeze` of signal names and percents, and
+/// `runner-weight`) and the settle scheduler's (`[jobs.sizing.merge]`).
+fn table_from<T: serde::Serialize + serde::de::DeserializeOwned>(
+    base: &T,
+    table: &Value,
+) -> Result<T, String> {
     if !table.is_object() {
         return Err("a table".into());
     }
@@ -99,7 +102,11 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
             "dedicated-reserve-threads" => s.dedicated_reserve_threads = count(v).map_err(at)?,
             "max-job-mib" => s.max_job_mib = Some(whole(v).map_err(at)?.max(1)),
             "runaway-margin-mib" => s.runaway_margin_mib = whole(v).map_err(at)?,
-            "control" => s.control = control_from(&s.control, v).map_err(at)?,
+            "control" => s.control = table_from(&s.control, v).map_err(at)?,
+            "merge" => s.merge = table_from(&s.merge, v).map_err(at)?,
+            "history" => s.history = table_from(&s.history, v).map_err(at)?.sane(),
+            "link" => s.link = table_from(&s.link, v).map_err(at)?.sane(),
+            "store" => s.store = table_from(&s.store, v).map_err(at)?.sane(),
             "near-end" => s.near_end = number(v).map_err(at)?,
             "cache-margin-mib" => s.cache_margin_mib = whole(v).map_err(at)?,
             "head-wait-windows" => s.head_wait_windows = count(v).map_err(at)?.max(1),
@@ -193,6 +200,7 @@ pub fn with_project(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use forseti::control::Targets;
     use serde_json::json;
 
     // [D] pure (the allocator design, spec step 9): a key of the old sizing rules, which the controller replaced, is
@@ -268,6 +276,21 @@ mod tests {
         );
         let e = for_machine(&json!({"oom-rerun": "often"}), "x").unwrap_err();
         assert!(e.to_string().contains("oom-rerun"), "{e}");
+    }
+
+    // [D] pure (R8, R12 and R14 of the control-loops inventory): the `history`, `link` and `store` tables decode, a count
+    // of 0 is 1 and a lost bound under two pings is two pings
+    #[test]
+    fn the_history_link_and_store_tables_decode() {
+        let v = json!({
+            "history": {"last-runs": 0, "window": 4},
+            "link": {"ping-s": 5, "lost-s": 6},
+            "store": {"depth-max": 8},
+        });
+        let s = for_machine(&v, "x").unwrap();
+        assert_eq!((s.history.last_runs, s.history.window), (1, 4));
+        assert_eq!((s.link.ping_s, s.link.lost_s), (5, 10));
+        assert_eq!(s.store.depth_max, 8);
     }
 
     // [D] pure (c45 item b): a key that is no sizing setting (a table set before `hattr` refused it at set time) is

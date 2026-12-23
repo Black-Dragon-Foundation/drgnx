@@ -385,6 +385,7 @@ fn job_setup_failed(b: &saman::Blocking, dir: &std::path::Path, why: &str) -> Ex
         mem_peak_mib: 0,
         peak_with_cache_mib: 0,
         io_mib: 0,
+        written_mib: 0,
         mem_overshoot_mib: None,
         peaks: vec![],
         cache: None,

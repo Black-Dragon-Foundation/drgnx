@@ -81,8 +81,8 @@ fn refuse(r: JobRef, why: impl Into<String>, reason: Option<forseti::WaitReason>
 }
 
 /// The helpers a Linux runner bundle holds next to `sleipnir` (the list of the hub's `runners::bundle`, which a test of
-/// the hub keeps equal to the bundle script's): the key helper and the file-read recorder's shim.
-const BUNDLE_HELPERS: [&str; 2] = ["drgnx-key", "drgnx-njosn"];
+/// the hub keeps equal to the bundle script's): the key helper, the file-read recorder's shim and the view wrapper.
+const BUNDLE_HELPERS: [&str; 3] = ["drgnx-key", "drgnx-njosn", "drgnx-view"];
 
 /// The job and input key of attempt L when it reads a slot of family FAMILY, none when it does not. A started attempt
 /// reads the instance it leased; an admitted one that has not started reads none yet, but it will lease one at its
@@ -122,9 +122,11 @@ impl Ctx {
             .map(|h| format!("the runner bundle in {} lacks `{h}`", dir.display()))
     }
 
-    /// The work of offer O, in the order the checks have always run: the slot family's holders, the same offer again,
-    /// the output pool, the disk, then the admission on the controller's frame.
+    /// The work of offer O, in the order the checks have always run: the slot family's holders, the same offer again, the
+    /// disk, then the admission on the controller's frame. The output pool is not asked here: its choice needs the
+    /// checkout, so the start makes it, one time ([`Ctx::lend`]).
     fn offer(&self, b: &saman::Blocking, o: OfferIn) -> OfferOut {
+        let lap = stund::Lap::start();
         let family = SlotFamily::of(&o.spec).id();
         if !o.input_key.is_empty() {
             let holders: Vec<(&str, &str)> = o
@@ -144,7 +146,9 @@ impl Ctx {
             }
         }
         let dir = attempts::dir(&self.cfg.root, &o.r.job, o.r.attempt);
-        if let Ok(meta) = attempts::read_meta(b, &dir) {
+        if let Ok(meta) = attempts::read_meta(b, &dir)
+            && !self.given_back_gone(b, &dir, &meta)
+        {
             // the same offer again (a lost answer): the same answer; anything else in that folder stays
             if meta.hub_id == self.cfg.hub_id && meta.r == o.r {
                 return OfferOut::Answer(Frame::Admit {
@@ -161,21 +165,6 @@ impl Ctx {
             && let Some(why) = self.bundle_lacks(b)
         {
             return refuse(o.r, why, None);
-        }
-        if let Some(reason) = self.outputs_busy(b, &o.spec) {
-            let why = match &reason {
-                forseti::WaitReason::MergeWaiting { output } => {
-                    format!("the folder of its `{output}` output waits for a merge")
-                }
-                forseti::WaitReason::OutputBusy { output } => {
-                    format!("every build folder of its `{output}` output is held by running jobs")
-                }
-                forseti::WaitReason::OutputsUnreadable { output } => {
-                    format!("the record of its `{output}` output's folders can not be read")
-                }
-                _ => "its output folders are not free".to_string(),
-            };
-            return refuse(o.r, why, Some(reason));
         }
         // the one floor is the policy's stop floor: admission reads the measured free space, and no pass that runs holds a job
         let mut limits = self.limits;
@@ -267,6 +256,15 @@ impl Ctx {
             .and_then(|()| attempts::write_meta(b, &dir, &meta));
         if let Err(e) = made {
             return refuse(o.r, format!("the attempt's folder: {e}"), None);
+        }
+        // the admission's own time, the first phase of the attempt (desktop, 2026-12-22: admissions behind a register
+        // and a disk that synced held the next offers); a phase is a measure, a note that fails is said
+        if let Err(e) = crate::linux::phases::note(
+            b,
+            &dir,
+            crate::linux::phases::row(forseti::phase_row::name::ADMIT, &lap),
+        ) {
+            annall::eline!("sleipnir serve: the phase admit: {e}");
         }
         OfferOut::Admitted {
             dir,
@@ -375,17 +373,6 @@ impl<W: Write + 'static> Serve<W> {
             Some(key),
             move |b| ctx.offer(b, o),
             move |s, _b, done| {
-                // a job refused for a merge that waits owes the settle: the layers of gone jobs end there, and the merge
-                // after them, whose end says `outputs-free` (a settle with nothing to end says nothing, so this never loops)
-                if matches!(
-                    &done,
-                    Ok(OfferOut::Answer(Frame::Refuse {
-                        reason: Some(forseti::WaitReason::MergeWaiting { .. }),
-                        ..
-                    }))
-                ) {
-                    s.settle_due = true;
-                }
                 let answered = match done {
                     Ok(out) => s.offered(out),
                     // the class is full (an admission holds its places): the hub hears so, and offers it again when this runner
@@ -408,7 +395,7 @@ impl<W: Write + 'static> Serve<W> {
     fn offered(&mut self, out: OfferOut) -> Next {
         match out {
             OfferOut::Answer(f) => {
-                // refused after the controller let it start (the disk, an output folder): nothing started, so its settle ends
+                // refused after the controller let it start (the disk): nothing started, so its settle ends
                 if let Frame::Refuse { r, .. } = &f {
                     self.link.unstart(&r.job);
                 }

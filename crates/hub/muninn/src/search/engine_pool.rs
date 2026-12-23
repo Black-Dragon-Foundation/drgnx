@@ -24,10 +24,20 @@ pub trait Lane: Send + Sync + 'static {
     fn holding(&self) -> Option<String> {
         None
     }
+    /// What its process is doing now, in a word (`starting`, `kept warm`, `stopped`): the pool's label says it. A lane
+    /// with no process of its own says none.
+    fn warmth(&self) -> Option<&'static str> {
+        None
+    }
     /// TEXT's tokens as its model's tokenizer counts them.
     fn count<'a>(&'a self, _text: &'a str) -> BoxFuture<'a, Result<usize, EmbedError>> {
         Box::pin(async { Err(EmbedError("this engine has no tokenizer to ask".into())) })
     }
+    /// Its process starts now when it is kept warm. A lane with none has nothing to start.
+    fn warm(&self) {}
+    /// On battery: its process ends after its idle time also when it is kept warm, until [`Lane::warm`]. A lane with none has
+    /// nothing to end.
+    fn rest(&self) {}
     /// The lane ends for good (the hub's stop): a process it runs ends, and so does its owner. A lane with none has
     /// nothing to end.
     fn stop(&self) -> BoxFuture<'_, ()> {
@@ -186,6 +196,20 @@ impl EnginePool {
         self.reranker.clone()
     }
 
+    /// Every member that is kept warm starts now ([`Lane::warm`]).
+    pub fn warm(&self) {
+        for m in &self.members {
+            m.lane.warm();
+        }
+    }
+
+    /// Every member ends after its idle time, also one that is kept warm ([`Lane::rest`]).
+    pub fn rest(&self) {
+        for m in &self.members {
+            m.lane.rest();
+        }
+    }
+
     /// Every member's engine and the reranking lane end for good (the hub's stop): their processes end, and each owner.
     pub async fn stop(&self) {
         for m in &self.members {
@@ -196,8 +220,23 @@ impl EnginePool {
         }
     }
 
+    /// The pool's identity, its label saying what the engines' processes do now (`the engine (m on gpu, kept warm)`,
+    /// `…, starting)`): a label is for display only and is read from the engines' own state each time, never from a
+    /// setting, so it can not say `warm` while a process starts.
     pub fn identity(&self) -> Identity {
-        self.identity.clone()
+        let mut id = self.identity.clone();
+        let words: std::collections::BTreeSet<&str> = self
+            .members
+            .iter()
+            .filter_map(|m| m.lane.warmth())
+            .collect();
+        if let Some(base) = id.label.strip_suffix(')')
+            && !words.is_empty()
+        {
+            let words: Vec<&str> = words.into_iter().collect();
+            id.label = format!("{base}, {})", words.join("/"));
+        }
+        id
     }
 
     /// The members' ids and weights now (the measured rate, or the measured members' mean).
@@ -427,6 +466,14 @@ impl hrafn::TokenCount for PoolTokens {
 }
 
 impl urdr::graph::search::Embedder for EnginePool {
+    fn embed_query<'a>(
+        &'a self,
+        q: &'a str,
+        instruction: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<f32>, EmbedError>> {
+        Box::pin(EnginePool::embed_query(self, q, instruction))
+    }
+
     fn embed<'a>(
         &'a self,
         texts: &'a [String],

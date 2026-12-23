@@ -20,6 +20,9 @@ pub struct Config {
     pub scenarios: PathBuf,
     /// Where a failed row keeps its evidence: `<evidence>/<row name, `/` as `-`>/`, whole files (see [`keep_evidence`]).
     pub evidence: PathBuf,
+    /// The run's row watchdog ([`crate::watchdog`]): each step is told to it, so a row that passes its bound in a
+    /// step is named with that step (none: no watchdog, as in a unit test).
+    pub watch: Option<crate::watchdog::Watch>,
 }
 
 pub struct Runner<'a> {
@@ -148,6 +151,13 @@ impl Runner<'_> {
         let start = Instant::now();
         let mut timing = Vec::new();
         for (i, step) in s.steps.iter().enumerate() {
+            if let Some(w) = &r.cfg.watch {
+                // a watchdog that ended (it ends the run) hears nothing more
+                drop(w.send(crate::watchdog::Note::Step {
+                    n: i + 1,
+                    verb: step.verb.clone(),
+                }));
+            }
             let at = start.elapsed();
             let ran = r.within_bound("").and_then(|()| r.step(b, step));
             timing.push(format!(
@@ -2356,24 +2366,34 @@ impl Runner<'_> {
         crate::http::file_grep_absent(b, &paths, absent.as_bytes())
     }
 
+    /// `sqlite`: the statements of `sql_file` and `sql` written into the file at `path`, then `query` read on a
+    /// read-only probe. The write never comes from a second writer of a live store: a new file is seeded
+    /// (`urdr::seed`), an existing one that no writer holds is written under its writer lease (`urdr::seed_into`), and
+    /// one that a store of a running hub holds is written by that store's owner (`__test_sql`).
     fn sqlite(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let path = PathBuf::from(self.text(b, idx, step, "path")?);
         if let Some(parent) = path.parent() {
             eitri::fs::create_dir_all(b, parent).map_err(|e| e.to_string())?;
         }
-        let db = urdr::open_fixture(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         // "sql_file": a file of statements first (a schema's DDL, such as fixtures/work-db.sql)
+        let mut script = String::new();
         if step.obj.contains_key("sql_file") {
             let file = self.text(b, idx, step, "sql_file")?;
             let sql = eitri::fs::read_to_string(b, &file).map_err(|e| format!("{file}: {e}"))?;
-            urdr::run_script(&db, &sql).map_err(|e| format!("{file}: {e}"))?;
+            script.push_str(&sql);
+            script.push('\n');
         }
         for sql in self.strings(b, idx, step, "sql")? {
-            urdr::run_script(&db, &sql).map_err(|e| format!("{sql}: {e}"))?;
+            script.push_str(&sql);
+            script.push_str(";\n");
+        }
+        if !script.is_empty() {
+            self.write_sql(b, &path, &script)?;
         }
         if step.obj.contains_key("query") {
             let sql = self.text(b, idx, step, "query")?;
+            let db = urdr::open_probe(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let rows = query_rows(&db, &sql).map_err(|e| format!("{sql}: {e}"))?;
             let pattern = self.subst(
                 b,
@@ -2384,6 +2404,43 @@ impl Runner<'_> {
             matcher::matches(&pattern, &rows, &mut self.caps).map_err(|e| format!("{sql}: {e}"))?;
         }
         Ok(())
+    }
+
+    /// SCRIPT written into the file at PATH by the one writer it may have ([`Self::sqlite`]). The file's lease says who
+    /// that is: a refused lease (nothing is written then) means that a store of a live hub holds the file.
+    fn write_sql(&mut self, b: &saman::Blocking, path: &Path, script: &str) -> R {
+        let there = eitri::fs::exists(b, path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let seeded = if there {
+            urdr::seed_into(b, path, script)
+        } else {
+            urdr::seed(b, path, script)
+        };
+        let leased = match seeded {
+            Ok(()) => return Ok(()),
+            Err(e @ urdr::Error::Leased { .. }) => format!("{}: {e}", path.display()),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let i = self
+            .hubs
+            .iter_mut()
+            .position(|h| path.starts_with(h.root.path()) && h.exited().is_none())
+            .ok_or(leased)?;
+        let store = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| format!("{}: no file name", path.display()))?
+            .to_string();
+        let hub = &self.hubs[i];
+        let mut conn = Conn::open(b, &hub.socket, Duration::from_secs(2))?;
+        conn.hub_pid = Some(hub.pid);
+        let cap = hub.cap();
+        Self::do_hello(b, &mut conn, &cap, &HelloSpec::user(), &mut self.caps, None)?;
+        let req = json!({"id": "sql", "method": "__test_sql", "params": {"store": store, "sql": [script]}});
+        conn.send_bytes(format!("{req}\n").as_bytes())?;
+        let want = json!({"id": "sql", "result": {"store": store}});
+        conn.expect(b, &want, Duration::from_secs(10), &mut Captures::default())
+            .map(drop)
+            .map_err(|e| format!("{}: __test_sql: {e}", path.display()))
     }
 
     /// The processes a wait of the row depends on ([`hub::watched`]): the hub of IDX, the child of every connection

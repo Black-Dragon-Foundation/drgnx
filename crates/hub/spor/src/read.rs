@@ -61,7 +61,8 @@ impl Store {
         let (prefix, _) = self.parts(s)?;
         let mut start = prefix.events.len();
         let mut st = self
-            .conn
+            .owned
+            .conn()
             .prepare("select count, cause_json from causes where stream = ?1 order by rowid")
             .map_err(db)?;
         let rows = st

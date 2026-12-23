@@ -455,6 +455,10 @@ fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f
             + u64::try_from(ru.ru_oublock).unwrap_or(0))
         .saturating_mul(512)
         .div_ceil(1024 * 1024),
+        written_mib: u64::try_from(ru.ru_oublock)
+            .unwrap_or(0)
+            .saturating_mul(512)
+            .div_ceil(1024 * 1024),
         mem_overshoot_mib: Some(seen.peak.saturating_sub(spec.grant.mem_cap_mib << 20) >> 20),
         peaks: vec![],
         cache: None,
@@ -497,10 +501,12 @@ mod tests {
             stall_s: None,
             silent_s: None,
             cpu_s: None,
+            cpu_runs: 0,
             unit_from_argv: None,
             helper: None,
             cache_stats: None,
             no_trace: None,
+            own: None,
         }
     }
 
@@ -729,28 +735,35 @@ mod tests {
     #[test]
     fn a_job_below_the_disk_floor_is_stopped() {
         saman::entry(|b| {
-        let root = tempfile::tempdir().unwrap();
-        eitri::replace_file(b, std::path::Path::new(&root.path().join(crate::linux::probe::TEST_MACHINE)), AsRef::<[u8]>::as_ref(&r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
-                "disk_free_gb": 1, "disk_total_gb": 475, "mem_available_mib": 8192}"#))
+            let root = tempfile::tempdir().unwrap();
+            eitri::replace_file(
+                b,
+                std::path::Path::new(&root.path().join(crate::linux::probe::TEST_MACHINE)),
+                AsRef::<[u8]>::as_ref(
+                    &r#"{
+                "disk_free_gb": 1, "disk_total_gb": 475, "mem_available_mib": 8192}"#,
+                ),
+            )
+            .unwrap();
+            let dir = root.path().join("jobs").join("m1.1");
+            eitri::fs::create_dir_all(b, &dir).unwrap();
+            let s = spec(
+                &dir,
+                &[
+                    "/bin/sh",
+                    "-c",
+                    "head -c 100000 /dev/zero > grown; sleep 60",
+                ],
+            );
+            let (r, stop) = run_unchecked(b, &dir, &s, None);
+            assert!(stop);
+            assert!(
+                matches!(&r.verdict, Verdict::Infra(w) if w == infra::DISK),
+                "{:?}",
+                r.verdict
+            );
+        })
         .unwrap();
-        let dir = root.path().join("jobs").join("m1.1");
-        eitri::fs::create_dir_all(b, &dir).unwrap();
-        let s = spec(
-            &dir,
-            &[
-                "/bin/sh",
-                "-c",
-                "head -c 100000 /dev/zero > grown; sleep 60",
-            ],
-        );
-        let (r, stop) = run_unchecked(b, &dir, &s, None);
-        assert!(stop);
-        assert!(
-            matches!(&r.verdict, Verdict::Infra(w) if w == infra::DISK),
-            "{:?}",
-            r.verdict
-        );
-    }).unwrap();
     }
 
     /// [D] A kill reason written while the command runs stops it: the verdict names the reason, and the group is to

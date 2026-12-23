@@ -79,6 +79,13 @@ pub(super) fn failure_of(
 }
 
 /// An array of strings, as they are; anything else is empty.
+/// VERDICT of a fetch job of SPEC whose runner's result is RESULT, judged by its preset's network lines
+/// (`derived.net_errors`) over its failed step's tail ([`forseti::classify::fetch_network`]).
+pub(super) fn fetch_verdict(spec: &JobSpec, verdict: Verdict, result: &Value) -> Verdict {
+    let tail = lines(result.get("step").and_then(|s| s.get("tail")));
+    forseti::classify::fetch_network(verdict, &tail, &spec.derived.net_errors)
+}
+
 fn lines(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array)
         .map(|a| {

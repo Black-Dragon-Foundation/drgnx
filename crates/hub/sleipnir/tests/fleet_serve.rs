@@ -62,20 +62,25 @@ fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
 /// The machine `serve` admits on in these rows: a fake runner's `/proc/pressure`, `/proc/meminfo` and disk are its
 /// host's, so a busy or nearly full host would refuse a row's offer. The test build reads these figures instead
 /// (`probe::TEST_MACHINE`), under the profile's limits as they are.
-const QUIET_MACHINE: &str = r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+const QUIET_MACHINE: &str = r#"{
 "disk_free_gb": 100, "disk_total_gb": 200, "mem_available_mib": 8192}"#;
 
 /// A fresh runner root at ~/NAME on RUNNER with the binary under test installed as each of BUNDLES, and the quiet
 /// machine's figures; its path.
 fn root(b2: &saman::Blocking, runner: &str, name: &str, bundles: &[&str]) -> String {
+    let home = sh(b2, runner, "echo $HOME");
+    root_in(b2, runner, &home, name, bundles)
+}
+
+/// [`root`] at BASE/NAME.
+fn root_in(b2: &saman::Blocking, runner: &str, base: &str, name: &str, bundles: &[&str]) -> String {
     let share =
         stig::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     assert!(
         eitri::fs::present(b2, PathBuf::from(&share).join("sleipnir")),
         "fleet.sh test puts sleipnir in the share"
     );
-    let home = sh(b2, runner, "echo $HOME");
-    let root = format!("{home}/{name}");
+    let root = format!("{base}/{name}");
     let mut script = format!("rm -rf {root} && mkdir -p {root}/bin");
     for b in bundles {
         script += &format!(
@@ -149,12 +154,12 @@ fn spec(script: &str) -> JobSpec {
 /// A job that prints `started`, parks until the test writes to its FIFO ([`release`]), prints `released` and ends.
 const PARKED: &str = "echo started; mkfifo /tmp/gate; read x < /tmp/gate; echo released";
 
-/// Lets job ID's parked container (prefix PREFIX) go on.
+/// Lets the parked container of job ID's first attempt (prefix PREFIX) go on.
 fn release(b: &saman::Blocking, runner: &str, prefix: &str, id: &str) {
     sh(
         b,
         runner,
-        &format!("podman exec {prefix}-{id} sh -c 'echo go > /tmp/gate'"),
+        &format!("podman exec {prefix}-{id}_1 sh -c 'echo go > /tmp/gate'"),
     );
 }
 
@@ -295,21 +300,40 @@ impl Link {
     /// Offers R running SCRIPT; returns once it is admitted. (Admission counts the gap since the last start, so a
     /// row that starts two jobs at once admits both first.)
     fn offer(&mut self, r: &JobRef, script: &str) {
+        assert_eq!(self.asked(r, &spec(script)), Ok(()), "{r:?}");
+    }
+
+    /// Offers R (SPEC), again at each `state` after a refusal, as the hub does: a folder may still merge the build before.
+    fn offer_when_free(&mut self, r: &JobRef, spec: &JobSpec) {
+        let mut last = String::new();
+        for _ in 0..20 {
+            match self.asked(r, spec) {
+                Ok(()) => return,
+                Err(why) => last = why,
+            }
+            self.next("a state after the refusal", |f| {
+                matches!(f, Frame::State { .. }).then_some(())
+            });
+        }
+        panic!("{r:?} is refused every time: {last}");
+    }
+
+    /// The runner's answer to an offer of R (SPEC): admitted, or why not.
+    fn asked(&mut self, r: &JobRef, spec: &JobSpec) -> Result<(), String> {
         self.send(&Frame::Job {
             r: r.clone(),
-            spec: Box::new(spec(script)),
+            spec: Box::new(spec.clone()),
             priority: Priority::P3,
             input_key: String::new(),
             head: None,
             expected: None,
             est: Default::default(),
         });
-        let admitted = self.next("admit or refuse", |f| match f {
+        self.next("admit or refuse", |f| match f {
             Frame::Admit { r: a, .. } if a == r => Some(Ok(())),
             Frame::Refuse { r: a, why, .. } if a == r => Some(Err(why.clone())),
             _ => None,
-        });
-        assert_eq!(admitted, Ok(()), "{r:?}");
+        })
     }
 
     /// Starts the admitted R in IMAGE; returns at `started`.
@@ -440,6 +464,122 @@ mod serve {
         .unwrap();
     }
 
+    /// [C] A job's executor and `serve` are both killed while the job's layers are mounted: nothing of theirs unmounts. The
+    /// next `serve` does it by the records (the pool's record for the output's layer, the attempt's folder for the tree's):
+    /// no mount and no container is left, the dead job's layer is gone with what it wrote, and the folder under it keeps
+    /// the build before.
+    #[test]
+    #[ignore = "fleet"]
+    fn a_restart_unmounts_the_layers_of_a_job_whose_executor_died() {
+        saman::entry(|b| {
+            let (r1, prefix) = ("r1", "fsrm");
+            // an overlay's upper can't be on the fake runner's own overlay: its storage volume, or its tmpfs
+            let base = sh(
+                b,
+                r1,
+                "test -w /fleet/storage && echo /fleet/storage || echo /tmp",
+            );
+            let root = root_in(b, r1, &base, "fs-restart", &[BUNDLE]);
+            let img = image(b, r1);
+            let builds = |script: &str| {
+                let mut s = spec(script);
+                s.derived.outputs = vec![forseti::OutputDecl {
+                    name: "target".into(),
+                    path: "target".into(),
+                    point: forseti::Point::Env("OUT_DIR".into()),
+                    mtime: true,
+                    reuse: forseti::Reuse::Always,
+                    trim: Default::default(),
+                }];
+                s.derived.outputs_share = "compiled".into();
+                s
+            };
+            let mounts = || {
+                sh(
+                    b,
+                    r1,
+                    &format!(
+                        "podman unshare cat /proc/self/mountinfo | cut -d' ' -f5 | grep '^{root}/.*[.]mnt$' || true"
+                    ),
+                )
+            };
+            let containers = || {
+                sh(
+                    b,
+                    r1,
+                    &format!("podman ps -a --filter name=^{prefix}- --format '{{{{.Names}}}}'"),
+                )
+            };
+            // how many files of this name the runner folder holds, in every layer and folder, not through a mount (`-xdev`:
+            // a mounted layer shows its file a second time); a merge or a removal that
+            // runs may take a folder away under `find`, which is no failure here
+            let files = |name: &str| {
+                sh(
+                    b,
+                    r1,
+                    &format!("podman unshare find {root} -xdev -type f -name {name} 2>/dev/null | wc -l"),
+                )
+            };
+            let mut a = Link::open(b, r1, &root, BUNDLE, "hubrm", prefix);
+            a.hello();
+            let j1 = jr("m1", 8);
+            a.offer_when_free(&j1, &builds("echo one > $OUT_DIR/built-one"));
+            a.start(&j1, &img);
+            assert_eq!(verdict(&a.finished(&j1)), "Pass");
+            a.send(&Frame::Done { r: j1 });
+            let j2 = jr("m2", 9);
+            a.offer_when_free(
+                &j2,
+                &builds(&format!(
+                    "test -e $OUT_DIR/built-one && echo two > $OUT_DIR/built-two && {PARKED}"
+                )),
+            );
+            a.start(&j2, &img);
+            a.log_until("m2", "started\n");
+            let up = mounts();
+            assert!(
+                up.lines().any(|m| m.contains("/jobs/m2.1/tree.")),
+                "the tree's layer is mounted: {up}"
+            );
+            assert!(
+                up.lines().any(|m| m.contains("/layers/")),
+                "the output's layer is mounted: {up}"
+            );
+            assert_eq!(files("built-two"), "1", "the job wrote in its layer");
+
+            // `serve` first, so that it sees no end of the job; the brackets keep the pattern off this shell's own line
+            sh(
+                b,
+                r1,
+                &format!("pkill -KILL -f '^{root}/bin/{BUNDLE}/sleipnir [s]erve'"),
+            );
+            a.wait_exit();
+            drop(a);
+            let unit = format!("{prefix}-m2-1.service");
+            sh(b, r1, &format!("systemctl --user kill -s KILL {unit}"));
+            skuld::wait_until("the job's unit to end", WAIT, || {
+                (!sh_status(b, r1, &format!("systemctl --user is-active -q {unit}")).0)
+                    .then_some(())
+            });
+            assert_eq!(mounts(), up, "nothing unmounts them before the restart");
+
+            let mut c = Link::open(b, r1, &root, BUNDLE, "hubrm", prefix);
+            c.hello();
+            skuld::wait_until("no mount of the dead job", WAIT, || {
+                mounts().is_empty().then_some(())
+            });
+            skuld::wait_until("no container of the dead job", WAIT, || {
+                containers().is_empty().then_some(())
+            });
+            skuld::wait_until("the dead job's layer to go", WAIT, || {
+                (files("built-two") == "0").then_some(())
+            });
+            assert_eq!(files("built-one"), "1", "the build before stays");
+            c.bye();
+        })
+        .unwrap();
+    }
+
     /// [C] `serve` ends at `bye` and at an EOF; afterwards nothing of ours is enabled or running, and nothing was
     /// written outside the runner root but podman's own storage.
     #[test]
@@ -559,7 +699,7 @@ mod serve {
             "B's collected folder stayed"
         );
         assert!(exists(&ctr("za")), "B removed A's ended container");
-        assert!(exists(&ctr("a1")), "B removed A's running container");
+        assert!(exists(&ctr("a1_1")), "B removed A's running container");
         assert!(exists(&format!("test -e {root}/jobs/a1.1")));
         assert!(
             exists(&format!("test -e {root}/jobs/a2.1")),

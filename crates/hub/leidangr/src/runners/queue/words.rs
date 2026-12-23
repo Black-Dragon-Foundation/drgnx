@@ -173,7 +173,7 @@ pub fn wait_text(r: &WaitReason) -> String {
             .map(|n| n.text.as_str())
             .collect::<Vec<_>>()
             .join("\n"),
-        WaitReason::MergeWaiting { output } => {
+        WaitReason::MergeWaiting { output, .. } => {
             format!("the folder of its `{output}` output waits for a merge")
         }
         WaitReason::OutputBusy { output } => {
@@ -236,16 +236,29 @@ fn way_text(w: &forseti::Way) -> String {
     }
 }
 
+/// TEXT, a wait for something that the user allows, with what is LOST: the allow-list that cannot be read, so a person sees
+/// why an entry that was there does not count.
+pub(super) fn with_lost(text: String, lost: Option<&str>) -> String {
+    match lost {
+        Some(says) => format!("{text}; {says}"),
+        None => text,
+    }
+}
+
 /// Why an input can't be made present, in words. The command that ends a refusal is its class's ([`unreach_class`]),
 /// which the refusal's words add once (`job::render::refusal`).
 fn unreach_text(u: &forseti::Unreach) -> String {
     match u {
-        forseti::Unreach::NoGrant { feature, .. } => {
-            format!("its build needs {feature}, not granted")
-        }
-        forseti::Unreach::NoAllow { class, value, .. } => {
-            format!("{value} is not on the project's {class} list")
-        }
+        forseti::Unreach::NoGrant { feature, lost, .. } => with_lost(
+            format!("its build needs {feature}, not granted"),
+            lost.as_deref(),
+        ),
+        forseti::Unreach::NoAllow {
+            class, value, lost, ..
+        } => with_lost(
+            format!("{value} is not on the project's {class} list"),
+            lost.as_deref(),
+        ),
         forseti::Unreach::TrustForbids { machine, trust } => {
             format!("{machine} ({trust}) may not hold it")
         }

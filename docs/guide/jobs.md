@@ -29,7 +29,9 @@ a run in another image is never joined to or answered by a run in the project's.
 prunes the pass records like `jobs records prune`, and `wincheck` is run on its own.
 
 A stage word is a stage of the project file, `STAGE=ROW,ROW` (only those rows, for a stage that names a `select`
-dialect), or a pipeline (`quick` is `fmt clippy build`). The worktree is frozen once; every stage runs on that
+dialect), or a pipeline (`quick` is `fmt clippy build`). A stage named twice runs the rows of both (`conformance=a/*
+conformance=b/*` is `conformance=a/*,b/*`); two different expressions (`nextest='test(x)'`) for one stage are refused.
+The worktree is frozen once; every stage runs on that
 snapshot, whatever you edit meanwhile.
 
 - A stage that another check already runs on the same tree is **joined**: the answer says `joined job J (started by
@@ -39,17 +41,20 @@ snapshot, whatever you edit meanwhile.
   never reported) and one log per stage into `--out` (default `.claude/tmp/check/TAG/`). A stage's log is there as soon
   as the stage ends, so a red stage's log can be read while the others still run, or after you stop the check. It
   exits 0 when every stage passed, 1 when one failed and 75 when one had no result. `--detach` starts and returns.
-  After the `rc=` lines, `summary.txt` has the phase times of the check, one row for each line, as `phase WHO NAME
+  After the `rc=` lines, `summary.txt` has what the hub says of a stage, as `STAGE: WORDS`: its listing of units failed,
+  no test ran with its filter, or its run made no pass record. A check with no stage has no result (exit 75), and the
+  summary says that nothing ran; a pipeline with no stage is refused. Then it has the phase times of the check, one row for each line, as `phase WHO NAME
   start=EPOCH secs=S.S` (`start` is the time of day in seconds since the epoch, `secs` the length). `phase check check`
   is the whole check, `phase STAGE stage` one stage, and `phase STAGE NAME` each phase of that stage's job: the hub's
   (`queued`, `held-inputs`, `held`, `starting`, `running`, `stopping`) and its runner's (`checkout`, `outputs-borrow`,
   `launch`, `setup`, `command`, `results-write`, then `outputs-release`). A job's result goes to the hub before the
   merge of its output folder's layer: the runner merges it after the result. A job that runs what that stage built (a
   follower) does not wait for that merge: it reads the build's layer over the folder. It waits ("the folder of its output
-  waits for a merge") only while the merge runs, or while the stage's next build waits for the merge. A job whose
-  stage shares that folder (`outputs-share`) and finds no other free folder of the share waits the same way while the
+  waits for a merge") only while the merge runs, or while another job waits for the merge. A job whose
+  stage shares that folder (`outputs-share`) and finds no other build of the share waits the same way while the
   folder merges or gets its write bits back, and starts from it when that ends: it does not build everything again in
-  an empty folder. A newer runner may write a name that this client does not know; it is
+  an empty folder. A job that waits for a folder is in the queue: it holds nothing on the machine, and another runner
+  may take it. A newer runner may write a name that this client does not know; it is
   shown as it is. `jobs why` shows the rows of one job as `phase NAME start=… secs=…` lines. The container's start is
   part of `command` until the container reports ready, and the release of the output folders comes after `result.json`,
   so it has no row. `ratatoskr update` prints its steps the same way (`bundle-check`, `store-keep`, `hub-stop`,
@@ -111,7 +116,11 @@ snapshot, whatever you edit meanwhile.
 `ratatoskr jobs` (and `--once`) show each job's priority, and the worktree and the tag of its check, after its text
 (`[gate, runners2, tag ad-gate]`), and each waiting job's place under it, in the order the scheduler reads: priority
 first, then the shortest expected job (`3rd of 7 (priority gate, then shortest first); the head is x1h, it needs 8000
-MiB`; fairness between projects moves a job a little at placement). Under a machine it shows its notes: the btrfs
+MiB`; fairness between projects moves a job a little at placement). The expected time of a job is the one on the
+machine it waits for (the machine whose refusal holds it), and the head's need is what that machine said it lacks; the
+list and the scheduler use one order. `ratatoskr jobs why J` of a job that waits for a merge of an output folder says
+what the runner's settle scheduler decided for that folder, and why (`the merge of F on R: wait (4 merge(s) run,
+the most at once (max))`). Under a machine it shows its notes: the btrfs
 allocation with an alarm line when under 4 GiB is unallocated (a heavy job then waits; `runner disk` shows the balance
 command). A job that waits for disk space says "the disk is below its
 floor"; while a disk pass runs, it adds the step of the pass and how much it frees (`step 2, freeing 12.5 GB`).
@@ -125,8 +134,7 @@ long it has been idle: `output pool/…: 2048 MiB, idle 3d`). A job that runs in
 session's, a sealed or keyed one, a server) starts only when this machine's runner `local` has room for it by its
 controller's last state, the same room that runner gives its own jobs; while it waits, `jobs why J` names what the
 controller says (its state, or the memory the job needs and the memory free for jobs). The laptop's own rules hold
-(light jobs only, no jobs on battery). `jobs why J` says when a job started on battery because
-`battery_ok` allowed it.
+(light jobs only, and no job on battery when you set that pause). `jobs why J` says when a job started on battery.
 
 Your servers (a job you start with no time box, as the editor's language servers are) run on this machine at once and
 take none of its job slots. They are jobs like any other: they show in the jobs list as running, waiting on you ("the
@@ -141,6 +149,10 @@ for `jobs why` like any job. The list never shows a job as running once the hub 
 its summary is written, and a hub that starts again writes the summary of every job the last hub left ended without
 one. A job whose runner cannot be heard shows `runner unreachable since 14:02Z`: its attempt runs on until the
 runner's grace ends, then the job ends as `runner lost`.
+
+When the saved data of one job is damaged, the hub still starts and the other jobs go on. The damaged job is not in the
+list. `jobs why J` says `set aside`, with the reason, for that job and for a job that waits for it; the hub's log says it too.
+The hub does not delete the damaged data. Stop a job that waits for it, because the wait does not end.
 
 A running job whose stage names a test reader (`progress = "nextest"`, see "Rows and parsers" in the job packs guide)
 shows how far its tests are: `120/400 tests, 2 failed`. `jobs why J` adds the tests that run slow, with `slow`, and the
@@ -171,7 +183,7 @@ it opened or whose stages ended.
 
 ```
 ratatoskr runner switch                                   # show them
-ratatoskr runner switch --battery-ok on|off               # jobs may start on battery (flagged in their records); off pauses (the default)
+ratatoskr runner switch --battery-ok on|off               # on (the default): jobs start on battery too (flagged in their records); off: they wait for mains power
 ratatoskr runner profile local --heavy-until 2h           # laptop-only mode: heavy jobs may run here for 2 h (a day at most); 0 ends it now
 ratatoskr runner switch --jobs on|off                     # off: this machine takes no job at all; on is the default
 ```
@@ -181,6 +193,11 @@ The most memory one job is given here is no switch: it is the machine's key `job
 
 Your own connection changes them. An agent's session is judged by the permissions matrix row `runner.switch`, which is never for every agent by default (the `agents.matrix` setting can allow it for a role); `runner bench` and `runner unbench` use the row `runner.bench` in the same way, and the hub logs a WARN line that names who did it. The laptop keeps its 2 GiB for you in
 laptop-only mode, and every try reads the current switches, so a change reaches jobs already waiting.
+
+With `--battery-ok off` no job starts here while the machine is on battery, and `jobs why J` names the battery as the
+reason of the wait. The pause stays over a restart and an update, until you switch it back. An older hub paused
+by default: who wants the pause switches it on once after the update. For another machine the same
+option is `ratatoskr runner profile NAME --battery-ok on|off`.
 
 With `--jobs off` every job goes to a runner, and no build or copy of an artifact is made here. That includes a light
 job of a project whose send mode is `heavy` (the default), which stays on this machine only while this machine can take
@@ -232,6 +249,37 @@ comes from these keys:
 | `cache-margin-mib` | 1024 | the memory over a job's need kept for the file cache (a frozen job goes on only with this much more free) |
 | `head-wait-windows` | 3 | the windows (2 s each) the head of the queue waits before one runner drains for it |
 | `owed-share` | 1.0 | the share of the young jobs' growth still to come that a runner keeps back from new jobs |
+| `merge` | see below | the merges of a runner's build-output folders: how many run at once and when (a machine's own; a project may not change it) |
+| `history` | see below | how many past runs each estimate reads (a project may not change it) |
+| `link` | `{ ping-s = 10, lost-s = 45 }` | the hub's link to a runner: a ping every `ping-s` seconds each way, and a link with no frame for `lost-s` seconds (at least twice `ping-s`) is lost; a change applies at the next link (a machine's own) |
+| `store` | `{ depth-max = 256, age-max-s = 30, ask-bound-s = 30 }` | the job store's writer: new starts wait while more than `depth-max` batches or a batch older than `age-max-s` seconds are not written, and go on at half of both; an ask that waits on the writer ends after `ask-bound-s` seconds (a machine's own) |
+
+`[jobs.sizing.history]` sets what the estimates read; each count is at least 1:
+
+| Key | Default | What it sets |
+|---|---|---|
+| `default-minutes` | 10 | the time a job with no history at all is expected to take |
+| `last-runs` | 5 | the runs the median time, CPU and disk need are taken over |
+| `expected-runs` | 10 | the runs the expected memory (p95) is taken over |
+| `window` | 20 | the newest rows of a run mode that each figure of the key's estimate reads |
+| `cpu-limit-runs` | 10 | the fewest cold passes a learned CPU limit is read from (fewer: the pack's maximum stands) |
+| `cpu-cold-kept` | 20 | the cold passes of a key and machine that the history keeps for the CPU limit |
+| `cpu-limit-floor-s` | 120 | the least a learned CPU limit is, in CPU seconds |
+
+`[jobs.sizing.merge]` (or `[jobs.sizing.machine.NAME.merge]`) sets how a runner merges the layers of its build-output
+folders. A folder that a waiting job needs merges first (the highest priority, then the job with the most jobs after it)
+and at once, whatever the disk's IO pressure: only `max` bounds such merges. The other merges run in parallel while the
+pressure stays under `io-target`, and a merge no job waits for runs only while the disk is quiet:
+
+| Key | Default | What it sets |
+|---|---|---|
+| `io-target` | 30 | the IO full pressure, percent, under which one more merge may run at once (a merge that a job waits for does not wait for it) |
+| `quiet` | `{ enter = 10, leave = 20 }` | a merge no job waits for starts under `enter` percent and stops at `leave` |
+| `rise-pct` | 50 | a merge whose file calls are this much slower than that folder's usual makes one merge less run at once |
+| `step` | 1 | how many more merges may run at once after a merge that ended well |
+| `max` | 4 | the most merges at once |
+| `stack-max` | 8 | the most layers a new job stacks on instead of waiting for a merge (the file system may allow fewer) |
+| `drain-at` | half the stack bound, at least 2 | the stack depth at which a folder's merge runs as soon as no job holds it (new jobs still stack on it up to the stack bound) |
 
 `jobs why J` shows the sizing of a job's key, from the same figure that its grant holds: `estimate for a cold run: memory
 p95 17000 MiB, wall p95 600 s, parallelism 6` (or `unknown`), the `need` (`need: 17000 MiB (the memory p95 of its key)`,
@@ -447,7 +495,7 @@ record (`jobs why J`) and one WARN line of the hub say `user`, or `agent NAME (s
   margin), under the machine's controller. The runner's own room check is not a soft hold: a runner that has less memory free than the job
   needs (for example "needs 512 MiB; -5551 MiB free") refuses it again, and `--force` says so in its reply.
 - `jobs pause J` holds a queued job (placement skips it; `jobs why J` names who paused it) or freezes a running job's attempt
-  (the cgroup freezer; its time box keeps running). A job that waits for other jobs can be paused too: it keeps the jobs
+  (the cgroup freezer; the paused time is not run time, so neither its time box nor the stall guard ends it). A job that waits for other jobs can be paused too: it keeps the jobs
   it still waits for, a need that passes while it is paused leaves that list, and a need that fails ends it.
   `jobs resume J` queues it again (or holds it for the jobs it still waits for) or lets the attempt go on. An ended job,
   or one that starts or is offered, is refused with its state. A runner that predates the `freeze` frame ignores a pause of a
@@ -456,7 +504,10 @@ record (`jobs why J`) and one WARN line of the hub say `user`, or `agent NAME (s
   the check tagged T. A running job keeps running; only the queue's order changes.
 - `jobs project send ID heavy|all|none` sets what a project may send to a runner. It is written to the project-local
   settings of the project (the key `runners.send`), so it stays across a restart: every job start reads that file
-  itself, also when no session has served the project since the hub started. `jobs project list` shows it.
+  itself, also when no session has served the project since the hub started. `jobs project list` shows it. The project's
+  jobs that wait already go by the new mode at once. A wider mode does not send away a waiting job that the old mode
+  kept here before its files were frozen for a runner, or before the `machines` row was asked for its session: start such
+  a job again.
 
 Your own connection always may. An agent's session is judged by the permissions matrix: the rows `job.move`,
 `job.force` and `job.send-mode` are allowed for a manager and a worker under the Balanced and Autonomous presets, asked
@@ -492,6 +543,14 @@ An `image` entry is one digest, `sha256:<64 hex>`: the image's platform digest, 
 (which allows every platform it lists). A repository or a tag is refused. The hub checks a job's image against the list
 before it places the job, and the runner checks the same list again before it pulls.
 
+`ratatoskr jobs allow PROJECT image any` allows every image of PROJECT: the ones its stages run in and the ones its
+artifacts pull. No job of PROJECT waits for an image permission then, also when a branch or a later change of the job pack
+names a new image, so use it only for a project whose pack you trust. The command warns you once, `jobs allow PROJECT
+image` lists the entry, and `ratatoskr jobs allow PROJECT image any --rm` ends it (the digests on the list stay). Only you
+can add it: a project's file, an agent and a job cannot. It opens the permission and nothing else: an image is still named
+by its digest, a job still runs in the image of its key and no other, and a stage whose image has only a tag records no
+pass.
+
 A `net` entry is `host:port`, `*.suffix:port` or `NAME@HASH`. A suffix entry covers the names under it and never the
 bare name: `*.huggingface.co:443` lets `cdn-lfs.huggingface.co:443` through, not `huggingface.co:443`; add the bare
 name as its own entry. `NAME@HASH` is your approval of a changed networked entry NAME of the job pack. When you add
@@ -502,3 +561,7 @@ host entries, stay.
 The allow-lists survive an update, `ratatoskr update --back` and an automatic rollback (exit 6). A back or a rollback
 puts the old `runtime.db` in place, and then writes the current lists into it, so no entry you allowed is lost
 ([Update](update.md)).
+
+When the hub cannot read a list that it kept (a damaged row in `jobs.db`), nothing on that list is allowed. `jobs why J` of a
+job that waits for it says that the list cannot be read, and so does `jobs allow PROJECT CLASS`. Set the list again: the
+first `jobs allow PROJECT CLASS VALUE` starts a new list. `--rm` on such a list is refused.

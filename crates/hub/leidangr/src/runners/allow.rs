@@ -1,8 +1,8 @@
 //! The allow-lists (docs/guide/jobs.md, "Allow-lists"): what the user lets a project's jobs pull or run, per project.
 //!
 //! - **Classes:** `image` (a registry digest a job may pull: an index digest, or a platform digest; an index entry
-//!   allows every platform it lists), `tool` (a pinned tool), `host` (a `host` stage: the job runs on the machine, not
-//!   in a container) and `net` (a host a networked job may reach, as `host:port` or `*.suffix:port`; or `NAME@HASH`,
+//!   allows every platform it lists; or `any`, every image of the project, still by digest), `tool` (a pinned tool),
+//!   `host` (a `host` stage: the job runs on the machine, not in a container) and `net` (a host a networked job may reach, as `host:port` or `*.suffix:port`; or `NAME@HASH`,
 //!   the full SHA-256 of a changed networked entry the user lets run) and `build-net` (its one value `mine`: every
 //!   `mine` runner may build the project's images from the tree with the network; placement spec, decision 2).
 //! - **Per project.** A project's list never applies to another's: the lookup is keyed by the project first.
@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use forseti::ProjectId;
 use gleipnir::net::host::{AllowEntry, Target, parse_allow, suffix_warning};
 
+use super::job::rows::BadRow;
+
 /// The classes of an allow-list.
 pub const CLASSES: [&str; 5] = ["image", "tool", "host", "net", "build-net"];
 
@@ -23,9 +25,34 @@ pub const CLASSES: [&str; 5] = ["image", "tool", "host", "net", "build-net"];
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Allow {
     rows: BTreeMap<(ProjectId, String), BTreeSet<String>>,
+    /// The lists whose row cannot be read, each with what to say of it: nothing on them counts, until the user sets one
+    /// again.
+    lost: BTreeMap<(ProjectId, String), String>,
 }
 
 impl Allow {
+    /// These lists, and the ones of ROWS lost: each a `runner_allow` row (project, class) that cannot be read.
+    pub fn with_lost(mut self, rows: &[BadRow]) -> Allow {
+        for r in rows {
+            if let [project, class] = r.keys.as_slice() {
+                let says = format!(
+                    "the {class} allow-list of {project} cannot be read ({}), so nothing on it counts: set it again",
+                    r.why
+                );
+                self.lost
+                    .insert((ProjectId(project.clone()), class.clone()), says);
+            }
+        }
+        self
+    }
+
+    /// What to say of PROJECT's CLASS list when it cannot be read.
+    pub fn lost(&self, project: &ProjectId, class: &str) -> Option<String> {
+        self.lost
+            .get(&(project.clone(), class.to_string()))
+            .cloned()
+    }
+
     /// Rows `(project, class, values)` as the store holds them; a row of a class nobody knows is dropped.
     pub fn from_rows(rows: impl IntoIterator<Item = (String, String, Vec<String>)>) -> Allow {
         let mut a = Allow::default();
@@ -46,7 +73,8 @@ impl Allow {
             .unwrap_or_default()
     }
 
-    /// VALUE added to (ON) or removed from PROJECT's CLASS list; the list after, for the store.
+    /// VALUE added to (ON) or removed from PROJECT's CLASS list; the list after, for the store. A value added to a lost
+    /// list is a new list; nothing is removed from a lost one.
     pub fn set(
         &mut self,
         project: &ProjectId,
@@ -73,7 +101,7 @@ impl Allow {
         if class == "image" && on && !forseti::image_entry_ok(value) {
             return Err(villa::Error::invalid(format!(
                 "{value:?} is not an image entry: an image entry is one digest, sha256:<64 hex> (an image's \
-                 platform digest, or its registry's index digest)"
+                 platform digest, or its registry's index digest), or `any` for every image of the project"
             )));
         }
         // a net entry is kept in normal form; an entry that is not readable is still removed as it was written
@@ -87,6 +115,10 @@ impl Allow {
             value.to_string()
         };
         let value = value.as_str();
+        match self.lost(project, class) {
+            Some(says) if !on => return Err(villa::Error::invalid(says)),
+            _ => self.lost.remove(&(project.clone(), class.to_string())),
+        };
         let set = self
             .rows
             .entry((project.clone(), class.to_string()))
@@ -133,10 +165,31 @@ impl Allow {
             .collect()
     }
 
-    /// The warning that `jobs allow` prints for a `net` VALUE that is a suffix of fewer than three labels.
-    pub fn net_warning(value: &str) -> Option<String> {
-        suffix_warning(&parse_allow(value).ok()?)
+    /// The warning that `jobs allow` prints for a VALUE added to a CLASS list that opens more than one thing: a `net` suffix
+    /// of fewer than three labels, and the `image` entry `any`.
+    pub fn warning(class: &str, value: &str) -> Option<String> {
+        match class {
+            "net" => suffix_warning(&parse_allow(value).ok()?),
+            "image" if value == forseti::ANY_IMAGE => Some(
+                "warning: every image that this project's job pack names may now be pulled and run without a question, on \
+                 each branch and for each later change of the pack; `--rm` ends it"
+                    .into(),
+            ),
+            _ => None,
+        }
     }
+}
+
+/// The second way that the words of a wait name after the exact COMMAND, which adds the image VALUE: the entry that allows
+/// every image of the project. None: COMMAND adds something else.
+pub fn any_image_way(command: &str, value: &str) -> Option<String> {
+    let head = command
+        .strip_suffix(value)
+        .filter(|h| h.ends_with(" image "))?;
+    Some(format!(
+        "or `{head}{}` for every image of the project",
+        forseti::ANY_IMAGE
+    ))
 }
 
 /// The `net` entry that lets a changed networked entry NAME run: `NAME@HASH`, HASH the full SHA-256 in lower-case hex.
@@ -228,6 +281,31 @@ mod tests {
         assert_eq!(a, Allow::default());
         // the other classes keep their own values
         a.set(&p("drgnx"), "tool", "sha256:aa", true).unwrap();
+    }
+
+    // [D] pure: `any` allows every image of its project and of no other, the list shows it, `--rm` ends it and leaves the
+    // digests; the refusal of a bad entry names it
+    #[test]
+    fn any_allows_every_image_of_its_project_until_it_is_removed() {
+        let mut a = Allow::default();
+        let e = a.set(&p("drgnx"), "image", "all", true).unwrap_err();
+        assert!(e.message().contains("`any`"), "{e}");
+        a.set(&p("drgnx"), "image", &dg('a'), true).unwrap();
+        assert_eq!(
+            a.set(&p("drgnx"), "image", "any", true).unwrap(),
+            ["any".to_string(), dg('a')]
+        );
+        assert!(a.image_allowed(&p("drgnx"), &dg('b'), None));
+        assert!(!a.image_allowed(&p("other"), &dg('b'), None));
+        assert_eq!(
+            a.set(&p("drgnx"), "image", "any", false).unwrap(),
+            [dg('a')]
+        );
+        assert!(!a.image_allowed(&p("drgnx"), &dg('b'), None));
+        assert!(a.image_allowed(&p("drgnx"), &dg('a'), None));
+        // it opens the images alone: `any` is no value of the other classes that check theirs
+        assert!(a.set(&p("drgnx"), "build-net", "any", true).is_err());
+        assert!(a.set(&p("drgnx"), "net", "any", true).is_err());
     }
 
     // [D] pure
@@ -335,8 +413,8 @@ mod tests {
         assert_eq!(list, vec!["*.hf.co:443".to_string()]);
         let list = a.set(&p("drgnx"), "net", "*.HF.CO:443", false).unwrap();
         assert!(list.is_empty(), "{list:?}");
-        assert!(Allow::net_warning("*.HF.co.:443").is_some());
-        assert_eq!(Allow::net_warning("*.cdn.hf.co:443"), None);
+        assert!(Allow::warning("net", "*.HF.co.:443").is_some());
+        assert_eq!(Allow::warning("net", "*.cdn.hf.co:443"), None);
     }
 
     // [D] pure (W3 row try 3: the user's list kept old `NAME@HASH` entries): the user's approval of a newer hash of

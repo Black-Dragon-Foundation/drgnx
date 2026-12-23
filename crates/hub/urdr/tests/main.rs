@@ -9,5 +9,6 @@ mod read_lane;
 mod readonly;
 #[path = "schema/main.rs"]
 mod schema;
+mod seed;
 mod ui;
 mod wal_writers;

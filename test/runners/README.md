@@ -104,10 +104,24 @@ cargo test -p ratatoskr --features fleet --test fleet --no-run   # fleet_runners
 beside the test's `deps/` with the bundle binaries. It adds `r1` with `runner add` and runs one check through `jobs
 check` (docs/develop/ci.md, "The real-path row"). The fleet's hub and runners are containers on one kernel, so they
 share its boot id, by which `runner add` refuses the hub's own machine: the row's hub takes `DRGNX_TEST_HUB_BOOT_ID`
-(read by a test-hooks build only) and stands for another machine.
+(read by a test-hooks build only) and stands for another machine. Its second row runs a small project with output keys
+(`keys = "output"`) whole, filtered, whole again, and with a filter that names no test: the filtered runs record nothing,
+and the last one is no pass. That row does not run while output keys are off (until after v1): the hub refuses its pack,
+and the `fleet` stage lists it as NOT RUN with this reason. It does not cover a stage's
+`prepare`, cargo's listing of programs or nextest. Its third row closes the link with `runner bench` and `runner remove`
+on an sshd with `MaxSessions 3` (it reads the settings that `fleet.sh` gave sshd from `/fleet/sshd.conf`): each step after
+a close finds the sessions free. Another row runs one stage on two presets of a small project that differ in one program:
+with the programs that the image has, the stage runs and finds the preset's cache mounted where its variable says; with one
+more, the job ends before its command, and its log names the program, the image and the line to write. The row
+`a_stage_lists_its_units_on_a_real_runner` runs a stage with `split = "units"` and declared keys: the units run and have
+records, the same tree again runs nothing, a change in one unit runs that unit, a listing that fails is red and the command
+does not run, and a listing that loses a unit runs whole and records nothing. It does not cover cargo's own listing.
 
-`test` copies the `sleipnir` binary beside the test's `deps/` into the share and tells the rows where the share is
-(`DRGNX_FLEET_SHARE`); each row installs it into its own runner root as a bundle (`<root>/bin/<name>/sleipnir`).
+`test` copies the programs of the runner bundle that it finds beside the test's `deps/` into the share and tells the rows
+where the share is (`DRGNX_FLEET_SHARE`); `put FILE...` copies them from any other place. Each `ratatoskr` row installs the
+whole bundle into its own runner root (`<root>/bin/test/`): the list is `fleet_root::programs`
+(`crates/hub/ratatoskr/tests/support/fleet_root.rs`), and a row fails at once when the share lacks one of them, because a
+`serve` with a part of the bundle refuses the health check. The root is on the runner's storage volume where there is one.
 A runner's `/proc/pressure`, `/proc/meminfo`, disk and power supplies are the host's, so each row also writes
 `test-machine.json` into its root: a quiet machine with room (and, for a `workstation` runner, on mains power), whose
 figures the `test-hooks` build admits on (`sleipnir.md`, "The machine probe"). A busy or nearly full host never
@@ -133,7 +147,7 @@ runner's own log and attempt record, no key bytes on the runner, the job's proxy
 
 ```
 cargo test -p ratatoskr --features fleet,test-hooks --test fleet_drills --no-run   # in the dev container
-cargo build -p sleipnir --features sleipnir/test-hooks --bin sleipnir --bin drgnx-key
+cargo build -p sleipnir --features sleipnir/test-hooks --bins
 cargo build -p ferja --bin drgnx-px --target x86_64-unknown-linux-musl --target-dir target/fwd
 cp target/fwd/x86_64-unknown-linux-musl/debug/drgnx-px target/debug/drgnx-px-x86_64-linux-musl
 DRGNX_FLEET_TEST_BIN=<the binary> $HEAVY test/runners/drills.sh --container [--times N] [--timing] [FILTER]
@@ -205,11 +219,27 @@ The job has no network, so its images come as artifacts, never a pull or a build
 read-only), loads the base
 archive, builds the rows' binaries (each row runs the test binary that cargo's JSON message names, never a path
 guessed under `target/`), runs the job's own rows (`nested`: sleipnir's
-`nested_job`), then brings the fleet up offline and runs the runner and harness rows (`host:BIN::FILTER`,
-`BIN::FILTER`; the runner's root file system is copied to the job's `/tmp` first, because an overlay over the
+`nested_job`; `up` compiles nothing and only brings the fleet up and down, the quick check of the fleet itself), then brings the fleet up offline and runs the runner and harness rows (`host:BIN::FILTER`,
+`BIN::FILTER`, `sleipnir:BIN::FILTER` for a harness binary of sleipnir; the runner's root file system is copied to the job's `/tmp` first, because an overlay over the
 artifact's folder passes the kernel's stacking depth), and always takes it down. With no row named it runs its default list (the job's rows, the fake runner's
-own checks, the jump-host row of `fleet_link` and the five projects of `fleet_fixtures`). `fleet.sh up` takes the
-offline mode from three options:
+own checks and the jump-host row of `fleet_link`).
+
+Each test of a harness row runs alone, with 300 s, and the next one runs after a failure too. The end of the job's log has
+one line for each: `ok`, `FAILED`, `TIME LIMIT`, or `NOT RUN` with the reason. A row that ran no test fails the job. A row
+named more than once runs that many times. A test that failed is followed by what r1's sshd said meanwhile (each
+session's start and close). With a `fleet_drills` or a `fleet_real_path` row in the list, every row runs with `MaxSessions 3`, else with 10. Some
+tests can't run in this stage, and it says so, never `ok`:
+
+| Test | Why not here |
+|---|---|
+| `fleet::fleet_fixtures::` | the `fleet-fixtures` stage runs it: it has the image of the fixtures' tools |
+| `fleet_cloud` | it needs the mock cloud and a name server, and the offline fleet has none |
+| `fleet::fleet_runners::watchdog::a_spot_notice_…` | it needs the mock cloud, and the offline fleet has none |
+| the drills' `a_set_spreads_…` | a timing test: `drills.sh --timing`, on a quiet machine |
+
+The rows of `ratatoskr`: `fleet=fleet::fleet_sync::pool_rows::,fleet::fleet_runners::,fleet::fleet_keys::,fleet::fleet_real_path::,fleet_drills::`
+(with a row of `fleet_drills` the runners take 3 sessions on one connection, as `drills.sh` asks). `fleet.sh up` takes
+the offline mode from three options:
 
 ```
 fleet.sh up --runners N --base-tar FILE --runner-rootfs DIR --hub-rootfs DIR
@@ -222,10 +252,12 @@ fleet.sh up --runners N --base-tar FILE --runner-rootfs DIR --hub-rootfs DIR
   client and the toolchain).
 - The fleet's network is `--internal --disable-dns` then: no uplink, no forwarding, and no name server. The job's root
   has no `/etc/resolv.conf` and is read-only, and the name server (aardvark-dns) does not start without one. Each
-  container gets a fixed address on `10.91.0.0/24` (the hub `.2`, runner N `.(10+N)`) and every fleet name in its
+  container gets a fixed address on `10.91.0.0/24` (`DRGNX_FLEET_NET`: the first three parts of another network; the
+  hub `.2`, runner N `.(10+N)`) and every fleet name in its
   `/etc/hosts` (`--add-host`). `--cloud` needs a name server, so it is refused in this mode.
 - `/dev/fuse` and `/dev/net/tun` are given to a runner only where they exist. A job has neither: the runners then keep
-  their podman storage on a volume of the fleet's own folder with the kernel's overlay (no fuse-overlayfs).
+  their podman storage on a volume of the fleet's own folder with the kernel's overlay (no fuse-overlayfs). Their
+  `/var/tmp` is such a volume too: `podman build` puts an overlay over its context there.
 
 **`runner`'s rootless podman under `no_new_privs`.** A job keeps `no-new-privileges` on, and it passes to every
 child, so in a fake runner inside a job the setuid `newuidmap` gains nothing and `runner` could not map its ids. So
@@ -235,6 +267,73 @@ as ambient capabilities (which `no_new_privs` does not block): its user manager 
 `/etc/security/capability.conf`). They are capabilities of the job's own user namespace only. This is in the fake
 runner's image only: a real runner and a normal job change nothing (the user, 2026-12-21). The row
 `rootless_podman_as_runner_maps_many_ids` (sleipnir `runner_host`) proves it.
+
+## The fixture projects: the `fleet-fixtures` stage
+
+The rows `fleet::fleet_fixtures::` (`crates/hub/ratatoskr/tests/fleet_fixtures.rs`) run six small projects that are not
+drgnx (`test/fixtures/projects/`: rust, node, go, python, cmake, zig) through the real hub and `r1`. For each project, the
+stages `build`, `test` and `lint` pass, a second check of the same tree runs nothing, `jobs green` is 0, and it is 1 after
+an edit. One more row makes a test of the go project fail and reads the red. Run them by name:
+`ratatoskr jobs check WORKTREE fleet-fixtures` (one row: `fleet-fixtures=fleet::fleet_fixtures::NAME`).
+
+The stage is the `fleet` stage with one more artifact, `fixture-tools`: one image with the tools of all six languages
+(`fixture-tools/Containerfile`, from the base of `images.pin`). The script loads it into `r1`'s podman before the rows. The
+`fleet` stage does not use it, so only this stage pays for it. It needs the same feature as `fleet`, and it is in no
+pipeline and not in `[gate]`.
+
+**Not proved here: the build of another project's image by a runner.** The fleet has no network, so a row writes the digest
+of the loaded image into the project file of its clone, where the fixture names its own `image` artifact. To prove it by
+hand, on a runner of your own that has a network:
+
+1. Copy `test/fixtures/projects/NAME` to a new folder and make it a git repository with one commit.
+2. `ratatoskr jobs project add FOLDER --name fixture-NAME`, and read its id with `ratatoskr jobs project list`.
+3. `ratatoskr runner feature RUNNER build-net on --project ID`, and
+   `ratatoskr jobs allow ID image sha256:…` with the digest in the `FROM` line of its `.drgnx/Containerfile`.
+4. `ratatoskr jobs check FOLDER`: the runner builds the image, then the three stages run in it.
+
+There is no fixture for gradle, maven, dotnet, npm or yarn: no real runner has proved those presets.
+
+## The update on the fleet: the `fleet-update` stage
+
+`fleet-update.sh BASE_DIR ROOTFS PREV_BUILD NEXT_BUILD [ROW]` updates from the last release to this tree, on a fleet as
+the `fleet` stage brings it up: the same feature, the same images, no network. It is in no pipeline and not in `[gate]`;
+run it by name: `ratatoskr jobs check WORKTREE fleet-update` (`fleet-update=ROW`: the path up to that row).
+
+| Artifact | What it is |
+|---|---|
+| `prev-src` | the source of the last release, the commit of `prev-release.pin`, from the public repository. A fetch: allow it once (`ratatoskr jobs allow drgnx net prev-src@HASH`; the check that waits for it prints the line). The hash covers the command and the address, not the pin's commit |
+| `bundle-prev` | its build (`fleet-bundle.sh`), once per pin |
+| `bundle-next` | the build of this tree, with the runner bundles of x86_64 and arm64. An artifact cannot read the tree's commit, so it says a fixed one |
+
+**The pin.** Before the first tag, the last release is the installed hub: write its full commit id into
+`prev-release.pin` after each install. The two builds share this tree's `deps-cargo`, so the last release's `Cargo.lock`
+must name no crate that this tree's locks do not: `bundle-prev` fails offline otherwise.
+
+The two builds are release builds, which read no test variable. So the script gives the fleet what a test build gets from
+`DRGNX_TEST_*`:
+
+- **A boot id for each runner.** `runner add` refuses the hub's own machine by its boot id, and the fleet's containers
+  share one kernel. The script mounts a file over `/proc/sys/kernel/random/boot_id` in each runner's container. A second
+  `proc` at `/run/fleet-proc` goes in first: with a file mounted inside the only one, no container starts in the runner
+  ("mount `proc` to `proc`: Operation not permitted"). The row `up` starts one in each.
+- **A file host.** `fleet-files.zsh FOLDER PORT` serves the plain files of a folder over HTTP from the hub's container, as
+  `files.fleet.example.org`. It is zsh's own TCP module: the image needs no web server.
+- **A public address for it.** A runner's proxy refuses every address that is not public, so this fleet is on
+  `192.88.99.0/24` (`DRGNX_FLEET_NET`), the retired range of the 6to4 relays (RFC 7526), which no host has. The network is
+  internal: nothing leaves it.
+
+The rows are one path, each on the state that the row before it left. The first that fails ends the run.
+
+| Row | What it proves |
+|---|---|
+| `up` | the hub and the runners have three boot ids, in a session and in a user unit; no container has a way out of the network (a connect ends with "Network is unreachable"); a runner downloads a file from the file host with the right hash |
+| `first-install` | this tree's build installs in an empty home and with an empty runtime folder, where no hub has run: a new machine, and for the update also a machine that started again |
+| `install` | the last release installs in an empty home; two runners named `alder` and `birch` join, as dedicated machines (a shared one takes no job on battery, and a container sees the supplies of the machine that the test runs on), and become ready; each runs the release's own `sleipnir` (the hash of the running program) |
+| `kits` | `agents setup` writes the last release's kit beside a server of the user's own |
+| `update-broken` | a build with a file that is not its manifest's is refused, and the hub and the runners stay as they were |
+| `update` | exit 0; the hub says the manifest's commit; an `ensure` made during the update brings no other build; both runners pass their health check and run the new `sleipnir`; every installed file has the manifest's hash (for arm64 this is all: the fleet has no arm64 runner); the user's agent files are as they were |
+| `kinds` | on the new build, a stage, a `command`, an `image`, a `fetch` and a `files` artifact each run on a runner |
+| `back` | `update --back`: the last release's hub and runners, the agent files as they were, and the five kinds again |
 
 ## The file-system matrix
 

@@ -1,5 +1,6 @@
 # Gradle: build/ and .gradle/ per module, hashed inputs (no mtime trust).
-tools = ["gradle"]
+# not `gradle`: a project with `./gradlew` has none in its image
+tools = ["java"]
 
 [outputs.build]
 path = "build"
@@ -16,17 +17,16 @@ reuse = "always"
 [caches.gradle-home]
 kind = "packages"
 env = { GRADLE_USER_HOME = "{cache:gradle-home}" }
+# Gradle locks its user home between processes that can reach each other, which two containers cannot
+sharing = "locked"
 
 [units]
-command = ["true"]
 reader = "lines"
 dialect = "args::{name}:test"
-name = "the module"
 
 [results]
 parser = "junit"
 report = "build/test-results"
-unit = "module"
 
 # The dependencies a stage resolves, offline (`deps = true`): a `dependencies` run fills a Gradle user home; the stage
 # mounts it `cow` and works offline. Gradle checks the files against `gradle/verification-metadata.xml`.
@@ -35,6 +35,19 @@ shape = "cache"
 pins = ["**/*.gradle", "**/*.gradle.kts", "**/gradle.lockfile", "gradle/verification-metadata.xml", "gradle/libs.versions.toml"]
 config = ["gradle.properties", "gradle/wrapper/gradle-wrapper.properties"]
 hosts = ["plugins.gradle.org:443", "repo.maven.apache.org:443"]
+# the lines of a failed step that say the network failed it: `infra: network`, never a final red
+net-errors = [
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "Read timed out",
+  "Connect timed out",
+]
 steps = [["gradle", "--no-daemon", "--gradle-user-home", "{out}", "dependencies"]]
 use = { mode = "cow" }
 use-env = { GRADLE_USER_HOME = "{art}", GRADLE_OPTS = "-Dorg.gradle.offline=true" }

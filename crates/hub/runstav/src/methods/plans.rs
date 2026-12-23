@@ -409,6 +409,22 @@ pub struct Effects {
     pub label: String,
 }
 
+/// The decision the user accepts (`3`, `#3` or `decision:3`).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptParams {
+    pub decision: ParsedId,
+}
+
+/// A decision after the user accepted it.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Accepted {
+    pub decision: String,
+    /// `current`.
+    pub status: String,
+}
+
 fn check_write(p: &WriteParams) -> Result<(), Error> {
     if p.plan.is_none() && (p.title.is_none() || p.project.is_none()) {
         return Err(invalid("title", "a new plan needs a title and a project"));
@@ -465,6 +481,12 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User], writes: false,
             doc: "a decision's commits and the later hunks that overlap its lines (computed from git)",
+        ),
+        method!(
+            "decisions/accept", DecisionsAccept(AcceptParams) -> Accepted,
+            size: Small,
+            classes: [User], writes: true,
+            doc: "the user accepts a proposed decision (an outside manager's, or an agent's outside its own task): it becomes current and the decision it replaces becomes replaced; refused when it is not proposed",
         ),
     ]
 }

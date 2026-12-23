@@ -492,3 +492,53 @@ fn the_hubs_end_ends_each_sessions_network() {
     })
     .unwrap();
 }
+
+/// A kill whose caller is cut part way (the hub's stop ends the task that ran it, as with the workers of an outside
+/// manager whose process ended) does not cut the session's clean-up: the hub's end waits for it, and its `proxy.sock`
+/// is gone.
+#[test]
+fn the_hubs_end_waits_for_a_clean_up_whose_caller_is_gone() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let fx = Fx::open().await;
+            let p: runstav::methods::agents::StartParams =
+                serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()}))
+                    .unwrap();
+            let agents = &fx.front.core.agents;
+            let sid = agents
+                .start(&fx.front, p, &crate::runner::user())
+                .await
+                .expect("a session")
+                .id;
+            let env = fx.front.shell_env.paths_env();
+            let sock =
+                runstav::paths::session_dir(&env, &runstav::paths::socket_path(b, &env), &sid)
+                    .unwrap()
+                    .join(runstav::paths::SESSION_PROXY_SOCKET);
+            {
+                let mut kill = std::pin::pin!(agents.kill(&sid));
+                // polled until the process left its cell: the clean-up has begun, and the kill is not polled again
+                let begun = std::future::poll_fn(|cx| {
+                    let ended = std::future::Future::poll(kill.as_mut(), cx).is_ready();
+                    if ended || agents.find_process(&sid).is_err() {
+                        std::task::Poll::Ready(ended)
+                    } else {
+                        cx.waker().wake_by_ref();
+                        std::task::Poll::Pending
+                    }
+                });
+                let ended = crate::clock::real_timeout(std::time::Duration::from_secs(20), begun)
+                    .await
+                    .expect("the kill begins its clean-up");
+                assert!(!ended, "the kill ended before it could be cut");
+            }
+            agents.shutdown().await;
+            assert!(
+                eitri::fs::symlink_metadata_async(&sock).await.is_err(),
+                "the session's proxy socket stays after the hub's end"
+            );
+            fx.front.end_now().await;
+        })
+    })
+    .unwrap();
+}

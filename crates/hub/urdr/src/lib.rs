@@ -22,6 +22,7 @@ mod reopen;
 pub mod req;
 pub mod schema;
 mod serve;
+pub mod sql;
 pub mod state;
 mod sync;
 mod thread;
@@ -38,13 +39,15 @@ use std::fmt;
 pub use lease::wait_free as wait_lease_free;
 pub use migrate::new_instance;
 pub use open::{
-    Mode, StoreSpec, open_fixture, open_memory, open_probe, open_readonly, open_scratch,
-    open_store, open_store_within, query_json, run_script, set_meta,
+    Mode, StoreSpec, open_probe, open_readonly, open_scratch, open_store, open_store_within,
+    query_json, run_script, seed, seed_into, set_meta,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use open::{open_fixture, open_memory};
 pub use owned::{Owned, ReadLane, open_owned};
 pub use reopen::Reopen;
-pub use rusqlite::types::Value;
-pub use rusqlite::{Connection, Transaction, params_from_iter};
+pub use rusqlite::types::{FromSql, Value};
+pub use rusqlite::{Connection, Row, Transaction, params_from_iter};
 /// A store thread's stop, asked without the runtime (the hub's forced end): [`saman::owner::Stopper`].
 pub use saman::owner::Stopper;
 pub use schema::Schema;
@@ -69,8 +72,10 @@ pub enum Error {
     Closed,
     /// The closure panicked on the store thread.
     Panicked,
-    /// `Mode::Offline`: the file does not exist.
+    /// `Mode::Offline` or [`seed_into`]: the file does not exist.
     Missing,
+    /// [`seed`]: a file stands at the path already (PATH); nothing was written.
+    Exists(String),
     /// `Mode::Offline`: `meta.schema` is no number, or one above the schema's target; nothing was written.
     Schema {
         found: u32,
@@ -124,6 +129,7 @@ impl fmt::Display for Error {
             Error::Closed => write!(f, "the store is closed"),
             Error::Panicked => write!(f, "a store closure panicked"),
             Error::Missing => write!(f, "the database file does not exist"),
+            Error::Exists(path) => write!(f, "{path} exists already: a seed makes only a new file"),
             Error::Schema { found } => {
                 write!(f, "the database is schema {found}, not the expected one")
             }

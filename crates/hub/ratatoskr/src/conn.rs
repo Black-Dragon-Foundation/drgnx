@@ -2,7 +2,8 @@
 //! 1 MiB codec to [`Front::line`], and lines out through a writer task
 //! of its own with a queue that drops a client that stopped reading (16 MiB queued, or 10 s without the write making
 //! progress), so one stopped client never stalls another.  With the `test-hooks` feature a line calling
-//! `__test_flood`, `__test_owner_gone`, `__test_advance`, `__test_matrix_ask`, or `__test_browser_endpoint` is served
+//! `__test_flood`, `__test_owner_gone`, `__test_advance`, `__test_runner_line`, `__test_matrix_ask`,
+//! `__test_browser_endpoint`, `__test_sql` (among others below) is served
 //! here, before the dispatcher (none is a method of the registry), and under `serve --test-sequencer` lines are read and
 //! served in the order the `sequencer` gives (`__test_barrier` is its own).
 //!
@@ -195,6 +196,7 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
             if flood::serve(&out, &l).await
                 || owner_gone::serve(&front, &out, &l).await
                 || advance::serve(&out, &l).await
+                || runner_line::serve(&front, &out, &l).await
                 || matrix_ask::serve(&front, &out, &l).await
                 || browser_endpoint::serve(&out, &l).await
                 || real_wait::serve(&out, &l)
@@ -205,6 +207,7 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
                 || buffer_views::serve(&front, &out, &l)
                 || projects_ended::serve(&front, &out, &l)
                 || hold_fsync::serve(&front, &out, &l)
+                || test_sql::serve(&front, &out, &l).await
                 || barrier_refused(&out, &l)
             {
                 continue;
@@ -271,6 +274,7 @@ async fn sequenced(
                         && !(flood::serve(out, &l).await
                             || owner_gone::serve(front, out, &l).await
                             || advance::serve(out, &l).await
+                            || runner_line::serve(front, out, &l).await
                             || matrix_ask::serve(front, out, &l).await
                             || browser_endpoint::serve(out, &l).await
                             || real_wait::serve(out, &l)
@@ -468,6 +472,87 @@ mod projects_ended {
     }
 }
 
+/// `__test_sql {store, sql: [statement, ...]}` (test-hooks): a harness's write into a store while the hub runs, made by
+/// the store's own writer in one transaction, so no outside connection writes a live store (the store standard's seed
+/// doors: `urdr::seed` makes a new file, `urdr::seed_into` writes one between a stop and a start, and this is the third).
+/// `work.db` writes through the graph's writer and answers `{store, version}`, the version the transaction's `tx` id;
+/// `search.db` writes through its store's writer and answers `{store}`. Any other store is `invalid-params`.
+#[cfg(feature = "test-hooks")]
+mod test_sql {
+    use super::Outbox;
+    use crate::front::Front;
+    use runstav::wire::{Error, ErrorCode, Request};
+    use serde_json::{Value, json};
+
+    /// Serve LINE when it is a `__test_sql` request (true), else leave it to the dispatcher.
+    pub(super) async fn serve(front: &Front, out: &Outbox, line: &str) -> bool {
+        let Ok(req) = serde_json::from_str::<Request>(line) else {
+            return false;
+        };
+        if req.method != "__test_sql" {
+            return false;
+        }
+        let script = req.params["sql"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(";\n")
+            })
+            .unwrap_or_default();
+        let store = req.params["store"].as_str().unwrap_or_default().to_owned();
+        let answer = write(front, &store, script).await;
+        if let Some(id) = req.id {
+            out.push(crate::front::answer_line(
+                0,
+                Some(&req.method),
+                id,
+                answer,
+                vec![],
+            ));
+        }
+        true
+    }
+
+    /// SCRIPT run by STORE's writer: the answer, or why not.
+    async fn write(front: &Front, store: &str, script: String) -> Result<Value, Error> {
+        let failed = |e: String| Error::new(ErrorCode::InvalidParams, e);
+        match store {
+            "work.db" => {
+                // the hub's own class: the transaction's `tx` row names the hub, as a timer's write does
+                let hub = stofn::caller::Caller {
+                    class: runstav::registry::Class::Service,
+                    sid: None,
+                    job: None,
+                    conn_id: 0,
+                };
+                let version = front
+                    .writer
+                    .write(&hub, "__test_sql", move |tx| {
+                        tx.sql().execute_batch(&script)?;
+                        Ok(tx.id())
+                    })
+                    .await
+                    .map_err(|e| failed(e.to_string()))?;
+                Ok(json!({"store": store, "version": version}))
+            }
+            "search.db" => {
+                let Some(kept) = front.search.kept() else {
+                    return Err(failed("search.db is not open yet".into()));
+                };
+                kept.write(move |c| Ok(c.execute_batch(&script)?))
+                    .await
+                    .map_err(|e| failed(e.to_string()))?;
+                Ok(json!({"store": store}))
+            }
+            other => Err(failed(format!(
+                "{other}: no store with a test write door (work.db, search.db)"
+            ))),
+        }
+    }
+}
+
 /// `__test_hold_fsync {on?, ask?}` (test-hooks): the fault drill's hold of the flush. With `on`, every sync thread of the
 /// hub's stores (the stores on the hub's `Disks`) waits before its next checkpoint while `on` is true; with `ask: true`
 /// each is asked for a checkpoint now, so each waits in the hold. With neither, nothing changes. Answered `{asked, held}`:
@@ -571,6 +656,33 @@ mod advance {
         if let Some(id) = req.id {
             let result = json!({"now_ms": a.now_ms, "woken": a.woken, "origins": a.origins, "busy": a.busy, "unnamed": a.unnamed});
             super::hook_answer(out, &req.method, id, result);
+        }
+        true
+    }
+}
+
+/// `__test_runner_line {text}` (test-hooks): TEXT written as a line by a thread that the in-process local runner's
+/// `serve` started, answered once it is written: true, or false where no `serve` runs on a double of the OS. The
+/// idle-minute test reads where such a line goes.
+#[cfg(feature = "test-hooks")]
+mod runner_line {
+    use super::Outbox;
+    use crate::front::Front;
+    use runstav::wire::Request;
+    use serde_json::json;
+
+    /// Serve LINE when it is a `__test_runner_line` request (true), else leave it to the dispatcher.
+    pub(super) async fn serve(front: &Front, out: &Outbox, line: &str) -> bool {
+        let Ok(req) = serde_json::from_str::<Request>(line) else {
+            return false;
+        };
+        if req.method != "__test_runner_line" {
+            return false;
+        }
+        let text = req.params["text"].as_str().unwrap_or_default();
+        let said = front.core.exec.line_from_local_runner(text).await;
+        if let Some(id) = req.id {
+            super::hook_answer(out, &req.method, id, json!(said));
         }
         true
     }

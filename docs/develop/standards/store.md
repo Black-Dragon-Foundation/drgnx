@@ -6,9 +6,10 @@ the read lane, the checkpoint, the hold of background writes) is in
 `docs/specs/drgnx/2026-12-15-store-standard-design.md` of the org folder, and lands batch by batch.
 
 Owner: `urdr`. Conformance: `crates/hub/urdr/tests/conformance.rs`. The owner is the `owner` of the `store` row in
-`standards.toml`; no path is written in the scanner. Only `no-sqlite-open` skips the owner's crate (it is the crate that
-opens); `one-writer`, `one-door` and `raw-graph-write` scan it as any other, so a urdr file outside the writer modules
-of the graph is a finding.
+`standards.toml`; no path is written in the scanner. `no-sqlite-open`, `no-raw-connection`, `no-pragma` and
+`no-sqlite-dep` skip the owner's crate (it is the crate that opens, holds and tunes a connection); `one-writer`,
+`one-door` and `raw-graph-write` scan it as any other, so a urdr file outside the writer modules of the graph is a
+finding.
 
 ## The store map
 
@@ -45,11 +46,31 @@ a module from naming another store's file, so a writer module has no connection 
 ## The scan rules
 
 They are enforced by `cargo xtask standards` (`xtask/src/standards/state.rs` and `stores.rs`), on a crate marked `state`
-in `[crates]`; for the others the findings are listed with a count until their plan's batch fixes them. Test code (a
-`tests/` file, a `#[cfg(test)]` module, a `#[test]` function) is scanned for `no-sqlite-open` only; the other three
-rules skip it. A test opens a file through urdr: `open_readonly` to read, `open_fixture` to seed a file or to change a
-made store the way an outside writer would, `open_memory` for a database with no file, `open_scratch` for a shipped
-file. The test code of the owner crate is not scanned.
+in `[crates]`, unless the crate lists the rule in its `state_later` entry; for the others the findings are listed with a
+count until their plan's batch fixes them. A `state_later` entry of a store rule names the store plan's batch 7a, which
+moves the crate behind urdr and drops the entry; an entry with no finding left is itself a finding. Test code (a
+`tests/` file, a `#[cfg(test)]` module, a `#[test]` function, and code that only a `test-support` feature builds:
+`cfg(feature = "test-support")`, `cfg(any(test, feature = "test-support"))`) is scanned for `no-sqlite-open` and
+`reopen-without-end` (which reads only test code); the other scan rules skip it (`no-sqlite-dep` reads the manifest,
+dev-dependencies included). A test feature (`test-support` or `test-hooks`: `cfg(feature = "test-hooks")`,
+`all(…)` with a test term, `any(…)` of test terms only) is test code because only dev-dependencies turn it on
+(`no-test-support-in-deps`, every crate); a cfg that also holds outside the tests (`any(test, unix)`) is product code.
+The scanner has one definition of test code (`state.rs`, `is_test`), which every rule reads.
+A crate names SQL types through `urdr::sql` (re-exports), never `rusqlite`.
+
+A test opens a file through urdr: `open_readonly` or `open_probe` to read, `open_fixture` to seed a file or to change
+a made store the way an outside writer would, `open_memory` for a database with no file, `open_scratch` for a shipped
+file. `open_fixture` and `open_memory` are behind urdr's `test-support` feature, so no product build has them. A
+harness (the conformance runner) writes through its doors: `urdr::seed` makes a new file only (a path that exists is
+`Error::Exists`), `urdr::seed_into` writes an existing file under its writer lease (`Error::Leased` while a store holds
+it), and a write while a hub runs goes to the hub (`__test_sql`, test-hooks), whose store owner makes it. No outside
+connection writes a live store. The test code of the owner crate is not scanned.
+
+urdr turns the foreign keys on at every writable store's open and in `open_memory` (`pragma foreign_keys = ON`), so a
+row that names a missing key is refused, not kept as an orphan. The bundled SQLite has them on by default
+(`SQLITE_DEFAULT_FOREIGN_KEYS=1`), but the rule does not rely on one build's flag. norn's
+`step_retention_with_the_keys_on_leaves_no_orphan` fails if they are off. Only a schema step with
+`foreign_keys_off` turns them off, for its 12-step procedure.
 
 | Rule | Fails |
 |---|---|
@@ -58,6 +79,11 @@ file. The test code of the owner crate is not scanned.
 | `raw-graph-write` | `entity::create`, `update`, `retire`, `link::add`, `retire` or an `EntityNew` outside `[raw_graph]` |
 | `no-sqlite-open` | `Connection::open`, `open_with_flags` or `open_in_memory` (from `rusqlite` or `urdr`) outside the owner's crate (the `store` row's `owner`): a store is opened through urdr's `open_store` and `open_readonly` (`open_store` is the schema manager's door, below) |
 | `no-checkpoint-outside-sync` | a SQL text with `pragma wal_checkpoint` outside `urdr/src/sync.rs` (non-test code): a store's log is copied back only by its sync thread, through `urdr::sync::checkpoint` |
+| `reopen-without-end` | test code (outside the owner's crate) that opens a store again on the same arguments with no end between (`xtask/src/standards/reopen.rs`): an open is `CoordDb::spawn`, `spawn_with`, `Door::in_dir`, urdr's `Writer::spawn`, `Store::spawn…`, `open_owned`, or a helper of the file that opens and does not end; an end is a call of `end`, `shutdown`, `close` or an `end_…` function or method, or of a helper of the file that ends. Enforced in every crate, marked `state` or not. A lease refuses a second open and a drop on a runtime frees the lease later, so a restart is an end, then an open (the hub ends its own stores with its tree) |
+| `no-raw-connection` | a struct field, a `static` or a typed `let` that holds a `Connection` (rusqlite's or urdr's, by path, `use` or inside another type such as `Mutex<Connection>`) outside the owner's crate: a store's connection is held only by urdr (its store thread and read lane); a `&Connection` lent for one call is not held. An untyped `let` is not read |
+| `no-pragma` | SQL text that starts with `pragma` (any case), in a string or a `format!`, outside the owner's crate: urdr sets a store's pragmas when it opens the store, and answers what a pragma reads through its API |
+| `no-sqlite-dep` | a crate other than the owner that depends on `rusqlite` (normal, build or dev), at its manifest's line |
+| `no-test-support-in-deps` | in every crate, marked `state` or not: a normal or build dependency that turns a test feature (`test-support`, `test-hooks`) on, and a `[features]` entry that is no test feature yet names `<dep>/<test feature>`, at its manifest line. Only dev-dependencies turn test code on; a crate that is only ever a dev-dependency (raun) is test code as a whole and is skipped |
 
 ## One checkpoint policy
 
@@ -103,6 +129,21 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
   The settings are `store.work-db-group-limit` (256, work.db's writer reads it at hub start) and `store.group-limit`
   (64, for the stores that move onto the store thread in steps 6c and 6d; no store reads it yet), each 1 to 4096,
   user files only.
+- **A group that changed nothing is rolled back.** SQLite writes the log also for a `COMMIT` after a savepoint that was
+  rolled back (two frames, 8 KB, for an empty write of work.db), and that write wakes who watches the file's folder. So a
+  write's closure can say that it changed nothing (`Turn::unchanged`, inside urdr only: the graph writer says it for an
+  empty write without a `req`, for a repeat that replays a stored answer and for a refused write). One that says nothing
+  counts as a change, because SQLite counts no row for a table or a pragma. When no write of a group changed the file
+  (each said so, or failed in its own savepoint), the group ends in `ROLLBACK`: the acks, the reads after commit, the hook
+  and the answers come in the same order, and `batches` does not count it. One real write in the group commits it.
+- **Whether work.db has a new version** (`WriterHandle::moved`). The hub watches the folder of work.db, but the folder's
+  word says only that bytes were written: a checkpoint raises it too. So the watch asks the store, and wakes the readers
+  of the graph only for a version that no look has seen. The look compares SQLite's `data_version` (the commits of other
+  connections), the store's own count of commits (many of the hub's writes tell nobody) and the count of opens (another
+  file at the path). It runs as a group that changes nothing, thus with the file's write lock: the bytes of another
+  process's commit are in the log, and the folder's word is out, a moment before the commit can be read, and no other
+  word follows. A look with no lock could miss that commit; this one waits for the lock, and asks again when the wait
+  ends with "busy".
 - **A failure is data** (`Writes.on_fail`). `EndStore`: a failed write rolls the whole group back, no write of the group
   is acked, and the store ends (`Ended(Failed)`). `Isolate`: each write runs in its own savepoint, a failed write rolls
   back to it and answers its own error, and the others commit.
@@ -112,9 +153,12 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
   group ends the store, and the owner then reads the acks and the state.
 - **A read after a write, with no answer** (`Handle::after_commit_post(seq, f)`). `f` runs on the store thread after the
   group that holds write `seq` has committed, so it sees that write and every one before it, and sends its result where
-  it wants. A full queue refuses it (`Error::Full`); it never waits.
+  it wants. A full queue refuses it (`Error::Full`); it never waits. When the store ended before the write committed,
+  `f` is dropped unrun (its sender ends), whether it came before the end or after it. `Handle::after_commit` answers
+  `Error::Ended` then.
 - **One publish hook** (`Writes.publish`). After `COMMIT` and before the answers, the thread calls it once with the
-  group's committed writes (`Done`) and the group's time. A rolled-back write is in no `Done`.
+  group's writes that did not fail (`Done`) and the time of the `COMMIT` (none: the group changed nothing and was rolled
+  back). A failed write is in no `Done`.
 - **Bounded post.** The queue holds `256` requests. `post` and `enqueue` never wait for room: a full queue refuses them
   (`Error::Full`) and counts them (`dropped_posts`).
 - **One writer of a file.** A writable open takes the file's lease, `<file>.writer` (an `flock`; the file holds the
@@ -125,8 +169,9 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
   "end, then open". A drop is an end too when it is the last of the store and its handles: it joins the thread there,
   so the lease is free when the drop returns; only on a runtime's thread or on one of the store's own threads (where
   it must not block, or would wait for itself) does it report once and ask, and then the lease goes when the thread
-  ends. `urdr::wait_lease_free` waits for a holder of another process (the kernel's lock wakes the wait,
-  with no timer). The lock file stays on disk. The store's thread is named `urdr:<file name>`.
+  ends. The release is an unlock before the close, so a child process that still has a copy of the descriptor (from its
+  start to its `exec`) does not keep the lease. `urdr::wait_lease_free` waits for a holder of another process (the
+  kernel's lock wakes the wait, with no timer). The lock file stays on disk. The store's thread is named `urdr:<file name>`.
 - **The owner's opening rule** (`Writes.open`). Without one the store opens through `urdr::schema`. With one, the rule
   runs on the store thread with the connection and answers `Ready`, `NotReady(text)` (the rule runs again at the next
   group; writes answer `Error::NotReady`) or `Failed` (the store ends). A store with a rule whose file cannot be made
@@ -136,11 +181,14 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
 - **A replaced file.** Once for each group the thread compares the file at the path with the one it holds. If the file
   changed, every connection of the old file closes (a file renamed under open connections is undefined for SQLite;
   their last close leaves the new file's `-wal` and `-shm` alone, as SQLite skips it for a moved file), the thread
-  opens the new file, and only then the group answers `Error::Replaced`.
+  opens the new file, and only then the group answers `Error::Replaced`. An `EndStore` store opens no other file, because
+  its owner's memory is ahead of any file but its own: the group answers `Error::Ended`, and the store ends
+  (`Ended(FileChanged)`, with the path and whether the file was moved or replaced). It writes nothing to the file at the
+  path or to its `-wal` and `-shm`. Only a group looks: a move that no write follows is not seen.
 - **A truncate checkpoint** (`checkpoint_truncate`) runs on the sync thread; the report says whether the log is empty.
 
 The store's state is one enum, `StoreState` (`urdr/src/state.rs`): `Opening`, `NotReady(Missing | Replaced |
-Refused)`, `Ready`, `Stuck`, `Ended(Closed | Failed | Panicked | StuckClose)`. Its one writer is `Track::transition`,
+Refused)`, `Ready`, `Stuck`, `Ended(Closed | Failed | FileChanged | Panicked | StuckClose)`. Its one writer is `Track::transition`,
 which the store thread calls; `Store::close`, `Store::join` and `Store::shutdown` call it only for `Stuck`, `Panicked`
 and `StuckClose`. A panic of the store thread writes `Ended(Panicked)` as the thread unwinds, and wakes the owner
 (`on_acks`), so the state is right at once and no later close has to find it out. `Store::close` and `Store::join` take
@@ -190,6 +238,12 @@ A copy of a store is urdr's: `urdr::schema` makes the checked copy before a chan
 `urdr::graph::backup` makes the nightly copy of `work.db` and the copy a records import makes
 (`<hub>/records-backup/<date>/work.db`): `VACUUM INTO` through `<file>.tmp`, an integrity check of the copy, then the
 rename (the folder 0700, the copy 0600). No other code copies a store.
+
+The user's own commands, `store reset` and `store restore`, keep the file they replace with `urdr::schema::keep`: the bytes
+of the file, its `-wal` and its `-shm`, under the next free number at `backup/replaced/<path>.<N>`. It is not a `VACUUM INTO`:
+a file that cannot be read must be kept too, and a `-wal` that belongs to another file would be read into the copy. The
+check runs on the copy and only says whether it passes. The rotation of the `pre-<commit>` sets never removes these copies,
+and `update --back` never takes one for its own.
 
 ## Layers
 

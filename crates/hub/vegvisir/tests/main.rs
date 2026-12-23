@@ -14,6 +14,7 @@ mod show;
 mod target;
 mod tasks;
 mod trail;
+mod wire;
 
 /// The test files that are binaries of their own (Cargo.toml says why).
 const APART: &[&str] = &["timing"];

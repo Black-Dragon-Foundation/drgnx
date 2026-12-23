@@ -348,6 +348,8 @@ struct Live {
 /// A live outside bridge the hub follows: where it works, and what it is served (as plain data, announced on the channel
 /// when the debugger's tools come).
 struct OutsideLive {
+    /// The bridge's identity (`ext:KIND:PID-HASH`), for its binding read again ([`Sessions::outside_refresh`]).
+    id: Option<String>,
     home: Option<PathBuf>,
     /// A bound `full` bridge without the debugger's tools: they come when its project begins to debug.
     awaits_debug: bool,
@@ -1804,11 +1806,62 @@ impl Sessions {
     /// the plan and record tools of its tier, the debugger's only where DEBUG (its folder's project has something to
     /// debug, the hub sessions' rule; the user, 2026-12-05: option (c)); an unbound one has the core tools. The hub
     /// reads the binding again at each call of a tool that writes.
-    fn outside_caller(who: &Identity, tier: ToolTier, debug: bool) -> Caller {
+    fn outside_caller(who: &Identity, tier: ToolTier, debug: bool, manager: bool) -> Caller {
         if who.outside_role().is_none() {
             Caller::unbound()
         } else {
-            Caller::bound(tier, debug)
+            Caller::bound(tier, debug).with_manager(manager)
+        }
+    }
+
+    /// Whether the bridge WHO is served the manager's nine tools at its attach: bound as a manager, with the setting
+    /// `agents.outside-manager` on. A role or setting that moves later is [`Sessions::outside_refresh`]'s.
+    fn outside_manager_at_attach(&self, who: &Identity) -> bool {
+        who.outside_role() == Some(norn::matrix::Role::Manager)
+            && self
+                .front
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .is_some_and(|f| f.settings.outside_manager())
+    }
+
+    /// A binding or the setting `agents.outside-manager` changed: each live bridge's list is made again from the binding
+    /// now, and a bridge whose list moved is told (`tools/list_changed`, through its watch channel). Not awaited.
+    pub fn outside_refresh(&self) {
+        let Some(front) = self.front.get().and_then(std::sync::Weak::upgrade) else {
+            return;
+        };
+        let f = front.clone();
+        self.serve("outside-refresh", async move {
+            f.mcp.outside_refresh_now().await;
+        });
+    }
+
+    /// [`Sessions::outside_refresh`], done.
+    pub(crate) async fn outside_refresh_now(&self) {
+        let Some(front) = self.front.get().and_then(std::sync::Weak::upgrade) else {
+            return;
+        };
+        let live: Vec<(u64, String)> = saman::lock(&self.outside_live)
+            .iter()
+            .filter_map(|(n, l)| l.id.clone().map(|id| (*n, id)))
+            .collect();
+        let on = front.settings.outside_manager();
+        for (n, id) in live {
+            let manager = on
+                && matches!(
+                    stjorn::outside::actor_for(&*front, &id).await,
+                    Ok((_, norn::matrix::Role::Manager))
+                );
+            if let Some(l) = saman::lock(&self.outside_live).get(&n) {
+                l.caller.send_if_modified(|c| {
+                    let moved = c.kind == verk::surface::Kind::Bound && c.manager != manager;
+                    if moved {
+                        c.manager = manager;
+                    }
+                    moved
+                });
+            }
         }
     }
 
@@ -1826,7 +1879,7 @@ impl Sessions {
             && who
                 .home()
                 .is_some_and(|home| debug_wanted_at(b, front.as_deref(), home));
-        Self::outside_caller(who, tier, debug)
+        Self::outside_caller(who, tier, debug, self.outside_manager_at_attach(who))
     }
 
     /// A live outside bridge's seat: what WHO is served at TIER now, as a channel the hub changes when its project
@@ -1840,11 +1893,13 @@ impl Sessions {
             && who.outside_role().is_some()
             && self.debug_wanted(who.home().and_then(Path::to_str)).await;
         let awaits_debug = who.outside_role().is_some() && tier == ToolTier::Full && !debug;
-        let (tx, rx) = tokio::sync::watch::channel(Self::outside_caller(who, tier, debug));
+        let manager = self.outside_manager_at_attach(who);
+        let (tx, rx) = tokio::sync::watch::channel(Self::outside_caller(who, tier, debug, manager));
         let n = self.outside_next.fetch_add(1, Ordering::Relaxed);
         saman::lock(&self.outside_live).insert(
             n,
             OutsideLive {
+                id: who.id().map(str::to_owned),
                 home: who.home().map(Path::to_path_buf),
                 awaits_debug,
                 caller: tx,

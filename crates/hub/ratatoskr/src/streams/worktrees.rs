@@ -98,7 +98,8 @@ pub(super) fn check_inner(
     }
     let mut out = Vec::new();
     for rel in changed {
-        if !plain(rel) {
+        // the hub's own write under way is no write of the agent: its rename needs the file
+        if !plain(rel) || einherjar::pair::disk::is_temporary(rel) {
             continue;
         }
         let abs = dir.join(rel);

@@ -363,6 +363,29 @@ fn a_new_thread_has_the_membership_of_the_thread_that_cloned_it() {
     assert_eq!(tr.route(c), None, "cloned by a thread that is in none");
 }
 
+// [D] pure: a call that makes a task and goes away before its answer (a signal) made none, so its note is taken back. Left
+// there, the next new thread of the process takes it for its creator's: a thread that `p` (in none) made would be a member
+// of `q`'s subscription. An earlier call's note stays.
+#[test]
+fn an_aborted_fork_leaves_no_note_for_the_next_new_thread() {
+    let (mut tr, p, q, sub) = two_threads();
+    let forks = |tr: &mut Tree, task: TaskId| tr.apply(Input::Notified { task, forks: true });
+    forks(&mut tr, q);
+    tr.apply(Input::ForkAborted { task: q });
+    forks(&mut tr, p);
+    let c = thread(12, 10);
+    born(&mut tr, c, Some(p));
+    assert_eq!(tr.route(c), None, "made by a thread that is in none");
+    // the call that was answered keeps its note when the next one aborts
+    forks(&mut tr, q);
+    forks(&mut tr, q);
+    tr.apply(Input::ForkAborted { task: q });
+    assert_eq!(tr.fork_notes(q.tid), 1);
+    let d = thread(13, 10);
+    born(&mut tr, d, Some(p));
+    assert_eq!(tr.route(d), Some(sub), "made by the member");
+}
+
 // [D] pure (N9, threads, the ambiguous case): two threads of one process clone at the same time, one is a member and
 // one is not: nobody can tell which child is whose, so each child is a member (the wider record is the safe side: the
 // stream of a subscription never lacks a call of its own tasks; an extra call only widens it)

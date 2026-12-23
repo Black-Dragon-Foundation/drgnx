@@ -893,6 +893,17 @@ impl Core {
         }
     }
 
+    /// Late attempt ATTEMPT of JOB is of no more use to the hub, and no word of its end will come: it is lost, and JOB is
+    /// forgotten with its last open one. The hub's next list to its runner does not name it.
+    pub fn drop_late(&mut self, job: &str, attempt: u32) {
+        if let Some(a) = self.attempts.get_mut(&(job.to_string(), attempt))
+            && a.state == AttemptState::Requeued
+        {
+            a.state = AttemptState::Lost;
+        }
+        self.forget(job);
+    }
+
     /// Every attempt, by job and number.
     pub fn attempts(&self) -> impl Iterator<Item = (&(String, u32), &Attempt)> {
         self.attempts.iter()
@@ -955,6 +966,14 @@ impl Rows {
                 pass: !matches!(r.verdict.as_str(), "fail" | "crash"),
             })
             .collect()
+    }
+
+    /// The latest attempt that gave a row that counts, and its machine; none with no rows.
+    pub fn latest(&self) -> Option<(u32, String)> {
+        self.union()
+            .into_values()
+            .map(|r| (r.attempt, r.machine))
+            .max_by_key(|(attempt, _)| *attempt)
     }
 
     /// Whether an attempt before ATTEMPT gave a row.

@@ -87,7 +87,17 @@ pub enum TurnEvent {
     /// Turn TURN's prompt line is on its way to the agent: a `session/cancel` sent from now on reaches it after the
     /// prompt.  A cancel decided between `Sending` and this waited for it.
     Written { turn: u64 },
+    /// The provider cleared old tool results out of the session's context (the gateway saw an applied clear): one more
+    /// clear cycle begins.
+    Cleared,
+    /// The gateway saw a request of the session carry TOKENS of input, when the clearing trigger is TRIGGER tokens (0:
+    /// clearing is off).  At 80 % of the trigger the session is told once for the clear cycle to write down what it
+    /// learned ([`CLEAR_STEER`]).
+    ContextInput { tokens: u64, trigger: u32 },
 }
+
+/// What a session is told, once for each clear cycle, when its context nears the clearing trigger.
+pub const CLEAR_STEER: &str = "Context clears soon: write what you learned with `memory op=write`.";
 
 /// Why the agent's process ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,6 +214,11 @@ pub struct TurnCore {
     held: Vec<(u64, Option<i64>)>,
     /// The conversation is being swapped: nothing starts.
     detached: bool,
+    /// The clears the provider applied to this session's context: the clear cycle's number.  This core is the one owner
+    /// of the count; the gateway only reports ([`TurnEvent::Cleared`]).
+    clears: u64,
+    /// The clear cycle whose steer ([`CLEAR_STEER`]) was queued: at most one for each cycle.
+    steered: Option<u64>,
 }
 
 impl Default for TurnCore {
@@ -222,6 +237,8 @@ impl Default for TurnCore {
             ending: false,
             held: Vec::new(),
             detached: false,
+            clears: 0,
+            steered: None,
         }
     }
 }
@@ -524,6 +541,23 @@ impl TurnCore {
                     }
                 }
                 vec![E::Persist, E::Announce]
+            }
+            TurnEvent::Cleared => {
+                self.clears += 1;
+                vec![]
+            }
+            TurnEvent::ContextInput { tokens, trigger } => {
+                // 80 % of the trigger, once for each clear cycle; a trigger of 0 is clearing off
+                if trigger == 0
+                    || tokens.saturating_mul(10) < u64::from(trigger) * 8
+                    || self.steered == Some(self.clears)
+                {
+                    return vec![];
+                }
+                self.steered = Some(self.clears);
+                self.step(TurnEvent::QueueEdited(QueueEdit::SteerIn(
+                    CLEAR_STEER.to_owned(),
+                )))
             }
             TurnEvent::Exited => {
                 self.status = SessionStatus::Exited;

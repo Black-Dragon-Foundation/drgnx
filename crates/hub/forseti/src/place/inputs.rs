@@ -272,6 +272,7 @@ mod tests {
             feature: "build-net".into(),
             machines: vec![m.into()],
             command: "ratatoskr jobs allow p build-net".into(),
+            lost: None,
         })
     }
 

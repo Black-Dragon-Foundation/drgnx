@@ -1,0 +1,13 @@
+{"scenario": "runners/a-starting-runner-says-its-steps-before-its-hello-ok", "requires": ["v1", "test-hooks"], "doc": "[B] A runner whose `serve` starts says each step in a `starting` frame before its `hello-ok` (protocol 26): it waits for the `serve` before it, or reads its disk register. The hub takes the frames as no `hello-ok` and as no fault of the link: the `hello-ok` that follows on the same link is answered with `named`. One that comes after the `hello-ok` changes nothing: a second `hello-ok` is answered with `named` too, which may name the runner's health check by then."}
+{"do": "root"}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 32768, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "version": "$capture:proto", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "starting", "step": "waits for the old serve (process 12, ending)"}}
+{"do": "send", "conn": "r1", "json": {"t": "starting", "step": "the running attempts"}}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": [], "ceiling_mib": 26112}}
+{"do": "expect", "conn": "r1", "json": {"t": "named", "attempts": []}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "starting", "step": "the running attempts"}}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": [], "ceiling_mib": 26112}}
+{"do": "expect", "conn": "r1", "json": {"t": "named"}, "within_ms": 10000}

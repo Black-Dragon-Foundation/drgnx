@@ -2,19 +2,19 @@
 {"do": "root"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
-{"do": "send", "conn": "c", "json": {"id": 1, "method": "runners/switch", "params": {"battery_ok": true, "heavy_for_min": 90}}}
-{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"battery_ok": true, "heavy_until": "$number"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "runners/switch", "params": {"battery_ok": false, "heavy_for_min": 90}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"battery_ok": false, "heavy_until": "$number"}}, "within_ms": 10000}
 {"do": "kill", "hub": "h", "signal": "TERM"}
 {"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
 {"do": "start", "hub": "h2", "same_root_as": "h"}
 {"do": "connect", "conn": "c2", "hub": "h2"}
 {"do": "send", "conn": "c2", "json": {"id": 1, "method": "runners/switch", "params": {}}}
-{"do": "expect", "conn": "c2", "json": {"id": 1, "result": {"battery_ok": true, "heavy_until": "$number"}}, "within_ms": 10000}
-{"do": "send", "conn": "c2", "json": {"id": 2, "method": "runners/switch", "params": {"heavy_for_min": 0, "battery_ok": false}}}
-{"do": "expect", "conn": "c2", "json": {"id": 2, "result": {"battery_ok": false, "heavy_until": "$absent"}}, "within_ms": 10000}
+{"do": "expect", "conn": "c2", "json": {"id": 1, "result": {"battery_ok": false, "heavy_until": "$number"}}, "within_ms": 10000}
+{"do": "send", "conn": "c2", "json": {"id": 2, "method": "runners/switch", "params": {"heavy_for_min": 0, "battery_ok": true}}}
+{"do": "expect", "conn": "c2", "json": {"id": 2, "result": {"battery_ok": true, "heavy_until": "$absent"}}, "within_ms": 10000}
 {"do": "kill", "hub": "h2", "signal": "TERM"}
 {"do": "expect_exit", "hub": "h2", "code": 0, "within_ms": 15000}
 {"do": "start", "hub": "h3", "same_root_as": "h"}
 {"do": "connect", "conn": "c3", "hub": "h3"}
 {"do": "send", "conn": "c3", "json": {"id": 1, "method": "runners/switch", "params": {}}}
-{"do": "expect", "conn": "c3", "json": {"id": 1, "result": {"battery_ok": false, "heavy_until": "$absent"}}, "within_ms": 10000}
+{"do": "expect", "conn": "c3", "json": {"id": 1, "result": {"battery_ok": true, "heavy_until": "$absent"}}, "within_ms": 10000}

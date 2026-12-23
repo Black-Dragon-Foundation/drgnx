@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use super::Variant;
 use super::state::{CopyState, Effect, Event, absent, transition};
 use crate::runners::job::Store;
-use crate::runners::job::store::{db, decode, encode, row_op};
+use crate::runners::job::rows::{BadRow, Row, Rows, read};
+use crate::runners::job::store::{bad_row, db, decode, encode, row_op};
 
 /// One artifact: what it is, the anchor digest of its first passed build, its size and cost, its strictest trust, the
 /// user's pins and when a job last used it.
@@ -263,57 +264,37 @@ pub fn used(
 }
 
 const ROW: &str = "select project, key, variant, kind, use, digest, bytes, cost_s, trust, pins, last_used \
-                   from artifact";
+                   from artifact order by project, key, variant";
 
-/// One `artifact` row's columns as SQLite gives them, in [`ROW`]'s order.
-type Raw = (
-    String,
-    String,
-    String,
-    String,
-    String,
-    Option<String>,
-    i64,
-    f64,
-    String,
-    String,
-    i64,
-);
+/// The user's own pin, one of an artifact's [`ArtifactRow::pins`].
+pub const USER_PIN: &str = "user";
 
-/// The columns of row R of a [`ROW`] query.
-macro_rules! raw {
-    ($r:expr) => {
-        Ok::<Raw, urdr::SqliteError>((
-            $r.get(0)?,
-            $r.get(1)?,
-            $r.get(2)?,
-            $r.get(3)?,
-            $r.get(4)?,
-            $r.get(5)?,
-            $r.get(6)?,
-            $r.get(7)?,
-            $r.get(8)?,
-            $r.get(9)?,
-            $r.get(10)?,
-        ))
-    };
+/// The variant in column I of R.
+fn variant_at(r: &Row<'_>, i: usize) -> villa::Result<Variant> {
+    let word: String = r.col(i)?;
+    Variant::parse(&word).ok_or_else(|| bad_row(format!("no variant is called {word:?}")))
 }
 
-fn row_of(r: Raw) -> villa::Result<ArtifactRow> {
-    let (project, key, variant, kind, use_, digest, bytes, cost_s, trust, pins, last_used) = r;
+/// The artifact in row R of a [`ROW`] query, each column read alone: without its name, its variant or its kind it is no
+/// artifact; pins that cannot be read keep it (the user can take the pin away), and a trust that cannot be read is the
+/// strictest one.
+fn row_of(r: &Row<'_>) -> villa::Result<ArtifactRow> {
+    let trust = r
+        .col::<String>(8)
+        .and_then(|w| serde_json::from_value(serde_json::Value::String(w)).map_err(bad_row));
+    let pins = r.col::<String>(9).and_then(|p| decode(&p));
     Ok(ArtifactRow {
-        project,
-        key,
-        variant: Variant::parse(&variant)
-            .ok_or_else(|| db(format!("an artifact's variant is {variant:?}")))?,
-        kind,
-        use_,
-        digest,
-        bytes: bytes.max(0) as u64,
-        cost_s,
-        trust: serde_json::from_value(serde_json::Value::String(trust)).map_err(db)?,
-        pins: decode(&pins)?,
-        last_used: last_used.max(0) as u64,
+        project: r.col(0)?,
+        key: r.col(1)?,
+        variant: variant_at(r, 2)?,
+        kind: r.col(3)?,
+        use_: r.col(4)?,
+        digest: r.or(r.col(5), None)?,
+        bytes: r.or(r.col::<i64>(6), 0)?.max(0) as u64,
+        cost_s: r.or(r.col(7), 0.0)?,
+        trust: r.or(trust, JobTrust::PrivateKeys)?,
+        pins: r.or(pins, BTreeSet::from([USER_PIN.to_string()]))?,
+        last_used: r.or(r.col::<i64>(10), 0)?.max(0) as u64,
     })
 }
 
@@ -345,44 +326,38 @@ impl ArtState {
         );
     }
 
-    /// Every artifact row and copy of the file on C.
-    pub(in crate::runners) fn load(c: &urdr::Connection) -> villa::Result<ArtState> {
+    /// Every artifact row and copy of the file on C; the rows that cannot be read go to BAD.
+    pub(in crate::runners) fn load(
+        c: &urdr::Connection,
+        bad: &mut Vec<BadRow>,
+    ) -> villa::Result<ArtState> {
         let mut out = ArtState::default();
-        let mut st = c
-            .prepare(&format!("{ROW} order by project, key, variant"))
-            .map_err(db)?;
-        for r in st.query_map([], |r| raw!(r)).map_err(db)? {
-            out.put(row_of(r.map_err(db)?)?);
+        let q = Rows {
+            table: "artifact",
+            keys: 3,
+            sql: ROW,
+            then: "what can be read of it is used, with the strictest trust and the user's pin for the ones that cannot",
+        };
+        for r in read(c, &q, &[], bad, row_of)? {
+            out.put(r);
         }
-        let mut st = c
-            .prepare("select project, key, variant, machine, body from artifact_copy")
-            .map_err(db)?;
-        let raw = st
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                ))
-            })
-            .map_err(db)?;
-        for r in raw {
-            let (project, key, variant, machine, body) = r.map_err(db)?;
-            let Some(variant) = Variant::parse(&variant) else {
-                continue;
+        let q = Rows {
+            table: "artifact_copy",
+            keys: 4,
+            sql: "select project, key, variant, machine, body from artifact_copy",
+            then: "the copy is not known until its runner lists what it has",
+        };
+        out.copies = read(c, &q, &[], bad, |r| {
+            let k = CopyId {
+                project: r.col(0)?,
+                key: r.col(1)?,
+                variant: variant_at(r, 2)?,
+                machine: r.col(3)?,
             };
-            out.copies.insert(
-                CopyId {
-                    project,
-                    key,
-                    variant,
-                    machine,
-                },
-                decode(&body)?,
-            );
-        }
+            Ok((k, decode(&r.col::<String>(4)?)?))
+        })?
+        .into_iter()
+        .collect();
         Ok(out)
     }
 }

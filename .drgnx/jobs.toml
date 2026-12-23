@@ -57,6 +57,8 @@ toolchain = "ci-rust"
 key-toolchain = false
 pins = [".gitlinks"]
 hosts = ["github.com:443"]
+# git's own lines say when the network failed the fetch (`infra: network`, never a final red)
+preset = "git"
 steps = [["sh", "-c", '''
 set -eu
 while read -r path url commit; do
@@ -82,6 +84,30 @@ pins = ["deny.toml"]
 hosts = ["github.com:443"]
 refresh = "24h"
 pinned = "none"
+# the lines of git, and of cargo's own client, that say the network failed the clone (`infra: network`, never a final red).
+# The job's proxy answers 502 when a listed host does not resolve or connect, and 403 when a host is not listed: that is a
+# fault of this file, so no list of this file names it
+net-errors = [
+  "CONNECT tunnel failed, response 502",
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "Failed to connect to",
+  "The remote end hung up unexpectedly",
+  "early EOF",
+  "gnutls_handshake() failed",
+  "SSL_ERROR_SYSCALL",
+  "RPC failed",
+  "dns error",
+  "failed to lookup address",
+  "tcp connect error",
+  "operation timed out",
+]
 steps = [["sh", "-c", 'set -eu; mkdir -p "$0/stub/src"; printf "[package]\nname = \"stub\"\nversion = \"0.0.0\"\nedition = \"2021\"\n" > "$0/stub/Cargo.toml"; : > "$0/stub/src/lib.rs"; CARGO_HOME="$0/cargo" cargo deny --manifest-path "$0/stub/Cargo.toml" --config deny.toml fetch db; mv "$0/cargo/advisory-dbs" "$0/advisory-dbs"; rm -r "$0/cargo" "$0/stub"', "{out}"]]
 
 # The pack-built grammars and the pinned models the tests read: made once per set of pins, then used read-only. The grammars
@@ -117,6 +143,20 @@ toolchain = "ci-rust"
 key-toolchain = false
 pins = ["crates/hub/ghostty-vt-sys/pin.toml", "crates/hub/ghostty-vt-sys/fetch.sh"]
 hosts = ["release.files.ghostty.org:443"]
+# curl's lines
+net-errors = [
+  "CONNECT tunnel failed, response 502",
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "Failed to connect to",
+  "SSL_ERROR_SYSCALL",
+]
 steps = [["bash", "crates/hub/ghostty-vt-sys/fetch.sh", "{out}"]]
 
 # The hub's own agent tools (docs/develop/agent-tools.md): codex-acp with its locked packages, and DeepSeek Harness at the
@@ -130,6 +170,28 @@ toolchain = "ci-rust"
 key-toolchain = false
 pins = ["etc/agents/tools/fetch.sh", "etc/agents/tools/node.toml", "etc/agents/tools/codex-acp/package.json", "etc/agents/tools/codex-acp/package-lock.json"]
 hosts = ["nodejs.org:443", "registry.npmjs.org:443"]
+# curl's lines (Node) and npm's (the packages)
+net-errors = [
+  "CONNECT tunnel failed, response 502",
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "Failed to connect to",
+  "SSL_ERROR_SYSCALL",
+  "ETIMEDOUT",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "ENETUNREACH",
+  "socket hang up",
+  "network timeout",
+]
 steps = [["bash", "etc/agents/tools/fetch.sh", "codex-acp", "{out}"]]
 
 [[artifact]]
@@ -140,6 +202,32 @@ toolchain = "ci-rust"
 key-toolchain = false
 pins = ["etc/agents/tools/fetch.sh", "etc/agents/tools/node.toml", "etc/agents/tools/dsh/pin.toml"]
 hosts = ["nodejs.org:443", "github.com:443", "registry.npmjs.org:443"]
+# curl's lines (Node), git's (the fork) and npm's (the packages)
+net-errors = [
+  "CONNECT tunnel failed, response 502",
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "Failed to connect to",
+  "The remote end hung up unexpectedly",
+  "early EOF",
+  "gnutls_handshake() failed",
+  "SSL_ERROR_SYSCALL",
+  "RPC failed",
+  "ETIMEDOUT",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "ENETUNREACH",
+  "socket hang up",
+  "network timeout",
+]
 steps = [["bash", "etc/agents/tools/fetch.sh", "dsh-src", "{out}"]]
 
 [[artifact]]
@@ -178,7 +266,7 @@ toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
 deps = true
-units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines" }
+units = { command = ["bash", "-c", 'set -o pipefail; cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines" }
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
@@ -204,7 +292,7 @@ toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
 deps = true
-units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines" }
+units = { command = ["bash", "-c", 'set -o pipefail; cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines" }
 split = "units"
 split-select = "all"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
@@ -272,7 +360,7 @@ toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
 deps = true
-units = { command = ["bash", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines", dialect = "args:--filterset=package(={name})", name = "the suite name before ::" }
+units = { command = ["bash", "-c", 'set -o pipefail; cargo metadata --no-deps --format-version 1 | jq -r ".workspace_root as \$w | .packages[] | \"\(.name) \(.manifest_path | ltrimstr(\$w + \"/\") | rtrimstr(\"/Cargo.toml\")) \([.dependencies[] | select(.path) | .name] | join(\" \"))\""'], reader = "lines", dialect = "args:--filterset=package(={name})" }
 split = "units"
 # recorded keys (docs/guide/job-packs.md) stay off here until two blockers are gone: (1) a loss of a task that maps to no
 # unit stops every unit of the stage from recording (the stage-wide loss rule; it waits for the user's design decision),
@@ -294,6 +382,8 @@ uses = [
   { artifact = "test-models", use = "ro" },
   { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
+# a red run records the units that passed: `nextest.sh` runs every test after a failure (`--no-fail-fast`)
+keep-going = true
 # the program is a script (test/jobs/nextest.sh): the build step makes an archive with the cargo flags before `--` (they
 # stay in the stage's words: a scratch follower has the flags of its producer), the run step runs it; `{rows}` reaches
 # the run step only
@@ -429,7 +519,8 @@ preset = "cargo"
 deps = true
 lane = "timing"
 # (a job's own variable never starts with DRGNX_, so the script exports the island's name from its argument)
-run = ["sh", "-c", 'export DRGNX_PERF_ISLAND="$0"; exec "$@"', "{island}", "cargo", "xtask", "measure", "records_org_scale"]
+# the job's tree is read-only, so the report goes under target/; its numbers are in the stage's log too
+run = ["sh", "-c", 'export DRGNX_PERF_ISLAND="$0"; exec "$@"', "{island}", "cargo", "xtask", "measure", "records_org_scale", "--out", "target/records_org_scale.report.json"]
 parser = "exit"
 caches = ["sccache"]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
@@ -471,6 +562,10 @@ preset = "cargo"
 deps = true
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 parser = '''regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)'''
+# temporary, in all three shards: a hub before c60 gives a stage with its own parser the report of its preset too, and calls
+# a run red that must show rows and did not write it; with 0 it does not look. `conformance.sh` refuses a whole run with no
+# row meanwhile. Take it out one install after c60.
+expect = { min-ran = 0 }
 needs = ["build"]
 run = ["bash", "test/jobs/conformance.sh", "{art:hub-grammars}", "{art:test-models}", "-j", "{jobs}", "--locked", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "{rows}"]
 # the `{rows}` item is where a selection (`conformance=GLOB`) goes; a whole run has none, which `select` says
@@ -501,6 +596,7 @@ preset = "cargo"
 deps = true
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 parser = '''regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)'''
+expect = { min-ran = 0 }
 needs = ["build"]
 run = ["bash", "test/jobs/conformance.sh", "{art:hub-grammars}", "{art:test-models}", "-j", "{jobs}", "--locked", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "{rows}"]
 select = "args:--only={name}"
@@ -525,6 +621,7 @@ preset = "cargo"
 deps = true
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 parser = '''regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)'''
+expect = { min-ran = 0 }
 needs = ["build"]
 run = ["bash", "test/jobs/conformance.sh", "{art:hub-grammars}", "{art:test-models}", "-j", "{jobs}", "--locked", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "{rows}"]
 select = "args:--only={name}"
@@ -619,6 +716,17 @@ key-toolchain = false
 pins = ["test/runners/images.pin", "test/runners/fleet-base.sh"]
 # the registry sends each blob from its CDN host (a redirect): both are reached
 hosts = ["registry.fedoraproject.org:443", "cdn.registry.fedoraproject.org:443"]
+# skopeo's lines (its HTTP client says the proxy's 502 by its words only)
+net-errors = [
+  "Bad Gateway",
+  "no such host",
+  "i/o timeout",
+  "TLS handshake timeout",
+  "connection reset by peer",
+  "connection refused",
+  "network is unreachable",
+  "connection timed out",
+]
 steps = [["bash", "test/runners/fleet-base.sh", "{out}"]]
 
 [[artifact]]
@@ -649,6 +757,111 @@ uses = [
   { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The fixture projects (test/fixtures/projects/*) on the fake fleet: the `fleet` stage and one more image, the tools of the
+# fixtures' languages. A stage of its own, so only its rows pay for that image. In no pipeline and not in `[gate]`.
+[[artifact]]
+name = "fixture-tools"
+kind = "image"
+dir = "test/runners/fixture-tools"
+path = "test/runners/fixture-tools/Containerfile"
+inputs = ["test/runners/fixture-tools/Containerfile"]
+
+[[stage]]
+name = "fleet-fixtures"
+toolchain = "ci-fleet"
+git = "ro"
+features = ["nested-containers"]
+tmp = "disk"
+run = ["env", "DRGNX_FLEET_FIXTURE_TOOLS={art:fixture-tools}", "JOBS={jobs}", "DRGNX_FLEET_DEPS={art:deps-cargo}", "bash", "test/runners/fleet-stage.sh", "{art:fleet-base}", "{art:fleet-runner-image}", "{rows}"]
+parser = "exit"
+select = "args:{name}"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+uses = [
+  { artifact = "fleet-base", use = "ro" },
+  { artifact = "fleet-runner-image", use = "ro" },
+  { artifact = "fixture-tools", use = "ro" },
+  { artifact = "deps-cargo", use = "cow" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
+]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The source of the last release, the commit of prev-release.pin, for the build that `fleet-update` updates from. An
+# artifact's build has no git history, so it comes from the public repository. git checks each object against the commit's
+# id. The whole command is here and not in a script: the network grant covers this entry, so also the address it names.
+[[artifact]]
+name = "prev-src"
+kind = "fetch"
+toolchain = "ci-rust"
+key-toolchain = false
+pins = ["test/runners/prev-release.pin"]
+hosts = ["github.com:443"]
+preset = "git"
+steps = [["sh", "-c", '''
+set -eu
+commit=$(grep -v "^#" test/runners/prev-release.pin)
+git init -q --bare "$0/git"
+git -C "$0/git" fetch -q --depth 1 https://github.com/Black-Dragon-Foundation/drgnx.git "$commit"
+mkdir "$0/src"
+git -C "$0/git" archive -o "$0/src.tar" "$commit"
+tar -x -f "$0/src.tar" -C "$0/src"
+rm -r "$0/git" "$0/src.tar"
+''', "{out}"]]
+
+# The two builds of `fleet-update`, as `ratatoskr update --from DIR` takes them (test/runners/fleet-bundle.sh): the last
+# release, once per pin, and this tree. An artifact cannot read the tree's commit, so this tree's build has a fixed id. The
+# last release's crates are this tree's `deps-cargo` while the two locks are equal; `--locked` offline fails when they are
+# not. This tree's build has the bundle of each architecture a release ships, the last release's only the fleet's own.
+[[artifact]]
+name = "bundle-prev"
+kind = "command"
+toolchain = "ci-rust"
+inputs = ["test/runners/prev-release.pin", "test/runners/fleet-bundle.sh"]
+uses = [
+  { artifact = "prev-src", use = "ro" },
+  { artifact = "deps-cargo", use = "cow" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
+]
+steps = [["sh", "-c", 'CARGO_BUILD_JOBS={jobs} exec bash test/runners/fleet-bundle.sh "$0/src" "$(grep -v "^#" test/runners/prev-release.pin)" x86_64 "$1" "$2"', "{art:prev-src}", "{build}", "{art:deps-cargo}"]]
+keep = { from = "install", paths = ["**"] }
+caches = ["sccache"]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+[[artifact]]
+name = "bundle-next"
+kind = "command"
+toolchain = "ci-rust"
+inputs = ["**"]
+key-ignore = ["docs/**", "*.md", "crates/*/*.md", "test/runners/**", ".drgnx/**"]
+uses = [
+  { artifact = "deps-cargo", use = "cow" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
+]
+steps = [["sh", "-c", 'CARGO_BUILD_JOBS={jobs} exec bash test/runners/fleet-bundle.sh . 00000000000000000000000000000000000f1ee7 x86_64,aarch64 "$0" "$1"', "{build}", "{art:deps-cargo}"]]
+keep = { from = "install", paths = ["**"] }
+caches = ["sccache"]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
+# The update from the last release to this tree on the fake fleet (test/runners/README.md, "The update on the fleet"): the
+# release gate's stage, not every gate's. Offline as `fleet` is, with the same feature and images. In no pipeline and not in
+# `[gate]`. `fleet-update=ROW` runs the path up to that row (fleet-update.sh names them).
+[[stage]]
+name = "fleet-update"
+toolchain = "ci-fleet"
+git = "ro"
+features = ["nested-containers"]
+tmp = "disk"
+run = ["bash", "test/runners/fleet-update.sh", "{art:fleet-base}", "{art:fleet-runner-image}", "{art:bundle-prev}", "{art:bundle-next}", "{rows}"]
+parser = "exit"
+select = "args:{name}"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+uses = [
+  { artifact = "fleet-base", use = "ro" },
+  { artifact = "fleet-runner-image", use = "ro" },
+  { artifact = "bundle-prev", use = "ro" },
+  { artifact = "bundle-next", use = "ro" },
+]
 
 # The row of a job without the feature (sleipnir's `nested_job` `plain::`): its bounding set is empty, no_new_privs is on
 # and a user namespace of many ids is refused. In no pipeline and not in `[gate]`, as `fleet`.
@@ -784,6 +997,18 @@ kind = "fetch"
 toolchain = "ci-rust"
 pins = [".github/ci/mise.toml", ".github/ci/mise.lock", ".github/ci/workflows-tools.sh"]
 hosts = ["github.com:443", "api.github.com:443", "objects.githubusercontent.com:443", "release-assets.githubusercontent.com:443"]
+# the lines of mise's HTTP client
+net-errors = [
+  "dns error",
+  "failed to lookup address",
+  "error sending request",
+  "error trying to connect",
+  "tcp connect error",
+  "operation timed out",
+  "connection reset",
+  "connection closed before message completed",
+  "tls handshake",
+]
 steps = [["bash", ".github/ci/workflows-tools.sh", "{out}"]]
 
 # The workflows check, as `drgnx-check.sh`'s `workflows` stage runs it (the fixtures' own test, then the real workflows). The

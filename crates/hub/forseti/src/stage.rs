@@ -18,6 +18,7 @@ use crate::cachekey::Feed;
 use crate::model::Role;
 use crate::passkey::{self, Extras, StageKey, TreeFile, UnitDef};
 use crate::recorded::Fact;
+use crate::unitkey::OutputCfg;
 
 /// What a stage's unit keys read besides its identity: the files its `inputs` and `key-ignore` pick, and the extras the
 /// project file adds.
@@ -57,13 +58,22 @@ pub struct StageId {
     /// old manifest.
     #[serde(default)]
     pub recorder_tables: String,
+    /// An output-keyed stage (unit keys): the facts it names and the specs of its views. `Some` makes the stage's
+    /// records output keys; its fixed part has no recorder fields. A stage is never traced and output-keyed.
+    #[serde(default)]
+    /// Boxed: the identity is held across awaits in the hub's futures, which have a size limit.
+    pub output: Option<Box<OutputCfg>>,
 }
 
 impl StageId {
     /// The fixed part of every manifest key of this stage for the machine facts FACTS (only the facts the stage names
-    /// count); none for a stage that is not traced.
+    /// count); none for a stage that is neither traced nor output-keyed. An output-keyed stage has no recorder fields.
     pub fn fixed_part(&self, facts: &BTreeMap<String, String>) -> Option<String> {
-        let named = self.recorded.as_ref()?;
+        let named = self
+            .recorded
+            .as_ref()
+            .or(self.output.as_ref().map(|o| &o.facts))?;
+        let traced = self.recorded.is_some();
         let all = facts;
         // only the named facts. A fact that the machine could not say gives no key at all: a key must never be the same
         // for a machine whose fact is unknown and for one whose fact is known (audit R6)
@@ -85,8 +95,12 @@ impl StageId {
             toolchain_key: &self.toolchain,
             artifact_keys: &artifact_keys,
             facts: &facts,
-            recorder: all.get("recorder").map_or("", String::as_str),
-            trace_tables: &self.recorder_tables,
+            recorder: if traced {
+                all.get("recorder").map_or("", String::as_str)
+            } else {
+                ""
+            },
+            trace_tables: if traced { &self.recorder_tables } else { "" },
         }))
     }
 
@@ -127,6 +141,34 @@ impl StageId {
             words.dedup();
             for w in words {
                 f.str(w);
+            }
+        }
+        // an output-keyed stage keeps output keys: its records never mix with a declared stage's
+        if let Some(o) = &self.output {
+            f.str("output");
+            let mut words: Vec<&str> = o.facts.iter().map(|x| x.word()).collect();
+            words.sort();
+            words.dedup();
+            for w in words {
+                f.str(w);
+            }
+            f.str("stage-files");
+            for s in &o.stage_files {
+                f.str(s);
+            }
+            f.str("extra-all");
+            for p in &o.extra_all {
+                f.str(&format!("{p:?}"));
+            }
+            for (unit, list) in &o.extra {
+                f.str(unit);
+                for p in list {
+                    f.str(&format!("{p:?}"));
+                }
+            }
+            f.str("git");
+            for u in &o.git {
+                f.str(u);
             }
         }
         hex(f)
@@ -173,8 +215,24 @@ impl StageId {
 
     /// The key of every unit of UNITS at the tree FILES (path, mode, git blob id). The unit `.` is the whole tree.
     pub fn unit_keys(&self, units: &[UnitDef], files: &[TreeFile]) -> BTreeMap<String, String> {
+        self.unit_keys_steps(units, files, &mut passkey::Steps::default())
+    }
+
+    /// [`StageId::unit_keys`], and the steps of its walk added to STEPS ([`passkey::Steps`]).
+    pub fn unit_keys_steps(
+        &self,
+        units: &[UnitDef],
+        files: &[TreeFile],
+        steps: &mut passkey::Steps,
+    ) -> BTreeMap<String, String> {
         let platform = self.platform();
-        passkey::unit_keys(&self.stage_key(&platform), units, files, &self.key.extras)
+        passkey::unit_keys_steps(
+            &self.stage_key(&platform),
+            units,
+            files,
+            &self.key.extras,
+            steps,
+        )
     }
 
     /// Whether the keys of this stage need its unit list: it lists units, and none of them is keyed by claims (a stage
@@ -186,11 +244,20 @@ impl StageId {
     /// The keys `jobs green` asks for: a stage with `key-paths` its one whole-tree key (the unit `.`), any other the
     /// keys of UNITS.
     pub fn gate_keys(&self, units: &[UnitDef], files: &[TreeFile]) -> BTreeMap<String, String> {
+        self.gate_keys_steps(units, files, &mut passkey::Steps::default())
+    }
+
+    /// [`StageId::gate_keys`], and the steps of its walk added to STEPS.
+    pub fn gate_keys_steps(
+        &self,
+        units: &[UnitDef],
+        files: &[TreeFile],
+        steps: &mut passkey::Steps,
+    ) -> BTreeMap<String, String> {
         if self.key.extras.key_paths.is_empty() {
-            let platform = self.platform();
-            passkey::unit_keys(&self.stage_key(&platform), units, files, &self.key.extras)
+            self.unit_keys_steps(units, files, steps)
         } else {
-            self.unit_key(passkey::PROJECT, &[], files)
+            self.unit_key_steps(passkey::PROJECT, &[], files, steps)
                 .map(|k| BTreeMap::from([(passkey::PROJECT.to_string(), k)]))
                 .unwrap_or_default()
         }
@@ -198,6 +265,17 @@ impl StageId {
 
     /// The key of UNIT among UNITS at FILES: the one function; the whole tree is `unit_key(".", …)`.
     pub fn unit_key(&self, unit: &str, units: &[UnitDef], files: &[TreeFile]) -> Option<String> {
+        self.unit_key_steps(unit, units, files, &mut passkey::Steps::default())
+    }
+
+    /// [`StageId::unit_key`], and the steps of its walk added to STEPS.
+    pub fn unit_key_steps(
+        &self,
+        unit: &str,
+        units: &[UnitDef],
+        files: &[TreeFile],
+        steps: &mut passkey::Steps,
+    ) -> Option<String> {
         let platform = self.platform();
         let key = self.stage_key(&platform);
         if unit == passkey::PROJECT {
@@ -206,9 +284,10 @@ impl StageId {
                 key_paths: vec![],
                 ..self.key.extras.clone()
             };
-            return passkey::unit_keys(&key, &[], files, &extras).remove(passkey::PROJECT);
+            return passkey::unit_keys_steps(&key, &[], files, &extras, steps)
+                .remove(passkey::PROJECT);
         }
-        passkey::unit_keys(&key, units, files, &self.key.extras).remove(unit)
+        passkey::unit_keys_steps(&key, units, files, &self.key.extras, steps).remove(unit)
     }
 }
 
@@ -234,6 +313,7 @@ mod tests {
             key: KeyCfg::default(),
             recorded: None,
             recorder_tables: String::new(),
+            output: None,
         }
     }
 
@@ -462,4 +542,5 @@ mod tests {
     }
 
     mod rk;
+    mod uk;
 }

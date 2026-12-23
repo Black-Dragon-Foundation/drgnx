@@ -46,7 +46,7 @@ Entries:
 - Commit: 347f171a3fd00a3b672382d78348b37bd969d17c (2026-10-24)
 - Licence: Apache-2.0 (`LICENSES/third-party/LICENSE-APACHE`); the adapted file is `GPL-3.0-or-later AND Apache-2.0`
 - Files: `crates/ui/skel/src/wayland/cursor_theme.rs` (loading an Xcursor theme through `wayland-cursor` and showing
-  one cursor image on a pointer surface; sizes, names and the reload rules are Nidhogg's, noted in its header)
+  one cursor image on a pointer surface; sizes, names and the reload rules are the project's own, carried over from its retired earlier Nidhogg shell and noted in the file's header)
 
 Crates locked for the cursor theme (`Cargo.lock`; fetched from crates.io, vendored unmodified in the release's vendor tarball; MIT, accepted by `deny.toml`): `wayland-cursor` 0.31.14 and `xcursor` 0.3.11, from crates.io.
 

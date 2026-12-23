@@ -6,12 +6,12 @@
 {"do": "send", "conn": "a", "json": {"id": 1, "method": "runners/switch", "params": {"battery_ok": true}}}
 {"do": "expect", "conn": "a", "json": {"id": 1, "error": {"code": "not-allowed"}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "runners/switch", "params": {}}}
-{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"battery_ok": false, "heavy_until": "$absent", "max_job_mib": "$absent"}}, "within_ms": 10000}
-{"do": "send", "conn": "c", "json": {"id": 2, "method": "runners/switch", "params": {"battery_ok": true, "heavy_for_min": 90}}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"battery_ok": true, "heavy_until": "$number", "max_job_mib": "$absent"}}, "within_ms": 10000}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"battery_ok": true, "heavy_until": "$absent", "max_job_mib": "$absent"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "runners/switch", "params": {"battery_ok": false, "heavy_for_min": 90}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"battery_ok": false, "heavy_until": "$number", "max_job_mib": "$absent"}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "runners/switch", "params": {"heavy_for_min": 2000}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params"}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "runners/switch", "params": {"max_job_mib": 4096}}}
 {"do": "expect", "conn": "c", "json": {"id": 5, "error": {"code": "invalid-params"}}, "within_ms": 10000}
-{"do": "send", "conn": "c", "json": {"id": 4, "method": "runners/switch", "params": {"heavy_for_min": 0, "battery_ok": false}}}
-{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"battery_ok": false, "heavy_until": "$absent", "max_job_mib": "$absent"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "runners/switch", "params": {"heavy_for_min": 0, "battery_ok": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"battery_ok": true, "heavy_until": "$absent", "max_job_mib": "$absent"}}, "within_ms": 10000}

@@ -360,7 +360,7 @@ mod tests {
             )
             .unwrap()
         };
-        let quiet = r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+        let quiet = r#"{
                         "disk_free_gb": 400, "disk_total_gb": 475, "mem_available_mib": 8192}"#;
         facts(quiet);
         assert_eq!(
@@ -395,8 +395,8 @@ mod tests {
         .unwrap_err();
         assert!(e.why.contains("test-machine.json"), "{e:?}");
         // and mains power is in them too (the host's `power_supply` may show a battery): a shared machine on battery
-        // admits nothing
-        let ws = Limits::for_role(MachineRole::Shared, 16384, 8);
+        // whose pause is set admits nothing
+        let ws = Limits::for_role(MachineRole::Shared, 16384, 8).with_battery_ok(false);
         // (a shared machine reads its user's apps' pressure too)
         let apps = d.path().join("manager/app.slice");
         eitri::fs::create_dir_all(b, &apps).unwrap();

@@ -119,6 +119,7 @@ fn spec(id: &str, dir: &Path, argv: Vec<String>, helper: HelperSpec) -> JobExec 
         report: None,
         keyed: !helper.keys.is_empty(),
         no_trace: None,
+        own: None,
         parser: Parser::Exit,
         expect: forseti::Expect::default(),
         grant: forseti::Grant {
@@ -130,6 +131,7 @@ fn spec(id: &str, dir: &Path, argv: Vec<String>, helper: HelperSpec) -> JobExec 
         stall_s: None,
         silent_s: None,
         cpu_s: None,
+        cpu_runs: 0,
         unit_from_argv: None,
         helper: Some(helper),
         cache_stats: None,
@@ -457,6 +459,9 @@ mod relay_keys {
             fs_matrix: None,
             installed_bundle: None,
             tmp: None,
+            view: None,
+            views: None,
+            own: vec![],
         }
     }
 

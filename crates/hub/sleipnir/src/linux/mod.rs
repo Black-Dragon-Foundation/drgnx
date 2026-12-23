@@ -14,9 +14,12 @@ pub mod confined;
 pub mod netcheck;
 /// a stage's own writable layer over its read-only tree, and where its report is (pure but the folders it makes)
 pub mod overlay;
+pub mod ownmount;
 pub mod parse;
 pub mod phases;
 pub mod podman;
+/// the one reader of the kernel's pressure files: their names, their format, and nothing that decides
+pub mod psi;
 pub mod result;
 pub mod sweep;
 pub mod testrun;

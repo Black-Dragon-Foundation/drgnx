@@ -200,7 +200,7 @@ impl QueryViewLag {
             "seed-base-moved" => {
                 "the worktree's seed gave up: the base kept moving under it; the base answers"
             }
-            "checking" => "the worktree's check has not ended, its stored rows answer",
+            "checking" => "the worktree's check has not ended or it failed, its stored rows answer",
             "git-locked" => "git is writing the index, the last pass answered",
             "base-pass" => "the base's pass has not ended, the last pass answered",
             "store-busy" => "the store's disk is saturated, so tier 1 is behind",
@@ -257,7 +257,7 @@ pub struct Lag {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QueryNotice {
-    /// `no-model`, `embed-down`, `rerank` or `cpu-fallback`.
+    /// `no-model`, `embed-down`, `rerank`, `cpu-fallback` or `deny-list` (the user bypasses a problem of the deny-list).
     pub kind: String,
     pub detail: String,
 }
@@ -350,7 +350,7 @@ pub struct StatusAnswer {
     pub sources: Vec<ChainStatus>,
     pub worker: WorkerStatus,
     /// Tier 2's one state: `idle`, `running`, `paused` (the user's pause or stop), `typing`, `battery`, `load`,
-    /// `disk-floor`, `store-slow`, `no-source` or `failed` (tried again when due).
+    /// `disk-floor`, `store-slow`, `deny-list`, `no-source` or `failed` (tried again when due).
     pub tier2: String,
     /// The pressure of this root's stores (its code store and the vector caches opened): the state each store thread
     /// judged from its own commits, with its reason and when it last measured.
@@ -490,6 +490,8 @@ pub enum PauseWhy {
     /// A store's disk is slow (its thread's pressure is `elevated`, or `saturated` for `index now`): the vectors wait
     /// until it clears. The `text` says which store and why.
     StoreSlow,
+    /// The user bypasses a problem of the deny-list (`search/bypass-deny`): no new vectors until the file is right.
+    DenyList,
 }
 
 /// One root the hub keeps an index of.
@@ -559,6 +561,58 @@ pub struct ExtraGpusParams {
 pub struct ExtraGpusAnswer {
     pub gpus: Vec<String>,
     pub changed: bool,
+}
+
+/// `search/bypass-deny`: with neither ACCEPT nor OFF, only what is so now.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BypassDenyParams {
+    /// The `mark` of the problem that the user has seen and accepts. A mark of another problem starts nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept: Option<String>,
+    /// Ends the bypass: the search is stopped again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off: Option<bool>,
+}
+
+/// What the search does about the user's deny-list (`personal-notes-deny.json`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum DenyListState {
+    /// The file has no problem: the search holds to all of it.
+    InForce,
+    /// The file has a problem: the search is stopped.
+    Stopped,
+    /// The file has a problem, and the user lets the search go on past it.
+    Bypassed,
+}
+
+/// What holds of the user's list during a bypass, besides the built-in entries, which always hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum DenyListHolds {
+    /// The entries of the file that are right; a bad one is skipped.
+    GoodEntries,
+    /// The last list without a problem that this hub had.
+    LastWhole,
+    /// Nothing of the user's.
+    BuiltIns,
+}
+
+/// The deny-list's state; the other fields are there when it is not `in-force`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DenyListStatus {
+    pub state: DenyListState,
+    /// The file and its problem, in words; it names no path that the user keeps out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// Says which problem of which content of the file this is, for `accept`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
+    /// What holds during a bypass of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds: Option<DenyListHolds>,
 }
 
 /// `search/delete`: ROOT's index, once the user CONFIRMed (the CLI asks).
@@ -1465,6 +1519,9 @@ pub struct SymbolAtParams {
 pub struct SymbolAt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// What the user must know of this answer: a bypass of the deny-list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// How `search/symbols` matches a name.
@@ -1556,6 +1613,9 @@ pub struct SymbolsAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by_name: Option<Vec<SymbolsOfName>>,
     pub fresh: Fresh,
+    /// As [`SymbolAt::notice`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// The definitions of one of `search/symbols`' NAMES.
@@ -1605,6 +1665,9 @@ pub struct OutlineAnswer {
     pub lang: String,
     pub entries: Vec<OutlineEntry>,
     pub fresh: Fresh,
+    /// As [`SymbolAt::notice`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// `search/why`: which layer and rule decide whether a file is indexed.
@@ -1653,6 +1716,9 @@ pub struct WhyAnswer {
     /// The rule line that matched (`!` and all); none when no line did (the allowlist, or no rule at all).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<String>,
+    /// As [`SymbolAt::notice`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// What a repo map ranks: code only, or tests and docs too.
@@ -1706,6 +1772,9 @@ pub struct MapAnswer {
     /// The files ranked.
     pub files_total: u32,
     pub fresh: Fresh,
+    /// As [`SymbolAt::notice`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// `search/usages`: where a name is used in ROOT's view, by name only.
@@ -1775,6 +1844,9 @@ pub struct UsagesAnswer {
     /// The cursor of the next page (one NAME only); none: this was the last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<Cursor>,
+    /// As [`SymbolAt::notice`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// How many usages `search/usages` answers in a page when `limit` is not given.
@@ -1887,6 +1959,9 @@ pub struct HistoryState {
 pub struct CommitsAnswer {
     pub commits: Vec<CommitHitWire>,
     pub history: HistoryState,
+    /// As [`SymbolAt::notice`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// `search/commit`: one commit of a project's history, by its sha or a prefix of four or more characters that names
@@ -1926,6 +2001,9 @@ pub struct CommitAnswer {
     pub cut: bool,
     pub files: Vec<CommitFile>,
     pub hunks: Vec<CommitHunk>,
+    /// As [`SymbolAt::notice`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// `search/files`' answer with a view (the view path, switched off with the views): QUERY numbers the query.
@@ -1941,6 +2019,9 @@ pub struct FilesStarted {
 #[schemars(transform = crate::cap::lists_256)]
 pub struct FilesAnswer {
     pub files: Vec<String>,
+    /// As [`SymbolAt::notice`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// `explorer/subscribe`: list ROOTS, and inside them the folders of EXPANDED, for the Explorer's hub-fed VIEW: its
@@ -2264,6 +2345,9 @@ pub struct ReadParams {
 #[serde(deny_unknown_fields)]
 pub struct ReadAnswer {
     pub text: String,
+    /// As [`SymbolAt::notice`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 pub(crate) fn methods() -> Vec<Method> {
@@ -2441,6 +2525,12 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User], writes: true,
             doc: "answer the one-time notice about GPUs beyond the chosen one: use turns search.gpus to all, dismiss leaves it; either is stored (search.gpus-noticed) so the notice is not shown again for that set; the user's, never an MCP tool's",
+        ),
+        method!(
+            "search/bypass-deny", SearchBypassDeny(BypassDenyParams) -> DenyListStatus,
+            size: Small,
+            classes: [User], writes: true,
+            doc: "let the search go on while personal-notes-deny.json has a problem: without accept it only answers the problem and its mark, with accept (that mark) it starts the bypass, with off it ends it; the bypass ends when the file changes and when the hub restarts; the user's, never an MCP tool's",
         ),
         method!(
             "search/resume", SearchResume(ManageParams) -> ManageAnswer,

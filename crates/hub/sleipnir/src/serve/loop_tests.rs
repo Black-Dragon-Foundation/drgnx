@@ -314,6 +314,98 @@ fn a_register_that_cannot_be_read_is_told_in_hello_ok_and_probe_result() {
     .unwrap();
 }
 
+/// The `starting` frame of a `serve` that waits for the lock: its words.
+fn waits(f: &Frame) -> Option<String> {
+    match f {
+        Frame::Starting { step } if step.starts_with("waits for the old serve") => {
+            Some(step.clone())
+        }
+        _ => None,
+    }
+}
+
+/// [D] (the desktop, December 2026: 71 dials refused with "another serve of hub hub holds the runner folder") A new
+/// `serve` waits while the old one still holds the runner folder, tells the hub so before its `hello-ok`, with the
+/// holder's process and state, and starts when the old one has let go. A frame that came while it waited is answered.
+#[test]
+fn a_second_serve_waits_for_the_first_and_says_so() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let hello_ok = |f: &Frame| matches!(f, Frame::HelloOk { .. }).then_some(());
+        let old = start(d.path(), Fake::new(d.path().join("run")));
+        old.hello();
+        old.next(b, "the first hello-ok", hello_ok);
+        let new = start(d.path(), Fake::new(d.path().join("run")));
+        new.hello();
+        new.send(&ping(9));
+        let said = new.next(b, "the word that it waits", waits);
+        let holder = format!("process {}, serving", std::process::id());
+        assert!(said.contains(&holder), "{said}");
+        old.close(b);
+        // the hello came first, so its answer does; the ping's follows
+        let mut greeted = false;
+        new.next(b, "the pong to the early ping", |f| {
+            greeted |= matches!(f, Frame::HelloOk { .. });
+            matches!(f, Frame::Pong { at: 9, .. }).then_some(())
+        });
+        if !greeted {
+            new.next(b, "the second hello-ok", hello_ok);
+        }
+        new.close(b);
+    })
+    .unwrap();
+}
+
+/// [D] A `serve` whose link ends while it waits for the lock ends at once, with the old one still at work: the next dial
+/// finds no second one that waits.
+#[test]
+fn a_serve_whose_link_ends_while_it_waits_ends() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let old = start(d.path(), Fake::new(d.path().join("run")));
+        old.hello();
+        old.next(b, "the first hello-ok", |f| {
+            matches!(f, Frame::HelloOk { .. }).then_some(())
+        });
+        let new = start(d.path(), Fake::new(d.path().join("run")));
+        new.next(b, "the word that it waits", waits);
+        new.close(b);
+        old.send(&ping(3));
+        old.next(b, "the old one's pong", pong(3));
+        old.close(b);
+    })
+    .unwrap();
+}
+
+/// [D] (the desktop, 2026-12-22: "no frame for 45 s: the link is lost" after a loop that stood still for 76 s, with the
+/// hub's pings in its queue) A frame counts when the link's reader hears it, not when the loop comes to it: a loop that
+/// stood still past the bound goes on, and a link that said nothing for that long is lost.
+#[test]
+fn a_loop_that_stood_still_with_a_frame_in_its_queue_keeps_the_link() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path().join("run"));
+        let mut s = Serve::with_platform(b, cfg(d.path()), Vec::new(), Box::new(fake)).unwrap();
+        let arrived = Arrived::new(std::sync::Mutex::new(stund::Instant::now()));
+        s.arrived = Some(arrived.clone());
+        let lost = s.sizing.link.sane().lost();
+        clock.advance(lost);
+        let mut w = FrameWriter::new(Vec::new());
+        w.write(&ping(1)).unwrap();
+        let (tx, _rx) = mpsc::channel();
+        frame_loop::read_link(io::Cursor::new(w.into_inner()), &tx, &arrived);
+        assert!(
+            s.tick(b) == Next::Go,
+            "the link is lost with a frame in the queue"
+        );
+        clock.advance(lost);
+        assert!(s.tick(b) == Next::Stop, "a silent link is kept");
+    })
+    .unwrap();
+}
+
 /// [D] (serve frame loop design, item 5) The pong names the oldest call in flight: the held contract call, with an age
 /// at least the time it has been held.
 #[test]
@@ -409,6 +501,15 @@ fn the_watchdog_says_when_the_loop_stands_still() {
             .expect("the watchdog said nothing while the loop was held");
         assert!(line.contains("stood still in a start"), "{line}");
         drop(open);
+        // and its whole length once it moves again: the first line says only that the budget was passed (desktop,
+        // 2026-12-22: "stood still for 1106 ms" was the start of a stand-still that lost the link)
+        let line = saman::recv_timeout(b, &lines, WAIT).expect("no line for the end of it");
+        let ms: u64 = line
+            .split_once("moves again after ")
+            .and_then(|(_, l)| l.split_once(" ms"))
+            .and_then(|(n, _)| n.parse().ok())
+            .unwrap_or_else(|| panic!("{line}"));
+        assert!(ms > 1000 && line.contains("start"), "{line}");
         hub.hello();
         hub.next(b, "the hello-ok", |f| {
             matches!(f, Frame::HelloOk { .. }).then_some(())
@@ -416,6 +517,18 @@ fn the_watchdog_says_when_the_loop_stands_still() {
         hub.close(b);
     })
     .unwrap();
+}
+
+/// [D] pure (the desktop, 2026-12-22: four stand-stills of the loop of 1.0 to 1.2 s said only "in a event") Each kind
+/// of event names itself in the owner's beat, so the watchdog's line says which kind held the loop.
+#[test]
+fn each_kind_of_event_names_itself_in_the_owners_beat() {
+    let label = |e: &Event| calls::OWNER_LABELS[e.beat()];
+    assert_eq!(label(&Event::Done(1, Ok(Box::new(())))), "call's end");
+    assert_eq!(label(&Event::Pressure), "pressure event");
+    assert_eq!(label(&Event::Changed(Vec::new())), "folder change");
+    assert_eq!(label(&Event::Cleaned), "cleanup's end");
+    assert_eq!(label(&Event::Frame(ping(1))), "frame");
 }
 
 /// [D] (serve frame loop design, item 2; the concurrency audit, C4) With the machine's read held (the admission reads the
@@ -1024,6 +1137,109 @@ fn pool_writes_run_off_the_event_thread() {
         );
         drop(open);
         hub.close(b);
+    })
+    .unwrap();
+}
+
+/// [D] A unit of the view table that the wrapper never started ran with no view: it is a view failure, so it gets no record.
+/// A unit with one seen program is none (the tool's own filter left the other out). The result says that it had views.
+#[test]
+fn a_unit_that_the_view_program_never_started_is_a_view_failure() {
+    use crate::viewtable::{MountClasses, SEEN_FOLDER, TABLE_FOLDER, entry_name, write_table};
+    use forseti::unitkey::{ProgramKind, UnitView};
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let classes = MountClasses {
+            tree: "/work".into(),
+            out_root: "/out".into(),
+            git: vec![],
+            hidden: vec![],
+            scratch: vec![],
+            skip_args: vec![],
+        };
+        let program = |unit: &str, path: &str| crate::proto::ProgramDigest {
+            unit: unit.into(),
+            kind: ProgramKind::Test,
+            path: path.into(),
+            sha256: "ab".repeat(32),
+        };
+        let view = |unit: &str| UnitView {
+            unit: unit.into(),
+            ..UnitView::default()
+        };
+        write_table(
+            b,
+            &d.path().join(TABLE_FOLDER),
+            &classes,
+            &[view("a"), view("b")],
+            &[
+                program("a", "a-1"),
+                program("a", "a-2"),
+                program("b", "b-1"),
+            ],
+        )
+        .unwrap();
+        let seen = d.path().join(SEEN_FOLDER);
+        eitri::fs::create_dir_all(b, &seen).unwrap();
+        let start = |exe: &str| {
+            eitri::replace_file(b, &seen.join(entry_name(Path::new(exe))), b"{}").unwrap();
+        };
+        let result = || {
+            let mut result = serde_json::json!({ "rows": [] });
+            super::pump::add_view_failures(b, d.path(), &mut result);
+            result
+        };
+        start("/out/a-1");
+        assert_eq!(
+            result(),
+            serde_json::json!({ "rows": [], "views": true, "view_failures": [{
+                "unit": "b",
+                "step": "start",
+                "error": "no program of the unit was started through the view program",
+            }] })
+        );
+        start("/out/b-1");
+        assert_eq!(result(), serde_json::json!({ "rows": [], "views": true }));
+    })
+    .unwrap();
+}
+
+/// [D] (unit keys, batch 7) The views that the wrapper could not make in an attempt reach its result as `view_failures`,
+/// by unit; a file that is no record is left out; an attempt with no failures has none.
+#[test]
+fn the_view_failures_of_an_attempt_reach_its_result() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut result = serde_json::json!({ "rows": [] });
+        super::pump::add_view_failures(b, d.path(), &mut result);
+        assert!(
+            result.get("view_failures").is_none(),
+            "no folder, no failures"
+        );
+        let folder = d.path().join(crate::viewtable::FAILURES_FOLDER);
+        eitri::fs::create_dir_all(b, &folder).unwrap();
+        for (unit, step) in [("b", "mount"), ("a", "seal")] {
+            let f = crate::viewtable::ViewFailure {
+                unit: unit.into(),
+                step: step.into(),
+                error: "EPERM".into(),
+            };
+            eitri::replace_file(
+                b,
+                &folder.join(crate::viewtable::failure_name(unit)),
+                serde_json::to_string(&f).unwrap().as_bytes(),
+            )
+            .unwrap();
+        }
+        eitri::replace_file(b, &folder.join("junk.json"), b"not a record").unwrap();
+        super::pump::add_view_failures(b, d.path(), &mut result);
+        assert_eq!(
+            result["view_failures"],
+            serde_json::json!([
+                {"unit": "a", "step": "seal", "error": "EPERM"},
+                {"unit": "b", "step": "mount", "error": "EPERM"},
+            ])
+        );
     })
     .unwrap();
 }

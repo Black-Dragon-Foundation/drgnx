@@ -370,13 +370,13 @@ fn hook_call(
     if event == HookEvent::RecordOnly {
         return 0;
     }
-    // a native Grep call has no command: its pattern is what the log shows
-    let cmd = input["tool_input"][if event == HookEvent::PreGrep {
-        "pattern"
+    // a native Grep call has no command: its pattern is what the log shows (a native Read's: its file)
+    let cmd = if event == HookEvent::PreGrep {
+        let ti = &input["tool_input"];
+        ti["pattern"].as_str().or(ti["file_path"].as_str())
     } else {
-        "command"
-    }]
-    .as_str()
+        input["tool_input"]["command"].as_str()
+    }
     .unwrap_or_default()
     .to_owned();
     let cwd = input["cwd"].as_str().unwrap_or_default().to_owned();
@@ -687,11 +687,23 @@ fn handle_with(
                 json!({"op": "brief", "home": cwd}),
                 HOOK_SLICE,
             )?;
-            // the process bootstrap first, then the memory index (the brief)
-            let text = match v["text"].as_str().filter(|t| !t.is_empty()) {
-                Some(index) => format!("{}\n\n{index}", events::BOOTSTRAP),
-                None => events::BOOTSTRAP.to_owned(),
+            // the process bootstrap first, then the memory index (the brief). The bootstrap names the `work` tool, so it
+            // goes in only for an agent that has drgnx's server (the setup's own record of what it wrote).
+            let bootstrap = setup::serves_kind(b, &home_of(env), project, kind);
+            let index = v["text"].as_str().filter(|t| !t.is_empty());
+            let text = match (bootstrap, index) {
+                (true, Some(index)) => format!("{}\n\n{index}", events::BOOTSTRAP),
+                (true, None) => events::BOOTSTRAP.to_owned(),
+                (false, Some(index)) => index.to_owned(),
+                (false, None) => String::new(),
             };
+            if text.is_empty() {
+                return Ok(Done {
+                    rule: "session-brief".into(),
+                    fired: vec!["session-brief".into(), joined.into()],
+                    out: None,
+                });
+            }
             Ok(Done {
                 rule: "session-brief".into(),
                 fired: vec!["session-brief".into(), joined.into()],
@@ -924,8 +936,8 @@ fn context(
 }
 
 /// The files of FILES that Hrafn does not hold, by its own answer (`search/why`: the verdict `ignored`). A folder is
-/// held (the index serves the tree), and a hub that does not answer, or answers with something else, holds the file too:
-/// the refusal then stands, as it did before the question.
+/// held (the index serves the tree), and a hub that answers with something else holds the file too: the refusal then
+/// stands. A hub that fails the question is no Hrafn to call, so the file counts as not held and the call is allowed.
 fn unheld_of(
     b: &saman::Blocking,
     c: &mut dyn Calls,
@@ -944,10 +956,11 @@ fn unheld_of(
             continue;
         }
         let params = json!({"root": root, "path": rel});
-        if let Ok(v) = c.call("search/why", params, HOOK_SLICE)
-            && v["verdict"] == "ignored"
-        {
-            out.push(f.clone());
+        match c.call("search/why", params, HOOK_SLICE) {
+            Ok(v) if v["verdict"] == "ignored" => out.push(f.clone()),
+            Ok(_) => {}
+            // Hrafn cannot be asked: the search rules fail open (the refusal names a call that cannot be served)
+            Err(_) => out.push(f.clone()),
         }
     }
     out

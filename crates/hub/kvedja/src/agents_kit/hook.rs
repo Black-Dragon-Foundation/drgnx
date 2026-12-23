@@ -170,7 +170,7 @@ impl Context {
 pub struct Verdict {
     /// `allow`, `allow-literal`, `allow-unknown`, `allow-unparsed`, `relaxed-RULE` (a search refusal the setting
     /// relaxed), or a refusal: `deny-def`, `deny-body`, `deny-regex`, `deny-name`, `deny-headings`, `deny-pipe`,
-    /// `deny-read`, `deny-edit`, `deny-heredoc`, `deny-wait`, `deny-build`, `deny-mirror`.
+    /// `deny-read`, `deny-read-file` (the native Read tool), `deny-edit`, `deny-heredoc`, `deny-wait`, `deny-build`, `deny-mirror`.
     pub rule: String,
     /// The names a definition lookup asked for, or the exact strings a name search asked for.
     pub names: Vec<String>,
@@ -932,6 +932,7 @@ const ORDER: &[&str] = &[
     "deny-name",
     "deny-edit",
     "deny-read",
+    "deny-read-file",
     "deny-wait",
     "deny-build",
 ];
@@ -946,6 +947,7 @@ const SEARCH_RULES: &[&str] = &[
     "deny-regex",
     "deny-name",
     "deny-read",
+    "deny-read-file",
 ];
 
 fn rank(rule: &str) -> usize {
@@ -1089,8 +1091,39 @@ fn native_grep(input: &Value, cx: &Context) -> Grep {
     }
 }
 
-/// The files a native Grep call INPUT searches in content mode (none for a list or a count), as [`command_files`].
+/// The file a native Read call INPUT reads, as an absolute path (none: the call names no file).
+fn native_read(input: &Value, cx: &Context) -> Option<String> {
+    let file = input["tool_input"]["file_path"]
+        .as_str()
+        .filter(|p| !p.is_empty())?;
+    Some(cx.norm(input["cwd"].as_str().unwrap_or("/"), file))
+}
+
+/// The lines a native Read call asks for, as `code op=read` names them (`A-B`, both in): the Read tool's `offset` is the
+/// first line (1-based) and `limit` the count. None: the whole file.
+fn read_lines(input: &Value) -> Option<String> {
+    let ti = &input["tool_input"];
+    let (offset, limit) = (
+        ti["offset"].as_u64(),
+        ti["limit"].as_u64().filter(|l| *l > 0),
+    );
+    match (offset, limit) {
+        (None, None) => None,
+        (Some(o), Some(l)) => Some(format!("{}-{}", o.max(1), o.max(1) + l - 1)),
+        (None, Some(l)) => Some(format!("1-{l}")),
+        (Some(o), None) => Some(format!("{}-", o.max(1))),
+    }
+}
+
+/// The files a native Grep call INPUT searches in content mode (none for a list or a count), or the one a native Read call
+/// reads, as [`command_files`].
 pub fn grep_files(input: &Value, cx: &Context) -> Vec<String> {
+    if input["tool_name"].as_str() == Some("Read") {
+        return native_read(input, cx)
+            .filter(|p| cx.guarded(p) && !unknown(p))
+            .into_iter()
+            .collect();
+    }
     let g = native_grep(input, cx);
     if g.listing {
         return Vec::new();
@@ -1101,13 +1134,26 @@ pub fn grep_files(input: &Value, cx: &Context) -> Vec<String> {
         .collect()
 }
 
-/// The hook's answer to the agent's native Grep or Glob tool: a Glob is allowed (`allow-glob`); a Grep is judged as the
-/// shell's grep is (a list of files or a count is allowed).
+/// The hook's answer to the agent's native Grep, Glob or Read tool: a Glob is allowed (`allow-glob`); a Grep is judged as
+/// the shell's grep is (a list of files or a count is allowed); a Read of a file under a served root that the hub holds is
+/// refused (`deny-read-file`), the refusal naming the `code op=read` call with the same lines.
 pub fn decide_grep(input: &Value, cx: &Context) -> (Verdict, Option<String>) {
-    if input["tool_name"].as_str() == Some("Glob") {
+    let tool = input["tool_name"].as_str();
+    if tool == Some("Glob") {
         return (Verdict::of("allow-glob"), None);
     }
-    let v = settle(vec![judge_grep(&native_grep(input, cx), cx)], cx);
+    let first = if tool == Some("Read") {
+        match native_read(input, cx).filter(|p| cx.guarded(p) && !unknown(p)) {
+            Some(p) => Verdict {
+                why: read_lines(input).unwrap_or_default(),
+                ..Verdict::about("deny-read-file", &[p])
+            },
+            None => Verdict::of("allow"),
+        }
+    } else {
+        judge_grep(&native_grep(input, cx), cx)
+    };
+    let v = settle(vec![first], cx);
     if !v.denies() {
         return (v, None);
     }
@@ -1233,6 +1279,20 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
         ),
         "deny-read" => {
             "Refused: sed/awk/perl reading a project file. Read it (offset and limit); change it with Edit.".into()
+        }
+        "deny-read-file" => {
+            let rel = t
+                .and_then(|s| Path::new(&path).strip_prefix(&s.root).ok())
+                .map_or_else(|| path.clone(), |p| p.display().to_string());
+            let mut pairs = vec![("path", jstr(&rel))];
+            if !v.why.is_empty() {
+                pairs.push(("lines", jstr(&v.why)));
+            }
+            format!(
+                "Refused: a project file read by the Read tool. One call gives the same lines and sends only what you \
+                 have not seen yet: {}.",
+                code_call(cx, "read", &args(&pairs, wt)),
+            )
         }
         "deny-edit" => {
             "Refused: an in-place sed/perl edit of a project file. Read, then Edit (or Write for a new file).".into()

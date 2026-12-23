@@ -12,6 +12,7 @@
 #![cfg(feature = "test-hooks")]
 
 use draugr::StdChild as Child;
+use norn::deny::SharedDeny;
 use ratatoskr::clock;
 use ratatoskr::proc::{Command, Io};
 use ratatoskr::search::DocEmbedder;
@@ -541,13 +542,25 @@ fn project_spec(
     embedders: Vec<Arc<WorkerEmbedder>>,
     power: &Path,
 ) -> ProjectSpec {
+    let door = norn::project::Door::in_dir(b, f.state.path());
+    project_spec_on(b, f, embedders, power, door)
+}
+
+/// [`project_spec`] with the project table's DOOR: a test that opens the project again keeps one table store for both
+/// opens (a store dropped on the runtime frees its lease later).
+fn project_spec_on(
+    b: &saman::Blocking,
+    f: &Fixture,
+    embedders: Vec<Arc<WorkerEmbedder>>,
+    power: &Path,
+    door: norn::project::Door,
+) -> ProjectSpec {
     ProjectSpec {
-        door: norn::project::Door::in_dir(b, f.state.path()),
+        door,
         root: f.root.clone(),
         caches: ratatoskr::search::caches::Caches::new(f.state.path()),
         state: f.state.path().to_path_buf(),
-        home: f.home.path().to_path_buf(),
-        config_dir: f.home.path().join(".config/drgnx"),
+        deny: SharedDeny::load(b, f.home.path(), &f.home.path().join(".config/drgnx")),
         parsers: ratatoskr::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: embedders
@@ -782,8 +795,7 @@ fn denied_root_refused_and_canary_never_embedded() {
             root,
             caches: ratatoskr::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
-            home: home.path().to_path_buf(),
-            config_dir: home.path().join(".config/drgnx"),
+            deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
             parsers: ratatoskr::parse_worker::test_parsers(b),
             config: hrafn::Config::default(),
             embedders: vec![],
@@ -931,8 +943,7 @@ fn battery_holds_tier2_and_tier1_goes_on() {
     .unwrap()
 }
 
-/// Pattern B. `index now` overrides the battery wait, in a worker started with `--device auto`; on battery that
-/// worker measures nothing and caches nothing.
+/// Pattern B. `index now` overrides the battery wait, in a worker started with `--device auto`, which measures.
 #[test]
 fn index_now_overrides_battery() {
     saman::entry(|b| {
@@ -952,15 +963,47 @@ fn index_now_overrides_battery() {
             let facts = embedder.facts();
             assert_eq!(facts.device_arg.as_deref(), Some("auto"), "{facts:?}");
             let ready = facts.ready.expect("the worker said its device");
-            assert_eq!(ready["device"], "cpu");
-            assert!(
-                ready["why"].as_str().unwrap().contains("battery"),
-                "{ready}"
+            let why = ready["why"].as_str().unwrap();
+            assert!(!why.contains("nothing measured"), "{ready}");
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern B. A choice measured on battery is kept with a mark: the next worker on battery takes it and measures nothing,
+/// and the first one on AC measures and puts its own choice, with no mark, in its place.
+#[test]
+fn a_choice_measured_on_battery_is_kept_until_ac() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (cache, bat, ac) = (
+                tempfile::tempdir().unwrap(),
+                power(b, false),
+                power(b, true),
             );
-            assert!(
-                !eitri::fs::present_async(&cache.path().join("device.json")).await,
-                "nothing measured on battery is kept"
-            );
+            let file = cache.path().join("device.json");
+            let why = async |power: &Path| {
+                let embedder = WorkerEmbedder::new(spec(cache.path(), power, &[]));
+                embedder.embed_query("where is it", None).await.unwrap();
+                let ready = embedder.facts().ready.expect("the worker said its device");
+                ready["why"].as_str().unwrap().to_string()
+            };
+            let kept = || {
+                eitri::fs::read_to_string(b, &file)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            };
+
+            why(bat.path()).await;
+            let mut first = kept().unwrap_or_default();
+            assert_eq!(first["battery"], true, "kept, with its mark: {first}");
+
+            first["why"] = "kept by the test".into();
+            eitri::fs::write(b, &file, first.to_string()).unwrap();
+            assert_eq!(why(bat.path()).await, "kept by the test");
+            assert_ne!(why(ac.path()).await, "kept by the test", "AC measures");
+            let on_ac = kept().unwrap_or_default();
+            assert_eq!(on_ac["battery"], false, "{on_ac}");
         })
     })
     .unwrap()
@@ -1009,9 +1052,9 @@ fn a_wake_with_nothing_missing_stays_idle() {
     .unwrap()
 }
 
-/// Pattern B. A query on battery uses the CPU path, so it doesn't wake a sleeping dGPU.
+/// Pattern B. A query on battery takes the measured device, as on AC (`search.battery-gpu` ships as `dgpu`).
 #[test]
-fn query_on_battery_uses_the_cpu() {
+fn query_on_battery_takes_the_measured_device() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().drive(async move {
             let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
@@ -1022,9 +1065,28 @@ fn query_on_battery_uses_the_cpu() {
                 .unwrap();
             assert_eq!(v.len(), DIMS);
             let facts = embedder.facts();
+            assert_eq!(facts.device_arg.as_deref(), Some("auto"), "{facts:?}");
+            assert_eq!(facts.spawns, 1);
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern B. Where the settings keep the GPU asleep on battery, a query there takes the CPU path and measures nothing.
+#[test]
+fn query_on_battery_takes_the_cpu_when_the_settings_say_so() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
+            let embedder = WorkerEmbedder::new(spec(cache.path(), bat.path(), &[]));
+            embedder.set_gpu_on_battery(false);
+            embedder
+                .embed_query("where does the editor call the hub", None)
+                .await
+                .unwrap();
+            let facts = embedder.facts();
             assert_eq!(facts.device_arg.as_deref(), Some("cpu"), "{facts:?}");
             assert_eq!(facts.ready.unwrap()["device"], "cpu");
-            assert_eq!(facts.spawns, 1);
         })
     })
     .unwrap()
@@ -1733,6 +1795,78 @@ fn the_reader_thread_of_a_real_watcher_ends_after_close() {
     .unwrap();
 }
 
+/// The project P watched by the real watcher.
+#[cfg(target_os = "linux")]
+fn really_watched(b: &saman::Blocking, p: &Project) {
+    let w = Arc::new(hrafn::ProjectWatch::new({
+        let common = p.root().join(".git");
+        move || hrafn::HostWatch::new(&common).map(|w| Arc::new(w) as Arc<dyn hrafn::Watch>)
+    }));
+    w.add_tree(b, hrafn::TreeSpec::main(p.root())).unwrap();
+    p.watch(b, w);
+}
+
+/// Pattern D. A folder that moves out of the project takes its files with it: the kernel tells of the folder alone, neither
+/// the commit nor git's index moves, and the answer after it has no file at the old place (their rows stayed, and the answer
+/// was exact). Out of the project, because files at a new place in it would start a pass over everything.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_that_moves_leaves_no_file_at_its_old_place() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (f, p, _trees) = with_trees(b, 0).await;
+            really_watched(b, &p);
+            let first = p.view_for(&f.root, false).await.unwrap();
+            assert!(first.fresh.exact(), "{:?}", first.fresh);
+            eitri::fs::rename(b, f.root.join("core"), f.root.with_file_name("taken")).unwrap();
+            let v = p.view_for(&f.root, false).await.unwrap();
+            let paths: Vec<String> = p
+                .store()
+                .handle()
+                .read(|c| {
+                    let mut st = c.prepare("select path from file where tree = 0 order by path")?;
+                    Ok(st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?)
+                })
+                .await
+                .unwrap();
+            assert!(v.fresh.exact(), "{:?}", v.fresh);
+            assert!(
+                !paths.iter().any(|p| p.starts_with("core/")),
+                "the old place: {paths:?}"
+            );
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern D. The same in a worktree: each file of the old place is gone from the worktree's view.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worktrees_folder_that_moves_leaves_no_file_at_its_old_place() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_f, p, trees) = with_trees(b, 1).await;
+            really_watched(b, &p);
+            let key = seeded(&p, &trees[0]).await;
+            assert!(tree_live(&p, &key).await.watched);
+            let first = p.view_for(&trees[0], false).await.unwrap();
+            assert!(first.fresh.exact(), "{:?}", first.fresh);
+            eitri::fs::rename(b, trees[0].join("core"), trees[0].join("moved")).unwrap();
+            let v = p.view_for(&trees[0], false).await.unwrap();
+            assert!(v.fresh.exact(), "{:?}", v.fresh);
+            let rows = tree_rows(&p, &key).await;
+            let at = |dir: &str, there: bool| {
+                rows.iter()
+                    .filter(|(p, blob)| p.starts_with(dir) && blob.is_some() == there)
+                    .count()
+            };
+            assert_eq!(at("moved/", true), 3, "the new place: {rows:?}");
+            assert_eq!(at("core/", false), 3, "the old place: {rows:?}");
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern D. On `ENOSPC` the least recently used tree is unwatched (the new one is watched), and the unwatched tree
 /// still answers right after its check.
 #[test]
@@ -2011,7 +2145,10 @@ fn base_setting_builds_from_that_checkout() {
             );
             edit(b, &next, "core/f1.el", "next-line-fn");
             git(b, &next, &["commit", "-qam", "next"]);
-            let mut spec = project_spec(b, &f, vec![], Path::new("/nonexistent"));
+            // one project table for both opens: a door made again per open would meet the old one's lease
+            let table = norn::store::CoordDb::spawn(b, f.state.path().join(norn::schema::FILE));
+            let door = || norn::project::Door::new(table.clone());
+            let mut spec = project_spec_on(b, &f, vec![], Path::new("/nonexistent"), door());
             spec.base = Some(next.clone());
             let p = Project::open(spec).await.unwrap();
             p.refresh_now().await.unwrap();
@@ -2030,11 +2167,18 @@ fn base_setting_builds_from_that_checkout() {
                 ["core/f1.el"],
                 "main differs from the base in f1"
             );
-            drop(p);
+            // ended, then opened: the project's store is closed and awaited before the reopen
+            p.close().await;
             // back to main as the base: tier 1 rebuilds from it
-            let p = Project::open(project_spec(b, &f, vec![], Path::new("/nonexistent")))
-                .await
-                .unwrap();
+            let p = Project::open(project_spec_on(
+                b,
+                &f,
+                vec![],
+                Path::new("/nonexistent"),
+                door(),
+            ))
+            .await
+            .unwrap();
             p.refresh_now().await.unwrap();
             let n = base_names(&p).await;
             assert!(!n.contains(&"next-line-fn".to_string()), "{n:?}");
@@ -2042,6 +2186,8 @@ fn base_setting_builds_from_that_checkout() {
                 p.view_for(&f.root, false).await.unwrap().view,
                 hrafn::View::Base
             );
+            p.close().await;
+            table.end(b);
         })
     })
     .unwrap()

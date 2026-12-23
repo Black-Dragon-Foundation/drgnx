@@ -162,6 +162,10 @@ pub struct SetParams {
     /// The IO gate's limit, percent (`--io-pct`, 1 to 100); a change reconnects the runner, so it applies at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub io_pct: Option<u64>,
+    /// Jobs may start there on battery (`--battery-ok on|off`; true is the default); false pauses them until mains power.
+    /// It goes to the linked runner in a `rules` frame, so it applies at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery_ok: Option<bool>,
 }
 
 /// `runners/feature`'s params: an opt-in container feature (`sandbox`, `udmabuf`, `render`, `kvm`) switched on or off
@@ -893,9 +897,18 @@ pub struct ReclaimParams {
     /// List what would go; remove nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dry_run: bool,
+    /// A dry run's page: the plan's items from this place on (the answer holds at most 256). A real order is sent once,
+    /// so an offset with no `dry_run` is refused.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset: u64,
 }
 
-/// `runners/reclaim`'s answer: the items ordered removed (or, dry, that would be), in order.
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// `runners/reclaim`'s answer: the items ordered removed (or, dry, that would be), in order, from the params' `offset`
+/// on, and TOTAL, how many the whole plan holds (more than `ids` when the list is cut to its cap: page with `offset`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
@@ -904,6 +917,8 @@ pub struct Reclaimed {
     pub ids: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dry_run: bool,
+    #[serde(default)]
+    pub total: u64,
 }
 
 /// `runners/disk/why`'s params: item ID on runner NAME.
@@ -1206,8 +1221,8 @@ pub struct StageState {
     /// no one, or it ended. `jobs check --wait` ends when every unfinished stage has one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs_user: Vec<NeedsUser>,
-    /// Where the declared key of its pass records misses files that its recorded units read (recorded keys, compare
-    /// mode): one line for each unit, as `jobs check` prints it. Empty: nothing was recorded, or the key misses nothing.
+    /// What the hub says of the stage beside its verdict, one line each, as `jobs check` prints it: its listing failed, no
+    /// test matched its filter, or its run made no pass record and why. Empty: nothing to say.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub warnings: Vec<String>,
     /// The phase times of its job, one line for each: `NAME start=EPOCH secs=S.S` (the hub's phases, then its runner's). The
@@ -1542,7 +1557,7 @@ pub struct RunnerUses {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SwitchParams {
-    /// Jobs may start on battery (their runs are flagged); false is the product default, pause.
+    /// Jobs may start on battery (their runs are flagged); true is the product default, false pauses them until mains power.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub battery_ok: Option<bool>,
     /// The laptop-only mode: heavy jobs may run here for this many minutes (at most 1440); 0 ends it now.

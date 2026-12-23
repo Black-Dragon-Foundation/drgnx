@@ -519,14 +519,14 @@ async fn settings_get(coord: &Coord, who: &Identity, a: GetArgs) -> Result<Answe
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Mutex, RwLock};
+    use std::sync::{Arc, Mutex};
 
     use mimir::ToolResult;
     use urdr::graph::{ReadPool, TxMeta};
 
     use super::*;
     use crate::{GraphStore, Hub, SessionRow};
-    use norn::deny::DenyList;
+    use norn::deny::{DenyList, SharedDeny};
     use norn::grants::{self, Access, What, Who};
     use norn::project::ProjectRef;
     use norn::store::CoordDb;
@@ -602,11 +602,11 @@ mod tests {
             let graph = GraphStore {
                 writer: db.graph_writer().unwrap().clone(),
                 pool: ReadPool::open(&file, 2),
-                deny: Arc::new(RwLock::new(Arc::new(DenyList::load(
+                deny: SharedDeny::new(DenyList::load(
                     b,
                     &dir.path().join("home"),
                     &dir.path().join("config"),
-                )))),
+                )),
             };
             let hub = Arc::new(hub);
             let coord = Arc::new(Coord::new(db.clone(), hub.clone()).with_graph(graph));

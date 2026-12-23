@@ -98,6 +98,9 @@ impl Host for Front {
     fn plugins_refresh(&self) {
         self.mcp.plugins_refresh();
     }
+    fn outside_refresh(&self) {
+        self.mcp.outside_refresh();
+    }
     fn exec_queue(&self) -> Result<Arc<leidangr::runners::queue::Queue>, Error> {
         crate::exec::queue(self)
     }

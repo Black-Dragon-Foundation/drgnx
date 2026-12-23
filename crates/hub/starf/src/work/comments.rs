@@ -245,7 +245,7 @@ async fn root_of(db: &CoordDb, comment: &str) -> Result<Option<String>, CoordErr
                where l.src = e.n and l.kind = 'replies_to' and l.tx_to = ?2), e.id) \
              from entity e where e.id = ?1 and e.kind = 'comment' and e.retired_tx is null",
         )?;
-        let mut rows = st.query_map(rusqlite::params![id, SENTINEL], |r| r.get::<_, String>(0))?;
+        let mut rows = st.query_map(urdr::sql::params![id, SENTINEL], |r| r.get::<_, String>(0))?;
         Ok(rows.next().transpose()?)
     })
     .await
@@ -279,7 +279,7 @@ async fn roots(
              order by c.n",
         )?;
         let rows = st
-            .query_map(rusqlite::params![SENTINEL, record, file], |r| {
+            .query_map(urdr::sql::params![SENTINEL, record, file], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -329,7 +329,7 @@ pub async fn threads(db: &CoordDb, record: &str) -> Result<Vec<Thread>, CoordErr
                      order by e.n",
                 )?;
                 let rows = st
-                    .query_map(rusqlite::params![id, SENTINEL], |r| {
+                    .query_map(urdr::sql::params![id, SENTINEL], |r| {
                         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
                     })?
                     .collect::<Result<Vec<_>, _>>()?;
@@ -530,7 +530,9 @@ async fn planned(f: &dyn Host, file: &Path) -> Vec<String> {
                  order by l.id desc",
             )?;
             let rows = st
-                .query_map(rusqlite::params![plan, SENTINEL], |r| r.get::<_, String>(0))?
+                .query_map(urdr::sql::params![plan, SENTINEL], |r| {
+                    r.get::<_, String>(0)
+                })?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(rows)
         })
@@ -678,7 +680,7 @@ async fn root_thread(db: &CoordDb, root: &str) -> Option<Root> {
                  where c.id = ?1 and l.kind = 'comments_on' and l.tx_to = ?2",
             )?;
             let mut rows =
-                st.query_map(rusqlite::params![id, SENTINEL], |r| r.get::<_, String>(0))?;
+                st.query_map(urdr::sql::params![id, SENTINEL], |r| r.get::<_, String>(0))?;
             Ok(rows.next().transpose()?)
         })
         .await

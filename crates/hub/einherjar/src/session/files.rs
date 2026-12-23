@@ -289,7 +289,7 @@ impl Session {
                 &eff,
                 &path,
                 kind,
-                self.disk_record(step),
+                self.disk_record(Some(step)),
             )
             .await
             .map_err(|r| r.0)
@@ -350,15 +350,21 @@ impl Session {
         Ok(())
     }
 
-    /// The record of a pair write to a file open nowhere, before it lands on disk: the agent's operations in its
-    /// project's history, as [`Self::record_write`] makes them, caused by STEP (best effort: no history, no record).
-    pub(super) fn disk_record(&self, step: i64) -> Option<crate::pair::disk::Record> {
+    /// The record of the agent's write to a file on disk (its `fs/write_text_file`, or a pair write to a file open
+    /// nowhere): the agent's operations in its project's history, on its worktree's branch, one record of this session
+    /// caused by STEP, made in one step with the rename that puts the bytes in place
+    /// ([`crate::history::TreeHistory::on_agent_write`]).  Best effort: a folder that is no git worktree, a path outside
+    /// it (a brainstorm's document) or a history that fails leave the write as it is.
+    pub(super) fn disk_record(&self, step: Option<i64>) -> Option<crate::pair::disk::Record> {
         let hubs = self.history.clone()?;
         let (cwd, sid) = (self.cwd.clone(), self.id.clone());
         // the cause as it stands at the write's step: a conclusion recorded after it is not its reason
-        let cause = self.write_cause(Some(step));
+        let cause = self.write_cause(step);
         Some(Box::new(
-            move |b: &saman::Blocking, real: &Path, bytes: &[u8]| {
+            move |b: &saman::Blocking,
+                  real: &Path,
+                  bytes: &[u8],
+                  landing: &Arc<crate::history::Landing>| {
                 let Some(rel) = real
                     .strip_prefix(resolve(b, &cwd))
                     .ok()
@@ -370,9 +376,7 @@ impl Session {
                 let Some(hub) = hubs.of_tree(b, &cwd) else {
                     return;
                 };
-                if let Err(e) =
-                    hub.on_agent_write(b, rel, bytes, &sid, cause, crate::clock::wall_secs())
-                {
+                if let Err(e) = hub.on_agent_write(b, rel, bytes, &sid, cause, landing) {
                     tracing::info!(sid, "the agent's write is not in the history: {e}");
                 }
             },
@@ -465,7 +469,7 @@ impl Session {
 
     /// The agent's `fs/write_text_file`: the after-edit hooks see the content first. A deny refuses the write (-32000),
     /// a change is what gets written (and the agent is told), a note goes under the step. What is written goes to the
-    /// project's edit history first ([`Self::record_write`]).
+    /// project's edit history in one step with the file ([`Self::disk_record`]).
     pub(super) async fn write_file(self: &Arc<Self>, req: &Value) -> Result<(), (i64, String)> {
         let path = req.get("path").and_then(Value::as_str).unwrap_or("");
         let mut content = req
@@ -510,8 +514,7 @@ impl Session {
             s.before_write(&self.id, &self.cwd, cells).await;
         }
         // the edit history records what is written: the content after the hooks' change, never a refused write
-        self.record_write(&real, &content).await;
-        write_whole(real, content)
+        write_whole(real, content, self.disk_record(self.current_step()))
             .await
             .map_err(|e| (-32602, format!("{path}: {e}")))
     }
@@ -598,46 +601,6 @@ impl Session {
         }
         self.changed();
     }
-
-    /// The agent's write of CONTENT to REAL (a path the fence allowed), recorded in its project's history before the
-    /// file is written, so the watcher's event about it finds the version known: operations by the agent's peer on its
-    /// worktree's branch, one `agent_step` record caused by this session.  A folder that is no git worktree, a path
-    /// outside it (a brainstorm's document) or a history that fails leave the write as it is: best effort.
-    pub(super) async fn record_write(&self, real: &Path, content: &str) {
-        let Some(hubs) = &self.history else {
-            return;
-        };
-        let cwd_real = resolve_async(&self.cwd).await;
-        let Some(rel) = real
-            .strip_prefix(cwd_real)
-            .ok()
-            .and_then(|r| r.to_str())
-            .filter(|r| !r.is_empty())
-            .map(str::to_owned)
-        else {
-            return;
-        };
-        let cause = self.write_cause(self.current_step());
-        let (hubs, cwd, sid, bytes, now) = (
-            hubs.clone(),
-            self.cwd.clone(),
-            self.id.clone(),
-            content.as_bytes().to_vec(),
-            crate::clock::wall_secs(),
-        );
-        // no history for the folder: the write stays as it is
-        let r = crate::clock::blocking(move |b| match hubs.of_tree(b, &cwd) {
-            Some(hub) => hub.on_agent_write(b, &rel, &bytes, &sid, cause, now),
-            None => Ok(()),
-        })
-        .await;
-        if let Ok(Err(e)) = r {
-            tracing::info!(
-                sid = self.id,
-                "the agent's write is not in the history: {e}"
-            );
-        }
-    }
 }
 
 /// The edits of an agent's own edit tool that UPDATE reports done: a `tool_call_update` with status `completed` and a
@@ -666,37 +629,31 @@ pub(super) fn own_edits_of(update: &Value) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-/// CONTENT as the whole of the file REAL: written to a temporary file in its folder and renamed over it (its mode
-/// kept, 0o644 for a new file), so the file is never seen empty or half written.  A step's claim, the watcher and a
-/// rescan read the file while the write is under way (the history recorded it first); an in-place truncating write
-/// let one read it empty, which the history recorded as an outside change that emptied the file, and the version that
-/// refilled it then took the lines from the agent's write and the reason that went with them.
-pub(super) async fn write_whole(real: PathBuf, content: String) -> std::io::Result<()> {
-    let joined = crate::clock::blocking(move |b| {
+/// CONTENT as the whole of the file REAL: written and synced beside it, then renamed over it (its mode and attributes
+/// kept), so the file is never seen empty or half written; RECORD gets the rename and makes it one step with the
+/// history's record ([`crate::pair::disk::replace`]).  Two faults this shape keeps out: an in-place truncating write,
+/// which a claim read as an emptied file, and a record made before the file changed, which a late claim of an earlier
+/// step took back (it read the old file), so the lines lost the write that made them and its reason.
+pub(super) async fn write_whole(
+    real: PathBuf,
+    content: String,
+    record: Option<crate::pair::disk::Record>,
+) -> villa::Result<()> {
+    crate::clock::blocking(move |b| {
         let (Some(parent), Some(name)) = (real.parent(), real.file_name()) else {
-            return Err(std::io::Error::other("the path names no file"));
+            return Err(villa::Error::invalid("the path names no file"));
         };
-        let dir = eitri::fs::open(b, parent)?;
-        let name = Path::new(name);
-        let mode = eitri::open_beneath(b, std::os::fd::AsFd::as_fd(&dir), name, eitri::Kind::File)
-            .ok()
-            .and_then(|o| rustix::fs::fstat(&o.fd).ok())
-            .map_or(0o644, |st| {
-                #[allow(clippy::useless_conversion, reason = "st_mode is u16 on macOS")]
-                let mode = u32::from(st.st_mode);
-                mode & 0o777
-            });
-        eitri::write_regular(
-            b,
-            std::os::fd::AsFd::as_fd(&dir),
-            name,
-            content.as_bytes(),
-            mode,
-        )
-        .map_err(|e| std::io::Error::other(e.to_string()))
+        let parent = eitri::fs::canonicalize(b, parent)?;
+        let make = |_: Option<&[u8]>| Ok(content.into_bytes());
+        let lost = crate::pair::disk::replace(b, &parent, &parent.join(name), make, record, None)
+            .map_err(|r| villa::Error::io(r.0))?;
+        if !lost.is_empty() {
+            tracing::info!(file = %real.display(), "a write did not keep: {}", lost.join(", "));
+        }
+        // the rename survives a crash; after the record's step, which no sync holds up
+        Ok(eitri::sync::dir(b, &parent)?)
     })
-    .await;
-    joined.unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
+    .await?
 }
 
 #[cfg(test)]
@@ -718,7 +675,7 @@ mod write_tests {
                 .await
                 .unwrap();
             let mut reader = eitri::fs::open_async(&f).await.unwrap();
-            write_whole(f.clone(), "one\ntwo\n".to_owned())
+            write_whole(f.clone(), "one\ntwo\n".to_owned(), None)
                 .await
                 .unwrap();
             let mut old = String::new();
@@ -754,8 +711,79 @@ mod write_tests {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let f = dir.path().join("new.txt");
-            write_whole(f.clone(), "x\n".to_owned()).await.unwrap();
+            write_whole(f.clone(), "x\n".to_owned(), None)
+                .await
+                .unwrap();
             assert_eq!(eitri::fs::read_to_string_async(&f).await.unwrap(), "x\n");
+        })
+    }
+
+    /// What a record sees: the file before the landing it was given, whether that landed, the file after it.
+    type Seen = Arc<Mutex<Vec<(Option<String>, bool, Option<String>)>>>;
+
+    /// A record that runs FIRST, lands the write and notes what it sees.
+    fn landing_record(
+        seen: &Seen,
+        first: impl FnOnce(&saman::Blocking, &Path) + Send + 'static,
+    ) -> crate::pair::disk::Record {
+        let seen = seen.clone();
+        Box::new(
+            move |b: &saman::Blocking,
+                  real: &Path,
+                  _: &[u8],
+                  landing: &Arc<crate::history::Landing>| {
+                let before = eitri::fs::read_to_string(b, real).ok();
+                first(b, real);
+                let landed = landing.land(b);
+                let after = eitri::fs::read_to_string(b, real).ok();
+                saman::lock(&seen).push((before, landed, after));
+            },
+        )
+    }
+
+    /// The record is given the rename itself: the file is the old one until the record lands it, and the new one at
+    /// once after. The writer does not land it a second time.
+    // test-pattern: D
+    #[test]
+    fn a_writes_record_lands_the_file() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let f = dir.path().join("b.txt");
+            eitri::fs::write_async(&f, "one\n").await.unwrap();
+            let seen = Seen::default();
+            write_whole(
+                f.clone(),
+                "two\n".to_owned(),
+                Some(landing_record(&seen, |_, _| {})),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                *saman::lock(&seen),
+                [(Some("one\n".to_owned()), true, Some("two\n".to_owned()))]
+            );
+        })
+    }
+
+    /// A rename that fails is told to the record and to the writer, and no temporary file is left: a folder takes the
+    /// name just before the landing.
+    // test-pattern: D
+    #[test]
+    fn a_write_that_does_not_land_is_told_to_its_record() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let f = dir.path().join("b.txt");
+            let seen = Seen::default();
+            let record = landing_record(&seen, |b, real| eitri::fs::create_dir(b, real).unwrap());
+            write_whole(f.clone(), "x\n".to_owned(), Some(record))
+                .await
+                .unwrap_err();
+            assert_eq!(*saman::lock(&seen), [(None, false, None)]);
+            assert_eq!(
+                eitri::fs::read_dir_async(dir.path()).await.unwrap().count(),
+                1,
+                "only the folder"
+            );
         })
     }
 }

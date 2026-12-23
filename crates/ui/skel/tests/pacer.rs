@@ -230,7 +230,10 @@ mod pacer_cases {
             while shell.next_event().unwrap().is_some() {}
             reconfigure(b, &mut shell, &rec, id, "");
             wait_for(&mut shell, |e| e.kind() == Kind::FrameReady);
-            draw(&mut shell, id, &[]);
+            // the release of the buffer before the last one is handled: with both busy the pool would grow, and a new
+            // buffer is content, which waits for a callback that the manual clock never sends
+            sync(b, &shell);
+            assert!(draw(&mut shell, id, &[]) > 0, "a reused buffer");
             shell.window_dirty(id).unwrap();
             assert!(ready(&mut shell, id), "suspension ended");
         })

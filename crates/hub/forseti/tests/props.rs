@@ -257,6 +257,7 @@ proptest! {
             wait_s: 0.0,
             speed: 1.0,
             history: vec![],
+            counts: Default::default(),
             cloud: None,
         };
         let mut cands = Vec::new();
@@ -309,6 +310,7 @@ fn cand(name: String, local: bool, trust: RunnerTrust) -> Candidate {
         wait_s: 0.0,
         speed: 1.0,
         history: vec![],
+        counts: Default::default(),
         cloud: None,
     }
 }
@@ -328,7 +330,7 @@ fn hist(machine: &str, wall_s: f64, warm: bool, at: u64, disturbed: bool) -> His
         verdict: Verdict::Pass,
         disturbed,
         at,
-        warm,
+        in_place: warm,
         disk_gib: None,
         io_mib: 0,
         sz: Default::default(),

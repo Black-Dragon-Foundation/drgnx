@@ -181,6 +181,41 @@ fn end_store_acks_none_of_a_failed_group() {
     .unwrap();
 }
 
+// a read after commit that the thread takes after its write ended the store (it always comes behind that write in the
+// queue): the write never commits, so the read is answered with what ended the store, and one with no answer is dropped
+// unrun. Its caller waits on that drop (the job store's start), and would wait for ever
+#[test]
+fn a_read_after_the_write_that_ended_the_store_is_answered() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let writes = Writes {
+            on_fail: OnFail::EndStore,
+            ..Writes::default()
+        };
+        let (store, h) = open(b, &dir.path().join("g.db"), writes).unwrap();
+        let release = saman::block_on_current(hold(&h));
+        let seq = h.enqueue(|_| Err(Error::Aborted)).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        h.after_commit_post(seq, move |_| {
+            saman::delivered(tx.send(()), "test: the read of a write that failed");
+        })
+        .unwrap();
+        release.send(()).unwrap();
+        let bound = std::time::Duration::from_secs(10);
+        assert_eq!(
+            saman::recv_timeout(b, &rx, bound),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
+            "the read is dropped unrun"
+        );
+        let asked = saman::block_on_current(async {
+            stund::real::timeout(bound, h.after_commit(seq, |_| Ok(()))).await
+        });
+        assert!(matches!(asked, Ok(Err(Error::Ended(_)))), "{asked:?}");
+        store.shutdown();
+    })
+    .unwrap();
+}
+
 // `Isolate`: a write that fails rolls back only itself; the acks reach the last write of the group
 #[test]
 fn isolate_answers_each_write_its_own_outcome_and_acks_the_group() {
@@ -211,6 +246,144 @@ fn isolate_answers_each_write_its_own_outcome_and_acks_the_group() {
             assert_eq!(rows(&h).await, vec![1]);
             assert_eq!(*h.acks().borrow(), 2, "both writes have their final answer");
             assert_eq!(h.state(), StoreState::Ready);
+            end(store).await;
+        })
+    })
+    .unwrap();
+}
+
+/// The bytes of the write-ahead log of the store at PATH.
+async fn log_bytes(path: &Path) -> u64 {
+    let mut log = path.as_os_str().to_owned();
+    log.push("-wal");
+    eitri::fs::metadata_async(Path::new(&log))
+        .await
+        .unwrap()
+        .len()
+}
+
+// a group in which every write says that it changed nothing is rolled back: the log does not grow, the hook is told that
+// nothing was committed, and the order stays: the hook, the read parked behind the write, the answer, the ack
+#[test]
+fn an_unchanged_group_commits_nothing_and_keeps_the_order_of_its_answers() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("g.db");
+        let order: Arc<Mutex<Vec<&str>>> = Arc::default();
+        let told = order.clone();
+        let publish: Publish = Arc::new(move |_, _: &[Done], took| {
+            saman::lock(&told).push(match took {
+                Some(_) => "hook: committed",
+                None => "hook: nothing new",
+            })
+        });
+        let writes = Writes {
+            publish: Some(publish),
+            ..Writes::default()
+        };
+        let (store, h) = open(b, &path, writes).unwrap();
+        saman::block_on_current(async {
+            h.write(insert(1)).await.unwrap();
+            assert_eq!(*saman::lock(&order), vec!["hook: committed"]);
+            saman::lock(&order).clear();
+            let before = log_bytes(&path).await;
+            let release = hold(&h).await;
+            // the read waits for write 2, which comes after it in the queue: it is parked until 2 has its answer
+            let seen = order.clone();
+            h.after_commit_post(2, move |_| saman::lock(&seen).push("read"))
+                .unwrap();
+            let write = {
+                let (h, ran) = (h.clone(), order.clone());
+                let at = std::panic::Location::caller();
+                saman::spawn("urdr-test-write", async move {
+                    h.write_body(
+                        at,
+                        Box::new(move |_, turn| {
+                            saman::lock(&ran).push("write");
+                            turn.unchanged();
+                            Ok(7)
+                        }),
+                    )
+                    .await
+                })
+            };
+            queued(&h, 2).await;
+            release.send(()).unwrap();
+            assert_eq!(write.await.unwrap().unwrap(), 7, "its own answer");
+            h.acks().wait_for(|a| *a == 2).await.unwrap();
+            assert_eq!(
+                *saman::lock(&order),
+                vec!["write", "hook: nothing new", "read"]
+            );
+            assert_eq!(log_bytes(&path).await, before, "nothing was committed");
+            end(store).await;
+        })
+    })
+    .unwrap();
+}
+
+// a write that says that it changed nothing does not take the change of its neighbour away, on either side of it
+#[test]
+fn an_unchanged_write_beside_a_real_one_is_committed_with_it() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let took: Arc<Mutex<Vec<(usize, bool)>>> = Arc::default();
+        let told = took.clone();
+        let publish: Publish = Arc::new(move |_, done: &[Done], took| {
+            saman::lock(&told).push((done.len(), took.is_some()))
+        });
+        let writes = Writes {
+            publish: Some(publish),
+            ..Writes::default()
+        };
+        let (store, h) = open(b, &dir.path().join("g.db"), writes).unwrap();
+        saman::block_on_current(async {
+            let at = std::panic::Location::caller();
+            let nothing = || -> crate::serve::Body<()> {
+                Box::new(|_, turn| {
+                    turn.unchanged();
+                    Ok(())
+                })
+            };
+            let release = hold(&h).await;
+            h.post_body(at, nothing()).unwrap();
+            h.post(insert(1)).unwrap();
+            h.post_body(at, nothing()).unwrap();
+            release.send(()).unwrap();
+            h.acks().wait_for(|a| *a == 3).await.unwrap();
+            h.write_body(at, nothing()).await.unwrap();
+            assert_eq!(rows(&h).await, vec![1]);
+            assert_eq!(
+                *saman::lock(&took),
+                vec![(3, true), (1, false)],
+                "one commit for the group with a change, none for the one without"
+            );
+            end(store).await;
+        })
+    })
+    .unwrap();
+}
+
+// `Isolate`: a group whose only write failed holds no change either (its savepoint was rolled back)
+#[test]
+fn a_group_whose_only_write_failed_commits_nothing() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("g.db");
+        let (store, h) = open(b, &path, Writes::default()).unwrap();
+        saman::block_on_current(async {
+            h.write(insert(1)).await.unwrap();
+            let before = log_bytes(&path).await;
+            let bad = h
+                .write(|c| {
+                    c.execute("insert into t values (2)", [])?;
+                    Err::<(), _>(Error::Aborted)
+                })
+                .await;
+            assert!(matches!(bad, Err(Error::Aborted)), "{bad:?}");
+            assert_eq!(log_bytes(&path).await, before, "nothing was committed");
+            h.write(insert(3)).await.unwrap();
+            assert_eq!(rows(&h).await, vec![1, 3], "the store writes on");
             end(store).await;
         })
     })
@@ -417,6 +590,137 @@ fn a_new_file_keeps_its_log_when_the_old_connections_close() {
             );
             end(store).await;
         });
+    })
+    .unwrap();
+}
+
+/// H's store once it has ended: its state in words.
+fn ended(h: &Handle) -> String {
+    skuld::wait_until("the store ends", 10, || {
+        let s = h.state();
+        s.is_end().then(|| format!("{s:?}"))
+    })
+}
+
+// `EndStore`, the file moved away with the store open: the next write ends the store with a reason that names the path, no
+// file is made there, and a read behind the write is dropped unrun. What was written until then is in the moved file and
+// the log that stayed at the path: the file put back holds it
+#[test]
+fn a_moved_file_ends_an_end_store_store_and_is_whole_when_put_back() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, away) = (dir.path().join("g.db"), dir.path().join("away.db"));
+        let writes = || Writes {
+            on_fail: OnFail::EndStore,
+            ..Writes::default()
+        };
+        let (store, h) = open(b, &path, writes()).unwrap();
+        saman::block_on_current(h.write(insert(1))).unwrap();
+        eitri::rename_file(b, &path, &away).unwrap();
+        let seq = h.enqueue(insert(2)).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        h.after_commit_post(seq, move |_| {
+            saman::delivered(tx.send(()), "test: the read of a refused write");
+        })
+        .unwrap();
+        let why = ended(&h);
+        assert!(
+            why.contains("moved") && why.contains("g.db"),
+            "the reason names the move and the path: {why}"
+        );
+        assert_eq!(
+            saman::recv_timeout(b, &rx, std::time::Duration::from_secs(10)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
+            "the read behind the write is dropped unrun"
+        );
+        assert_eq!(*h.acks().borrow(), 1, "the refused write is not acked");
+        store.shutdown();
+        assert!(!eitri::fs::present(b, &path), "no file is made at the path");
+        eitri::rename_file(b, &away, &path).unwrap();
+        let (store, h) = open(b, &path, writes()).unwrap();
+        assert_eq!(saman::block_on_current(rows(&h)), vec![1]);
+        store.shutdown();
+    })
+    .unwrap();
+}
+
+// `EndStore`, another file (or none) at the path, and no write since: the close itself sees it, so the owner is not told that
+// its file is as it left it. A file that is still there closes as before
+#[test]
+fn a_close_of_an_end_store_store_says_that_its_file_was_replaced() {
+    use crate::state::End;
+    saman::entry(|b| {
+        for (at_path, word) in [(None, "moved"), (Some("other"), "replaced")] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("g.db");
+            let writes = || Writes {
+                on_fail: OnFail::EndStore,
+                ..Writes::default()
+            };
+            let (store, h) = open(b, &path, writes()).unwrap();
+            saman::block_on_current(h.write(insert(1))).unwrap();
+            store.shutdown();
+            assert_eq!(h.state(), StoreState::Ended(End::Closed));
+            let (store, h) = open(b, &path, writes()).unwrap();
+            eitri::rename_file(b, &path, &dir.path().join("away.db")).unwrap();
+            if let Some(text) = at_path {
+                eitri::fs::write(b, &path, text).unwrap();
+            }
+            store.shutdown();
+            let end = h.state();
+            assert!(
+                matches!(&end, StoreState::Ended(End::FileChanged(w)) if w.contains(word) && w.contains("g.db")),
+                "{word}: {end:?}"
+            );
+        }
+    })
+    .unwrap();
+}
+
+// `EndStore`, another file put at the path with a log of its own: the next write ends the store. The file at the path, its
+// `-wal` and its `-shm` stay byte for byte as they were, through the store's close too; the old file, with its log beside
+// it, holds what was written until then
+#[test]
+fn a_replaced_file_ends_an_end_store_store_and_is_not_touched() {
+    use rusqlite::config::DbConfig;
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str, suffix: &str| dir.path().join(format!("{name}{suffix}"));
+        let writes = || Writes {
+            on_fail: OnFail::EndStore,
+            ..Writes::default()
+        };
+        let (store, h) = open(b, &at("g.db", ""), writes()).unwrap();
+        saman::block_on_current(h.write(insert(1))).unwrap();
+        let (made, h2) = open(b, &at("next.db", ""), Writes::default()).unwrap();
+        saman::block_on_current(h2.write(insert(7))).unwrap();
+        made.shutdown();
+        let w = crate::open_fixture(&at("next.db", "")).unwrap();
+        w.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+        w.execute("insert into t values (8)", []).unwrap();
+        w.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .unwrap();
+        drop(w);
+        for (from, to) in [("g.db", "old.db"), ("next.db", "g.db")] {
+            for suffix in ["", "-wal", "-shm"] {
+                if eitri::fs::present(b, at(from, suffix)) {
+                    eitri::rename_file(b, &at(from, suffix), &at(to, suffix)).unwrap();
+                }
+            }
+        }
+        let on_disk = || ["", "-wal", "-shm"].map(|s| eitri::fs::read(b, at("g.db", s)).ok());
+        let before = on_disk();
+        assert!(before[1].is_some(), "the other file has a log of its own");
+        h.enqueue(insert(2)).unwrap();
+        let why = ended(&h);
+        assert!(why.contains("replaced") && why.contains("g.db"), "{why}");
+        store.shutdown();
+        assert!(on_disk() == before, "the file at the path is not touched");
+        for (name, holds) in [("old.db", vec![1]), ("g.db", vec![7, 8])] {
+            let (store, h) = open(b, &at(name, ""), writes()).unwrap();
+            assert_eq!(saman::block_on_current(rows(&h)), holds, "{name}");
+            store.shutdown();
+        }
     })
     .unwrap();
 }

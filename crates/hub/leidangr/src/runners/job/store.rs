@@ -29,15 +29,6 @@ pub const WRITER_ACK_BOUND: std::time::Duration = std::time::Duration::from_secs
 /// How long the stop and the rebuild wait for the writer to commit what it holds, in all: ten times the stall bound.
 pub const CLOSE_BOUND: std::time::Duration = std::time::Duration::from_secs(10 * 2);
 
-/// While more batches than this wait for the writer, or the oldest waits longer than [`WRITER_AGE_MAX`], the owner
-/// decides no new start (`WaitReason::StoreBehind`).
-pub const WRITER_DEPTH_MAX: u64 = 256;
-pub const WRITER_AGE_MAX: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// How long an ask waits for the ack of its own batch: past it the asker gets `StoreTooSlow` (its transition stays in its
-/// batch; the same `(actor, req)` asked again finds the first outcome).
-pub const ASK_ACK_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
-
 /// The end of the one writer of a `jobs.db`: its thread joined, its connection closed, its lease free. Made only by
 /// [`Store::ended`]; the next writer of the file opens with it ([`Store::open_writer_after`], `Queue::open_after`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,12 +46,19 @@ pub struct Behind {
 }
 
 impl Behind {
-    /// Whether the owner holds new starts back ([`WRITER_DEPTH_MAX`], [`WRITER_AGE_MAX`], or the store's queue half
-    /// full: one bound, so a full queue is `StoreBehind`, never a blocked owner).
-    pub fn holds_starts(&self) -> bool {
-        self.depth > WRITER_DEPTH_MAX
-            || u128::from(self.age_ms) > WRITER_AGE_MAX.as_millis()
-            || self.queued * 2 >= urdr::QUEUE
+    /// Whether the owner holds new starts back (`WaitReason::StoreBehind`) under the bounds S (`jobs.sizing.store`):
+    /// more than `depth-max` batches wait for the writer, the oldest waits longer than `age-max-s`, or the store's queue
+    /// is half full (one bound, so a full queue is `StoreBehind`, never a blocked owner). HELD: the hold is on now; it
+    /// lets go only once the depth and the age are at half their bounds or less (the hysteresis: a writer at the bound
+    /// does not flip the hold at each batch).
+    pub fn holds_starts(&self, held: bool, s: &forseti::sizing::StoreBounds) -> bool {
+        let age_max_ms = s.age_max_s.saturating_mul(1000);
+        let (depth_max, age_max_ms) = if held {
+            (s.depth_max / 2, age_max_ms / 2)
+        } else {
+            (s.depth_max, age_max_ms)
+        };
+        self.depth > depth_max || self.age_ms > age_max_ms || self.queued * 2 >= urdr::QUEUE
     }
 
     /// Whether the writer stalls: a batch waits past [`WRITER_ACK_BOUND`].
@@ -108,7 +106,8 @@ pub struct Entry {
 /// The first outcome of a command, with the number of the batch that holds it (0: committed before this start) and its time.
 #[derive(Clone, Debug)]
 pub struct Kept {
-    pub outcome: Outcome,
+    /// Why it is not known, when its row cannot be read: the command was made, so its repeat is refused.
+    pub outcome: Result<Outcome, String>,
     pub batch: u64,
     pub at: u64,
 }
@@ -173,7 +172,13 @@ pub(in crate::runners) fn encode<T: Serialize>(v: &T) -> villa::Result<String> {
 }
 
 pub(in crate::runners) fn decode<T: for<'de> Deserialize<'de>>(s: &str) -> villa::Result<T> {
-    serde_json::from_str(s).map_err(db)
+    serde_json::from_str(s).map_err(bad_row)
+}
+
+/// A row that the file gave and that is not what its table holds ([`villa::Kind::Invalid`]): the row is bad, not the file
+/// ([`db`] is the file's error).
+pub(in crate::runners) fn bad_row(e: impl std::fmt::Display) -> villa::Error {
+    villa::Error::invalid(format!("the row does not decode: {e}"))
 }
 
 /// F as a row operation: its error is the writer's to name.
@@ -220,8 +225,8 @@ pub(super) fn due_of(p: &Phase, stop_wait_s: u64) -> Option<i64> {
             deadline: Some(d), ..
         } => Some(*d as i64 + 1),
         Phase::Detached { grace_until, .. } => Some(*grace_until as i64),
-        // a frozen attempt's time box counts through the freeze: the clock ends it at its deadline (`now >= deadline`)
-        Phase::Frozen { deadline, .. } => Some(*deadline as i64),
+        // the clock ends a frozen attempt at its deadline (`now >= deadline`); one the user paused waits for the user
+        Phase::Frozen { deadline, why, .. } if why.has_deadline() => Some(*deadline as i64),
         // a stop on a runner ends at its wait's end; one here asks for its kill again then (its end is its process's exit)
         Phase::Stopping { since, .. } => Some((*since + stop_wait_s) as i64),
         _ => None,
@@ -286,11 +291,14 @@ pub fn file_beside(exec_root: &Path) -> std::path::PathBuf {
     exec_root.with_file_name("jobs.db")
 }
 
-/// What a start finds in the file and nothing else needs to read again: the allow-lists and the attempts, as the file
-/// held them.
+/// What a start finds in the file and nothing else needs to read again: the allow-lists, the attempts and the time of the
+/// last whole retention, as the file held them.
 #[derive(Default)]
 pub(super) struct Boot {
+    pub retained_at: u64,
     pub allow: Vec<super::tables::AllowRow>,
+    /// The allow-lists that cannot be read.
+    pub lost_allow: Vec<super::rows::BadRow>,
     pub attempts: Vec<(String, u32, Attempt)>,
 }
 
@@ -309,6 +317,9 @@ pub struct Store {
     /// no ended job, whose number grows with the days the store keeps them. An ended job is in `ended`.
     pub(super) jobs: Arc<BTreeMap<String, Entry>>,
     ended: Arc<Mutex<EndedMap>>,
+    /// The jobs set aside at the open, with why: one of a job's rows cannot be read ([`super::load::load`]). Their rows
+    /// stay in the file as they are.
+    unread: BTreeMap<String, String>,
     pub(super) cmds: HashMap<(String, String), Kept>,
     /// The held jobs that wait for each job.
     waiting_on: BTreeMap<String, BTreeSet<String>>,
@@ -342,6 +353,12 @@ pub struct Store {
     sent: VecDeque<(u64, u64)>,
     /// The file its writer thread writes ([`Store::reopen`]); none for an inline store.
     path: Option<PathBuf>,
+}
+
+/// N rows of the store's memory read: one unit each of the control plane's work meter (prevention D, the scale check),
+/// so an owner turn that reads every job counts the jobs. The SQL reads run on the writer thread, in no owner turn.
+fn rows_read(n: usize) {
+    saman::plane::spend(n as u64);
 }
 
 /// What [`Store::open`] makes a store of.
@@ -498,6 +515,7 @@ impl Store {
             seq: 0,
             jobs,
             ended,
+            unread: mem.unread,
             cmds: mem.cmds,
             waiting_on: mem.waiting_on,
             fitness: mem.fitness,
@@ -726,11 +744,11 @@ impl Store {
         }
     }
 
-    /// The turn ends and this waits, at most [`ASK_ACK_BOUND`] on the hub's clock, until the store has acknowledged every
+    /// The turn ends and this waits, at most BOUND (`jobs.sizing.store.ask-bound-s`) on the hub's clock, until the store has acknowledged every
     /// batch, the open one too (a batch that a full queue kept goes at a seal after the next ack), or has ended. Each
     /// look follows the store's wake (its ack or its end).
-    pub fn flush(&mut self, b: &saman::Blocking) {
-        let until = crate::clock::now() + ASK_ACK_BOUND;
+    pub fn flush(&mut self, b: &saman::Blocking, bound: std::time::Duration) {
+        let until = crate::clock::now() + bound;
         loop {
             // the wake is asked for before the look, so an ack between the two is not lost
             let woken = self.shared.next_wake();
@@ -814,7 +832,7 @@ impl Store {
             cmds: self
                 .cmds
                 .iter()
-                .map(|(k, v)| (k.clone(), v.outcome.clone()))
+                .filter_map(|(k, v)| Some((k.clone(), v.outcome.clone().ok()?)))
                 .collect(),
         }
     }
@@ -856,6 +874,7 @@ impl Store {
                 .values()
                 .map(|(_, e)| e.job.clone()),
         );
+        rows_read(all.len());
         all.sort_by(|a, b| a.id.cmp(&b.id));
         all
     }
@@ -889,6 +908,7 @@ impl Store {
     /// [`Store::live`] without a copy of any body: each job as the store holds it (an `Arc`, so a pass that reads the
     /// jobs four times copies four pointers per job, not four bodies of 0.5 to 0.9 MB).
     pub fn live_arcs(&self) -> Vec<Arc<Job>> {
+        rows_read(self.jobs.len());
         self.jobs
             .values()
             .filter(|e| e.job.phase.ended().is_none() && e.job.kind != Kind::Canary)
@@ -898,6 +918,7 @@ impl Store {
 
     /// [`Store::live_all`] without a copy of any body.
     pub fn live_all_arcs(&self) -> Vec<Arc<Job>> {
+        rows_read(self.jobs.len());
         self.jobs
             .values()
             .filter(|e| e.job.phase.ended().is_none())
@@ -909,6 +930,7 @@ impl Store {
     /// shown with the user's jobs ([`Store::live_all`] has it).
     pub fn live(&self) -> Vec<Job> {
         self.copied();
+        rows_read(self.jobs.len());
         self.jobs
             .values()
             .filter(|e| e.job.phase.ended().is_none() && e.job.kind != Kind::Canary)
@@ -919,6 +941,7 @@ impl Store {
     /// Every job that has not ended, by id: a canary too.
     pub fn live_all(&self) -> Vec<Job> {
         self.copied();
+        rows_read(self.jobs.len());
         self.jobs
             .values()
             .filter(|e| e.job.phase.ended().is_none())
@@ -929,6 +952,7 @@ impl Store {
     /// Whether a job runs here now (starting, running or stopping on this machine): what its use of memory needs a reading
     /// for.
     pub fn any_here(&self) -> bool {
+        rows_read(self.jobs.len());
         self.jobs
             .values()
             .any(|e| e.job.phase.ended().is_none() && e.job.phase.here())
@@ -936,6 +960,7 @@ impl Store {
 
     /// Whether a live job (a canary left out) is anywhere but running here.
     pub fn any_busy(&self) -> bool {
+        rows_read(self.jobs.len());
         self.jobs.values().any(|e| {
             let j = &e.job;
             j.kind != Kind::Canary
@@ -969,9 +994,30 @@ impl Store {
         self.units.get(id).cloned()
     }
 
-    /// The allow-lists the file held at the open (read once, before the owner's first message).
-    pub(in crate::runners) fn boot_allow(&self) -> Vec<super::tables::AllowRow> {
-        self.boot.allow.clone()
+    /// Why job ID was set aside at the open: one of its rows cannot be read. None: it was not.
+    pub fn unread(&self, id: &str) -> Option<&str> {
+        self.unread.get(id).map(String::as_str)
+    }
+
+    /// The error for a job ID that the store does not hold: set aside with its reason, or not known.
+    fn missing(&self, id: &str) -> villa::Error {
+        villa::Error::not_found(match self.unread(id) {
+            Some(why) => format!("job {id}: {why}"),
+            None => format!("no job {id}"),
+        })
+    }
+
+    /// The allow-lists the file held at the open (read once, before the owner's first message), and the ones of it that
+    /// cannot be read.
+    pub(in crate::runners) fn boot_allow(
+        &self,
+    ) -> (Vec<super::tables::AllowRow>, &[super::rows::BadRow]) {
+        (self.boot.allow.clone(), &self.boot.lost_allow)
+    }
+
+    /// When the last whole retention began, as the file held it at the open ([`super::retention`]); 0: none.
+    pub(in crate::runners) fn boot_retained_at(&self) -> u64 {
+        self.boot.retained_at
     }
 
     /// Every attempt kept at the open, by job and number.
@@ -1074,6 +1120,13 @@ impl Store {
                 "job {} is in the queue already",
                 job.id
             )));
+        }
+        // the rows of a job set aside stay as they are: no job of its id writes over them, and none can wait for its end
+        let named = std::iter::once(&job.id).chain(job.spec.needs.iter().map(|n| &n.0));
+        for id in named {
+            if self.unread(id).is_some() {
+                return Err(self.missing(id));
+            }
         }
         let mut left = vec![];
         let mut failed = None;
@@ -1268,9 +1321,7 @@ impl Store {
     /// Job ID's data besides its phase, changed by F (a bump, a move, why it was placed): refused when F changes its
     /// id, phase or attempt, which only [`Store::apply`] writes.
     pub fn edit(&mut self, id: &str, f: impl FnOnce(&mut Job)) -> villa::Result<Job> {
-        let mut j = self
-            .get(id)
-            .ok_or_else(|| villa::Error::not_found(format!("no job {id}")))?;
+        let mut j = self.get(id).ok_or_else(|| self.missing(id))?;
         let (was_id, was_phase, was_attempt) = (j.id.clone(), j.phase.clone(), j.attempt);
         f(&mut j);
         if j.id != was_id || j.phase != was_phase || j.attempt != was_attempt {
@@ -1348,11 +1399,14 @@ impl Store {
         {
             // the answer of a duplicate waits for the batch of the original
             self.touched += 1;
-            return Ok(first.outcome.clone());
+            return first.outcome.clone().map_err(|why| {
+                villa::Error::refused(format!(
+                    "the request {} of {} was made before, and its answer cannot be read ({why}): it is not made again",
+                    c.req, c.actor
+                ))
+            });
         }
-        let job = self
-            .get(id)
-            .ok_or_else(|| villa::Error::not_found(format!("no job {id}")))?;
+        let job = self.get(id).ok_or_else(|| self.missing(id))?;
         if let Some(seen) = expect
             && self.rev(id) != Some(seen)
         {
@@ -1543,7 +1597,7 @@ impl Store {
             self.cmds.insert(
                 c2,
                 Kept {
-                    outcome: outcome.clone(),
+                    outcome: Ok(outcome.clone()),
                     batch: self.seq + 1,
                     at,
                 },
@@ -1569,7 +1623,8 @@ impl Store {
     }
 
     /// Drops the jobs that ended before CUTOFF, with their history (`jobs.ended-days`), and the commands kept in memory
-    /// for duplicates from before it (the `req` rows go by [`Store::retain`]).
+    /// for duplicates from before it (the `req` rows go by [`Store::retain`]). The rows of a job set aside stay
+    /// ([`Store::unread`]), however old it is.
     pub fn prune(&mut self, cutoff: u64) -> villa::Result<usize> {
         let gone: Vec<String> = saman::lock(&self.ended)
             .iter()
@@ -1578,22 +1633,30 @@ impl Store {
             .collect();
         let acked = self.acked();
         self.cmds.retain(|_, k| k.at >= cutoff || k.batch > acked);
+        let aside: BTreeSet<String> = self.unread.keys().cloned().collect();
+        let kept = encode(&aside)?;
         self.stage(row_op(move |tx| {
+            const OLD: &str = "phase = 'ended' and ended_at < ?1 and id not in (select value from json_each(?2))";
             for t in JOB_TABLES {
                 tx.execute(
-                    &format!(
-                        "delete from {t} where job in (select id from job where phase = 'ended' and ended_at < ?1)"
-                    ),
-                    [cutoff as i64],
+                    &format!("delete from {t} where job in (select id from job where {OLD})"),
+                    (cutoff as i64, &kept),
                 )
                 .map_err(db)?;
             }
             tx.execute(
-                "delete from job where phase = 'ended' and ended_at < ?1",
-                [cutoff as i64],
+                &format!("delete from job where {OLD}"),
+                (cutoff as i64, &kept),
             )
             .map_err(db)?;
-            tx.execute(super::blobs::SWEEP, []).map_err(db)?;
+            // a job set aside was said at the open, with its reason
+            if let super::blobs::Swept::Kept { unread } = super::blobs::sweep(tx).map_err(db)?
+                && !aside.contains(&unread)
+            {
+                tracing::warn!(
+                    "runners: the row of job {unread} does not parse: no artifact list is removed from the job store"
+                );
+            }
             Ok(())
         }));
         // the ended jobs are the readers' too, with no snapshot: they leave in this call, as the rows go with the batch
@@ -1609,12 +1672,14 @@ impl Store {
     /// `jobs records forget`: every pass row and recorded manifest of each stage named NAME goes, in one transaction on
     /// the writer's thread. The stage identities (their digests) come from the jobs this store keeps: a pass row always
     /// has its job here (a prune drops both), so the jobs name every digest that has rows. PROJECT limits it to one
-    /// project's jobs. One row for each project that has such a job, with what went; empty: no job of that name.
+    /// project's jobs. One row for each project that has such a job, with what went; empty: no job of that name. It
+    /// waits at most BOUND for the writer's ack ([`Store::flush`]).
     pub fn forget(
         &mut self,
         b: &saman::Blocking,
         name: &str,
         project: Option<&str>,
+        bound: std::time::Duration,
     ) -> villa::Result<Vec<Forgotten>> {
         let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for j in self.all_arcs() {
@@ -1655,7 +1720,7 @@ impl Store {
             Ok(())
         }));
         self.done();
-        self.flush(b);
+        self.flush(b, bound);
         Ok(rx.try_iter().collect())
     }
 

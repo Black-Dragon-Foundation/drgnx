@@ -8,6 +8,7 @@
 use hrafn::{
     Class, CodeStore, KeyKind, Lang, Listed, Query, Scope, VectorCache, missing, refresh, search,
 };
+use norn::deny::SharedDeny;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -781,8 +782,7 @@ fn usages_steps_at_50k_chunks() {
                 root: root.clone(),
                 caches: ratatoskr::search::caches::Caches::new(&state),
                 state,
-                home: home.clone(),
-                config_dir: home.join(".config/drgnx"),
+                deny: SharedDeny::load(b, &home, &home.join(".config/drgnx")),
                 parsers: ratatoskr::parse_worker::test_parsers(b),
                 config: hrafn::Config::default(),
                 embedders: Vec::new(),

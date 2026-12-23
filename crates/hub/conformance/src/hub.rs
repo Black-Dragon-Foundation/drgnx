@@ -202,7 +202,7 @@ impl Root {
             eitri::fs::write(
                 b,
                 exec.join("test-machine.json"),
-                r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+                r#"{
 "disk_free_gb": 1000, "disk_total_gb": 2000, "mem_available_mib": 65536}"#,
             ),
             "write the hub's quiet machine facts",
@@ -632,7 +632,8 @@ pub const SLICE: Duration = Duration::from_millis(100);
 
 /// A wait's deadline that does not run while the hub is blocked on the disk, nor while the host did not run this
 /// process.  A hub on a loaded machine answers late because the disk made it wait, not because it hangs or is slow in
-/// its own work; that time is not charged, so the limit still ends a hub that has stopped answering while it is idle or
+/// its own work; that time is not charged, for [`DISK_WINDOWS`] windows at most (a hub that stays on its disk longer is
+/// charged, so the limit still ends it), and the limit still ends a hub that has stopped answering while it is idle or
 /// running.  A host that freezes the whole run (a paused VM) spends one step of the window per look, not the freeze
 /// ([`stund::Budget`]); a wait the host never runs ends at six windows and says so ([`Deadline::ended`]).
 pub struct Deadline {
@@ -647,7 +648,14 @@ pub struct Deadline {
     last: Option<stund::real::Instant>,
     on_disk: Duration,
     not_run: Duration,
+    /// The most disk time the window does not charge: [`DISK_WINDOWS`] windows.
+    disk_cap: Duration,
 }
+
+/// How many windows of a hub's disk time a wait does not charge. Past them the disk time is charged: a thread of the hub
+/// that stays in `D` (c51-all2: a 30 s wait ran 3 min, until the stage's guard stopped the shard) ends the wait with a
+/// failure that names the disk, never a hang.
+pub const DISK_WINDOWS: u32 = 2;
 
 impl Deadline {
     pub fn new(within: Duration, pid: Option<u32>) -> Deadline {
@@ -658,25 +666,28 @@ impl Deadline {
             last: None,
             on_disk: Duration::ZERO,
             not_run: Duration::ZERO,
+            disk_cap: within * DISK_WINDOWS,
         }
     }
 
-    /// The time left at NOW: the stretch since the last look is not charged when the hub was BLOCKED on the disk, nor
-    /// the CREDIT of it: the time the hub wanted to run and the host did not let it ([`starved_since`]).
+    /// The time left at NOW: the stretch since the last look is not charged when the hub was BLOCKED on the disk (while
+    /// its disk time is under the cap), nor the CREDIT of it: the time the hub wanted to run and the host did not let it
+    /// ([`starved_since`]).
     fn left_credited(
         &mut self,
         now: stund::real::Instant,
         blocked: bool,
         credit: Duration,
     ) -> Duration {
+        let excused = blocked && self.on_disk < self.disk_cap;
         // one look never gives back more than a slice of disk time: a freeze of the host is the budget's own rule
         if let Some(last) = self.last.replace(now)
-            && blocked
+            && excused
         {
             self.on_disk += now.saturating_duration_since(last).min(SLICE);
         }
         self.not_run += credit;
-        self.budget.look_credited(now, !blocked, credit)
+        self.budget.look_credited(now, !excused, credit)
     }
 
     /// A window that is the own time of every process of PIDS (see [`watched`]).
@@ -1464,10 +1475,12 @@ mod tests {
         }
     }
 
-    /// GOT is WANT, to a millisecond (the deadline began a moment before the test read its own clock).
-    fn near(got: Duration, want: Duration) {
-        let off = got.abs_diff(want);
-        assert!(off < Duration::from_millis(1), "{got:?} is not {want:?}");
+    /// The time that D's window begins at. D read the clock when it was made, and a loaded machine may run the test some
+    /// milliseconds later: a first look that charges nothing takes that stretch out, so every value after it is exact.
+    fn begins(d: &mut Deadline) -> stund::real::Instant {
+        let at = stund::real::instant();
+        d.left_at(at, true);
+        at
     }
 
     /// A connection that a step ends is closed at once for the hub, though its reader thread still holds the socket.
@@ -1491,18 +1504,18 @@ mod tests {
     fn a_deadline_does_not_run_while_the_hub_is_blocked_on_the_disk() {
         let mut d = Deadline::new(Duration::from_secs(5), None);
         let ms = Duration::from_millis;
-        let mut at = stund::real::instant();
+        let mut at = begins(&mut d);
         // looks every 100 ms (a slice) with the hub free: charged
         for _ in 0..30 {
             at += ms(100);
             d.left_at(at, false);
         }
-        near(d.left_at(at + ms(100), false), ms(1900));
+        assert_eq!(d.left_at(at + ms(100), false), ms(1900));
         at += ms(100);
         // 4 s with the hub blocked (in slices): not charged, the 1.9 s are still left
         for _ in 0..40 {
             at += ms(100);
-            near(d.left_at(at, true), ms(1900));
+            assert_eq!(d.left_at(at, true), ms(1900));
         }
         // 1.9 s more with the hub free: over
         for _ in 0..19 {
@@ -1517,11 +1530,11 @@ mod tests {
     #[test]
     fn a_deadline_does_not_run_while_the_host_does_not_run_the_wait() {
         let mut d = Deadline::new(Duration::from_secs(10), None);
-        let mut at = stund::real::instant();
+        let mut at = begins(&mut d);
         at += Duration::from_millis(100);
-        near(d.left_at(at, false), Duration::from_millis(9900));
+        assert_eq!(d.left_at(at, false), Duration::from_millis(9900));
         at += Duration::from_secs(13);
-        near(d.left_at(at, false), Duration::from_millis(9800));
+        assert_eq!(d.left_at(at, false), Duration::from_millis(9800));
         assert_eq!(d.ended(Duration::from_secs(10)), "within 10000 ms");
         for _ in 0..5 {
             at += Duration::from_secs(13);
@@ -1530,6 +1543,31 @@ mod tests {
         assert!(d.left_at(at + Duration::from_secs(13), false).is_zero());
         let said = d.ended(Duration::from_secs(10));
         assert!(said.contains("the host did not run the wait for"), "{said}");
+    }
+
+    /// A hub that stays on its disk is not waited for without end (c51-all2: a 30 s wait ran 3 min while a thread of the
+    /// hub stayed in `D`, until the stage's guard stopped the shard): its disk time is not charged for two windows, then it
+    /// is, and the failure names it.
+    #[test]
+    fn a_hub_that_stays_on_its_disk_ends_the_wait_after_two_windows_of_disk_time() {
+        let ms = Duration::from_millis;
+        let mut held = Deadline::new(Duration::from_secs(1), Some(1));
+        let mut at = stund::real::instant();
+        let mut ended_after = None;
+        for n in 1..=40u64 {
+            at += ms(100);
+            if held.left_credited(at, true, Duration::ZERO).is_zero() {
+                ended_after = Some(n * 100);
+                break;
+            }
+        }
+        let after = ended_after.expect("the wait ended");
+        assert!(
+            (3000..=3200).contains(&after),
+            "two windows of disk time, then the window: ended after {after} ms"
+        );
+        let said = held.ended(Duration::from_secs(1));
+        assert!(said.contains("the hub waited on its disk"), "{said}");
     }
 
     /// A hub that is slow by itself (free to run, not on its disk) ends the window at its limit, and the failure names no
@@ -1681,13 +1719,13 @@ mod tests {
     fn a_deadline_does_not_run_while_the_hub_is_kept_from_running() {
         let mut d = Deadline::new(Duration::from_secs(5), None);
         let ms = Duration::from_millis;
-        let mut at = stund::real::instant();
+        let mut at = begins(&mut d);
         at += ms(100);
-        near(d.left_credited(at, false, ms(60)), ms(4960));
+        assert_eq!(d.left_credited(at, false, ms(60)), ms(4960));
         at += ms(100);
-        near(d.left_credited(at, false, ms(100)), ms(4960));
+        assert_eq!(d.left_credited(at, false, ms(100)), ms(4960));
         at += ms(100);
-        near(d.left_credited(at, false, Duration::ZERO), ms(4860));
+        assert_eq!(d.left_credited(at, false, Duration::ZERO), ms(4860));
     }
 
     /// A hub's own look: the first one is the baseline (nothing credited), the next credits what its busiest thread was
@@ -1696,19 +1734,19 @@ mod tests {
     fn a_looked_at_hub_credits_what_its_busiest_thread_was_kept_from_running() {
         let mut d = Deadline::new(Duration::from_secs(5), Some(1));
         let ms = Duration::from_millis;
-        let mut at = stund::real::instant();
+        let mut at = begins(&mut d);
         let delay = |tid: u32, ms: u64| -> Option<BTreeMap<u32, u64>> {
             Some([(tid, ms * 1_000_000), (tid + 1, 0)].into())
         };
         at += ms(100);
         // a thread already 900 ms behind at the first look: the baseline, not this wait's
-        near(d.left_seen(at, false, delay(1, 900)), ms(4900));
+        assert_eq!(d.left_seen(at, false, delay(1, 900)), ms(4900));
         at += ms(100);
         // 60 ms more behind over a 100 ms stretch: 40 ms charged
-        near(d.left_seen(at, false, delay(1, 960)), ms(4860));
+        assert_eq!(d.left_seen(at, false, delay(1, 960)), ms(4860));
         // a hub nobody looked at (no pid) credits nothing
         at += ms(100);
-        near(d.left_seen(at, false, None), ms(4760));
+        assert_eq!(d.left_seen(at, false, None), ms(4760));
     }
 
     #[test]
@@ -1810,19 +1848,18 @@ mod tests {
     }
 
     #[test]
-    fn a_scenario_hub_reads_a_quiet_machine_whatever_the_hosts_pressure() {
+    fn a_scenario_hub_reads_a_machine_of_room_whatever_the_hosts_disk_and_memory() {
         saman::entry(|b| {
-            // the local runner's probe (`sleipnir::linux::probe::Probe::machine`) reads `/proc/pressure` for admission,
-            // unless the exec folder holds a `test-machine.json` (`a_test_build_takes_the_machine_from_the_facts_file`)
+            // the local runner's probe (`sleipnir::linux::probe::Probe::machine`) reads the host's memory and disk for
+            // admission, unless the exec folder holds a `test-machine.json` (`a_test_build_takes_the_machine_from_the_facts_file`);
+            // the pressure is the look's, never this file's
             let root = Root::new(b).unwrap();
             root.base_env(b, vec![]);
             let file = root.path().join("state/drgnx/hub/exec/test-machine.json");
             let text = eitri::read_string(b, &file, eitri::SMALL_FILE)
                 .unwrap_or_else(|e| panic!("no quiet machine at {}: {e}", file.display()));
             let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-            for k in ["mem_some10", "cpu_some10", "io_full10"] {
-                assert_eq!(v["psi"][k].as_f64(), Some(0.0), "{k}");
-            }
+            assert!(v.get("psi").is_none(), "{v}");
             assert!(v["mem_available_mib"].as_u64() >= Some(32768));
             assert!(v["disk_free_gb"].as_u64() >= Some(100));
         })

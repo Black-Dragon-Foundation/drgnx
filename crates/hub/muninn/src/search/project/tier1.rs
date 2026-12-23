@@ -87,51 +87,90 @@ impl Inner {
     /// The watcher's events that came (copied to the taps): the worktrees' go to their overlays (an overflow lost events
     /// of every tree), the main checkout's into the store (a save's path dirty, a git change or an overflow a pass over
     /// everything due). The pass the store says is due now, if any.
+    ///
+    /// Taken means written: the take and the write are one job of [`Inner::taking`], one at a time and to its end, whoever
+    /// stops waiting for it. So a caller that comes meanwhile waits for the step before it, and reads a store that has
+    /// its events. Nothing in the step waits for tier 1, the gate or this queue (a tree's job is only started).
     pub(super) async fn take_events(
         self: &Arc<Self>,
         settle: &Settle,
     ) -> Result<Option<Due>, ProjectError> {
-        let mut hints: HashMap<String, BTreeSet<String>> = HashMap::new();
-        let (mut gits, mut overflow) = (HashSet::new(), false);
-        let (mut saves, mut git) = (BTreeSet::new(), false);
+        let me = self.clone();
+        self.taking
+            .run(async move { me.events_step().await })
+            .await??;
+        let base = self.base.clone();
+        let locked = clock::blocking(move |b| index_locked(b, &base))
+            .await
+            .map_err(io::Error::other)?;
+        Ok(hrafn::state::due(&self.store, now_ms(), settle, locked).await?)
+    }
+
+    /// One step: what the last one could not write and what came since, written. An error gives all of it back in memory,
+    /// so it also holds when the store is the cause; the next event, wake or query tries again, and a query that finds
+    /// the step failing says that it lags.
+    async fn events_step(self: &Arc<Self>) -> Result<(), ProjectError> {
+        let taken = self.taken_now();
+        let wrote = self.write_events(&taken).await;
+        if wrote.is_err() {
+            *saman::lock(&self.untaken) = taken;
+        }
+        wrote
+    }
+
+    /// The events and the lost trees out of their queues, behind what the last step gave back. Each event goes to the
+    /// taps here, once.
+    fn taken_now(&self) -> events::Taken {
+        let mut taken = std::mem::take(&mut *saman::lock(&self.untaken));
         let lost: Vec<String> = saman::lock(&self.lost).drain().collect();
-        overflow |= lost.iter().any(|k| k == hrafn::MAIN_TREE);
+        lost.into_iter().for_each(|key| taken.lose(key));
+        let events: Vec<WatchEvent> = saman::lock(&self.events)
+            .as_mut()
+            .map_or_else(Vec::new, std::mem::take);
         {
-            let events: Vec<WatchEvent> = saman::lock(&self.events)
-                .as_mut()
-                .map_or_else(Vec::new, std::mem::take);
-            {
-                let mut taps = saman::lock(&self.taps);
-                taps.retain(|t| events.iter().all(|e| t.send(e.clone()).is_ok()));
+            let mut taps = saman::lock(&self.taps);
+            taps.retain(|t| events.iter().all(|e| t.send(e.clone()).is_ok()));
+        }
+        events.into_iter().for_each(|e| taken.add(e));
+        taken.bound();
+        taken
+    }
+
+    /// TAKEN with each folder that went away as a change of the files that the rows have below it (past the queue's cap, one
+    /// overflow). A folder of that name that is there again changes nothing: each file is read as it is now.
+    async fn unfolded(&self, taken: &events::Taken) -> Result<events::Taken, ProjectError> {
+        let mut out = taken.clone();
+        if out.folders.is_empty() {
+            return Ok(out);
+        }
+        let trees = self.store.trees().await?;
+        for (key, dir) in std::mem::take(&mut out.folders) {
+            let tree = trees.iter().find(|r| r.key == key).map(|r| r.id);
+            // a worktree that is not registered has no rows
+            if tree.is_none() && key != hrafn::MAIN_TREE {
+                continue;
             }
-            for e in events {
-                // a save in a worktree wakes nothing here: it is its overlay's
-                match e {
-                    WatchEvent::File { tree, rel } if tree == hrafn::MAIN_TREE => {
-                        saves.insert(rel);
-                    }
-                    WatchEvent::File { tree, rel } => {
-                        hints.entry(tree).or_default().insert(rel);
-                    }
-                    WatchEvent::Git { tree } if tree == hrafn::MAIN_TREE => git = true,
-                    WatchEvent::Git { tree } => {
-                        gits.insert(tree);
-                    }
-                    WatchEvent::Overflow => overflow = true,
-                    // the lock is read at need, by the due query's caller
-                    WatchEvent::Lock { .. }
-                    | WatchEvent::Ref { .. }
-                    | WatchEvent::Lost { .. }
-                    | WatchEvent::Cookie { .. } => {}
-                }
+            for path in hrafn::save::below(&self.store, tree, &dir).await? {
+                out.file(key.clone(), path);
             }
         }
+        out.bound();
+        Ok(out)
+    }
+
+    /// TAKEN into the store.
+    async fn write_events(self: &Arc<Self>, taken: &events::Taken) -> Result<(), ProjectError> {
+        #[cfg(feature = "test-hooks")]
+        self.events_hook().await?;
+        let taken = &self.unfolded(taken).await?;
         let now = now_ms();
-        if !saves.is_empty() {
+        if !taken.saves.is_empty() {
             // each save is one small commit with its row, grams and snapshot; what the fast path cannot vouch for is
             // dirty for the pass, and a change of the rules' or git's own files makes every path's answers due again
-            let saves: Vec<hrafn::save::Save> = saves
-                .into_iter()
+            let saves: Vec<hrafn::save::Save> = taken
+                .saves
+                .iter()
+                .cloned()
                 .map(|path| hrafn::save::Save {
                     path,
                     seq: self
@@ -158,18 +197,22 @@ impl Inner {
             }
             self.merge_soon();
         }
-        if overflow {
+        if taken.overflow {
             hrafn::state::mark_due(&self.store, Cause::Overflow, now).await?;
-        } else if git {
+        } else if taken.git {
             hrafn::state::mark_due(&self.store, Cause::Git, now).await?;
         }
         // trees the watcher lost: unwatched for a typed reason in the same step, checked now, and their watch asked for
         // again at their next use. The main checkout's loss is a loss of events: every tree is stale and a pass is due
-        for key in lost {
-            if key == hrafn::MAIN_TREE {
-                continue;
-            }
-            if let Some(r) = self.store.trees().await?.into_iter().find(|r| r.key == key) {
+        let mut gits = taken.gits.clone();
+        for key in &taken.lost {
+            if let Some(r) = self
+                .store
+                .trees()
+                .await?
+                .into_iter()
+                .find(|r| r.key == *key)
+            {
                 self.live(r.id, |l| {
                     l.watched = false;
                     l.tried = false;
@@ -180,15 +223,28 @@ impl Inner {
                         .tree_mark(r.id, hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::Lost))
                         .await?;
                 }
-                gits.insert(key);
+                gits.insert(key.clone());
             }
         }
-        self.hints(hints, gits, overflow).await?;
-        let base = self.base.clone();
-        let locked = clock::blocking(move |b| index_locked(b, &base))
-            .await
-            .map_err(io::Error::other)?;
-        Ok(hrafn::state::due(&self.store, now, settle, locked).await?)
+        self.hints(&taken.hints, &gits, taken.overflow).await
+    }
+
+    /// Test-hooks: the place between the take of the watcher's events and their write ([`Project::hold_events`],
+    /// [`Project::fail_events_once`]).
+    #[cfg(feature = "test-hooks")]
+    async fn events_hook(&self) -> Result<(), ProjectError> {
+        let hold = saman::lock(&self.events_hold).take();
+        if let Some(hold) = hold {
+            hold.pass().await;
+        }
+        if self
+            .events_fail
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            let refused = io::Error::other("the test's store refuses the write");
+            return Err(StoreError::Io(refused).into());
+        }
+        Ok(())
     }
 
     /// Tier 1 now, one pass at a time: the listing (git and a read of every file) and the chunking (CPU work) run on
@@ -196,7 +252,7 @@ impl Inner {
     pub(super) async fn refresh_locked(
         self: &Arc<Self>,
         cause: Option<Cause>,
-        listed: Option<Vec<Listed>>,
+        listed: Option<(i64, Vec<Listed>)>,
     ) -> Result<Refresh, ProjectError> {
         let me = self.clone();
         self.tier1
@@ -208,10 +264,15 @@ impl Inner {
     pub(super) async fn refreshed_once(
         self: &Arc<Self>,
         cause: Option<Cause>,
-        listed: Option<Vec<Listed>>,
+        listed: Option<(i64, Vec<Listed>)>,
     ) -> Result<Refresh, ProjectError> {
         // a row a save wrote after this point is the save's: the pass lists the tree after it
         let mark = self.save_seq.load(std::sync::atomic::Ordering::SeqCst);
+        // the ticket is older than the listing: what is marked while the listing runs is the next pass's
+        let (served, listed) = match listed {
+            Some((ticket, l)) => (ticket, Some(l)),
+            None => (hrafn::state::ticket(&self.store).await?, None),
+        };
         // the token steps (git and the listing) on a blocking thread of their own: they may start a runtime of their
         // own, which they cannot inside the `block_on` that drives the pass below
         let lister = self.clone();
@@ -225,9 +286,21 @@ impl Inner {
         })
         .await
         .map_err(io::Error::other)?;
+        #[cfg(feature = "test-hooks")]
+        {
+            let hold = saman::lock(&self.pass_hold).take();
+            if let Some(hold) = hold {
+                hold.pass().await;
+            }
+        }
         let job = self.clone();
         let rt = tokio::runtime::Handle::current();
-        let seen = Seen { mark, head, listed };
+        let seen = Seen {
+            mark,
+            served,
+            head,
+            listed,
+        };
         let begun = clock::now();
         let r = crate::clock::blocking(move |_b| rt.block_on(job.refresh(cause, seen)))
             .await
@@ -242,7 +315,8 @@ impl Inner {
             r.batches,
             clock::now().saturating_duration_since(begun).as_millis()
         );
-        if r.keys_missing > 0 || r.files_changed > 0 {
+        // an `index now` may have waited for this pass alone, also for one that found nothing
+        if r.keys_missing > 0 || r.files_changed > 0 || self.user_set().now {
             self.wake.notify_one();
         }
         Ok(r)
@@ -339,7 +413,12 @@ impl Inner {
         cause: Option<Cause>,
         seen: Seen,
     ) -> Result<Refresh, ProjectError> {
-        let Seen { mark, head, listed } = seen;
+        let Seen {
+            mark,
+            served,
+            head,
+            listed,
+        } = seen;
         let built = self.store.meta_get(hrafn::index::META_BUILT_FROM).await?;
         let cause = cause.unwrap_or(match &built {
             None => Cause::Startup,
@@ -371,6 +450,7 @@ impl Inner {
             head,
             at: now_ms(),
             mark,
+            served,
         };
         let r = hrafn::state::apply(&self.store, listed, &read, &refs, &pass).await?;
         // the rows the pass wrote are stamped with their files' status once the racy window has passed (git's racy-clean

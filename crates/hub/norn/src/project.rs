@@ -143,6 +143,19 @@ pub fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> GitAnswer {
     git_at(b, &program.path, dir, args, GIT_TIMEOUT)
 }
 
+/// The time (seconds since the epoch) of the last commit that touched FILE; `Ok(None)` when git has none (a file that is
+/// not tracked, or no repository). Blocking (git).
+pub fn commit_time(b: &saman::Blocking, file: &Path) -> villa::Result<Option<f64>> {
+    let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
+        return Ok(None);
+    };
+    let name = name.to_string_lossy();
+    let Some(out) = git(b, dir, &["log", "-1", "--format=%ct", "--", &name])? else {
+        return Ok(None);
+    };
+    Ok(out.trim().parse::<f64>().ok())
+}
+
 /// The repository DIR is in, as a merge names it: its common git dir, absolute and canonical (one per clone, whatever
 /// worktree of it asks); `Ok(None)` outside a repository. Blocking (git).
 pub fn repo_of(b: &saman::Blocking, dir: &Path) -> villa::Result<Option<String>> {

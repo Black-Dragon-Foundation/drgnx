@@ -187,6 +187,36 @@ impl Cx<'_> {
             })
     }
 
+    /// The first hold target that holds a start, after C's state: a hold that C holds for ends only under its target less
+    /// its band (the control-loops standard's hysteresis; the reason then names that lower edge). The IO hold of an away
+    /// or dedicated machine with no job of ours running holds nothing: that IO is not ours, and a hold would only leave
+    /// the machine idle (work-conserving). A job that runs is never touched by a hold.
+    fn hold_over(&self, c: &Ctl) -> Option<Reason> {
+        let held = match &c.state {
+            State::Hold(Reason::Over { signal, .. }) => Some(*signal),
+            _ => None,
+        };
+        let idle_io = self.f.running.is_empty() && self.mode != Mode::Present;
+        self.tg
+            .hold
+            .iter()
+            .filter(|(sig, _)| !matches!(sig, Signal::MemSomeOtherJobs | Signal::MemSomeOutside))
+            .filter(|(sig, _)| !(idle_io && **sig == Signal::IoFullSystem))
+            .map(|(sig, target)| {
+                let band = (held == Some(*sig))
+                    .then(|| self.tg.hold_band.get(sig).copied())
+                    .flatten()
+                    .unwrap_or(0.0);
+                (*sig, target - band)
+            })
+            .find(|(sig, target)| self.val(*sig) >= *target)
+            .map(|(signal, target)| Reason::Over {
+                signal,
+                pct: self.val(signal),
+                target,
+            })
+    }
+
     /// Whether the OTHERS are at their slow targets: the user session's signals, and the memory row (the cgroups outside
     /// the work slice and the jobs that are not slowed). A slowed job's own stall never counts.
     fn others_over(&self) -> bool {
@@ -412,7 +442,8 @@ impl Cx<'_> {
             if sum < lack || !n.slowed.is_empty() || room_state {
                 return false;
             }
-            let Some(r) = cands.iter().find(|r| !r.slowed) else {
+            // a job whose memory reads 0 (not read yet, or its cgroup gone) has no figure to slow it at
+            let Some(r) = cands.iter().find(|r| !r.slowed && r.current_mib > 0) else {
                 return false;
             };
             acts.push(Action::Slow {
@@ -496,7 +527,7 @@ impl Cx<'_> {
     /// An event that is not a change of mode: C is the state before it, N the state being made.
     fn evaluate(&self, c: &Ctl, n: &mut Ctl, acts: &mut Vec<Action>, window: bool) {
         let f = self.f;
-        let hold = self.over(&self.tg.hold);
+        let hold = self.hold_over(c);
         let slow = self.over(&self.tg.slow);
         if hold.is_some() {
             // rule 2 of the priority room: a hold target over is the pressure rules' (5.3.5), and ends the room
@@ -680,7 +711,9 @@ impl Cx<'_> {
         }
     }
 
-    /// Slow the first job of the rank that is not slowed: `memory.high` at its `memory.current` of now, never lower.
+    /// Slow the first job of the rank that is not slowed: `memory.high` at its `memory.current` of now, never lower. A job
+    /// whose memory reads 0 (not read yet, or its cgroup gone) is no candidate: a limit of 0 would stop it, not slow it
+    /// (desktop, 2026-12-22: `MemoryHigh=0M` refused 102 times).
     fn slow_one(&self, n: &mut Ctl, acts: &mut Vec<Action>, reason: Reason) -> bool {
         let f = self.f;
         let skip: Vec<JobId> = n
@@ -690,7 +723,9 @@ impl Cx<'_> {
             .chain(f.running.iter().filter(|r| r.slowed).map(|r| r.job.clone()))
             .collect();
         let list = rank::order(f, &self.k, &skip, false);
-        let Some(r) = list.first() else { return false };
+        let Some(r) = list.iter().find(|r| r.current_mib > 0) else {
+            return false;
+        };
         acts.push(Action::Slow {
             job: r.job.clone(),
             memory_high_mib: r.current_mib,

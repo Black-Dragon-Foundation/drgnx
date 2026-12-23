@@ -12,6 +12,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("csharp", include_str!("../../../../packs/csharp/pack.toml")),
     ("css", include_str!("../../../../packs/css/pack.toml")),
     ("dart", include_str!("../../../../packs/dart/pack.toml")),
+    ("elisp", include_str!("../../../../packs/elisp/pack.toml")),
     ("elixir", include_str!("../../../../packs/elixir/pack.toml")),
     ("go", include_str!("../../../../packs/go/pack.toml")),
     (

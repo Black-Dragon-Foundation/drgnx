@@ -63,6 +63,17 @@ fn io_err(e: io::Error) -> ClaimError {
     ClaimError::Fs(FsError::Io(e))
 }
 
+/// The end of a claim unlocks the file before it closes it: a child that another thread starts has a copy of the
+/// descriptor until its `exec`, and the lock would stay with that copy. An unlock takes it from every copy. A claim kept
+/// through an `exec` of this process ([`Claim::keep_on_exec`]) is not ended here: an `exec` runs no drop.
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if let Err(e) = self._file.unlock() {
+            tracing::warn!("a claim's lock goes only with its last descriptor: {e}");
+        }
+    }
+}
+
 impl Claim {
     /// The lock stays held through an `exec` of this process: the program it becomes holds it to its end (a runner's
     /// `git-receive` that execs `git receive-pack` as the mirror's one writer).
@@ -127,7 +138,9 @@ pub fn wait_free(b: &Blocking, path: &Path) -> Result<(), ClaimError> {
     } else {
         crate::open_lock(b, path, 0o600).map_err(ClaimError::Fs)?
     };
-    file.lock().map_err(io_err)
+    file.lock().map_err(io_err)?;
+    drop(Claim { _file: file });
+    Ok(())
 }
 
 fn lock(b: &Blocking, path: &Path, alone: bool) -> Result<Claim, ClaimError> {
@@ -161,8 +174,41 @@ pub fn probe(_b: &Blocking, path: &Path) -> Result<Probe, ClaimError> {
         Err(e) => return Err(io_err(e)),
     };
     match file.try_lock() {
-        Ok(()) => Ok(Probe::Dead),
+        Ok(()) => {
+            drop(Claim { _file: file });
+            Ok(Probe::Dead)
+        }
         Err(TryLockError::WouldBlock) => Ok(Probe::Live),
         Err(TryLockError::Error(e)) => Err(io_err(e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // [D] (a store's restart that was refused, 2026-12-23): a child that another thread starts has a copy of the lock's
+    // descriptor until its `exec`; a claim of any kind that ends in that time is free all the same. The copy here is that
+    // child's, held for as long as the test needs
+    #[test]
+    fn a_dropped_claim_is_free_while_a_child_still_has_its_descriptor() {
+        type Take = fn(&Blocking, &Path) -> Result<Claim, ClaimError>;
+        saman::entry(|b| {
+            for (kind, taken) in [
+                ("shared", take as Take),
+                ("alone", take_alone as Take),
+                ("held", hold as Take),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("claim");
+                let claim = taken(b, &path).unwrap();
+                let childs = claim._file.try_clone().unwrap();
+                drop(claim);
+                assert_eq!(probe(b, &path).unwrap(), Probe::Dead, "{kind}");
+                assert!(take_alone(b, &path).is_ok(), "{kind}: the next taker");
+                drop(childs);
+            }
+        })
+        .unwrap();
     }
 }

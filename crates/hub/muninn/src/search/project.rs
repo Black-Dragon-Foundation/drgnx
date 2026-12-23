@@ -5,7 +5,8 @@
 //!   worktree's real path. A linked worktree maps to its main checkout (`git rev-parse --git-common-dir`), so worktree
 //!   agents search main's store.
 //! - **The deny-list.** A root `DenyList::check_root` refuses is refused before any file is listed; inside an allowed
-//!   root, every file is checked again on its way into the list.
+//!   root, every file is checked again on its way into the list, against the hub's list as it is then. What the stores
+//!   have of a file that the list names now goes at the open (`denied`), before anything answers.
 //! - **Tier 1** is the store's (`hrafn::state`): a watcher's save marks its path dirty in the store at once, a git
 //!   change or an overflow makes a pass over everything due, and [`Project::run_due`] runs the pass the store says is due
 //!   (git after `index.lock` and 2 s of quiet, a save after [`SAVE_DEBOUNCE`], 100 ms, a pass a kill cut at once, a
@@ -30,6 +31,7 @@
 //!   Idle, it stays idle until a wake finds a key missing or a down source is due. What it does is published as a
 //!   [`Status`].
 
+mod denied;
 mod events;
 mod flight;
 mod fresh;
@@ -60,7 +62,7 @@ use hrafn::{
     CodeStore, Config, Git, GitCli, Lag, Listed, Refresh, StoreError, VectorCache, WatchEvent,
 };
 use hrafn_embed::fingerprint::Identity;
-use norn::deny::{DenyList, RootVerdict, Verdict};
+use norn::deny::{DenyList, RootVerdict, SharedDeny, Verdict};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::os::fd::AsFd;
@@ -224,9 +226,8 @@ pub struct ProjectSpec {
     pub state: PathBuf,
     /// The state's vector caches, shared by every project of it.
     pub caches: Arc<Caches>,
-    /// HOME and the config directory, for the deny-list.
-    pub home: PathBuf,
-    pub config_dir: PathBuf,
+    /// The hub's deny-list: the one that is shared, never a copy of it.
+    pub deny: SharedDeny,
     /// The hub's parser set holder: the store's passes chunk with the set in use at each pass.
     pub parsers: Arc<hrafn::chunk::Parsers>,
     /// Norn's door to the project table: which project the root is in, and so its store.
@@ -254,6 +255,8 @@ pub struct ProjectSpec {
 pub enum ProjectError {
     /// The deny-list refuses the root.
     Denied(String),
+    /// The user's deny file has a problem: no project opens until it is right.
+    NoDenyList(norn::deny::Broken),
     Io(io::Error),
     Store(StoreError),
 }
@@ -262,6 +265,7 @@ impl std::fmt::Display for ProjectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ProjectError::Denied(why) => write!(f, "the project root is refused: {why}"),
+            ProjectError::NoDenyList(why) => write!(f, "{why}"),
             ProjectError::Io(e) => write!(f, "{e}"),
             ProjectError::Store(e) => write!(f, "{e}"),
         }
@@ -323,6 +327,8 @@ pub enum Wait {
     /// holds it even for `index now`. It ends when the thread's reading moves, or when the reading is older than
     /// [`urdr::pressure::STALE`].
     StoreSlow(urdr::pressure::PressureWhy),
+    /// The user bypasses a problem of the deny-list ([`norn::deny::SharedDeny::bypass`]).
+    DenyList,
     /// No source answers its probe (none set up, or none that answers now); the engine's reason when it has one.
     NoSource(Option<String>),
 }
@@ -392,6 +398,9 @@ struct Live {
     busy: bool,
     /// A check was asked for while one ran: it runs again after.
     again: bool,
+    /// A job ended with an error, and no seed or check has ended well since: the stored rows can lack what it was for.
+    /// (After a restart every tree is checked.)
+    failed: bool,
     checked: Option<stund::Pace>,
     checks: u64,
     last: Option<hrafn::overlay::Seed>,
@@ -416,7 +425,8 @@ struct Inner {
     /// The fingerprints (hex) whose cache was told the store's live key set, each with the store's generation then
     /// (keyed by version: a write since, a worktree's rows too, makes it a miss and the set is told again).
     held: Mutex<HashMap<String, (u64, i64)>>,
-    deny: DenyList,
+    /// The hub's deny-list, read at each check.
+    deny: SharedDeny,
     config: Config,
     /// Tier 2's sources: the spec's embedders, and what [`Project::add_sources`] added.
     sources: Mutex<Vec<Arc<dyn Source>>>,
@@ -445,6 +455,11 @@ struct Inner {
     host_watched: std::sync::atomic::AtomicBool,
     /// What the user set (`search/pause`, `resume`, `stop`, `index now`), as the store's `index_state` keeps it.
     user: Mutex<UserSet>,
+    /// Runs the changes of [`Inner::user`] and of its row in the store, one at a time (`user.rs`, the one writer).
+    user_turns: saman::ordered::Ordered,
+    /// How many times `index now` was asked for since the project opened: a look that is older than the last ask does not
+    /// end it. Counted in a turn of `user_turns`.
+    now_asks: std::sync::atomic::AtomicU64,
     wake: Notify,
     /// A thread waits for a cache writer's release ([`Inner::watch_writer`]): one at a time.
     writer_watch: std::sync::atomic::AtomicBool,
@@ -457,8 +472,17 @@ struct Inner {
     state_bus: std::sync::OnceLock<(straumr::Volatile, Mutex<Option<RootState>>)>,
     /// Runs tier 1's passes, a worktree's seed or check and the drop of a tree, one at a time.
     tier1: saman::ordered::Ordered,
-    /// The project's own stop tree: tier 1's owner starts in it when the project opens, [`Project::close`] ends it.
+    /// The project's own stop tree: tier 1's owner and the user state's start in it when the project opens,
+    /// [`Project::close`] ends it.
     owners: saman::tree::Tree,
+    /// Runs the step that takes the watcher's events and writes them to the store, one at a time and each to its end
+    /// ([`Inner::take_events`]): no caller sees a store without events that another has taken.
+    taking: saman::ordered::Ordered,
+    /// The stop tree of [`Inner::taking`] alone: [`Project::close`] ends it before it collects the trees' jobs, because a
+    /// step starts them.
+    intake: saman::tree::Tree,
+    /// What the last step took and could not write; the next step writes it first. Only a step reads or writes it.
+    untaken: Mutex<events::Taken>,
     /// The watcher's events not taken yet; none while the project has no watcher. A thread owns the blocking read of
     /// the watcher's stream and pushes here (see [`Project::watch`]), so no one looks at a timer for them.
     events: Mutex<Option<Vec<WatchEvent>>>,
@@ -522,12 +546,64 @@ struct Inner {
     /// Test-hooks: the limits the stores judge their disk by ([`ProjectSpec::test_pressure`]).
     #[cfg(feature = "test-hooks")]
     test_pressure: Option<urdr::pressure::Limits>,
+    /// Test-hooks: holds tier 2 between the state a round says and its wait ([`Project::hold_rounds`]).
+    #[cfg(feature = "test-hooks")]
+    round_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: holds the next step that takes the watcher's events between the take and the write
+    /// ([`Project::hold_events`]).
+    #[cfg(feature = "test-hooks")]
+    events_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: the next step that takes the watcher's events ends with a store error after the take
+    /// ([`Project::fail_events_once`]).
+    #[cfg(feature = "test-hooks")]
+    events_fail: std::sync::atomic::AtomicBool,
+    /// Test-hooks: holds the next pass of tier 1 between its listing and the rest ([`Project::hold_pass`]).
+    #[cfg(feature = "test-hooks")]
+    pass_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: the next job of a worktree fails ([`Project::fail_tree_job_once`]).
+    #[cfg(feature = "test-hooks")]
+    tree_fail: std::sync::atomic::AtomicBool,
+}
+
+/// Test-hooks: a hold at one place of the project's work: where a round of tier 2 has said its state and does not wait yet
+/// ([`Project::hold_rounds`]), or where the watcher's events are taken and not written yet ([`Project::hold_events`]). A
+/// test that acts there forces the order that a loaded machine gives by itself.
+#[cfg(feature = "test-hooks")]
+pub struct RoundHold {
+    /// How many rounds came to the hold.
+    reached: watch::Sender<usize>,
+    go: tokio::sync::Semaphore,
+}
+
+#[cfg(feature = "test-hooks")]
+impl RoundHold {
+    /// Until the N-th round is at the hold (or was).
+    pub async fn reached(&self, n: usize) {
+        let mut rx = self.reached.subscribe();
+        // the sender is this hold's own: it lives as long as the wait
+        assert!(rx.wait_for(|r| *r >= n).await.is_ok(), "the hold is gone");
+    }
+
+    /// Lets one round go on.
+    pub fn let_go(&self) {
+        self.go.add_permits(1);
+    }
+
+    /// A round comes to the hold and waits for [`RoundHold::let_go`].
+    async fn pass(&self) {
+        self.reached.send_modify(|r| *r += 1);
+        if let Ok(permit) = self.go.acquire().await {
+            permit.forget();
+        }
+    }
 }
 
 impl Drop for Inner {
-    /// Only asks: tier 1's owner ends by itself, and nothing waits for it here ([`Project::close`] waits).
+    /// Only asks: the owners end by themselves, and nothing waits for them here ([`Project::close`] waits).
     fn drop(&mut self) {
         self.tier1.stop();
+        self.user_turns.stop();
+        self.taking.stop();
     }
 }
 
@@ -559,34 +635,23 @@ impl Drop for Project {
 impl Project {
     /// Opens (creating) the project's store; refuses a root the deny-list refuses, before anything is listed.
     pub async fn open(spec: ProjectSpec) -> Result<Project, ProjectError> {
-        let (home, config_dir, first) = (
-            spec.home.clone(),
-            spec.config_dir.clone(),
-            spec.root.clone(),
-        );
-        let (deny, verdict) = saman::blocking::FS
-            .run("muninn-deny-load", move |b| {
-                let deny = DenyList::load(b, &home, &config_dir);
-                let verdict = deny.check_root(b, &first);
-                (deny, verdict)
-            })
-            .await?;
-        if let RootVerdict::Denied { why } = verdict {
-            return Err(ProjectError::Denied(why));
-        }
+        // one list for the whole open; the hub opens the project again when the list moves
+        let list = spec.deny.search().map_err(ProjectError::NoDenyList)?;
+        let refused = async |root: PathBuf| {
+            let list = list.clone();
+            match saman::blocking::FS
+                .run("muninn-deny-root", move |b| list.check_root(b, &root))
+                .await?
+            {
+                RootVerdict::Denied { why } => Err(ProjectError::Denied(why)),
+                RootVerdict::Allowed | RootVerdict::Contains { .. } => Ok(()),
+            }
+        };
+        refused(spec.root.clone()).await?;
         let (root, id) = project_id(&spec.door, &spec.root)
             .await
             .map_err(|e| io::Error::other(e.to_string()))?;
-        let named = root.clone();
-        let (deny, verdict) = saman::blocking::FS
-            .run("muninn-deny-root", move |b| {
-                let verdict = deny.check_root(b, &named);
-                (deny, verdict)
-            })
-            .await?;
-        if let RootVerdict::Denied { why } = verdict {
-            return Err(ProjectError::Denied(why));
-        }
+        refused(root.clone()).await?;
         // the base: another checkout of this project when the setting names one, else the main checkout
         let base = match spec.base {
             Some(b) => {
@@ -645,6 +710,9 @@ impl Project {
         let owners = saman::tree::Tree::strict("search-project", saman::tree::Mode::InOrder);
         let tier1 = saman::ordered::Ordered::new("search-tier1");
         tier1.start(&owners);
+        let user_turns = saman::ordered::Ordered::in_tree(&owners, "search-user");
+        let intake = saman::tree::Tree::strict("search-intake", saman::tree::Mode::InOrder);
+        let taking = saman::ordered::Ordered::in_tree(&intake, "search-events");
         let p = Project {
             inner: Arc::new(Inner {
                 root,
@@ -653,7 +721,7 @@ impl Project {
                 store,
                 caches: spec.caches,
                 held: Mutex::new(HashMap::new()),
-                deny,
+                deny: spec.deny,
                 config: spec.config,
                 sources: Mutex::new(
                     spec.embedders
@@ -675,6 +743,8 @@ impl Project {
                 probes: Mutex::new(probes::Probes::new()),
                 host_watched: false.into(),
                 user: Mutex::new(user),
+                user_turns,
+                now_asks: 0.into(),
                 wake: Notify::new(),
                 writer_watch: false.into(),
                 pass: Mutex::new(Tier2::Waiting(Wait::User)),
@@ -682,6 +752,9 @@ impl Project {
                 state_bus: std::sync::OnceLock::new(),
                 tier1,
                 owners,
+                taking,
+                intake,
+                untaken: Mutex::default(),
                 events: Mutex::new(None),
                 arrived: watch::channel(0).0,
                 watcher: Mutex::new(None),
@@ -713,14 +786,26 @@ impl Project {
                 permits: spec.test_permits,
                 #[cfg(feature = "test-hooks")]
                 test_pressure: spec.test_pressure,
+                #[cfg(feature = "test-hooks")]
+                round_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                events_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                events_fail: false.into(),
+                #[cfg(feature = "test-hooks")]
+                pass_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                tree_fail: false.into(),
             }),
             tier2: Mutex::new(None),
         };
         p.inner.restate();
-        // what changed while the hub was down is dirty now; a listing that fails leaves it to the first pass, which
-        // says why
+        // what changed while the hub was down is dirty now; with a listing that fails nobody knows what did, so a pass over
+        // everything is due (nothing else would find it: the commit did not move, and no event tells of it)
         let inner = p.inner.clone();
         let caught_up: Result<(), ProjectError> = async {
+            // first, so nothing that the list names is in an answer or in the catch-up
+            p.inner.drop_denied(&list).await?;
             match clock::blocking(move |b| inner.list(b))
                 .await
                 .map_err(io::Error::other)?
@@ -728,17 +813,20 @@ impl Project {
                 Ok(listed) => {
                     hrafn::state::catch_up(&p.inner.store, &listed, now_ms()).await?;
                 }
-                Err(e) => tracing::warn!(
-                    "search: the catch-up of {} could not list the files: {e}",
-                    p.inner.root.display()
-                ),
+                Err(e) => {
+                    tracing::warn!(
+                        "search: the catch-up of {} could not list the files: {e}",
+                        p.inner.root.display()
+                    );
+                    hrafn::state::mark_due(&p.inner.store, Cause::Startup, now_ms()).await?;
+                }
             }
             Ok(())
         }
         .await;
         if let Err(e) = caught_up {
-            // the project is not returned: its owner ends here, and the store is closed by the caller's drop
-            p.inner.owners.stop(&saman::Cancel::new()).await;
+            // the project is not returned: it ends here, its stores closed, so the next open finds the files free
+            p.close().await;
             return Err(e);
         }
         // the state's freed space is an event of this project's disk floor
@@ -779,7 +867,7 @@ impl Project {
     /// Whether the deny-list lets REL under ROOT (the base or one of its worktrees) in: the `allow` every listing and
     /// exact scan of this project takes.
     pub fn allowed_under(&self, b: &saman::Blocking, root: &Path, rel: &str) -> bool {
-        self.inner.deny.check(b, &root.join(rel)) == Verdict::Allowed
+        self.inner.allowed_at(b, root, rel)
     }
 
     pub fn status(&self) -> watch::Receiver<Status> {
@@ -812,17 +900,19 @@ impl Project {
         self.refresh_as(None, None).await
     }
 
-    /// A pass for CAUSE (none: [`refresh_now`](Self::refresh_now)'s), over LISTED when the caller listed already.
+    /// A pass for CAUSE (none: [`refresh_now`](Self::refresh_now)'s), over LISTED when the caller listed already: the list,
+    /// and the ticket ([`hrafn::state::ticket`]) taken before it.
     async fn refresh_as(
         &self,
         cause: Option<Cause>,
-        listed: Option<Vec<Listed>>,
+        listed: Option<(i64, Vec<Listed>)>,
     ) -> Result<Refresh, ProjectError> {
         let held = self.inner.user() == UserState::Stopped;
         let r = self.inner.refresh_locked(cause, listed).await?;
         // a stop holds until the next change
-        if user::a_pass_ends_the_stop(held, r.files_changed, self.inner.user()) {
-            self.resume().await?;
+        if self.inner.end_stop(held, r.files_changed).await? {
+            self.start_tier2();
+            self.inner.wake.notify_one();
         }
         Ok(r)
     }
@@ -964,9 +1054,10 @@ impl Project {
     }
 
     /// `search/index` with `now`: tier 2 runs on battery and on a busy machine too (not below the disk floor), until
-    /// nothing is missing. Kept in the store with the user's state: a restart, a stop or a resume keeps it.
+    /// a look finds the index complete: each source answered, tier 1 has no work, and nothing is missing. Kept in the store
+    /// with the user's state: a restart, a stop or a resume keeps it.
     pub async fn index_now(&self) -> Result<(), ProjectError> {
-        self.inner.set_now(true).await?;
+        self.inner.ask_now().await?;
         self.inner.wake.notify_one();
         Ok(())
     }
@@ -1091,6 +1182,16 @@ impl Project {
         Ok(())
     }
 
+    /// `search/index` goes on from a stop. A pause holds until [`resume`](Self::resume), also one that comes while this
+    /// call is on its way: the look and the change are one step.
+    pub async fn go_on(&self) -> Result<(), ProjectError> {
+        if self.inner.lift_stop().await? {
+            self.start_tier2();
+            self.inner.wake.notify_one();
+        }
+        Ok(())
+    }
+
     /// `search/stop`: the running build is cancelled now; what it finished stays. The watcher stays on: the next change
     /// or `search/index` goes on from there.
     pub async fn stop(&self) -> Result<(), ProjectError> {
@@ -1116,6 +1217,12 @@ impl Project {
             .store(true, std::sync::atomic::Ordering::Release);
         // the edit history's taps end with their channels
         saman::lock(&self.inner.taps).clear();
+        // the step that runs ends first (what it writes needs the store, and it may start a tree's job, collected below);
+        // events that come after it are found by the next open's catch-up
+        let ends = self.inner.intake.stop(&saman::Cancel::new()).await;
+        if let Some((name, end)) = ends.iter().find(|(_, e)| !e.is_clean()) {
+            tracing::warn!("search: {name} did not end cleanly: {end}");
+        }
         let running = saman::lock(&self.tier2).take();
         let jobs: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.jobs));
         let owned: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.owned));
@@ -1149,7 +1256,8 @@ impl Project {
             .await,
             "project",
         );
-        // tier 1's owner: the job it runs finishes (it needs the store, still open), the ones queued end
+        // tier 1's owner and the user state's: the job each runs finishes (it needs the store, still open), the ones queued
+        // end
         let ends = self.inner.owners.stop(&saman::Cancel::new()).await;
         if let Some((name, end)) = ends.iter().find(|(_, e)| !e.is_clean()) {
             tracing::warn!("search: {name} did not end cleanly: {end}");
@@ -1170,6 +1278,58 @@ impl Project {
     /// The root's state as the user sees it: the user's pause or stop first, then what tier 2's one state says.
     pub fn state(&self) -> RootState {
         self.inner.root_state()
+    }
+
+    /// Test-hooks: from now on each round of tier 2 that has nothing to send stops after it said its state and before it
+    /// waits, until the test lets it go ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_rounds(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.round_hold) = Some(hold.clone());
+        hold
+    }
+
+    /// Test-hooks: the next step that takes the watcher's events, and no later one, stops after the take and before the
+    /// write until the test lets it go ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_events(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.events_hold) = Some(hold.clone());
+        hold
+    }
+
+    /// Test-hooks: the next step that takes the watcher's events ends with a store error after the take.
+    #[cfg(feature = "test-hooks")]
+    pub fn fail_events_once(&self) {
+        self.inner
+            .events_fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Test-hooks: the next pass of tier 1, and no later one, stops after its listing until the test lets it go
+    /// ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_pass(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.pass_hold) = Some(hold.clone());
+        hold
+    }
+
+    /// Test-hooks: the next job of a worktree (seed, check or re-check) ends with an error before it reads anything.
+    #[cfg(feature = "test-hooks")]
+    pub fn fail_tree_job_once(&self) {
+        self.inner
+            .tree_fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Starts tier 2 (once; again when it ended), unless the user stopped it.
@@ -1364,17 +1524,30 @@ async fn same_path(a: &Path, b: &Path) -> bool {
         )
 }
 
-/// What tier 1's pass saw before it runs ([`Inner::refresh_locked`]'s token steps): the save MARK, the HEAD commit and
-/// the file list, LISTED.
+/// What tier 1's pass saw before it runs ([`Inner::refresh_locked`]'s token steps): the save MARK, the ticket SERVED
+/// ([`hrafn::state::ticket`]), the HEAD commit and the file list, LISTED.
 struct Seen {
     mark: u64,
+    served: i64,
     head: Option<String>,
     listed: io::Result<Vec<Listed>>,
 }
 
 impl Inner {
     fn allowed(&self, b: &saman::Blocking, rel: &str) -> bool {
-        self.deny.check(b, &self.base.join(rel)) == Verdict::Allowed
+        self.allowed_at(b, &self.base, rel)
+    }
+
+    /// Whether the deny-list in force lets REL under ROOT in. A pass that still runs when the user's file gets a problem
+    /// holds to the last list that had none, until the hub ends the project.
+    fn allowed_at(&self, b: &saman::Blocking, root: &Path, rel: &str) -> bool {
+        self.deny.last_whole().check(b, &root.join(rel)) == Verdict::Allowed
+    }
+
+    /// Whether the user bypasses a problem of the deny-list. Nothing gets a vector then: a text that the right list denies
+    /// would have been given to an engine, and that cannot be taken back.
+    fn deny_bypassed(&self) -> bool {
+        self.deny.last_whole().bypassed().is_some()
     }
 
     /// The file list (blocking: git and a read of every file).

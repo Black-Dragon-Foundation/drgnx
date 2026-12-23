@@ -137,9 +137,15 @@ async fn cards_loop(
     hostgrants::start(cards, &job, &sid, web, events).await.0
 }
 
-/// The runner, once [`ensure_open`] has opened it.
+/// The runner, once [`ensure_open`] has opened it; a runner that is down is refused with its reason.
 fn runner(f: &Front) -> Result<&Runner, Error> {
     let r = &f.core.exec;
+    if let Some(why) = r.down() {
+        return Err(error(
+            ErrorCode::Internal,
+            format!("exec: the runners are down: {why}"),
+        ));
+    }
     if !r.is_open() {
         return Err(error(
             ErrorCode::Internal,
@@ -418,7 +424,9 @@ async fn placement(
         asked_priority: p.priority,
         send,
         machines_cell,
+        cell_unasked: c.sid.is_some() && !could_leave,
         image,
+        images: Default::default(),
         weight,
         visibility,
         shared_overlay,

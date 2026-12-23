@@ -207,12 +207,6 @@ impl Queue {
             for (job, n, a) in st.store.attempt_rows() {
                 let Some(j) = st.job(&job) else { continue };
                 let current = j.attempt == n;
-                // a requeued attempt whose rows the next one reruns still stops when its runner lists it
-                if a.state == attempts::AttemptState::Requeued
-                    && selects_rows(&j.spec, j.place.suite.as_ref())
-                {
-                    st.cancel_late.insert((job.clone(), n));
-                }
                 let stopping = matches!(j.phase, Phase::Stopping { .. });
                 st.attempts
                     .restore(&job, n, a, current, j.spec.restartable, stopping);
@@ -266,7 +260,11 @@ impl Queue {
             let room = j.room.unwrap_or(jb::Room {
                 reserve_mib: j.spec.mem_mib.min,
                 cores: j.spec.cores.min,
-                expected_s: forseti::history::DEFAULT_MINUTES * 60.0,
+                expected_s: st
+                    .settings_of(j.phase.runner().unwrap_or(LOCAL), None)
+                    .history
+                    .default_minutes
+                    * 60.0,
                 since: now,
                 priority: j.own,
             });
@@ -277,7 +275,7 @@ impl Queue {
                     expected_s: room.expected_s,
                     need_mib: room.reserve_mib,
                     cores: room.cores,
-                    warm: false,
+                    in_place: false,
                 },
             );
         }
@@ -319,7 +317,7 @@ impl Queue {
                         room: Some(jb::Room {
                             reserve_mib: 512,
                             cores: 1,
-                            expected_s: forseti::history::DEFAULT_MINUTES * 60.0,
+                            expected_s: st.settings_of(LOCAL, None).history.default_minutes * 60.0,
                             since: now,
                             priority: own,
                         }),
@@ -416,6 +414,7 @@ impl Queue {
             id,
             jb::Event::Verdict {
                 verdict,
+                ran_on: None,
                 failure,
                 cache: None,
                 phases: vec![],
@@ -763,6 +762,38 @@ impl Queue {
         })?;
         st.ask_place();
         Ok(Moved::Requeued)
+    }
+
+    /// The projects' send modes may have changed: each queued job goes by its project's mode as MODE says it now (none: the
+    /// settings do not know the project, and the mode the job came with stands), and the queue places again when one
+    /// moved. A wider mode is only for a job that is ready to leave: its inputs are frozen for a runner, and its starter's
+    /// `machines` cell was asked. Another one stays here, as it was started. The ids that changed.
+    pub(super) fn send_modes_in(
+        &self,
+        st: &mut Core,
+        mode: &dyn Fn(&str) -> Option<SendMode>,
+    ) -> Vec<String> {
+        let mut changed = vec![];
+        for q in st.store.live() {
+            if !q.phase.queued() {
+                continue;
+            }
+            let Some(to) = mode(q.spec.project.as_str()) else {
+                continue;
+            };
+            let may_widen = !q.place.cell_unasked && st.frozen(&q).is_some();
+            if to == q.place.send || (to.wider_than(q.place.send) && !may_widen) {
+                continue;
+            }
+            match st.store.edit(&q.id, |j| j.place.send = to) {
+                Ok(_) => changed.push(q.id),
+                Err(e) => tracing::warn!("runners: job {}: {}", q.id, e.message()),
+            }
+        }
+        if !changed.is_empty() {
+            st.ask_place();
+        }
+        changed
     }
 
     /// `jobs start --force` of queued job ID by BY: the job's soft holds are passed ([`Placement::forced_by`]: placement

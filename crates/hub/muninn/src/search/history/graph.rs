@@ -21,7 +21,7 @@ pub fn links(
     graph: &urdr::Connection,
     shas: &[String],
 ) -> villa::Result<HashMap<String, CommitLinks>> {
-    let err = |e: rusqlite::Error| villa::Error::io(format!("the work graph: {e}"));
+    let err = |e: urdr::sql::Error| villa::Error::io(format!("the work graph: {e}"));
     let mut commit = graph
         .prepare(
             "select n, data from entity where kind = 'commit' and retired_tx is null
@@ -41,12 +41,12 @@ pub fn links(
             continue;
         }
         let found: Option<(i64, String)> = commit
-            .query_row(rusqlite::params![sha, MIN_ABBREV as i64], |r| {
+            .query_row(urdr::sql::params![sha, MIN_ABBREV as i64], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })
             .map(Some)
             .or_else(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                urdr::sql::Error::QueryReturnedNoRows => Ok(None),
                 e => Err(e),
             })
             .map_err(err)?;
@@ -62,7 +62,7 @@ pub fn links(
             })
             .map(|(t, p)| (Some(t), p))
             .or_else(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => Ok((None, None)),
+                urdr::sql::Error::QueryReturnedNoRows => Ok((None, None)),
                 e => Err(e),
             })
             .map_err(err)?;

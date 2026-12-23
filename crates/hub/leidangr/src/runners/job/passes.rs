@@ -37,6 +37,56 @@ pub struct Listed {
     /// remaking them, 2026-12-21).
     #[serde(default)]
     pub keys: BTreeMap<String, String>,
+    /// An output-keyed stage: the tree key (level 1) of every unit. A unit that passes also records a row at it, and a
+    /// unit in `tree_only` records only that.
+    #[serde(default)]
+    pub tree_keys: BTreeMap<String, String>,
+    /// An output-keyed stage: the units that had a pass at their output key and did not run.
+    #[serde(default)]
+    pub tree_only: Vec<String>,
+    /// An output-keyed stage: the parts of each unit's output key, for `jobs why`.
+    #[serde(default)]
+    pub parts: BTreeMap<String, forseti::unitkey::KeyParts>,
+    /// An output-keyed stage: why a unit has no output key (it writes no row of any kind).
+    #[serde(default)]
+    pub no_key: Vec<(String, forseti::unitkey::Unkeyed)>,
+    /// Why the whole run records nothing (it ran as it is); none: it may record.
+    #[serde(default)]
+    pub off: Option<forseti::unitkey::Unkeyed>,
+    /// A run that ran nothing: the job of the record of each unit. Empty: it ran.
+    #[serde(default)]
+    pub hits: HitJobs,
+}
+
+/// The job of the pass record that stands for each unit.
+pub type HitJobs = BTreeMap<String, String>;
+
+/// How many units a line names before it counts the rest.
+const NAMED_UNITS: usize = 8;
+
+/// The line of `jobs why` for a job that ran nothing: whose records HITS stand for its units.
+fn hits_line(hits: &HitJobs) -> Option<String> {
+    let mut by: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (unit, job) in hits {
+        by.entry(job).or_default().push(unit);
+    }
+    let jobs: Vec<String> = by
+        .iter()
+        .map(|(job, units)| {
+            let named = units[..units.len().min(NAMED_UNITS)].join(", ");
+            match units.len().saturating_sub(NAMED_UNITS) {
+                0 => format!("job {job}: {named}"),
+                more => format!("job {job}: {named} and {more} more"),
+            }
+        })
+        .collect();
+    let n = hits.len();
+    (n > 0).then(|| {
+        format!(
+            "nothing ran: each of the {n} units has a pass record ({})",
+            jobs.join("; ")
+        )
+    })
 }
 
 /// One unit of a job's result: its key at the tree, whether it passed, and how many tests it ran.
@@ -53,6 +103,12 @@ pub struct UnitResult {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Evidence {
     pub units: Vec<UnitResult>,
+    /// An output-keyed stage: why a unit that ran got no record, known only at the job's end (its view failed, the run
+    /// made no view). It joins [`Listed::no_key`] in the transaction that ends the job.
+    pub no_key: Vec<(String, forseti::unitkey::Unkeyed)>,
+    /// The runner of the attempt that ran, when it is not the one of the job's phase (the rows were done while another
+    /// runner had the offer); none: the phase's.
+    pub ran_on: Option<String>,
     /// What the attempt failed with, for a verdict that is not a pass ([`Event::Verdict`]).
     pub failure: Option<super::phase::Failure>,
     /// What the attempt's compiler cache did for it, as its runner read it ([`Event::Verdict`]).
@@ -92,6 +148,9 @@ pub(super) fn record(
         )
         .map_err(db)?;
     }
+    if !ev.no_key.is_empty() {
+        add_no_key(tx, stage, job, &ev.no_key)?;
+    }
     // a traced job's recording is made into evidence here, on the job store's thread, never on the queue's owner thread
     let made;
     let recorded = match &ev.pending {
@@ -103,6 +162,40 @@ pub(super) fn record(
     };
     warn_silent(job, recorded);
     record_recorded(tx, stage, job, at, recorded)
+}
+
+/// The reasons NO_KEY that the end of job JOB found, put into its listing for `jobs why`. A job with no listing (the hub
+/// never planned it) gets one that holds the reasons alone: it names no tree, so it is no unit list of one.
+fn add_no_key(
+    tx: &urdr::Connection,
+    stage: &str,
+    job: &str,
+    no_key: &[(String, forseti::unitkey::Unkeyed)],
+) -> villa::Result<()> {
+    let kept: Option<String> = tx
+        .query_row("select body from job_listing where job = ?1", [job], |r| {
+            r.get(0)
+        })
+        .ok();
+    let mut listed = match &kept {
+        Some(body) => decode::<Listed>(body)?,
+        None => Listed::default(),
+    };
+    listed.no_key.extend(no_key.iter().cloned());
+    let body = encode(&listed)?;
+    if kept.is_some() {
+        tx.execute(
+            "update job_listing set body = ?2 where job = ?1",
+            (job, &body),
+        )
+    } else {
+        tx.execute(
+            "insert into job_listing(job, stage, tree, body) values (?1, ?2, '', ?3)",
+            (job, stage, &body),
+        )
+    }
+    .map_err(db)?;
+    Ok(())
 }
 
 /// The hub log names a traced stage whose passed units have no reads at all (the same line `jobs check` prints).
@@ -244,6 +337,7 @@ impl Store {
             (Verdict::Shed | Verdict::ContentionOom, _, Some(run)) => Event::Evicted(run.clone()),
             _ => Event::Verdict {
                 verdict,
+                ran_on: ev.ran_on.clone(),
                 failure: ev.failure.clone(),
                 cache: ev.cache,
                 phases: ev.phases.clone(),
@@ -261,9 +355,7 @@ impl Store {
             &Listed {
                 units: units.to_vec(),
                 record: vec![],
-                whole: None,
-                fixed: None,
-                keys: BTreeMap::new(),
+                ..Listed::default()
             },
         )
     }
@@ -371,6 +463,12 @@ impl Store {
     pub fn pass(&self, stage: &str, unit: &str, key: &str) -> Option<(String, u64)> {
         let (s, u, k) = (stage.to_string(), unit.to_string(), key.to_string());
         self.read_sync(move |c| pass_in(c, &s, &u, &k))
+    }
+
+    /// The `jobs why` lines of the output keys of job JOB (see [`output_why_in`]).
+    pub fn output_why(&self, job: &str) -> Vec<String> {
+        let j = job.to_string();
+        self.read_sync(move |c| output_why_in(c, &j))
     }
 
     /// The unit list of the latest job of STAGE at TREE that listed one.
@@ -520,16 +618,98 @@ pub(in crate::runners) fn manifest_hit_in(
     })
 }
 
-/// The unit list of the latest job of STAGE at TREE that listed one, on C.
+/// The unit list of the latest job of STAGE at TREE that listed one, on C. A job whose listing failed kept only the reason
+/// ([`Listed::off`]): its empty list is no list (a stage with no units to miss would be green).
 pub(super) fn unit_list_in(c: &urdr::Connection, stage: &str, tree: &str) -> Option<Vec<UnitDef>> {
-    let body: String = c
-        .query_row(
-            "select body from job_listing where stage = ?1 and tree = ?2 order by rowid desc limit 1",
-            [stage, tree],
-            |r| r.get(0),
-        )
+    let mut st = c
+        .prepare("select body from job_listing where stage = ?1 and tree = ?2 order by rowid desc")
         .ok()?;
-    decode::<Listed>(&body).ok().map(|p| p.units)
+    let bodies = st
+        .query_map([stage, tree], |r| r.get::<_, String>(0))
+        .ok()?;
+    for body in bodies {
+        let listed = decode::<Listed>(&body.ok()?).ok()?;
+        if listed.off.is_none() || !listed.units.is_empty() {
+            return Some(listed.units);
+        }
+    }
+    None
+}
+
+/// [`unit_list_in`] for a stage with a record for each unit and none for the project (output keys, a traced stage): a list
+/// with no unit says nothing about the tree, so it is no list. An older hub kept such a list with no reason.
+fn units_of_each(c: &urdr::Connection, stage: &str, tree: &str) -> Option<Vec<UnitDef>> {
+    unit_list_in(c, stage, tree).filter(|units| !units.is_empty())
+}
+
+/// The lines of `jobs why` for the output keys of job JOB, on C: for each unit that has a key, the part that differs from
+/// the unit's parts in the latest earlier job of the same stage that kept parts (`fixed`, `view`, or the programs by
+/// path); for each unit that has none, its reason. First, for a run of any stage that records nothing, why.
+pub fn output_why_in(c: &urdr::Connection, job: &str) -> Vec<String> {
+    use forseti::why::{MissPart, miss_part};
+    let Ok((stage, body)) = c.query_row(
+        "select stage, body from job_listing where job = ?1",
+        [job],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    ) else {
+        return vec![];
+    };
+    let Ok(now) = decode::<Listed>(&body) else {
+        return vec![];
+    };
+    let mut lines: Vec<String> = now
+        .off
+        .iter()
+        .map(|why| format!("no pass record for this run: {why}"))
+        .chain(now.no_key.iter().map(|(u, why)| match why {
+            // of the whole run, whatever its keys are
+            forseti::unitkey::Unkeyed::NotListed(_) => {
+                format!("no pass record for this run: {why}")
+            }
+            why => format!("output key of {u}: none ({why})"),
+        }))
+        .chain(hits_line(&now.hits))
+        .collect();
+    if now.parts.is_empty() {
+        return lines;
+    }
+    // the latest other job of the stage that kept parts
+    let mut earlier: Option<Listed> = None;
+    if let Ok(mut st) = c.prepare(
+        "select body from job_listing where stage = ?1 and job != ?2 order by rowid desc limit 20",
+    ) && let Ok(rows) = st.query_map([&stage, job], |r| r.get::<_, String>(0))
+    {
+        for b in rows.flatten() {
+            if let Ok(l) = decode::<Listed>(&b)
+                && !l.parts.is_empty()
+            {
+                earlier = Some(l);
+                break;
+            }
+        }
+    }
+    for (unit, parts) in &now.parts {
+        let Some(old) = earlier.as_ref().and_then(|e| e.parts.get(unit)) else {
+            lines.push(format!(
+                "output key of {unit}: no earlier record to compare with"
+            ));
+            continue;
+        };
+        match miss_part(old, parts) {
+            MissPart::Same => {}
+            MissPart::Fixed => lines.push(format!(
+                "output key of {unit}: the machine facts, the stage or the key rules differ from the last record"
+            )),
+            MissPart::View => lines.push(format!(
+                "output key of {unit}: what its view shows of the tree differs from the last record"
+            )),
+            MissPart::Programs(paths) => lines.push(format!(
+                "output key of {unit}: these programs differ from the last record: {}",
+                paths.join(", ")
+            )),
+        }
+    }
+    lines
 }
 
 /// The keys of stage ID's units at TREE (its files FILES): what a job of it is judged by (`gate`: the keys `jobs green`
@@ -546,11 +726,13 @@ fn keys_at(
     } else {
         vec![]
     };
-    Some(if gate {
-        id.gate_keys(&units, files)
-    } else {
-        id.unit_keys(&units, files)
-    })
+    Some(crate::runners::unitcache::metered(|steps| {
+        if gate {
+            id.gate_keys_steps(&units, files, steps)
+        } else {
+            id.unit_keys_steps(&units, files, steps)
+        }
+    }))
 }
 
 /// Every row of a unit's manifests is looked at when no `jobs.manifests-per-key` is at hand: the writer's prune keeps few.
@@ -612,7 +794,7 @@ fn manifest_hits(
     facts: &[BTreeMap<String, String>],
 ) -> Option<BTreeMap<String, Option<(String, u64)>>> {
     let stage = id.digest();
-    let units = unit_list_in(c, &stage, tree)?;
+    let units = units_of_each(c, &stage, tree)?;
     let fixed: Vec<String> = facts.iter().filter_map(|f| id.fixed_part(f)).collect();
     let index = forseti::recorded::TreeIndex::of(files);
     Some(
@@ -622,6 +804,37 @@ fn manifest_hits(
                 let hit = fixed
                     .iter()
                     .filter_map(|f| manifest_hit_in(c, &stage, &u.name, f, &index, ALL_ROWS))
+                    .max_by_key(|(_, at)| *at);
+                (u.name, hit)
+            })
+            .collect(),
+    )
+}
+
+/// The output-keyed stage ID's units at TREE, each with the newest pass at its tree key under any of the key facts FACTS
+/// (a runner's: its view program is in the scheme). None: no job listed the units at this tree.
+fn output_hits(
+    c: &urdr::Connection,
+    id: &StageId,
+    tree: &str,
+    facts: &[BTreeMap<String, String>],
+) -> Option<BTreeMap<String, Option<(String, u64)>>> {
+    let stage = id.digest();
+    let units = units_of_each(c, &stage, tree)?;
+    let parts: Vec<(String, String)> = facts
+        .iter()
+        .filter_map(|f| Some((forseti::unitkey::scheme_of(f), id.fixed_part(f)?)))
+        .collect();
+    Some(
+        units
+            .into_iter()
+            .map(|u| {
+                let hit = parts
+                    .iter()
+                    .filter_map(|(scheme, fixed)| {
+                        let key = forseti::unitkey::tree_key(scheme, fixed, tree, &u.name);
+                        pass_in(c, &stage, &u.name, &key)
+                    })
                     .max_by_key(|(_, at)| *at);
                 (u.name, hit)
             })
@@ -645,6 +858,20 @@ pub(super) fn green_in(
         return Some(
             hits.into_iter()
                 .filter(|(_, hit)| hit.is_none())
+                .map(|(unit, _)| unit)
+                .collect(),
+        );
+    }
+    if id.output.is_some() {
+        // an output-keyed stage: a unit is green when a pass is at its tree key under the scheme and fixed part of any of
+        // the runners' facts (the tree key is the level 1 key; the output key is what a level 2 skip answers by)
+        let hits = output_hits(c, id, tree, facts)?;
+        return Some(
+            hits.into_iter()
+                .filter(|(_, hit)| {
+                    hit.as_ref()
+                        .is_none_or(|at| !passkey::fresh_enough(at.1, now, max_age))
+                })
                 .map(|(unit, _)| unit)
                 .collect(),
         );
@@ -680,6 +907,16 @@ pub(super) fn reuse_in(
         }
         return latest;
     }
+    if id.output.is_some() {
+        let mut latest: Option<(String, u64)> = None;
+        for (_, hit) in output_hits(c, id, tree, facts)? {
+            let p = hit?;
+            if latest.as_ref().is_none_or(|l| p.1 > l.1) {
+                latest = Some(p);
+            }
+        }
+        return latest;
+    }
     let keys = keys_at(c, id, tree, files, false)?;
     let stage = id.digest();
     let mut latest: Option<(String, u64)> = None;
@@ -702,6 +939,7 @@ mod tests {
     use proptest::prelude::*;
 
     mod forget;
+    mod ok;
     mod rk;
 
     fn unit(name: &str, dir: &str) -> UnitDef {

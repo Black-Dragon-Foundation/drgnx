@@ -7,6 +7,7 @@
 #   fleet.sh exec I -- CMD...        as `runner` in runner I (1-based)
 #   fleet.sh check I                 runner I's podman has the controllers the caps need (`up` checks every runner)
 #   fleet.sh test FILTER             the test binary $DRGNX_FLEET_TEST_BIN in the harness, with --ignored FILTER
+#                                    (DRGNX_FLEET_ROW_LIMIT: its time limit in seconds; its end is exit 124)
 #   fleet.sh host BIN [FILTER...]    a runner-host test binary in every runner, with --ignored
 #   fleet.sh down                    removes this run's containers, network and state
 #   fleet.sh status                  prints this run's containers
@@ -18,8 +19,9 @@ RUN=${DRGNX_FLEET_RUN:-$(basename "$top" | tr -c 'a-zA-Z0-9' '-' | cut -c1-20 | 
 STATE=${DRGNX_FLEET_DIR:-$top/.claude/tmp/fleet}/$RUN
 NET=fleet-$RUN
 # the offline fleet's subnet (its first three parts): the hub is .2, runner N is .(10+N); the job's own network namespace
-# holds only this one, so a fixed one does not collide
-OFFLINE_NET=10.91.0
+# holds only this one, so a fixed one does not collide. DRGNX_FLEET_NET: another one, for a fleet whose jobs download from
+# a host in it (fleet-update.sh): a runner's proxy refuses every address that is not public, 10.x too
+OFFLINE_NET=${DRGNX_FLEET_NET:-10.91.0}
 # the mock cloud's podman API socket: a socket path has at most 108 bytes, more than $STATE leaves
 PODMAN_SOCK=${XDG_RUNTIME_DIR:-/tmp}/$PREFIX-$RUN-podman.sock
 # tagged by the hash of its Containerfile and what it copies (test/container/image-tag.sh): built once per content
@@ -31,6 +33,19 @@ name() { echo "$PREFIX-$RUN-$1"; }
 die() { echo "fleet.sh: $*" >&2; exit 2; }
 # every podman call names only our own prefix
 mine() { podman ps -a --filter "name=^$PREFIX-$RUN-" --format '{{.Names}}'; }
+
+# What a runner container NAME that did not come up says: its state, its console, and, where its systemd answers, the
+# failed units, sshd's own words and the end of the journal.
+why_down() {
+  echo "== $1 did not come up"
+  podman ps -a --filter "name=^$1\$" --format '{{.Names}} {{.Status}}'
+  podman logs --tail 40 "$1" 2>&1 || true
+  podman exec "$1" systemctl is-system-running 2>&1 || true
+  podman exec "$1" systemctl --no-pager --failed 2>&1 || true
+  podman exec "$1" systemctl --no-pager --full status sshd.service fleet-load-base.service 2>&1 || true
+  podman exec "$1" journalctl -b --no-pager -p warning 2>&1 | tail -40 || true
+  podman exec "$1" journalctl -b --no-pager -u fleet-load-base.service 2>&1 | tail -20 || true
+}
 
 up() {
   local n=1 max_sessions="" linger=1 no_linger_on="" opts=() cloud="" base_tar="" rootfs="" hub_rootfs=""
@@ -96,8 +111,14 @@ up() {
   podman network exists "$NET" || podman network create ${netopt[@]+"${netopt[@]}"} "$NET" >/dev/null
   {
     printf 'MaxSessions %s\n' "${max_sessions:-10}"
+    # each session's start and close is a line of the journal, which the stage prints for a row that failed
+    printf 'LogLevel VERBOSE\n'
     for o in ${opts[@]+"${opts[@]}"}; do printf '%s\n' "$o"; done
   } > "$STATE/50-fleet.conf"
+  chmod 644 "$STATE/50-fleet.conf"   # `runner` reads it at /fleet/sshd.conf: sshd's own folder is root's alone
+  # the image's base-load unit runs as `runner` outside a PAM session, so no_new_privs (a job's fleet) leaves its podman
+  # without the two capabilities that map its ids: the same ones as the image gives `runner`'s sessions
+  printf '[Service]\nAmbientCapabilities=CAP_SETUID CAP_SETGID\n' > "$STATE/load-base-caps.conf"
   : > "$STATE/known_hosts"
   # the runner numbers: none for 0 (macOS's `seq 1 0' counts down: 1 and 0)
   local i ids=""
@@ -107,22 +128,30 @@ up() {
     if [ "$storage" = 1 ]; then
       # `runner` (1000 there and in the job's namespace, where this script is root) owns its storage folder
       mkdir -p "$STATE/r$i-storage"; chown 1000:1000 "$STATE/r$i-storage"
-      vols=(-v "$STATE/r$i-storage:/fleet/storage" -v "$STATE/storage-native.conf:/fleet/storage.conf:ro")
+      # `podman build` puts an overlay over its context in /var/tmp, with the same limit: that folder is a volume too
+      mkdir -p "$STATE/r$i-var-tmp"; chmod 1777 "$STATE/r$i-var-tmp"
+      vols=(-v "$STATE/r$i-storage:/fleet/storage" -v "$STATE/storage-native.conf:/fleet/storage.conf:ro"
+        -v "$STATE/r$i-var-tmp:/var/tmp")
     fi
+    # the sysctl of the runner's own network namespace: sshd binds port 22 with no NET_BIND_SERVICE, which a job does not have
     run_ip=(); [ -z "$rootfs" ] || run_ip=(--ip "$OFFLINE_NET.$((10 + i))")
     podman run -d --name "$(name r$i)" --hostname "r$i" --network "$NET" --network-alias "r$i" \
       ${run_ip[@]+"${run_ip[@]}"} ${hosts[@]+"${hosts[@]}"} \
       --memory 3g --memory-swap 3g --systemd=always ${devs[@]+"${devs[@]}"} \
       --security-opt label=disable --security-opt unmask=ALL --cap-add SYS_ADMIN ${DRGNX_FLEET_RUNNER_OPTS:-} \
+      --sysctl net.ipv4.ip_unprivileged_port_start=22 \
+      -v "$STATE/load-base-caps.conf:/etc/systemd/system/fleet-load-base.service.d/caps.conf:ro" \
       -v "$STATE/ca.pub.share:/fleet/ca.pub:ro" -v "$STATE/authorized_keys:/fleet/authorized_keys:ro" \
       -v "$base_src:/fleet/base.tar:ro" -v "$STATE/share:/fleet/share:ro" -v "$STATE/50-fleet.conf:/etc/ssh/sshd_config.d/50-fleet.conf:ro" \
+      -v "$STATE/50-fleet.conf:/fleet/sshd.conf:ro" \
       ${vols[@]+"${vols[@]}"} "${run_image[@]}" >/dev/null
   done
   for i in $ids; do
     # wait on the announced states, not a sleep: the system has booted (the base image is loaded then), and the
     # runner's own user manager says it is running
     podman exec "$(name r$i)" systemctl is-system-running --wait >/dev/null 2>&1 || true
-    podman exec "$(name r$i)" systemctl is-active --quiet sshd.service || die "runner $i: sshd is not active"
+    podman exec "$(name r$i)" systemctl is-active --quiet sshd.service || { why_down "$(name r$i)" >&2; die "runner $i: sshd is not active (see above)"; }
+    ! podman exec "$(name r$i)" systemctl is-failed --quiet fleet-load-base.service || { why_down "$(name r$i)" >&2; die "runner $i: the base image is not loaded (see above)"; }
     exec_runner "$i" systemctl --user is-system-running --wait >/dev/null 2>&1 || true
     # then what the tests need of it: rootless podman with the controllers delegated
     check "$i" || die "runner $i: the cgroup controllers are not delegated; the tests would fail on caps (see above)"
@@ -243,13 +272,16 @@ case "${1:-}" in
   exec) shift; i=$1; shift; exec_runner "$i" "$@" ;;
   check) shift; check "$1" ;;
   test) shift; bin=${DRGNX_FLEET_TEST_BIN:?set DRGNX_FLEET_TEST_BIN to the container-built test binary}
-        # the runner bundle the tests install into their runner roots: the sleipnir and drgnx-key binaries and the
-        # static relay sidecar drgnx-px-<arch>-linux-musl, beside the test's deps/
-        for b in sleipnir drgnx-key "drgnx-px-$(uname -m)-linux-musl"; do
+        # the runner bundle the tests install into their runner roots: the sleipnir, drgnx-key, drgnx-njosn and drgnx-view
+        # binaries and the static relay sidecar drgnx-px-<arch>-linux-musl, beside the test's deps/
+        for b in sleipnir drgnx-key drgnx-njosn drgnx-view "drgnx-px-$(uname -m)-linux-musl"; do
           [ ! -x "$(dirname "$bin")/../$b" ] || cp "$(dirname "$bin")/../$b" "$STATE/share/$b"
         done
         cenv=(); [ ! -f "$STATE/cloud.env" ] || cenv=(-e "$(cat "$STATE/cloud.env")")
-        podman exec -e HOME="$STATE/home" -e DRGNX_FLEET_SHARE="$STATE/share" ${cenv[@]+"${cenv[@]}"} "$(name hub)" "$bin" --ignored "$@" ;;
+        # the limit is in the container: the end of `podman exec` here does not end the test there. 124: the time was up
+        limit=(); [ -z "${DRGNX_FLEET_ROW_LIMIT:-}" ] || limit=(timeout -k 10 "$DRGNX_FLEET_ROW_LIMIT")
+        podman exec -e HOME="$STATE/home" -e DRGNX_FLEET_SHARE="$STATE/share" ${cenv[@]+"${cenv[@]}"} "$(name hub)" \
+          ${limit[@]+"${limit[@]}"} "$bin" --ignored "$@" ;;
   put) shift; for f in "$@"; do cp "$f" "$STATE/share/"; done ;;   # files appear in every runner at /fleet/share
   check-linger)   # log in over ssh, start a unit, log out, log in again: the unit is still active
         h=$(name hub)

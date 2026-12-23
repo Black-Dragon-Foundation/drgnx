@@ -638,7 +638,7 @@ impl Store {
         // a store with no file yet holds a stand-in connection that serves nothing (every group opens the file first)
         let (mut conn, outcome) = match opened {
             Some(x) => x,
-            None => (crate::open::open_memory()?, None),
+            None => (crate::open::stand_in()?, None),
         };
         let id = crate::serve::file_id(b, &spec.path);
         // the frames in the log after the last commit: SQLite's WAL hook sets it on this thread, and this thread reads it
@@ -1186,6 +1186,11 @@ impl Handle {
     /// The store's state now.
     pub fn state(&self) -> StoreState {
         self.state.borrow().clone()
+    }
+
+    /// The store's state as an event ([`state`](Self::state)).
+    pub fn state_watch(&self) -> watch::Receiver<StoreState> {
+        self.state.clone()
     }
 
     /// F on the store thread, after the group that holds the write SEQ has committed and before that group's answers:

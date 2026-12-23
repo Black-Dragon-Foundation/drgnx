@@ -184,6 +184,11 @@ pub struct Record {
     /// paused. The queue holds a copy, written in the turn that writes this ([`Registry::pause`]).
     #[serde(default)]
     pub paused: Option<Paused>,
+    /// The user's battery pause (`--battery-ok off`): no job starts there on battery. Off unless the user sets it. The
+    /// queue holds a copy, written in the turn that writes this. A record of an older hub says `local.battery_ok`, whose
+    /// off was the default and no choice: it is not read.
+    #[serde(default)]
+    pub battery_pause: bool,
     /// This machine's switches (`runner switch`): only the record of `local` has others than the defaults.
     #[serde(default)]
     pub local: LocalSwitches,
@@ -197,6 +202,7 @@ mod install_gate;
 mod pause;
 mod redial;
 mod reserve;
+mod step;
 mod store;
 use connect::{RestartEnds, UpgradeEnds};
 pub use pause::{LocalSwitches, Paused, local_record_in, seed_local};
@@ -241,6 +247,8 @@ pub struct Registry {
     /// Where each runner's bundle copy stands while one runs (by name): written only by [`Registry::copy_bundle`],
     /// through [`CopyEnds`], which removes the entry however the copy ends (done, failed, or the call dropped).
     copying: Mutex<BTreeMap<String, Copying>>,
+    /// The last close of a runner's link that did not see its sessions end, until an open works ([`Registry::opened`]).
+    unclosed: Mutex<BTreeMap<String, step::Unclosed>>,
     /// Where a change of a machine's reserve goes: its `jobs.sizing` keys, the reserve's one owner. None: the registry
     /// refuses a change of it (a hub without settings).
     reserve_writer: Option<ReserveWriter>,
@@ -522,6 +530,7 @@ impl Registry {
             tree: std::sync::OnceLock::new(),
             stale: Mutex::default(),
             copying: Mutex::default(),
+            unclosed: Mutex::default(),
             reserve_writer: None,
         }
     }
@@ -627,7 +636,7 @@ impl Registry {
     ) -> Result<Out, RegError> {
         let mut c = cfg.clone();
         c.remote.control = vec!["sh".into(), "-c".into(), wrapped(script)];
-        let channels = self.cfg.transport.open(&c).await?;
+        let channels = self.open_for(&c, script).await?;
         let Channels {
             control,
             bulk_in,
@@ -638,7 +647,8 @@ impl Registry {
         let run = async {
             let write = async {
                 annall::done(tx.write_all(stdin).await, "registry");
-                annall::done(tx.shutdown().await, "registry");
+                // the drop ends the command's input: over ssh it is a pipe, whose `shutdown` closes nothing
+                drop(tx);
             };
             let read = async {
                 let mut out = Vec::new();
@@ -710,13 +720,12 @@ impl Registry {
     /// when it returns.
     async fn probe_serve(&self, r: &Record) -> Result<Probe, RegError> {
         let cfg = self.serve_cfg(r).await?;
-        let channels = self.cfg.transport.open(&cfg).await?;
+        let channels = self.open_for(&cfg, "sleipnir serve (probe)").await?;
         let Channels {
             control,
             bulk_in,
             bulk_out,
         } = channels;
-        let _held = (bulk_in, bulk_out, control.err);
         let (mut tx, rx) = (control.tx, control.rx);
         let mut w = FrameWriter::new(Vec::new());
         for f in [
@@ -762,6 +771,8 @@ impl Registry {
             }
             Ok((hello.expect("hello-ok"), result.expect("probe-result")))
         };
+        let ping = self.cfg.queue.link_of(&cfg.name).sane().ping();
+        let read = step::pinged(&mut tx, ping, read);
         let ((boot_id, linger, mut missing), (facts, more, limits, features)) =
             crate::clock::timeout(PROBE, read).await.map_err(|_| {
                 failed(format!(
@@ -770,6 +781,8 @@ impl Registry {
                     PROBE.as_secs()
                 ))
             })??;
+        // the next step opens three sessions of its own: these three are over first
+        step::ended(&cfg.name, (tx, Box::new(rx)), [bulk_in, bulk_out]).await?;
         for m in more {
             if !missing.iter().any(|x| x.what == m.what) {
                 missing.push(m);
@@ -806,12 +819,7 @@ impl Registry {
         let name = format!("probe-{:.8}", hex(&Sha256::digest(host.as_bytes())));
         let mut rc = self.base_cfg(&name, host);
         rc.check().map_err(|e| refused(e.message()))?;
-        let found = self
-            .cfg
-            .transport
-            .host_keys(&rc)
-            .await
-            .map_err(RegError::from)?;
+        let found = self.host_keys_of(&rc).await?;
         let keys = match hostkey::decide(host, &found, pin) {
             Ok(keys) => keys,
             Err(hostkey::KeyRefusal::Unconfirmed { presented, .. }) => {
@@ -1221,6 +1229,7 @@ impl Registry {
                 .map(|k| format!("{} {}", k.algo, super::cloud::b64(&k.blob)))
                 .collect(),
             paused: None,
+            battery_pause: false,
             local: LocalSwitches::default(),
         };
         let probe = self.probe_serve(&rec).await?;
@@ -1290,12 +1299,7 @@ impl Registry {
         }
         // the host key first (networking design 9.2): the hub never trusts an unknown one by itself and never asks; the
         // keys the user confirmed go into the record
-        let found = self
-            .cfg
-            .transport
-            .host_keys(&self.base_cfg(&name, &host))
-            .await
-            .map_err(RegError::from)?;
+        let found = self.host_keys_of(&self.base_cfg(&name, &host)).await?;
         let pin: Vec<String> = p.pin.iter().map(|s| s.as_str().to_string()).collect();
         let keys = hostkey::decide(&host, &found, &pin).map_err(|r| refused(r.to_string()))?;
         let staged = self
@@ -1445,7 +1449,7 @@ impl Registry {
             name: &rec.name,
         };
         if let Some(old) = self.cfg.queue.session(&rec.name).await.map_err(owner)? {
-            old.close().await;
+            self.close_link(&rec.name, &old).await;
         }
         let rec = match self.upgrade_bundle(rec).await {
             Ok(up) => {
@@ -1481,10 +1485,9 @@ impl Registry {
         let rec = &rec;
         let cfg = self.serve_cfg(rec).await?;
         // the record's opt-ins ride with the link in one message: no first hello is judged without them
-        self.cfg
-            .queue
-            .dial(&*self.cfg.transport, &cfg, remote_of(rec))
-            .await?;
+        let (q, t) = (&self.cfg.queue, &*self.cfg.transport);
+        let dialled = q.dial(t, &cfg, remote_of(rec)).await;
+        self.opened(&rec.name, dialled.map_err(RegError::from))?;
         // the caller's list shows the link's state, not the `unreachable` of a dial not yet answered
         self.cfg
             .queue
@@ -1624,7 +1627,7 @@ impl Registry {
         let tools = rec.os.starts_with("macos") && !(self.cfg.toolchains)().is_empty();
         if tools {
             if let Some(old) = self.cfg.queue.session(name).await.map_err(owner)? {
-                old.close().await;
+                self.close_link(name, &old).await;
             }
             let cfg = self.record_cfg(&rec);
             self.mac_toolchains(&cfg, &rec.root, &rec.bundle).await;
@@ -1667,7 +1670,7 @@ impl Registry {
         })?;
         // the sessions are free for one command only while serve isn't running on them
         if let Some(old) = self.cfg.queue.session(name).await.map_err(owner)? {
-            old.close().await;
+            self.close_link(name, &old).await;
         }
         let speed = self.bench_run(&rec, &img).await;
         let again = self.connect(&rec).await;
@@ -1716,6 +1719,7 @@ impl Registry {
         rec.io_pct = io_pct;
         rec.island = island;
         rec.accept = p.accept.unwrap_or(rec.accept);
+        rec.battery_pause = p.battery_ok.map_or(rec.battery_pause, |ok| !ok);
         self.cfg.store.put(&rec).await.map_err(failed)?;
         // the setting is written once the record is kept (a write that fails puts the old record back), before the start
         // that reads it
@@ -1738,6 +1742,13 @@ impl Registry {
             .set_machine(&rec.name, forseti_role(rec.role))
             .await
             .map_err(owner)?;
+        if rec.battery_pause != old.battery_pause {
+            self.cfg
+                .queue
+                .set_battery_pause(&rec.name, rec.battery_pause)
+                .await
+                .map_err(owner)?;
+        }
         if relink {
             self.connect(&rec).await?;
         }
@@ -1801,7 +1812,7 @@ impl Registry {
             .await
             .map_err(|e| refused(e.message()))?;
         if let Some(s) = session {
-            s.close().await;
+            self.close_link(name, &s).await;
         }
         let cfg = self.base_cfg(&rec.name, &rec.host);
         let script = format!(
@@ -2261,6 +2272,9 @@ mod tests {
         inputs: Arc<Mutex<Vec<(String, usize)>>>,
         /// The transport's [`Budgeted::keys`].
         keys: Arc<Mutex<Option<super::super::hostkey::HostKeys>>>,
+        serve_end: Arc<Mutex<Option<super::budgeted::ServeEnd>>>,
+        refuse: Arc<Mutex<Option<String>>>,
+        slow_probe: Arc<Mutex<Option<u32>>>,
         _pump: crate::clock::Spawned<()>,
         _dir: tempfile::TempDir,
         /// The stop tree of the registry's owners; strict, and the last field: the registry's drop asks its owners first.
@@ -2297,7 +2311,7 @@ mod tests {
             .await
             .unwrap();
         let opened = Arc::new(Mutex::new(vec![]));
-        let (q, mut links) = Queue::for_test(
+        let (q, links) = Queue::for_test(
             b2,
             QueueCfg {
                 hub_id: "h".into(),
@@ -2311,12 +2325,7 @@ mod tests {
         q.restore_owned(crate::runners::queue::Kept::default(), Default::default())
             .await
             .unwrap();
-        let fed = q.clone();
-        let pump = crate::clock::spawn("test:links", async move {
-            while let Some(ev) = links.recv().await {
-                fed.on_link(ev, NOW);
-            }
-        });
+        let pump = q.feed_links(links, NOW);
         let rec: Record = serde_json::from_value(serde_json::json!({
             "name": "r1", "host": "h", "trust": "mine", "role": "dedicated", "accept": "all", "root": "/r",
             "prefix": "drgnx-", "bundle": "b", "arch": "x86_64", "os": "fedora 45", "cores": 8, "mem_mib": 16384,
@@ -2331,6 +2340,8 @@ mod tests {
         let part = Arc::new(Mutex::new(None));
         let inputs = Arc::new(Mutex::new(vec![]));
         let keys = Arc::new(Mutex::new(None));
+        let (serve_end, refuse) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None)));
+        let slow_probe = Arc::new(Mutex::new(None));
         let reg = Registry::new(Cfg {
             transport: Arc::new(Budgeted {
                 budget: Arc::new(tokio::sync::Semaphore::new(3)),
@@ -2340,6 +2351,9 @@ mod tests {
                 part: part.clone(),
                 inputs: inputs.clone(),
                 keys: keys.clone(),
+                serve_end: serve_end.clone(),
+                refuse: refuse.clone(),
+                slow_probe: slow_probe.clone(),
             }),
             store: store.clone(),
             queue: q.clone(),
@@ -2368,6 +2382,9 @@ mod tests {
             part,
             inputs,
             keys,
+            serve_end,
+            refuse,
+            slow_probe,
             _pump: pump,
             _dir: dir,
         }
@@ -2521,7 +2538,7 @@ mod tests {
                     .expect("the check was refused during the copy");
                 assert_eq!(
                     row.state.text(),
-                    "copying the bundle (1 of 4, 0 MB of 4 MB)"
+                    "copying the bundle (1 of 5, 0 MB of 4 MB)"
                 );
                 // the first file is in: the second is on its way, and the list says the same
                 gate.add_permits(1);
@@ -2532,7 +2549,7 @@ mod tests {
                     .expect("the check was refused during the copy");
                 assert_eq!(
                     row.state.text(),
-                    "copying the bundle (2 of 4, 2 MB of 4 MB)"
+                    "copying the bundle (2 of 5, 2 MB of 4 MB)"
                 );
                 assert_eq!(
                     state(&r.reg).await,
@@ -2554,6 +2571,7 @@ mod tests {
                         ("sleipnir", &vec![7u8; 2_000_000]),
                         ("drgnx-key", &vec![1u8; 1_000_000]),
                         ("drgnx-njosn", b"njosn"),
+                        ("drgnx-view", b"view"),
                         ("drgnx-px-x86_64-linux-musl", &vec![1u8; 1_000_000]),
                     ]),
                     "the start's copy was recorded (the version holds every file)"
@@ -2965,7 +2983,9 @@ mod tests {
     mod bundle_files;
     mod finish_add;
     mod hostkey;
+    mod link_close;
     mod pause;
+    mod probe_end;
     mod reserve_moves;
     mod role;
 }

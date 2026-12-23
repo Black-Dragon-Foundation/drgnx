@@ -98,6 +98,7 @@ fn install_over_the_state_of_the_previous_release() {
             root: root.clone(),
             bundles: Some(bundles()),
             platform: None,
+            probe: Default::default(),
         };
         let exe = install(b, &spec)
             .expect("the install")

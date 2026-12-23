@@ -7,6 +7,25 @@ tools = ["git"]
 shape = "vendor"
 pins = [".gitlinks"]
 hosts = ["github.com:443"]
+# the lines of a failed step that say the network failed it: `infra: network`, never a final red. The job's proxy answers
+# 502 when a listed host does not resolve or connect (and 403 when a host is not listed: no fault of the network)
+net-errors = [
+  "CONNECT tunnel failed, response 502",
+  "Could not resolve host",
+  "Temporary failure in name resolution",
+  "Name or service not known",
+  "Network is unreachable",
+  "Connection timed out",
+  "Connection reset by peer",
+  "Connection refused",
+  "Operation timed out",
+  "Failed to connect to",
+  "The remote end hung up unexpectedly",
+  "early EOF",
+  "gnutls_handshake() failed",
+  "SSL_ERROR_SYSCALL",
+  "RPC failed",
+]
 steps = [["sh", "-c", '''
 set -eu
 while read -r path url commit; do

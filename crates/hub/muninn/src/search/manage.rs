@@ -5,9 +5,10 @@
 //!   answer from what is indexed. **resume** continues with the keys still missing: nothing done is redone.
 //! - **stop** (`search/stop`): the running build is cancelled now and the finished part kept; the watcher stays on, and
 //!   the next change or `search/index` continues from there.
-//! - **delete** (`search/delete`): the root's store and packs go, and its vectors with them, except those another
-//!   root's store still holds; the deletion is recorded with its reason. It asks first (`--yes` skips the question) and
-//!   is the user's only: no MCP tool reaches it.
+//! - **delete** (`search/delete`): the root's stores (its code and its change history) and packs go, and its vectors with
+//!   them, except those another root's store still holds; the deletion is recorded with its reason. It asks first (`--yes`
+//!   skips the question) and is the user's only: no MCP tool reaches it. The index of a root that the user's deny-list
+//!   refuses goes the same way, without its packs.
 //! - **Automatic pauses** (battery, load, the disk floor, no embedder, the engine's wait, a failed pass until its
 //!   retry) hold and clear by themselves, and never clear the user's pause: [`RootState`] says which reason holds, the
 //!   user's first.
@@ -16,6 +17,7 @@
 
 use super::caches::Caches;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The store metadata key of the user's state.
 pub const META_STATE: &str = "index_state";
@@ -33,6 +35,8 @@ pub enum PauseWhy {
     DiskFloor,
     /// A store's disk is slow: its thread's pressure holds tier 2 (the reason is the thread's own).
     StoreSlow(urdr::pressure::PressureWhy),
+    /// The user bypasses a problem of the deny-list.
+    DenyList,
     /// No source answers.
     NoEmbedder,
     /// The `embed` chain names the local engine, and it waits (on battery, no GPU, not installed): its own reason.
@@ -49,6 +53,7 @@ impl PauseWhy {
             PauseWhy::Load => "load",
             PauseWhy::DiskFloor => "disk-floor",
             PauseWhy::StoreSlow(_) => "store-slow",
+            PauseWhy::DenyList => "deny-list",
             PauseWhy::NoEmbedder => "no-embedder",
             PauseWhy::Engine(_) => "engine",
             PauseWhy::Failed(_) => "failed",
@@ -67,6 +72,10 @@ impl PauseWhy {
                     "a store's disk is slow ({}): waits until it clears",
                     why.text()
                 )
+            }
+            PauseWhy::DenyList => {
+                "you bypass a problem of the deny-list: no new vectors until the file is right"
+                    .into()
             }
             PauseWhy::NoEmbedder => "no embedder answers: waits for one".into(),
             PauseWhy::Engine(why) => format!("waits for the engine: {why}"),
@@ -116,6 +125,7 @@ impl From<&PauseWhy> for runstav::methods::search::PauseWhy {
             PauseWhy::Load => Wire::Load,
             PauseWhy::DiskFloor => Wire::DiskFloor,
             PauseWhy::StoreSlow(_) => Wire::StoreSlow,
+            PauseWhy::DenyList => Wire::DenyList,
             PauseWhy::NoEmbedder => Wire::NoEmbedder,
             PauseWhy::Engine(_) => Wire::Engine,
             PauseWhy::Failed(_) => Wire::Failed,
@@ -194,6 +204,36 @@ impl UserSet {
     }
 }
 
+/// The user's STATE written to the store ID, whose project is not open (`index now` kept): it holds when the project is
+/// next opened. The caller keeps the project from opening until this ends, since an open project is the one writer of its
+/// row (`Project::pause`, `resume`, `stop`).
+pub async fn set_closed(
+    caches: &Arc<Caches>,
+    id: &str,
+    parsers: Arc<hrafn::chunk::Parsers>,
+    state: UserState,
+) -> villa::Result<()> {
+    let (opener, named) = (caches.clone(), id.to_owned());
+    let store = saman::blocking::SQLITE
+        .run("open_store", move |b| opener.open_store(b, &named, parsers))
+        .await?
+        .map_err(|e| villa::Error::io(e.to_string()))?;
+    let written = async {
+        let was = store.meta_get(META_STATE).await?;
+        let set = UserSet {
+            state,
+            ..UserSet::parse(was.as_deref())
+        };
+        store.meta_set(META_STATE, &set.as_string()).await
+    }
+    .await;
+    // ended before the project's next open
+    super::packs::end_if_sole(store)
+        .await
+        .map_err(|e| villa::Error::io(e.to_string()))?;
+    written.map_err(|e| villa::Error::io(e.to_string()))
+}
+
 /// What a delete freed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Deleted {
@@ -205,8 +245,21 @@ pub struct Deleted {
     pub packs: u64,
 }
 
-/// Deletes the index of the store ID (`<state>/code/<ID>.db`, its base checkout BASE): its holds in every cache of
-/// CACHES (with the vectors only it held), the store's files, and BASE's `.drgnx/packs/`. The project must be closed.
+/// The base checkout of the store ID under STATE, read from its file: none when there is no such store, or it names none.
+pub async fn base_of(state: &Path, id: &str) -> Option<PathBuf> {
+    let db = hrafn::CodeStore::path_of(state, id);
+    crate::clock::blocking(move |_b| {
+        let c = urdr::open_probe(&db).ok()?;
+        urdr::meta(&c, super::project::META_BASE_ROOT).ok()?
+    })
+    .await
+    .ok()?
+    .map(PathBuf::from)
+}
+
+/// Deletes the index of the store ID (`<state>/code/<ID>.db` and `<state>/history/<ID>.db`, its base checkout BASE): its
+/// holds in every cache of CACHES (with the vectors only it held), the files of both stores, and BASE's `.drgnx/packs/`
+/// (none: the packs stay). The project must be closed.
 pub async fn delete_root(caches: &Caches, id: &str, base: Option<&Path>) -> villa::Result<Deleted> {
     // the store first: a cache opened after this registers no hold for it again
     let (state, id_owned, base) = (
@@ -222,12 +275,14 @@ pub async fn delete_root(caches: &Caches, id: &str, base: Option<&Path>) -> vill
             .get(&ident)
             .await
             .map_err(|e| villa::Error::io(e.to_string()))?;
-        gone.vectors += u64::from(
-            cache
-                .drop_holder(id)
-                .await
-                .map_err(|e| villa::Error::invalid(e.to_string()))?,
-        );
+        for holder in [id, &super::history::holder_id(id)] {
+            gone.vectors += u64::from(
+                cache
+                    .drop_holder(holder)
+                    .await
+                    .map_err(|e| villa::Error::invalid(e.to_string()))?,
+            );
+        }
     }
     Ok(gone)
 }
@@ -277,14 +332,16 @@ fn remove_files(
     Ok(gone)
 }
 
-/// The files of store ID under STATE: the database and its WAL and shared-memory files.
+/// The files of the project ID under STATE: the databases of its code and of its change history, each with its WAL and
+/// shared-memory files.
 pub fn store_files(state: &Path, id: &str) -> Vec<PathBuf> {
-    let db = hrafn::CodeStore::path_of(state, id);
-    let mut out = vec![db.clone()];
-    for ext in ["db-wal", "db-shm"] {
-        out.push(db.with_extension(ext));
-    }
-    out
+    [
+        hrafn::CodeStore::path_of(state, id),
+        super::history::history_path(state, id),
+    ]
+    .iter()
+    .flat_map(|db| ["db", "db-wal", "db-shm"].map(|ext| db.with_extension(ext)))
+    .collect()
 }
 
 #[cfg(test)]
@@ -300,8 +357,8 @@ mod remove_tests {
         saman::entry(|b2| {
             let state = tempfile::tempdir().unwrap();
             let files = store_files(state.path(), "p1");
-            eitri::fs::create_dir_all(b2, files[0].parent().unwrap()).unwrap();
             for f in &files {
+                eitri::fs::create_dir_all(b2, f.parent().unwrap()).unwrap();
                 eitri::fs::write(b2, f, b"x").unwrap();
             }
             let shm = files[2].clone();
@@ -323,7 +380,7 @@ mod remove_tests {
             );
             assert_eq!(
                 gone.unwrap().bytes,
-                3,
+                6,
                 "every file that was there counts as freed"
             );
         })
@@ -349,6 +406,7 @@ mod tests {
                 PauseWhy::StoreSlow(urdr::pressure::PressureWhy::BackgroundFull),
                 Wire::StoreSlow,
             ),
+            (PauseWhy::DenyList, Wire::DenyList),
             (PauseWhy::NoEmbedder, Wire::NoEmbedder),
             (PauseWhy::Engine("not installed".into()), Wire::Engine),
             (PauseWhy::Failed("no disk".into()), Wire::Failed),

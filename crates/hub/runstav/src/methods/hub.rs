@@ -82,6 +82,61 @@ pub struct PingResult {
     pub pid: u64,
 }
 
+/// `stalls/list`'s answer: the hub's last stalls, the newest first (the hub's stall ring, written only by the stall
+/// watchdog's judge; the bus store `stalls` names the rows each change wrote). The ring holds at most 64 rows.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct StallsList {
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub stalls: Vec<Stall>,
+}
+
+/// One stall of the hub's runtime, as the stall watchdog judged it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Stall {
+    /// The row's number in this run of the hub (it grows; a new hub starts again at 1).
+    pub id: u64,
+    /// When it was found (milliseconds since the epoch).
+    pub at_ms: u64,
+    /// How late the runtime was when it was found, in milliseconds.
+    pub late_ms: u64,
+    pub kind: StallKind,
+    /// What held the runtime: the task of the longest-held poll (its spawn name: a hub service, a method, an
+    /// extension's call), `unnamed` for a hold no task names, `machine` for the machine's lateness.
+    pub owner: String,
+    /// The watchdog's line: each held thread with its task, time and kernel wait, then the judge's reason.
+    pub summary: String,
+    pub state: StallState,
+}
+
+/// What the judge said of a stall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StallKind {
+    /// The hub's own code held a worker.
+    Held,
+    /// Late, and nothing that the evidence shows explains it.
+    Unexplained,
+    /// The machine did not run the hub's threads (or the disk was loaded): told once, with no end.
+    Machine,
+}
+
+/// Where a stall is now. Each state carries its reason.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum StallState {
+    /// The runtime is still held.
+    Going,
+    /// The runtime ran again after LASTED_MS.
+    Ended { lasted_ms: u64 },
+    /// The hub stopped while the runtime was held.
+    HubStopped,
+    /// A machine's lateness: told once, nothing to end.
+    Told,
+}
+
 /// `browser/check`: what a throwaway browser session did (the doctor's smoke run).  `browser` is the program found
 /// (`{path, kind, version, source}`); `start_ms` the time from the start to the first answer; `peak_bytes` the
 /// scope's peak memory where a user systemd answers; `sys_missed` that the browser's stderr named a `/sys/` path (a
@@ -291,6 +346,10 @@ pub struct HubStatus {
     /// works as it should. Read from each part's own state when asked, never kept here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub degraded: Vec<Degraded>,
+    /// The user's deny-list while its file has a problem: the search is stopped, or the user bypasses it
+    /// (`search/bypass-deny`). Absent while the file is right.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deny_list: Option<super::search::DenyListStatus>,
     /// The embedder, for a client with no project open (the start page), from the hub's start, the same whatever path
     /// serves `status`: `none` (no engine runs here, and `why`: no GPU is visible and the CPU is not chosen), `waiting`
     /// (the engine would run and cannot yet, and `why`: not installed, a driver that does not answer), `planned` (the
@@ -334,9 +393,10 @@ pub struct EmbedderStatus {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Degraded {
-    /// The part: `runners/local` (this machine's job admission), `search/embed` (the built-in embedder).
+    /// The part: `runners` (every job, on every machine), `runners/local` (this machine's job admission), `search/embed`
+    /// (the built-in embedder).
     pub part: String,
-    /// `probe-down` or `probe-missing` (jobs admitted by count), `jobs-off` (the user switched this machine's jobs off),
+    /// `down` (the job store did not open, or it ended while the hub ran), `probe-down` or `probe-missing` (jobs admitted by count), `jobs-off` (the user switched this machine's jobs off),
     /// `cpu-fallback` (the embedder lost its GPU).
     pub kind: String,
     /// The reason in words.
@@ -750,6 +810,12 @@ pub(crate) fn methods() -> Vec<Method> {
             classes: [User], writes: false,
             doc: "Emacs-era, re-decide at B1: the user's login-shell variables the hub allows (never a key), for the agents and jobs it starts next",
             check: check_env,
+        ),
+        method!(
+            "stalls/list", StallsList(Empty) -> StallsList,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "the hub's last stalls (at most 64), the newest first: when, how late, what held the runtime (its owner and the watchdog's line) and whether it ended; the bus store `stalls` names the rows each change wrote",
         ),
     ]
 }

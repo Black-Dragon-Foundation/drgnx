@@ -4,7 +4,7 @@
 //! and a restart reads each list once. The reference form is the file's own: a [`Job`] in memory is whole.
 
 use super::phase::Job;
-use super::store::{db, decode};
+use super::store::{bad_row, db, decode};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -98,7 +98,13 @@ fn list_of(
             [digest],
             |r| r.get(0),
         )
-        .map_err(db)?;
+        .map_err(|e| match e {
+            // the job's row is bad, the file is not
+            urdr::SqliteError::QueryReturnedNoRows => {
+                villa::Error::invalid(format!("its list {digest} is not in `job_blob`"))
+            }
+            e => db(e),
+        })?;
     let list: Arc<Vec<forseti::ArtifactUse>> = Arc::new(decode(&text)?);
     cache.insert(digest.to_string(), list.clone());
     Ok(list)
@@ -114,7 +120,8 @@ fn take_ref(v: &mut Value, path: &[&str]) -> Option<String> {
 }
 
 /// The job that BODY is, its references read from C (CACHE: the lists read so far). The lists of its spec and its pack
-/// are the cache's own `Arc`s: the same list is one list in memory for every job and both places.
+/// are the cache's own `Arc`s: the same list is one list in memory for every job and both places. A body that is no job,
+/// or that names a list that is not kept, is [`villa::Kind::Invalid`]; a file that cannot be read is not.
 pub fn decode_job(c: &urdr::Connection, body: &str, cache: &mut Lists) -> villa::Result<Job> {
     let mut v: Value = decode(body)?;
     let spec = take_ref(&mut v, PATHS[0]);
@@ -123,7 +130,7 @@ pub fn decode_job(c: &urdr::Connection, body: &str, cache: &mut Lists) -> villa:
     join(&mut v, &mut |digest| {
         serde_json::to_value(&*list_of(c, digest, cache)?).map_err(db)
     })?;
-    let mut job: Job = serde_json::from_value(v).map_err(db)?;
+    let mut job: Job = serde_json::from_value(v).map_err(bad_row)?;
     if let Some(d) = spec {
         job.spec.artifacts = list_of(c, &d, cache)?;
     }
@@ -136,9 +143,44 @@ pub fn decode_job(c: &urdr::Connection, body: &str, cache: &mut Lists) -> villa:
 /// The statement that keeps a list by its digest: a list there is the same list.
 pub const KEEP: &str = "insert or ignore into job_blob(digest, body) values (?1, ?2)";
 
-/// The lists no job refers to any more are deleted (a job's row names its lists by digest).
-pub const SWEEP: &str = "delete from job_blob where not exists \
-    (select 1 from job where instr(job.body, job_blob.digest) > 0)";
+/// What [`sweep`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Swept {
+    /// How many lists went.
+    Gone(usize),
+    /// The body of this job does not parse, so the lists it needs are not known: every list stays.
+    Kept { unread: String },
+}
+
+/// The statement of [`sweep`]: the digests that the jobs name at the places of [`PATHS`] are read once, then each list is
+/// looked up among them.
+fn sweep_sql() -> String {
+    let named: Vec<String> = PATHS
+        .iter()
+        .map(|path| {
+            let steps: String = path.iter().map(|k| format!(".\"{k}\"")).collect();
+            format!("select json_extract(body, '${steps}.\"{KEY}\"') as digest from job")
+        })
+        .collect();
+    format!(
+        "delete from job_blob where digest not in (select digest from ({}) where digest is not null)",
+        named.join(" union all ")
+    )
+}
+
+/// The lists no job refers to any more are deleted (a job's row names its lists by digest). One job whose body does not
+/// parse keeps them all: which it needs is not known, and the read of its body would fail the batch and end the store.
+pub fn sweep(c: &urdr::Connection) -> urdr::Result<Swept> {
+    let unread: Option<String> = c.query_row(
+        "select min(id) from job where not json_valid(body)",
+        [],
+        |r| r.get(0),
+    )?;
+    if let Some(unread) = unread {
+        return Ok(Swept::Kept { unread });
+    }
+    Ok(Swept::Gone(c.execute(&sweep_sql(), [])?))
+}
 
 /// The schema step to 5: every `job` row is written in the new form.
 pub fn migrate(_b: &saman::Blocking, tx: &urdr::Transaction<'_>) -> urdr::Result<()> {
@@ -246,7 +288,7 @@ mod tests {
                 s.enter(with_list(id, 40), None, &ctx(100)).unwrap();
             }
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             assert_eq!(rows(&s, "select count(*) from job_blob"), 1);
             assert!(
                 rows(&s, "select max(length(body)) from job") < 8192,
@@ -278,7 +320,7 @@ mod tests {
             s.apply("xr", super::super::transition::Event::Accepted, &ctx(102))
                 .unwrap();
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             let jobs = s.jobs();
             assert!(
                 jobs.iter()
@@ -300,7 +342,7 @@ mod tests {
             }))
             .unwrap();
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             assert!(
                 rows(&s, "select min(length(body)) from job") > 8192,
                 "the old form is whole"
@@ -310,7 +352,7 @@ mod tests {
             }))
             .unwrap();
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             assert_eq!(rows(&s, "select count(*) from job"), 2, "no row dropped");
             assert_eq!(rows(&s, "select count(*) from job_blob"), 1);
             assert!(rows(&s, "select max(length(body)) from job") < 8192);
@@ -366,7 +408,7 @@ mod tests {
             assert_eq!(s.jobs().len(), 120, "every job is still the store's");
             assert!(s.get("x000").unwrap().phase.ended().is_some());
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             drop(s);
             drop(template);
             let before = rss_kib(b);
@@ -406,7 +448,7 @@ mod tests {
             s.enter(with_list("xa", 40), None, &ctx(100)).unwrap();
             s.enter(with_list("xb", 40), None, &ctx(100)).unwrap();
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             let views = s.views();
             let ids = |acked: bool| -> Vec<String> {
                 saman::lock(&views)
@@ -424,7 +466,7 @@ mod tests {
                 .unwrap();
             // decided, not yet acknowledged by the writer: the owner's view shows it ended, the acknowledged one has it live
             assert_eq!(ids(false), ["xa", "xb"]);
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             let acked = saman::lock(&views).jobs(true);
             assert_eq!(acked.len(), 2);
             assert!(
@@ -433,7 +475,7 @@ mod tests {
                     .any(|j| j.id == "xa" && j.phase.ended().is_some())
             );
             assert_eq!(s.prune(200).unwrap(), 1);
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             assert_eq!(ids(false), ["xb"]);
             assert_eq!(ids(true), ["xb"]);
         })
@@ -449,23 +491,127 @@ mod tests {
             s.enter(with_list("xa", 40), None, &ctx(100)).unwrap();
             s.enter(with_list("xb", 41), None, &ctx(100)).unwrap();
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             assert_eq!(rows(&s, "select count(*) from job_blob"), 2);
             let sweep_after = |id: &'static str| {
                 super::super::store::row_op(move |tx| {
                     tx.execute("delete from job where id = ?1", [id])
                         .map_err(db)?;
-                    tx.execute(SWEEP, []).map_err(db)?;
+                    sweep(tx).map_err(db)?;
                     Ok(())
                 })
             };
             s.write_rows(sweep_after("xa")).unwrap();
             s.seal();
-            s.flush(b);
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
             assert_eq!(
                 rows(&s, "select count(*) from job_blob"),
                 1,
                 "xb's list stays"
+            );
+        })
+        .unwrap();
+    }
+
+    /// A fresh `jobs.db` with the lists DIGESTS and one job for each of BODIES.
+    fn swept_db(b: &saman::Blocking, dir: &std::path::Path, bodies: &[String]) -> urdr::Connection {
+        let (store, _h) = crate::jobs_db::open(b, dir).unwrap();
+        store.shutdown();
+        let c = urdr::open_fixture(&dir.join("jobs.db")).unwrap();
+        for (i, body) in bodies.iter().enumerate() {
+            c.execute(
+                "insert into job(id, phase, body) values (?1, 'ready', ?2)",
+                (format!("x{i}"), body),
+            )
+            .unwrap();
+        }
+        c
+    }
+
+    fn left(c: &urdr::Connection) -> Vec<String> {
+        c.prepare("select digest from job_blob order by digest")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    // [D] tmpfs file: the sweep reads the jobs once, not once for each list (jobs.db's writer stood still for 10 s in it at
+    // each start of the hub)
+    #[test]
+    fn the_sweep_reads_the_jobs_once_not_once_for_each_list() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let c = swept_db(b, dir.path(), &[]);
+            let plan: Vec<String> = c
+                .prepare(&format!("explain query plan {}", sweep_sql()))
+                .unwrap()
+                .query_map([], |r| r.get(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(!plan.is_empty());
+            assert!(!plan.iter().any(|p| p.contains("CORRELATED")), "{plan:#?}");
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs file: a list that a job names at only one of the places of `PATHS` stays, whichever place it is; one that no
+    // job names goes
+    #[test]
+    fn a_sweep_keeps_a_list_named_at_any_one_place() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let bodies: Vec<String> = PATHS
+                .iter()
+                .enumerate()
+                .map(|(i, path)| {
+                    let named = json!({ KEY: format!("digest{i}") });
+                    path.iter()
+                        .rev()
+                        .fold(named, |inner, k| json!({ *k: inner }))
+                        .to_string()
+                })
+                .collect();
+            let c = swept_db(b, dir.path(), &bodies);
+            for d in ["digest0", "digest1", "digest2", "orphan"] {
+                c.execute(KEEP, (d, "[]")).unwrap();
+            }
+            assert_eq!(sweep(&c).unwrap(), Swept::Gone(1));
+            assert_eq!(left(&c), ["digest0", "digest1", "digest2"]);
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs file: one job's body does not parse, so the lists it needs are not known: no list goes, the sweep says which
+    // job it is, and the store's prune with it does not end the store
+    #[test]
+    fn a_body_that_does_not_parse_keeps_every_list_and_the_store() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            s.enter(with_list("xa", 40), None, &ctx(100)).unwrap();
+            s.write_rows(super::super::store::row_op(|tx| {
+                tx.execute(KEEP, ("orphan", "[]")).map_err(db)?;
+                tx.execute(
+                    "insert into job(id, phase, body) values ('xbad', 'ready', '{\"spec\":{\"artifacts\"')",
+                    [],
+                )
+                .map_err(db)?;
+                Ok(())
+            }))
+            .unwrap();
+            assert_eq!(s.prune(1).unwrap(), 0);
+            s.seal();
+            s.flush(b, forseti::sizing::StoreBounds::default().ask_bound());
+            assert_eq!(s.failure(), None, "the store goes on");
+            assert_eq!(s.read_sync(|c| left(c).len()), 2, "no list went");
+            assert_eq!(
+                s.read_sync(|c| sweep(c).map_err(|e| e.to_string())),
+                Ok(Swept::Kept {
+                    unread: "xbad".into()
+                })
             );
         })
         .unwrap();

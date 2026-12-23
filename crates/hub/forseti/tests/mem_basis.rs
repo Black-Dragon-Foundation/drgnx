@@ -22,7 +22,7 @@ fn row(at: u64, peak: u64, sz: RowSizing) -> HistRow {
         verdict: Verdict::Pass,
         disturbed: false,
         at,
-        warm: false,
+        in_place: false,
         disk_gib: None,
         io_mib: 0,
         sz,
@@ -42,7 +42,14 @@ fn cold(at: u64, peak: u64, mem_basis: u32) -> HistRow {
 }
 
 fn est(rows: &[HistRow]) -> Option<u64> {
-    of(rows, RunMode::Cold, &ShedHistory::default(), 2).mem_p95_mib
+    of(
+        rows,
+        RunMode::Cold,
+        &ShedHistory::default(),
+        2,
+        &Default::default(),
+    )
+    .mem_p95_mib
 }
 
 /// [D] pure: a row of the old definition (basis 0: `memory.peak`, page cache counted) is no sample, only a lower bound
@@ -85,8 +92,14 @@ fn older_basis_rows_are_a_lower_bound() {
         .enumerate()
         .map(|(i, p)| cold(100 + i as u64, *p, 1))
         .collect();
-    assert_eq!(of(&old, RunMode::Cold, &shed, 2).mem_p95_mib, Some(3000));
+    assert_eq!(
+        of(&old, RunMode::Cold, &shed, 2, &Default::default()).mem_p95_mib,
+        Some(3000)
+    );
     let mut rows = old;
     rows.push(cold(200, 500, MEM_BASIS));
-    assert_eq!(of(&rows, RunMode::Cold, &shed, 2).mem_p95_mib, Some(500));
+    assert_eq!(
+        of(&rows, RunMode::Cold, &shed, 2, &Default::default()).mem_p95_mib,
+        Some(500)
+    );
 }

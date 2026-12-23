@@ -85,6 +85,61 @@ fn producer(b: &saman::Blocking, root: &Path, way: Method) -> (Pool, PoolSlot, s
     (p, k, lower)
 }
 
+// [D] The cleanup of ended scratch folders runs also while leases start (at a settle look), so a folder must never look ended
+// before its job had it: the cleanup runs at the moment when the mark of a new folder is there and nothing after it ran. It
+// takes no folder, and the lease has its own.
+#[test]
+fn the_cleanup_takes_no_scratch_folder_that_a_lease_just_made() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = pool(b, root.path(), 4);
+        // how many folders the cleanup took each time it ran
+        let taken = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let (at, seen) = (root.path().to_path_buf(), taken.clone());
+        p.on_mark = Some(std::sync::Arc::new(move |b, _| {
+            let mut reg = Register::open(b, &at)?;
+            saman::lock(&seen).push(super::trash_unfinished(b, &mut reg));
+            Ok(())
+        }));
+        let l = follower(b, &mut p, &key(Role::Author, None)).unwrap();
+        assert_eq!(
+            *saman::lock(&taken),
+            [0],
+            "a lease that starts is not an end"
+        );
+        assert!(eitri::fs::present(b, l.dir.join(MARK)));
+        // the same folder with no lock is an ended one
+        let dir = l.dir.clone();
+        drop(l);
+        let mut reg = Register::open(b, root.path()).unwrap();
+        assert_eq!(super::trash_unfinished(b, &mut reg), 1);
+        assert!(!eitri::fs::present(b, &dir));
+    })
+    .unwrap();
+}
+
+// [D] A runner that dies after it took the lock of a new scratch folder and before it wrote the mark leaves an empty folder
+// that no stage claimed and no job holds. The cleanup does not know it as a scratch, and it is not lost: the next job that
+// keeps its folder and starts empty takes it, also with room for a new one.
+#[test]
+fn a_scratch_folder_with_no_mark_yet_is_taken_by_the_next_cold_start() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = pool(b, root.path(), 4);
+        let k = key(Role::Author, None);
+        let l = follower(b, &mut p, &k).unwrap();
+        let (id, dir) = (l.id.clone(), l.dir.clone());
+        drop(l);
+        eitri::fs::remove_file(b, dir.join(MARK)).unwrap();
+        let mut reg = Register::open(b, root.path()).unwrap();
+        assert_eq!(super::trash_unfinished(b, &mut reg), 0);
+        drop(reg);
+        let next = staged(b, &mut p, &k, "w", "compile");
+        assert_eq!((next.id, next.borrow), (id, Borrow::Cold));
+    })
+    .unwrap();
+}
+
 /// Where a job writes in L: the layer's upper, or the folder.
 fn out_of(l: &Lease) -> std::path::PathBuf {
     l.layer.as_ref().map_or(l.path.clone(), |y| y.upper.clone())
@@ -252,8 +307,8 @@ fn a_scratch_folder_is_never_lent_to_another_job() {
     .unwrap();
 }
 
-// [D] A free scratch folder is no free folder of the partition: a job with no stage still waits when every real folder is
-// held and the partition is at its `max`.
+// [D] A free scratch folder is no free folder of the partition: a job still waits when every folder of its stage is held and
+// the stage is at its `max`.
 #[test]
 fn a_free_scratch_folder_does_not_make_the_partition_free() {
     saman::entry(|b| {
@@ -265,9 +320,22 @@ fn a_free_scratch_folder_does_not_make_the_partition_free() {
         assert!(eitri::fs::present(b, scratch_dir.join(MARK)));
         p.max = 1;
         let held = staged(b, &mut p, &k, "w", "compile");
+        let (src, tree) = source(b, &[("a.rs", "1")]);
+        let r = p
+            .borrow_all(
+                b,
+                &[(k.clone(), target())],
+                src.path(),
+                ("w", "compile", "objects"),
+                &tree,
+            )
+            .map(|l| l[0].n);
         assert!(
-            p.busy(b, &k, "", "").unwrap(),
-            "the scratch folder is not a free one"
+            matches!(
+                r,
+                Err(BorrowError::Busy(forseti::WaitReason::OutputBusy { .. }))
+            ),
+            "the scratch folder is not a free one: {r:?}"
         );
         done(b, &mut p, held, "w");
     })

@@ -15,9 +15,10 @@ use crate::runner::{internal, invalid, now};
 use norn::recorded::{self, Record};
 use norn::store::{CoordDb, CoordError, Tx, WTx};
 use runstav::methods::plans::{
-    ByPlan, CheckRun, DecisionRef, Effects, EffectsParams, Hunk, PLAN_DEFAULT_LIMIT,
-    PLAN_MAX_LIMIT, PlanStep, PlanTask, PlanView, PlanWritten, REPORTS_DEFAULT_LIMIT,
-    REPORTS_MAX_LIMIT, Report, ReportSubmit, Reports, ReportsParams, TaskId, WriteParams,
+    AcceptParams, Accepted, ByPlan, CheckRun, DecisionRef, Effects, EffectsParams, Hunk,
+    PLAN_DEFAULT_LIMIT, PLAN_MAX_LIMIT, PlanStep, PlanTask, PlanView, PlanWritten,
+    REPORTS_DEFAULT_LIMIT, REPORTS_MAX_LIMIT, Report, ReportSubmit, Reports, ReportsParams, TaskId,
+    WriteParams,
 };
 use runstav::page::{Page, page_vec};
 use runstav::registry::Class;
@@ -1600,6 +1601,50 @@ pub fn later_hunks(b: &saman::Blocking, repo: &Path, commits: &[String]) -> Vec<
         }
     }
     out
+}
+
+/// `decisions/accept`: the user accepts a proposed decision.
+pub async fn decision_accept(
+    f: &dyn Host,
+    _c: &Caller,
+    p: AcceptParams,
+) -> Result<Accepted, Error> {
+    let raw = p.decision.as_str().to_owned();
+    let number = raw
+        .strip_prefix("decision:")
+        .unwrap_or(&raw)
+        .trim_start_matches('#')
+        .to_owned();
+    let n: i64 = number.parse().map_err(|_| {
+        Error::new(
+            ErrorCode::InvalidParams,
+            format!("{raw} is not a decision number"),
+        )
+    })?;
+    let at = crate::clock::wall_secs();
+    f.writer()
+        .db
+        .write(
+            urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "decisions/accept"),
+            move |tx| {
+                if norn::write::decisions::accept(tx, n, "user", at)? {
+                    Ok(())
+                } else {
+                    Err(CoordError::Refused(format!(
+                        "decision {n} is not there or is not proposed: only a proposed decision is accepted"
+                    )))
+                }
+            },
+        )
+        .await
+        .map_err(|e| match e {
+            CoordError::Refused(m) => Error::new(ErrorCode::InvalidParams, m),
+            e => fail(e),
+        })?;
+    Ok(Accepted {
+        decision: format!("decision:{n}"),
+        status: "current".into(),
+    })
 }
 
 pub async fn decision_effects(

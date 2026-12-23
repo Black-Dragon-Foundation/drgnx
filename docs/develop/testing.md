@@ -144,6 +144,43 @@ has one:
   `GIT.now().waiting >= 1`, and check that a probe task on the same pool still runs. `saman::wait::set_leave` with a
   counter shows that nothing blocked in place.
 
+## The runner model
+
+One property test drives the real queue owner and real `serve`s on the fake platform in one process, through a model
+network and one virtual clock, in an order that the driver decides (prevention D; its code is in
+`leidangr/src/runners/queue/tests/model/`). Its doors, each with its own test in `model/doors.rs` or beside its code:
+
+- `Session::wired(runner, out)` (`leidangr`, `test-support`): a session with no transport and no task. What it sends goes
+  to the channel OUT, the model network; a frame about a job still waits for its batch's ack. It ends when OUT's reader
+  is dropped (the model's cut).
+- `sleipnir::serve::Hand`: `serve` by hand with deferred calls (`sleipnir.md`, "Platforms").
+- `saman::plane::spend` and `turn_spent`: the work meter of a control-plane turn (`standards/concurrency.md`).
+- `stund::Manual::jump_wall(delta_ms)`: the time of day moves (a suspend, an NTP step) and the clock does not.
+
+The world (`model/world.rs`) is one `TestQueue` over a temporary `jobs.db` and the runners `r1` and `r2`, each a `Hand`
+on its own fake. Each link has two FIFO queues. The ops (`model/ops.rs`) are the user's submit and stop, the network's
+deliver, cut and dial, a `serve`'s run or refusal of a waiting call, a restart of a `serve` or of the hub, the user's
+pause and resume, a machine that refuses freezes or thaws, the end or the death of a running attempt, and a clock move.
+Each op is valid in every state, so a shrink may delete any op. After each op the world comes to rest: the owner ends its batches and what each process
+sent waits in its queue, and nothing crosses the network. Then the invariants are checked (`model/inv.rs`): I1, every
+job that waits has a reason; I3, a stop is accepted from every live phase; I4, a second restart at once, of a `serve` or
+of the hub, changes no job's phase and no attempt record (no link is up between the two, so neither hears of new work);
+I5, the control plane is strict (`saman::plane::strict`), so a blocking call on `serve`'s loop fails with its name. The
+calm suffix resumes every job and takes the faults away; then at each step it dials every runner that has no link, runs
+every call, delivers every frame and passes every running attempt, and it moves the clock deadline by deadline to the
+largest protocol bound plus a grace. Then I3 also says that each stopped job ended with no unit of it up, I2 that each
+runner is in rotation or out of it with a reason, and I6 that no job's processes still stand frozen. Three entries, 8
+cases each: `model_jobs_and_links` (the network and the calls), `model_restarts` and `model_control` (weighted toward
+restarts and toward the user's control). `model_runs_a_job_to_its_end` proves that the world runs jobs at all.
+
+- **Read a failure.** The text holds the shrunk op list (`Op`'s `Debug` is Rust) and the trace: each op, each frame by
+  its kind and direction, each call and each clock step.
+- **Make a case.** Copy the shrunk list into a named test, `fn case_<what>() { run(&[Op::..., ...]) }`, with a comment
+  that names the fault; it is the red test of the fix. proptest keeps the seed in `proptest-regressions/` too.
+- **Add an op.** It must do nothing where it does not apply, and it must leave the world at rest. A runner change that
+  adds a frame, a record or a restart path adds its op and its invariant here in the same commit.
+- `model_determinism` runs one op list twice and compares the traces, so a case replays as it failed.
+
 ## Pass records for job packs
 
 The hub's equal of `tooling/drgnx-cache-lib.sh` ("the same test never runs twice on the same code") for any toolchain,
@@ -153,10 +190,18 @@ in `forseti::passkey` (pure: keys, plans, which units a run may record) and `rat
 
 - `unit_keys` hashes the stage, its options, the platform, the resolved entry's hash, the stage's global files, and the
   files of a unit and its dependency closure. The order of the file listing never matters.
-- `plan` says what a stage does about its records: `Off` (no keys: everything runs, nothing is recorded), `Cached`, or
-  `Run { select, record }`. A filtered stage never skips and never records; `--fresh` runs everything and records.
-- `recordable` turns a finished run into records: a pass records every unit asked for; a red run records only the units
-  whose rows all passed (`unit_rows` groups rows by the text before `::`).
+- The set of the listed units (each name and folder) is in the key of each unit, so a unit that a listing loses or gains
+  moves every key of the stage: a short listing finds no record of a longer one.
+- `plan` says what a stage does about its records: `Off` (no keys: everything runs, nothing is recorded), `Cached(Hits)`
+  (each unit with its record: `Hits` cannot be made from no unit), or `Run { select, record }`. When no unit has a record,
+  `select` is none: the stage runs whole, with the tests of a unit that the listing may have missed. A filtered stage
+  never skips and never records; `--fresh` runs everything and records.
+- `unitcache::unlisted`: the suites of a run's report that no listed unit owns. When there is one, the listing was short:
+  the run records nothing, its row says `not recorded (WHY)`, and `jobs why` names the suites. Its verdict stays its own.
+- `recordable` turns a finished run into records: a pass records every unit asked for; a red run records nothing, unless
+  its stage says `keep-going = true` (its command runs every test also after a failure). Then it records only the units
+  that have rows and whose rows all passed (`unit_rows` groups rows by the text before `::`; the one unit of a listing of
+  one owns every row), and none when a red row has no owner.
 - `Records::put` refuses a record from a machine that is not the user's own; `lookup` counts a hit; `prune` drops what
   was unused for `PRUNE_DAYS`. The queue's `record_units` records only for a `Pass` or `Red` verdict (never a timeout,
   an out-of-memory kill, a crash, an eviction or an infra stop: their rows are half written) and returns at once when
@@ -173,18 +218,65 @@ in `forseti::passkey` (pure: keys, plans, which units a run may record) and `rat
 **Listing the units (the runner lists, the hub keys).** The hub plans and submits a stage with the stage's `[units]`
 command in its pack entry (`runners::unitcache::UnitCache`, in `PackJob.units`) and the frozen tree's file listing
 (kept in memory only). Before `start` the hub sends `units-ask` with that command (empty for a stage that lists no
-units: its one unit is the project). The runner runs it in the stage's own container, at the start of the job, and
-answers `units` with its output (or an `err`). The listing is always the generic `lines` format, `NAME DIR DEP…` a
+units: its one unit is the project; an output-keyed stage with an empty command gets an `err`). The runner runs it in the stage's own container, at the start of the job, and
+answers `units` with its output. A command that fails, or that names no unit, is an error of the stage: the attempt ends
+red with `listing failed: WHY` and the command's error output, and the stage's command does not run. A listing that the
+runner could not run (its container did not start, a signal ended it, the tree is not there) ends as `infra: setup`. The listing is always the generic `lines` format, `NAME DIR DEP…` a
 line: no reader is named after a tool, and a project's file writes its listing as a `lines` command. The hub reads it,
 keys every unit (`forseti::passkey`), looks up the records of `mine` machines in one pass, and answers `units-plan`:
 the command to run in place of the job's own (the units without a record, rendered through the stage's selector
 dialect), or `skip` when every unit has a record (nothing runs and the attempt passes without `min-ran`), or nothing
-when the cache is off for the job (the listing or the keying failed, or the stage was filtered): the runner runs the
+when the cache is off for the job (the keying failed, the listing gave no key (`passkey::Plan::NoUnits`,
+which no caller can read as `Cached`), or the stage was filtered): the runner runs the
 job whole and nothing is recorded. A requeued attempt's remaining-rows command (`Suite::expand` of the rows still to
 run) is replaced by the unit plan's: the plan, not the row list, says what runs. At the job's end the passed units are
 recorded (`unit_rows`, `recordable`); the unit list is kept with the tree's key (`pass_units`), and `jobs green` keys
 the gate's stages from it. A tree no run listed has no unit list, so `jobs green` answers "no answer: run the check"
 (exit 2), never green. Jobs the hub runs in process (the local runner) run whole, with no records.
+
+### Output keys
+
+**Off until after v1.** `vordr::jobs::load` refuses a stage with `keys = "output"`, and a runner refuses a job that an
+older hub froze with them (`Platform::output_keys`; `infra: pack`). The code and its rows stay. The rows read a pack with
+`load_with_output_keys`, the fake platform has the switch `Calls.output_keys`, and the conformance cases set
+`DRGNX_TEST_OUTPUT_KEYS`, which only a test-hooks build reads. The real-path row of the fleet does not run.
+
+`forseti::unitkey` (pure) holds the keys of a stage with `keys = "output"` (`StageId.output`). Each unit has two keys:
+- the **tree key** `tree_key(scheme, fixed, tree, unit)`: it holds the frozen tree's id, so a hit needs the same tree and
+  no build;
+- the **output key** `output_key(...)`: a hash of four parts, which `KeyParts` keeps for `jobs why`:
+  - the **fixed part**: `StageId::fixed_part`, with the facts that the stage names and no recorder fields;
+  - the **scheme**: `scheme(view_program_digest)`, which holds `UNIT_KEYS_SCHEME` (raise it by hand in each change of
+    the key rules) and the digest of the `drgnx-view` program;
+  - the **view digest**: the view's entries and, for each tree file under them, the path, the mode and the blob (and the
+    commit id for a view with `git`);
+  - the **program digests**: the sorted `(path, sha256)` pairs of every output file that the view shows.
+
+A compiled program holds every compile-time input, so the key needs no dependency parse.
+
+A filtered run (`nextest=FILTER`) of an output-keyed stage records nothing and skips nothing. It builds and lists first
+as every run does, and each test that the filter selects runs in the view of its unit. A declared stage is not changed by
+this. When a run gets no record, `jobs why` says `no pass record for this run:` and the `Unkeyed` reason.
+
+The view rule: `resolve_view(spec, programs, closure)` is the one source of the key and of the runner's binds. A unit's
+view holds its folder, the stage files, its tree extras, its own executables, the non-test executables of the units in
+its dependency closure (never of a unit outside it), the output folders of its closure and its output extras. A change
+of any entry changes the key; a change of a file outside the view does not. A part that cannot be known (an output entry
+with no digest, `git` with no commit id) gives no key, and the unit gets a typed `Unkeyed` reason.
+
+The hub's side (`runners/unitcache.rs`) is two answers to a runner's `units`:
+- `answer_listed` (level 1): the runner's scheme comes from its key facts (`unit-view-digest`, put there from its probe
+  result; no digest: no views). Every unit with a record at its tree key: `skip`, no build. Else `units-plan` says
+  `then: build`; a runner with no views gets level 1 only and runs as a declared stage over the tree keys.
+- `answer_built` (level 2, `phase: built`): each unit that missed gets its view (`resolve_view` over the closure from
+  the unit list) and its output key. A unit with a record at that key does not run, and only its tree row is written at
+  the job's end. The units that run get their view in `views`. A unit with no key runs and writes no row of any kind; a
+  run with such a unit has no views at all (the job runs as it is).
+
+The job's end writes, for each unit that ran and passed, the row at its output key and the row at its tree key; the
+parts of each output key are kept in the job's listing, and `forseti::why::miss_part` names the part that differs
+(fixed, view or the programs by path). `jobs green` finds an output stage's unit by its tree key under the key facts of
+each of the user's runners.
 
 ## Live notebook kernels
 
@@ -205,6 +297,35 @@ process-wide state under plain `cargo test`).
 
 The debug adapters run live in their own image; see [debugging.md](debugging.md), "Live adapters: the image", and
 [ci.md](ci.md), "The debug adapters".
+
+## The token benchmark
+
+`ratatoskr::eval::tokens` is the part of the token benchmark (agent workbench spec §7) that needs no model: the same small
+fixes done once by an agent with the fallback tools only (`Arm::Fallback`: no drgnx server, no drgnx hooks) and once with
+drgnx's (`Arm::Drgnx`). A task file `test/eval/tokens/NAME.toml` has `name`, `start` (the commit the agent starts
+from), `brief`, `check` (the command that must pass) and `allowed` (the paths the diff may touch: a file, or a folder
+with a trailing `/`; `Task::parse`). A run is `solved` only when its check passed and every changed path is allowed. The
+`report` prints one line per task and arm (turns, cached input, output, tool output bytes) and a `FLAG` line for each
+task where the drgnx arm took more turns than the fallback arm. Runs are replayed from recorded sessions through
+`ratatoskr-mock`; a live run costs money, so `claude_part` (part (b), the user's subscription) refuses without `--live`
+and never runs in a test.
+
+The 20 task files are in `test/eval/tokens/*.toml`. Each is a merged fix of this project that a red test first showed:
+`start` is the commit with the failing test (and a stub, where the fix added a function), `check` runs that one test on
+the runners, and `allowed` is the crates the real fix touched (`ratatoskr::eval::tests` reads them all). The command:
+`ratatoskr eval tokens tasks [DIR]` lists the task files and fails on one that does not parse; `report FILE...` prints
+the report of recorded runs (each FILE is a JSON list of `TaskRun`); `claude --tasks N --model M --profile-fallback P
+--profile-drgnx P [--repo DIR] [--keys-fd N] --live` is the live arm. Only the user starts it, by hand, with `--live`:
+no builder, gate or test passes `--live` (without it the command refuses before it reads a task or starts anything),
+and tests only replay.
+
+The live arm has no launcher of its own. Each task, in each arm, is a scripted session through the hub's agent path
+(`kvedja::agents_run::play`, the same as `ratatoskr agents run`), with the arm's profile (the fallback's has no drgnx
+server and no drgnx hooks), in a clone of `--repo` at the task's `start` commit (`ratatoskr::eval::live`). The session,
+its record and its token counts are the hub's: `timeline/get` (scope session) answers them, and `tokens::run_of` reads
+them (the turns are the `think` steps; the cached input and the output are the rollup's). The check runs in the clone
+by the shell, and `solved` takes the changed paths from git. `tool_output_bytes` is none (the report says "not recorded") until the hub records the size
+of a tool's output in the step. A test replays a recorded `timeline/get` answer through `run_of`.
 
 ## The cloud mock
 

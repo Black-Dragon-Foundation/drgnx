@@ -8,7 +8,7 @@ editor. It connects to the hub with
 ```
 
 in its MCP configuration (KIND is a short lower-case name: `claude`, `codex`, `zed`…). Started in a project folder, it
-gets an identity of its own (`ext:KIND:…`) and the reporting ops of `work`: `hello`, `report_edit`, `report_test`,
+gets an identity of its own (`ext:KIND:…`) and the reporting ops of `work`: `hello`, `op=report_edit`, `op=report_test`,
 `ask`, `note`, the messages and the read ops. Everything it reports shows up in the Work space.
 
 ## Letting it work on plans and records
@@ -35,7 +35,7 @@ ratatoskr outside unbind binding:claude-0123456789ab
 - An unbind applies at the agent's next call; it does not need to restart.
 - `--json` prints the answer as JSON.
 
-A bound agent also gets the `work` ops `plan`, `plan_write`, `records`, `records_write`, and `decide` for
+A bound agent also gets the `work` ops `plan`, `op=plan_write`, `records`, `op=records_write`, and `decide` for
 proposals. It works in its own project only, and it follows the matrix like drgnx's own agents, with limits of its own:
 
 - Its own plans and records it changes as its role allows. Changing one it did not create (yours, or another agent's)
@@ -48,15 +48,15 @@ proposals. It works in its own project only, and it follows the matrix like drgn
 - Marking a task done, approving a record, pushing, merging, starting or steering agents, spending, changing a setting
   and the debugger's probes are an Ask for it at most (a card), whatever the matrix says for its role: an Allow in any
   layer reads as an Ask, and a Never stays a Never. Only the acceptance level and the rows no agent gets stay Never.
-  It claims a task with `claim_task` (a card, like any change to a task it did not make) unless a task of the same
+  It claims a task with `work op=claim` (a card, like any change to a task it did not make) unless a task of the same
   wave that is claimed or dispatched owns a path it owns.
 - Every tier also has one tool that the bridge answers itself, from the hub's control socket: `hub`, with the ops `status` (each
   beat's age and state, the queue, the sessions, the open files) and `stacks` (one dump of the hub's threads, with
   its path). They answer when the hub is stalled or restarting. Both only read.
 - A bridge started with `--tier core|process|full` serves fewer or more tools (`process` is the default): `core` is
   the reads, notes, reports and task tools, `process` adds the plans, records, queue, memory and the process loop, and
-  `full` adds the debugger's six tools (`debug_read`, `debug_probe`, `debug_fork`, `debug_live`, `debug_hypothesis`,
-  `debug_fix`) and the two record-conflict tools. A debugger call goes through the matrix as the agent's `ext:` id: a
+  `full` adds the debugger's six ops (`debug op=read`, `debug op=probe`, `debug op=fork`, `debug op=live`,
+  `debug op=hypothesis`, `debug op=fix`) and the two record-conflict tools. A debugger call goes through the matrix as the agent's `ext:` id: a
   read is as the matrix says for its role, a probe, a fork or a live step is an Ask at most (a card). A debugger call
 changes no record of the project, so a chat may make one too (the partner agent of your own debug session); the
 matrix's `debug.*` cells decide. The debugger's
@@ -66,13 +66,13 @@ matrix's `debug.*` cells decide. The debugger's
   that does not read that message gets them when its bridge connects again. The conflict tools need no condition.
 - Some tools of the agents drgnx runs stay theirs, each for a reason: the job tools (`job_start` and the other three: a
   job ends the agent's turn and wakes the session with its result, and runs in the session's own worktree; an outside
-  agent has its shell and `ratatoskr jobs`), `report_submit` (it ends a job's task: report with `report_edit` and
-  `report_test`), `procedure_get` (the rule pack of a job), `extensions_suggest` (its card goes when the suggesting
+  agent has its shell and `ratatoskr jobs`), `report_submit` (it ends a job's task: report with `work op=report_edit` and
+  `work op=report_test`), `procedure_get` (the rule pack of a job), `extensions_suggest` (its card goes when the suggesting
   session ends), `huddle_reply` and `comment_reply` (the hub can tell a huddle or a comment only to a session it
   runs), the manager tools and the pair tools (they work through a hub session's children and its editor port).
   The tool table below names them (tier `hub`), and a test keeps a hub session's list equal to an outside agent's
   `full` list plus these.
-- It never changes a setting by itself. Its `settings_change` makes a card ("ext:claude:… asks to set fill-column to
+- It never changes a setting by itself. Its `work op=setting_change` makes a card ("ext:claude:… asks to set fill-column to
   100") with the setting, the old and new value, the scope and its reason; nothing changes until you answer with
   `ratatoskr card settle CARD once` (the change goes to the editor as the agent's, which you can undo) or `refuse`.
   Every change asks again: no grant of yours lets one through without a card. Security settings (the deny-list) are
@@ -82,7 +82,7 @@ matrix's `debug.*` cells decide. The debugger's
   `docs/decisions/<repo>/` that search finds.
 - It never runs drgnx jobs: you start those, and drgnx's own agents run them.
 - Its decisions are always proposals, and each names where it comes from.
-- It reads the merge queue with `queue_read`; only an agent you bound as `manager` changes it with `queue_write` (add
+- It reads the merge queue with `queue op=read`; only an agent you bound as `manager` changes it with `queue op=write` (add
   a merge of a repository, its home folder's unless it names `repo`; order, gating, ready with a green run on the
   merge's head, refuse with a reason). You see and change the same queue with
   `ratatoskr queue list|add [--repo DIR]|order|refuse`. A merge queued again after it landed is a new one; a merge
@@ -90,14 +90,14 @@ matrix's `debug.*` cells decide. The debugger's
   is refused, with the reason shown. drgnx marks a merge landed itself when its head is in one of
   `work.integration-branches`, and a task waiting for it (`work op=task_write args={op: "link", kind: "blocks", wait: "landed"}`) becomes ready;
   the manager and the waiting task's assignee are told. No agent is started by it.
-- It keeps its lane of a plan with `lane_write` (its branch, worktree and base; its current task, next step, last run
-  and waits) and reads the lanes with `lane_read`: `lane_read plan=PLAN` lists them, `lane_read lane=LANE` answers
+- It keeps its lane of a plan with `lane op=write` (its branch, worktree and base; its current task, next step, last run
+  and waits) and reads the lanes with `lane op=read`: `lane op=read plan=PLAN` lists them, `lane op=read lane=LANE` answers
   the lane's resume brief, everything an agent picking the lane up needs first. drgnx keeps each lane's head and
   uncommitted count current itself. You see the same with `ratatoskr lane list|brief`.
-- It reads the flake register with `flake_read`: the tests that failed where their branch changed nothing. You own
+- It reads the flake register with `lane op=flake`: the tests that failed where their branch changed nothing. You own
   and fix them with `ratatoskr flake own|fixed`, or end one with `ratatoskr flake wontfix TEST REASON`. A fix is
   proved only by passing runs whose tree has the fix commit.
-- `graph_read op=overlap start=A end=B` forecasts where two plans, lanes or branches (`branch:NAME`, with `path` the
+- `work op=graph` with `view=overlap start=A end=B` forecasts where two plans, lanes or branches (`branch:NAME`, with `path` the
   repository) will collide: the paths both touch, now or in tasks to come, each `trivial` or a `conflict`.
 - An adopted plan or spec file is a mirror of its records: drgnx's own agents get their file write refused with the
   tools to use (`work op=task_write`, `work op=plan_write`, `work op=records_write`). An outside agent's shell command that changes a mirror
@@ -105,11 +105,11 @@ matrix's `debug.*` cells decide. The debugger's
   never rendered over until you answer.
 - Every change it makes is its own entry in the history, so `ratatoskr graph revert --tx N` undoes it.
 
-An agent can ask what the grants you made let it do: its tool `my_grants` lists the active grants that apply to it (its
+An agent can ask what the grants you made let it do: its tool `work op=grants` lists the active grants that apply to it (its
 kind's, any outside agent's, its project's) and no one else's; `ratatoskr graph grants show WHO` shows you the same set for
 an agent (`--project P` and `--profile NAME` add the project and profile it works under).
 
-Lists the agent reads (`task_read` find, ready and mine, `graph_read`) come back as a one-line header ("3 tasks (rows
+Lists the agent reads (`work op=task` find, ready and mine, `work op=graph`) come back as a one-line header ("3 tasks (rows
 in the structured result)") and the rows in the tool's structured result, so each row costs the agent's context once.
 Resource links to the entities are sent only when the agent asks for them with `links: true`.
 
@@ -121,10 +121,12 @@ When a bound tool is refused, the answer says why and what to do instead; an unb
 Each tool of the hub has one row: its tier (`core`, `process` and `full` each add to the one before; `hub` is a tool
 only drgnx's own sessions get) and who may call it for an effect. The role is read again at every call, before the
 tool runs, and the permissions matrix still decides after that: a role never lets through what the matrix refuses.
-The role changes what a call may do, never which tools the agent sees.
+The role changes what a call may do. It changes which tools the agent sees in one case: the manager's nine tools (the
+`hub` rows with the rule `manager` below) are listed to a bridge bound as a manager while the setting
+`agents.outside-manager` is on, and to no other bridge.
 
 The agent does not see one tool per row. The bridge lists a few tools that take `{op, args}`: `code`, `work`, `memory`
-and `tools` (and the bridge's own `hub`, with the ops `status` and `stacks`). `work op=plan_write` runs the row `plan_write`; an op of
+and `tools` (and the bridge's own `hub`, with the ops `status` and `stacks`). `work op=plan_write` runs the row of that name; an op of
 a higher tier than the bridge's is refused with its tier. The rare tools (`queue`, `lane`, `debug` and `conflict`) are
 not listed at first: `tools op=load args={tool: "queue"}` lists one, and the server tells the client that the tool list
 changed. `tools op=help args={tool, op}` shows the arguments of an op. The first column below is the body's name; the
@@ -136,7 +138,7 @@ agent names the row as `tool op=OP`.
 - `bound, not chat`: an agent you bound as `worker` or `manager`.
 - `manager`: an agent you bound as `manager` only.
 
-The setting `work.loop-records-need-manager` (default off) makes the rows `dispatch` and `ruling_add` the manager's:
+The setting `work.loop-records-need-manager` (default off) makes the rows `dispatch` and `work op=ruling` the manager's:
 with it on, a worker's call is refused and names the manager's bind command. Each row is one op of a served tool
 (`work`, `memory`, `queue`, `lane`, `debug`, `conflict`); a bridge of a lower tier that calls an op of a higher tier
 gets an error that names the op and its tier.
@@ -227,19 +229,39 @@ gets an error that names the op and its tier.
 | `extensions_suggest` | hub | any | its card ends with the suggesting session |
 | `huddle_reply` | hub | any | the hub opens huddles between sessions it runs |
 | `comment_reply` | hub | any | the hub steers a comment to the session that wrote the record |
-| `agent_start` | hub | manager | the manager owns hub-run workers by its session |
-| `agent_message` | hub | manager | the manager owns hub-run workers by its session |
-| `agent_pause` | hub | manager | the manager owns hub-run workers by its session |
-| `agent_stop` | hub | manager | the manager owns hub-run workers by its session |
-| `agent_move` | hub | manager | the manager owns hub-run workers by its session |
-| `report_read` | hub | manager | the manager reads its workers' reports |
-| `transcript_slice` | hub | manager | the manager reads its workers' transcripts |
-| `trial_merge` | hub | manager | merges go to the manager session's branch |
-| `merge` | hub | manager | merges go to the manager session's branch |
+| `agent_start` | hub | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
+| `agent_message` | hub | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
+| `agent_pause` | hub | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
+| `agent_stop` | hub | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
+| `agent_move` | hub | manager | a bound manager owns hub-run workers (setting agents.outside-manager) |
+| `report_read` | hub | manager | a bound manager reads its workers' reports (setting agents.outside-manager) |
+| `transcript_slice` | hub | manager | a bound manager reads its workers' transcripts (setting agents.outside-manager) |
+| `trial_merge` | hub | manager | merges go to the manager's own branch (setting agents.outside-manager) |
+| `merge` | hub | manager | merges go to the manager's own branch (setting agents.outside-manager) |
 | `read_file` | hub | - | a pair chat reads through its session's editor port |
 | `edit_file` | hub | any | a pair chat writes through its session's editor port |
 | `write_file` | hub | any | a pair chat writes through its session's editor port |
 <!-- end tool table -->
+
+## An outside manager
+
+An agent you bound as `manager` can start and steer hub-run workers with the manager tools (`agent_start`,
+`agent_message`, `agent_pause`, `agent_stop`, `agent_move`, `report_read`, `transcript_slice`, `trial_merge` and
+`merge`). It is on by default; the setting `agents.outside-manager` (yours only) turns it off. The nine tools are listed
+only to a bridge bound as a manager while the setting is on; when you change the binding's role or the setting, the
+bridge is told that its tool list changed. A call of one of them from another bridge is refused: "… is for an outside
+agent bound as a manager, while the setting agents.outside-manager is on".
+
+- The workers' parent is the binding, not the agent's process. Their merges go to the branch `job/` and the binding id
+  with `:` changed to `-`, never to `main`.
+- When the manager's process ends (or is gone when the hub starts), its workers stop: the hub stops a worker whose
+  parent is a binding when no live agent process of that kind serves it. A worker of a hub manager session is not
+  stopped by this.
+- `agents.start` is an ask at most for an outside agent: the first `agent_start` makes a card, and the call that follows
+  your answer starts the worker.
+- What the workers spend comes out of the project's budget, not out of a session's.
+- The hub cannot start an outside agent's turn, so there is no wake. What changed since the manager's last look (reports,
+  cards, job ends, task changes) is in the answer of `work op=inbox`, once, when the manager asks.
 
 ## Answering and closing from a terminal
 
@@ -249,6 +271,7 @@ hub's own method, so the checks are the hub's. `--json` prints the answer as JSO
 ```sh
 ratatoskr card list --open                 # what waits for you: questions, access requests, changes
 ratatoskr card settle 12 yes               # answer card 12 (the choices are the card's own)
+ratatoskr decision accept 3                # accept decision 3, which an agent only proposed: it becomes current
 ratatoskr message send agent:s-3 "go on"   # write to an agent as yourself
 ratatoskr message reply 41 "use the new API"   # answer a question message: it goes to the asker
 ratatoskr task list --status open --label docs   # tracker tasks by words (--query), status, assignee, labels, project; --cursor N for the next page

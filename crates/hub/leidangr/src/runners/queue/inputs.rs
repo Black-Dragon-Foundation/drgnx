@@ -159,7 +159,7 @@ impl Queue {
     fn build_s(st: &Core, u: &ArtifactUse, m: &str) -> f64 {
         u.build
             .as_ref()
-            .map_or(forseti::history::DEFAULT_MINUTES, |b| {
+            .map_or(st.settings_of(m, None).history.default_minutes, |b| {
                 st.expected_on(b, m).minutes
             })
             * 60.0
@@ -172,17 +172,19 @@ impl Queue {
     /// `build-net-off`) wins over both.
     pub(super) fn build_net_refusal(st: &Core, m: &str, project: &ProjectId) -> Option<Unreach> {
         let r = st.runners.get(m);
-        let refuse = |command: String| {
+        let refuse = |command: String, lost: Option<String>| {
             Some(Unreach::NoGrant {
                 feature: "build-net".into(),
                 machines: vec![m.into()],
                 command,
+                lost,
             })
         };
         if r.is_some_and(|r| r.features.iter().any(|f| f == "build-net-off")) {
-            return refuse(format!(
-                "remove `build-net = \"off\"` from the [features] of {m}'s runner.conf"
-            ));
+            return refuse(
+                format!("remove `build-net = \"off\"` from the [features] of {m}'s runner.conf"),
+                None,
+            );
         }
         let entry = (Feature::BuildNet, project.clone());
         let own = if m == LOCAL {
@@ -194,11 +196,17 @@ impl Queue {
         if own || (mine && st.allow.allowed(project, "build-net", "mine")) {
             return None;
         }
-        refuse(if mine {
-            format!("ratatoskr jobs allow {project} build-net mine")
+        if mine {
+            refuse(
+                format!("ratatoskr jobs allow {project} build-net mine"),
+                st.allow.lost(project, "build-net"),
+            )
         } else {
-            format!("ratatoskr runner feature {m} build-net on --project {project}")
-        })
+            refuse(
+                format!("ratatoskr runner feature {m} build-net on --project {project}"),
+                None,
+            )
+        }
     }
 
     /// Why a build of input I may not run on M at AT (none: it may): it serves another variant, nothing says how to build
@@ -217,6 +225,15 @@ impl Queue {
             return Some(Unreach::NoSource);
         };
         let project = &spec.project;
+        // the build's id is its content's key: one that ended `Red` (not infra) there fails the same again, so it is never
+        // entered again (c53: a Red build ran 5 times in 2 minutes, once for each new consumer)
+        let job = build_id(&project.0, &i.u.key.0, i.variant, m);
+        if let Some(jb::Phase::Ended(end)) = st.store.get(&job).map(|j| j.phase)
+            && end.verdict == forseti::Verdict::Red
+        {
+            let error = Self::last_error_line(st, &job).unwrap_or_else(|| "red".into());
+            return Some(Unreach::BuildFails { job, error });
+        }
         // a pull (a base image, or a registry's image for the key): only a digest the project allows. A tree in no
         // registered project (its id empty) has no allow-lists to key on: as `not_allowed` does for its jobs, the hub
         // leaves its pull to the runner's check against the list the build carries
@@ -229,6 +246,7 @@ impl Queue {
                 class: "image".into(),
                 value: d.into(),
                 command: format!("ratatoskr jobs allow {project} image {d}"),
+                lost: st.allow.lost(project, "image"),
             });
         }
         // a build runs on a runner (this machine's own included): no runner, no build there
@@ -252,6 +270,7 @@ impl Queue {
                 feature: f.clone(),
                 machines: vec![m.into()],
                 command,
+                lost: None,
             });
         }
         let from_tree =
@@ -349,11 +368,10 @@ impl Queue {
             .map(|(n, _)| n.clone())
             .collect();
         let build_s = |v: &InputView, m: &str| {
-            by_name
-                .get(v.name.as_str())
-                .map_or(forseti::history::DEFAULT_MINUTES * 60.0, |i| {
-                    Self::build_s(st, &i.u, m)
-                })
+            by_name.get(v.name.as_str()).map_or(
+                st.settings_of(m, None).history.default_minutes * 60.0,
+                |i| Self::build_s(st, &i.u, m),
+            )
         };
         let ctx = InputCtx {
             learned: &st.learned,
@@ -851,8 +869,13 @@ impl Queue {
             return;
         };
         let job = s.id.clone();
+        // the build goes on and the copy does not say so (its row was lost): the copy waits on that build. One that stops
+        // is not taken: its end is no failure of the input
+        let goes_on = st.store.get(&job).is_some_and(|j| {
+            j.phase.ended().is_none() && !matches!(j.phase, Phase::Stopping { .. })
+        });
         // a build that did not enter the store is no build: the copy stays wanted and the next pass tries again (C18)
-        if self.enter_in(b, st, s, now) {
+        if goes_on || self.enter_in(b, st, s, now) {
             self.copy_apply(b, st, k, CEvent::BuildStarted { job }, now);
         }
     }

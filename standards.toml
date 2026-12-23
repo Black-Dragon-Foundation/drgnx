@@ -21,6 +21,8 @@
 # `state_later = ["no-poll"]` on a `state` crate lists one state rule that still has findings there (the timers that an
 # event can replace): they are counted, not enforced, and the owner plan's batch fixes them and drops the entry. An
 # entry with no finding is itself a finding, so the list only shrinks. A new timer of that rule in another crate fails.
+# The entries `no-sqlite-dep`, `no-raw-connection` and `no-pragma` wait for the store plan's Hrafn step (after batch 7a),
+# which moves the crate behind urdr's API and drops them.
 # `lean` marks a crate that the `clippy-lean` check stage builds with its features off (`cargo clippy -p P --all-targets
 # --no-default-features`): the clippy stage runs `--all-features`, so code behind `cfg(not(feature = ..))` is built
 # nowhere else. The rule `feature-off-built` refuses such code in a crate that is not marked `lean`.
@@ -41,8 +43,9 @@ mal = { clean = true, state = true }
 mal-gen = { clean = true, state = true }
 sattr = { clean = true, state = true }
 kvardi = { clean = true, state = true }
+styri = { clean = true, state = true }
 mot = { clean = true, state = true }
-hrafn = { clean = true, state = true, lean = true }
+hrafn = { clean = true, state = true, lean = true, state_later = ["no-sqlite-dep", "no-raw-connection", "no-pragma"] }
 bifrost = { clean = true, state = true, lean = true }
 urdr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 straumr = { clean = true, state = true }
@@ -70,7 +73,7 @@ draugr = { clean = true, state = true, state_later = ["no-poll"] }
 ratatoskr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 stofn = { clean = true, state = true }
 kvedja = { clean = true, state = true, lean = true }
-eykt = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
+eykt = { clean = true, state = true, lean = true }
 vitni = { clean = true, state = true }
 hattr = { clean = true, state = true }
 kall = { clean = true, state = true }
@@ -80,7 +83,7 @@ las = { clean = true, state = true }
 kanna = { clean = true, state = true, lean = true }
 dromi = { clean = true, state = true }
 bok = { clean = true, state = true }
-muninn = { clean = true, state = true, state_later = ["no-poll"] }
+muninn = { clean = true, state = true }
 skynja = { clean = true, state = true }
 skyggna = { clean = true, state = true }
 leidangr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
@@ -397,6 +400,11 @@ scan = ["no-raw-scale-mul"]
 conformance = "crates/std/kvardi/tests/conformance.rs"
 
 [[standard]]
+id = "control-loops"
+owner = "styri"
+conformance = "crates/std/styri/tests/conformance.rs"
+
+[[standard]]
 id = "ui-kit"
 owner = "mot"
 scan = ["no-colour-literal"]
@@ -461,6 +469,10 @@ scan = [
     "raw-graph-write",
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
+    "reopen-without-end",
+    "no-sqlite-dep",
+    "no-raw-connection",
+    "no-pragma",
 ]
 conformance = "crates/hub/urdr/tests/conformance.rs"
 
@@ -988,14 +1000,79 @@ file = "crates/hub/leidangr/src/runners/fitness.rs"
 writers = ["step"]
 
 [[state_type]]
+type = "Stalls"
+file = "crates/hub/ratatoskr/src/stalls.rs"
+writers = ["transition"]
+
+[[state_type]]
 type = "LinkFacts"
 file = "crates/hub/leidangr/src/runners/fitness.rs"
-writers = ["hello", "lost", "needs_login", "preempting"]
+writers = ["hello", "lost", "needs_login", "preempting", "starting"]
 
 [[state_type]]
 type = "HeldControl"
 file = "crates/hub/sleipnir/src/serve/act.rs"
 only_from = { set_control = "acted", set = "set_control" }
+
+# Control loops (docs/develop/standards/control-loops.md "Enforced by"; rules `loop-row`, `loop-step-pure`,
+# `loop-fixed-const`, `loop-one-executor`, `loop-reason`): one row for each loop that exists in the standard's shape.
+# `loop_later` lists the rules whose findings in the row's files wait for its lane's next batch (counted, not enforced;
+# an entry with no finding is a finding, so the list only shrinks).
+[[control_loop]]
+name = "controller"
+step = "crates/hub/forseti/src/control/step.rs::step"
+owner = "crates/hub/sleipnir/src/serve/control_link.rs"
+executor = "crates/hub/sleipnir/src/serve/act.rs::acted"
+settings = "jobs.sizing"
+view = "jobs why"
+tests = ["crates/hub/forseti/tests/control_props.rs", "crates/hub/forseti/src/sim.rs"]
+
+[[control_loop]]
+name = "settle"
+step = "crates/hub/forseti/src/settle.rs::step"
+state = "forseti::settle::State"
+owner = "crates/hub/sleipnir/src/serve/merges.rs"
+executor = "crates/hub/sleipnir/src/serve/merges.rs::merges_looked"
+settings = "jobs.sizing.merge"
+view = "jobs why"
+tests = ["crates/hub/forseti/src/settle/tests.rs", "crates/hub/forseti/src/sim.rs"]
+
+[[control_loop]]
+name = "pace"
+step = "crates/hub/forseti/src/disk/pace.rs::step"
+state = "forseti::disk::pace::State"
+owner = "crates/hub/sleipnir/src/sync/guard.rs"
+executor = "crates/hub/sleipnir/src/sync/guard.rs::remove_tree_sliced"
+settings = "disk"
+tests = ["crates/hub/forseti/src/disk/pace_tests.rs"]
+# the podman call limits of the guard's file become `jobs.*` settings in the runner settings batch
+loop_later = ["loop-fixed-const"]
+
+# Signals and their one reader (rule `one-signal-reader`): only `readers` name the source; `views` show it and feed no
+# loop; `later` lists the files that still name it (counted, not enforced; each one's lane moves it to the reader).
+[[signal]]
+name = "psi"
+source = ["/proc/pressure", "pressure/cpu", "pressure/memory", "pressure/io", "cpu.pressure", "memory.pressure", "io.pressure"]
+readers = ["crates/hub/sleipnir/src/linux/psi.rs"]
+views = ["crates/hub/sleipnir/src/serve/telemetry.rs"]
+# saman's stall judge reads the hub's own pressure before the runner's reader can serve it (std below hub)
+later = ["crates/std/saman/src/stall/evidence.rs"]
+
+# The tree-wide entries of the control-loops rules (rule `one-backoff`): the files whose own backoff waits for its
+# lane's batch to move to `styri::Backoff`.
+[control_loops]
+backoff_later = [
+    "crates/core/erindi/src/io.rs",
+    "crates/hub/einherjar/src/session/life.rs",
+    "crates/hub/ferja/src/sidecar.rs",
+    "crates/hub/kanna/src/lib.rs",
+    "crates/hub/mimir/src/bridge.rs",
+    "crates/hub/muninn/src/chain.rs",
+    "crates/hub/muninn/src/search/engine_hold.rs",
+    "crates/hub/muninn/src/search/project/tier2.rs",
+    "crates/std/saman/src/supervise.rs",
+    "crates/ui/tafl/src/wire.rs",
+]
 
 # The control plane (rule `no-blocking-on-plane`, docs/develop/standards/concurrency.md "The control plane"): the files of
 # the threads that answer the runners and the user call none of `apis` but in a closure given to one of `classes`. The
@@ -1015,6 +1092,9 @@ apis = [
     "draugr::run_with_input",
     "draugr::run_supervised_with_input",
     "eitri::fs::remove_dir_all",
+    "eitri::replace_file",
+    "eitri::replace_file_mode",
+    "eitri::replace_via",
     "eitri::tree_blocks",
     "eitri::tree_blocks_links",
     "flock",
@@ -1022,6 +1102,16 @@ apis = [
     "thread::sleep",
 ]
 classes = ["off", "file_effect", "call", "control", "spawn_thread", "spawn_blocking"]
+
+# APIs that one function only may call (rule `one-caller`, docs/develop/standards/files.md "One caller"), in every crate
+# but the API's own. A `syncfs` writes every dirty page of the file system, so its time follows what other jobs wrote (the
+# merge's 90 s, the artifact commit's 201 s, desktop 2026-12-21/22): only the runner's quiet-band sync, which runs when
+# the machine is quiet, may wait so. Any other path commits its own writes (`eitri::commit_metadata`, `eitri::sync::data`).
+[[one_caller]]
+api = "eitri::sync_fs"
+file = "crates/hub/sleipnir/src/sync/outputs/durable.rs"
+caller = "sync_durable"
+why = "the quiet-band sync, where a folder's files can't be flushed one by one: a syncfs waits for every other job's dirty pages"
 
 # The layers: a crate may not depend on these, directly or through other workspace crates (cargo metadata).
 # Settings files are read through skipan and key profiles through lykill: the UI crates do not edit TOML files

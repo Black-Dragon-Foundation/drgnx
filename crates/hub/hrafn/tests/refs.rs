@@ -105,8 +105,8 @@ fn each_language_gives_its_references() {
         );
         assert_eq!(
             names(&el),
-            ["my-b", "my-c-d"],
-            "not its own name, keywords, t, nil or special forms"
+            ["my-a", "my-b", "my-c-d"],
+            "every symbol but keywords, t, nil and special forms (the definition's own name too)"
         );
         for (path, lang) in [
             ("a.org", Lang::Org),

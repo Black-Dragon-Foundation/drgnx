@@ -130,7 +130,6 @@ impl Platform for DarwinPlatform {
             boot_id,
             mem_total_mib: total,
             mem_available_mib: available_mib(total),
-            psi: Default::default(),
             disk_free_gb: gb(disk.f_bavail),
             disk_total_gb: gb(disk.f_blocks),
             disk_unused_gib: 0,
@@ -318,6 +317,7 @@ impl Platform for DarwinPlatform {
             silent_s: None,
             // macOS reads no CPU time of a job's processes (item 13: a child tree's rusage may follow); its wall box stands
             cpu_s: None,
+            cpu_runs: 0,
             unit_from_argv: None,
             helper: net.as_ref().map(|n| HelperSpec {
                 hub_allow: Some(dir.join(proxy::ALLOW)),
@@ -328,6 +328,7 @@ impl Platform for DarwinPlatform {
             }),
             cache_stats: None,
             no_trace: None,
+            own: None,
         }
         .write(dir)
         .map_err(|e| villa::Error::unavailable(format!("job.json: {e}")))?;
@@ -347,6 +348,18 @@ impl Platform for DarwinPlatform {
         )
         .map_err(|e| villa::Error::unavailable(format!("job-exec: {e}")))?;
         Ok((dir.display().to_string(), pid))
+    }
+
+    /// A Mac makes no views, so its attempts never build first.
+    fn run_phase(
+        &self,
+        _b: &saman::Blocking,
+        _req: &LaunchReq,
+        _argv: &[String],
+    ) -> villa::Result<super::PhaseRun> {
+        Err(villa::Error::unavailable(
+            "a Mac runner makes no views, so it never builds first",
+        ))
     }
 
     /// ARGV in the attempt's source, as a host command (a Mac runs no container), within two minutes.

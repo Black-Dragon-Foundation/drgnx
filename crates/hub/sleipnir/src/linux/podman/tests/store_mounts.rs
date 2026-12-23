@@ -4,7 +4,7 @@ use super::*;
 
 /// [D] The blob store links its files into committed artifact folders (`blobs::share`), so a committed folder
 /// holds inodes that other folders hold. That is safe only while no container gets such a folder writable or with a
-/// private label (`Z`): every kind of use mounts it `ro,z` or as an overlay lower layer (`O`), and the only `Z`
+/// private label (`Z`): every kind of use mounts it `ro,z` or as the lower of the runner's own overlay, and the only `Z`
 /// mount of a job is its own output folder.
 #[test]
 fn no_committed_artifact_reaches_a_container_writable_or_with_a_private_label() {
@@ -31,17 +31,21 @@ fn no_committed_artifact_reaches_a_container_writable_or_with_a_private_label() 
         m.out = Some("/r/jobs/j.1/out".into());
     });
     let a = on_runner(&r, &rcaps()).unwrap();
+    // the `cow` use's folder is the lower of the runner's own mount, never a bind of its own
     let of_store: Vec<&String> = a.iter().filter(|s| s.starts_with(host)).collect();
-    assert_eq!(of_store.len(), 3, "{a:?}");
+    assert_eq!(of_store.len(), 2, "{a:?}");
     for s in of_store {
-        let opts = s.rsplit(':').next().unwrap_or("");
-        let first = s.split(',').next().unwrap_or("");
-        let ro_z = opts == "ro,z";
-        let overlay = first.ends_with(":O");
-        assert!(ro_z || overlay, "a store folder mounted as {s}");
-        assert!(
-            !s.contains(":rw") && !s.contains(",Z") && !s.contains(":Z"),
-            "{s}"
+        assert_eq!(
+            s.rsplit(':').next(),
+            Some("ro,z"),
+            "a store folder mounted as {s}"
         );
     }
+    assert!(
+        own_mounts(&r)
+            .iter()
+            .any(|m| m.lowers == [PathBuf::from(host)]),
+        "the cow use's lower: {:?}",
+        own_mounts(&r)
+    );
 }

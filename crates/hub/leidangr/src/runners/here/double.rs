@@ -1,5 +1,9 @@
 //! Tests only (`test` and the `test-support` feature): the local runner's `serve` on a thread of the test's process, on a
 //! double of the OS, behind a socket pair. The hub itself has one path, the child process of [`super`].
+//!
+//! The thread sets saman's log scope to `<runner root>/serve.err` ([`serve_log`]) before it runs `serve`, and every
+//! thread and task that `serve` starts carries it, as they carry the clock: the runner's lines go to its own file, as a
+//! runner process's stderr goes to its own pipe, and never to the stderr of the process the double runs in.
 
 use super::super::link::Session;
 use super::super::queue::{LOCAL, Queue, RemoteRunner};
@@ -7,7 +11,9 @@ use super::super::transport::{Channel, Channels, Redial};
 use sleipnir::serve::platform::Platform;
 use sleipnir::serve::{self, Config};
 use std::os::unix::net::UnixStream;
-use std::sync::{Arc, Weak};
+use std::path::Path;
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, Weak};
 
 /// The platform `serve` runs on in a test: a double of the OS.
 /// It gets the token of the thread that runs `serve`.
@@ -20,8 +26,84 @@ pub(crate) struct Link {
     pub ended: tokio::sync::oneshot::Receiver<i32>,
 }
 
-/// `serve` on CFG in a thread of its own, over a socket pair; the channels the hub's session takes.
-pub(crate) fn link(cfg: &Config, platform: &Platforms) -> villa::Result<Link> {
+/// A line for the probe, and where the probe says that it wrote it.
+type ProbeLine = (String, tokio::sync::oneshot::Sender<()>);
+
+/// The running `serve`'s probe (`exec::Hooks::runner_probe`, the hub's `__test_runner_line`): a thread that `serve`'s
+/// own thread starts, which writes each line it is given as a line of the runner (`annall::err_line`), as `serve`'s own
+/// threads write theirs. One thread per `serve`: set at its start, and taken at its end, which ends the thread.
+#[derive(Default)]
+pub struct Probe(Mutex<Option<Sender<ProbeLine>>>);
+
+impl Probe {
+    /// TEXT written as a line by the running `serve`'s probe thread, and awaited: false when no `serve` runs.
+    pub async fn line(&self, text: &str) -> bool {
+        let (said, heard) = tokio::sync::oneshot::channel();
+        let sent = saman::lock(&self.0)
+            .as_ref()
+            .is_some_and(|probe| probe.send((text.to_string(), said)).is_ok());
+        sent && heard.await.is_ok()
+    }
+
+    /// The probe thread of the `serve` that runs on this thread, started from this thread, so that it carries what this
+    /// thread carries.
+    fn start(&self) -> villa::Result<()> {
+        let (lines, at_probe) = channel::<ProbeLine>();
+        saman::spawn_thread("local-runner-probe", move |b| {
+            while let Ok((text, said)) = saman::recv(b, &at_probe) {
+                annall::err_line(&text);
+                annall::done(said.send(()).map_err(|_| "gone"), "the runner's probe");
+            }
+        })?;
+        *saman::lock(&self.0) = Some(lines);
+        Ok(())
+    }
+
+    /// The end of the probe's thread, at the end of its `serve`.
+    fn end(&self) {
+        drop(saman::lock(&self.0).take());
+    }
+}
+
+/// The in-process runner's own log, `<root>/serve.err`: where a runner process's stderr goes (a pipe of its own, never
+/// the hub's stderr). Its lines are not the hub's: a WARN of `serve` written to the hub's stderr changes a file of the
+/// hub (the idle-minute test's flake). None, with a WARN, when the file cannot be opened.
+fn serve_log(b: &saman::Blocking, root: &Path) -> Option<tracing::Dispatch> {
+    let path = root.join("serve.err");
+    match eitri::fs::append(b, &path, true) {
+        Ok(file) => {
+            let file = Arc::new(file);
+            Some(annall::daily::subscriber_to(
+                move || ServeLog(file.clone()),
+                false,
+            ))
+        }
+        Err(e) => {
+            tracing::warn!(
+                "runners: the local runner's log {} is not open: {e}",
+                path.display()
+            );
+            None
+        }
+    }
+}
+
+/// A writer of the in-process runner's log file.
+struct ServeLog(Arc<std::fs::File>);
+
+impl std::io::Write for ServeLog {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        (&*self.0).write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        (&*self.0).flush()
+    }
+}
+
+/// `serve` on CFG in a thread of its own, over a socket pair, with PROBE's thread started from that thread; the
+/// channels the hub's session takes. Every thread and task that `serve` starts writes its lines to [`serve_log`].
+pub(crate) fn link(cfg: &Config, platform: &Platforms, probe: &Arc<Probe>) -> villa::Result<Link> {
     let (hub, there) = UnixStream::pair().map_err(|e| villa::Error::io(e.to_string()))?;
     hub.set_nonblocking(true)
         .map_err(|e| villa::Error::io(e.to_string()))?;
@@ -30,9 +112,13 @@ pub(crate) fn link(cfg: &Config, platform: &Platforms) -> villa::Result<Link> {
         .try_clone()
         .map_err(|e| villa::Error::io(e.to_string()))?;
     let (done, ended) = tokio::sync::oneshot::channel();
-    let (cfg, platform) = (cfg.clone(), platform.clone());
+    let (cfg, platform, probe) = (cfg.clone(), platform.clone(), probe.clone());
     saman::spawn_thread("local-runner", move |b| {
+        // the runner's lines go to its own log, which every thread and task that `serve` starts carries
+        let _log = serve_log(b, &cfg.root).map(saman::log_scope);
+        annall::done(probe.start(), "the runner's probe");
         let rc = serve::run_on(b, cfg, input, there, |c| platform(b, c));
+        probe.end();
         annall::done(done.send(rc).map_err(|_| "ended"), "the local runner");
     })?;
     let (r, w) = hub.into_split();
@@ -53,14 +139,21 @@ pub(super) fn start(
     queue: &Arc<Queue>,
     cfg: Config,
     platform: Platforms,
+    probe: Arc<Probe>,
     runner: RemoteRunner,
 ) -> villa::Result<()> {
-    let first = link(&cfg, &platform)?;
-    let session = Session::start(LOCAL, first.channels, queue.route(), queue.link_events());
+    let first = link(&cfg, &platform, &probe)?;
+    let session = Session::start(
+        LOCAL,
+        queue.link_of(LOCAL),
+        first.channels,
+        queue.route(),
+        queue.link_events(),
+    );
     queue.register_runner(runner, session);
     queue.keep_runner(crate::clock::spawn(
         "runners:local-runner",
-        supervise(Arc::downgrade(queue), cfg, platform, first.ended),
+        supervise(Arc::downgrade(queue), cfg, platform, probe, first.ended),
     ));
     Ok(())
 }
@@ -71,6 +164,7 @@ async fn supervise(
     queue: Weak<Queue>,
     cfg: Config,
     platform: Platforms,
+    probe: Arc<Probe>,
     mut ended: tokio::sync::oneshot::Receiver<i32>,
 ) {
     let mut lost = 0u32;
@@ -94,9 +188,15 @@ async fn supervise(
             let Some(q) = queue.upgrade().filter(|q| !q.is_stopped()) else {
                 return;
             };
-            match link(&cfg, &platform) {
+            match link(&cfg, &platform, &probe) {
                 Ok(next) => {
-                    let session = Session::start(LOCAL, next.channels, q.route(), q.link_events());
+                    let session = Session::start(
+                        LOCAL,
+                        q.link_of(LOCAL),
+                        next.channels,
+                        q.route(),
+                        q.link_events(),
+                    );
                     annall::done(q.set_session(LOCAL, session).await, "the local runner");
                     ended = next.ended;
                     started = crate::clock::wall_secs();
