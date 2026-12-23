@@ -476,9 +476,10 @@ pub async fn advance(d: Duration) -> Advanced {
 }
 
 /// The hub's barrier (`__test_barrier`'s), for a test that runs the hub's tasks in its own process: waits until every
-/// [`spawn`]ed task is parked and outside any real wait ([`settle_barrier`]: a [`real`] one with no limit, the rest at
-/// most [`BUSY_AFTER`] of real time), then advances by no time.  The origins still inside a real wait or running after
-/// that, sorted, once each: none when it held.  Panics on the real clock (test-hooks).
+/// [`spawn`]ed task is parked and outside any real wait ([`settle_barrier`]; the rest at most [`BUSY_AFTER`] of real
+/// time), then advances by no time.  The origins still inside a real wait or running after that, sorted, once each: none
+/// when it held.  Such a test has no gate with a deadline, so real waits that have not ended after [`HELD_AFTER`] end it
+/// here: a panic that names each task and the line of its wait.  Panics on the real clock (test-hooks).
 #[cfg(feature = "test-hooks")]
 pub async fn barrier() -> Vec<String> {
     barrier_within(HELD_AFTER).await
@@ -490,10 +491,23 @@ const HELD_AFTER: Duration = Duration::from_secs(20);
 
 /// [`barrier`], its real waits given LIMIT.
 #[cfg(feature = "test-hooks")]
-async fn barrier_within(_limit: Duration) -> Vec<String> {
+async fn barrier_within(limit: Duration) -> Vec<String> {
+    let v = virt::current().expect("the hub runs on the real clock");
+    let settled = match stund::real::timeout(limit, settle_barrier(&[])).await {
+        Ok(settled) => settled,
+        Err(stund::Elapsed) => {
+            let left = v.settle_real(Duration::ZERO, &[], false).await;
+            assert!(
+                left.sites.is_empty(),
+                "a barrier waited {limit:?} of real time for a wait that did not end: {}",
+                left.sites.join("; ")
+            );
+            left
+        }
+    };
     let Settled {
         mut waiting, busy, ..
-    } = settle_barrier(&[]).await;
+    } = settled;
     waiting.extend(busy);
     waiting.extend(advance(Duration::ZERO).await.busy);
     waiting.sort();
