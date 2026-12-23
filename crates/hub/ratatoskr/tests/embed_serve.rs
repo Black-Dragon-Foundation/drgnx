@@ -355,20 +355,46 @@ fn a_server_that_repeats_the_token_does_not_put_it_in_the_error_the_reason_or_th
         let token = "tok-7f3a9c-repeated";
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", server.local_addr().unwrap());
-        // every request: 401, the token in the words of the refusal
+        let mut record = builtin_record(&TEST_TINY, EMBED_TEXT_VERSION);
+        record.model_id = "refused".into();
+        let id = Identity::new(record, "refused");
+        let info = json!({"version": embed_serve::VERSION, "embed": false, "max_batch": 8, "max_tokens": 512,
+            "fingerprints": [{"hex": id.fp.hex(),
+                "record": serde_json::from_str::<Value>(&id.record.to_json()).unwrap()}]});
+        // every request: 401, the token in the words of the refusal. Only the second `/v1/info` is good: a source
+        // without its identity is not asked for keys.
         let answers = async {
+            let mut infos = 0;
             loop {
                 let (mut s, _) = server.accept().await.unwrap();
                 let mut seen = Vec::new();
-                while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                // the whole request, body included: a close with bytes unread resets the connection
+                let whole = |seen: &[u8]| {
+                    let Some(head) = seen.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        return false;
+                    };
+                    let text = String::from_utf8_lossy(&seen[..head]).to_ascii_lowercase();
+                    let length: usize = text
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .map_or(0, |n| n.trim().parse().unwrap());
+                    seen.len() >= head + 4 + length
+                };
+                while !whole(&seen) {
                     let mut part = [0u8; 1024];
                     let n = s.read(&mut part).await.unwrap();
                     assert!(n > 0, "the request broke off");
                     seen.extend_from_slice(&part[..n]);
                 }
-                let body = format!(r#"{{"error":"the key {token} is not known here"}}"#);
+                infos += usize::from(seen.starts_with(b"GET /v1/info"));
+                let (status, body) = if infos == 2 && seen.starts_with(b"GET /v1/info") {
+                    ("200 OK", info.to_string())
+                } else {
+                    let body = format!(r#"{{"error":"the key {token} is not known here"}}"#);
+                    ("401 Unauthorized", body)
+                };
                 let answer = format!(
-                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 s.write_all(answer.as_bytes()).await.unwrap();
@@ -385,9 +411,7 @@ fn a_server_that_repeats_the_token_does_not_put_it_in_the_error_the_reason_or_th
                 ledger: None,
             }));
             let error = remote.probe().await.unwrap_err().0;
-            let mut record = builtin_record(&TEST_TINY, EMBED_TEXT_VERSION);
-            record.model_id = "refused".into();
-            let id = Identity::new(record, "refused");
+            remote.probe().await.unwrap();
             let state = tempfile::tempdir().unwrap();
             let cache = Caches::shared(state.path()).get(&id).await.unwrap();
             let mut chain = SourceChain::new(id.fp, vec![remote as Arc<dyn Source>]);
