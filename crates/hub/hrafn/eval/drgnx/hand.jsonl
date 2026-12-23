@@ -13,9 +13,9 @@
 {"id":"hand-13","stratum":"hand","query":"the virtual clock that stands still until a test moves it by hand","targets":[["crates/hub/eykt/src/clock.rs",""]],"age_days":0,"dir":"crates","half":"dev"}
 {"id":"hand-14","stratum":"hand","query":"divide a batch of texts between graphics cards by how fast each one is","targets":[["crates/hub/muninn/src/search/engine_pool.rs",""]],"age_days":0,"dir":"crates","half":"test"}
 {"id":"hand-15","stratum":"hand","query":"embed the missing vectors of an edited file inside a short time limit when a question arrives","targets":[["crates/hub/muninn/src/search/project.rs",""]],"age_days":0,"dir":"crates","half":"dev"}
-{"id":"hand-16","stratum":"hand","query":"forget the certificate that was pinned for a provider","targets":[["crates/hub/ratatoskr/src/search/methods.rs",""]],"age_days":0,"dir":"crates","half":"test"}
-{"id":"hand-17","stratum":"hand","query":"write a vector pack of one branch or of every worktree of a repository","targets":[["crates/hub/ratatoskr/src/search/methods/transfer.rs",""]],"age_days":0,"dir":"crates","half":"dev"}
-{"id":"hand-18","stratum":"hand","query":"listen for vector requests from other machines and hand out a token","targets":[["crates/hub/ratatoskr/src/search/methods/serve.rs",""]],"age_days":0,"dir":"crates","half":"test"}
+{"id":"hand-16","stratum":"hand","query":"forget the certificate that was pinned for a provider","targets":[["crates/hub/muninn/src/search/methods.rs",""]],"age_days":0,"dir":"crates","half":"test"}
+{"id":"hand-17","stratum":"hand","query":"write a vector pack of one branch or of every worktree of a repository","targets":[["crates/hub/muninn/src/search/methods/transfer.rs",""]],"age_days":0,"dir":"crates","half":"dev"}
+{"id":"hand-18","stratum":"hand","query":"listen for vector requests from other machines and hand out a token","targets":[["crates/hub/muninn/src/search/methods/serve.rs",""]],"age_days":0,"dir":"crates","half":"test"}
 {"id":"hand-19","stratum":"hand","query":"the states of a model download: installing, installed, failed, gone","targets":[["crates/hub/muninn/src/search/install.rs",""]],"age_days":0,"dir":"crates","half":"dev"}
 {"id":"hand-20","stratum":"hand","query":"round vector values to bytes and keep one bit per dimension","targets":[["crates/hub/urdr/src/graph/search.rs",""]],"age_days":0,"dir":"crates","half":"test"}
 {"id":"hand-21","stratum":"hand","query":"which files are visible at all: ignored ones, secret-looking names, dot paths","targets":[["crates/hub/hrafn/src/files.rs",""]],"age_days":0,"dir":"crates","half":"dev"}
@@ -43,7 +43,7 @@
 {"id":"hand-43","stratum":"hand","query":"decide what a chunk defines and of which kind from a syntax node","targets":[["crates/hub/hrafn/src/chunk/engine.rs",""]],"age_days":0,"dir":"crates","half":"dev"}
 {"id":"hand-44","stratum":"hand","query":"a notebook is split into its cells before it is chunked","targets":[["crates/hub/hrafn/src/notebook/chunker.rs",""]],"age_days":0,"dir":"crates","half":"test"}
 {"id":"hand-45","stratum":"hand","query":"score how well the usages of a name are found","targets":[["crates/hub/hrafn/src/eval/usages.rs",""]],"age_days":0,"dir":"crates","half":"dev"}
-{"id":"hand-46","stratum":"hand","query":"a test that a saved file reaches the vectors while the second tier is waiting","targets":[["crates/hub/ratatoskr/tests/search_fresh.rs",""]],"age_days":0,"dir":"crates","half":"test"}
+{"id":"hand-46","stratum":"hand","query":"a test that a saved file reaches the vectors while the second tier is waiting","targets":[["crates/hub/muninn/tests/search_fresh.rs",""]],"age_days":0,"dir":"crates","half":"test"}
 {"id":"hand-47","stratum":"hand","query":"how the search modes differ: text, regex, name, pattern and meaning","targets":[["docs/guide/search.md",""]],"age_days":0,"dir":"docs","half":"dev"}
 {"id":"hand-48","stratum":"hand","query":"the setting for how long a question may wait to embed fresh edits","targets":[["crates/hub/hattr/src/lib.rs",""]],"age_days":0,"dir":"crates","half":"test"}
 {"id":"hand-49","stratum":"hand","query":"how a repository's index is laid out in tables: trees, files, chunks, symbols, references","targets":[["crates/hub/hrafn/src/schema.rs",""]],"age_days":0,"dir":"crates","half":"dev"}
