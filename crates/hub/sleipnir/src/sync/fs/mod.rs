@@ -156,6 +156,11 @@ pub fn read(b: &saman::Blocking, path: &Path, mounts: &[Mount], ctx: &Ctx) -> Op
         m = next;
     }
     let sv = (ctx.statv)(Path::new(&m.point)).ok()?;
+    // read-only is asked of the path itself, not of the mount that holds its name: a Mac's `/Users` is under `/` by
+    // name, and `/` is the sealed read-only system volume, while the file is on the data volume (a firmlink). The sizes
+    // stay the mount's, so a project quota on the folder is not taken for the disk's size. A folder not made yet is
+    // judged by its mount.
+    let read_only = (ctx.statv)(&at).map_or(sv.read_only, |own| own.read_only);
     let mut r = FsReading {
         mount: m.point.clone(),
         fstype: m.fstype.clone(),
@@ -164,7 +169,7 @@ pub fn read(b: &saman::Blocking, path: &Path, mounts: &[Mount], ctx: &Ctx) -> Op
         inodes_free: (sv.files > 0).then_some(sv.ffree),
         inodes_total: (sv.files > 0).then_some(sv.files),
         reserved: Some(sv.free.saturating_sub(sv.avail)),
-        read_only: sv.read_only || m.options.split(',').any(|o| o == "ro"),
+        read_only: read_only || m.options.split(',').any(|o| o == "ro"),
         quota_free: (ctx.quota)(m),
         latency_ms: None,
         temp_c: None,
@@ -499,10 +504,16 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let roots = roots(d.path());
             let mut m = Machine::new();
-            m.statv = vec![("/".into(), statv(500, 200))];
+            // by name `/Users` is under `/`, the sealed read-only system volume; the file is on the data volume (a
+            // firmlink), which is what `statvfs` of the path reads
+            let sealed = Statv {
+                read_only: true,
+                ..statv(500, 200)
+            };
+            m.statv = vec![("/".into(), sealed), ("/Users".into(), statv(500, 200))];
             m.ctx(&roots, |ctx| {
                 let r = read(b, Path::new("/Users/x"), &mounts, ctx).unwrap();
-                assert!(!r.read_only, "the sealed volume's option is not an ro flip");
+                assert!(!r.read_only, "a Mac's home is not on a read-only disk");
             });
         })
         .unwrap();
