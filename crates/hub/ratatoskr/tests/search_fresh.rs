@@ -1092,6 +1092,32 @@ fn a_store_error_after_the_take_loses_no_save_and_no_lost_tree() {
     .unwrap()
 }
 
+/// While the step fails, an answer names a lag and is never exact: here the driver's step fails, then the query's own. The
+/// first query whose step writes the save is exact, and has it.
+#[test]
+fn a_query_whose_step_fails_names_a_lag_and_the_next_has_the_save() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (fx, _tx) = one_save(b).await;
+            fx.p.fail_events_once();
+            assert!(fx.p.run_due().await.is_err(), "the driver's step fails");
+            fx.p.fail_events_once();
+            let v = fx.p.view_for(&fx.root, false).await.unwrap();
+            assert!(!has_suitcase(&fx.p).await, "the save is not written yet");
+            assert!(
+                v.fresh
+                    .lags
+                    .iter()
+                    .any(|l| l.why == hrafn::LagWhy::BasePass),
+                "the answer names the lag: {:?}",
+                v.fresh
+            );
+            answers_with_the_save(&fx).await;
+        })
+    })
+    .unwrap()
+}
+
 /// The same with a real cause outside the store: the checkout is away while the step reads the save.
 #[test]
 fn a_checkout_that_is_away_during_the_take_loses_no_save() {
