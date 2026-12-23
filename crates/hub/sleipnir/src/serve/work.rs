@@ -14,6 +14,7 @@ use crate::proto::{JobRef, Sha256};
 use crate::sync::blobs::Store;
 use crate::sync::mirror::Mirror;
 use crate::sync::outputs;
+use crate::sync::register::Register;
 use crate::sync::slot::{self, Overlay, SlotFamily};
 use forseti::{JobId, Kind, Limits, RunningJob, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
