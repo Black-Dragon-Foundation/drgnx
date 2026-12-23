@@ -52,7 +52,7 @@ total, the running jobs' declared disk need not yet written (`disk_unused_gib`),
 | floor | 2 GiB | 1.5 GiB |
 | the user's reserve | none (0 MiB, 0 threads) | 4 GiB and 4 threads (out of `cores_usable`) |
 
-| on battery | runs | no jobs |
+| on battery (`with_battery_ok(false)`, the user's pause: no jobs) | runs | runs |
 | disk stop floor (`Limits::disk_stop_gb`) | 20 GB, until a runner sets it from its policy, below | the same |
 | light only | no | no (the laptop as a runner sets `light_only`) |
 
@@ -209,7 +209,7 @@ one admission path). `admit` keeps only the checks that are the machine's own ru
   unallocated space); the disk's stop floor: `disk::hold::disk_hold(free, need, reserved, stop)` after the job's need
   and the running jobs' unused need (`DiskFloorStop`, `DiskNeed`). It reads the measured free space only: no disk pass
   holds a job. The runner's policy sets the floor (`limits.disk_stop_gb` from `DiskPolicy::stop_floor`).
-- **`on_battery_run`** and **`heavy_by_leave`** say whether a start ran only because `battery_ok` or `heavy_until`
+- **`on_battery_run`** and **`heavy_by_leave`** say whether a start ran on battery, or only because `heavy_until`
   allowed it (its record and `jobs why` say so).
 
 There is no start gap, no budget, no CPU overcommit, no IO bandwidth count, no fixed slots and no head reservation here

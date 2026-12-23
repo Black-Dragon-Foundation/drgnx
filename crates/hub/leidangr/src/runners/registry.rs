@@ -1722,6 +1722,7 @@ impl Registry {
         rec.io_pct = io_pct;
         rec.island = island;
         rec.accept = p.accept.unwrap_or(rec.accept);
+        rec.battery_pause = p.battery_ok.map_or(rec.battery_pause, |ok| !ok);
         self.cfg.store.put(&rec).await.map_err(failed)?;
         // the setting is written once the record is kept (a write that fails puts the old record back), before the start
         // that reads it
@@ -1744,6 +1745,13 @@ impl Registry {
             .set_machine(&rec.name, forseti_role(rec.role))
             .await
             .map_err(owner)?;
+        if rec.battery_pause != old.battery_pause {
+            self.cfg
+                .queue
+                .set_battery_pause(&rec.name, rec.battery_pause)
+                .await
+                .map_err(owner)?;
+        }
         if relink {
             self.connect(&rec).await?;
         }

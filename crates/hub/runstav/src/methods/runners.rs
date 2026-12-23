@@ -1557,7 +1557,7 @@ pub struct RunnerUses {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SwitchParams {
-    /// Jobs may start on battery (their runs are flagged); false is the product default, pause.
+    /// Jobs may start on battery (their runs are flagged); true is the product default, false pauses them until mains power.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub battery_ok: Option<bool>,
     /// The laptop-only mode: heavy jobs may run here for this many minutes (at most 1440); 0 ends it now.

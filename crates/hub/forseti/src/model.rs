@@ -902,8 +902,9 @@ impl Limits {
     ///
     /// - `dedicated`: floor 2 GiB, no user reserve;
     /// - `shared`: floor 1.5 GiB, the user's 4 GiB and 4 threads (taken by the controller only while the user is
-    ///   present), no jobs on battery.
+    ///   present).
     ///
+    /// Both take jobs on battery: the pause is the user's choice ([`Limits::with_battery_ok`]).
     /// Both count every core, take §4.8's stop floor ([`DEFAULT_STOP_FLOOR_GB`]) and every job.
     /// `mem_total_mib` isn't read by these values.
     pub fn for_role(role: MachineRole, _mem_total_mib: u64, cores: u32) -> Limits {
@@ -929,7 +930,7 @@ impl Limits {
                 io_full_pct: None,
                 disk_stop_gb: DEFAULT_STOP_FLOOR_GB,
                 light_only: false,
-                no_jobs_on_battery: true,
+                no_jobs_on_battery: false,
                 heavy_until: None,
             },
         }
@@ -945,8 +946,8 @@ impl Limits {
         }
     }
 
-    /// `battery_ok` (the runner's setting): jobs may start on battery. The product default stays "pause"; a run that
-    /// starts on battery is flagged ([`crate::admit::on_battery_run`]).
+    /// `battery_ok` (the runner's setting): jobs may start on battery, the product default; a run that starts on battery
+    /// is flagged ([`crate::admit::on_battery_run`]). False is the user's pause.
     pub fn with_battery_ok(self, ok: bool) -> Limits {
         Limits {
             no_jobs_on_battery: !ok,

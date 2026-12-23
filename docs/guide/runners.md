@@ -168,6 +168,9 @@ use: a running job's folder, its checkout and build folder, what a queued job wi
   `ratatoskr runner profile NAME --io-pct N` sets it (1 to 100; without it, the role's). IO priority needs the
   `io.cost` controller: `sleipnir setup io --root <runner folder>`, as root, turns it on, and the runner says when the
   disk has none.
+- **On battery.** A runner takes jobs on battery too. `ratatoskr runner profile NAME --battery-ok off` pauses that: no
+  job starts there until mains power is back, and `jobs why J` names the battery. It applies at once, stays over a
+  restart and an update, and `--battery-ok on` ends it. For this machine use `ratatoskr runner switch --battery-ok off`.
 - **A role and a reserve for you.** A runner is `dedicated` (only jobs run there) or `shared` (a person works at it too,
   and the jobs give way). A machine added with `runner add` is `shared`; one that drgnx starts in your cloud is
   `dedicated`; `--role dedicated|shared` sets it, and `ratatoskr runner profile NAME --role shared` changes it at

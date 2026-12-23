@@ -13,8 +13,10 @@
 //! runner trust NAME mine|my-cloud|shared
 //! runner profile NAME [--role dedicated|shared] [--reserve-mib N] [--reserve-threads N] [--away-reserve-mib N]
 //!                 [--dedicated-reserve-mib N] [--dedicated-reserve-threads N] [--island CPUS] [--io-pct N]
-//!                 (a role or reserve change is applied at once, with no restart; the reserves are the machine's
-//!                 `jobs.sizing` keys: these flags write them, for either role)
+//!                 [--battery-ok on|off]
+//!                 (a role, reserve or battery change is applied at once, with no restart; the reserves are the machine's
+//!                 `jobs.sizing` keys: these flags write them, for either role; `--battery-ok off`: no job starts there
+//!                 on battery, on is the default)
 //! runner switch [--battery-ok on|off] [--heavy-for SPAN] [--jobs on|off]
 //!                                           (this machine's switches; `--jobs off`: no job runs here, every one goes to a runner)
 //! runner feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace|nested-containers on|off --project P   (a container feature for one project's jobs there)
@@ -556,9 +558,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
             want(
                 1,
                 "profile NAME [--role dedicated|shared] [--reserve-mib N] [--reserve-threads N] [--away-reserve-mib N] \
-                 [--dedicated-reserve-mib N] [--dedicated-reserve-threads N] [--island CPUS] [--io-pct N]",
+                 [--dedicated-reserve-mib N] [--dedicated-reserve-threads N] [--island CPUS] [--io-pct N] [--battery-ok on|off]",
             )?;
             let mut params = json!({"name": words[0]});
+            if let Some(v) = opt("battery-ok") {
+                params["battery_ok"] = json!(one_of("--battery-ok", v, &["on", "off"])? == "on");
+            }
             if let Some(v) = opt("role") {
                 params["role"] = json!(
                     one_of("--role", v, &ROLES)

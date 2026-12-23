@@ -760,10 +760,8 @@ impl Queue {
                 if let Some(r) = st.runners.get(runner) {
                     r.session.send(Frame::Named { attempts: held });
                 }
-                // this machine's own runner follows the user's live switches (battery, heavy hold, job ceiling)
-                if runner == LOCAL {
-                    self.send_rules(st);
-                }
+                // it follows the user's live switches (its battery pause; this machine's laptop-only mode)
+                self.send_rules(st, runner);
                 reported = attempts
                     .iter()
                     .filter_map(|a| Some((a.r.job.clone(), reported_of(a.frozen.as_ref()?))))

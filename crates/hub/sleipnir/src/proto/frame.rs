@@ -544,10 +544,10 @@ pub enum Frame {
         reason: Option<WaitReason>,
     },
 
-    /// hub → runner, after `hello-ok` and at every change: the hub's live switches for a light runner (the hub's own
-    /// machine): BATTERY_OK lets jobs start on battery, and HEAVY_UNTIL (unix seconds) ends the laptop-only mode. The
-    /// per-job ceiling is no switch: `serve` reads the machine's `max-job-mib` key from the `machine` frame. Any other
-    /// runner ignores it.
+    /// hub → runner, after `hello-ok` and at every change: the user's live switches of the runner: BATTERY_OK lets jobs start
+    /// on battery (false is the user's pause), and HEAVY_UNTIL (unix seconds) ends the laptop-only mode of a light runner
+    /// (the hub's own machine; any other ignores it). The per-job ceiling is no switch: `serve` reads the machine's
+    /// `max-job-mib` key from the `machine` frame.
     Rules {
         #[serde(default)]
         battery_ok: bool,

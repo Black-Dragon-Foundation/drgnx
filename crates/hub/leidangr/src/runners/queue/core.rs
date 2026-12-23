@@ -164,6 +164,9 @@ pub(crate) struct Core {
     /// The runners the user paused (`runner pause`): a copy of their registry records' pause, written by the registry
     /// ([`Queue::set_paused`]). This machine's is its runner's `jobs_on`.
     pub(super) paused: BTreeSet<String>,
+    /// The runners that take no job on battery (`runner profile NAME --battery-ok off`): the same kind of copy
+    /// ([`Queue::set_battery_pause`]). This machine's is its runner's `battery_ok`.
+    pub(super) battery_paused: BTreeSet<String>,
     /// The copies in flight, by copy job id: each one's relay of chunks ([`crate::runners::artifact::copy`]). The copy's
     /// state is the artifact store's `Copying` row; the relay is only the stream on the links, and a restart ends it.
     pub(super) relays: BTreeMap<String, crate::runners::artifact::copy::Relay>,
@@ -308,6 +311,7 @@ impl Core {
             allow,
             local_enabled: Default::default(),
             paused: Default::default(),
+            battery_paused: Default::default(),
             relays: Default::default(),
             telemetry: Default::default(),
             local_disk_next: 0,

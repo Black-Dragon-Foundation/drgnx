@@ -450,10 +450,14 @@ impl Queue {
         self.hand(move |_, q, st| q.paused_in(st, &name))
     }
 
-    pub fn set_battery_pause_on_owner(&self, _name: &str, _on: bool) {}
+    pub fn set_battery_pause_on_owner(&self, name: &str, on: bool) {
+        let name = name.to_string();
+        self.hand(move |_, q, st| q.set_battery_pause_in(st, &name, on))
+    }
 
-    pub fn battery_paused_on_owner(&self, _name: &str) -> bool {
-        false
+    pub fn battery_paused_on_owner(&self, name: &str) -> bool {
+        let name = name.to_string();
+        self.hand(move |_, _, st| st.battery_paused.contains(&name))
     }
 
     pub fn local_feature_on_owner(&self, project: &ProjectId, feature: Feature) -> bool {

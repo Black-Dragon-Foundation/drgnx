@@ -232,7 +232,7 @@ impl LocalRunner {
             #[cfg(target_os = "linux")]
             probe,
             sizing_read: std::sync::Mutex::new(None),
-            battery_ok: AtomicBool::new(false),
+            battery_ok: AtomicBool::new(true),
             jobs_on: AtomicBool::new(true),
             heavy_until: AtomicU64::new(0),
             battery_runs: Default::default(),
