@@ -9,7 +9,6 @@ pub use kall::{attention, markdown, tool_output, wire};
 pub use las as lock;
 
 pub mod handoff;
-pub mod past;
 pub mod rewind;
 pub mod session;
 pub mod wake;
