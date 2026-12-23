@@ -22,10 +22,6 @@ mod gateway {
     #[cfg(test)]
     pub use vitni::kv::{kv_get, kv_set};
 }
-#[cfg(test)]
-mod server {
-    pub use vitni::coord::SCHEMA_TICK;
-}
 
 pub mod chain;
 pub mod embed;

@@ -2364,10 +2364,16 @@ hub's clock) without one, and started again, once, when it dies inside a request
   answers. A failing embedder backs off on the hub's clock (`embed::backoff`, `BACKOFF`): 1 minute after its first
   failure in a row, 5 after the second, 30 after the third, then every 6 hours. When the wait is over it is asked again
   with one text (`Chain::probes_due`), and an answer (`Chain::answered`) resets the backoff, so the preferred embedder
-  takes over again. While every embedder is down a round does no record work. A change of state is one log line, and
+  takes over again. While every embedder is down a round does no record work. The embedder has one owner task
+  (`server::embed_step`), and it waits on events: the store that became ready (`WriterHandle::state_watch`), a text
+  written (`texts_watch`: it only starts the quiet minute over), and a chain that may be another one or Retry now
+  (`Shared::moved`, `retry_now`: the settings, a model's install row, the engine's snapshots). Its one clock is the
+  driver's deadline (`Driver::next_in`): the end of the quiet minute of a round that is owed, or a down embedder's wait.
+  A round is owed at the start, after a text, when the chain has another model or one answers again, and after a round
+  that stopped or reached `ROUND_MAX`; with nothing owed an idle hub runs none. A change of state is one log line, and
   the Notices row `embed-chain` follows the chain (`embed::notice_text`: which embedder is not answering and what takes
   its place, or that search falls back to text). It is cleared when everything answers. `search/embed-retry` (Retry now)
-  probes every backing-off embedder at the hub's next tick (`Chain::retry_now`), and `search/embedders` lists the chain
+  probes every backing-off embedder at once (`Chain::retry_now`), and `search/embedders` lists the chain
   as `chain` (`ChainEntry`: model, label, `answering` or `backing-off`, when it is asked again, why it failed). The hub
   never starts a provider, in any of this.
 

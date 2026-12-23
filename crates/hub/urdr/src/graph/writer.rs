@@ -248,6 +248,8 @@ struct Shared {
     opened: AtomicU64,
     /// What the last look at the file's version saw ([`WriterHandle::moved`]).
     seen: Mutex<Option<Version>>,
+    /// [`WriterStatus::texts`] as an event, told by the store thread after the group's commit.
+    texts: tokio::sync::watch::Sender<u64>,
 }
 
 /// The version of the file as this store sees it; two that differ have a commit (or another file) between them.
@@ -335,6 +337,7 @@ fn spawn(
         started: AtomicBool::new(false),
         opened: AtomicU64::new(0),
         seen: Mutex::new(None),
+        texts: tokio::sync::watch::channel(0).0,
     });
     let writes = Writes {
         on_fail: OnFail::Isolate,
@@ -494,6 +497,10 @@ fn publisher(bus: Option<straumr::Bus>, shared: Arc<Shared>, after: Option<Threa
             if let Some(took) = took {
                 s.batches += 1;
                 s.last_commit_ms = Some(took.as_secs_f64() * 1000.0);
+            }
+            drop(s);
+            if texts > 0 {
+                shared.texts.send_modify(|n| *n += texts);
             }
         },
     )
@@ -663,6 +670,16 @@ impl WriterHandle {
     /// The store's state now (`ready`, `not-ready` with the rule's text, …).
     pub fn state(&self) -> crate::StoreState {
         self.store.state()
+    }
+
+    /// The store's state as an event: it changes when the store opens, refuses its file or ends.
+    pub fn state_watch(&self) -> tokio::sync::watch::Receiver<crate::StoreState> {
+        self.store.state_watch()
+    }
+
+    /// The count of writes that put an entity's text ([`WriterStatus::texts`]) as an event, told after the commit.
+    pub fn texts_watch(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.shared.texts.subscribe()
     }
 
     /// The pressure of work.db's disk, shared by every store on it: a producer of background writes (records import)

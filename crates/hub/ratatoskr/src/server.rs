@@ -50,10 +50,6 @@ pub const SQLITE_FLOOR: i32 = 3_051_003;
 /// The hub's runtime has this many workers (`ratatoskr serve`): the watchdog runs one canary on each.
 const RUNTIME_WORKERS: usize = 2;
 
-// how often work.db's schema is read (read-only while it is newer): beside work.db's writer, so the embedder's tests
-// (`muninn`) step at the same pace
-pub use vitni::coord::SCHEMA_TICK;
-
 /// The hub's run. Its stop tree (docs/develop/hub.md, "The stop") is made here, and ended here whatever way `serve`
 /// returns: a start that fails halfway ends the owners it began, the same way a stop does.
 pub async fn run(args: ServeArgs) -> Exit {
@@ -875,13 +871,6 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         ),
     );
     long.spawn(
-        "server:embed-step",
-        embed_step(
-            front.clone(),
-            crate::clock::Shots::new(&tree, "server:embed-round"),
-        ),
-    );
-    long.spawn(
         "coord:broadcast-events",
         coord::broadcast_events(front.clone()),
     );
@@ -931,6 +920,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         args.embed_idle_ms.unwrap_or(0),
         std::sync::atomic::Ordering::SeqCst,
     );
+    // after the test hub's quiet time is set: the task reads it once
+    long.spawn("server:embed-step", embed_step(front.clone()));
     long.spawn("idle:run", idle::run(front.clone()));
     // the stores that grow are bounded by settings: pruned once the start is done (the stores are open), then each day
     long.spawn("retention:run", crate::retention::run(front.clone()));
@@ -1622,15 +1613,57 @@ async fn until(secs: Option<u64>) {
     }
 }
 
-/// The residual tick of the entity embedder's schedule ([`embed_idle`]): its driver is a poll of the store and a
-/// quiet-minute clock inside `muninn`, which needs its events (a settings change, a key, a text written) designed
-/// first. It is the one tick of the hub's server that stays, counted in the idle-minute test.
-async fn embed_step(front: Arc<Front>, shots: crate::clock::Shots) {
-    let mut every = crate::clock::interval(SCHEMA_TICK);
-    every.tick().await;
+/// The entity embedder (`embed`): the owner of [`crate::embed::Driver`]. It sleeps until an event or the driver's one
+/// deadline ([`crate::embed::Driver::next_in`]), and runs one step at a time. A text only starts the quiet minute over; a
+/// step is for a chain that may have moved, Retry now, a round that is due or a down embedder whose wait is over.
+async fn embed_step(front: Arc<Front>) {
+    let Some(writer) = front.tools.graph().map(|g| g.writer.clone()) else {
+        return;
+    };
+    let shared = front.search.embed.clone();
+    let (mut state, mut texts) = (writer.state_watch(), writer.texts_watch());
+    let mut driver = crate::embed::Driver::new(crate::clock::now());
+    match shared.idle_ms.load(std::sync::atomic::Ordering::SeqCst) {
+        0 => {}
+        ms => driver = driver.with_idle(Duration::from_millis(ms)),
+    }
     loop {
-        every.tick().await;
-        embed_idle(&front, &shots);
+        // no step while the store is not ready: its opening is the event
+        if state
+            .wait_for(|s| *s == urdr::StoreState::Ready)
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let now = crate::clock::now();
+        driver.heard(*texts.borrow_and_update(), now);
+        let next = driver.next_in(now);
+        tokio::select! {
+            changed = state.changed() => match changed {
+                Ok(()) => continue,
+                Err(_) => return,
+            },
+            changed = texts.changed() => match changed {
+                Ok(()) => continue,
+                Err(_) => return,
+            },
+            () = shared.told() => {}
+            () = embed_due(next) => {}
+        }
+        let count = *texts.borrow();
+        embed_round(&front, &shared, &mut driver, count).await;
+    }
+}
+
+/// Waits LEFT (for ever when none): the embedder's one deadline.
+async fn embed_due(left: Option<Duration>) {
+    match left {
+        Some(Duration::ZERO) => {}
+        // timer: peer-may-vanish — the end of the quiet minute is the absence of an event, and a server that was down
+        // does not say that it is back; a one-shot, set again after each event
+        Some(left) => crate::clock::sleep(left).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -1675,101 +1708,76 @@ pub(crate) async fn embed_entries(
     crate::embed::ordered(&steps, providers, engine, builtin, search_builtin)
 }
 
-/// The entity embedder (`embed`, Task 192): the embed role's chain in the user's order ([`crate::embed::ordered`]),
-/// stepped on its own task when the store is ready and [`crate::embed::Driver::wants`] it, one step at a time.  A step
-/// probes the down embedders whose backoff is over and runs a round after a quiet minute while one answers.  Each
-/// change of state is one log line, and the Notices row follows the chain.  It never starts a provider; the local engine
-/// (MP-17), a process of the hub's own, starts when the chain asks it for vectors, once its download was consented.
-fn embed_idle(front: &Arc<Front>, shots: &crate::clock::Shots) {
-    let Some(g) = front.tools.graph() else { return };
-    if g.writer.state() != urdr::StoreState::Ready {
-        return;
-    }
-    let st = g.writer.status();
-    let shared = front.search.embed.clone();
-    // a step still running (a round, a probe) keeps the next one away
-    let Some(held) = crate::embed::Stepping::begin(&shared) else {
+/// One step of DRIVER over the embed role's chain in the user's order ([`crate::embed::ordered`]), with TEXTS the store's
+/// count of texts: it probes the down embedders whose backoff is over and runs a round after a quiet minute while one
+/// answers.  Each change of state is one log line, and the Notices row follows the chain.  It never starts a provider;
+/// the local engine (MP-17), a process of the hub's own, starts when the chain asks it for vectors, once its download was
+/// consented.
+async fn embed_round(
+    front: &Arc<Front>,
+    shared: &crate::embed::Shared,
+    driver: &mut crate::embed::Driver,
+    texts: u64,
+) {
+    let Some(deny) = front.tools.deny() else {
         return;
     };
+    let retry = shared.take_retry();
+    let entries = embed_entries(front).await;
     let now = crate::clock::now();
-    let retry = shared.retry.load(std::sync::atomic::Ordering::SeqCst);
-    if held.driver().is_some_and(|d| !d.wants(now, retry)) {
-        return;
+    if retry {
+        driver.retry_now(now);
     }
-    shared
-        .retry
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-    let (front, deny) = (
-        front.clone(),
-        g.deny
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone(),
-    );
-    shots.spawn("server:embed", async move {
-        let entries = embed_entries(&front).await;
-        let mut held = held;
-        let driver = held.get_or_insert_with(|| {
-            let d = crate::embed::Driver::new(now);
-            match shared.idle_ms.load(std::sync::atomic::Ordering::SeqCst) {
-                0 => d,
-                ms => d.with_idle(Duration::from_millis(ms)),
+    let each: Vec<&dyn urdr::graph::search::Embedder> =
+        entries.iter().map(|(_, e)| e.as_ref()).collect();
+    let labels: Vec<crate::embed::Label> = entries.iter().map(|(l, _)| l.clone()).collect();
+    // the engine counts what this round asks under the entities' name
+    let step = crate::search::engine::as_caller(
+        "entities",
+        driver.step(&front.writer.db, &each, &deny, texts, now),
+    )
+    .await;
+    for c in &step.changes {
+        match c {
+            crate::embed::Change::Down { model, why } => {
+                tracing::warn!(model, "the embedder is down, backing off: {why}");
             }
-        });
-        if retry {
-            driver.retry_now(now);
-        }
-        let each: Vec<&dyn urdr::graph::search::Embedder> =
-            entries.iter().map(|(_, e)| e.as_ref()).collect();
-        let labels: Vec<crate::embed::Label> = entries.iter().map(|(l, _)| l.clone()).collect();
-        // the engine counts what this round asks under the entities' name
-        let step = crate::search::engine::as_caller(
-            "entities",
-            driver.step(&front.writer.db, &each, &deny, st.texts, now),
-        )
-        .await;
-        for c in &step.changes {
-            match c {
-                crate::embed::Change::Down { model, why } => {
-                    tracing::warn!(model, "the embedder is down, backing off: {why}");
-                }
-                crate::embed::Change::Up { model } => {
-                    tracing::info!(model, "the embedder answers again");
-                }
+            crate::embed::Change::Up { model } => {
+                tracing::info!(model, "the embedder answers again");
             }
         }
-        match &step.outcome {
-            Some(crate::embed::Outcome::Filled { embedded, denied }) => {
-                tracing::info!(embedded, denied, "entity vectors made");
-            }
-            Some(crate::embed::Outcome::Stopped { embedded, why }) => {
-                tracing::warn!(embedded, "an entity round stopped: {why}");
-            }
-            Some(crate::embed::Outcome::Nothing) | None => {}
+    }
+    match &step.outcome {
+        Some(crate::embed::Outcome::Filled { embedded, denied }) => {
+            tracing::info!(embedded, denied, "entity vectors made");
         }
-        let chain = driver.chain();
-        {
-            let mut view = saman::lock(&shared.view);
-            *view = labels
-                .iter()
-                .filter_map(|l| {
-                    let h = chain.entries().iter().find(|(m, _)| *m == l.model)?;
-                    Some((l.clone(), h.1.clone()))
-                })
-                .collect();
+        Some(crate::embed::Outcome::Stopped { embedded, why }) => {
+            tracing::warn!(embedded, "an entity round stopped: {why}");
         }
-        if !step.changes.is_empty() {
-            let notice = match crate::embed::notice_text(chain, &labels) {
-                Some(text) => serde_json::json!({
-                    "source": "hub", "level": "warning", "key": EMBED_NOTICE, "life": "condition",
-                    "text": text, "command": "search-embed-settings", "actions": [{"id": "search-embed-retry"}]}),
-                None => serde_json::json!({
-                    "source": "hub", "level": "info", "key": EMBED_NOTICE, "life": "condition",
-                    "text": "Embeddings: the chain answers", "clear": true}),
-            };
-            front.broadcast("notice", notice);
-        }
-    });
+        Some(crate::embed::Outcome::Nothing) | None => {}
+    }
+    let chain = driver.chain();
+    {
+        let mut view = saman::lock(&shared.view);
+        *view = labels
+            .iter()
+            .filter_map(|l| {
+                let h = chain.entries().iter().find(|(m, _)| *m == l.model)?;
+                Some((l.clone(), h.1.clone()))
+            })
+            .collect();
+    }
+    if let Some(text) = driver.notice(&labels) {
+        let notice = match text {
+            Some(text) => serde_json::json!({
+                "source": "hub", "level": "warning", "key": EMBED_NOTICE, "life": "condition",
+                "text": text, "command": "search-embed-settings", "actions": [{"id": "search-embed-retry"}]}),
+            None => serde_json::json!({
+                "source": "hub", "level": "info", "key": EMBED_NOTICE, "life": "condition",
+                "text": "Embeddings: the chain answers", "clear": true}),
+        };
+        front.broadcast("notice", notice);
+    }
 }
 
 /// The nightly backup (`backup_timer`): at 03:00 local time, or at the first look after a missed one, once the store

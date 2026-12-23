@@ -964,11 +964,24 @@ impl Timer {
         }
     }
 
+    /// The writer's count of writes that put text is TEXTS at NOW: a new one starts the quiet minute over. Whether it is new.
+    pub fn heard(&mut self, texts: u64, now: Instant) -> bool {
+        if texts == self.texts {
+            return false;
+        }
+        self.texts = texts;
+        self.since = now;
+        true
+    }
+
+    /// How long the store must still be quiet at NOW.
+    pub fn left(&self, now: Instant) -> Duration {
+        self.idle.saturating_sub(now.duration_since(self.since))
+    }
+
     /// Whether a round starts now, given the writer's count of writes that put text so far.
     pub fn due(&mut self, texts: u64, now: Instant) -> bool {
-        if texts != self.texts {
-            self.texts = texts;
-            self.since = now;
+        if self.heard(texts, now) {
             return false;
         }
         if self.running || now.duration_since(self.since) < self.idle {
@@ -1009,9 +1022,9 @@ pub struct Step {
     pub outcome: Option<Outcome>,
 }
 
-/// The embedder's schedule and the chain's health, stepped by the hub's tick (Task 192): the down embedders whose
-/// wait is over are asked with one cached text; a round runs after a quiet minute only while one answers, so while
-/// every embedder is down no record is read.
+/// The embedder's schedule and the chain's health, stepped by its one owner in the hub (`ratatoskr::server`): the down
+/// embedders whose wait is over are asked with one cached text; a round runs after a quiet minute only while one answers
+/// and a round is owed, so while every embedder is down, or nothing changed since the last round, no record is read.
 #[derive(Debug)]
 pub struct Driver {
     timer: Timer,
@@ -1020,39 +1033,61 @@ pub struct Driver {
     ping: Vec<String>,
     /// The store reads of every round so far.
     reads: u64,
-    /// When the last step ran.
-    last: Option<Instant>,
-    /// The quiet time of a round and the gap between two reads of the chain ([`IDLE`] unless a test hub shortens it).
-    idle: Duration,
+    /// Entities may lack a vector: at the start, after a text was written, when the chain has another model or one answers
+    /// again, and after a round that left some (its bound, or it stopped).
+    owed: bool,
+    /// A step has read the chain.
+    stepped: bool,
+    /// The Notices row as it was last said ([`Driver::notice`]).
+    said: Option<String>,
 }
 
 impl Driver {
+    /// The Notices row to say now, with LABELS the chain's: its new text, or `Some(None)` when it goes. None: it did not
+    /// move. It follows the chain, not the changes: a server that was down before it ever named its model comes back as
+    /// another entry, which no [`Change::Up`] tells.
+    pub fn notice(&mut self, labels: &[Label]) -> Option<Option<String>> {
+        let now = notice_text(&self.chain, labels);
+        if now == self.said {
+            return None;
+        }
+        self.said.clone_from(&now);
+        Some(now)
+    }
+
     pub fn new(now: Instant) -> Driver {
         Driver {
             timer: Timer::new(now),
             chain: Chain::default(),
             ping: vec!["ping".to_owned()],
             reads: 0,
-            last: None,
-            idle: IDLE,
+            owed: true,
+            stepped: false,
+            said: None,
         }
     }
 
     /// This driver with IDLE for [`IDLE`] (a test hub's `--embed-idle-ms`: a scenario drives a round without waiting a
     /// real minute for it).
     pub fn with_idle(mut self, idle: Duration) -> Driver {
-        self.idle = idle;
         self.timer.idle = idle;
         self
     }
 
-    /// Whether the hub's tick at NOW steps it: the first time, on Retry now (RETRY), when a down embedder's wait is
-    /// over, and else once every [`IDLE`] (the chain is read again then: a changed setting, a model now ready).
-    /// Between those the tick costs nothing.
-    pub fn wants(&self, now: Instant, retry: bool) -> bool {
-        retry
-            || self.last.is_none_or(|l| now.duration_since(l) >= self.idle)
-            || !self.chain.probes_due(now).is_empty()
+    /// The writer's count of writes that put text is TEXTS at NOW ([`urdr::graph::writer::WriterHandle::texts_watch`]).
+    pub fn heard(&mut self, texts: u64, now: Instant) {
+        self.owed |= self.timer.heard(texts, now);
+    }
+
+    /// How long from NOW until a step has something to do by time alone: none before the first step, the end of the quiet
+    /// minute of a round that is owed while an embedder answers, or a down embedder's wait. None: only an event (a text, a
+    /// change of the chain, Retry now) gives it work.
+    pub fn next_in(&self, now: Instant) -> Option<Duration> {
+        if !self.stepped {
+            return Some(Duration::ZERO);
+        }
+        let round = (self.owed && self.chain.any_answering()).then(|| self.timer.left(now));
+        round.into_iter().chain(self.chain.next_probe(now)).min()
     }
 
     pub fn chain(&self) -> &Chain {
@@ -1079,8 +1114,11 @@ impl Driver {
         now: Instant,
     ) -> Step {
         let models: Vec<String> = embedders.iter().map(|e| e.model()).collect();
+        // another model in the chain has no vectors yet
+        self.owed |= !self.chain.entries().iter().map(|(m, _)| m).eq(&models);
         self.chain.sync(&models);
-        self.last = Some(now);
+        self.stepped = true;
+        self.heard(texts, now);
         let mut step = Step::default();
         for m in self.chain.probes_due(now) {
             let Some(e) = embedders.iter().find(|e| e.model() == m) else {
@@ -1091,7 +1129,8 @@ impl Driver {
                 Err(err) => step.changes.extend(self.chain.fail(&m, &err.0, now)),
             }
         }
-        if !self.chain.any_answering() || !self.timer.due(texts, now) {
+        self.owed |= step.changes.iter().any(|c| matches!(c, Change::Up { .. }));
+        if !self.owed || !self.chain.any_answering() || !self.timer.due(texts, now) {
             return step;
         }
         let out = fill_chain(
@@ -1105,67 +1144,51 @@ impl Driver {
         )
         .await;
         self.timer.finish(now);
+        self.owed = match &out {
+            Outcome::Nothing => false,
+            // a round at its bound leaves the rest of the backlog to the next one
+            Outcome::Filled { embedded, .. } => *embedded >= ROUND_MAX,
+            Outcome::Stopped { .. } => true,
+        };
         step.outcome = Some(out);
         step
     }
 }
 
-/// The hub's embedder (`ratatoskr::server`'s tick steps it): the driver, one step at a time, and what `search/embedders`
-/// says of the chain.
+/// What the hub's embedder shares: its owner task (`ratatoskr::server`) holds the [`Driver`], is woken through this, and
+/// leaves here what `search/embedders` says of the chain.
 #[derive(Default)]
 pub struct Shared {
-    /// The driver, in its slot between the steps (a step takes it out, [`Stepping::begin`]); none until the first step.
-    driver: std::sync::Mutex<Option<Driver>>,
-    /// A step runs now: it has the driver, and no other step starts.
-    stepping: std::sync::atomic::AtomicBool,
     /// The chain as the last step left it: each entry's label and health.
     pub view: std::sync::Mutex<Vec<(Label, Health)>>,
-    /// Retry now was asked (`search/embed-retry`): the next tick probes every down embedder.
-    pub retry: std::sync::atomic::AtomicBool,
+    /// The owner's wake ([`moved`](Self::moved)); one that comes during a step is kept for after it.
+    wake: tokio::sync::Notify,
+    /// Retry now was asked (`search/embed-retry`): the next step probes every down embedder.
+    retry: std::sync::atomic::AtomicBool,
     /// A test hub's shorter quiet time in ms (`--embed-idle-ms`); 0 is [`IDLE`].
     pub idle_ms: std::sync::atomic::AtomicU64,
 }
 
-/// The one step that runs: it holds the driver out of its slot until it is dropped, which puts the driver back. No other
-/// step starts while it lives ([`Stepping::begin`] gives none).
-pub struct Stepping {
-    shared: std::sync::Arc<Shared>,
-    driver: Option<Driver>,
-}
-
-impl Stepping {
-    /// The step, when none runs.
-    pub fn begin(shared: &std::sync::Arc<Shared>) -> Option<Stepping> {
-        if shared
-            .stepping
-            .swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
-            return None;
-        }
-        let driver = saman::lock(&shared.driver).take();
-        Some(Stepping {
-            shared: shared.clone(),
-            driver,
-        })
+impl Shared {
+    /// The chain may be another one now (a setting, a model's install, the engine): the owner reads it again.
+    pub fn moved(&self) {
+        self.wake.notify_one();
     }
 
-    /// The driver, none until the first step.
-    pub fn driver(&self) -> Option<&Driver> {
-        self.driver.as_ref()
+    /// Retry now: every down embedder is asked at once.
+    pub fn retry_now(&self) {
+        self.retry.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.moved();
     }
 
-    /// The driver, made by MAKE at the first step.
-    pub fn get_or_insert_with(&mut self, make: impl FnOnce() -> Driver) -> &mut Driver {
-        self.driver.get_or_insert_with(make)
+    /// Waits for [`moved`](Self::moved) or [`retry_now`](Self::retry_now).
+    pub async fn told(&self) {
+        self.wake.notified().await;
     }
-}
 
-impl Drop for Stepping {
-    fn drop(&mut self) {
-        *saman::lock(&self.shared.driver) = self.driver.take();
-        self.shared
-            .stepping
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+    /// Whether Retry now was asked since the last call.
+    pub fn take_retry(&self) -> bool {
+        self.retry.swap(false, std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -2079,8 +2102,11 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    /// The hub's tick, as `server::embed_idle` runs it: every 2 s of virtual time from FROM to UNTIL, a step when the
-    /// driver wants one.  Each embedder's clock is set to the step's time first.  The steps' changes, in order.
+    /// The virtual time between two looks of [`ticks`].
+    const LOOK: Duration = Duration::from_secs(2);
+
+    /// Virtual time from FROM to UNTIL: a step when the driver's time has come ([`Driver::next_in`]), as the hub's owner
+    /// task steps it.  Each embedder's clock is set to the step's time first.  The steps' changes, in order.
     async fn ticks(
         d: &mut Driver,
         db: &CoordDb,
@@ -2094,13 +2120,14 @@ pub(crate) mod tests {
         let mut changes = Vec::new();
         let mut now = from;
         while now <= until {
-            if d.wants(now, false) {
+            d.heard(texts, now);
+            if d.next_in(now) == Some(Duration::ZERO) {
                 for t in chain {
                     *saman::lock(&t.at) = now;
                 }
                 changes.extend(d.step(db, &each, deny, texts, now).await.changes);
             }
-            now += crate::server::SCHEMA_TICK;
+            now += LOOK;
         }
         changes
     }
@@ -2421,12 +2448,81 @@ pub(crate) mod tests {
                 assert_eq!(tei.times().len(), 2); // the round at +1, the probe at +2
                 // 10 s later the next wait is 5 minutes away; Retry now asks at the next tick
                 let at = t0 + MIN * 2 + Duration::from_secs(10);
-                assert!(!d.wants(at, false));
-                assert!(d.wants(at, true));
+                assert!(d.next_in(at).is_some_and(|left| left > MIN * 4));
                 d.retry_now(at);
+                assert_eq!(d.next_in(at), Some(Duration::ZERO));
                 *saman::lock(&tei.at) = at;
                 d.step(&db, &[&tei], &deny, 0, at).await;
                 assert_eq!(tei.times().last(), Some(&at));
+            })
+        })
+        .unwrap();
+    }
+
+    /// Nothing wakes the driver by time while nothing is owed: after a round that left nothing it waits for an event, a text
+    /// makes one round after a quiet minute, and a model that is new in the chain gets its vectors.
+    #[test]
+    fn a_round_that_left_nothing_is_the_last_until_an_event() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let db = coord_db(b, dir.path());
+                put(&db, "task:a", None, "one", json!({})).await;
+                let (one, two) = (Toy::new("tei:one", true), Toy::new("tei:two", true));
+                let t0 = Instant::ORIGIN;
+                let mut d = Driver::new(t0);
+                let deny = allow_all(b, dir.path());
+                assert_eq!(d.next_in(t0), Some(Duration::ZERO), "the first step");
+                ticks(&mut d, &db, &[&one], &deny, 0, t0, t0 + MIN).await;
+                assert_eq!(models_of_vectors(&db).await, [("tei:one".to_owned(), 1)]);
+                let read = d.reads();
+                assert_eq!(d.next_in(t0 + MIN), None, "nothing is owed");
+                ticks(&mut d, &db, &[&one], &deny, 0, t0 + MIN, t0 + MIN * 60).await;
+                assert_eq!(d.reads(), read, "an idle hour reads no record");
+                // a text: its quiet minute, then one round
+                put(&db, "task:b", None, "two", json!({})).await;
+                let at = t0 + MIN * 60;
+                d.heard(1, at);
+                assert_eq!(d.next_in(at), Some(MIN));
+                ticks(&mut d, &db, &[&one], &deny, 1, at, at + MIN).await;
+                assert_eq!(models_of_vectors(&db).await, [("tei:one".to_owned(), 2)]);
+                assert_eq!(d.next_in(at + MIN), None);
+                // another model in the chain: the wake's step owes it a round
+                let at = at + MIN * 2;
+                d.step(&db, &[&two], &deny, 1, at).await;
+                assert_eq!(
+                    models_of_vectors(&db).await,
+                    [("tei:one".to_owned(), 2), ("tei:two".to_owned(), 2)]
+                );
+            })
+        })
+        .unwrap();
+    }
+
+    /// A server that was down before it named its model comes back as another entry of the chain: the notice goes.
+    #[test]
+    fn the_notice_goes_when_a_down_server_comes_back_under_its_models_name() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let db = coord_db(b, dir.path());
+                put(&db, "task:a", None, "one", json!({})).await;
+                let labels = |m: &str| {
+                    [Label {
+                        model: m.to_owned(),
+                        label: "TEI".to_owned(),
+                    }]
+                };
+                let (down, up) = (Toy::new("unprobed:tei", false), Toy::new("tei:real", true));
+                let t0 = Instant::ORIGIN;
+                let mut d = Driver::new(t0);
+                let deny = allow_all(b, dir.path());
+                ticks(&mut d, &db, &[&down], &deny, 0, t0, t0 + MIN).await;
+                let said = d.notice(&labels("unprobed:tei"));
+                assert!(matches!(said, Some(Some(_))), "it is down: {said:?}");
+                assert_eq!(d.notice(&labels("unprobed:tei")), None, "said once");
+                d.step(&db, &[&up], &deny, 0, t0 + MIN * 2).await;
+                assert_eq!(d.notice(&labels("tei:real")), Some(None));
             })
         })
         .unwrap();

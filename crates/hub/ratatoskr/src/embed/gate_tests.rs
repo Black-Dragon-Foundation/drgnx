@@ -363,10 +363,10 @@ fn embed_idle_dead_provider() {
         let before = cpu();
         let mut now = t0;
         while now <= t0 + span {
-            if d.wants(now, false) {
+            if d.next_in(now) == Some(Duration::ZERO) {
                 d.step(&db, &[&e], &deny, 0, now).await;
             }
-            now += crate::server::SCHEMA_TICK;
+            now += Duration::from_secs(2);
         }
         let used = cpu() - before;
         assert!(!d.chain().any_answering(), "the provider is down");

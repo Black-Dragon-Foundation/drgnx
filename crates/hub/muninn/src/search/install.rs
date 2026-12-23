@@ -185,6 +185,8 @@ pub struct Installs {
     db: urdr::Handle,
     /// This hub run: an `Installing` row of another run was cut off.
     run: String,
+    /// Told after each row that [`apply`](Self::apply) stored.
+    stored: tokio::sync::watch::Sender<u64>,
 }
 
 /// Runs of this process, so two owners made in the same microsecond are two runs.
@@ -201,7 +203,13 @@ impl Installs {
                 std::process::id(),
                 RUNS.fetch_add(1, Ordering::Relaxed)
             ),
+            stored: tokio::sync::watch::channel(0).0,
         }
+    }
+
+    /// Changes when a row changed: a model may be ready now, or gone.
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.stored.subscribe()
     }
 
     /// MODEL's row; none: never asked for.
@@ -217,10 +225,10 @@ impl Installs {
         let run = self.run.clone();
         let now = crate::clock::wall_secs().max(0.0) as u64;
         let name = model.to_owned();
-        super::kept::change_install(&self.db, model, move |old| {
+        let (stored, out) = super::kept::change_install(&self.db, model, move |old| {
             let row: Option<Install> = old.and_then(|text| serde_json::from_str(&text).ok());
             match step(row.as_ref(), &ev, &run, now) {
-                Err(refused) => (None, Err(refused)),
+                Err(refused) => (None, (false, Err(refused))),
                 Ok(next) => {
                     let body = match &next {
                         Some(n) if next != row => match serde_json::to_string(n) {
@@ -232,12 +240,17 @@ impl Installs {
                         },
                         _ => None,
                     };
-                    (body, Ok(next))
+                    let stored = body.is_some();
+                    (body, (stored, Ok(next)))
                 }
             }
         })
         .await
-        .unwrap_or(Ok(None))
+        .unwrap_or((false, Ok(None)));
+        if stored {
+            self.stored.send_modify(|n| *n += 1);
+        }
+        out
     }
 
     /// The restart story for MODELS: an install cut off by the hub's end has failed.

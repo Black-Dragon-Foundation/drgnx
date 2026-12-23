@@ -643,6 +643,8 @@ impl Front {
             q.sizing_changed();
         }
         self.apply_send_modes();
+        // the embed role, its servers and `search.builtin` are settings
+        self.search.embed.moved();
     }
 
     /// Each waiting job goes by its project's send mode (`runners.send`) as it is now. A project whose own values the
