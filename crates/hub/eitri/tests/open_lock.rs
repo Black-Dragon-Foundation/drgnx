@@ -38,6 +38,23 @@ fn the_lock_can_be_taken_and_a_second_taker_is_refused() {
     .unwrap();
 }
 
+// a child that another thread starts has a copy of the descriptor until its `exec`; the copy here is that child's
+#[test]
+fn a_dropped_lock_is_free_while_a_child_still_has_its_descriptor() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("x.lock");
+        let lock = open_lock(b, &file, 0o600).unwrap();
+        lock.try_lock().unwrap();
+        let childs = lock.try_clone().unwrap();
+        drop(lock);
+        let next = open_lock(b, &file, 0o600).unwrap();
+        assert!(next.try_lock().is_ok(), "the next taker is refused");
+        drop(childs);
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_link_a_link_in_the_parent_and_a_directory_are_refused() {
     saman::entry(|b| {

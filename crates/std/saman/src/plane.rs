@@ -141,6 +141,19 @@ mod tests {
         strict(false);
     }
 
+    // [D] each site that waits on a marked thread is said, and only once: the first one does not hide the others
+    #[test]
+    fn each_site_of_one_call_is_said_once() {
+        strict(false);
+        let _guard = enter("owner");
+        for _ in 0..2 {
+            check("two sites");
+            check("two sites");
+        }
+        let said = crate::lock(&SAID);
+        assert_eq!(said.iter().filter(|s| s.1 == "two sites").count(), 2);
+    }
+
     // [D] stund's blocking sleep asks the check too (through its hook: stund cannot depend on saman), so it fails on a
     // marked thread in strict mode
     #[test]

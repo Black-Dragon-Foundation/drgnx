@@ -117,9 +117,10 @@ pub fn trash_unfinished(b: &saman::Blocking, reg: &mut Register) -> usize {
 }
 
 /// Every scratch folder that no job holds is removed whole (the layers are the folders' records':
-/// [`crate::sync::guard::restart`]): how many went, and the ids of those whose `hold` a job (or the lease of one) still
-/// has. A lease takes `hold` before it writes the mark, so the folder of a lease that starts is never taken for an ended one.
-pub fn end_scratches(b: &saman::Blocking, reg: &mut Register) -> (usize, Vec<String>) {
+/// [`crate::sync::guard::restart`]): how many went, and the id of each one that stays because someone holds it, with the lock
+/// file that is held. A lease takes `hold` before it writes the mark, so the folder of a lease that starts is never taken for
+/// an ended one.
+pub fn end_scratches(b: &saman::Blocking, reg: &mut Register) -> (usize, Vec<(String, PathBuf)>) {
     let (mut gone, mut busy) = (0, vec![]);
     let dirs: Vec<(String, PathBuf)> = reg
         .states()
@@ -135,7 +136,7 @@ pub fn end_scratches(b: &saman::Blocking, reg: &mut Register) -> (usize, Vec<Str
             continue;
         }
         if super::choose::held(b, &dir) {
-            busy.push(id);
+            busy.push((id, dir.join("hold")));
         } else if idle(b, &dir) {
             gone += usize::from(drop_folder(b, reg, &id));
         }
