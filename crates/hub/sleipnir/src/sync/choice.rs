@@ -94,8 +94,73 @@ pub(crate) enum Decision {
 }
 
 /// The choice for a lease of KIND over FOLDERS, every folder of the partition; ROOM: the job's stage may make one more.
-pub(crate) fn decide(_kind: LeaseKind, _room: bool, _folders: &[Folder]) -> Decision {
-    Decision::Empty(None)
+pub(crate) fn decide(kind: LeaseKind, room: bool, folders: &[Folder]) -> Decision {
+    // whether the job has a place for what it starts from: a scratch needs none, a stack lives in its source's folder
+    let has_place = |f: &Folder, s: &Source| {
+        kind == LeaseKind::Scratch
+            || match s.when {
+                When::Stack => true,
+                When::Files => room || f.takes(kind),
+                When::Soon => room || f.mine,
+            }
+    };
+    let sources = || {
+        folders
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.is_source())
+            .flat_map(|(i, f)| f.sources.iter().enumerate().map(move |(j, s)| (i, f, j, s)))
+            .filter(|(_, f, _, s)| has_place(f, s))
+    };
+    // of equally close sources: the stage's own free folder (no new one for nothing), then files, then a stack
+    let rank = |f: &Folder, s: &Source| match s.when {
+        When::Files if f.mine && f.place == Place::Now => 0,
+        When::Files => 1,
+        _ => 2,
+    };
+    let now = sources()
+        .filter(|(_, _, _, s)| s.when != When::Soon)
+        .min_by_key(|(_, f, _, s)| (s.distance, rank(f, s), !f.same_worktree, Reverse(f.seq)));
+    let soon = sources()
+        .filter(|(_, _, _, s)| s.when == When::Soon)
+        .min_by_key(|(_, f, _, s)| (s.distance, !f.mine, !f.same_worktree, Reverse(f.seq)));
+    match (now, soon) {
+        (None, Some((i, ..))) => return Decision::Wait(i),
+        (Some((_, _, _, n)), Some((i, _, _, s))) if s.distance == 0 && n.distance > 0 => {
+            return Decision::Wait(i);
+        }
+        (Some((folder, _, source, _)), _) => return Decision::Use { folder, source },
+        (None, None) => {}
+    }
+    // no source, now or soon: the job starts empty where a place is
+    if kind == LeaseKind::Scratch {
+        return Decision::Empty(None);
+    }
+    let own = |place: Place| {
+        folders
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.mine && f.place == place)
+            .max_by_key(|(_, f)| (f.same_worktree, f.seq))
+            .map(|(i, _)| i)
+    };
+    if let Some(i) = own(Place::Now) {
+        return Decision::Empty(Some((i, Pick::Stage)));
+    }
+    if let Some(i) = own(Place::Soon) {
+        return Decision::Wait(i);
+    }
+    // the oldest folder that no stage claimed: what is in it is of no use to a job
+    let unclaimed = folders
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.unclaimed && f.place == Place::Now)
+        .min_by_key(|(_, f)| f.seq);
+    match unclaimed {
+        Some((i, _)) => Decision::Empty(Some((i, Pick::Free))),
+        None if room => Decision::Empty(None),
+        None => Decision::Busy,
+    }
 }
 
 #[cfg(test)]

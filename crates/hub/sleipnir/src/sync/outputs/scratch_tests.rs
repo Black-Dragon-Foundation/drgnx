@@ -307,8 +307,8 @@ fn a_scratch_folder_is_never_lent_to_another_job() {
     .unwrap();
 }
 
-// [D] A free scratch folder is no free folder of the partition: a job with no stage still waits when every real folder is
-// held and the partition is at its `max`.
+// [D] A free scratch folder is no free folder of the partition: a job still waits when every folder of its stage is held and
+// the stage is at its `max`.
 #[test]
 fn a_free_scratch_folder_does_not_make_the_partition_free() {
     saman::entry(|b| {
@@ -320,9 +320,22 @@ fn a_free_scratch_folder_does_not_make_the_partition_free() {
         assert!(eitri::fs::present(b, scratch_dir.join(MARK)));
         p.max = 1;
         let held = staged(b, &mut p, &k, "w", "compile");
+        let (src, tree) = source(b, &[("a.rs", "1")]);
+        let r = p
+            .borrow_all(
+                b,
+                &[(k.clone(), target())],
+                src.path(),
+                ("w", "compile", "objects"),
+                &tree,
+            )
+            .map(|l| l[0].n);
         assert!(
-            p.busy(b, &k, "", "").unwrap(),
-            "the scratch folder is not a free one"
+            matches!(
+                r,
+                Err(BorrowError::Busy(forseti::WaitReason::OutputBusy { .. }))
+            ),
+            "the scratch folder is not a free one: {r:?}"
         );
         done(b, &mut p, held, "w");
     })

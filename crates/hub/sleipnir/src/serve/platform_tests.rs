@@ -821,7 +821,7 @@ fn an_attempt_records_the_folders_it_was_lent_and_returns_them_in_its_result() {
         )
         .unwrap();
         let fact: crate::sync::outputs::Lend = serde_json::from_str(&kept).unwrap();
-        let crate::sync::outputs::Lend::Lent { folders } = fact else {
+        let crate::sync::outputs::Lend::Lent { folders, .. } = fact else {
             panic!("a pooled stage is lent a folder: {kept}");
         };
         assert_eq!(folders.len(), 1);
@@ -835,73 +835,39 @@ fn an_attempt_records_the_folders_it_was_lent_and_returns_them_in_its_result() {
     .unwrap();
 }
 
-/// [D] An attempt that finds every folder held at its start (another job took the last one after its offer) builds in
-/// folders of its own, and its result says so with the typed reason, not only the runner's log.
+/// The partition of SPEC's output under ROOT, broken: its lock file is a directory, so no choice can be made in it.
+fn break_partition(b: &saman::Blocking, root: &Path, src: &Path, spec: &forseti::JobSpec) {
+    use crate::sync::outputs::{Pool, key_of};
+    let decl = spec.derived.outputs[0].clone();
+    let mut pool = Pool::open(b, root, 1).unwrap();
+    let k = key_of(spec, &decl, &[]);
+    let l = pool.borrow(b, &k, &decl, src, "w", &[]).unwrap();
+    let part = l.path.parent().unwrap().parent().unwrap().to_path_buf();
+    drop(l);
+    let lock = part.join("lock");
+    eitri::fs::remove_file(b, &lock).unwrap();
+    eitri::fs::create_dir_all(b, &lock).unwrap();
+}
+
+/// [D] An attempt whose pool fails on a file at its start builds in folders of its own, and its result says so with the
+/// typed reason, not only the runner's log.
 #[test]
-fn a_busy_pool_at_the_start_is_a_private_outputs_fact_in_the_result() {
+fn a_pool_that_fails_at_the_start_is_a_private_outputs_fact_in_the_result() {
     saman::entry(|b| {
-        use crate::sync::outputs::{Pool, key_of};
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, _calls, up) = serve(b, d.path());
         let root = d.path().join("root");
-        let mut reg = crate::sync::register::Register::open(b, &root).unwrap();
-        let mut one = reg.policy_or_builtin(1000 * GB, forseti::MachineRole::Dedicated);
-        one.max_folders = 1;
-        reg.set_policy(b, &one).unwrap();
-        drop(reg);
         let spec = spec_with_target();
-        let decl = spec.derived.outputs[0].clone();
         hello(b, &mut s);
         out.take();
-        // admitted: the folder is free at the offer ...
-        let mut pool = Pool::open(b, &root, 1).unwrap();
-        let first = pool
-            .borrow(b, &key_of(&spec, &decl, &[]), &decl, d.path(), "w", &[])
-            .unwrap();
-        drop(first);
-        s.handle(
-            b,
-            Frame::Job {
-                r: jr(),
-                spec: Box::new(spec.clone()),
-                priority: forseti::Priority::P3,
-                expected: None,
-                input_key: String::new(),
-                head: None,
-                est: Default::default(),
-            },
-        );
-        assert!(matches!(out.take().first(), Some(Frame::Admit { .. })));
-        // ... and taken by another job before the start
-        // (another job of the same stage: a stage holds at most `max-folders` folders, and takes no other stage's)
-        let held = pool
-            .borrow_all(
-                b,
-                &[(key_of(&spec, &decl, &[]), decl.clone())],
-                d.path(),
-                ("w2", &spec.name, ""),
-                &[],
-            )
-            .unwrap();
-        s.handle(
-            b,
-            Frame::Start {
-                r: jr(),
-                image: Some("img".into()),
-                env: vec![],
-                net_hosts: vec![],
-                net: vec![],
-                pins: vec![],
-                parser: String::new(),
-            },
-        );
+        break_partition(b, &root, d.path(), &spec);
+        offer_and_start(b, &mut s, &out, &spec);
         let dir = attempts::dir(&root, "j1", 1);
         let lend = ended_lend(b, &mut s, &out, &up, &dir);
         assert_eq!(
             lend,
-            serde_json::json!({"outcome": "private", "reason": "busy"})
+            serde_json::json!({"outcome": "private", "reason": "io"})
         );
-        drop(held);
     })
     .unwrap();
 }
@@ -912,55 +878,15 @@ fn a_busy_pool_at_the_start_is_a_private_outputs_fact_in_the_result() {
 #[test]
 fn a_collected_attempt_loses_its_private_output_folders_and_keeps_its_records() {
     saman::entry(|b| {
-        use crate::sync::outputs::{Pool, key_of};
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, _calls, up) = serve(b, d.path());
         let root = d.path().join("root");
-        let mut reg = crate::sync::register::Register::open(b, &root).unwrap();
-        let mut one = reg.policy_or_builtin(1000 * GB, forseti::MachineRole::Dedicated);
-        one.max_folders = 1;
-        reg.set_policy(b, &one).unwrap();
-        drop(reg);
         let spec = spec_with_target();
-        let decl = spec.derived.outputs[0].clone();
         hello(b, &mut s);
         out.take();
-        s.handle(
-            b,
-            Frame::Job {
-                r: jr(),
-                spec: Box::new(spec.clone()),
-                priority: forseti::Priority::P3,
-                expected: None,
-                input_key: String::new(),
-                head: None,
-                est: Default::default(),
-            },
-        );
-        assert!(matches!(out.take().first(), Some(Frame::Admit { .. })));
-        // another job holds the one folder: this attempt builds in a folder of its own
-        let mut pool = Pool::open(b, &root, 1).unwrap();
-        let held = pool
-            .borrow_all(
-                b,
-                &[(key_of(&spec, &decl, &[]), decl.clone())],
-                d.path(),
-                ("w2", &spec.name, ""),
-                &[],
-            )
-            .unwrap();
-        s.handle(
-            b,
-            Frame::Start {
-                r: jr(),
-                image: Some("img".into()),
-                env: vec![],
-                net_hosts: vec![],
-                net: vec![],
-                pins: vec![],
-                parser: String::new(),
-            },
-        );
+        // the pool fails on a file: this attempt builds in a folder of its own
+        break_partition(b, &root, d.path(), &spec);
+        offer_and_start(b, &mut s, &out, &spec);
         let dir = attempts::dir(&root, "j1", 1);
         let own = dir.join("outputs").join("target");
         eitri::fs::create_dir_all(b, own.join("debug")).unwrap();
@@ -986,87 +912,6 @@ fn a_collected_attempt_loses_its_private_output_folders_and_keeps_its_records() 
             eitri::fs::present(b, dir.join(attempts::LOG)),
             "the log stays"
         );
-        drop(held);
-    })
-    .unwrap();
-}
-
-/// [D] (the desktop, 2026-12-21: six private cold `target` folders, 75 GiB, each from a start that met its share's folder
-/// waiting for a merge) An attempt whose pool folder waits for its merge or its walk at the start builds nothing of its
-/// own: its launch waits for the settle's end, then borrows the pool folder (the manager's call, 2026-12-21).
-#[test]
-fn a_start_that_meets_a_folder_waiting_for_its_settle_waits_then_borrows_it() {
-    saman::entry(|b| {
-        use crate::sync::outputs::{Pool, key_of};
-        let d = tempfile::tempdir().unwrap();
-        let (mut s, out, calls, up) = serve(b, d.path());
-        let root = d.path().join("root");
-        let mut reg = crate::sync::register::Register::open(b, &root).unwrap();
-        let mut one = reg.policy_or_builtin(1000 * GB, forseti::MachineRole::Dedicated);
-        one.max_folders = 1;
-        reg.set_policy(b, &one).unwrap();
-        drop(reg);
-        let spec = spec_with_target();
-        let decl = spec.derived.outputs[0].clone();
-        hello(b, &mut s);
-        out.take();
-        s.handle(
-            b,
-            Frame::Job {
-                r: jr(),
-                spec: Box::new(spec.clone()),
-                priority: forseti::Priority::P3,
-                expected: None,
-                input_key: String::new(),
-                head: None,
-                est: Default::default(),
-            },
-        );
-        assert!(matches!(out.take().first(), Some(Frame::Admit { .. })));
-        // after the admission another job of the stage ends in the one folder: it owes its walk (the settle)
-        let mut pool = Pool::open(b, &root, 1).unwrap();
-        let other = pool
-            .borrow_all(
-                b,
-                &[(key_of(&spec, &decl, &[]), decl.clone())],
-                d.path(),
-                ("w2", &spec.name, ""),
-                &[],
-            )
-            .unwrap()
-            .remove(0);
-        let id = other.id.clone();
-        pool.release(b, other, "w2", &[]).unwrap();
-        pool.owe_writable(b, &id).unwrap();
-        drop(pool);
-        s.handle(
-            b,
-            Frame::Start {
-                r: jr(),
-                image: Some("img".into()),
-                env: vec![],
-                net_hosts: vec![],
-                net: vec![],
-                pins: vec![],
-                parser: String::new(),
-            },
-        );
-        let dir = attempts::dir(&root, "j1", 1);
-        assert!(
-            !out.take()
-                .iter()
-                .any(|f| matches!(f, Frame::Finished { .. })),
-            "the attempt waits, it does not end"
-        );
-        assert!(
-            saman::lock(&calls).launched.is_empty(),
-            "it is not launched in a folder of its own"
-        );
-        // the settle walks the folder and ends: the waiting launch borrows it
-        assert!(s.settle_folders(b) == Next::Go);
-        let lend = ended_lend(b, &mut s, &out, &up, &dir);
-        assert_eq!(lend["outcome"], "lent", "{lend}");
-        assert_eq!(lend["folders"][0]["folder"], "o1", "{lend}");
     })
     .unwrap();
 }
@@ -2614,13 +2459,13 @@ fn the_runner_conf_sets_the_output_pool() {
 }
 
 /// [D] A job whose stage declares an output waits, naming it (`OutputBusy`), while every folder of the output's pool
-/// is held; once one is free again it is admitted.
+/// is held: its start gives it back, and nothing of it stays here. Once one is free again its next offer starts.
 #[test]
-fn an_offer_waits_with_output_busy_while_every_pool_folder_is_held() {
+fn a_job_waits_with_output_busy_while_every_pool_folder_is_held() {
     saman::entry(|b| {
         use crate::sync::outputs::{Pool, key_of};
         let d = tempfile::tempdir().unwrap();
-        let (mut s, out, _, _) = serve(b, d.path());
+        let (mut s, out, calls, _) = serve(b, d.path());
         let root = d.path().join("root");
         // one folder a partition: the policy's `max-folders`
         let mut reg = crate::sync::register::Register::open(b, &root).unwrap();
@@ -2649,23 +2494,9 @@ fn an_offer_waits_with_output_busy_while_every_pool_folder_is_held() {
                 &[],
             )
             .unwrap();
-        let send = |s: &mut Serve<Out>, spec: &forseti::JobSpec| {
-            s.handle(
-                b,
-                Frame::Job {
-                    r: jr(),
-                    spec: Box::new(spec.clone()),
-                    priority: forseti::Priority::P3,
-                    expected: None,
-                    input_key: String::new(),
-                    head: None,
-                    est: Default::default(),
-                },
-            );
-        };
         hello(b, &mut s);
         out.take();
-        send(&mut s, &spec);
+        offer_and_start(b, &mut s, &out, &spec);
         let frames = out.take();
         assert!(
             matches!(
@@ -2675,13 +2506,10 @@ fn an_offer_waits_with_output_busy_while_every_pool_folder_is_held() {
             ),
             "{frames:?}"
         );
+        assert!(s.live.is_empty() && saman::lock(&calls).launched.is_empty());
         drop(held);
-        send(&mut s, &spec);
-        let frames = out.take();
-        assert!(
-            matches!(frames.first(), Some(Frame::Admit { .. })),
-            "{frames:?}"
-        );
+        offer_and_start(b, &mut s, &out, &spec);
+        assert_eq!(saman::lock(&calls).launched.len(), 1);
     })
     .unwrap();
 }

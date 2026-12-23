@@ -33,7 +33,6 @@ pub mod listing;
 pub mod mirror;
 pub(crate) mod mtimes;
 pub mod outputs;
-pub(crate) mod pick;
 pub mod register;
 pub mod returned;
 pub mod share;

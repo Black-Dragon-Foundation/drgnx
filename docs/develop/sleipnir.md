@@ -1276,26 +1276,20 @@ The folders are `<root>/pool/<project>/<trust>/<role>/<toolchain>[~<lock hash>]/
 and no record file: its record is in the register entry (see "One record per folder"). Partitions keep a gate away from an author's folders, a toolchain from another's, and a lock-keyed output
 (`reuse = lock`, a `node_modules`) to the same lock files (the hash of their blob ids, `lock_hash`).
 
-`select` takes, in order: the stage's own closest free folder (`Pick::Stage`), a free folder no stage claimed
-(`Free`), and a new folder (`New`, started as a reflink copy of the closest free folder, the same
-`Derived::outputs_share` first; see "Borrow" below). The runner's
+`select` gives a job the closest build of its share or its own stage, or says that it waits for one; a job starts empty
+only when its share has no build at all (see "One choice" below). The runner's
 result carries the `lend` fact; the hub keeps it as `Job::lends` (`job::Event::Lent`) so `jobs why` names it after the
 attempt ends.
 
 - **Borrow.** `<partition>/lock` is taken, briefly, by every borrow and trim. A folder is held while anyone holds a
   shared lock on its `hold` file: `serve` from the borrow, and the job's `job-exec` for its whole life (`hold_for_job`,
-  named in the attempt's `pool-hold` file), so a restarted `serve` frees nothing a running job uses. The choice
-  (`Pick`) is by **stage** (`JobSpec::name`), in this order: the free folder the stage holds whose source is closest to
-  the job's (`Pick::Stage`: the fewest files whose blob differs from the folder's manifest, then the same worktree's,
-  then the newest), a free folder no stage claimed (`Free`), a new folder while the stage holds fewer than
-  `max-folders` (`New`), else the job waits (`OutputBusy`). The choice is one pure function (`sync::pick::decide`). A
+  named in the attempt's `pool-hold` file), so a restarted `serve` frees nothing a running job uses. A
   stage takes its own folder only when no folder of its `outputs-share` is closer to the job's tree: after an edit, `build`
   builds the new tree in its folder, and `nextest` and each `conformance-N` start a new folder as a copy of that one
   instead of building the same delta again in their older folders. A stage never takes the folder of another stage: that stage
   would lose its warm folder, and the taker would build in the other's variants (before this rule, more than a third of
   the borrows of one machine's day took a folder of another stage). So `max-folders` bounds the folders one stage holds (its jobs that
-  run together), not the partition; a job with no stage takes the same worktree's folder, else the least recently used,
-  and counts the partition. A new folder starts as a reflink copy of the closest folder of the partition (the same `outputs-share` first):
+  run together), not the partition. A new folder starts as a reflink copy of the closest folder of its `outputs-share`:
   its files keep their times and the copy takes the source's manifest, so the borrow touches only the files that differ
   and cargo's fingerprints decide what builds. Only a reflink is made, never a copy of bytes, and never of a folder a job
   holds. **A copy is a read:** it takes the folder's `seed` lock shared (while it holds `hold`, which it then lets go),
@@ -1303,28 +1297,39 @@ attempt ends.
   another share because a sibling holds the best one. A job that writes (a borrow, a trim, the guard's removal) needs
   `hold` and `seed` both free, so no copy sees a folder change. **The way a new folder starts follows what the file system does**, never its name: the runner probes with a real clone and a real mount (`sync::share`, the `share` facts of the probe), and `forseti::share::choose` picks. The overlay is asked first (the user's rule: overlay, then clone, then copy): a file system where a rootless kernel overlay in a user namespace mounts starts the job as a **layer** over the idle folder (below), also where it clones. One that cannot overlay but clones clones. One with neither copies the bytes when the folder is at most `disk.share-copy-cap` (default 2 GiB; the runner's disk policy carries it to `Pool::with_copy_cap`), else the folder starts empty; `runner disk` then notes that jobs on this machine build cold. macOS keeps `clonefile`. A new or empty folder is a **cold** borrow, one with
   earlier work in it a **warm** one (`Lease::borrow`). Several outputs are borrowed in name order, all or none.
-- **A folder of the share that comes soon is waited for, never built around.** A folder that merges (`Changing(Merge)`),
-  owes its walk (`Settling`) or has a good layer closed whose merge waits (`merge-waiting`) is not lent, and is lendable
-  when that ends (`comes_soon`). Each good closed layer of it counts in the one choice with the distance of its own
-  source (`Pool::coming`, `pick::Closed`; an older layer than the newest only where it takes a stack, because the merge
-  takes the newest and drops it; a layer that a layer at least as close is built on does not count, so a chain at the
-  stack bound is waited for and no job goes below its top): **the closest source wins, free or closed.** When it is strictly closer than each
-  folder the job could start from now, the job stacks a layer on that closed layer (`Decision::Stack`), whichever stage of
-  the share built it. Where the layer takes no stack (its merge runs, it owes its walk, a writer waits for it, the stack
-  bound, a stack that did not mount) the job waits for it (`Decision::Wait`: `MergeWaiting` names that one folder, and
-  `WriterWaits` goes on its record) only when the layer is the build of the job's own tree (distance 0), or when the job
-  could start from nothing else: a merge can cost more than the compile of a few files. An equally close free folder is
-  taken. Before this rule any free folder of the share
-  won, at any distance (desktop, 2026-12-22: `nextest` compiled again what the `build` of the same check had just
-  compiled in 11 of 16 checks, because it took its own folder, 281 files away, while `build`'s layer waited for its
-  merge). A job starts an empty folder, or takes an unclaimed one, only when its share has no folder at all (desktop,
-  2026-12-21: two `nextest` jobs built 700 crates cold, some 15 GB of writes each, while `build`'s folder settled and
-  another merged). Tests: `sync::outputs::closest_tests`, `sync::pick`. `Pool::busy`, which the offer's check asks,
-  refuses the job with that reason when its share has no free folder at all; it reads no distance, so a job that meets a
-  closer closed layer beside a free folder learns it at the borrow. The job's `finished` comes before the settle of the folder it
-  released, so the settle's end sends `outputs-free` to the hub, which gives back the jobs it holds off this runner for an
-  output folder (`OutputBusy`, `MergeWaiting`): the wait ends on that event, with no timer and no other job's end. The
-  hub's hold is the queue's, so a stop ends the waiting job at once.
+- **One choice.** One pure function (`sync::choice::decide`) decides, one time for each borrow, for both kinds of lease. It
+  reads every folder of the partition as its record says (`Pool::read_folder`), with the **distance** of each build in it:
+  how many files of the job's tree differ from what it was built from. Its rules:
+  1. A **source** is a build whose own source is known, in a folder of the job's `outputs-share` or of its own stage. It is
+     *now* (a folder's files, or a good closed layer that takes a stack) or *soon* (the folder merges, is pruned, owes its
+     walk, takes no stack before its merge, or its job did not let it go yet). A folder that a job writes in, one of
+     another share, and one whose content nothing says are no source. An older closed layer than the newest counts only
+     where it takes a stack, because the merge takes the newest and drops it; a layer that a layer at least as close is
+     built on does not count, so no job goes below the top of a chain.
+  2. The closest source that is *now* is used, whichever stage of the share built it. An equally close folder of the
+     stage's own is taken before a copy or a stack.
+  3. The job waits for a closer source that is *soon* in two cases: it is the build of the job's own tree (distance 0), or
+     nothing is *now*. A merge can cost more than the compile of a few files, and always less than building everything.
+  4. A job starts empty only when there is no source, now or soon: in the stage's own folder, in one that no stage claimed
+     (`Pick::Free`), or in a new one.
+  5. A scratch lease needs no place. A `Keep` lease needs a folder of its own or room for one more; a stage with no room
+     uses its own ready folder also when another source is closer, waits when that folder is *soon*, and with a job in each
+     of its folders the answer is `OutputBusy`.
+
+  Before it, the offer's check and the borrow had each a rule, and a merge that started between them gave a job an empty
+  folder (desktop, 2026-12-22: 6 of 18 conformance shards compiled 701 to 1,114 crates again; `nextest` did so in 11 of 16
+  checks because any free folder won, at any distance). Tests: `sync::choice::tests`, `sync::outputs::choice_tests`,
+  `sync::outputs::closest_tests`.
+- **Every wait for a folder is in the hub's queue.** The choice needs the checkout's file list, so the offer does not ask the
+  pool: the start does. When the choice says that the job waits (`MergeWaiting` names the folder, `OutputBusy` the output),
+  the start gives the job back (`serve::give_back`): it lets go of the slot, closes the attempt (`Release::GivenBack`) and
+  removes its folder, because the next offer has the same attempt number; then the runner sends `refuse`, after its
+  `admit`, and owes one look of the settle. A look reads each folder that a refusal named, after its walks, and says
+  `outputs-free` with the names of those that a job can use now or that are gone: one time each, and also for a folder that
+  came free before the refusal went. The wait ends on that event, with no timer. The hub's hold is the queue's, so a stop
+  ends the waiting job at once, another runner may take it, and a restart of `serve` loses no wait. A given-back attempt
+  whose folder stayed (a file error) loses it at the job's next offer (`Ctx::given_back_gone`). Tests:
+  `serve::platform_tests::give_back`, `a_job_waits_for_its_shares_folder_that_settles_and_the_settles_end_says_so`.
 - **The order of use** is the register's: each release gives the item the register's next use number (`used_seq`, one
   counter in `register.json`, a file with none reads 0; the register keeps its own version and `reconcile`, not
   `urdr::schema`, so the field needs no step; an entry of an older runner has no number, so its last-use time orders it).
@@ -1420,17 +1425,14 @@ attempt ends.
     `finish_layers` takes it for `MergeBegin` (or `LayersDropped`) and lets it go; the renames run with no lock, because the
     record (`Changing(Merge)`) keeps every borrower and every new layer off the folder; it takes the lock again for
     `MergeEnd`, the owed walk and the renames to `gone-*`, as one unit. A release walks its own upper for the evidence
-    before it takes the lock. An offer's check (`Pool::busy`) takes no partition lock at all: it reads the register, and the
-    borrow decides again under the lock. Tests: `sync::outputs::lock_hold_tests`.
-  - *Merge waiting.* A folder with a good layer closed takes no new layer of its own (`Folder::merge_waiting`): a writer
-    of its stage **stacks** on that layer's chain while the chain is under its stack bound (the settle scheduler's rule 2,
-    `Pool::coming`), as does a writer of another stage of its share when the layer is the closest source. At the bound, or where no stack mounts (a probe's `stack_max` of 0), overlapping jobs
-    cannot keep the merge away: the next job of the stage takes another free folder, or a new one, and when it must wait
-    the reason is `MergeWaiting { output, folders }` (`jobs why`: "the folder of its output waits for a merge"; the folder
-    counts as busy for `outputs_busy`, and `folders` names the folders whose merge it waits for: the hub's demand). A **follower** of the folder's share (a scratch view: the tests that run what `build` built) waits with
-    the same reason while a folder of its share runs its merge or owes its walk, or waits for its merge while a writer waits
-    too (`Pool::view_waits`, asked at the offer): a view taken then would read the folder without the build it follows, or an
-    older folder. The settle's end reads the offers again, so the follower starts when the merge and the walk are done.
+    before it takes the lock. An offer asks the pool nothing. Tests: `sync::outputs::lock_hold_tests`.
+  - *Merge waiting.* A folder with a good layer closed takes no new layer over its files (`Folder::merge_waiting`): a job of
+    its share **stacks** on that layer's chain while the chain is under its stack bound (the settle scheduler's rule 2,
+    `Pool::closed_layers`) and no job waits for the merge. At the bound, or where no stack mounts (a probe's `stack_max` of
+    0), overlapping jobs cannot keep the merge away: the one choice gives the next job another source, or the wait
+    `MergeWaiting { output, folders }` (`jobs why`: "the folder of its output waits for a merge"; `folders` names the folder
+    it waits for: the hub's demand). A **follower** of the folder's share (a scratch view: the tests that run what `build`
+    built) goes by the same rules.
   - *A layer's owner is its lock; one step ends it* (desktop, 2026-12-21: a stopped attempt's layer stayed `Open`, the good
     layer beside it never merged, and every build of the share waited `merge-waiting` until the runner restarted). The lease
     holds the layer's `lock` and the job's `job-exec` holds it too; `Pool::layered` takes it before `LayerOpen`, under the
@@ -1439,19 +1441,12 @@ attempt ends.
     good close (with its evidence, while it holds the lock). Every other close is the one step `Pool::close_gone_layers`,
     in each look of the settle (`Pool::settle_facts`) and before each merge (`Pool::merge_folder`): under the partition's lock, every open layer whose lock no process holds (the test
     of `live_layers`, which the restart uses too) closes as not good, and the folder's layers then merge or drop as above.
-    A drop also makes the folder lendable, so the settle's end says `outputs-free` for it too. The settle is owed whenever
-    an attempt leaves the live map (`Serve::forget`, the one way out of it) and whenever a job is refused for
-    `merge-waiting`; a settle with nothing to end says nothing, so this never loops. Tests:
+    A drop also makes the folder lendable, so the next look says `outputs-free` for it when a refusal named it. The settle is
+    owed whenever an attempt leaves the live map (`Serve::forget`, the one way out of it) and whenever a job is given back;
+    a settle with nothing to end says nothing, so this never loops. Tests:
     `a_dropped_leases_layer_closes_at_the_settle_and_the_waiting_merge_runs`,
     `a_layer_held_by_its_job_stays_open_and_closes_at_the_settle_after_the_job_ends`,
     `a_layer_just_opened_is_held_before_it_is_on_record`.
-  - *A start that meets a settling folder waits.* The offer's check and the start's borrow are apart in time: a folder
-    may come to merge or owe its walk between them. The start then gets `MergeWaiting` from the borrow (`Ctx::lend`
-    answers `MergeWaits`): it records no lend, builds nothing in a folder of its own, and waits (`Serve::waiting_starts`,
-    its slot held by the attempt, so a cancel lets it go). Each settle that ends with a folder merged, walked or dropped
-    tries its borrow again (`Serve::settled_starts`); the `outputs-borrow` phase runs from the first try. A start that
-    waited `MERGE_WAIT_S` (900 s; the longest merge seen took 211 s) ends `infra: setup`, never in a folder of its own.
-    Test: `a_start_that_meets_a_folder_waiting_for_its_settle_waits_then_borrows_it`.
   - *The parts of a merge are timed*: the serve's log line of each merge names its renames, its wait for the partition's
     lock and its end steps apart, so a slow merge says which part was slow.
   - *A view over a build before its merge* (P6 B, `sync::outputs::stack`). A follower does not wait for the build's merge:
@@ -1465,9 +1460,9 @@ attempt ends.
     and what the file system does (the probe's real clone and real overlay mount, `share::probe`) is asked before the lock:
     no borrow of the partition waits for a process (audit, `select`). A stack that does not mount closes the view as not
     good, under the lock again (its layer folder stays until the settle drops the folder's layers: every layer on record
-    has its folder), and the follower takes a plain view. The view's release unmounts the stack before its `LayerClose`; a restart unmounts the stacks
+    has its folder), and the choice runs again with no stack: the job waits for the merge. The view's release unmounts the stack before its `LayerClose`; a restart unmounts the stacks
     of the open views it closes, read from the record before it closes them (`stack::unmount_dead_views`). **Writers first:**
-    a writer of the folder's stage that must wait for the merge (`MergeWaiting`) records `WriterWaits` on the folder, so no
+    a job that must wait for the merge (`MergeWaiting`) records `WriterWaits` on the folder, so no
     new view stacks on it and the merge begins when the open views end; `MergeBegin` and a restart end the wait.
   - *The settle scheduler* (spec of record, approved by the user 2026-12-22: "just give the builder the full dynamic
     design"; pure core `forseti::settle`, the first loop of the control-loops standard and its shared types in `styri`;
@@ -1482,13 +1477,11 @@ attempt ends.
       `Signal::IoFullSystem` of the last 2 s window), never a second read of `/proc/pressure`; the merge's log line
       gives that share at the merge's start and end, read on the owner. The **demand** has one owner, the hub: its holds of this runner's jobs
       (`busy_held`, `MergeWaiting`). A refusal for `MergeWaiting` names the folders whose merge would let the job start
-      (`WaitReason::MergeWaiting { output, folders }`, from `Pool::merge_waits_on` and `Pool::view_waits_on` at the
-      offer and from the borrow), and when the demand read from `busy_held` changes the hub sends the frame `demand`
+      (`WaitReason::MergeWaiting { output, folders }`, from the borrow), and when the demand read from `busy_held` changes the hub sends the frame `demand`
       at its next pass (`Queue::demand_of`, told as `job-waiting` is; protocol 21): per folder, the highest effective priority of the jobs
       that wait for it, the most `dependents` (the critical path: the jobs of its check that wait for that job) and
       the count of waiting jobs. The frame replaces the last one whole, so `serve` keeps no list of its own that can
-      go stale. The runner's own starts that met a merge (`Serve::waiting_starts`) are demand too, with their spec's
-      priority and `dependents`.
+      go stale.
     - **Step** (`settle::step(state, facts, event, targets, settings) -> (state, actions)`): one pure function, no
       clock, file or I/O. Events: `Look` (a demand frame, a layer closed, a start that waits, a controller look that
       moves the quiet band's answer), `MergeEnded { folder, tally, prior }`, `MergeYielded`, `MergeFailed`, `Restart`.
@@ -1520,7 +1513,7 @@ attempt ends.
     - **Executor** (`serve::merges`): the look is one call on the class `serve-settle` (the owed walks, then
       `Pool::settle_facts`); its end runs the step on the owner; a merge (or a drop) is one call per folder on the
       class `serve-merge` (`Ctx::merge_one`, `Pool::merge_folder`), a yield sets that call's stop flag, and its end
-      owes the next look; a merge or a drop that ended says `outputs-free`. Its record steps take the partition's lock
+      owes the next look, which does the merged folder's walk and says `outputs-free` for it. Its record steps take the partition's lock
       and let it go. The schedule has one owner, the pool's record plus the executor's calls; nothing else holds folder
       state. Nothing blocks the serve loop (the stall rule): the step and the start of a call run on the owner; the
       look and the merges run on their classes.
@@ -1677,9 +1670,10 @@ attempt ends.
 - **The attempt's fact.** `lend` writes what it did to the attempt's folder (`lend.json`, `outputs::Lend`) and logs it;
   `finish` returns it in the result as `lend`, the hub keeps it on the attempt (`Attempt::lend`, in its row), and `jobs why`
   prints one line for each attempt that named it (`attempt 2 outputs: target o2 (warm; the folder of its stage closest to its source)`, or `target o4 (warm; a new folder, a copy of o2)`):
-  `lent` (each folder `oK`, warm or cold, and its `pick`), `not-pooled`
-  (`no-outputs`, `opted-out`, `network`, `keys`) or `private` (`busy`, `pool-open`, `io`: the job builds in folders of its
-  own, which are gone with it). A cold build always has its reason.
+  `lent` (each folder `oK`, warm or cold, its `pick`, and `distance`: how many files of the job's tree differ from what its
+  start was built from; `waited_s` when the job was given back for a folder: the seconds from the first time), `not-pooled`
+  (`no-outputs`, `opted-out`, `network`, `keys`) or `private` (`pool-open`, `io`: the pool failed, so the job builds in
+  folders of its own, which are gone with it). A cold build always has its reason.
 - **Units a pass did not use.** A preset's `trim.prune = { used, key, dirs }` (`forseti::PruneDecl`) lets a pass clean its
   folder: the job writes to the file `used` (in the folder) the keys of every unit its tool used, fresh ones too, one a
   line; at a pass, `Pool::prune_unused` (from `release_pool`) removes every entry under `dirs` whose name holds a match of
@@ -1700,12 +1694,8 @@ attempt ends.
 - **Ends that are not a pass or a red.** An evicted, cancelled or infra-ended attempt keeps its folder as the job left
   it (`Pool::release_unfinished`): the manifest stays unknown, the folder counts as used by its stage and worktree. Nothing
   resets a folder.
-- **Waiting.** At the offer, a pooled job whose output's partition has every folder held is refused with
-  `WaitReason::OutputBusy` (`jobs why` names the output). An output tied to lock files is asked too: the job carries the
-  blob ids of its lock files (`Derived::lock_blobs`, from the tree the hub froze; protocol 19), and
-  `sync::outputs::keys_of(spec)` is the one source of the keys that the admission asks and that the launch borrows, so
-  the two never name different folders (the desktop, 2026-12-21: the admission asked with no lock files and the launch
-  with the checkout's, so a busy folder went unseen and the start built a private cold folder).
+- **The key of a lock output.** The job carries the blob ids of its lock files (`Derived::lock_blobs`, from the tree the hub
+  froze; protocol 19), and `sync::outputs::keys_of(spec)` is the one source of the keys that a launch borrows.
 - **Stale mtimes.** For an output whose preset says `mtime = true`, each source file whose blob id differs from the
   folder's manifest (or is new) gets mtime now at borrow, so a tool that trusts mtimes never takes old output for
   current. The converse holds too (the probes of 2026-12-15: a seeded folder, run on a checkout that git or a new slot
@@ -1959,7 +1949,7 @@ does not parse.
 | `cancel`, `attach`, `done` | hub → runner | stop the attempt; after a reconnect, stream its log from the hub's offset and its end; the hub has the result, so the attempt's folder may go |
 | `preempting`, `idle` | runner → hub | when; since when (a cloud machine's watchdog said it is idle: the hub's idle stop reads it, runner backends design 3.4) |
 | `ceiling` | runner → hub | `mib`: the machine's ceiling changed after the `hello-ok` (a new `machine` frame); the hub takes it as the runner's ceiling |
-| `outputs-free` | runner → hub | `folders`: a settle of the output pool ended (merges and walks) and that many folders are lendable; the hub gives back the jobs it refused for an output folder (`output-busy`, `merge-waiting`) |
+| `outputs-free` | runner → hub | `folders`: the names of pool folders that refusals named and that a job can use now, or that are gone; the hub gives back the jobs it refused for an output folder (`output-busy`, `merge-waiting`) |
 | `demand` | hub → runner | `folders`: per pool folder that a held job's `merge-waiting` names, `{folder, priority, dependents, waiting}` (the highest effective priority of the jobs that wait for its merge, the most dependents of one of them, how many wait); the settle scheduler's demand, on change (protocol 21; an empty one only after one that was not) |
 | `settle` | runner → hub | `folders`: the settle scheduler's view, whole: per pool folder that is open or demanded, `{folder, action, reason, words}` (its last decision, `wait` with the budget's reason when none); sent on change and after each `hello-ok`; the hub replaces its copy with each frame and drops it with the link (protocol 21) |
 | `disk` | runner → hub | `forseti::disk::DiskReport`: free and total bytes, what drgnx keeps, the owner's quota, btrfs's unallocated bytes, the use per kind, the items changed since the last report and the ids gone; after `hello-ok` (all items) and after every guard pass |

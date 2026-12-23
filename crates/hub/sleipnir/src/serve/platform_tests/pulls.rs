@@ -249,8 +249,7 @@ fn a_job_folder_is_registered_before_it_is_made() {
 
 /// [D] (P6) A follower (a scratch view of share `compiled`) waits, naming the output (`MergeWaiting`), while a folder of its
 /// share holds a good closed layer whose merge is owed and a writer waits for that merge: no view stacks on the layer then
-/// (writers first, P6 B), and the folder without the layer is not the build it follows (the settle's end reads the offers
-/// again).
+/// (writers first, P6 B), and the folder without the layer is not the build it follows. Its start gives it back.
 #[test]
 fn a_follower_waits_with_merge_waiting_while_a_writer_waits_for_its_shares_merge() {
     saman::entry(|b| {
@@ -292,6 +291,10 @@ fn a_follower_waits_with_merge_waiting_while_a_writer_waits_for_its_shares_merge
         // forgets a waiting writer
         hello(b, &mut s);
         let mut reg = crate::sync::register::Register::open(b, &root).unwrap();
+        // the layer's build is of the follower's own tree
+        let source = reg
+            .folder(&id)
+            .and_then(|f| f.content.source().map(str::to_string));
         let owner = Owner {
             stage: build.name.clone(),
             share: "compiled".into(),
@@ -305,7 +308,7 @@ fn a_follower_waits_with_merge_waiting_while_a_writer_waits_for_its_shares_merge
         .unwrap();
         reg.folder_event(b, &id, None, |_| Ev::LayerClose {
             id: "l1".into(),
-            source: None,
+            source,
             good: true,
             entries: 0,
         })
@@ -313,18 +316,7 @@ fn a_follower_waits_with_merge_waiting_while_a_writer_waits_for_its_shares_merge
         reg.folder_event(b, &id, None, |_| Ev::WriterWaits).unwrap();
         drop(reg);
         out.take();
-        s.handle(
-            b,
-            Frame::Job {
-                r: jr(),
-                est: crate::serve::warm_est(follower.mem_mib.min),
-                spec: Box::new(follower),
-                priority: forseti::Priority::P3,
-                expected: None,
-                input_key: String::new(),
-                head: None,
-            },
-        );
+        offer_and_start(b, &mut s, &out, &follower);
         let frames = out.take();
         assert!(
             matches!(
@@ -340,15 +332,15 @@ fn a_follower_waits_with_merge_waiting_while_a_writer_waits_for_its_shares_merge
 
 /// [D] (desktop, 2026-12-21: two `nextest` jobs built cold while the only folder of their share settled) A job whose
 /// share's only folder owes its walk is refused with `MergeWaiting`, not started in an empty folder. The settle's end
-/// says `outputs-free` to the hub (the event that gives the job back, no timer), and the job's next offer is not refused
-/// for its output.
+/// says `outputs-free` to the hub (the event that gives the job back, no timer), and the job's next offer, with the same
+/// attempt number, is admitted and starts from the folder; its fact says that it waited.
 #[test]
 fn a_job_waits_for_its_shares_folder_that_settles_and_the_settles_end_says_so() {
     saman::entry(|b| {
         use crate::sync::outputs::{Pool, key_of};
         let d = tempfile::tempdir().unwrap();
         // driven by hand with no events: each call (the offer's, the settle's) runs where it is asked for
-        let (mut s, out, _, _) = serve(b, d.path());
+        let (mut s, out, _, up) = serve(b, d.path());
         let root = d.path().join("root");
         let decl = forseti::OutputDecl {
             name: "target".into(),
@@ -380,16 +372,7 @@ fn a_job_waits_for_its_shares_folder_that_settles_and_the_settles_end_says_so() 
         hello(b, &mut s);
         pool.owe_writable(b, &id).unwrap();
         out.take();
-        let offer = |spec: &forseti::JobSpec| Frame::Job {
-            r: jr(),
-            est: crate::serve::warm_est(spec.mem_mib.min),
-            spec: Box::new(spec.clone()),
-            priority: forseti::Priority::P3,
-            expected: None,
-            input_key: String::new(),
-            head: None,
-        };
-        s.handle(b, offer(&suite));
+        offer_and_start(b, &mut s, &out, &suite);
         let frames = out.take();
         assert!(
             matches!(
@@ -406,22 +389,11 @@ fn a_job_waits_for_its_shares_folder_that_settles_and_the_settles_end_says_so() 
                 .any(|f| matches!(f, Frame::OutputsFree { folders } if folders.contains(&id))),
             "the settle's end says outputs-free: {sent:?}"
         );
-        s.handle(b, offer(&suite));
-        let sent = out.take();
-        assert!(!sent.is_empty(), "the offer is answered");
-        assert!(
-            !sent.iter().any(|f| matches!(
-                f,
-                Frame::Refuse {
-                    reason: Some(
-                        forseti::WaitReason::MergeWaiting { .. }
-                            | forseti::WaitReason::OutputBusy { .. }
-                    ),
-                    ..
-                }
-            )),
-            "the folder is free: {sent:?}"
-        );
+        offer_and_start(b, &mut s, &out, &suite);
+        let dir = attempts::dir(&root, "j1", 1);
+        let lend = ended_lend(b, &mut s, &out, &up, &dir);
+        assert_eq!(lend["outcome"], "lent", "{lend}");
+        assert!(lend["waited_s"].is_u64(), "{lend}");
     })
     .unwrap();
 }

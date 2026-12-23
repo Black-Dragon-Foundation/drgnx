@@ -16,7 +16,6 @@ use rustix::fs::{FlockOperation, flock};
 
 use super::layer::{LAYERS, make};
 use super::{Pick, Picked, Pool, Register, io_err};
-use crate::sync::pick::Closed;
 
 /// The folder of a view's layer where its stack is mounted.
 pub const LOWER: &str = "lower";
@@ -225,103 +224,6 @@ pub fn unmount_dead_views(
 }
 
 impl Pool {
-    /// The folder of SHARE in the partition PART that a new view stacks on, with the layer it stacks on: a folder whose
-    /// merge waits and that no writer waits for ([`Folder::view_stack`]), the one used last when there are more.
-    pub(super) fn stackable(
-        &self,
-        b: &saman::Blocking,
-        reg: &Register,
-        part: &Path,
-        share: &str,
-    ) -> Option<(PathBuf, u32, String)> {
-        if share.is_empty() {
-            return None;
-        }
-        super::scratch::lendable(b, part)
-            .into_iter()
-            .filter_map(|dir| {
-                let id = self.id_of(&dir);
-                let rec = reg.folder(&id)?;
-                if rec.owner.share != share {
-                    return None;
-                }
-                let over = rec.view_stack()?.id.clone();
-                let n = super::number(&dir)?;
-                Some((reg.used_seq(&id), (dir, n, over)))
-            })
-            .max_by_key(|(seq, _)| *seq)
-            .map(|(_, s)| s)
-    }
-
-    /// The folder at DIR (number N, record REC, which is not lendable now: its merge runs or waits, or it owes its walk) as
-    /// a job of WHO on TREE could use it: each good closed layer of it, the newest first, with the distance of the layer's
-    /// own source and whether a new writer stacks on it (the settle scheduler's rule 2). A layer takes a stack while no
-    /// writer waits for the folder's merge and its chain is under the stack bound (the lower of what the file system
-    /// mounts, PROBE, and `jobs.sizing.merge.stack-max`); past the drain mark it still does. PROBE none: the probe failed;
-    /// the closed layer is itself the proof that overlays mount here, so the mount is tried. The merge takes the newest
-    /// good layer and drops the others: an older one is worth a stack and never a wait. A layer that a layer at least as
-    /// close is built on is left out, also where that one takes no stack: it holds less, and a job that went below a chain
-    /// at its bound would keep the merge that ends the chain from starting. Empty: a folder of another share,
-    /// or one of WHO's stage without a share that takes no stack.
-    pub(super) fn coming(
-        &self,
-        b: &saman::Blocking,
-        reg: &mut Register,
-        (dir, n, rec): (&Path, u32, &Folder),
-        (who, tree): (&Owner, &[(String, String)]),
-        probe: Option<u32>,
-    ) -> Vec<Coming> {
-        let same_share = !who.share.is_empty() && rec.owner.share == who.share;
-        let mine = !who.stage.is_empty() && rec.owner.stage == who.stage;
-        if !(same_share || mine) {
-            return vec![];
-        }
-        let id = self.id_of(dir);
-        let seq = reg.used_seq(&id);
-        let coming = |meta: &super::Meta, over: &str, stacks: bool| Coming {
-            facts: Closed {
-                distance: Self::distance(meta, tree),
-                same_worktree: !who.worktree.is_empty() && rec.owner.worktree == who.worktree,
-                seq,
-                stacks,
-            },
-            merge_waits: rec.merge_waiting(),
-            at: (dir.to_path_buf(), n, over.to_string()),
-            id: id.clone(),
-        };
-        let good: Vec<&str> = rec
-            .layers
-            .iter()
-            .rev()
-            .filter(|l| matches!(l.state, LayerState::Closed { good: true, .. }))
-            .map(|l| l.id.as_str())
-            .collect();
-        // a folder whose merge ended owes its walk only: its own source is the one to compare
-        if good.is_empty() {
-            let meta = self.meta_of(b, reg, dir);
-            return Vec::from_iter(same_share.then(|| coming(&meta, "", false)));
-        }
-        let probe = probe.unwrap_or(u32::MAX);
-        let mut out = vec![];
-        // the layers seen so far: what each is built on, and how far it is
-        let mut seen: Vec<(Vec<String>, usize)> = vec![];
-        for (i, over) in good.into_iter().enumerate() {
-            let chain = rec.chain(over);
-            let stacks = rec.view_stack().is_some() && self.merge.stacks(chain.len() as u32, probe);
-            let c = coming(&self.stacked_meta(b, reg, dir, over), over, stacks);
-            let distance = c.facts.distance;
-            let built_on = seen
-                .iter()
-                .any(|(up, d)| *d <= distance && up.iter().any(|l| l == over));
-            seen.push((chain, distance));
-            // a stage with no share waits for no folder: it starts another one
-            if !built_on && (stacks || (i == 0 && same_share)) {
-                out.push(c);
-            }
-        }
-        out
-    }
-
     /// A view's layer over folder DIR (number N), stacked on its closed layer OVER, opened: the layer's own `lock` is taken
     /// shared for the lease's life and the view is on the folder's record with `over`, under the partition's lock the
     /// caller holds (an open layer keeps every merge off the folder from here on). Its stack is not mounted yet: the
@@ -370,8 +272,8 @@ impl Pool {
 
     /// The stack of view V mounted (a process in podman's user and mount namespace), with no lock of the partition held:
     /// no borrow of the partition waits for it (audit, `select`). A stack that does not mount closes the view as not good,
-    /// under the partition's lock again (its folder stays for the settle's drop, as the record names it): the caller lends
-    /// a plain view instead.
+    /// under the partition's lock again (its folder stays for the settle's drop, as the record names it): the caller makes
+    /// the choice again, with no stack.
     pub(super) fn mount_view(
         &self,
         b: &saman::Blocking,
@@ -417,18 +319,6 @@ impl Pool {
         // name of its own (`make` takes the first free `lK`)
         Err(e.into())
     }
-}
-
-/// A folder that is not lendable now and that a job could stack on or wait for ([`Pool::coming`]).
-pub(super) struct Coming {
-    /// What `pick::decide` asks of it.
-    pub facts: Closed,
-    /// Its register id.
-    pub id: String,
-    /// It waits for its merge (not: its merge runs, or it owes its walk).
-    pub merge_waits: bool,
-    /// The folder, its number and the layer a stack goes on ([`Pool::open_view`]; empty where `facts.stacks` is false).
-    pub at: (PathBuf, u32, String),
 }
 
 /// A view (or a stacked writer) opened on the record whose stack is not mounted yet ([`Pool::open_view`]): the lease to

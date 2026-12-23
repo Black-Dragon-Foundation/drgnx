@@ -10,10 +10,6 @@ use rustix::fs::{FlockOperation, flock};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
-
-/// How long a test waits for an answer it expects (a failure's bound, never what makes a test pass).
-const WAIT: Duration = Duration::from_secs(10);
 
 /// Whether K's partition lock is free now: another open of it takes it exclusive at once (and lets it go).
 fn partition_free(b: &saman::Blocking, p: &Pool, k: &PoolSlot) -> bool {
@@ -57,41 +53,6 @@ fn merge_owed(b: &saman::Blocking, p: &mut Pool, k: &PoolSlot) {
         .remove(0);
     write(b, &layer.layer.clone().unwrap().upper, "one", "1");
     p.release_layer(b, layer, &tree, (true, None)).unwrap();
-}
-
-// [D] An offer's check (`busy`) answers at once while a disk act holds the partition's lock: it reads the register and
-// never waits on the lock (the borrow decides again under it).
-#[test]
-fn the_offers_check_answers_while_a_disk_act_holds_the_partition_lock() {
-    saman::entry(|b| {
-        let root = tempfile::tempdir().unwrap();
-        let mut p = pool(b, root.path(), 6);
-        p.plain_seed = true;
-        let k = key(Role::Author, None);
-        let build = staged(b, &mut p, &k, "w", "compile");
-        done(b, &mut p, build, "w");
-        // a merge, a commit or a borrow holds the partition
-        let gate = eitri::open_lock(b, &p.partition(&k).join("lock"), 0o600).unwrap();
-        flock(&gate, FlockOperation::LockExclusive).unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (at, kk) = (root.path().to_path_buf(), k.clone());
-        saman::spawn_thread("busy-check", move |b| {
-            let p = pool(b, &at, 6);
-            annall::done(
-                tx.send(p.busy(b, &kk, "compile", "objects"))
-                    .map_err(|_| "gone"),
-                "test",
-            );
-        })
-        .unwrap();
-        let answer = saman::recv_timeout(b, &rx, WAIT);
-        assert_eq!(
-            answer.ok().and_then(Result::ok),
-            Some(false),
-            "answered while the lock is held: its folder is free"
-        );
-    })
-    .unwrap();
 }
 
 // [D] The settle's merge holds the partition's lock only for its record steps: while the layer's files are copied, the lock
@@ -165,6 +126,7 @@ fn a_borrow_probes_and_mounts_with_the_partition_lock_free() {
         p.plain_seed = true;
         let k = key(Role::Author, None);
         merge_owed(b, &mut p, &k);
+        p.stack_probe = Some(8);
         let seen = Arc::new(std::sync::Mutex::new(vec![]));
         let (s, at, kk) = (seen.clone(), root.path().to_path_buf(), k.clone());
         p.on_unlocked = Some(Arc::new(move |b, _dir| {

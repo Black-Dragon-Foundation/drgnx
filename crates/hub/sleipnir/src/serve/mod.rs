@@ -35,6 +35,7 @@ mod copies;
 pub mod disk;
 mod disk_line;
 mod frame_loop;
+mod give_back;
 #[cfg(any(test, feature = "fake-platform"))]
 mod hand;
 #[cfg(any(test, feature = "fake-platform"))]
@@ -562,10 +563,8 @@ pub struct Serve<W: Write + 'static> {
     /// Attempts between the listing and the run: waiting for the hub's plan, building, hashing ([`phase::Phase`], whose
     /// `transition` is the one writer of its state).
     parked: BTreeMap<(String, u32), phase::Phase<Box<Prepared>>>,
-    /// Attempts whose start met a pool folder waiting for its merge or its walk, with when they began waiting: each tries
-    /// its borrow again at a settle's end ([`Serve::settled_starts`]), until [`launch::MERGE_WAIT_S`]. In memory only: a
-    /// restarted `serve` has no such start (the attempt's record says it was admitted, and the hub's list ends it).
-    waiting_starts: BTreeMap<(String, u32), (Box<launch::Checked>, u64)>,
+    /// The jobs given back to the hub because they wait for an output folder, and the folders they named ([`give_back`]).
+    folder_waits: give_back::FolderWaits,
     /// The hub's attaches that got no answer (a blocking class was full, or the read failed), by attempt: asked again at
     /// each tick until one is answered. Never kept past this `serve`: the hub attaches again at its next hello.
     owed_attach: BTreeMap<(String, u32), (JobRef, u64)>,
@@ -759,7 +758,7 @@ impl<W: Write + 'static> Serve<W> {
             live: BTreeMap::new(),
             units_ask: BTreeMap::new(),
             parked: BTreeMap::new(),
-            waiting_starts: BTreeMap::new(),
+            folder_waits: give_back::FolderWaits::default(),
             owed_attach: BTreeMap::new(),
             hello: false,
             sizing,
@@ -1113,6 +1112,7 @@ impl<W: Write + 'static> Serve<W> {
         self.hello = true;
         // the jobs refused for an earlier link are no more (a restart has none: they are in memory)
         self.link.forget_waits();
+        self.folder_waits.clear();
         self.telemetry_start(b);
         self.net_start();
         let (ctx, held) = (self.ctx(), self.held());
@@ -1629,6 +1629,7 @@ impl<W: Write + 'static> Serve<W> {
         let Some(l) = self.find(r) else {
             // no attempt here: the hub withdraws a job this runner refused (it was stopped, ended or placed elsewhere), so
             // its wait row goes with the hub's word, and the room that says so is read at once; the wait's timer ends
+            self.folder_waits.withdrawn(&r.job);
             if self.link.released(&r.job) {
                 self.ready_due = true;
             }
@@ -1649,7 +1650,6 @@ impl<W: Write + 'static> Serve<W> {
                 self.kill(Some(key.clone()), None, &dir, r, "cancelled");
             }
         }
-        self.waiting_starts.remove(&key);
         let started = meta.started().is_some();
         let cancel = forseti::attempt::Event::Cancel { at: now_s() };
         if self.attempt_step(&key, cancel) == Next::Stop {
@@ -2062,10 +2062,6 @@ impl<W: Write + 'static> Serve<W> {
         }
         // an attempt whose units plan never came runs as it is
         if self.units_unparked() == Next::Stop {
-            return Next::Stop;
-        }
-        // a start whose pool folder never settled ends (its deadline, in the loop's wait)
-        if self.starts_given_up() == Next::Stop {
             return Next::Stop;
         }
         if self.last_ping.elapsed() >= link.ping() {

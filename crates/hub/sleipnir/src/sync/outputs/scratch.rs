@@ -41,7 +41,7 @@ pub(super) fn marked(b: &saman::Blocking, dir: &Path) -> bool {
 }
 
 /// The numbered folders of partition PART that a job may take: every folder but a scratch one. The one place that says a
-/// scratch folder is never lent or counted (`select` and `busy` both read it).
+/// scratch folder is never lent or counted.
 pub(super) fn lendable(b: &saman::Blocking, part: &Path) -> Vec<PathBuf> {
     subdirs(b, part)
         .into_iter()

@@ -159,42 +159,6 @@ fn a_release_closes_the_layer_and_the_settle_after_the_result_merges_it() {
     .unwrap();
 }
 
-// [D] (P6) A follower's view (a scratch lease of share `objects`) does not wait while a folder of its share waits for its
-// merge: it stacks on the closed layer (P6 B). It waits while the merge runs or the walk is owed, and while a writer waits
-// for the merge (writers first): it would read the folder without the build it follows, or an older folder. A follower of
-// another share does not wait. After the settle, no follower waits.
-#[test]
-fn a_view_waits_only_while_its_shares_merge_runs_or_a_writer_waits_for_it() {
-    saman::entry(|b| {
-        let root = tempfile::tempdir().unwrap();
-        let (mut p, _) = layered(b, root.path());
-        let k = key(Role::Author, None);
-        assert!(!p.view_waits(b, &k, "objects"), "nothing waits yet");
-        let (l, tree_y) = at(b, &mut p, &[("a.rs", "2")]);
-        put(b, &l.layer.clone().unwrap().upper, "built", "y");
-        let id = l.id.clone();
-        p.release_layer(b, l, &tree_y, (true, None)).unwrap();
-        assert!(
-            !p.view_waits(b, &k, "objects"),
-            "the merge is owed: a view stacks on the closed layer"
-        );
-        Register::open(b, root.path())
-            .unwrap()
-            .folder_event(b, &id, None, |_| Ev::WriterWaits)
-            .unwrap();
-        assert!(
-            p.view_waits(b, &k, "objects"),
-            "a writer waits for the merge"
-        );
-        assert!(!p.view_waits(b, &k, "other"), "another share");
-        p.settle_layers(b);
-        assert!(p.view_waits(b, &k, "objects"), "the walk is owed");
-        p.settle_writable(b);
-        assert!(!p.view_waits(b, &k, "objects"), "settled");
-    })
-    .unwrap();
-}
-
 fn phase_of(b: &saman::Blocking, root: &Path, id: &str) -> forseti::disk::folder::Phase {
     Register::open(b, root)
         .unwrap()
@@ -940,6 +904,10 @@ fn a_folder_whose_merge_did_not_end_is_never_lent_and_resumes_at_start() {
             .join(format!("o{build}"));
         let id = p.id_of(&dir);
         let mut reg = Register::open(b, root.path()).unwrap();
+        // the layer's own source: what the folder was built from serves
+        let source = reg
+            .folder(&id)
+            .and_then(|f| f.content.source().map(str::to_string));
         for e in [
             Ev::LayerOpen {
                 id: "l1".into(),
@@ -948,7 +916,7 @@ fn a_folder_whose_merge_did_not_end_is_never_lent_and_resumes_at_start() {
             },
             Ev::LayerClose {
                 id: "l1".into(),
-                source: None,
+                source,
                 good: true,
                 entries: 0,
             },
@@ -1196,10 +1164,6 @@ fn a_job_waits_for_the_merge_and_the_wait_says_so() {
             ),
             "{err:?}"
         );
-        assert!(
-            p.busy(b, &k, "compile", "objects").unwrap(),
-            "the folder counts as busy"
-        );
         drop(second);
     })
     .unwrap();
@@ -1263,8 +1227,9 @@ fn a_restart_leaves_a_good_layer_to_merge_and_the_settle_step_merges_it() {
     .unwrap();
 }
 
-/// A follower's view (a scratch lease of stage `suite`, share `objects`) at the tree of FILES.
+/// A follower's view (a scratch lease of stage `suite`, share `objects`) at the tree of FILES, where stacks stand.
 fn view_at(b: &saman::Blocking, p: &mut Pool, files: &[(&str, &str)]) -> Lease {
+    p.stack_probe = Some(8);
     let (src, tree) = source(b, files);
     p.borrow_all_as(
         b,
@@ -1439,17 +1404,39 @@ fn a_lease_over_a_chain_of_two_takes_its_mtimes_from_the_top_layer() {
     .unwrap();
 }
 
-// [D] (the manager, 2026-12-22) A closed layer whose source record is gone gives no basis: the lease that stacks on it
-// touches every file, never the folder's own older record.
+// [D] (the manager, 2026-12-22) A closed layer whose source record is gone is no source: no lease stacks on it. The stage
+// waits for the folder, its own; after the merge nothing says what is in it, so the lease touches every file, and never
+// goes by the folder's own older record.
 #[test]
-fn a_lease_over_a_layer_whose_source_is_gone_touches_every_file() {
+fn no_lease_stacks_on_a_layer_whose_source_is_gone_and_its_folder_is_touched_whole() {
     saman::entry(|b| {
         let root = tempfile::tempdir().unwrap();
         let (mut p, id) = closed_at_y(b, root.path());
         let digest = layer_source(b, root.path(), &id, "l1");
         eitri::fs::remove_file(b, crate::sync::sources::path_of(&p.root, &digest)).unwrap();
+        let (src, tree) = source(b, &[("a.rs", "1")]);
+        let r = p
+            .borrow_all(
+                b,
+                &[(key(Role::Author, None), target())],
+                src.path(),
+                ("w", "compile", "objects"),
+                &tree,
+            )
+            .map(|l| l[0].n);
+        assert!(
+            matches!(
+                r,
+                Err(super::BorrowError::Busy(
+                    forseti::WaitReason::MergeWaiting { .. }
+                ))
+            ),
+            "{r:?}"
+        );
+        assert_eq!(p.settle_layers(b).len(), 1, "the merge runs");
+        p.settle_writable(b);
         let (second, _) = at_stage(b, &mut p, &[("a.rs", "1")], "compile");
-        assert_eq!(stacked_on(b, root.path(), &id), [Some("l1".to_string())]);
+        assert_eq!(second.id, id);
         assert_eq!(second.touched, 1, "no basis: every file gets mtime now");
     })
     .unwrap();
@@ -1497,9 +1484,26 @@ fn a_writer_that_waits_for_the_merge_stops_new_views_on_its_folder() {
                 .writer_waits
         };
         assert!(waits(b), "the writer's wait is on record");
+        // where stacks stand, the follower would stack on the closed layer if no writer waited
+        p.stack_probe = Some(8);
+        let follower = p
+            .borrow_all_as(
+                b,
+                &[(k.clone(), target())],
+                src.path(),
+                ("w", "suite", "objects"),
+                super::LeaseKind::Scratch,
+                &tree,
+            )
+            .map(|l| l[0].n);
         assert!(
-            p.view_waits(b, &k, "objects"),
-            "a follower waits for the merge"
+            matches!(
+                follower,
+                Err(super::BorrowError::Busy(
+                    forseti::WaitReason::MergeWaiting { .. }
+                ))
+            ),
+            "a follower waits for the merge: {follower:?}"
         );
         assert_eq!(
             p.settle_layers(b).len(),
@@ -1685,22 +1689,33 @@ fn a_view_whose_stack_does_not_mount_keeps_its_layer_until_the_settle() {
         let root = t.path().to_path_buf();
         super::stack::fail_mounts_here(true);
         let (mut p, build) = layered(b, &root);
+        p.stack_probe = Some(8);
         let (l, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
         assert_eq!(l.n, build);
         let (id, f) = (l.id.clone(), folder_of(&p, &l));
         put(b, &l.layer.clone().unwrap().upper, "built", "y");
         p.release_layer(b, l, &ty, (true, None)).unwrap();
         let (src, tree) = source(b, &[("a.rs", "2")]);
-        if let Ok(mut v) = p.borrow_all_as(
-            b,
-            &[(key(Role::Author, None), target())],
-            src.path(),
-            ("w", "suite", "objects"),
-            super::LeaseKind::Scratch,
-            &tree,
-        ) {
-            p.release_scratch(b, v.remove(0)).unwrap();
-        }
+        // the follower waits for the merge then: it starts neither empty nor from the folder's older files
+        let r = p
+            .borrow_all_as(
+                b,
+                &[(key(Role::Author, None), target())],
+                src.path(),
+                ("w", "suite", "objects"),
+                super::LeaseKind::Scratch,
+                &tree,
+            )
+            .map(|l| l[0].n);
+        assert!(
+            matches!(
+                r,
+                Err(super::BorrowError::Busy(
+                    forseti::WaitReason::MergeWaiting { .. }
+                ))
+            ),
+            "{r:?}"
+        );
         let rec = Register::open(b, &root).unwrap().folder(&id).unwrap();
         assert!(
             rec.layers.len() >= 2,
