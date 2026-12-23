@@ -333,8 +333,9 @@ fn a_late_attempt_is_stopped_after_its_jobs_record_was_pruned() {
             let dir = tempfile::tempdir().unwrap();
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             let r = ended_on_r2(b, &q, rows_job()).await;
-            assert_eq!(q.core(|st| st.store.prune(1000).unwrap()), 1);
+            q.core(|st| st.store.prune(1000).unwrap());
             q.settle(b);
+            assert!(q.core(|st| st.store.get("x1").is_none()), "x1 is pruned");
             let (mut heard, _answer) = up_heard(&q, "r1", &[&r], 720);
             assert_eq!(
                 cancelled(b, &q, "r1", &mut heard, 1).await,

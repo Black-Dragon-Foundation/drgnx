@@ -1680,7 +1680,9 @@ impl Queue {
     /// Attempt R's redactor, over every key of its job the hub holds; its log is taken in from where the hub's copy
     /// ends (FROM_COPY), or from the start (a new attempt). Where it starts.
     fn new_redactor(&self, b: &saman::Blocking, st: &Core, r: &JobRef, from_copy: bool) -> u64 {
-        let names = st.job(&r.job).map(|j| j.place.keys).unwrap_or_default();
+        // from the record, which outlives the job's end: a late attempt's log has the keys too
+        let names = st.store.get(&r.job).map(|j| j.place.keys);
+        let names = names.unwrap_or_default();
         let values: Vec<secrecy::SecretString> =
             names.iter().filter_map(|n| self.keys.value(n)).collect();
         let late = st

@@ -93,9 +93,11 @@ impl Routes {
 }
 
 impl Core {
-    /// JOB's attempts changed (placed, restored, forgotten): its routes follow, in the same message.
+    /// JOB's attempts changed (placed, restored, forgotten): its routes follow, in the same message. The job may have
+    /// ended while a late attempt of it runs on: its record still says whether that attempt's log holds keys.
     pub(super) fn refresh_routes(&self, job: &str) {
-        let keyed = self.job(job).is_some_and(|j| !j.place.keys.is_empty());
+        let record = self.store.get(job);
+        let keyed = record.is_some_and(|j| !j.place.keys.is_empty());
         self.routes.set_job(&self.attempts, job, keyed);
     }
 }
