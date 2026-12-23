@@ -2052,7 +2052,9 @@ hub's clock) without one, and started again, once, when it dies inside a request
     which gives the callback its thread's token. The search's `now` (`hrafn::NowText`, the files as they are now, for
     re-anchoring) has the same shape: the re-anchored files are read in one `FS` hop.
   - **The dirty set** is the `dirty` table (path, cause, time, an edit stamp): a save marks its path at once, a pass
-    that writes the path removes its row in its last transaction, and a pass that fails leaves it.
+    that writes the path removes its row in its last transaction, and a pass that fails leaves it. A
+    batch reads the newest stamp once, at its first mark, and then counts up, so the first open of a large folder does
+    the same work for each file.
   - **The pass** is one meta row, `Idle | Due{cause, at} | Building{since} | Failed{kind, retry_at}`. At open a
     `Building` pass (one a kill cut) runs again at once, a failed one at its retry (30 s), and the catch-up
     (`state::catch_up`) marks what changed while the hub was down; a second catch-up marks nothing.

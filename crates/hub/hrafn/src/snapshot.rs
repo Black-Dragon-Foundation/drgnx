@@ -539,11 +539,13 @@ fn moves_files(ch: &Change) -> bool {
     )
 }
 
-/// What the batch's changes share as they are made: the effects on the base view's files, and the pass's guard.
+/// What the batch's changes share as they are made: the effects on the base view's files, the pass's guard and
+/// the edit stamps.
 struct Ctx {
     fx: Effects,
     /// A base row whose save is newer than this is not written by a `Put` (a pass's).
     guard: u64,
+    stamps: tier1::Stamps,
 }
 
 /// The batch in the caller's transaction: every change in order, inside a savepoint that a refused batch rolls back. The
@@ -553,6 +555,7 @@ fn apply_in(c: &Connection, changes: &[Change]) -> urdr::Result<(Applied, Effect
     let mut ctx = Ctx {
         fx: Effects::default(),
         guard: u64::MAX,
+        stamps: tier1::Stamps::default(),
     };
     let mut outcomes = Vec::with_capacity(changes.len());
     let mut missed = Vec::new();
@@ -804,7 +807,7 @@ fn change(
                 s.map(|s| s.ctime_ns),
                 at
             ])?;
-            tier1::mark(c, &row.path, Cause::Edit, *save_at)?;
+            tier1::mark(c, &mut ctx.stamps, &row.path, Cause::Edit, *save_at)?;
             if tree == 0 {
                 ctx.fx.put(row.path.clone(), entry_of(c, row, owed, s)?);
             }
@@ -936,7 +939,7 @@ fn change(
             Ok(Outcome::Done)
         }
         Change::Dirty { path, cause, at } => {
-            tier1::mark(c, path, *cause, *at)?;
+            tier1::mark(c, &mut ctx.stamps, path, *cause, *at)?;
             Ok(Outcome::Done)
         }
         Change::IndexState(s) => {
@@ -947,7 +950,12 @@ fn change(
             tier1::due(c, *cause, *at)?;
             Ok(Outcome::Done)
         }
-        Change::CatchUp { listed, at } => Ok(Outcome::Marked(tier1::catch_up(c, listed, *at)?)),
+        Change::CatchUp { listed, at } => Ok(Outcome::Marked(tier1::catch_up(
+            c,
+            &mut ctx.stamps,
+            listed,
+            *at,
+        )?)),
         Change::SkipKey {
             fp,
             kind,

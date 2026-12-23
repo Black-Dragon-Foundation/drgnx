@@ -20,18 +20,33 @@ pub(super) fn write_state(c: &Connection, s: &IndexState) -> urdr::Result<()> {
     Ok(())
 }
 
-/// The next edit stamp.
-fn next_seq(c: &Connection) -> urdr::Result<i64> {
-    Ok(
-        c.query_row("select coalesce(max(seq), 0) + 1 from dirty", [], |r| {
-            r.get(0)
-        })?,
-    )
+/// The edit stamps that one batch gives. The newest stamp in the store is read once, at the batch's first mark, because
+/// that read goes over all of `dirty`; then the batch counts up. It lives no longer than the batch's transaction, whose
+/// writer is the only one, so no other stamp can come between.
+#[derive(Default)]
+pub(super) struct Stamps(Option<i64>);
+
+impl Stamps {
+    /// The next edit stamp: newer than each one in the store and each one this batch gave.
+    fn next(&mut self, c: &Connection) -> urdr::Result<i64> {
+        let newest = match self.0 {
+            Some(n) => n,
+            None => c.query_row("select coalesce(max(seq), 0) from dirty", [], |r| r.get(0))?,
+        };
+        self.0 = Some(newest + 1);
+        Ok(newest + 1)
+    }
 }
 
-/// PATH is dirty for CAUSE since AT, inside the caller's transaction (its stamp is the newest).
-pub(super) fn mark(c: &Connection, path: &str, cause: Cause, at: i64) -> urdr::Result<()> {
-    let seq = next_seq(c)?;
+/// PATH is dirty for CAUSE since AT, inside the caller's transaction (its stamp, from the batch's STAMPS, is the newest).
+pub(super) fn mark(
+    c: &Connection,
+    stamps: &mut Stamps,
+    path: &str,
+    cause: Cause,
+    at: i64,
+) -> urdr::Result<()> {
+    let seq = stamps.next(c)?;
     c.prepare(
         "insert into dirty(path, cause, at, seq) values (?1, ?2, ?3, ?4)
          on conflict(path) do update set cause = excluded.cause, at = excluded.at, seq = excluded.seq",
@@ -76,6 +91,7 @@ pub(super) fn due(c: &Connection, cause: Cause, at: i64) -> urdr::Result<()> {
 /// for [`Cause::Startup`] at AT. A path dirty already keeps its row. How many it marked.
 pub(super) fn catch_up(
     c: &Connection,
+    stamps: &mut Stamps,
     now: &HashMap<String, String>,
     at: i64,
 ) -> urdr::Result<u32> {
@@ -92,7 +108,7 @@ pub(super) fn catch_up(
         .collect();
     changed.sort();
     for p in &changed {
-        mark(c, p, Cause::Startup, at)?;
+        mark(c, stamps, p, Cause::Startup, at)?;
     }
     Ok(u32::try_from(changed.len()).unwrap_or(u32::MAX))
 }
@@ -149,4 +165,121 @@ pub(super) fn revive_keys(c: &Connection, fp: &str, now: i64) -> urdr::Result<u3
         params![fp, now],
     )?;
     Ok(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: pure (a database in memory, no clock): a batch's work is counted in SQLite's own steps.
+    use super::*;
+    use crate::snapshot::{Applied, Change, apply_in};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn db() -> Connection {
+        let mut c = urdr::open_memory().unwrap();
+        urdr::schema::make_on(&mut c, &crate::schema::SCHEMA_CHAIN).unwrap();
+        c
+    }
+
+    fn name(i: usize) -> String {
+        format!("src/f{i:05}.rs")
+    }
+
+    fn dirty(path: &str) -> Change {
+        Change::Dirty {
+            path: path.into(),
+            cause: Cause::Edit,
+            at: 1,
+        }
+    }
+
+    /// The catch-up of N files that the store does not know.
+    fn catch_up_of(n: usize) -> Vec<Change> {
+        vec![Change::CatchUp {
+            listed: (0..n).map(|i| (name(i), "b".to_string())).collect(),
+            at: 1,
+        }]
+    }
+
+    fn apply(c: &Connection, changes: &[Change]) {
+        let (applied, _) = apply_in(c, changes).unwrap();
+        assert!(matches!(applied, Applied::Published { .. }));
+    }
+
+    /// SQLite's steps for a batch of CHANGES that marks MARKED paths in a new store, for each path.
+    fn steps_for_each(changes: &[Change], marked: usize) -> u64 {
+        let mut c = db();
+        let steps = Arc::new(AtomicU64::new(0));
+        let seen = Arc::clone(&steps);
+        c.progress_handler(
+            1,
+            Some(move || {
+                seen.fetch_add(1, Ordering::Relaxed);
+                false
+            }),
+        )
+        .unwrap();
+        apply(&c, changes);
+        c.progress_handler(0, None::<fn() -> bool>).unwrap();
+        let rows: i64 = c
+            .query_row("select count(*) from dirty", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(usize::try_from(rows).unwrap(), marked);
+        steps.load(Ordering::Relaxed) / marked as u64
+    }
+
+    /// The paths by their stamps, oldest first; no two stamps are equal.
+    fn stamps(c: &Connection) -> Vec<(String, i64)> {
+        let rows: Vec<(String, i64)> = c
+            .prepare("select path, seq from dirty order by seq")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(rows.windows(2).all(|w| w[0].1 < w[1].1), "{rows:?}");
+        rows
+    }
+
+    /// The first open of a large folder: the work for one file does not grow with the number of files.
+    #[test]
+    fn a_catch_up_of_many_files_costs_the_same_for_each_file() {
+        let few = steps_for_each(&catch_up_of(100), 100);
+        let many = steps_for_each(&catch_up_of(2_000), 2_000);
+        assert!(
+            many <= 2 * few,
+            "steps for each file: {few} of 100 files, {many} of 2000 files"
+        );
+    }
+
+    /// The same for a batch of the watcher's paths.
+    #[test]
+    fn a_batch_of_many_dirty_paths_costs_the_same_for_each_path() {
+        let batch = |n: usize| (0..n).map(|i| dirty(&name(i))).collect::<Vec<_>>();
+        let few = steps_for_each(&batch(100), 100);
+        let many = steps_for_each(&batch(2_000), 2_000);
+        assert!(
+            many <= 2 * few,
+            "steps for each path: {few} of 100 paths, {many} of 2000 paths"
+        );
+    }
+
+    /// Each mark is newer than every mark before it, in its batch and in the batches before; a path marked again moves to
+    /// the end.
+    #[test]
+    fn each_mark_has_the_newest_stamp() {
+        let c = db();
+        apply(&c, &[dirty("b"), dirty("a"), dirty("b")]);
+        let first = stamps(&c);
+        assert_eq!(first.iter().map(|r| &r.0).collect::<Vec<_>>(), ["a", "b"]);
+        let mut second = vec![dirty("a")];
+        second.extend(catch_up_of(2));
+        second.push(dirty("c"));
+        apply(&c, &second);
+        let paths: Vec<String> = stamps(&c).into_iter().map(|r| r.0).collect();
+        assert_eq!(
+            paths,
+            ["b".to_string(), "a".into(), name(0), name(1), "c".into()]
+        );
+    }
 }
