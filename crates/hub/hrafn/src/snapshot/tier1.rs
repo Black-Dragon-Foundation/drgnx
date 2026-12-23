@@ -35,8 +35,10 @@ impl Stamps {
             None => newest_stamp(c)?,
         };
         let next = newest + 1;
-        c.prepare_cached("insert or replace into meta(key, value) values (?1, ?2)")?
-            .execute(params![META_STAMP, next.to_string()])?;
+        c.execute(
+            "insert or replace into meta(key, value) values (?1, ?2)",
+            params![META_STAMP, next.to_string()],
+        )?;
         self.0 = Some(next);
         Ok(next)
     }
