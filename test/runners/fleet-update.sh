@@ -8,6 +8,7 @@
 # named runs the path up to it:
 #   up             the fleet is what the other rows need: a hub and two runners with a boot id of their own, a file host
 #                  that a runner reaches, and no way out of the network
+#   first-install  this tree's build installs in an empty home, with an empty runtime folder
 #   install        the last release installs, and two runners of other names join it
 #   kits           an agent's files get the last release's kit (the later rows look at them again)
 #   update-broken  a build with a file that is not its manifest's is refused, and the last release goes on
@@ -16,7 +17,7 @@
 #   back           `update --back`: the last release, both runners, one job of each kind
 # The first row that fails ends the run. Exit 0 only when every row passed.
 set -euo pipefail
-ROWS=(up install kits update-broken update kinds back)
+ROWS=(up first-install installkits update-broken update kinds back)
 usage="usage: fleet-update.sh FLEET_BASE_DIR FLEET_RUNNER_ROOTFS PREV_BUILD NEXT_BUILD [ROW]"
 base=${1:?$usage}
 rootfs=${2:?$usage}
@@ -183,13 +184,42 @@ row_up() {
   echo "up: a runner downloads from the file host"
 }
 
+# The harness sees no mount of the job's root, so a build goes into the fleet's folder: `copy_build DIR NAME`.
+copy_build() {
+  cp -r --reflink=auto --no-preserve=ownership "$1" "$state/$2"
+  chmod -R u+w "$state/$2"
+}
+
+# In a home and a runtime folder of its own, apart from the other rows': no hub has run there, so the runtime folder holds
+# no folder of a hub. A machine that started again is the same for an update. (The update's lock is in that folder.)
+row_first_install() {
+  copy_build "$next_build" next
+  local build=$state/next
+  # the helpers read these two: for this row the user has another home
+  local state=$state/new
+  local installed=$state/home/.local/share/drgnx
+  mkdir -p "$state/home" "$state/project" "$state/run" && chmod 700 "$state/run"
+  [ -z "$(ls -A "$state/run")" ] || no "the runtime folder is not empty: $(ls -A "$state/run")" || return 1
+  as_user 180 "$build/bin/ratatoskr" update --from "$build" --force > "$state/update.txt" 2>&1 ||
+    no "the first install ended with $?: $(cat "$state/update.txt")" || return 1
+  must 60 ensure --timeout 50 || return 1
+  hub_is "$build" || return 1
+  must 60 stop || return 1
+  echo "first-install: this tree's build installs where no hub has run"
+}
+
+# The release 9e04732e1 cannot install where no hub has run: its update stops, as the folder of the hub's lock is not there
+# (the row `first-install` proves that this tree's update makes it). So the folder is made here for that release only, by
+# its commit: with a later one in prev-release.pin this does nothing, and it can go.
+make_lock_folder() {
+  [ "$(commit_of "$state/prev")" != 9e04732e1d130ea4ffd6a216433fd41b6319a029 ] || mkdir -m 700 "$state/run/drgnx"
+}
+
 row_install() {
   local i out
-  # the harness sees no mount of the job's root, so the builds go into the fleet's folder
-  cp -r --reflink=auto --no-preserve=ownership "$prev_build" "$state/prev"
-  cp -r --reflink=auto --no-preserve=ownership "$next_build" "$state/next"
-  chmod -R u+w "$state/prev" "$state/next"
+  copy_build "$prev_build" prev
   mkdir -p "$state/project" "$state/run" && chmod 700 "$state/run"
+  make_lock_folder
   as_user 180 "$state/prev/bin/ratatoskr" update --from "$state/prev" --force > "$state/update.txt" 2>&1 ||
     no "the install ended with $?: $(cat "$state/update.txt")" || return 1
   must 60 ensure --timeout 50 || return 1

@@ -269,6 +269,7 @@ The rows are one path, each on the state that the row before it left. The first 
 | Row | What it proves |
 |---|---|
 | `up` | the hub and the runners have three boot ids, in a session and in a user unit; no container has a way out of the network (a connect ends with "Network is unreachable"); a runner downloads a file from the file host with the right hash |
+| `first-install` | this tree's build installs in an empty home and with an empty runtime folder, where no hub has run: a new machine, and for the update also a machine that started again |
 | `install` | the last release installs in an empty home; two runners named `alder` and `birch` join; each runs the release's own `sleipnir` (the hash of the running program) |
 | `kits` | `agents setup` writes the last release's kit beside a server of the user's own |
 | `update-broken` | a build with a file that is not its manifest's is refused, and the hub and the runners stay as they were |
