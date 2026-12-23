@@ -561,12 +561,12 @@ preset = "cargo"
 deps = true
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 parser = '''regex:^(?P<verdict>PASS|FAIL|SKIP) (?P<name>[^\s:/]+/[^\s:]+)'''
-needs = ["build"]
-run = ["bash", "test/jobs/conformance.sh", "{art:hub-grammars}", "{art:test-models}", "-j", "{jobs}", "--locked", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "{rows}"]
 # temporary, in all three shards: a hub before c60 gives a stage with its own parser the report of its preset too, and calls
 # a run red that must show rows and did not write it; with 0 it does not look. `conformance.sh` refuses a whole run with no
 # row meanwhile. Take it out one install after c60.
 expect = { min-ran = 0 }
+needs = ["build"]
+run = ["bash", "test/jobs/conformance.sh", "{art:hub-grammars}", "{art:test-models}", "-j", "{jobs}", "--locked", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--", "{rows}"]
 # the `{rows}` item is where a selection (`conformance=GLOB`) goes; a whole run has none, which `select` says
 select = "args:--only={name}"
 class = "io-heavy"
