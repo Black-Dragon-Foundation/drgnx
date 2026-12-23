@@ -1726,6 +1726,51 @@ fn update_back_carries_the_lists_of_jobs_db_into_the_restored_runtime_db() {
     .unwrap();
 }
 
+// [D] a list of the current file that cannot be read does not take the others with it: they are carried, and the update's
+// last lines name the bad row's table and key. The backup's older list of the same key allows nothing: what the user took
+// out of it since cannot be known
+#[test]
+fn update_back_carries_the_good_lists_and_names_the_bad_one() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (fake, file) = runtime_installed_twice(b, d.path());
+        urdr::open_fixture(&file)
+            .unwrap()
+            .execute(
+                "update runner_allow set body = '{' where project = 'p' and class = 'net'",
+                [],
+            )
+            .unwrap();
+        let end = fake.update(
+            b,
+            &Args {
+                back: true,
+                accept_loss: true,
+                ..Args::default()
+            },
+        );
+        assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+        assert_eq!(
+            allow_rows(&file),
+            vec![
+                row("p", "tool", r#"["t1"]"#),
+                row("q", "host", r#"["make-docs"]"#)
+            ],
+            "{}",
+            fake.said()
+        );
+        let said = fake.said();
+        assert!(
+            said.lines().any(|l| l.contains("WARNING")
+                && l.contains("`runner_allow`")
+                && l.contains("p/net")),
+            "{said}"
+        );
+        assert!(said.contains("allow-lists kept: 1"), "{said}");
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_rollback_keeps_the_allow_lists_of_the_current_file() {
     saman::entry(|b| {

@@ -307,6 +307,18 @@ fn a_hello_lists_held_copies_and_ends_the_rest() {
 // runner's hello lists the attempt and the build then commits and passes, the consumer runs on r1
 #[test]
 fn a_hub_restart_keeps_held_consumers_and_their_builds() {
+    held_across_a_restart(None);
+}
+
+// [D] pure: the same with the copy's row lost: the hub makes a new row for the wait, which takes the build that goes on.
+// The held job never waits on a copy that nothing makes
+#[test]
+fn a_held_consumer_whose_copy_row_is_lost_waits_on_the_same_build() {
+    held_across_a_restart(Some("update artifact_copy set body = '{'"));
+}
+
+/// Consumer x1 is held on r1 for an input whose build runs there; the hub restarts, after DAMAGE (SQL) of the file.
+fn held_across_a_restart(damage: Option<&'static str>) {
     saman::entry(|b2| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
@@ -328,10 +340,22 @@ fn a_hub_restart_keeps_held_consumers_and_their_builds() {
                 q.end(b2).is_some(),
                 "the queue ended and gave its file's end"
             );
+            if let Some(sql) = damage {
+                use super::super::super::job::store::{Store, db, row_op};
+                let mut s = Store::open(b2, &dir.path().join("jobs.db")).unwrap();
+                s.write_rows(row_op(move |c| c.execute_batch(sql).map_err(db)))
+                    .unwrap();
+                assert_eq!(s.failure(), None, "the damage is written");
+            }
             // the hub restarts
             let (q, _rx) = test_queue_unrestored(b2, dir.path(), None, true);
             let alive = ["xbusy".to_string()].into_iter().collect();
-            assert!(super::super::hand::block(q.restore_owned(Kept::default(), alive)).is_ok());
+            // bounded: a load that fails leaves the queue with no store, and the restore waits for it
+            let restored = q.restore_owned(Kept::default(), alive);
+            stund::real::timeout(std::time::Duration::from_secs(20), restored)
+                .await
+                .expect("the store loads")
+                .unwrap();
             add(&q, "r1", 600);
             frame(
                 &q,

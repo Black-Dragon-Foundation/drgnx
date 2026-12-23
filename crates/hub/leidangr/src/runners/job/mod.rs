@@ -44,6 +44,8 @@ mod frozen_tests;
 #[cfg(test)]
 mod kill_tests;
 #[cfg(test)]
+mod lost_rows_tests;
+#[cfg(test)]
 mod pause_tests;
 #[cfg(test)]
 mod props;
