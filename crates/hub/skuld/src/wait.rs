@@ -27,20 +27,27 @@ pub fn wait_until<T>(what: &str, secs: u64, mut f: impl FnMut() -> Option<T>) ->
 pub async fn wait_until_async<T, Fut: Future<Output = Option<T>>>(
     what: &str,
     secs: u64,
-    mut f: impl FnMut() -> Fut,
+    f: impl FnMut() -> Fut,
 ) -> T {
+    match looked_within(Duration::from_secs(secs), f).await {
+        Ok(v) => v,
+        Err(over) => panic!("skuld::wait_until_async: {what}: not within {secs} s ({over})"),
+    }
+}
+
+/// [`wait_until_async`]'s loop: the first value of F within WINDOW, or why the wait is over.
+pub(crate) async fn looked_within<T, Fut: Future<Output = Option<T>>>(
+    window: Duration,
+    mut f: impl FnMut() -> Fut,
+) -> Result<T, String> {
     // a test's wait on something outside the clock: a lease on real time, ending in the test's own failure
-    let mut lease = stund::Lease::new(
-        "a test's condition",
-        Duration::from_millis(10),
-        Duration::from_secs(secs),
-    );
+    let mut lease = stund::Lease::new("a test's condition", Duration::from_millis(10), window);
     loop {
         if let Some(v) = f().await {
-            return v;
+            return Ok(v);
         }
-        if lease.tick_real().await.is_err() {
-            panic!("skuld::wait_until_async: {what}: not within {secs} s");
+        if let Err(e) = lease.tick_real().await {
+            return Err(e.to_string());
         }
     }
 }
