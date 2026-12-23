@@ -159,7 +159,7 @@ pub fn probe(_b: &Blocking, path: &Path) -> Result<Probe, ClaimError> {
     };
     match file.try_lock() {
         Ok(()) => {
-            drop(Claim { _file: file });
+            drop(LockFile::new(file));
             Ok(Probe::Dead)
         }
         Err(TryLockError::WouldBlock) => Ok(Probe::Live),
