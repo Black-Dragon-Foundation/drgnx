@@ -4509,6 +4509,8 @@ Transport`):
   the update's gate) ends the input of its sessions and waits for their commands (`step::ended`, at most 10 s, then an
   error that names `serve`; an `add` then keeps no record). The link's own close does not wait for the old `serve`: up to
   six sessions are open for that moment, below sshd's default `MaxSessions` of 10.
+- A `serve` that hears nothing for `lost-s` (`jobs.sizing.link`, 45 s) ends, also while it works on a probe, whose checks
+  may take longer on a slow or busy host. So the probe sends the link's own `ping` while it waits (`step::pinged`).
 
 `OpensshTransport` and `effective` are `cfg(all(unix, not(target_os = "android")))`: the `openssh` crate (native mux
 only, no process mux) with `config_file`, `KnownHosts::Strict` and `ControlPersist::IdleFor(600)` on the master's

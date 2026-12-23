@@ -771,6 +771,8 @@ impl Registry {
             }
             Ok((hello.expect("hello-ok"), result.expect("probe-result")))
         };
+        let ping = self.cfg.queue.link_of(&cfg.name).sane().ping();
+        let read = step::pinged(&mut tx, ping, read);
         let ((boot_id, linger, mut missing), (facts, more, limits, features)) =
             crate::clock::timeout(PROBE, read).await.map_err(|_| {
                 failed(format!(
