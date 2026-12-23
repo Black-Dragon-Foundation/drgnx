@@ -388,7 +388,7 @@ fn a_loop_that_stood_still_with_a_frame_in_its_queue_keeps_the_link() {
         let d = tempfile::tempdir().unwrap();
         let fake = Fake::new(d.path().join("run"));
         let mut s = Serve::with_platform(b, cfg(d.path()), Vec::new(), Box::new(fake)).unwrap();
-        let arrived = Arrived::new(std::sync::Mutex::new(Instant::now()));
+        let arrived = Arrived::new(std::sync::Mutex::new(stund::Instant::now()));
         s.arrived = Some(arrived.clone());
         let lost = s.sizing.link.sane().lost();
         clock.advance(lost);
