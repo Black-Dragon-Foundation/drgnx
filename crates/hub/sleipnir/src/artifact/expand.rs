@@ -532,6 +532,9 @@ mod tests {
             .message()
             .to_string();
         assert!(e.contains("{nope}"), "{e}");
+        // a command in a language with braces of its own: the words say how to write them, and that text expands to them
+        assert!(e.contains("write a literal `{nope}` as `{{nope}}`"), "{e}");
+        assert_eq!(expand(&v(&["${{nope}}"]), &ctx()).unwrap(), v(&["${nope}"]));
         let e = expand(&v(&["{art:missing}"]), &ctx())
             .unwrap_err()
             .message()

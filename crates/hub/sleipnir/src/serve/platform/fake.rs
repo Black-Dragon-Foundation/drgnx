@@ -100,6 +100,8 @@ pub struct Calls {
     pub units: Option<String>,
     /// What a units command that ran and failed left: its exit, then its words (none: it does not fail).
     pub units_err: Option<String>,
+    /// Why the units command is refused before it runs, for a fault of the pack (none: it is not).
+    pub units_refused: Option<String>,
     /// Whether output keys work on the fake: off, as on every real platform; their own rows set it.
     pub output_keys: bool,
     /// Each units command it was asked to run.
@@ -372,6 +374,11 @@ impl Platform for Fake {
         let words = argv.join(" ");
         if let Some((_, text)) = c.answers.iter().find(|(k, _)| words.contains(k.as_str())) {
             return Ok(text.clone());
+        }
+        if let Some(err) = &c.units_refused {
+            return Err(
+                villa::Error::invalid(err.clone()).with_detail(forseti::classify::infra::PACK)
+            );
         }
         if let Some(err) = &c.units_err {
             return Err(villa::Error::invalid(err.clone()).with_detail(forseti::classify::LISTING));
