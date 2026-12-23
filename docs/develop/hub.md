@@ -6846,7 +6846,8 @@ builds and copies start when placement holds the consumer on a machine.
   means a pull by digest, none means the runner builds. The older image under another tag is never offered.
 - **Allow-lists** (`runners::allow`, `jobs/allow`): per project and class (`image`, `tool`, `host`, `fetch`), in
   `runtime.db`'s `kv` as `allow/<project>/<class>`. An `image` entry is an index or a platform digest (an index allows
-  the platforms it lists). A job that pulls a digest its project has not allowed waits `NotAllowed` with the command that
+  the platforms it lists), or `any` (`forseti::ANY_IMAGE`, every image of the project, read by the hub and the runner in
+  `forseti::image_allowed`). A job that pulls a digest its project has not allowed waits `NotAllowed` with the command that
   allows it. The offer of a pull carries the list as it is then, because the runner checks it again. Only the user's connection may call `jobs/allow`; an agent is refused, `host` included. `ptrace` is a runner
   feature like `sandbox`: `runners/feature` refuses it on a `shared` or `my-cloud` runner, and the queue offers it only
   on a `mine` one that has it enabled for the job's project.

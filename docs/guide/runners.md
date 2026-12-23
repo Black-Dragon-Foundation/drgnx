@@ -361,7 +361,8 @@ user namespace.
 when the digest is on the project's `image` list. Earlier releases ran such a stage in `runners.image`, with no question. So
 after this release a project with an image by digest waits once for `ratatoskr jobs allow P image sha256:DIGEST` (the
 row names it), and its first check runs every stage again: records from an image that did not run do not count. The
-image must be on the runner ([job packs](job-packs.md#the-image-of-a-stage)).
+image must be on the runner ([job packs](job-packs.md#the-image-of-a-stage)). `ratatoskr jobs allow P image any` allows
+every image of P ([jobs](jobs.md)).
 
 **Base images are artifacts too.** A Containerfile line `FROM REPO@sha256:DIGEST` makes that base an input of the
 image's build: it is copied from a machine that has it, or pulled where its digest is on P's `image` list (else the row

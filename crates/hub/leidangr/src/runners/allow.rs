@@ -1,8 +1,8 @@
 //! The allow-lists (docs/guide/jobs.md, "Allow-lists"): what the user lets a project's jobs pull or run, per project.
 //!
 //! - **Classes:** `image` (a registry digest a job may pull: an index digest, or a platform digest; an index entry
-//!   allows every platform it lists), `tool` (a pinned tool), `host` (a `host` stage: the job runs on the machine, not
-//!   in a container) and `net` (a host a networked job may reach, as `host:port` or `*.suffix:port`; or `NAME@HASH`,
+//!   allows every platform it lists; or `any`, every image of the project, still by digest), `tool` (a pinned tool),
+//!   `host` (a `host` stage: the job runs on the machine, not in a container) and `net` (a host a networked job may reach, as `host:port` or `*.suffix:port`; or `NAME@HASH`,
 //!   the full SHA-256 of a changed networked entry the user lets run) and `build-net` (its one value `mine`: every
 //!   `mine` runner may build the project's images from the tree with the network; placement spec, decision 2).
 //! - **Per project.** A project's list never applies to another's: the lookup is keyed by the project first.
@@ -101,7 +101,7 @@ impl Allow {
         if class == "image" && on && !forseti::image_entry_ok(value) {
             return Err(villa::Error::invalid(format!(
                 "{value:?} is not an image entry: an image entry is one digest, sha256:<64 hex> (an image's \
-                 platform digest, or its registry's index digest)"
+                 platform digest, or its registry's index digest), or `any` for every image of the project"
             )));
         }
         // a net entry is kept in normal form; an entry that is not readable is still removed as it was written
@@ -165,10 +165,31 @@ impl Allow {
             .collect()
     }
 
-    /// The warning that `jobs allow` prints for a `net` VALUE that is a suffix of fewer than three labels.
-    pub fn net_warning(value: &str) -> Option<String> {
-        suffix_warning(&parse_allow(value).ok()?)
+    /// The warning that `jobs allow` prints for a VALUE added to a CLASS list that opens more than one thing: a `net` suffix
+    /// of fewer than three labels, and the `image` entry `any`.
+    pub fn warning(class: &str, value: &str) -> Option<String> {
+        match class {
+            "net" => suffix_warning(&parse_allow(value).ok()?),
+            "image" if value == forseti::ANY_IMAGE => Some(
+                "warning: every image that this project's job pack names may now be pulled and run without a question, on \
+                 each branch and for each later change of the pack; `--rm` ends it"
+                    .into(),
+            ),
+            _ => None,
+        }
     }
+}
+
+/// The second way that the words of a wait name after the exact COMMAND, which adds the image VALUE: the entry that allows
+/// every image of the project. None: COMMAND adds something else.
+pub fn any_image_way(command: &str, value: &str) -> Option<String> {
+    let head = command
+        .strip_suffix(value)
+        .filter(|h| h.ends_with(" image "))?;
+    Some(format!(
+        "or `{head}{}` for every image of the project",
+        forseti::ANY_IMAGE
+    ))
 }
 
 /// The `net` entry that lets a changed networked entry NAME run: `NAME@HASH`, HASH the full SHA-256 in lower-case hex.
@@ -392,8 +413,8 @@ mod tests {
         assert_eq!(list, vec!["*.hf.co:443".to_string()]);
         let list = a.set(&p("drgnx"), "net", "*.HF.CO:443", false).unwrap();
         assert!(list.is_empty(), "{list:?}");
-        assert!(Allow::net_warning("*.HF.co.:443").is_some());
-        assert_eq!(Allow::net_warning("*.cdn.hf.co:443"), None);
+        assert!(Allow::warning("net", "*.HF.co.:443").is_some());
+        assert_eq!(Allow::warning("net", "*.cdn.hf.co:443"), None);
     }
 
     // [D] pure (W3 row try 3: the user's list kept old `NAME@HASH` entries): the user's approval of a newer hash of
