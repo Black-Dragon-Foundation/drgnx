@@ -388,6 +388,8 @@ mod window {
             use std::os::unix::ffi::OsStrExt;
 
             let rec = Recorder::start("mutter");
+            // the compositor keeps the buffer it replaced last, so the third frame always finds both buffers busy
+            rec.control(b2, r#"{"cmd":"mode","hold_buffers":1}"#);
             let display =
                 std::ffi::CString::new(rec.dir.path().join("wl").as_os_str().as_bytes()).unwrap();
             let mut shell =
@@ -428,22 +430,28 @@ mod window {
             let before = rec.toplevel_commits(b2).len();
             for n in 1..=3 {
                 let deadline = Instant::now() + BOUND;
-                // The compositor releases a replaced buffer after the commit that replaced it, and the log shows that
-                // commit before the release reaches the window. With every buffer held the window is starved: it
-                // posts FRAME_READY when the release comes, so that event, not a clock, says a buffer is free.
+                // With every buffer held the window is starved, and it also waits for the frame callback of its last
+                // commit: a release alone posts no FRAME_READY then, the callback does (the idle window may take one
+                // buffer more). The recorder's clock is the test's, so the test presents the frame.
                 let b = loop {
                     match shell.window_mut(id).unwrap().buffer(root, 200, 100) {
                         Ok((b, _)) => break b,
-                        Err(_) => loop {
-                            match shell.next_event().map(|r| r.event) {
-                                Some(ShellEvent::FrameReady) => break,
-                                Some(_) => {}
-                                None => {
-                                    assert!(Instant::now() < deadline, "no buffer was released");
-                                    stund::sleep_blocking(Duration::from_millis(5));
+                        Err(_) => {
+                            rec.control(b2, r#"{"cmd":"present","advance_ns":16666667}"#);
+                            loop {
+                                match shell.next_event().map(|r| r.event) {
+                                    Some(ShellEvent::FrameReady) => break,
+                                    Some(_) => {}
+                                    None => {
+                                        assert!(
+                                            Instant::now() < deadline,
+                                            "a starved window was never ready"
+                                        );
+                                        stund::sleep_blocking(Duration::from_millis(5));
+                                    }
                                 }
                             }
-                        },
+                        }
                     }
                 };
                 let win = shell.window_mut(id).unwrap();
