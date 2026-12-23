@@ -80,14 +80,55 @@ impl Placement {
     /// The image that the `start` of a job of SPEC names: the one of the job's key ([`JobSpec::image_digest`]) by its
     /// reference, and [`Placement::image`] when the key names none. A digest with no reference gives none: the runner
     /// refuses the start, and no other image stands in.
-    pub fn image_of(&self, _spec: &JobSpec) -> Option<&str> {
-        self.image.as_deref()
+    pub fn image_of(&self, spec: &JobSpec) -> Option<&str> {
+        match spec.image_digest() {
+            Some(d) => self.images.get(d).map(String::as_str),
+            None => self.image.as_deref(),
+        }
     }
 }
 
-/// Why JOB may not be placed for its project's allow-lists, with the command that allows it: the digest it pulls is on
-/// no `image` list of its project (an index entry allows the platforms it lists). A job that pulls nothing is allowed.
-pub(super) fn not_allowed(allow: &super::super::allow::Allow, job: &Job) -> Option<WaitReason> {
+/// The entry for the image that the job of SPEC, placed as PLACE says, needs and its project's `image` list lacks: the
+/// digest it pulls (an index entry allows the platforms it lists), or the one its own container runs in. The user's own
+/// `runners.image` needs no entry: the setting allows it.
+fn image_wait(
+    allow: &super::super::allow::Allow,
+    spec: &JobSpec,
+    place: &Placement,
+) -> Option<forseti::AllowNeed> {
+    let project = &spec.project;
+    let build = spec.derived.build.as_ref();
+    let (digest, index, says) = if let Some(pull) = build.and_then(|b| b.image.as_ref()) {
+        let digest = pull.digest.as_deref()?;
+        let says = format!("it pulls {digest} from {}", pull.repo);
+        (digest, pull.index.as_deref(), says)
+    } else {
+        let digest = spec.image_digest()?;
+        let image = place.image_of(spec).unwrap_or(digest);
+        if place.image.as_deref() == Some(image) {
+            return None;
+        }
+        let who = build.map_or_else(
+            || format!("the stage {}", spec.name),
+            |b| format!("the artifact {}", b.name),
+        );
+        (digest, None, format!("{who} runs in the image {image}"))
+    };
+    (!allow.image_allowed(project, digest, index)).then(|| {
+        let text = format!(
+            "{says}, which {project} does not allow: `ratatoskr jobs allow {project} image {digest}`"
+        );
+        need(allow, project, "image", digest, text)
+    })
+}
+
+/// Why JOB, placed as PLACE says, may not be placed for its project's allow-lists, with the command that allows each entry:
+/// its `host` command, the hosts it reaches, and the image it pulls or runs in.
+pub(super) fn not_allowed(
+    allow: &super::super::allow::Allow,
+    job: &Job,
+    place: &Placement,
+) -> Option<WaitReason> {
     // a `host` stage runs on the machine, not in a container: only where its project allows that stage
     // the allowed value is the stage's name and a hash of its command, so a change of the command (a branch's) is not
     // what the user allowed
@@ -104,18 +145,8 @@ pub(super) fn not_allowed(allow: &super::super::allow::Allow, job: &Job) -> Opti
             )]));
         }
     }
-    let net = net_wait(allow, &job.spec);
-    if !net.is_empty() {
-        return Some(WaitReason::NotAllowed(net));
-    }
-    let image = job.spec.derived.build.as_ref()?.image.as_ref()?;
-    let digest = image.digest.as_deref()?;
-    let project = &job.spec.project;
-    (!allow.image_allowed(project, digest, image.index.as_deref())).then(|| {
-        let text = format!(
-            "it pulls {digest} from {}, which {project} does not allow: `ratatoskr jobs allow {project} image {digest}`",
-            image.repo
-        );
-        WaitReason::NotAllowed(vec![need(allow, project, "image", digest, text)])
-    })
+    // all that lacks at once: one round for the user
+    let mut needs = net_wait(allow, &job.spec);
+    needs.extend(image_wait(allow, &job.spec, place));
+    (!needs.is_empty()).then_some(WaitReason::NotAllowed(needs))
 }

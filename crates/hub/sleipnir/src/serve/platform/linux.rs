@@ -532,6 +532,7 @@ impl Platform for LinuxPlatform {
         if let Some(why) = crate::linux::confined::refusal(b) {
             return Err(villa::Error::refused(why));
         }
+        image_here(b, Path::new("podman"), &meta.spec, &image, &self.name)?;
         // the job's own copy of the bundle's drgnx-key: each container relabels its mounts (`Z`); the container runs it,
         // so its write descriptor is kept out of the runner's other forks (hlaup)
         let own_copy = |name: &str| -> villa::Result<PathBuf> {
@@ -1308,13 +1309,28 @@ pub(in crate::serve) fn job_caps(guard_mib: u64, image: String, pins: Pins) -> C
 /// (`--pull=never`), and podman's own words would read as the job's failure. Only for an image that the job's key names: an
 /// image artifact is there by its commit.
 fn image_here(
-    _b: &saman::Blocking,
-    _podman: &Path,
-    _spec: &forseti::JobSpec,
-    _image: &str,
-    _runner: &str,
+    b: &saman::Blocking,
+    podman: &Path,
+    spec: &forseti::JobSpec,
+    image: &str,
+    runner: &str,
 ) -> villa::Result<()> {
-    Ok(())
+    if spec.image_digest().is_none() {
+        return Ok(());
+    }
+    let ask = ["image", "exists", image];
+    let out = run::limited(b, podman, &ask, &[], run::SYSTEMCTL_LIMIT)?;
+    match out.status.code() {
+        Some(0) => Ok(()),
+        Some(1) => Err(villa::Error::unavailable(format!(
+            "the image {image} is not on the runner {runner}, and a job pulls none: run `podman pull {image}` there as \
+             the runner's user, or make the toolchain an image artifact whose Containerfile begins with `FROM {image}`"
+        ))),
+        _ => Err(villa::Error::unavailable(format!(
+            "podman does not say whether the image {image} is on the runner {runner}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))),
+    }
 }
 
 /// Whether the attempt in DIR runs in a container of its own: its `job.json` names the container the job's helper

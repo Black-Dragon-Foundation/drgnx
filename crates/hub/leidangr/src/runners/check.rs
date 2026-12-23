@@ -266,18 +266,56 @@ struct Ctx<'a> {
     tags: &'a mut TagDigests,
     allow: Vec<String>,
     memo: BTreeMap<String, ArtifactUse>,
+    /// The reference of each digest toolchain resolved so far, by its digest ([`Planned::images`]).
+    images: BTreeMap<String, String>,
     stack: Vec<String>,
     /// The check's stages as [`expand`] made them: a stage's `scope-from` reads the selector of one of them.
     words: &'a [Word],
 }
 
+impl Ctx<'_> {
+    /// The toolchain that is the image REFERENCE of the digest DIGEST, with ENV.
+    fn by_digest(
+        &mut self,
+        reference: &str,
+        digest: &str,
+        env: Vec<(String, String)>,
+    ) -> villa::Result<Tc> {
+        let identity = forseti::toolchain_identity(digest)?;
+        self.images.insert(identity.clone(), reference.to_string());
+        Ok(Tc {
+            image: Some(reference.to_string()),
+            identity,
+            artifact: None,
+            env,
+        })
+    }
+}
+
+/// Whether the entry E runs in a container for which it names no image: it runs in the runners' own (`runners.image`). A
+/// `host` stage, an image build and an artifact with no steps (the runner downloads it) run in none.
+fn in_runners_image(e: &Entry, artifact: bool, canon: &Canon) -> bool {
+    let named = e.toolchain.is_some()
+        || (e.uses.iter()).any(|u| matches!(u.how.as_str(), "image" | "toolchain"));
+    let none =
+        e.host || (artifact && (e.kind.as_deref() == Some("image") || steps_of(canon).is_empty()));
+    !named && !none
+}
+
+/// The toolchain NAME, resolved. With no name: the runners' own image when the entry runs in it (OWN), so its key names the
+/// image that runs it; none when that image is not set, or is named by a tag, which says nothing of what runs.
 fn toolchain_of(
     b: &saman::Blocking,
     cx: &mut Ctx,
     name: Option<&str>,
+    own: bool,
 ) -> villa::Result<Option<Tc>> {
     let Some(name) = name else {
-        return Ok(None);
+        let image = cx.facts.image.filter(|_| own);
+        return match image.and_then(|i| Some((i, i.rsplit_once('@')?.1))) {
+            Some((image, digest)) => cx.by_digest(image, digest, vec![]).map(Some),
+            None => Ok(None),
+        };
     };
     let tc = cx
         .found
@@ -297,22 +335,12 @@ fn toolchain_of(
                 "--image {r}: name the image by digest, NAME@sha256:HEX"
             )));
         };
-        return Ok(Some(Tc {
-            image: Some(r.to_string()),
-            identity: forseti::toolchain_identity(&format!("sha256:{digest}"))?,
-            artifact: None,
-            env: tc.env.clone(),
-        }));
+        return cx.by_digest(r, digest, tc.env.clone()).map(Some);
     }
     Ok(Some(match &tc.image {
         ImageSrc::Ref(r) => {
             let digest = r.rsplit_once('@').map_or(r.as_str(), |(_, d)| d);
-            Tc {
-                image: Some(r.clone()),
-                identity: forseti::toolchain_identity(digest)?,
-                artifact: None,
-                env: tc.env.clone(),
-            }
+            cx.by_digest(r, digest, tc.env.clone())?
         }
         ImageSrc::Artifact(a) => {
             let used = artifact(b, cx, a, "image", &None)?;
@@ -356,14 +384,23 @@ fn artifact(
         .clone();
     let canon = pack.resolve(name)?;
     cx.stack.push(name.to_string());
-    let tc = toolchain_of(b, cx, e.toolchain.as_deref())?;
+    let own = in_runners_image(&e, true, &canon);
+    let tc = toolchain_of(b, cx, e.toolchain.as_deref(), own)?;
     let mut uses = vec![];
     for u in &e.uses {
         uses.push(artifact(b, cx, &u.artifact, &u.how, &u.at)?);
     }
     cx.stack.pop();
     let kind = e.kind.clone().unwrap_or_else(|| "command".into());
-    let identity = tc.as_ref().map(|t| t.identity.clone()).unwrap_or_default();
+    // `image …`, also for an image named by a tag: a hub up to 0.1.0 built such an artifact in another image under the plain
+    // identity, so none of those answers
+    let identity = match &tc {
+        Some(t) if t.image.is_some() => format!("image {}", t.identity),
+        Some(t) => t.identity.clone(),
+        None => (cx.facts.image.filter(|_| own))
+            .map(|i| format!("image {i}"))
+            .unwrap_or_default(),
+    };
     let (key, build) = if kind == "image" {
         let dir = str_of(&canon, "dir").unwrap_or_else(|| ".".into());
         let entry = ImageEntry {
@@ -666,7 +703,10 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         entry: canon,
     } = found.pack.resolved(&w.stage)?;
     no_mem_line(&canon, &w.stage)?;
-    let tc = toolchain_of(b2, cx, e.toolchain.as_deref())?;
+    let own = in_runners_image(&e, false, &canon);
+    let tc = toolchain_of(b2, cx, e.toolchain.as_deref(), own)?;
+    // it runs in an image that a tag names: which one ran is not known, so it records nothing and joins nothing
+    let by_tag = cx.facts.image.filter(|_| own && tc.is_none());
     let mut artifacts: Vec<ArtifactUse> = tc.iter().filter_map(|t| t.artifact.clone()).collect();
     for u in &e.uses {
         artifacts.push(artifact(b2, cx, &u.artifact, &u.how, &u.at)?);
@@ -677,7 +717,14 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     // the selection: `STAGE=a,b` goes through the stage's dialect, as the one `{rows}` item
     // the build scope: the packages the filter names, or none (the workspace)
     let scope = super::scope::of(&canon, cx.words, cx.req.role);
-    let note = super::scope::note(&canon, cx.words, cx.req.role);
+    let no_record = by_tag.map(|i| {
+        format!(
+            "it names no toolchain and runs in `runners.image` ({i}), a tag: no pass is recorded; set the image by digest, NAME@sha256:HEX"
+        )
+    });
+    let note = [super::scope::note(&canon, cx.words, cx.req.role), no_record];
+    let note =
+        Some(note.into_iter().flatten().collect::<Vec<_>>().join("; ")).filter(|n| !n.is_empty());
     let mut argv = super::scope::expand(
         strs(&canon, "run"),
         scope.as_deref(),
@@ -786,7 +833,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         output: super::jobpack::output_cfg(&canon, unit_keys.as_ref())?.map(Box::new),
     };
     // a timing run measures and a fresh one rebuilds: neither joins a job in flight nor reuses a pass
-    let ident = if timing || cx.req.fresh {
+    let ident = if timing || cx.req.fresh || by_tag.is_some() {
         String::new()
     } else {
         stage_id.join_key(cx.facts.tree_key)
@@ -906,7 +953,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         stage_id,
         tree_key: cx.facts.tree_key.to_string(),
         // a timing run measures, so it never skips
-        units: if timing {
+        units: if timing || by_tag.is_some() {
             None
         } else {
             super::unitcache::UnitCache::of(
@@ -937,8 +984,9 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         needs: e.needs.clone(),
         inputs: e.inputs.clone(),
         argv,
-        image: tc.and_then(|t| t.image),
-        images: BTreeMap::new(),
+        // the toolchain's: a stage in the runners' own image names none
+        image: tc.filter(|_| !own).and_then(|t| t.image),
+        images: cx.images.clone(),
         host: e.host,
         job,
         note,
@@ -965,6 +1013,7 @@ pub fn graph(
         tags,
         allow,
         memo: BTreeMap::new(),
+        images: BTreeMap::new(),
         stack: vec![],
         words: &words,
     };

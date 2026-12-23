@@ -460,7 +460,13 @@ impl JobSpec {
     /// None: the job names no toolchain, its image is an image artifact (run by its image ID and label), or no container
     /// of its own runs it (a `host` stage, an image build).
     pub fn image_digest(&self) -> Option<&str> {
-        None
+        let d = &self.derived;
+        let no_container = d.host || d.build.as_ref().is_some_and(|b| b.kind == "image");
+        let by_id = self
+            .artifacts
+            .iter()
+            .any(|u| u.kind == "image" && matches!(u.use_.as_str(), "image" | "toolchain"));
+        d.toolchain.as_deref().filter(|_| !no_container && !by_id)
     }
 }
 

@@ -90,6 +90,13 @@ async fn setting(f: &Front, cwd: &Path, name: &str) -> Option<serde_json::Value>
         .map(|(v, _)| v)
 }
 
+/// The runners' own image for the project of CWD (`runners.image`): a check, `jobs green` and the start key by the same.
+async fn runners_image(f: &Front, cwd: &Path) -> Option<String> {
+    setting(f, cwd, "runners.image")
+        .await
+        .and_then(|v| v.as_str().map(String::from))
+}
+
 /// The commit a gate's pack is read at: where the worktree's history meets the remote's default branch, else the
 /// frozen commit itself.
 fn base_commit(b: &saman::Blocking, top: &Path, commit: &str) -> String {
@@ -297,6 +304,7 @@ async fn ask_tree(
     let who = inner.who(&probe).await;
     let project = who.0.0.clone();
     let store = inner.root.with_file_name("runner-store");
+    let own_image = runners_image(f, &cwd).await;
     // the same overlay a check reads (`runners.jobs-overlay`): green keys what the checks keyed
     let overlay_dir = setting(f, &cwd, "runners.jobs-overlay")
         .await
@@ -403,7 +411,7 @@ async fn ask_tree(
                     now,
                     overlay: &frozen.pack_overlay,
                     env_stamp: &env,
-                    image: None,
+                    image: own_image.as_deref(),
                     project: project.as_str(),
                     arch: &|declared, host| {
                         leidangr::runners::queue::Queue::target_arch_with(declared, host, &fleet)
@@ -549,6 +557,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     };
     let who = inner.who(&probe).await;
     let project = who.0.0.clone();
+    let own_image = runners_image(f, &cwd).await;
     let visibility = setting(f, &cwd, "runners.project-visibility")
         .await
         .and_then(|v| v.as_str().map(crate::runners::sync::Visibility::parse))
@@ -680,7 +689,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
                 now: crate::clock::wall_secs() as u64,
                 overlay: &frozen.pack_overlay,
                 env_stamp: &env,
-                image: None,
+                image: own_image.as_deref(),
                 project: project.as_str(),
                 arch: &|declared, host| {
                     leidangr::runners::queue::Queue::target_arch_with(declared, host, &fleet)
@@ -913,6 +922,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         place.pack_overlay = jobpack::overlay_entry(&found, &pl.stage);
         place.needs = needs;
         place.pack = Some(job.clone());
+        place.images = pl.images.clone();
         place.writes.extend(job.writes.iter().cloned());
         // the plan's architecture is a constraint: placement takes a machine of it and no other
         place.arch = Some(job.stage_id.arch.clone()).filter(|a| !a.is_empty());

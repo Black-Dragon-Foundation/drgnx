@@ -540,14 +540,15 @@ fn command_of(spec: &JobSpec) -> Vec<String> {
     }
 }
 
-/// The image of SPEC's job as its project file names it: the image artifact it runs in, else its toolchain's digest.
+/// The image that SPEC's job runs in, for a person: the image artifact, else the digest of its key (`Ctx::start` starts it
+/// in no other), else the runners' own.
 fn image_name(spec: &JobSpec) -> &str {
     spec.artifacts
         .iter()
         .find(|u| u.kind == "image" && matches!(u.use_.as_str(), "image" | "toolchain"))
         .map(|u| u.name.as_str())
         .or(spec.derived.toolchain.as_deref())
-        .unwrap_or("job")
+        .unwrap_or("the runners' own, runners.image")
 }
 
 /// A `host` stage's command: expanded with the host's own folders (the source, the output folders and caches the
