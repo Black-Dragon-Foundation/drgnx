@@ -939,7 +939,8 @@ pub struct Power {
 }
 
 /// The power supplies under SYS_ROOT (`/sys`): whether one is a battery, and whether the machine is on mains power
-/// (true with no supply at all, as a desktop is).
+/// (true with no supply at all, as a desktop is). A supply whose `scope` is `Device` powers a device, not the machine (a
+/// wireless mouse's battery): it counts as neither.
 pub fn power_at(b: &saman::Blocking, sys_root: &std::path::Path) -> Power {
     let mut p = Power {
         battery: false,
@@ -959,6 +960,9 @@ pub fn power_at(b: &saman::Blocking, sys_root: &std::path::Path) -> Power {
             )
             .map(|s| s.trim().to_string())
         };
+        if read("scope").is_ok_and(|s| s == "Device") {
+            continue;
+        }
         match read("type").as_deref() {
             Ok("Battery") => p.battery = true,
             Ok("Mains") | Ok("USB") => mains_online |= read("online").is_ok_and(|s| s == "1"),
@@ -1715,8 +1719,6 @@ mod tests {
 
     // [D] pure (a fixture /dev and /sys): `kvm` for /dev/kvm, `gpu` for a render node of a real driver or NVIDIA's
     // control device with a card; a vgem or vkms node, NVIDIA's control device alone, or nothing gives none
-    /// [D] (perf-exclusive.sh) A user slice without the cpuset controller refuses an island with the reason and the
-    /// fix; one with it is fine.
     /// The power that supplies give, each a name and its files in a stand-in `/sys`.
     fn power_of(b: &saman::Blocking, supplies: &[(&str, &[(&str, &str)])]) -> Power {
         let sys = tempfile::tempdir().unwrap();
@@ -1784,6 +1786,8 @@ mod tests {
         .unwrap();
     }
 
+    /// [D] (perf-exclusive.sh) A user slice without the cpuset controller refuses an island with the reason and the
+    /// fix; one with it is fine.
     #[test]
     fn an_island_without_cpuset_is_refused() {
         saman::entry(|b| {

@@ -85,7 +85,8 @@ There is no reduced mode. A `user_u` runner that passed once (its login remapped
 too: the attempt ends `infra: setup` with the same reason. Linger is a fact, not a refusal: without it, jobs end when the link drops, and the runner
 list says so. The facts: architecture, OS (`ID VERSION_ID`), cores, memory, disk free, podman's version, linger, the
 Landlock ABI, a graphical session, a battery, whether `memory.swap.max` can be set, and whether systemd writes
-cpusets.
+cpusets. The battery is the machine's own: a supply whose `scope` is `Device` (a wireless mouse) counts neither as a
+battery nor as mains power.
 
 **cpusets.** A user manager started before `cpuset` was delegated accepts `AllowedCPUs=` and never writes the
 slice's `cpuset.cpus`, while `user@.service`'s `cgroup.subtree_control` still lists `cpuset`. So the probe judges by
