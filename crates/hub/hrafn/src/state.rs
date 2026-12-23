@@ -1,8 +1,8 @@
 //! Tier 1's state, one owner: the code store. Its one writer is the store's (`snapshot.rs`; the SQL is
-//! `snapshot/tier1.rs`): [`mark_dirty`], [`mark_due`], [`catch_up`], [`skip_key`], [`revive_keys`] and [`apply`] send it
-//! `Change`s, and everything else here is the types and the queries over the store.
+//! `snapshot/tier1.rs`): [`mark_dirty`], [`mark_due`], [`skip_key`], [`revive_keys`] and [`apply`] send it `Change`s, and
+//! everything else here is the types and the queries over the store.
 //!
-//! - **The dirty set** is the `dirty` table: a path the watcher saw change (or the catch-up at open found changed), its
+//! - **The dirty set** is the `dirty` table: a path the watcher saw change, its
 //!   [`Cause`], when (`at`, milliseconds) and an edit stamp (`seq`). A pass that writes the path's rows removes its row in
 //!   the same transaction; a pass that fails leaves it.
 //! - **The pass** is [`IndexState`], one meta row (`tier1_state`): `Idle`, `Due{cause, at}` (a git change or an
@@ -14,7 +14,8 @@
 //!   `Due`) has an edit stamp from one count that only grows, [`ticket`] reads the count before the listing, and the pass
 //!   takes away the marks up to it (`Pass::served`). No clock decides the order.
 //! - **The restart story:** `Idle` and `Due` stay; `Building` is due at once (the pass resumes); `Failed` is due at its
-//!   `retry_at`. The catch-up at open ([`catch_up`]) marks what changed while the hub was down; a second marks nothing.
+//!   `retry_at`. An open makes a pass over everything due ([`Cause::Startup`]): it finds what changed while the hub was
+//!   down.
 //! - **Fresh** is a query too: the files an edit's pass wrote (`file.edit_at`, within [`FRESH_WINDOW`]) whose keys a
 //!   cache still lacks ([`fresh_of`]). Each cache answers for itself, so one fingerprint filled leaves the others' fresh.
 //! - **A key's failures** are `key_state`: a key a source refused alone ([`SkipReason`]) is not missing again until its
@@ -58,7 +59,7 @@ pub enum Cause {
     Rule,
     /// A new chunker, parse or grammar: the rows are written again.
     Parse,
-    /// The catch-up at open, or a first build.
+    /// The project opened or its watch began, or a first build.
     Startup,
 }
 
@@ -355,12 +356,12 @@ pub async fn dirty(store: &CodeStore) -> Result<Vec<DirtyRow>, StoreError> {
 }
 
 /// Whether tier 1 has work that no missing key shows: the base was never built or is built again (a pass writes the
-/// chunker's version when it is through), or a file waits for its pass.
+/// chunker's version when it is through), a pass over everything waits, runs or failed, or a file waits for its pass.
 pub async fn tier1_waits(store: &CodeStore) -> Result<bool, StoreError> {
     Ok(store
         .handle()
         .read(|c| {
-            if urdr::meta(c, META_CHUNKER)?.is_none() {
+            if urdr::meta(c, META_CHUNKER)?.is_none() || read_state(c)? != IndexState::Idle {
                 return Ok(true);
             }
             Ok(c.query_row("select exists (select 1 from dirty)", [], |r| r.get(0))?)
@@ -443,23 +444,6 @@ pub async fn due_in(
             })
         })
         .await?)
-}
-
-/// The catch-up at open: every path where LISTED and the base's rows differ (new, changed or gone) is marked dirty for
-/// [`Cause::Startup`] at AT. A path dirty already keeps its row, so a second catch-up changes nothing. How many it marked.
-pub async fn catch_up(store: &CodeStore, listed: &[Listed], at: i64) -> Result<u32, StoreError> {
-    let listed = listed
-        .iter()
-        .map(|l| (l.path.clone(), l.blob.clone()))
-        .collect();
-    let outcomes = store
-        .apply(vec![Change::CatchUp { listed, at }])
-        .await?
-        .outcomes()?;
-    Ok(match outcomes.first() {
-        Some(Outcome::Marked(n)) => *n,
-        _ => 0,
-    })
 }
 
 /// The files an edit wrote since SINCE (milliseconds), newest first, whose keys CACHE lacks: the base's that an edit's

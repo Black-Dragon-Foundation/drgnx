@@ -76,7 +76,7 @@ pub use store::{
     SymbolIn, chunk_key, path_key, path_text,
 };
 pub use tokens::TokenCount;
-pub use tree::{SeedWhy, StaleWhy, TreeId, TreeRow, TreeStage, TreeState, UnwatchedWhy, View};
+pub use tree::{SeedWhy, TreeId, TreeRow, TreeStage, View};
 pub use vector_pack::{
     ExportScope, PACK_FORMAT, PackHeader, PackReader, export_keys, read_pack, write_pack,
     write_pack_with_history,

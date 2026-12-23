@@ -17,9 +17,9 @@
 //! The record is memory only. After a restart each tree has a doubt (`Opened`), so nothing is current before a listing.
 //! [`Track::apply`] is the one writer of a record; only [`Tracks`] calls it, in one short lock that no wait is under.
 
-use super::events::{self, EVENT_CAP};
+use super::events;
 use hrafn::{MAIN_TREE, SeedWhy, TreeStage, WatchEvent};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
 
 /// Why a tree's rows may be behind its checkout: events can have been missed.
@@ -215,8 +215,8 @@ struct Track {
     seen: u64,
     /// The last step whose write is in the store.
     taken: u64,
-    /// The steps whose job has not ended well.
-    owed: BTreeSet<u64>,
+    /// The steps whose job has not ended well, each with the step that was written before it.
+    owed: BTreeMap<u64, u64>,
 }
 
 impl Track {
@@ -234,7 +234,7 @@ impl Track {
             },
             seen: 0,
             taken: 0,
-            owed: BTreeSet::new(),
+            owed: BTreeMap::new(),
         }
     }
 
@@ -244,14 +244,90 @@ impl Track {
         }
     }
 
-    /// The last event that is in the rows, by the steps and their jobs alone.
+    /// The last number whose event is in the rows, by the steps and their jobs alone.
     fn written(&self) -> u64 {
-        self.owed.first().map_or(self.taken, |owed| owed - 1)
+        self.owed
+            .first_key_value()
+            .map_or(self.taken, |(_, before)| *before)
     }
 
     /// The one writer of a record.
-    fn apply(&mut self, _ev: Event) {
-        // not written yet
+    fn apply(&mut self, ev: Event) {
+        match ev {
+            Event::Told { at } => self.seen = at,
+            Event::Took { at } => self.taken = self.taken.max(at),
+            Event::Owes { at } => {
+                self.owed.insert(at, self.taken);
+            }
+            Event::Paid { at } => {
+                self.owed.remove(&at);
+            }
+            Event::Listed { at } => {
+                let listed = self.listed().max(at);
+                self.owed.retain(|step, _| *step > listed);
+                self.cover = match self.cover {
+                    Cover::Unknown { why, since, .. } if since > listed => {
+                        Cover::Unknown { why, since, listed }
+                    }
+                    _ => Cover::Listed { listed },
+                };
+            }
+            Event::Joins => {
+                if let Watch::Off { why, .. } = self.watch {
+                    self.watch = Watch::Joining {
+                        lost: why == UnwatchedWhy::Lost,
+                    };
+                }
+            }
+            // a loss that came before this answer took the watch away: the tree is off, and stays it
+            Event::Joined { at } => {
+                if matches!(self.watch, Watch::Joining { .. }) {
+                    self.watch = Watch::On;
+                    self.doubt(Doubt::Joined, at);
+                }
+            }
+            Event::Refused => self.unjoin(false),
+            Event::JoinCut => self.unjoin(true),
+            Event::Evicted => {
+                self.watch = Watch::Off {
+                    why: UnwatchedWhy::Evicted,
+                    again: false,
+                };
+            }
+            Event::Lost { at } => {
+                self.watch = Watch::Off {
+                    why: UnwatchedWhy::Lost,
+                    again: true,
+                };
+                self.doubt(Doubt::Lost, at);
+            }
+            Event::Doubt { why, at } => self.doubt(why, at),
+        }
+    }
+
+    /// The join ended with no watch. AGAIN: the next use asks once more.
+    fn unjoin(&mut self, again: bool) {
+        if let Watch::Joining { lost } = self.watch {
+            let why = if lost {
+                UnwatchedWhy::Lost
+            } else {
+                UnwatchedWhy::NotWatched
+            };
+            self.watch = Watch::Off { why, again };
+        }
+    }
+
+    /// Events can have been missed up to AT. A query with no proof hides no earlier reason: that one says more.
+    fn doubt(&mut self, why: Doubt, at: u64) {
+        let why = match self.cover {
+            Cover::Unknown { why: was, .. } if why == Doubt::NoProof => was,
+            _ => why,
+        };
+        self.cover = Cover::Unknown {
+            why,
+            since: at,
+            listed: self.listed(),
+        };
     }
 
     fn need(&self) -> Need {
@@ -577,6 +653,7 @@ impl Drop for Join<'_> {
 #[cfg(test)]
 mod tests {
     //! test-pattern: pure (memory only): the record against a model of the disk, the queue and the rows.
+    use super::events::EVENT_CAP;
     use super::*;
     use proptest::prelude::*;
 

@@ -1,6 +1,7 @@
 //! The project's queue of the watcher's events: bounded, so a burst (a build in a worktree) cannot grow it without limit.
 //! And what one step took from it ([`Taken`]), which the step writes to the store or gives back.
 
+use super::track::Batch;
 use hrafn::WatchEvent;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -42,9 +43,27 @@ pub(super) struct Taken {
     pub overflow: bool,
     /// The trees the watcher lost.
     pub lost: BTreeSet<String>,
+    /// The trees whose rules moved (the main checkout too).
+    pub rules: BTreeSet<String>,
+    /// The main checkout joined the watch: what happened before is in no event, so a pass is due.
+    pub joined: bool,
 }
 
 impl Taken {
+    /// What a step took from the queue, behind what is here already.
+    pub fn take(&mut self, batch: Batch) {
+        batch.lost.into_iter().for_each(|key| self.lose(key));
+        self.rules.extend(batch.rules);
+        self.joined |= batch.joined;
+        batch.events.into_iter().for_each(|ev| self.add(ev));
+        self.bound();
+    }
+
+    /// Whether nothing waits for the store.
+    pub fn is_empty(&self) -> bool {
+        *self == Taken::default()
+    }
+
     /// EV, of the queue.
     pub fn add(&mut self, ev: WatchEvent) {
         match ev {
@@ -57,7 +76,8 @@ impl Taken {
                 self.gits.insert(tree);
             }
             WatchEvent::Overflow => self.overflow = true,
-            // the lock is read at need, by the due query's caller
+            // the lock is read at need, by the due query's caller; the lost trees and the moved rules come beside the queue
+            // ([`Batch`])
             WatchEvent::Lock { .. }
             | WatchEvent::Ref { .. }
             | WatchEvent::Rules { .. }
@@ -127,19 +147,26 @@ mod tests {
         assert_eq!(q, [WatchEvent::Overflow], "it stays one");
     }
 
-    /// What failed steps keep does not grow past the queue's cap: it is an overflow then, and the lost trees stay named.
+    /// What failed steps keep does not grow past the queue's cap: it is an overflow then, and the lost trees and the trees
+    /// with new rules stay named.
     #[test]
     fn what_failed_steps_keep_is_bounded() {
         let mut t = Taken::default();
-        t.lose("w1".into());
-        for n in 0..EVENT_CAP {
-            t.add(file(n));
-        }
-        t.bound();
+        assert!(t.is_empty());
+        t.take(Batch {
+            events: (0..EVENT_CAP).map(file).collect(),
+            lost: ["w1".to_string()].into(),
+            rules: ["w2".to_string()].into(),
+            joined: true,
+            at: 1,
+        });
         assert_eq!((t.saves.len(), t.overflow), (EVENT_CAP, false));
-        t.add(file(EVENT_CAP));
-        t.bound();
+        t.take(Batch {
+            events: vec![file(EVENT_CAP)],
+            ..Batch::default()
+        });
         assert_eq!((t.saves.len(), t.overflow), (0, true));
-        assert!(t.lost.contains("w1"));
+        assert!(t.lost.contains("w1") && t.rules.contains("w2") && t.joined);
+        assert!(!t.is_empty());
     }
 }

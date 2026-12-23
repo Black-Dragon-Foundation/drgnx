@@ -469,61 +469,18 @@ impl Inner {
     /// waiting (a refresh, `index now` read before its wake), so one that finds nothing to do leaves tier 2 where it
     /// is, idle, and ends an `index now` when the index is complete, rather than taking it back to its gates.
     ///
-    /// A watched project's saves are its own to settle here (Hrafn Task 35): the watcher's events are taken as they
-    /// arrive, and a save that has settled (its quiet period run, [`Inner::quiet_in`]) is refreshed at once (its keys
-    /// are the dirty set), with no tick from outside.
+    /// The watcher's events are tier 1's alone, whose driver takes them: its pass wakes this when it left keys missing.
     pub(super) async fn until_missing(self: &Arc<Self>, due: Option<stund::Instant>) {
-        let mut arrivals = self.arrived.subscribe();
         loop {
-            // read twice: here only to choose how long to wait, after the wait for whether to take events (a watcher
-            // set while this waited has events a wake's round must take)
-            let watching = saman::lock(&self.events).is_some();
-            if due.is_some_and(|at| at <= clock::now()) {
-                return;
-            }
-            // the watcher's event wakes it; by time alone only the quiet period a taken event still has to run, and DUE
-            let quiet = if watching {
-                let quiet = self.quiet_in().await.ok().flatten();
-                quiet.map(|d| clock::now() + d)
-            } else {
-                None
-            };
-            let timer = [due, quiet].into_iter().flatten().min();
-            let woken = tokio::select! {
-                () = self.wake.notified() => true,
+            tokio::select! {
+                () = self.wake.notified() => {}
                 () = async {
-                    match timer {
-                        // timer: deadline — the due time of the next pass and the quiet period of a taken event; no event says a burst is over
+                    match due {
+                        // timer: deadline — a source in its backoff is asked again; it sends no event when it is back
                         Some(at) => clock::sleep_until(at).await,
                         None => std::future::pending().await,
                     }
-                } => false,
-                () = async {
-                    if !watching || arrivals.changed().await.is_err() {
-                        std::future::pending::<()>().await;
-                    }
-                } => false,
-            };
-            let watched = saman::lock(&self.events).is_some();
-            if watched {
-                match self.take_events(&SETTLE).await {
-                    Ok(Some(due)) => match self.refresh_locked(Some(due_cause(&due)), None).await {
-                        Ok(_) if self.has_fresh().await => return,
-                        Ok(_) => {}
-                        Err(e) => tracing::warn!(
-                            "search: tier 1 after a save in {}: {e}",
-                            self.root.display()
-                        ),
-                    },
-                    Ok(None) => {}
-                    Err(e) => tracing::warn!(
-                        "search: the watcher's events of {}: {e}",
-                        self.root.display()
-                    ),
-                }
-            }
-            if !woken {
-                continue;
+                } => return,
             }
             let asked = self.now_asked();
             match self.look().await {

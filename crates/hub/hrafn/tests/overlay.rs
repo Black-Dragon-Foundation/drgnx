@@ -8,7 +8,7 @@
 
 use hrafn::overlay::{self, Cx};
 use hrafn::{
-    CodeStore, Config, DoorKind, GitCli, GixDoor, Listed, TreeGit, TreeId, TreeState, list, refresh,
+    CodeStore, Config, DoorKind, GitCli, GixDoor, Listed, TreeGit, TreeId, TreeStage, list, refresh,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -276,7 +276,7 @@ impl Fixture {
         self.content_complete().await
     }
 
-    async fn state(&self) -> TreeState {
+    async fn stage(&self) -> TreeStage {
         let t = self.tree;
         self.store
             .trees()
@@ -285,7 +285,7 @@ impl Fixture {
             .into_iter()
             .find(|r| r.id == t)
             .unwrap()
-            .state
+            .stage
     }
 }
 
@@ -557,7 +557,7 @@ fn clean_again_without_head_move() {
             git_out(b, &f.t, &["checkout", "--", "b.txt"]);
             overlay::rediff(&f.cx(Arc::new(GitCli))).await.unwrap();
             assert!(f.rows().await.is_empty(), "{:?}", f.rows().await);
-            assert_eq!(f.state().await, TreeState::Live);
+            assert_eq!(f.stage().await, TreeStage::Seeded);
         })
     })
     .unwrap();
@@ -674,9 +674,9 @@ fn crash_mid_seed_reseeds() {
                 repo,
                 allow,
             };
-            assert_eq!(f.state().await, TreeState::Seeding(hrafn::SeedWhy::New));
+            assert_eq!(f.stage().await, TreeStage::Seeding(hrafn::SeedWhy::New));
             overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
-            assert_eq!(f.state().await, TreeState::Live);
+            assert_eq!(f.stage().await, TreeStage::Seeded);
             f.at_invariant().await.unwrap();
         })
     })
@@ -1226,8 +1226,8 @@ fn a_base_that_never_rests_ends_the_seed_at_its_bound_with_a_reason() {
                 overlay::BASE_ROUNDS
             );
             let rows = f.store.trees().await.unwrap();
-            let state = rows.iter().find(|r| r.id == f.tree).unwrap().state;
-            assert_eq!(state, TreeState::Seeding(hrafn::SeedWhy::BaseMoved));
+            let stage = rows.iter().find(|r| r.id == f.tree).unwrap().stage;
+            assert_eq!(stage, TreeStage::Seeding(hrafn::SeedWhy::BaseMoved));
         })
     })
     .unwrap();
@@ -1273,12 +1273,12 @@ fn a_tree_registered_before_the_base_has_its_rows_ends_its_seed_at_the_invariant
             let f = Fixture::new_early(b, FILES, Config::default(), ALLOW_ALL).await;
             write_async(&f.t, &[("b.txt", "beta-t\n")]).await;
             remove(b, &f.t, "d.txt");
-            assert_eq!(f.state().await, TreeState::Seeding(hrafn::SeedWhy::New));
+            assert_eq!(f.stage().await, TreeStage::Seeding(hrafn::SeedWhy::New));
             let rows = f.rows().await;
             assert_eq!(rows.len(), 4, "a tombstone for each base file: {rows:?}");
             assert!(rows.values().all(Option::is_none), "{rows:?}");
             overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
-            assert_eq!(f.state().await, TreeState::Live);
+            assert_eq!(f.stage().await, TreeStage::Seeded);
             f.at_invariant().await.unwrap();
             let rows = f.rows().await;
             assert!(rows["b.txt"].is_some(), "the tree's own b.txt: {rows:?}");

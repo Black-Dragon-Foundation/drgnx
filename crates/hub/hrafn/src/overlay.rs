@@ -21,7 +21,7 @@
 //! - **Fail safe.** A blob the door marks uncertain (a conversion attribute in a touched tree) always gets its row.
 //! - **Writes** are one batch of the one writer (`snapshot.rs`) per seed, re-diff or re-check, so the view moves from
 //!   one published snapshot to the next with nothing between; content is chunked only for pairs not stored yet. A seed
-//!   marks the tree `seeding` first and `live` in the same batch as its rows, with `head`, `seeded_from` and `branch`;
+//!   marks the tree `seeding` first and `seeded` in the same batch as its rows, with `head`, `seeded_from` and `branch`;
 //!   a seed cut short leaves it `seeding`, and the next seed starts over, keeping the rows (every one is a candidate
 //!   again). Every step is idempotent: an equal blob writes nothing.
 //!
@@ -34,7 +34,7 @@ use crate::index::{Built, META_BUILT_FROM, build_fitted, known_blobs, row_of};
 use crate::rules::{Admit, Allow, RuleSet, Rules, builtin_rules};
 use crate::snapshot::{Applied, Change, Content, content_ids};
 use crate::store::{CodeStore, FileRow, StoreError};
-use crate::tree::{SeedWhy, TreeId, TreeState, View};
+use crate::tree::{SeedWhy, TreeId, TreeStage, View};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::os::fd::AsFd;
 use std::path::Path;
@@ -78,35 +78,31 @@ pub struct Seed {
     pub chunked: u32,
 }
 
-/// Seed T against the base: mark it `seeding` (asked again, unless it was never seeded), write its rows, then mark it
-/// `live`.
+/// Seed T against the base: mark it `seeding` (asked again, unless it is that already), write its rows, then mark it
+/// `seeded`.
 pub async fn seed(cx: &Cx<'_>) -> Result<Seed, StoreError> {
     let t = cx.tree;
-    let state = cx
+    let stage = cx
         .store
         .trees()
         .await?
         .into_iter()
         .find(|r| r.id == t)
-        .map(|r| r.state);
-    if !matches!(state, Some(TreeState::Seeding(_))) {
-        cx.store
-            .tree_mark(t, TreeState::Seeding(SeedWhy::Again))
-            .await?;
+        .map(|r| r.stage);
+    if stage == Some(TreeStage::Seeded) {
+        cx.store.tree_seeding(t, SeedWhy::Again).await?;
     }
     match diff(cx, None).await? {
         Some(done) => Ok(done),
         None => {
             // the tree stays `seeding`, now with the reason: its answers say so until the next seed ends
-            cx.store
-                .tree_mark(t, TreeState::Seeding(SeedWhy::BaseMoved))
-                .await?;
+            cx.store.tree_seeding(t, SeedWhy::BaseMoved).await?;
             Err(gave_up())
         }
     }
 }
 
-/// Re-diff T after a git event, a lost event or a restart: the seed's candidates, without leaving `live` meanwhile. A
+/// Re-diff T after a git event, a lost event or a restart: the seed's candidates, and the tree stays `seeded` meanwhile. A
 /// tree never seeded is seeded.
 pub async fn rediff(cx: &Cx<'_>) -> Result<Seed, StoreError> {
     let t = cx.tree;
@@ -127,7 +123,7 @@ pub async fn rediff(cx: &Cx<'_>) -> Result<Seed, StoreError> {
     diff(cx, None).await?.ok_or_else(gave_up)
 }
 
-/// Re-check PATHS of T (feed and watcher hints): each is read and compared with the base. The tree's state is left as
+/// Re-check PATHS of T (feed and watcher hints): each is read and compared with the base. The tree's stage is left as
 /// it is.
 pub async fn recheck(cx: &Cx<'_>, paths: &[String]) -> Result<Seed, StoreError> {
     diff(cx, Some(paths)).await?.ok_or_else(gave_up)
@@ -473,7 +469,7 @@ async fn write(
         facts,
         base,
     } = settled;
-    // the whole diff is one batch of the one writer, published at once with the tree's `live` (a seed or re-diff)
+    // the whole diff is one batch of the one writer, published at once with the tree's `seeded` (a seed or re-diff)
     let keys: Vec<(String, String)> = want
         .iter()
         .filter_map(|(p, w)| match w {

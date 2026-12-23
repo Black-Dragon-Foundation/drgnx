@@ -31,9 +31,9 @@ use crate::reads::Shared;
 use crate::schema::encode_symbol;
 use crate::state::{Cause, IndexState, Pass, SkipReason};
 use crate::store::{ChunkIn, CodeStore, FileRow, KeyKind, RefIn, StoreError, SymbolIn, path_key};
-use crate::tree::{StaleWhy, TreeId, TreeState, View};
+use crate::tree::{SeedWhy, TreeId, TreeStage, View};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 pub use crate::published::{Entry, Fold, Snapshot, Stat};
@@ -86,9 +86,9 @@ pub enum Change {
         git_dir: String,
         door: DoorKind,
     },
-    /// The tree's state, with its reason.
-    TreeMark { tree: TreeId, state: TreeState },
-    /// A seed or re-diff ended: the tree is live, at HEAD (on BRANCH) with its index at INDEX_STAT (the view stamp, read
+    /// The tree's rows are being made from the start, for WHY.
+    TreeSeeding { tree: TreeId, why: SeedWhy },
+    /// A seed or re-diff ended: the tree is seeded, at HEAD (on BRANCH) with its index at INDEX_STAT (the view stamp, read
     /// before the diff began), diffed against the base's SEEDED_FROM.
     TreeSeeded {
         tree: TreeId,
@@ -99,11 +99,9 @@ pub enum Change {
     },
     /// A use of the tree at AT (strictly after every earlier use), for the idle collection.
     TreeTouch { tree: TreeId, at: i64 },
-    /// The store opened again: every tree that is not seeding is stale.
-    TreesReopened,
     /// The tree's rows and registry row go.
     TreeDrop { tree: TreeId },
-    /// Every worktree's rows go (the base was rebuilt): the trees not seeding are stale and seed again.
+    /// Every worktree's rows go (the base was rebuilt): each tree seeds again.
     ClearTrees,
     /// Every row and its content go, and the index's own meta keys: the next pass builds everything again.
     Reset,
@@ -155,11 +153,6 @@ pub enum Change {
     Gone { view: View, path: String, seq: u64 },
     /// Tier 1's: a pass over everything is due for CAUSE since AT.
     Due { cause: Cause, at: i64 },
-    /// Tier 1's: every path where LISTED (path to blob) and the base's rows differ is dirty for the startup, at AT.
-    CatchUp {
-        listed: HashMap<String, String>,
-        at: i64,
-    },
     /// Tier 1's: KEY of KIND is skipped for the fingerprint FP (hex) for REASON at NOW (milliseconds).
     SkipKey {
         fp: String,
@@ -184,8 +177,6 @@ pub enum Outcome {
     Tree(TreeId),
     /// A `Put`'s chunk ids of the pair, in order (none for a tombstone).
     Chunks(Vec<i64>),
-    /// A `CatchUp`'s count of paths marked.
-    Marked(u32),
     /// A `ReviveKeys`'s count of skips lifted.
     Revived(u32),
 }
@@ -838,7 +829,7 @@ fn change(
             git_dir,
             door,
         } => {
-            let new = TreeState::Seeding(crate::tree::SeedWhy::New);
+            let new = TreeStage::Seeding(SeedWhy::New);
             c.execute(
                 "insert into tree(key, root, git_dir, door, state, why) values (?1, ?2, ?3, ?4, ?5, ?6)
                  on conflict(key) do update set root = excluded.root, git_dir = excluded.git_dir,
@@ -851,10 +842,11 @@ fn change(
                 |r| r.get(0),
             )?)))
         }
-        Change::TreeMark { tree, state } => {
+        Change::TreeSeeding { tree, why } => {
+            let stage = TreeStage::Seeding(*why);
             c.execute(
                 "update tree set state = ?2, why = ?3 where id = ?1",
-                params![tree.0, state.as_str(), state.why()],
+                params![tree.0, stage.as_str(), stage.why()],
             )?;
             Ok(Outcome::Done)
         }
@@ -866,9 +858,16 @@ fn change(
             index_stat,
         } => {
             c.execute(
-                "update tree set head = ?2, branch = ?3, seeded_from = ?4, index_stat = ?5, state = 'live', why = null
+                "update tree set head = ?2, branch = ?3, seeded_from = ?4, index_stat = ?5, state = ?6, why = null
                  where id = ?1",
-                params![tree.0, head, branch, seeded_from, index_stat],
+                params![
+                    tree.0,
+                    head,
+                    branch,
+                    seeded_from,
+                    index_stat,
+                    TreeStage::Seeded.as_str()
+                ],
             )?;
             Ok(Outcome::Done)
         }
@@ -878,10 +877,6 @@ fn change(
                  where id = ?1",
                 params![tree.0, at],
             )?;
-            Ok(Outcome::Done)
-        }
-        Change::TreesReopened => {
-            stale_all(c, StaleWhy::Reopened)?;
             Ok(Outcome::Done)
         }
         Change::TreeDrop { tree } => {
@@ -898,7 +893,7 @@ fn change(
         Change::ClearTrees => {
             c.execute("delete from file where tree > 0", [])?;
             sweep_all(c)?;
-            stale_all(c, StaleWhy::Rebuilt)?;
+            seed_all(c, SeedWhy::Rebuilt)?;
             Ok(Outcome::Done)
         }
         Change::Reset => {
@@ -909,7 +904,7 @@ fn change(
             ngram::clear(c)?;
             c.execute("delete from gone", [])?;
             ctx.fx.reset();
-            stale_all(c, StaleWhy::Reset)?;
+            seed_all(c, SeedWhy::Reset)?;
             c.execute(
                 "delete from meta where key in (?1, ?2, ?3, ?4)",
                 [META_CHUNKER, META_BUILT_FROM, META_PARSE, META_LANGS],
@@ -952,12 +947,6 @@ fn change(
             tier1::due(c, &mut ctx.stamps, *cause, *at)?;
             Ok(Outcome::Done)
         }
-        Change::CatchUp { listed, at } => Ok(Outcome::Marked(tier1::catch_up(
-            c,
-            &mut ctx.stamps,
-            listed,
-            *at,
-        )?)),
         Change::SkipKey {
             fp,
             kind,
@@ -1011,12 +1000,12 @@ fn row_seq(c: &Connection, tree: i64, path: &str) -> urdr::Result<i64> {
     Ok(row.max(gone))
 }
 
-/// Every tree that is not seeding goes stale for WHY.
-fn stale_all(c: &Connection, why: StaleWhy) -> urdr::Result<()> {
-    let s = TreeState::Stale(why);
+/// The rows of every tree are gone: each one that was seeded seeds again, for WHY (one that is seeding keeps its reason).
+fn seed_all(c: &Connection, why: SeedWhy) -> urdr::Result<()> {
+    let stage = TreeStage::Seeding(why);
     c.execute(
-        "update tree set state = ?1, why = ?2 where state != 'seeding'",
-        params![s.as_str(), s.why()],
+        "update tree set state = ?1, why = ?2 where state != ?1",
+        params![stage.as_str(), stage.why()],
     )?;
     Ok(())
 }

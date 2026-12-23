@@ -278,7 +278,7 @@ fn wire_view(of: &ViewOf, a: &hrafn::Answer) -> w::QueryView {
         differing_files: a.lag.differing_files.unwrap_or(0),
         state: of
             .state
-            .map_or("base", hrafn::TreeState::as_str)
+            .map_or("base", crate::search::project::TreeState::as_str)
             .to_string(),
         at: of.fresh.at.clone(),
         base: of.fresh.base.clone(),
@@ -1131,37 +1131,24 @@ impl Hub {
             hrafn::HostWatch::new(&common).map(|w| Arc::new(w) as Arc<dyn hrafn::Watch>)
         }));
         // the base checkout's events arm tier 1: it is the watcher's main tree
-        let base_root = project.base_root().to_path_buf();
-        let at = real.clone();
+        let state = hrafn::Watch::shared_state(&*watch);
+        let (w2, p2, s2) = (watch.clone(), project.clone(), state.clone());
         // reads the git files: on the blocking pool, not on a runtime worker
-        let main = clock::blocking(move |b| match stofn::gitdirs::git_dirs(b, &base_root) {
-            Some((gitdir, _)) if base_root != at => hrafn::TreeSpec {
-                key: hrafn::MAIN_TREE.into(),
-                root: base_root,
-                gitdir,
-            },
-            _ => hrafn::TreeSpec::main(&at),
-        })
-        .await
-        .map_err(internal)?;
-        let (w2, p2) = (watch.clone(), project.clone());
-        let added = crate::clock::blocking(move |b| {
-            let added = w2.add_tree(b, main);
+        crate::clock::blocking(move |b| {
+            if let Err(e) = w2.add_tree(b, p2.main_tree(b)) {
+                let mut s = saman::lock(&s2);
+                if s.error.is_none() {
+                    tracing::warn!("search: no file watch for {}: {e}", p2.root().display());
+                    s.error = Some(e.to_string());
+                }
+            }
+            // after the error is written: the project reads from it whether its main checkout is watched
             if w2.is_up() {
                 p2.watch(b, w2.clone());
             }
-            added
         })
         .await
         .map_err(internal)?;
-        let state = hrafn::Watch::shared_state(&*watch);
-        if let Err(e) = added {
-            let mut s = saman::lock(&state);
-            if s.error.is_none() {
-                tracing::warn!("search: no file watch for {}: {e}", real.display());
-                s.error = Some(e.to_string());
-            }
-        }
         let error = saman::lock(&state).error.clone();
         if let Some(e) = error {
             tracing::warn!("search: {} runs unwatched: {e}", real.display());
@@ -1173,36 +1160,7 @@ impl Hub {
         }
         project.set_battery_engine(battery_engine);
         project.start_tier2();
-        let weak = Arc::downgrade(&project);
-        let mut arrivals = project.arrivals();
-        // the project's own task: its close ends it
-        project.own_task(clock::spawn("search:driver", async move {
-            // tier 1 takes what the file watch noted when the watcher says so (an event), and when the quiet period
-            // of a save or a git change that was taken is over (a deadline each new event moves), never by looking again
-            loop {
-                let Some(p) = weak.upgrade() else { return };
-                if let Err(e) = p.run_due().await {
-                    tracing::warn!("search: tier 1 of {}: {e}", p.root().display());
-                }
-                let wait = p.tick_in().await.ok().flatten();
-                drop(p);
-                tokio::select! {
-                    changed = arrivals.changed() => {
-                        // the project is gone
-                        if changed.is_err() {
-                            return;
-                        }
-                    }
-                    () = async {
-                        match wait {
-                            // timer: deadline — the quiet period of a taken save or git change; a new event moves it
-                            Some(d) => clock::sleep(d).await,
-                            None => std::future::pending().await,
-                        }
-                    } => {}
-                }
-            }
-        }));
+        project.start_driver();
         *open = Some(Open {
             project: project.clone(),
             sig,
@@ -1695,7 +1653,7 @@ impl Hub {
                 differing_files: lag.differing_files.unwrap_or(0),
                 state: of
                     .state
-                    .map_or("base", hrafn::TreeState::as_str)
+                    .map_or("base", crate::search::project::TreeState::as_str)
                     .to_string(),
                 at: of.fresh.at.clone(),
                 base: of.fresh.base.clone(),

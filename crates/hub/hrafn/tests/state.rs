@@ -190,27 +190,36 @@ fn f1a_a_failed_pass_leaves_its_files_dirty() {
     })
 }
 
-/// F1b. A change made while the hub was down (one file edited, one gone, one new) is found by the catch-up at open and
-/// marked dirty for the startup; a second catch-up marks nothing and leaves the rows as they were.
+/// F1b. A change made while the hub was down (one file edited, one gone, one new) is found by the pass that an open makes
+/// due, at once; a second open's pass changes nothing.
 #[test]
-fn f1b_a_change_while_closed_is_caught_up_once() {
+fn f1b_a_change_while_closed_is_found_by_the_startup_pass() {
     saman::block_on_current(async {
         let fx = store().await;
         let tree = Tree::new();
         let first = vec![tree.put("a.el", 1), tree.put("b.el", 1)];
         apply(&fx, &tree, &first, &pass(Cause::Startup, T0)).await;
         let now = vec![tree.put("a.el", 2), tree.put("c.el", 1)];
-        assert_eq!(state::catch_up(&fx.s, &now, T0 + 5).await.unwrap(), 3);
-        let rows = state::dirty(&fx.s).await.unwrap();
-        let mut got = paths(&rows);
-        got.sort();
-        assert_eq!(got, ["a.el", "b.el", "c.el"]);
-        assert!(rows.iter().all(|r| r.cause == Cause::Startup), "{rows:?}");
-        assert_eq!(state::catch_up(&fx.s, &now, T0 + 9).await.unwrap(), 0);
-        assert_eq!(state::dirty(&fx.s).await.unwrap(), rows, "idempotent");
-        apply(&fx, &tree, &now, &pass(Cause::Startup, T0 + 20)).await;
-        assert!(state::dirty(&fx.s).await.unwrap().is_empty());
-        assert_eq!(state::catch_up(&fx.s, &now, T0 + 30).await.unwrap(), 0);
+        for (at, changed) in [(T0 + 5, 3), (T0 + 30, 0)] {
+            let settle = Settle {
+                save: Duration::from_millis(100),
+                git: Duration::from_secs(2),
+            };
+            state::mark_due(&fx.s, Cause::Startup, at).await.unwrap();
+            assert_eq!(
+                state::due(&fx.s, at, &settle, false).await.unwrap(),
+                Some(Due::All(Cause::Startup)),
+                "with no quiet period"
+            );
+            let r = apply(&fx, &tree, &now, &pass(Cause::Startup, at)).await;
+            assert_eq!(r.files_changed, changed);
+            assert_eq!(
+                state::due(&fx.s, at + 10_000, &settle, false)
+                    .await
+                    .unwrap(),
+                None
+            );
+        }
     })
 }
 

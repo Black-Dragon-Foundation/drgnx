@@ -32,20 +32,6 @@ impl View {
     }
 }
 
-/// A tree's lifecycle state. Every state but `Live` carries why the tree is in it; the store keeps the reason in
-/// `tree.why`, written with the state by the one writer ([`crate::snapshot`]).
-///
-/// The exits: `Seeding` ends in `Live` (the seed's last write) or starts over (a seed cut short seeds again on its
-/// next use); `Live` goes `Stale` (events lost, the store reopened, the base rebuilt or reset) or `Unwatched` (the
-/// watcher does not serve it), and a re-diff makes either `Live` again. Any state ends in a drop.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TreeState {
-    Seeding(SeedWhy),
-    Live,
-    Stale(StaleWhy),
-    Unwatched(UnwatchedWhy),
-}
-
 /// Why a tree is seeding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeedWhy {
@@ -56,99 +42,72 @@ pub enum SeedWhy {
     /// A seed gave up: the base kept moving paths the seed had found equal to it, for the overlay's
     /// `BASE_ROUNDS` rounds. The next seed starts over.
     BaseMoved,
-}
-
-impl SeedWhy {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            SeedWhy::New => "new",
-            SeedWhy::Again => "again",
-            SeedWhy::BaseMoved => "base-moved",
-        }
-    }
-}
-
-/// How far a tree's rows are made: the part of its state that the store keeps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TreeStage {
-    Seeding(SeedWhy),
-    Seeded,
-}
-
-/// Why a tree's rows may be behind its checkout.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StaleWhy {
-    /// The store opened again: edits may have happened while no one watched.
-    Reopened,
-    /// The watcher lost events.
-    LostEvents,
     /// The base was rebuilt (a new chunker, parse or grammar): the tree's rows were dropped.
     Rebuilt,
     /// The index was reset: every row was dropped.
     Reset,
 }
 
-/// Why no watcher serves a tree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UnwatchedWhy {
-    /// The watch budget is spent and this was the least recently used tree.
-    Evicted,
-    /// The watcher does not watch it (none runs, or it refused the tree).
-    NotWatched,
-    /// The watcher lost the tree's watches ([`crate::WatchEvent::Lost`]): its events are not all seen. The next use
-    /// checks it and joins the watcher again.
-    Lost,
-}
+impl SeedWhy {
+    const ALL: [SeedWhy; 5] = [
+        SeedWhy::New,
+        SeedWhy::Again,
+        SeedWhy::BaseMoved,
+        SeedWhy::Rebuilt,
+        SeedWhy::Reset,
+    ];
 
-impl TreeState {
-    /// The state's name (`tree.state`).
+    /// The reason's name (`tree.why`).
     pub fn as_str(self) -> &'static str {
         match self {
-            TreeState::Seeding(_) => "seeding",
-            TreeState::Live => "live",
-            TreeState::Stale(_) => "stale",
-            TreeState::Unwatched(_) => "unwatched",
+            SeedWhy::New => "new",
+            SeedWhy::Again => "again",
+            SeedWhy::BaseMoved => "base-moved",
+            SeedWhy::Rebuilt => "rebuilt",
+            SeedWhy::Reset => "reset",
+        }
+    }
+}
+
+/// How far a tree's rows are made: the part of its state that the store keeps, written by the one writer
+/// ([`crate::snapshot`]). Whether they are as new as the tree's files is not a fact of the store: the hub that watches the
+/// tree knows it, and a hub that starts again knows it of no tree.
+///
+/// The exits: `Seeding` ends in `Seeded` (the seed's last write) or starts over (a seed cut short seeds again on the
+/// tree's next use); `Seeded` goes back to `Seeding` when the rows are dropped. Each ends in a drop of the tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeStage {
+    Seeding(SeedWhy),
+    Seeded,
+}
+
+impl TreeStage {
+    /// The stage's name (`tree.state`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TreeStage::Seeding(_) => "seeding",
+            TreeStage::Seeded => "seeded",
         }
     }
 
-    /// The reason's name (`tree.why`); none for `Live`.
+    /// The reason's name (`tree.why`); none for `Seeded`.
     pub fn why(self) -> Option<&'static str> {
-        Some(match self {
-            TreeState::Live => return None,
-            TreeState::Seeding(SeedWhy::New) => "new",
-            TreeState::Seeding(SeedWhy::Again) => "again",
-            TreeState::Seeding(SeedWhy::BaseMoved) => "base-moved",
-            TreeState::Stale(StaleWhy::Reopened) => "reopened",
-            TreeState::Stale(StaleWhy::LostEvents) => "lost-events",
-            TreeState::Stale(StaleWhy::Rebuilt) => "rebuilt",
-            TreeState::Stale(StaleWhy::Reset) => "reset",
-            TreeState::Unwatched(UnwatchedWhy::Evicted) => "evicted",
-            TreeState::Unwatched(UnwatchedWhy::NotWatched) => "not-watched",
-            TreeState::Unwatched(UnwatchedWhy::Lost) => "lost",
-        })
+        match self {
+            TreeStage::Seeding(why) => Some(why.as_str()),
+            TreeStage::Seeded => None,
+        }
     }
 
-    /// Whether the tree is seeding.
-    pub fn seeding(self) -> bool {
-        matches!(self, TreeState::Seeding(_))
-    }
-
-    /// The state the columns `state` and `why` name; none for a pair this build does not know (or a reason missing).
-    pub fn parse(state: &str, why: Option<&str>) -> Option<TreeState> {
-        Some(match (state, why) {
-            ("live", None) => TreeState::Live,
-            ("seeding", Some("new")) => TreeState::Seeding(SeedWhy::New),
-            ("seeding", Some("again")) => TreeState::Seeding(SeedWhy::Again),
-            ("seeding", Some("base-moved")) => TreeState::Seeding(SeedWhy::BaseMoved),
-            ("stale", Some("reopened")) => TreeState::Stale(StaleWhy::Reopened),
-            ("stale", Some("lost-events")) => TreeState::Stale(StaleWhy::LostEvents),
-            ("stale", Some("rebuilt")) => TreeState::Stale(StaleWhy::Rebuilt),
-            ("stale", Some("reset")) => TreeState::Stale(StaleWhy::Reset),
-            ("unwatched", Some("evicted")) => TreeState::Unwatched(UnwatchedWhy::Evicted),
-            ("unwatched", Some("not-watched")) => TreeState::Unwatched(UnwatchedWhy::NotWatched),
-            ("unwatched", Some("lost")) => TreeState::Unwatched(UnwatchedWhy::Lost),
-            _ => return None,
-        })
+    /// The stage that the columns `state` and `why` name; none for a pair this build does not know (or a reason missing).
+    pub fn parse(state: &str, why: Option<&str>) -> Option<TreeStage> {
+        match (state, why) {
+            ("seeded", None) => Some(TreeStage::Seeded),
+            ("seeding", Some(why)) => SeedWhy::ALL
+                .into_iter()
+                .find(|w| w.as_str() == why)
+                .map(TreeStage::Seeding),
+            _ => None,
+        }
     }
 }
 
@@ -166,7 +125,7 @@ pub struct TreeRow {
     /// The base's `built_from` the overlay was last diffed against.
     pub seeded_from: Option<String>,
     pub door: DoorKind,
-    pub state: TreeState,
+    pub stage: TreeStage,
     pub last_used: i64,
     /// The status of the tree's index file when its rows were made ([`crate::stamp::Stamp::index`]).
     pub index_stat: Option<String>,
@@ -187,8 +146,8 @@ fn tree_row(r: &Row<'_>) -> rusqlite::Result<TreeRow> {
         seeded_from: r.get(6)?,
         // the schema's checks hold these to the known names; a pair this build cannot read seeds again
         door: DoorKind::parse(&door).unwrap_or(DoorKind::Cli),
-        state: TreeState::parse(&state, why.as_deref())
-            .unwrap_or(TreeState::Seeding(SeedWhy::Again)),
+        stage: TreeStage::parse(&state, why.as_deref())
+            .unwrap_or(TreeStage::Seeding(SeedWhy::Again)),
         last_used: r.get(9)?,
     })
 }
@@ -242,18 +201,9 @@ impl CodeStore {
             .map(drop)
     }
 
-    /// The store opened again: every tree that is not seeding becomes `stale` (edits may have happened while no one
-    /// watched); a seeding one seeds again on its next use.
-    pub async fn trees_reopened(&self) -> Result<(), StoreError> {
-        self.apply(vec![Change::TreesReopened])
-            .await?
-            .outcomes()
-            .map(drop)
-    }
-
-    /// Set the tree's lifecycle state, with its reason.
-    pub async fn tree_mark(&self, t: TreeId, state: TreeState) -> Result<(), StoreError> {
-        self.apply(vec![Change::TreeMark { tree: t, state }])
+    /// The tree's rows are being made from the start, for WHY (its seed's last write makes it `seeded`).
+    pub async fn tree_seeding(&self, t: TreeId, why: SeedWhy) -> Result<(), StoreError> {
+        self.apply(vec![Change::TreeSeeding { tree: t, why }])
             .await?
             .outcomes()
             .map(drop)

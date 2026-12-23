@@ -14,7 +14,8 @@
 use draugr::StdChild as Child;
 use muninn::search::DocEmbedder;
 use muninn::search::project::{
-    Project, ProjectError, ProjectSpec, Status, Tier2, Wait, project_id,
+    Doubt, Project, ProjectError, ProjectSpec, Status, Tier2, TreeState, UnwatchedWhy, Wait,
+    project_id,
 };
 use muninn::search::worker::{WorkerEmbedder, WorkerSpec};
 use norn::deny::SharedDeny;
@@ -1528,7 +1529,8 @@ fn a_lost_tree_is_unwatched_and_checked_at_the_next_query() {
             assert!(!l.watched);
             assert_eq!(
                 l.state,
-                hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::Lost)
+                TreeState::Unwatched(UnwatchedWhy::Lost),
+                "the watch was refused"
             );
             assert_eq!(row_paths(&p, &key).await, ["core/f1.el"]);
             assert!(v.fresh.exact(), "{:?}", v.fresh);
@@ -1997,10 +1999,7 @@ fn watch_budget_unwatches_lru_tree() {
             );
             let la = tree_live(&p, &a).await;
             assert!(!la.watched);
-            assert_eq!(
-                la.state,
-                hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::Evicted)
-            );
+            assert_eq!(la.state, TreeState::Unwatched(UnwatchedWhy::Evicted));
             edit(b, &trees[0], "core/f2.el", "after-unwatch-fn");
             p.view_for(&trees[0], false).await.unwrap();
             p.settle_trees().await;
@@ -2026,7 +2025,7 @@ fn query_check_is_stat_bound_and_coalesced() {
         saman::Executor::new(2).unwrap().drive(async move {
             let (_f, p, trees) = with_trees(b, 1).await;
             let key = seeded(&p, &trees[0]).await;
-            let not_watched = hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::NotWatched);
+            let not_watched = TreeState::Unwatched(UnwatchedWhy::NotWatched);
             assert_eq!(tree_live(&p, &key).await.state, not_watched);
             let before = tree_live(&p, &key).await.checks;
             edit(b, &trees[0], "core/f1.el", "dirty-fn");
@@ -2155,11 +2154,11 @@ fn restart_rechecks_stale_tree() {
             let p = Project::open(project_spec(b, &f, vec![], Path::new("/nonexistent")))
                 .await
                 .unwrap();
-            let reopened = hrafn::TreeState::Stale(hrafn::StaleWhy::Reopened);
-            assert_eq!(tree_live(&p, &key).await.state, reopened);
+            let opened = TreeState::Stale(Doubt::Opened);
+            assert_eq!(tree_live(&p, &key).await.state, opened);
             // the query waits for the check: the state is the one after it, and the edits are in the answer already
             let v = p.view_for(&trees[0], false).await.unwrap();
-            let not_watched = hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::NotWatched);
+            let not_watched = TreeState::Unwatched(UnwatchedWhy::NotWatched);
             assert_eq!(v.state, Some(not_watched));
             p.settle_trees().await;
             assert_eq!(

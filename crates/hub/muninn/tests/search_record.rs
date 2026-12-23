@@ -368,7 +368,7 @@ fn on_disk(b: &saman::Blocking, root: &Path) -> BTreeMap<String, String> {
     let named = out(&["ls-files", "--cached", "--others", "--exclude-standard"]);
     let paths: Vec<&str> = named
         .lines()
-        .filter(|p| eitri::fs::present(b, &root.join(p)))
+        .filter(|p| eitri::fs::present(b, root.join(p)))
         .collect();
     if paths.is_empty() {
         return BTreeMap::new();
@@ -430,6 +430,28 @@ fn a_save_while_a_worktree_joins_the_watch_is_not_lost() {
     .unwrap()
 }
 
+/// The main checkout that lost its watch is right at the next answer, and that query asks for the watch again (it ran
+/// unwatched until the project opened again).
+#[test]
+fn a_main_checkout_that_lost_its_watch_gets_it_back() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = Fx::new(b, true).await;
+            fx.settled().await;
+            let mut arrivals = fx.p().arrivals();
+            fx.w.lose(MAIN);
+            real_bound("the loss arrives", arrivals.changed())
+                .await
+                .unwrap();
+            // no event tells of it
+            write(b, &fx.root, "core/f0.el", "unwatched");
+            fx.is_right(b, &fx.root, "the answer after the loss").await;
+            assert!(saman::lock(&fx.w.served).contains(MAIN), "watched again");
+        })
+    })
+    .unwrap()
+}
+
 // ---- the proofs and the step ----
 
 /// The proof of the main checkout is late and the worktree's comes back. The worktree's proof says that its save is in the
@@ -452,8 +474,8 @@ fn a_worktrees_proof_is_followed_by_a_take_when_the_main_checkouts_is_late() {
     .unwrap()
 }
 
-/// A listing that waits for its turn behind another pass is older than a save that comes meanwhile: its pass does not write
-/// the old text over the save's row (it read the newest save when it began to write, as if its listing were newer).
+/// A query's listing waits for its turn, and a save that comes meanwhile is newer than it: its pass does not write the old
+/// text over the save's row (it read the newest save when it began to write, as if its listing were newer).
 #[test]
 fn a_listing_that_waited_for_its_turn_does_not_undo_a_save() {
     saman::entry(|b| {
@@ -461,24 +483,16 @@ fn a_listing_that_waited_for_its_turn_does_not_undo_a_save() {
             let fx = Arc::new(Fx::new(b, true).await);
             // the worktree keeps the old text in the store when the main checkout's file moves on
             fx.settled().await;
-            let hold = fx.p().hold_pass();
-            let first = {
-                let fx = fx.clone();
-                clock::spawn("test:pass", async move {
-                    fx.p().refresh_now().await.map(drop).unwrap();
-                })
-            };
-            real_bound("the first pass has listed", hold.reached(1)).await;
-            // a query with no proof lists too, and its pass waits for the first one. A new file makes that pass necessary
+            // a query with no proof lists, and the row holds it before its turn. A new file makes its pass necessary
+            let hold = fx.p().hold_listing();
             fx.w.proves(MAIN, false);
             write(b, &fx.root, "core/new.el", "new");
             let asked = {
                 let fx = fx.clone();
                 clock::spawn("test:query", async move { fx.ask(&fx.root).await })
             };
-            let left = clock::barrier().await;
-            assert!(left.is_empty(), "every task parked: {left:?}");
-            // the save, written by the step while both passes wait
+            real_bound("the query has listed", hold.reached(1)).await;
+            // the save, written by the step meanwhile
             write(b, &fx.root, "core/f0.el", "the-save");
             let mut arrivals = fx.p().arrivals();
             fx.w.happened(saved(MAIN, "core/f0.el"));
@@ -489,7 +503,6 @@ fn a_listing_that_waited_for_its_turn_does_not_undo_a_save() {
             // the step writes it; it has not been quiet for its period, so no pass of its own starts
             fx.p().run_due().await.unwrap();
             hold.let_go();
-            real_bound("the first pass ends", first).await.unwrap();
             let v = real_bound("the query answers", asked).await.unwrap();
             assert!(
                 fx.says(&v).await["core/f0.el"] == on_disk(b, &fx.root)["core/f0.el"],
@@ -497,6 +510,72 @@ fn a_listing_that_waited_for_its_turn_does_not_undo_a_save() {
             );
             fx.holds(b, &fx.root, &v, "the query that listed").await;
             fx.is_right(b, &fx.root, "the next one").await;
+        })
+    })
+    .unwrap()
+}
+
+// ---- the driver's own listings ----
+
+/// Queries on a project with no watcher list for themselves, and leave nothing for the driver: it would list everything once
+/// more after each of them.
+#[test]
+fn queries_without_a_watcher_leave_the_driver_nothing_to_do() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = Fx::new(b, false).await;
+            for n in 0..10 {
+                write(b, &fx.root, "core/f0.el", &format!("edit {n}"));
+                fx.is_right(b, &fx.root, &format!("query {n}")).await;
+                let ran = fx.p().run_due().await.unwrap();
+                assert!(ran.is_none(), "after query {n}: {ran:?}");
+            }
+        })
+    })
+    .unwrap()
+}
+
+/// Git changes that never stop (a tool that writes in the git folder each second) put the pass off for a bounded time only:
+/// a file that no event told of is in the index after it, with no query.
+#[test]
+fn git_changes_that_never_stop_do_not_put_the_pass_off_for_ever() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = Fx::new(b, true).await;
+            fx.settled().await;
+            fx.p().start_driver();
+            write(b, &fx.root, "core/late.el", "late");
+            let has_late = async || {
+                fx.p()
+                    .store()
+                    .handle()
+                    .read(|c| {
+                        Ok(c.query_row(
+                            "select count(*) from file where tree = 0 and path = 'core/late.el'",
+                            [],
+                            |r| r.get::<_, i64>(0),
+                        )? > 0)
+                    })
+                    .await
+                    .unwrap()
+            };
+            for second in 0..40 {
+                let mut arrivals = fx.p().arrivals();
+                fx.w.happened(WatchEvent::Git { tree: MAIN.into() });
+                fx.w.tell();
+                real_bound("the change arrives", arrivals.changed())
+                    .await
+                    .unwrap();
+                let left = clock::barrier().await;
+                assert!(left.is_empty(), "every task parked: {left:?}");
+                if second < 25 {
+                    assert!(!has_late().await, "in the quiet period, second {second}");
+                }
+                clock::advance(Duration::from_secs(1)).await;
+            }
+            let left = clock::barrier().await;
+            assert!(left.is_empty(), "every task parked: {left:?}");
+            assert!(has_late().await, "the pass came though git never rested");
         })
     })
     .unwrap()

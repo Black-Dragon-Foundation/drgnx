@@ -2,43 +2,49 @@
 //! says what lags (the cache rule, `AGENTS.md` "State: one owner, one writer": a derived index is keyed by a version read
 //! at query time, never by a reading of the last seconds).
 //!
-//! - **The base** is checked against its stamp (the commit HEAD names, `built_from`) and the watcher's proof (a cookie:
-//!   every event up to now has come back). A change the store says is due runs now, with no quiet period: the quiet
-//!   period is for passes nobody waits for. `index.lock` held means git is writing: the last pass answers, and the lag
-//!   says so. With no proof (no watcher, a lost one, a cookie that did not come back) the listing is diffed, as for a
-//!   project with no watches. The passes are waited for within [`Project::set_gate_wait`] too (they queue behind tier 1's
-//!   other work, as after a hub start): past it the answer is of the stored rows and says `BasePass`. After the passes the
-//!   store is asked once more what waits: a file that changed under its pass is named with the same reason.
-//! - **A worktree** is checked against its stamp (`tree.head`, `tree.index_stat`) and the proof. A seeding tree is seeded,
-//!   a stale or unwatched one is re-diffed, a live and watched one with an unchanged stamp and a proof is left. The gate
-//!   waits for the tree's jobs within [`Project::set_gate_wait`] (2 s by default): a seed that has not ended leaves the
-//!   base answering, a check that has not ended leaves the stored rows, and the lag is named.
+//! One order for both kinds of view, and it counts:
+//! 1. **The proofs** (a cookie of each tree: every event up to now has come back). With none (no watcher, a lost one, a
+//!    cookie that is late) only a listing from now on can answer.
+//! 2. **The need** ([`track::Need`]), read after the proofs: the last doubt and the last event of each tree. It is a value
+//!    of this query, and what comes later is the next query's.
+//! 3. **One step** that takes the events of every tree and writes them.
+//! 4. **What is still missing**, and only that: the record says whether the rows have the need, and nothing else does.
+//!
+//! - **The base** is checked against its stamp too (the commit HEAD names, `built_from`). When it moved, something waits for
+//!   a pass, or the rows do not have the need, the files are listed and diffed, with no quiet period: the quiet period is for
+//!   passes nobody waits for. `index.lock` held means git is writing: the last pass answers, and the lag says so. All of it
+//!   is waited for within [`Project::set_gate_wait`] (it queues behind tier 1's other work, as after a hub start): past
+//!   it the answer is of the stored rows and says `BasePass`. After it the store is asked once more what waits: a file that
+//!   changed under its pass is named with the same reason.
+//! - **A worktree** is checked against its stamp (`tree.head`, `tree.index_stat`). A seeding tree is seeded, one whose stamp
+//!   moved or whose rows do not have the need is re-diffed, any other is left. The gate waits for the tree's jobs within
+//!   [`Project::set_gate_wait`] (2 s by default): a seed that has not ended leaves the base answering, a check that has not
+//!   ended leaves the stored rows, and the lag is named.
 //!
 //! The event source is an accelerator, never the only way: no step needs an event that may have been dropped.
 
 use super::flight::Served;
+use super::track::Need;
 use super::*;
 use hrafn::{Freshness, LagWhy, Lagging};
 
-/// No quiet period: what a query's gate applies.
-const NOW: Settle = Settle {
-    save: Duration::ZERO,
-    git: Duration::ZERO,
-};
-
 impl Project {
-    /// Before a query, the base up to the checkout: the pass that is due, or the diff of the listing (at most
-    /// [`DIFF_LIMIT`] named, the listing reads and hashes only the files whose status moved). The pass that ran, and
-    /// what the answer lags in.
+    /// Before a query, the base up to the checkout: the events written, and the diff of a listing when the rows do not have
+    /// what the query needs (at most [`DIFF_LIMIT`] named, the listing reads and hashes only the files whose status moved).
+    /// The pass that ran, and what the answer lags in.
     pub async fn base_gate(&self) -> Result<(Option<Refresh>, Freshness), ProjectError> {
+        self.inner.join_main().await;
+        let proved = self.inner.proof(hrafn::MAIN_TREE).await;
+        let need = self.inner.tracks.need(hrafn::MAIN_TREE, proved);
+        self.base_gated(need).await
+    }
+
+    /// [`base_gate`](Self::base_gate) after its proof: the base has what NEED names, or the answer lags.
+    pub(super) async fn base_gated(
+        &self,
+        mut need: Need,
+    ) -> Result<(Option<Refresh>, Freshness), ProjectError> {
         let inner = &self.inner;
-        let watched = saman::lock(&inner.events).is_some();
-        let proved = watched && inner.proof(hrafn::MAIN_TREE).await;
-        let base = inner.base.clone();
-        let (stamp, locked) =
-            clock::blocking(move |b| (hrafn::stamp::of_root(b, &base), index_locked(b, &base)))
-                .await
-                .map_err(io::Error::other)?;
         let mut lags = Vec::new();
         let mut ran = None;
         // The passes queue behind tier 1's other work (the first pass after a hub start, a worktree's seed): the gate waits
@@ -46,27 +52,39 @@ impl Project {
         // answer names it as the lag.
         let wait = *saman::lock(&inner.gate_wait);
         let passes = async {
-            if watched {
-                match self.tick_with(&NOW).await {
-                    Ok(r) => ran = r,
-                    Err(e) => {
-                        tracing::warn!(
-                            "search: the pass of {} before a query: {e}",
-                            inner.root.display()
-                        );
-                        lags.push(Lagging::of(LagWhy::BasePass));
-                    }
-                }
+            if let Err(e) = inner.take_events().await {
+                tracing::warn!(
+                    "search: the events of {} before a query: {e}",
+                    inner.root.display()
+                );
+                lags.push(Lagging::of(LagWhy::BasePass));
+                return Ok(());
             }
-            // what the store says is waiting, held back by git's lock or by a failed pass's retry
-            let waiting = hrafn::state::due(&inner.store, now_ms(), &NOW, false).await?;
+            let base = inner.base.clone();
+            let (stamp, locked) =
+                clock::blocking(move |b| (hrafn::stamp::of_root(b, &base), index_locked(b, &base)))
+                    .await
+                    .map_err(io::Error::other)?;
+            let now = now_ms();
+            let runnable = hrafn::state::due(&inner.store, now, &NOW, locked).await?;
+            // the lock is all that holds this one back
+            let waiting = hrafn::state::due(&inner.store, now, &NOW, false).await?;
             let built = inner.store.meta_get(hrafn::index::META_BUILT_FROM).await?;
             let moved = stamp.head.is_some() && stamp.head != built;
-            if locked && (waiting.is_some() || moved) {
+            if locked && (moved || (waiting.is_some() && runnable.is_none())) {
                 lags.push(Lagging::of(LagWhy::GitLocked));
-            } else if !watched || !proved || moved {
+                return Ok(());
+            }
+            if moved {
+                // the event of it can still be on its way: only a listing from now on is of this commit
+                need = inner.tracks.need(hrafn::MAIN_TREE, false);
+            }
+            if runnable.is_some()
+                || !inner.tracks.current(hrafn::MAIN_TREE, need)
+                || hrafn::index::langs_stale(&inner.store).await?
+            {
                 match self.diff_pass().await {
-                    Ok(r) => ran = r.or(ran),
+                    Ok(r) => ran = r,
                     Err(e) => {
                         tracing::warn!(
                             "search: the diff of {} before a query: {e}",
@@ -82,16 +100,16 @@ impl Project {
             Ok(done) => done?,
             Err(stund::Elapsed) => lags.push(Lagging::of(LagWhy::BasePass)),
         }
-        if !lags.iter().any(|l| l.why == LagWhy::BasePass)
-            && matches!(
-                hrafn::state::index_state(&inner.store).await?,
-                hrafn::state::IndexState::Failed { .. } | hrafn::state::IndexState::Building { .. }
-            )
+        if lags.is_empty()
+            && (!inner.tracks.current(hrafn::MAIN_TREE, need)
+                || matches!(
+                    hrafn::state::index_state(&inner.store).await?,
+                    hrafn::state::IndexState::Failed { .. }
+                        | hrafn::state::IndexState::Building { .. }
+                ))
         {
             lags.push(Lagging::of(LagWhy::BasePass));
         }
-        // one lag of each reason: a failed tick and a failed diff are one lag of the base's pass
-        lags.dedup_by(|a, b| a.why == b.why && a.files.is_empty() && b.files.is_empty());
         let owed = inner.store.owed_paths().await?;
         // what still waits after the gate's passes: a file that changed under its pass, a change that came meanwhile. A file
         // whose parse is owed has its own lag below
@@ -164,24 +182,17 @@ impl Project {
         }
     }
 
-    /// One listing of the base, diffed against the store.
+    /// One listing of the base, diffed against the store in a turn of tier 1.
     async fn diff_pass_once(&self) -> Result<Option<Refresh>, ProjectError> {
-        let inner = self.inner.clone();
-        let ticket = hrafn::state::ticket(&inner.store).await?;
-        let listed = clock::blocking(move |b| inner.list(b))
-            .await
-            .map_err(io::Error::other)??;
-        let d = hrafn::fresh::diff(&self.inner.store, &listed, DIFF_LIMIT).await?;
-        // a mark that is older than this listing goes with a pass, also when nothing differs any more: with no watcher
-        // nothing else runs that pass, and the mark would be a lag of every answer
-        let waiting = hrafn::state::due(&self.inner.store, now_ms(), &NOW, false).await?;
-        if d.is_empty()
-            && waiting.is_none()
-            && !hrafn::index::langs_stale(&self.inner.store).await?
+        let seen = self.inner.listed_now().await?;
+        #[cfg(feature = "test-hooks")]
         {
-            return Ok(None);
+            let hold = saman::lock(&self.inner.listing_hold).take();
+            if let Some(hold) = hold {
+                hold.pass().await;
+            }
         }
-        Ok(Some(self.refresh_as(None, Some((ticket, listed))).await?))
+        self.turn(Turn::Diff(seen)).await
     }
 }
 
@@ -225,74 +236,79 @@ impl Inner {
         }
     }
 
-    /// Waits until the tree T has no job in flight, at most the gate's wait: whether it has none (`false`: the gate's
-    /// wake-ups ended), or `Elapsed` when we stopped waiting (a check may still run).
-    async fn wait_idle(&self, t: hrafn::TreeId) -> Result<bool, stund::Elapsed> {
-        let wait = *saman::lock(&self.gate_wait);
+    /// Waits until the tree T has no job in flight, or until UNTIL: then a job may still run, and the record says what the
+    /// rows lack.
+    async fn wait_idle(&self, t: hrafn::TreeId, until: stund::Instant) {
         let mut changed = self.idle.subscribe();
         let idle = async {
-            loop {
-                if self.live(t, |l| l.jobs == 0) {
-                    return true;
-                }
+            while self.live(t, |l| l.jobs > 0) {
+                // the project ended: no job says that it is done any more
                 if changed.changed().await.is_err() {
-                    return false;
+                    return;
                 }
             }
         };
-        clock::timeout(wait, idle).await
+        let left = until.saturating_duration_since(clock::now());
+        match clock::timeout(left, idle).await {
+            Ok(()) => {}
+            // no answer is made of this: the caller asks the record what the rows have
+            Err(stund::Elapsed) => {
+                tracing::debug!("search: a query stopped waiting for worktree {}", t.0);
+            }
+        }
     }
 
-    /// The tree T (key KEY, root ROOT) up to its checkout: what it needs is started, and the gate waits for it. The
-    /// tree's state after, and what the answer lags in (the base's lags too).
+    /// The tree T (key KEY, root ROOT) up to its checkout: what its rows lack of NEED is started, and the gate waits for it.
+    /// The tree's state after, and what the answer lags in (the base's lags too).
     pub(super) async fn tree_gate(
         self: &Arc<Self>,
         t: hrafn::TreeId,
         key: &str,
         root: &Path,
         base: Freshness,
-    ) -> Result<(hrafn::TreeState, Freshness), ProjectError> {
-        let rows = self.store.trees().await?;
-        let row = rows.iter().find(|r| r.id == t);
-        let state = row.map_or(hrafn::TreeState::Seeding(hrafn::SeedWhy::New), |r| r.state);
-        let (watched, failed) = self.live(t, |l| (l.watched, l.failed));
-        match state {
-            hrafn::TreeState::Seeding(_) => {
-                self.start(t, Job::Seed);
-            }
-            hrafn::TreeState::Live if watched => {
-                let proved = self.proof(key).await;
-                let r = root.to_path_buf();
-                let stamp = clock::blocking(move |b| hrafn::stamp::of_root(b, &r))
-                    .await
-                    .map_err(io::Error::other)?;
-                let same = row.is_some_and(|r| r.head == stamp.head && r.index_stat == stamp.index);
-                if !proved || !same || failed {
-                    self.start(t, Job::Check);
+        mut need: Need,
+    ) -> Result<(TreeState, Freshness), ProjectError> {
+        let until = clock::now() + *saman::lock(&self.gate_wait);
+        // the jobs that the step started, or another query's: they can be all that is missing
+        self.wait_idle(t, until).await;
+        let r = root.to_path_buf();
+        let stamp = clock::blocking(move |b| hrafn::stamp::of_root(b, &r))
+            .await
+            .map_err(io::Error::other)?;
+        let unmade = hrafn::TreeStage::Seeding(hrafn::SeedWhy::New);
+        let row = self.store.trees().await?.into_iter().find(|r| r.id == t);
+        // what is started does not depend on the time that is left: the next query finds it done
+        match row {
+            Some(row) if row.stage == hrafn::TreeStage::Seeded => {
+                if row.head != stamp.head || row.index_stat != stamp.index {
+                    // the event of it can still be on its way: only a check from now on is of this commit
+                    need = self.tracks.need(key, false);
+                }
+                if !self.tracks.current(key, need) {
+                    self.start(t, key, Job::Check);
                 }
             }
             _ => {
-                // every query checks it, never a reading of the last seconds: while a check runs, one more runs after
-                // it (an edit during the check is in the next)
-                self.live(t, |l| l.checked = Some(stund::Pace::sent_at(clock::now())));
-                self.start(t, Job::Check);
+                self.start(t, key, Job::Seed);
             }
         }
-        // the answer says "checking" unless the tree was seen idle with no failed job; we stopped waiting is not "idle"
-        let ended = matches!(self.wait_idle(t).await, Ok(true)) && !self.live(t, |l| l.failed);
+        self.wait_idle(t, until).await;
         let row = self.store.trees().await?.into_iter().find(|r| r.id == t);
-        let state = row.as_ref().map_or(state, |r| r.state);
+        let stage = row.as_ref().map_or(unmade, |r| r.stage);
         let mut lags = base.lags;
-        if let hrafn::TreeState::Seeding(why) = state {
+        if let hrafn::TreeStage::Seeding(why) = stage {
             lags.push(Lagging::of(match why {
                 hrafn::SeedWhy::BaseMoved => LagWhy::SeedBaseMoved,
-                hrafn::SeedWhy::New | hrafn::SeedWhy::Again => LagWhy::Seeding,
+                hrafn::SeedWhy::New
+                | hrafn::SeedWhy::Again
+                | hrafn::SeedWhy::Rebuilt
+                | hrafn::SeedWhy::Reset => LagWhy::Seeding,
             }));
-        } else if !ended || matches!(state, hrafn::TreeState::Stale(_)) {
+        } else if !self.tracks.current(key, need) {
             lags.push(Lagging::of(LagWhy::Checking));
         }
         Ok((
-            state,
+            self.tracks.state(key, stage),
             Freshness {
                 at: row.and_then(|r| r.head),
                 base: base.base,

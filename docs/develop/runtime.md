@@ -1245,12 +1245,12 @@ paths. Its git and file-watcher doors sit behind the traits `Git` and `Watch` un
 0600, migrations as data). urdr's open is the one rule for a reset, as for every store (`urdr::reset_unless_schema`): a
 file whose schema reads as another number is deleted and made again, and the next pass rebuilds it from the tree; a file
 whose schema cannot be read fails the open and stays, so a read that fails (a store still closing in this process, a
-disk error) never deletes the index. Schema v12 (the store keeps keys only: the vectors are in the machine-wide cache,
+disk error) never deletes the index. Schema v16 (the store keeps keys only: the vectors are in the machine-wide cache,
 below):
 
 | Table | Holds |
 |---|---|
-| `tree` | the worktrees with an overlay: `key` (history's worktree id), root, git dir, branch, head, `seeded_from`, git `door` (`cli`/`gix`), `state` (`seeding`, `live`, `stale`, `unwatched`), `last_used`, `index_stat` (the status of the tree's index file when its rows were made: with `head`, the stamp the gate compares) |
+| `tree` | the worktrees with an overlay: `key` (history's worktree id), root, git dir, branch, head, `seeded_from`, git `door` (`cli`/`gix`), `state` (`seeding` with its reason in `why`, or `seeded`; how new the rows are is the hub's record, below, and never in the store), `last_used`, `index_stat` (the status of the tree's index file when its rows were made: with `head`, the stamp the gate compares) |
 | `file` | one row per `(tree, path)`: git blob, class, language, generated flag, size, indexed time. `tree = 0` is the base checkout; a worktree has rows only where its blob differs from the base's, a NULL blob marking a path it does not have. The only per-tree table |
 | `chunk` | `parse` (the parse key of the content it was cut from, below; no path), byte and line span, symbol, content `key`, `embed` flag, and `embed_text` (the only copy of a chunk's text, because `chunk_fts` is contentless) |
 | `chunk_fts` | FTS5 over `symbols, doc, body`, contentless with `contentless_delete=1`; rowid = `chunk.id`; a trigger removes the row, and the chunk's symbols, with the chunk |
@@ -1333,35 +1333,56 @@ and is seeded on first use, on the blocking pool under tier 1's lock. The answer
 rows; the least recently used goes first (`tree.last_used` is strictly increasing); an evicted tree is seeded again at
 its next query, and never answers from the base as if it were its own. On `ENOSPC`, or past the budget
 (half of `max_user_watches`), the least recently used other tree gives its watch up and is checked at query time;
-doctor names it. Watcher events of a tree re-check its paths, its git events re-diff it, and an overflow marks every
-tree stale and re-diffs it. The history feed (`Project::feed`, attached when history first watches a tree of the
-project) re-checks each version's path; a lagged receiver marks the trees stale and re-diffs them. The hourly sweep
+doctor names it. Watcher events of a tree re-check its paths, its git events re-diff it, and an overflow is a doubt of
+every tree and re-diffs it. The history feed (`Project::feed`, attached when history first watches a tree of the
+project) re-checks each version's path; a lagged receiver is a doubt of every worktree and re-diffs them. The hourly sweep
 drops the overlay of a worktree `git worktree list` no longer shows, or whose folder is gone, and of one unused for
-14 days, but never a `locked` one. Opening the store marks every tree that is not seeding `stale`. `search/query`
+14 days, but never a `locked` one. `search/query`
 answers from the root's view (`base: true` asks for the base) with `view: {worktree?, differing_files, state, at?,
 base?, lags}`, and `search/status` lists `trees` and the `watch` budget.
 
+**The record of each tree** (`search::project::track`). One value, `Tracks`, says whether the rows of a tree are as new as
+its files, for the main checkout and for each worktree, and nothing else does. It is in memory only: a restart begins with
+a doubt of every tree. It owns the queue of the watcher's events, so an event and what it means for a tree are one step
+under one lock, and it numbers what happens with one count that only grows. A tree has:
+- its watch: not asked for, joining, on, or off with the reason (`not-watched`, `evicted`, `lost`). A tree asks again only
+  after a loss, or when the query that asked went away;
+- its last doubt: a moment from which the events do not tell all (`Doubt`: the open, a join, an overflow, a loss, new
+  rules, a failed job). Only a listing that began after it ends it;
+- its last event, and what a step has written or handed to a job of the tree.
+
+A listing carries the ticket that was taken before it began (`Ticket`), and the two stay together until its rows are
+written. So a listing that waited behind another pass never counts as newer than it is, and never undoes a save.
+
+A query's **need** (`Need`) is a value: the last doubt and the last event at the moment it asked, or, with no proof, a
+listing from now on. The state that the user sees (`TreeState`: `seeding`, `live`, `stale`, `unwatched`) is computed from
+the record and the stage in the store.
+
 **The gate** (`search::project::gate`; the cache rule of `AGENTS.md`: an answer is keyed by a version read at query
-time, or says that it lags). Every query, for the base and for the tree, reads the stamp now: the commit HEAD names and
-the status of the index file (`hrafn::stamp`, two small reads and one `stat`), and the watcher's proof that it has sent
-every event up to now (`Watch::cookie`: Watchman's cookie, a file made in the tree's gitdir whose own event comes back
-after every earlier one; the project keeps the cookies that came back apart from the event queue, so no pass can lose
-one). The watcher is an accelerator, never the only way: with no proof, the tree is checked itself.
-- The base: what the store says is due runs now (a query has no quiet period); `index.lock` held, or a failed or
-  unfinished pass, leaves the last pass answering and the lag says so; without a proof, or when HEAD is not
-  `built_from`, the listing is diffed (stat-bound) and a pass runs when a file differs. After its passes the gate asks the
-  store again what waits: a file that changed under its pass, or a change that came meanwhile, is a lag (`base-pass`, with
-  the files).
-- A tree: `seeding` is seeded; `stale` and `unwatched` are re-diffed; `live` and watched is re-diffed when its stamp
-  (`tree.head`, `tree.index_stat`) differs from the stamp now or there is no proof. The gate waits for the tree's jobs
-  (seed, re-diff, re-checks) at most `GATE_WAIT` (2 s). A seed that has not ended leaves the base answering (lag
-  `seeding`); a check that has not ended leaves the stored rows (lag `checking`). A job of the tree that failed is the
-  same lag, and each query checks the tree again until a seed or a check ends well.
+time, or says that it lags). Every query asks the watcher for its proof that it has sent every event up to now
+(`Watch::cookie`: Watchman's cookie, a file made in the tree's gitdir whose own event comes back after every earlier one;
+the project keeps the cookies that came back apart from the event queue, so no step can lose one), then reads its need,
+takes the events of every tree in one step, and brings in what is still missing. For a worktree the main checkout and the
+tree are proved together, before that step. The watcher is an accelerator, never the only way: with no proof, the tree is
+listed. The gate also reads the stamp now: the commit HEAD names and the status of the index file (`hrafn::stamp`, two
+small reads and one `stat`).
+- The base: `index.lock` held, or a failed or unfinished pass, leaves the last pass answering and the lag says so. When
+  something is due (a query has no quiet period), HEAD is not `built_from`, or the record says that the rows do not have
+  the need, the files are listed and diffed (stat-bound), and a pass runs when a file differs or something was due. After
+  it the gate asks the store again what waits: a file that changed under its pass, or a change that came meanwhile, is a
+  lag (`base-pass`, with the files).
+- A tree: `seeding` is seeded; one whose stamp (`tree.head`, `tree.index_stat`) differs from the stamp now, or whose rows do
+  not have the need, is re-diffed. The gate waits for the tree's jobs (seed, re-diff, re-checks) at most `GATE_WAIT` (2 s)
+  in all. A seed that has not ended leaves the base answering (lag `seeding`); a check that has not ended leaves the stored
+  rows (lag `checking`). A job of the tree that failed is a doubt, so each query checks the tree again until a seed or a
+  check ends well.
 - The watcher says the truth about itself. A directory gone before its watch was added (`ENOENT`) is skipped, not a
   loss. A real loss (`ENOSPC`, another error) sends `WatchEvent::Lost{tree, why}`: the watcher drops the tree from its
-  router, and the project marks the tree `unwatched` with the reason `lost` and clears its `watched` flag in the same
-  step, checks it, and asks for its watch again at its next use. A loss is kept apart from the event queue, so a full
-  queue (one `Overflow`) cannot drop it.
+  router, and the record has the loss before the event is in the queue, so a full queue (one `Overflow`) cannot drop it.
+  The tree is `unwatched` with the reason `lost`, and it asks for its watch again at its next use, the main checkout too.
+- A change of the rules that say which files count (`.gitignore`, `.drgnx/search.toml`, `info/exclude`, git's own
+  config) can let in a folder that has no watch. The tree joins the watcher again, which adds the missing watches and keeps
+  the others, and its record has a doubt until a listing after that.
 - `Freshness` (`hrafn::freshness`) is the value every answer carries: `at` (the tree's commit), `base` (the base's
   commit), and `lags`: typed (`LagWhy`: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed`, `budget`) with the first
   8 paths and how many more. `QueryView::line()` (runstav) is the one text of it; every tool prints that line, and no
@@ -2063,14 +2084,18 @@ hub's clock) without one, and started again, once, when it dies inside a request
     batch reads the newest stamp once, at its first mark, and then counts up, so the first open of a large folder does
     the same work for each file.
   - **The pass** is one meta row, `Idle | Due{cause, at} | Building{since} | Failed{kind, retry_at}`. At open a
-    `Building` pass (one a kill cut) runs again at once, a failed one at its retry (30 s), and the catch-up
-    (`state::catch_up`) marks what changed while the hub was down; a second catch-up marks nothing.
+    `Building` pass (one a kill cut) runs again at once, a failed one at its retry (30 s). Each open makes a pass
+    over everything due, because no event tells of what changed while the hub was down. The open itself lists nothing.
   - **The bytes read are the bytes hashed** (F8): a file whose bytes changed between the listing and the read is left as
     it was and stays dirty.
   - **When it runs** is the due query (`state::due`): a git change or an overflow is due once `index.lock` is gone
     (read at need) and the gitdir has been quiet for 2 s; a saved file once it has been quiet for 100 ms
-    (`SAVE_DEBOUNCE`; a burst of saves is one pass, of the last text). Besides the hub's driver tick, idle tier 2 takes a
-    watched project's events itself every 100 ms, so a save is refreshed and embedded with no tick from outside.
+    (`SAVE_DEBOUNCE`; a burst of saves is one pass, of the last text). The project's driver
+    (`Project::start_driver`) runs it: an event of the watcher wakes it, or a deadline. Tier 2 takes no events; a pass that
+    left keys missing wakes it.
+  - **The driver's pace** (`search::project::pace`): git changes that keep coming put its pass off for at most 30 s from the
+    first one, and after a listing it waits for as long as that listing took, so listings take at most half of the time. A
+    query does not wait for this pace.
 - **Fresh (H3, `state::fresh_of`).** The files an edit wrote within `FRESH_WINDOW` (15 minutes; `file.edit_at`: an
   edit's pass, or a worktree's re-checked saves) whose keys a cache lacks, a query per cache, so one fingerprint filled
   leaves the others' fresh; the cause decides, never a count (a first build or a branch switch is the backlog's).
@@ -2105,12 +2130,12 @@ hub's clock) without one, and started again, once, when it dies inside a request
   cache collected stays until the next whole read; the re-rank finds no row and skips it.
   One watcher instance per project (`hrafn::HostWatch`, feature `host`) feeds it and serves the main checkout and its
   worktrees: the process's one OS watch (`eitri::watch`, the watch standard): on Linux and Android a mask without open
-  and modify, on macOS FSEvents. Events are tagged with their tree (`File{tree, rel}`, `Git{tree}`, `Lock{tree, held}`, `Overflow`; the longest
+  and modify, on macOS FSEvents. Events are tagged with their tree (`File{tree, rel}`, `Git{tree}`, `Rules{tree}`, `Lock{tree, held}`, `Overflow`; the longest
   registered root wins, a ref change wakes only the trees on that branch or whose HEAD moved); only the main checkout's
-  own events mark its dirty set, and a queue overflow marks every tree stale. It watches only what can be indexed: one non-recursive
+  own events mark its dirty set, and a queue overflow is a doubt of every tree. It watches only what can be indexed: one non-recursive
   watch per directory git does not ignore (one `ls-files --others --ignored --directory` at open; `target/` and
   `.claude/worktrees/` get none), a directory created later is checked with `check-ignore` and added with the files
-  already in it, and of the gitdir only itself and `refs/`, never `objects/`. When the user's inotify budget is spent
+  already in it, and of the gitdir only itself, `info/` and `refs/`, never `objects/`. When the user's inotify budget is spent
   (`ENOSPC`) the watches already added are dropped and the project runs unwatched, never silently: the state is in
   `status.watch` (`{max_user_watches, projects: [{root, watched, error?}]}`), the hub logs it, and `doctor` prints a
   `watch:` line per unwatched project. A project without watches diffs the blobs at query time

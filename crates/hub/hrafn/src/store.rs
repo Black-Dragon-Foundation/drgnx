@@ -4,7 +4,7 @@
 //!
 //! Every write of the corpus goes through [`CodeStore::apply`] (`snapshot.rs`, the one writer). [`CodeStore::handle`]
 //! is for reads: its closures run with `query_only` set, so a read that tries to write fails. The methods below that
-//! write (`put_file`, `write_file`, `tree_mark`, …) are shapes of one [`Change`] each.
+//! write (`put_file`, `write_file`, `tree_seeding`, …) are shapes of one [`Change`] each.
 
 use crate::snapshot::{Change, Content, Outcome};
 use crate::tree::View;

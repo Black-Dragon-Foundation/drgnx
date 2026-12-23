@@ -21,7 +21,9 @@
 /// refused (the row, and its `seq`, went with the file).
 /// 15: the view stamp (`stamp.rs`): `tree.index_stat`, the status of the worktree's index file its rows were made at, read
 /// again at every query beside `tree.head`.
-pub const SCHEMA_VERSION: u32 = 15;
+/// 16: `tree.state` is `seeding` or `seeded` alone: what the watcher missed is not a fact of the store (a restart begins
+/// with a doubt of every tree).
+pub const SCHEMA_VERSION: u32 = 16;
 
 /// The folder of the projects' stores under the hub's state: `<state>/code/<id>.db`.
 pub const CODE_DIR: &str = "code";
@@ -105,7 +107,7 @@ pub(crate) use new_instance;
 ///   when the last `file` row naming the key goes (the reference sweep, `snapshot::sweep`). A path is the `file` row's.
 /// - `file.parsed`: 0 for a file listed for the exact modes alone (`files::Listed::parsed`): it has a row and no
 ///   chunks, symbols or references. `file.edit_at`: when an edit's pass wrote the base row.
-/// - `tree.why`: the reason of every state but `live` (`tree::TreeState`).
+/// - `tree.state`: whether the tree's rows are made (`tree::TreeStage`); `tree.why`: why a tree is `seeding`.
 /// - `chunk_fts` is contentless (`contentless_delete=1`, SQLite 3.43 or later) with rowid = `chunk.id`, so a chunk's
 ///   text is stored once, in `chunk.embed_text`. FTS5 has one tokenizer per table, so the symbol column is encoded
 ///   (see [`encode_symbol`]). Triggers keep `symbol_fts` with `symbol`, and take a chunk's FTS row and symbols with it.
@@ -134,7 +136,7 @@ create table tree(
   head text,
   seeded_from text,
   door text not null check (door in ('cli', 'gix')),
-  state text not null default 'seeding' check (state in ('seeding', 'live', 'stale', 'unwatched')),
+  state text not null default 'seeding' check (state in ('seeding', 'seeded')),
   last_used integer not null default 0,
   why text,
   index_stat text

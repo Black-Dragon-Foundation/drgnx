@@ -1,16 +1,42 @@
-//! The project's watcher: its stream, the trees that join it, the tap and the tasks and threads the project owns.
+//! The project's watcher: its stream, the main checkout's join, the trees that join it, the tap and the tasks and threads
+//! the project owns.
 
 use super::*;
 
+impl Inner {
+    /// The main checkout asks for its watch again when it lost it. With no watcher, or with its watch on, nothing happens.
+    pub(super) async fn join_main(&self) {
+        let Some(w) = self.watcher() else { return };
+        let Some(join) = self.tracks.join(hrafn::MAIN_TREE) else {
+            return;
+        };
+        let (base, main) = (self.base.clone(), self.root.clone());
+        let added = clock::blocking(move |b| w.add_tree(b, main_spec(b, &base, &main)))
+            .await
+            .unwrap_or_else(|e| Err(hrafn::AddError::Other(e.to_string())));
+        if let Err(e) = &added {
+            tracing::warn!("search: {} runs unwatched: {e}", self.root.display());
+        }
+        join.ended(added.is_ok());
+        self.arrived.send_modify(|n| *n += 1);
+    }
+}
+
 impl Project {
-    /// The watcher's events from now on; `tick` feeds them to the settle core, and tier 2 takes them while it waits. A
-    /// tier 2 already waiting with no watcher waits for a wake alone (no timer), so the watcher wakes it: it looks
-    /// again and settles the saves from now on.
+    /// The watcher W serves the project from now on; the caller has joined the main checkout to it (or set its error).
+    /// Nothing of before is in its events, so the main checkout's record begins with a doubt, and the driver lists once.
     pub fn watch(&self, b2: &saman::Blocking, w: Arc<hrafn::ProjectWatch>) {
         let rx = hrafn::Watch::events(&*w);
-        {
-            let mut e = saman::lock(&self.inner.events);
-            *e = Some(Vec::new());
+        let runs = saman::lock(&hrafn::Watch::shared_state(&*w))
+            .error
+            .is_none();
+        match self.inner.tracks.join(hrafn::MAIN_TREE) {
+            Some(join) => join.ended(runs),
+            // another watcher than the one before: its events begin now too
+            None => self
+                .inner
+                .tracks
+                .doubt(hrafn::MAIN_TREE, track::Doubt::Joined),
         }
         // the watcher's stream is read by one thread that owns the blocking read; each event is pushed to the project
         // and wakes whoever waits on [`Inner::arrived`]. It blocks on the stream with no clock and ends with it:
@@ -29,19 +55,16 @@ impl Project {
                     return;
                 }
                 match ev {
-                    // a cookie is a proof for the gate that asked: kept apart, so that no pass that takes the events
-                    // meanwhile can lose it
+                    // a cookie is a proof for the gate that asked: kept apart, so that no step that takes the events
+                    // meanwhile can lose it. Every event before it is in the record by now
                     WatchEvent::Cookie { tree, id } => {
                         saman::lock(&inner.cookies).insert((tree, id));
                     }
-                    // a loss is never dropped with a full queue: the tree's flag depends on it
-                    WatchEvent::Lost { tree, why } => {
-                        tracing::warn!("search: the watcher lost worktree {tree}: {why}");
-                        saman::lock(&inner.lost).insert(tree);
-                    }
                     ev => {
-                        let mut held = saman::lock(&inner.events);
-                        events::push_event(held.get_or_insert_with(Vec::new), ev);
+                        if let WatchEvent::Lost { tree, why } = &ev {
+                            tracing::warn!("search: the watcher lost worktree {tree}: {why}");
+                        }
+                        inner.tracks.push(ev);
                     }
                 }
                 inner.arrived.send_modify(|n| *n += 1);
@@ -59,16 +82,20 @@ impl Project {
                 self.inner.root.display()
             ),
         }
-        self.inner.wake.notify_one();
-        {
-            let mut h = saman::lock(&self.inner.watcher);
-            *h = Some(w);
-        }
+        *saman::lock(&self.inner.watcher) = Some(w);
+        // the driver takes the join
+        self.inner.arrived.send_modify(|n| *n += 1);
         let budget = eitri::fs::read_to_string(b2, MAX_USER_WATCHES)
             .ok()
             .and_then(|t| t.trim().parse::<usize>().ok())
             .map(|n| n / 2);
         *saman::lock(&self.inner.watch_budget) = budget;
+    }
+
+    /// The base checkout as the watcher's main tree: what [`Project::watch`]'s caller joins to the watcher first (blocking:
+    /// it reads git's files).
+    pub fn main_tree(&self, b: &saman::Blocking) -> hrafn::TreeSpec {
+        main_spec(b, &self.inner.base, &self.inner.root)
     }
 
     /// TASK is the project's own for its whole life: [`Project::close`] ends it and waits for it.
@@ -113,7 +140,7 @@ impl Project {
         }
     }
 
-    /// A second reader of the watcher's events from now on (one watcher per project): every event `tick` takes is
+    /// A second reader of the watcher's events from now on (one watcher per project): every event a step takes is
     /// copied to it.  Dropping the receiver ends the tap.
     pub fn tap(&self) -> Receiver<WatchEvent> {
         let (tx, rx) = std::sync::mpsc::channel();
