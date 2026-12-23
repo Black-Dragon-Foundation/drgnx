@@ -171,7 +171,13 @@ pub(in crate::runners) fn encode<T: Serialize>(v: &T) -> villa::Result<String> {
 }
 
 pub(in crate::runners) fn decode<T: for<'de> Deserialize<'de>>(s: &str) -> villa::Result<T> {
-    serde_json::from_str(s).map_err(db)
+    serde_json::from_str(s).map_err(bad_row)
+}
+
+/// A row that the file gave and that is not what its table holds ([`villa::Kind::Invalid`]): the row is bad, not the file
+/// ([`db`] is the file's error).
+pub(super) fn bad_row(e: impl std::fmt::Display) -> villa::Error {
+    villa::Error::invalid(format!("the row does not decode: {e}"))
 }
 
 /// F as a row operation: its error is the writer's to name.
@@ -308,6 +314,9 @@ pub struct Store {
     /// no ended job, whose number grows with the days the store keeps them. An ended job is in `ended`.
     pub(super) jobs: Arc<BTreeMap<String, Entry>>,
     ended: Arc<Mutex<EndedMap>>,
+    /// The jobs set aside at the open, with why: one of a job's rows cannot be read ([`super::load::load`]). Their rows
+    /// stay in the file as they are.
+    unread: BTreeMap<String, String>,
     pub(super) cmds: HashMap<(String, String), Kept>,
     /// The held jobs that wait for each job.
     waiting_on: BTreeMap<String, BTreeSet<String>>,
@@ -503,6 +512,7 @@ impl Store {
             seq: 0,
             jobs,
             ended,
+            unread: mem.unread,
             cmds: mem.cmds,
             waiting_on: mem.waiting_on,
             fitness: mem.fitness,
@@ -981,6 +991,19 @@ impl Store {
         self.units.get(id).cloned()
     }
 
+    /// Why job ID was set aside at the open: one of its rows cannot be read. None: it was not.
+    pub fn unread(&self, id: &str) -> Option<&str> {
+        self.unread.get(id).map(String::as_str)
+    }
+
+    /// The error for a job ID that the store does not hold: set aside with its reason, or not known.
+    fn missing(&self, id: &str) -> villa::Error {
+        villa::Error::not_found(match self.unread(id) {
+            Some(why) => format!("job {id}: {why}"),
+            None => format!("no job {id}"),
+        })
+    }
+
     /// The allow-lists the file held at the open (read once, before the owner's first message).
     pub(in crate::runners) fn boot_allow(&self) -> Vec<super::tables::AllowRow> {
         self.boot.allow.clone()
@@ -1091,6 +1114,13 @@ impl Store {
                 "job {} is in the queue already",
                 job.id
             )));
+        }
+        // the rows of a job set aside stay as they are: no job of its id writes over them, and none can wait for its end
+        let named = std::iter::once(&job.id).chain(job.spec.needs.iter().map(|n| &n.0));
+        for id in named {
+            if self.unread(id).is_some() {
+                return Err(self.missing(id));
+            }
         }
         let mut left = vec![];
         let mut failed = None;
@@ -1285,9 +1315,7 @@ impl Store {
     /// Job ID's data besides its phase, changed by F (a bump, a move, why it was placed): refused when F changes its
     /// id, phase or attempt, which only [`Store::apply`] writes.
     pub fn edit(&mut self, id: &str, f: impl FnOnce(&mut Job)) -> villa::Result<Job> {
-        let mut j = self
-            .get(id)
-            .ok_or_else(|| villa::Error::not_found(format!("no job {id}")))?;
+        let mut j = self.get(id).ok_or_else(|| self.missing(id))?;
         let (was_id, was_phase, was_attempt) = (j.id.clone(), j.phase.clone(), j.attempt);
         f(&mut j);
         if j.id != was_id || j.phase != was_phase || j.attempt != was_attempt {
@@ -1367,9 +1395,7 @@ impl Store {
             self.touched += 1;
             return Ok(first.outcome.clone());
         }
-        let job = self
-            .get(id)
-            .ok_or_else(|| villa::Error::not_found(format!("no job {id}")))?;
+        let job = self.get(id).ok_or_else(|| self.missing(id))?;
         if let Some(seen) = expect
             && self.rev(id) != Some(seen)
         {
@@ -1586,7 +1612,8 @@ impl Store {
     }
 
     /// Drops the jobs that ended before CUTOFF, with their history (`jobs.ended-days`), and the commands kept in memory
-    /// for duplicates from before it (the `req` rows go by [`Store::retain`]).
+    /// for duplicates from before it (the `req` rows go by [`Store::retain`]). The rows of a job set aside stay
+    /// ([`Store::unread`]), however old it is.
     pub fn prune(&mut self, cutoff: u64) -> villa::Result<usize> {
         let gone: Vec<String> = saman::lock(&self.ended)
             .iter()
@@ -1595,22 +1622,26 @@ impl Store {
             .collect();
         let acked = self.acked();
         self.cmds.retain(|_, k| k.at >= cutoff || k.batch > acked);
+        let aside: BTreeSet<String> = self.unread.keys().cloned().collect();
+        let kept = encode(&aside)?;
         self.stage(row_op(move |tx| {
+            const OLD: &str = "phase = 'ended' and ended_at < ?1 and id not in (select value from json_each(?2))";
             for t in JOB_TABLES {
                 tx.execute(
-                    &format!(
-                        "delete from {t} where job in (select id from job where phase = 'ended' and ended_at < ?1)"
-                    ),
-                    [cutoff as i64],
+                    &format!("delete from {t} where job in (select id from job where {OLD})"),
+                    (cutoff as i64, &kept),
                 )
                 .map_err(db)?;
             }
             tx.execute(
-                "delete from job where phase = 'ended' and ended_at < ?1",
-                [cutoff as i64],
+                &format!("delete from job where {OLD}"),
+                (cutoff as i64, &kept),
             )
             .map_err(db)?;
-            if let super::blobs::Swept::Kept { unread } = super::blobs::sweep(tx).map_err(db)? {
+            // a job set aside was said at the open, with its reason
+            if let super::blobs::Swept::Kept { unread } = super::blobs::sweep(tx).map_err(db)?
+                && !aside.contains(&unread)
+            {
                 tracing::warn!(
                     "runners: the row of job {unread} does not parse: no artifact list is removed from the job store"
                 );

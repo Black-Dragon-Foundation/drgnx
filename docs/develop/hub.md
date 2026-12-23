@@ -4792,6 +4792,15 @@ The map that every owner turn changes, and that each batch's snapshot shares, so
 ended jobs, and `next_due`, `run_due` and the per-frame looks (`thaw_frozen`, `move_frozen`, `review_held_on`) read the live jobs
 only. `get`, `rev` and `jobs` read both maps.
 
+A job with a row that cannot be read is **set aside** at the start (`job/load.rs`): a body in `job`, `attempt` or, for a live
+job, `job_units`, `job_listing` or `job_input` that does not decode, or a list that is not in `job_blob`. The other jobs load. The
+job is in no map; `Store::unread(id)` has the reason, the log says it in one warning for each start, and `jobs/why` gives it for
+the job and at the end of the chain of a job that needs it. Its rows stay as they are: `prune` leaves them out, and a job with
+its id, or a new job that needs it, is refused with the reason (a build's id is its key's, so that build waits until the row is
+readable). A job that waited for it before goes on waiting, and so does its check: its end is not known. A runner that still
+has an attempt of it is told what it is told of any attempt that the hub does not know. Only a bad row does this
+(`villa::Kind::Invalid`): when SQLite cannot read the file or a table, the load fails, so no hub starts with jobs missing.
+
 - **The state** (`job/phase.rs`): `Phase` is the only state a job has, and its reason is data, never text:
   `Held(Needs(ids) | StatePath {path, holder})`, `Ready {why, since, deadline}` with `Why = New(requeue) | Behind(p) |
   Drain(m) | Card(reason) | Machines(each machine's Refusal)`, `Starting {site, attempt, since, unit}`, `Offered

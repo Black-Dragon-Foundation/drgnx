@@ -842,6 +842,14 @@ impl Queue {
         hist: &Histories,
     ) -> Vec<runstav::methods::runners::WhyStep> {
         let view = |j: &str| -> Option<super::checks::JobView> {
+            // a job set aside at the start: the end of the chain, with the reason
+            if let Some(why) = st.store.unread(j) {
+                return Some(super::checks::JobView {
+                    text: format!("set aside: {why}; its rows stay in the job store"),
+                    needs: vec![],
+                    eta_s: None,
+                });
+            }
             let q = st.job(j)?;
             let needs: Vec<String> = match &q.phase {
                 Phase::Held(Held::Needs(ids)) => ids.clone(),

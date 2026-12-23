@@ -54,6 +54,7 @@ mod says;
 use says::*;
 mod sizing;
 mod state_hold;
+mod unread_job;
 mod writer;
 
 use super::super::transport::{Channel, Channels, LinkError, Login, Transport};
