@@ -424,3 +424,63 @@ fn an_applied_clear_resets_the_sessions_seen_ledger() {
     })
     .unwrap();
 }
+
+/// `workbench.seen-max-calls`: a range the agent was sent that many reads ago is sent in full again.
+#[test]
+fn a_range_sent_too_many_reads_ago_is_sent_in_full_again() {
+    saman::entry(|_b| {
+        saman::block_on_current(async move {
+            let w = world().await;
+            // the read asks the deny list, which search has once it is set up over its folders
+            let home = w.dir.path().join("home");
+            let env = Env::new(
+                &[(stig::HOME_VAR, home.to_str().unwrap())],
+                rustix::process::geteuid().as_raw(),
+            );
+            let (at, config) = (home.clone(), runstav::paths::config_dir(&env));
+            let deny = crate::clock::blocking(move |b| {
+                eitri::fs::create_dir_all(b, &at).unwrap();
+                norn::deny::SharedDeny::load(b, &at, &config)
+            })
+            .await
+            .unwrap();
+            let (_kept_store, kept) =
+                muninn::search::kept::open(w.dir.path(), &w.db, &urdr::disk::Disks::default())
+                    .await
+                    .unwrap();
+            w.f.gate.open_store(w.db.clone());
+            w.f.search.configure(
+                &env,
+                deny,
+                kept,
+                Arc::new(hrafn::chunk::Parsers::text_only()),
+                urdr::disk::Disks::default(),
+            );
+            let root = w.dir.path().join("work");
+            eitri::fs::create_dir_all_async(&root).await.unwrap();
+            eitri::fs::write_async(root.join("a.txt"), "one\ntwo\n")
+                .await
+                .unwrap();
+            let p: runstav::methods::search::ReadParams = serde_json::from_value(
+                serde_json::json!({"root": root, "session": "session:s1", "path": "a.txt"}),
+            )
+            .unwrap();
+            let read = async || {
+                muninn::workbench::read(&*w.f, &w.f.search, p.clone())
+                    .await
+                    .unwrap()
+                    .text
+            };
+            let first = read().await;
+            assert_ne!(read().await, first, "what was sent is not sent again");
+            let most = w.f.settings.workbench_seen_max_calls();
+            let mut again = false;
+            for _ in 0..most + 2 {
+                again |= read().await == first;
+            }
+            assert!(again, "not sent in full again after {most} reads");
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
