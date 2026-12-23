@@ -214,11 +214,19 @@ pub fn run_with(b: &saman::Blocking, env: &Env, command: &StoreCommand, terminal
                 return 1;
             }
             if eitri::fs::present(b, &path) {
-                let copied = urdr::open_probe(&path)
-                    .and_then(|c| urdr::schema::backup(b, &c, &path, &install));
-                if let Err(e) = copied {
-                    return failed(&format!("{name}: the backup failed, nothing changed: {e}"));
-                }
+                let kept = match urdr::schema::keep(b, &path, &install) {
+                    Ok(kept) => kept,
+                    Err(e) => {
+                        return failed(&format!("{name}: the backup failed, nothing changed: {e}"));
+                    }
+                };
+                let not_checked = kept.unchecked.map_or_else(String::new, |why| {
+                    format!(" (not checked: it cannot be read whole: {why})")
+                });
+                annall::out_line(&format!(
+                    "{name}: the file that was there is backed up as it was: {}{not_checked}",
+                    kept.backup.path.display()
+                ));
             }
             match urdr::schema::restore(b, file, &path) {
                 Ok(()) => {
