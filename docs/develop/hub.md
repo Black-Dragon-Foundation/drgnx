@@ -4782,7 +4782,8 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   The label `shared` (it keeps a result out of a gate) comes from the machines of the rows that count, not only from the
   last runner: one row of a shared runner, or of a runner that was removed, gives it (`Queue::shared_of`). When the rows
   are done while another runner has the offer, the end names the attempt and the runner that gave the latest row.
-- `restore` puts the database's attempts back after a restart, before `HubRestarted` detaches the open ones; `forget`
+- `restore` puts the database's attempts back after a restart, before `HubRestarted` detaches the open ones. Of a job that
+  ended only a `requeued` attempt comes back, so the first `hello` stops it if its runner still runs it. `forget`
   drops a job once its verdict is recorded and no late attempt is open.
 
 **The link session** (`runners/link.rs`). `Session::start(runner, Link, Channels, route, events)` reads and writes the
@@ -6979,7 +6980,8 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   - Unstamped: commit `unknown`, no stamped build id (the compile-time one stands).
 - **`summary.txt`** (`jobs check --wait`): one `STAGE rc=N` line per stage, `rc=no-result` for a stage that never
   reported (infra or stopped), never a red code; exit 0 passed, 1 a red, 75 no result. After them come the `warnings` of
-  each `StageState` (`job::check::said_in`: a failed listing, a filter that matched no test, no pass record), then the **phase
+  each `StageState` (`job::check::said_in`: a failed listing, a filter that matched no test, no pass record; then
+  `job::passes::counted_in`: the tests that ran, those in the records of the other units, the empty units), then the **phase
   rows** (`phase WHO NAME start=EPOCH secs=S.S`, `kvedja::jobs_cli::phase_lines`).
   - One row type, `forseti::phase_row::PhaseRow`; the writers' names are `phase_row::name`, a closed list for writers
     only. On every wire the name is an open string, so an older client reads a newer runner's row and shows it.
