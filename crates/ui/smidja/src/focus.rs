@@ -502,21 +502,38 @@ impl Draft {
     /// The letter of each group of a window: `a`..`z` in the reading order of [`Self::groups`].
     pub fn jump_letters(&self, w: WinId) -> Result<Vec<(char, GroupId)>, Refusal> {
         self.wi(w)?;
-        Ok(Vec::new())
+        Ok(('a'..='z').zip(self.groups(w)).collect())
     }
 
     /// Show the letter cards (one `Jump` overlay at a time).
     pub fn jump_start(&mut self, w: WinId, origin: Origin) -> Result<Version, Refusal> {
-        self.wi(w)?;
+        let wi = self.wi(w)?;
         self.gate(origin, Intent::Overlay { passive: false })?;
+        self.push_overlay(wi, OverlayKind::Jump, String::new());
         Ok(self.bump())
     }
 
     /// Pick a letter: focus its group and close the cards. An unknown letter is refused and keeps the cards.
-    pub fn jump_to(&mut self, w: WinId, _letter: char, origin: Origin) -> Result<Version, Refusal> {
-        self.wi(w)?;
+    pub fn jump_to(&mut self, w: WinId, letter: char, origin: Origin) -> Result<Version, Refusal> {
+        let wi = self.wi(w)?;
         self.gate(origin, Intent::Focus)?;
-        Ok(self.bump())
+        let cards = self.windows[wi]
+            .overlays
+            .iter()
+            .find(|o| o.kind == OverlayKind::Jump)
+            .map(|o| o.id);
+        let Some(cards) = cards else {
+            return refuse("no jump cards are shown");
+        };
+        let Some((_, g)) = self
+            .jump_letters(w)?
+            .into_iter()
+            .find(|(c, _)| *c == letter)
+        else {
+            return refuse("no group has that letter");
+        };
+        self.drop_overlay(wi, cards);
+        self.focus(w, FocusTarget::Group(g), origin)
     }
 }
 

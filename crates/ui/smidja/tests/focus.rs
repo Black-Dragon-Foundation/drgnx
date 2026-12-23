@@ -207,7 +207,7 @@ fn jumps(wb: &Draft, w: WinId) -> usize {
 
 #[test]
 fn jump_letters_follow_the_groups_in_tree_order() {
-    let (mut wb, w) = wb_1920();
+    let (mut wb, w) = wb_at(3840, 1200);
     let (g1, g2, g3) = three_groups(&mut wb, w);
     let letters = wb.jump_letters(w).unwrap();
     assert_eq!(letters, vec![('a', g1), ('b', g2), ('c', g3)]);
@@ -217,7 +217,7 @@ fn jump_letters_follow_the_groups_in_tree_order() {
 
 #[test]
 fn jump_start_opens_one_jump_overlay() {
-    let (mut wb, w) = wb_1920();
+    let (mut wb, w) = wb_at(3840, 1200);
     three_groups(&mut wb, w);
     wb.jump_start(w, U).unwrap();
     wb.jump_start(w, U).unwrap();
@@ -226,7 +226,7 @@ fn jump_start_opens_one_jump_overlay() {
 
 #[test]
 fn jump_to_a_letter_focuses_its_group_and_closes_the_overlay() {
-    let (mut wb, w) = wb_1920();
+    let (mut wb, w) = wb_at(3840, 1200);
     let (_, g2, _) = three_groups(&mut wb, w);
     wb.jump_start(w, U).unwrap();
     wb.jump_to(w, 'b', U).unwrap();
@@ -236,7 +236,7 @@ fn jump_to_a_letter_focuses_its_group_and_closes_the_overlay() {
 
 #[test]
 fn jump_to_an_unknown_letter_is_refused_and_keeps_the_focus() {
-    let (mut wb, w) = wb_1920();
+    let (mut wb, w) = wb_at(3840, 1200);
     three_groups(&mut wb, w);
     wb.jump_start(w, U).unwrap();
     let before = focus(&wb, w);
