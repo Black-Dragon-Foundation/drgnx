@@ -44,13 +44,17 @@ fn ssh_config() -> String {
     format!("{}/.ssh/config", stig::var(stig::HOME_VAR).unwrap())
 }
 
-/// SCRIPT's stdout on RUNNER; panics when it fails.
+/// How long one command of a row on a runner may take: past it the row fails with the command's name.
+const COMMAND: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// SCRIPT's stdout on RUNNER; panics when it fails or takes longer than [`COMMAND`].
 fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
     let out = ratatoskr::proc::Command::new("ssh")
         .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
         .arg(script)
+        .deadline(COMMAND)
         .output(b)
-        .expect("ssh");
+        .unwrap_or_else(|e| panic!("{runner}: {script}: {e}"));
     assert!(
         out.status.success(),
         "{runner}: {script}: {}",
@@ -1092,6 +1096,7 @@ mod pool_rows {
     mod waits {
         use super::*;
         use sleipnir::proto::Frame;
+        use std::cell::RefCell;
         use tokio::io::AsyncReadExt as _;
 
         /// A job's end that the row chooses.
@@ -1120,7 +1125,10 @@ mod pool_rows {
                     .expect("ssh");
                 let mut said = [0; 5];
                 let out = child.stdout.as_mut().unwrap();
-                out.read_exact(&mut said).await.expect("the lock is held");
+                stund::timeout(COMMAND, out.read_exact(&mut said))
+                    .await
+                    .expect("the lock is taken in time")
+                    .expect("the lock is held");
                 assert_eq!(&said, b"held\n");
                 Held(child)
             }
@@ -1146,6 +1154,8 @@ mod pool_rows {
             prefix: &'static str,
             hub: &'static str,
             img: String,
+            /// The answer of the last [`Rig::look`]: a wait that ends without what it waits for prints it.
+            looked: RefCell<String>,
         }
 
         impl Rig {
@@ -1173,6 +1183,7 @@ mod pool_rows {
                     prefix,
                     hub,
                     img,
+                    looked: RefCell::default(),
                 };
                 rig.ready().await;
                 rig
@@ -1192,19 +1203,40 @@ mod pool_rows {
                 .await;
             }
 
-            /// Takes the link's events into the queue, notes them, and returns what CHECK makes of it, within the wait.
+            /// SCRIPT's answer on r1, kept for the words of a wait that ends without what it waits for.
+            fn look(&self, b: &saman::Blocking, script: &str) -> String {
+                let said = sh(b, "r1", script);
+                *self.looked.borrow_mut() = format!("{script}: {said}");
+                said
+            }
+
+            /// Takes the link's events into the queue, notes them, and returns what CHECK makes of it, within [`WAIT`] of
+            /// elapsed time: a check can be a command on the runner, which takes longer than the wait's own step.
             async fn until<T>(
                 &mut self,
                 what: &str,
                 mut check: impl FnMut(&Rig) -> Option<T>,
             ) -> T {
+                let from = stund::Instant::now();
+                self.looked.get_mut().clear();
                 skuld::wait_until_async(what, WAIT, || {
                     while let Ok(ev) = self.events.try_recv() {
                         self.note(&ev);
                         self.outcomes.extend(self.q.on_link(ev, now()));
                     }
                     self.outcomes.extend(self.q.tick(now()).outcomes);
-                    std::future::ready(check(self))
+                    let got = check(self);
+                    if got.is_none() && from.elapsed().as_secs() >= WAIT {
+                        panic!(
+                            "{}: {what}: not within {WAIT} s; the last look: {}; refused: {:?}; started: {:?}; links lost: {}",
+                            self.prefix,
+                            self.looked.borrow(),
+                            self.seen.refused,
+                            self.seen.started.keys(),
+                            self.seen.lost
+                        );
+                    }
+                    std::future::ready(got)
                 })
                 .await
             }
@@ -1249,38 +1281,56 @@ mod pool_rows {
                 self.q.submit_on_owner(s, now());
             }
 
+            /// Job ID's result, once its end came.
+            fn ended(&self, id: &str) -> Option<serde_json::Value> {
+                self.outcomes.iter().find_map(|o| match o {
+                    Outcome::Done { id: i, result, .. } if i == id => Some(result.clone()),
+                    _ => None,
+                })
+            }
+
+            /// The row fails: job ID ended with DONE, and its log says more.
+            fn fell(b: &saman::Blocking, id: &str, done: &serde_json::Value) -> ! {
+                let log = done["log"].as_str().unwrap_or("/dev/null");
+                let text = sh(b, "r1", &format!("tail -c 3000 {log} 2>&1"));
+                panic!("{id}: {done}\n{text}");
+            }
+
             /// Job ID passed: its result.
             async fn passed(&mut self, b: &saman::Blocking, id: &str) -> serde_json::Value {
-                let done = self
-                    .until(&format!("{id}'s result"), |r| {
-                        r.outcomes.iter().find_map(|o| match o {
-                            Outcome::Done { id: i, result, .. } if i == id => Some(result.clone()),
-                            _ => None,
-                        })
-                    })
-                    .await;
+                let done = self.until(&format!("{id}'s result"), |r| r.ended(id)).await;
                 if done["verdict"] != "Pass" {
-                    let log = done["log"].as_str().unwrap_or("/dev/null");
-                    let text = sh(b, "r1", &format!("tail -c 3000 {log} 2>&1"));
-                    panic!("{id}: {done}\n{text}");
+                    Self::fell(b, id, &done);
                 }
                 done
             }
 
-            /// Waits until job ID is at its FIFO.
+            /// The container of job ID's first attempt, as the runner names it: its prefix and the attempt's run id.
+            fn container(&self, id: &str) -> String {
+                format!("{}-{id}_1", self.prefix)
+            }
+
+            /// Waits until job ID is at its FIFO. A job that ended before it fails the row at once.
             async fn parked(&mut self, b: &saman::Blocking, id: &str) {
+                self.until(&format!("{id} started"), |r| {
+                    r.seen.started.get(id).copied()
+                })
+                .await;
                 let at = format!(
-                    "podman exec {}-{id} test -p /tmp/gate 2>/dev/null && echo yes || true",
-                    self.prefix
+                    "podman exec {} test -p /tmp/gate 2>&1 && echo yes || echo \"no: $?\"",
+                    self.container(id)
                 );
-                self.until(&format!("{id} at its gate"), |_| {
-                    (sh(b, "r1", &at) == "yes").then_some(())
+                self.until(&format!("{id} at its gate"), |r| {
+                    if let Some(done) = r.ended(id) {
+                        Self::fell(b, id, &done);
+                    }
+                    (r.look(b, &at) == "yes").then_some(())
                 })
                 .await;
             }
 
             fn go(&self, b: &saman::Blocking, id: &str) {
-                let c = format!("{}-{id}", self.prefix);
+                let c = self.container(id);
                 sh(
                     b,
                     "r1",
@@ -1316,9 +1366,10 @@ mod pool_rows {
             async fn met_the_lock(&mut self, b: &saman::Blocking) {
                 let pid = self.pid(b);
                 let at =
-                    format!("grep -Ec -- '-> FLOCK +ADVISORY +WRITE +{pid} ' /proc/locks || true");
-                self.until("serve waits for the lock", |_| {
-                    (sh(b, "r1", &at) != "0").then_some(())
+                    // `grep` ends with 1 when it counts none, and with 2 on an error
+                    format!("grep -Ec -- '-> FLOCK +ADVISORY +WRITE +{pid} ' /proc/locks || test $? = 1");
+                self.until("serve waits for the lock", |r| {
+                    (r.look(b, &at) != "0").then_some(())
                 })
                 .await;
             }
@@ -1359,9 +1410,14 @@ mod pool_rows {
                 self.passed(b, "xb").await;
                 self.scratch(b, "xw1");
                 self.refused(&["xw1"], 1, &folder).await;
-                let layers = format!("ls -d '{dir}'/layers/l* 2>/dev/null | wc -l");
-                self.until("the merge's end", |_| {
-                    (sh(b, "r1", &layers) == "0").then_some(())
+                // the merge's end renames each layer folder `lN` to `gone-…`; the folder `layers` stays
+                let layers = format!("find '{dir}/layers' -maxdepth 1 -name 'l[0-9]*' | wc -l");
+                assert_eq!(
+                    self.look(b, &format!("test -d '{dir}/layers' && echo yes || echo no")),
+                    "yes"
+                );
+                self.until("the merge's end", |r| {
+                    (r.look(b, &layers) == "0").then_some(())
                 })
                 .await;
                 self.scratch(b, "xw2");
@@ -1492,8 +1548,8 @@ mod pool_rows {
                     let there = format!("test -d '{path}' && echo yes || echo no");
                     assert_eq!(sh(b, "r1", &there), "yes", "a held folder stays");
                     let let_go = held.let_go();
-                    r.until("the scratch folder goes", |_| {
-                        (sh(b, "r1", &there) == "no").then_some(())
+                    r.until("the scratch folder goes", |r| {
+                        (r.look(b, &there) == "no").then_some(())
                     })
                     .await;
                     assert_eq!(r.pid(b), pid, "the same serve");
