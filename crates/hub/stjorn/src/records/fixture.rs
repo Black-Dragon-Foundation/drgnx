@@ -153,7 +153,7 @@ impl Fix {
     /// The owners of the records' reads and mirror moves and of the settings' turns start, on the runtime the caller runs
     /// in, before the first request: [`fixed`] does it; a test that builds the fixture with [`fix`] does it itself.
     pub fn start(&self) {
-        self.mirrors.start(&self.owners);
+        self.mirrors.start(&self.owners, self.deny.clone());
         self.settings.start_turns(&self.owners);
     }
 

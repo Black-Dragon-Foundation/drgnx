@@ -165,6 +165,12 @@ async fn send_seen(worker: &Worker, paths: Vec<PathBuf>) {
     }
 }
 
+/// Another deny list is in force: each mirror is looked at again, because one may have waited while the user's file had a
+/// problem ([`mirror::Lane::door`]).
+pub async fn on_list(_front: &dyn Host, worker: &Worker, watch: &mut Watch) {
+    watch.follow(worker).await;
+}
+
 /// The hub's mirrors task (spawned once at the hub's start).
 pub async fn run(front: Arc<dyn Host>) {
     let Some(hub) = front.dirs().get().map(|d| d.hub.clone()) else {

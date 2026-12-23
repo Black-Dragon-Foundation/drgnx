@@ -841,6 +841,9 @@ pub struct PrivacyAnswer {
     pub exports_holding: Vec<String>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub backups_removed: Vec<String>,
+    /// What the user should hear about it, in words that name no path: the text of the hub's `privacy-opt-ins` notice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 fn invalid(path: &str, message: &str) -> Error {

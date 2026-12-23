@@ -158,9 +158,9 @@ async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
     let mirrors = Mirrors::default();
     // the hub's own start does this: no read and no mirror move runs before its owner
     let owners = saman::tree::Tree::new("records-rep", saman::tree::Mode::InOrder);
-    mirrors.start(&owners);
     let (home, config) = (state.join("home"), state.join("config"));
     let deny = ratatoskr::clock::blocking(move |b| SharedDeny::load(b, &home, &config)).await?;
+    mirrors.start(&owners, deny.clone());
     let hub = state.join("hub");
     let quiet = |_e: ViewEvent| {};
     let ears = Ears {
