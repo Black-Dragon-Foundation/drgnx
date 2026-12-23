@@ -1590,7 +1590,8 @@ impl Front {
             | Params::TxCommit(_)
             | Params::TxDiscard(_)
             | Params::TxRebase(_)
-            | Params::TxStatus(_)) => arm!(
+            | Params::TxStatus(_)
+            | Params::TxHolds(_)) => arm!(
                 crate::agent_core::serve(self, &caller, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))

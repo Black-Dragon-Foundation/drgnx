@@ -48,7 +48,9 @@ keeps the ledger; a power loss may drop the last rows, and the text is then sent
 ## The overlay: change, check, commit
 
 An agent does not write to the disk. Its changes go into its **overlay**: one fork of the editing model for each agent
-session and worktree. The files on the disk stay as they are until a commit.
+session and worktree. The files on the disk stay as they are until a commit. While a file is
+in an overlay, the agent's own edit of it is refused (the hook of an outside agent, and the file requests of a session
+that drgnx runs): commit or discard first.
 
 - **`change`** puts changes into the overlay. Op `edit` takes `changes`: each one names a range by `handle`, or by `path`
   and `lines` (`"3-3"`), or `after` a line, or `create` for a new file, and gives the `new` text. Op `patch` takes a

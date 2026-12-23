@@ -406,6 +406,7 @@ pub async fn serve(
         Params::TxRebase(p) => arm!(answer(
             laekr::overlay::serve::wire(f, "tx", "rebase", p).await
         )),
+        Params::TxHolds(p) => arm!(answer(laekr::overlay::serve::holds(f, p).await)),
         Params::TxStatus(p) => arm!(answer(
             laekr::overlay::serve::wire(f, "tx", "status", p).await
         )),

@@ -60,8 +60,32 @@ pub struct WorkbenchAnswer {
     pub refused: bool,
 }
 
+/// The question of an outside agent's edit hook: is this file in an overlay of this agent?
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HoldsParams {
+    /// The file, absolute.
+    pub path: String,
+    /// The agent's kind (`claude`, `codex`).
+    pub kind: String,
+    /// The hook's parent processes: the agent's own process is one of them.
+    pub pids: Vec<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HoldsAnswer {
+    pub held: bool,
+}
+
 pub(crate) fn methods() -> Vec<Method> {
     vec![
+        method!(
+            "tx/holds", TxHolds(HoldsParams) -> HoldsAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "whether a file is in an overlay of one of these processes of an outside agent's kind",
+        ),
         method!(
             "change/edit", ChangeEdit(WorkbenchParams) -> WorkbenchAnswer,
             size: Small,

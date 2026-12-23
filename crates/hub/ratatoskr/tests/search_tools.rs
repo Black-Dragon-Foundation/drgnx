@@ -1326,3 +1326,42 @@ fn a_session_search_names_the_overlay_and_never_ranks_a_changed_files_old_text()
     })
     .unwrap();
 }
+
+/// The hook's question (`tx/holds`): is this file in an overlay of one of these processes of this agent kind?
+#[test]
+fn the_hub_says_that_an_overlay_holds_a_file_only_for_its_agents_process() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root, "proj");
+        let (hub, mut c) = ready(b, &root);
+        saman::Executor::new(2)
+            .unwrap()
+            .block_on(base_pass_done(b, &root, &proj));
+        let a = call(
+            &mut c,
+            1,
+            "change/edit",
+            json!({"root": proj, "session": "ext:claude:4242-ab", "changes": [
+                {"path": "src/fresh.rs", "create": true, "new": "pub fn f() {}\n"}
+            ]}),
+        );
+        assert_eq!(a["result"]["refused"], false, "{a}");
+        let mut held = |id: u64, file: &str, kind: &str, pid: u32| {
+            let a = call(
+                &mut c,
+                id,
+                "tx/holds",
+                json!({"path": proj.join(file), "kind": kind, "pids": [1, pid]}),
+            );
+            a["result"]["held"].clone()
+        };
+        assert_eq!(held(2, "src/fresh.rs", "claude", 4242), json!(true));
+        assert_eq!(held(3, "src/other.rs", "claude", 4242), json!(false));
+        assert_eq!(held(4, "src/fresh.rs", "claude", 4243), json!(false));
+        assert_eq!(held(5, "src/fresh.rs", "codex", 4242), json!(false));
+        // a process id is matched whole: 424 is not 4242
+        assert_eq!(held(6, "src/fresh.rs", "claude", 424), json!(false));
+        hub.end(b);
+    })
+    .unwrap();
+}

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use hefill::apply::Change;
-use runstav::methods::workbench::{WorkbenchAnswer, WorkbenchParams};
+use runstav::methods::workbench::{HoldsAnswer, HoldsParams, WorkbenchAnswer, WorkbenchParams};
 use runstav::wire::{Error, ErrorCode};
 use serde_json::Value;
 use spor::overlay::OverlayState;
@@ -92,6 +92,28 @@ pub async fn serve(
         _ => return refused(format!("{tool} has no op {op}")),
     };
     done.unwrap_or_else(|e| refused(e.to_string()))
+}
+
+/// `tx/holds`: whether the file of P is in an overlay of one of the processes of P's agent kind (`ext:KIND:PID[-HASH]`).
+pub async fn holds(f: &dyn Host, p: HoldsParams) -> Result<HoldsAnswer, Error> {
+    let Some(svc) = crate::streams::service_of(f) else {
+        return Ok(HoldsAnswer { held: false });
+    };
+    let tags: Vec<String> = p
+        .pids
+        .iter()
+        .map(|pid| format!("ext:{}:{pid}", p.kind))
+        .collect();
+    let held = svc
+        .overlay_holds(&PathBuf::from(&p.path), move |key| {
+            tags.iter().any(|tag| {
+                key.strip_prefix(tag.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+            })
+        })
+        .await
+        .map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))?;
+    Ok(HoldsAnswer { held })
 }
 
 /// `change/*` and `tx/*`: the op of TOOL as the user's call of P (the wire's door to the same answer the tools give).

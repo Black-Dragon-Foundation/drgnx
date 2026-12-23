@@ -174,6 +174,21 @@ impl Front {
 }
 
 impl einherjar::host::Host for Front {
+    fn overlay_holds<'a>(&'a self, key: &'a str, path: &'a Path) -> Boxed<'a, bool> {
+        Box::pin(async move {
+            let Some(svc) = laekr::streams::service_of(self) else {
+                return false;
+            };
+            let key = key.to_owned();
+            match svc.overlay_holds(path, move |k| k == key).await {
+                Ok(held) => held,
+                Err(e) => {
+                    tracing::warn!(error = %e, "the overlay check of a write failed");
+                    false
+                }
+            }
+        })
+    }
     fn agent_hub(&self) -> &einherjar::Hub {
         &self.core.agents
     }

@@ -1,0 +1,17 @@
+{"scenario": "workbench/a-hub-run-write-to-an-overlay-file-is-refused", "requires": ["v1", "test-hooks"], "doc": "A file that is in a hub-run session's overlay is written by tx commit only: the agent's fs/write_text_file of it is refused with the tool to use and the disk keeps its text, and a write of another file goes through."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q && printf 'one\\n' > a.rs && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/p", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:a"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "change/edit", "params": {"root": "$ROOT/p", "session": "session:$a", "changes": [{"path": "a.rs", "lines": "1-1", "new": "OVERLAY\n"}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"refused": false}}, "within_ms": 20000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$a", "text": "fs:write a.rs CHANGED"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 5, "method": "agents/get", "params": {"id": "$a"}}, "expect": {"id": 5, "result": {"session": {"status": "idle"}, "entries": {"$contains": [{"type": "tool", "kind": "edit", "content": {"$contains": [{"type": "content", "content": {"type": "text", "text": {"$text": ["refused", "tx op=commit"]}}}]}}]}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "file", "path": "$ROOT/p/a.rs", "contains": "one"}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/send", "params": {"id": "$a", "text": "fs:write b.rs NEW"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
+{"do": "file", "path": "$ROOT/p/b.rs", "contains": "NEW", "within_ms": 30000}

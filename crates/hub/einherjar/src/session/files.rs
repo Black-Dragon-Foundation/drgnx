@@ -271,12 +271,9 @@ impl Session {
             PairWrite::Edit { path, old, new } => (path, WriteKind::Edit { old, new }),
             PairWrite::Whole { path, content } => (path, WriteKind::Whole { content }),
         };
-        // a mirror is written from its records only (work tracking §5.0)
         if let Some(front) = self.front() {
             let full = resolve_async(&self.cwd).await.join(&path);
-            if let Ok(Some(why)) =
-                stjorn::records::adopt::mirror_refusal(front.tools().db(), &full).await
-            {
+            if let Some((_, why)) = self.write_refusal(&*front, &full).await {
                 return Err(why);
             }
         }
@@ -479,11 +476,8 @@ impl Session {
             .to_string();
         let real = self.fenced(path, true).await.map_err(|m| (-32602, m))?;
         if let Some(front) = self.front() {
-            // a mirror is written from its records only (work tracking §5.0)
-            match stjorn::records::adopt::mirror_refusal(front.tools().db(), &real).await {
-                Ok(Some(why)) => return Err((-32000, why)),
-                Ok(None) => {}
-                Err(e) => tracing::info!(sid = self.id, "the mirror check failed: {e}"),
+            if let Some((_, why)) = self.write_refusal(&*front, &real).await {
+                return Err((-32000, why));
             }
             let old = tokio::fs::read_to_string(&real).await.unwrap_or_default();
             let diff = similar::TextDiff::from_lines(old.as_str(), content.as_str())
@@ -557,17 +551,13 @@ impl Session {
             };
             for (path, diff) in edits {
                 let shown = path.display().to_string();
-                // a mirror is written from its records only (work tracking §5.0): the agent's own edit tool wrote the
-                // file already, so the step is refused after the fact and the agent is told which tool to use
+                // the agent's own edit tool wrote the file already, so the step is refused after the fact and the agent
+                // is told which tool to use
                 let real = resolve_async(&me.cwd.join(&path)).await;
-                match stjorn::records::adopt::mirror_refusal(front.tools().db(), &real).await {
-                    Ok(Some(why)) => {
-                        me.mark_refused(&id, "mirror", &why);
-                        me.steer_in(format!("drgnx refused your edit of {shown}; {why}"));
-                        continue;
-                    }
-                    Ok(None) => {}
-                    Err(e) => tracing::info!(sid = me.id, "the mirror check failed: {e}"),
+                if let Some((rule, why)) = me.write_refusal(&*front, &real).await {
+                    me.mark_refused(&id, rule, &why);
+                    me.steer_in(format!("drgnx refused your edit of {shown}; {why}"));
+                    continue;
                 }
                 let edit = crate::hook_points::EditInfo {
                     path,
@@ -588,6 +578,26 @@ impl Session {
     }
 
     /// The step of TOOL_ID is marked refused by hook HOOK (the timeline and the edits ledger read it).
+    /// Why the agent's write of the file at REAL is refused, and by which rule, when it is refused: a mirror is written
+    /// from its records only (work tracking §5.0), and a file in this session's overlay by `tx commit` only.
+    async fn write_refusal(&self, front: &dyn Host, real: &Path) -> Option<(&'static str, String)> {
+        match stjorn::records::adopt::mirror_refusal(front.tools().db(), real).await {
+            Ok(Some(why)) => return Some(("mirror", why)),
+            Ok(None) => {}
+            Err(e) => tracing::info!(sid = self.id, "the mirror check failed: {e}"),
+        }
+        let key = format!("session:{}", self.id);
+        front.overlay_holds(&key, real).await.then(|| {
+            (
+                "overlay",
+                format!(
+                    "{} is in your overlay: tx op=commit or tx op=discard first",
+                    real.display()
+                ),
+            )
+        })
+    }
+
     pub(super) fn mark_refused(self: &Arc<Self>, tool_id: &str, hook: &str, reason: &str) {
         {
             let mut st = lock(&self.state);

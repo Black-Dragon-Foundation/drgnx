@@ -388,6 +388,7 @@
   "tx/check": ["user"],
   "tx/commit": ["user"],
   "tx/discard": ["user"],
+  "tx/holds": ["user"],
   "tx/rebase": ["user"],
   "tx/status": ["user"],
   "term/attach": ["user"],

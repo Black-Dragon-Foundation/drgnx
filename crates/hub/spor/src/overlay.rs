@@ -400,6 +400,21 @@ impl Store {
         }
     }
 
+    /// Every overlay that is not over: its key, its worktree and its stream.
+    pub fn overlays_live(&self) -> villa::Result<Vec<(String, String, StreamId)>> {
+        let mut st = self
+            .owned
+            .conn()
+            .prepare("select key, worktree, stream from overlay where state != 'ended'")
+            .map_err(db)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, StreamId(r.get::<_, i64>(2)? as u64)))
+            })
+            .map_err(db)?;
+        rows.collect::<Result<_, _>>().map_err(db)
+    }
+
     /// The overlay of KEY in WORKTREE: made as a fork of BRANCH's trunk when it has none that is not over.
     pub fn overlay_open(
         &mut self,

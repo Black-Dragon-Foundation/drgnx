@@ -106,7 +106,7 @@ changed entry as drift.
 | `pre-bash` | before a shell command | judges it by the rules below; a refusal names the call to make instead |
 | `pre-monitor` | before a Monitor | the wait rule only (a Monitor already runs in the background) |
 | `pre-grep` | before a Grep, Glob or Read | judges a Grep as the shell's grep (a file list or a count is allowed; a content search over code is refused); a Glob lists names and is always allowed (`allow-glob`); a Read of a file that Hrafn holds is refused (`deny-read-file`) and names the `code op=read` call with the same lines (a file Hrafn does not hold is allowed) |
-| `pre-edit` | before an Edit, Write or NotebookEdit | refuses a file that is a mirror of the hub's records, and takes the claim on it |
+| `pre-edit` | before an Edit, Write or NotebookEdit | refuses a file of the agent's overlay (`deny-overlay`), a mirror of the hub's records, and a file that Hrafn holds (`deny-edit-file`) |
 | `post-bash` | after a shell command | reports to the hub the files it changed outside the tools (`records/edited`), with a note when it was source |
 | `post-edit` | after an Edit or Write | reports the file (`records/edited`) |
 | `stop` | when the agent stops | asks the agents `agents.hook-stop-decisions` names, once after each of the user's messages, to record what the user decided |
@@ -140,6 +140,8 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 | a loop that sleeps, an `until` loop, a `while` loop that reads no stream, `read -t` as a timer, an interpreter's wait loop, `timeout … tail`, `tail --pid=$(pgrep …)`, a check started detached, `gh run watch` outside Monitor, a `sleep` chain | `deny-wait` | the check as the one `run_in_background` command, and Monitor for progress |
 | a build, a test or a compiler run on a machine that does not build (`agents.local-builds = "deny"`) | `deny-build` | the project's check command (`agents.check-command`) |
 | an Edit or Write of a mirror of the hub's records | `deny-mirror` | `work op=task_write`, `work op=records_write` or `work op=plan_write` |
+| an Edit or Write of a file that Hrafn holds | `deny-edit-file` | `change op=edit` with the file's path, which changes many places and files in one call; then `tx op=check` and `tx op=commit` |
+| an Edit or Write of a file that is in the agent's overlay ([the workbench](workbench.md)) | `deny-overlay` | `tx op=commit` or `tx op=discard` first; this outranks every other verdict |
 
 - **Files Hrafn does not hold.** Before the hook refuses a search of a file, it asks the hub (`search/why`) whether the
   index holds the file. A file that git ignores, that holds a secret or that is binary is not held: the search is allowed
@@ -153,8 +155,9 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
   wait or build; neither is `cargo fmt`. Prose is not read: a heredoc's body and a commit's `-m` text may say
   "while … do", and a `while read` loop reads a stream.
 - **The relax switch.** `agents.hook-search = "relaxed"` lets the search refusals (`deny-name`, `deny-def`, `deny-body`,
-  `deny-regex`, `deny-headings`, `deny-pipe`, `deny-read`, `deny-read-file`) through for a session that needs grep: the command runs, and the
-  log names the rule as `relaxed-RULE`. The edit, wait, build and mirror refusals stay. Default `enforce`.
+  `deny-regex`, `deny-headings`, `deny-pipe`, `deny-read`, `deny-read-file`, `deny-edit-file`) through for a session that needs grep: the command runs, and the
+  log names the rule as `relaxed-RULE`. The refusals of a shell edit, of an overlay file and of a mirror, and the wait
+  and build rules, stay. Default `enforce`.
 - **Mirrors and claims.** A shell command that names a mirror of the hub's records (a plan or a spec) takes a claim on it
   for the session; a claim is a lease held until `session-end` releases it, with no time window. When the hub ended it
   first (a restart), the release says so and the log records `claim-expired`; otherwise `claim-released`. The claim lets

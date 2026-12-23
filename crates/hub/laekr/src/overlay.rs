@@ -382,6 +382,29 @@ impl Service {
         .await?
     }
 
+    /// Whether an overlay that is not over, of a key that KEYS accepts, holds the file at the absolute PATH.
+    pub async fn overlay_holds(
+        &self,
+        path: &Path,
+        keys: impl Fn(&str) -> bool + Send + 'static,
+    ) -> villa::Result<bool> {
+        let path = path.to_owned();
+        self.call(move |_, st| -> villa::Result<bool> {
+            for (key, worktree, s) in st.overlays_live()? {
+                let Ok(rel) = path.strip_prefix(&worktree) else {
+                    continue;
+                };
+                if keys(&key)
+                    && base_of(&st.overlay_state(s)?).contains_key(&*rel.to_string_lossy())
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+        .await?
+    }
+
     /// The state of the overlay of SEAT (`Empty` when it has none).
     pub async fn overlay_state(&self, seat: &Seat) -> villa::Result<OverlayState> {
         let seat = seat.clone();

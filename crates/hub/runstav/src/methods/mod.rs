@@ -567,6 +567,7 @@ params! {
     TxDiscard(workbench::WorkbenchParams),
     TxRebase(workbench::WorkbenchParams),
     TxStatus(workbench::WorkbenchParams),
+    TxHolds(workbench::HoldsParams),
 }
 
 /// Every method, in no order.

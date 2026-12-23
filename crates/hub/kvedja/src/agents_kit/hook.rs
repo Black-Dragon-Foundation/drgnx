@@ -923,6 +923,7 @@ fn heredoc_write(cmd: &str, cwd: &str, cx: &Context) -> Option<String> {
 
 /// The order refusals rank in when a command holds several: the first named wins.
 const ORDER: &[&str] = &[
+    "deny-overlay",
     "deny-heredoc",
     "deny-pipe",
     "deny-def",
@@ -933,12 +934,13 @@ const ORDER: &[&str] = &[
     "deny-edit",
     "deny-read",
     "deny-read-file",
+    "deny-edit-file",
     "deny-wait",
     "deny-build",
 ];
 
-/// The refusals `agents.hook-search = "relaxed"` lets through: the ones a drgnx tool answers better. The edit ones, the
-/// wait rule and the build rule never relax.
+/// The refusals `agents.hook-search = "relaxed"` lets through: the ones a drgnx tool answers better. The refusal of a
+/// shell's in-place edit, the overlay rule, the wait rule and the build rule never relax.
 const SEARCH_RULES: &[&str] = &[
     "deny-pipe",
     "deny-def",
@@ -948,6 +950,7 @@ const SEARCH_RULES: &[&str] = &[
     "deny-name",
     "deny-read",
     "deny-read-file",
+    "deny-edit-file",
 ];
 
 fn rank(rule: &str) -> usize {
@@ -1161,6 +1164,33 @@ pub fn decide_grep(input: &Value, cx: &Context) -> (Verdict, Option<String>) {
     (v, Some(out))
 }
 
+/// `pre-edit` of a file that the index holds: refused (`deny-edit-file`), the refusal naming `change op=edit`, which
+/// changes many places in one call and keeps the disk until `tx commit`.
+pub fn decide_edit(input: &Value, cx: &Context) -> (Verdict, Option<String>) {
+    let file = super::events::edited_path(input)
+        .map(|f| cx.norm(input["cwd"].as_str().unwrap_or("/"), &f))
+        .filter(|p| cx.guarded(p) && !unknown(p));
+    let Some(file) = file else {
+        return (Verdict::of("allow"), None);
+    };
+    let v = settle(vec![Verdict::about("deny-edit-file", &[file])], cx);
+    if !v.denies() {
+        return (v, None);
+    }
+    let out = deny_output(&message(&v, cx));
+    (v, Some(out))
+}
+
+/// The refusal of an edit of PATH that is in the agent's overlay (`deny-overlay`): it outranks every other verdict.
+pub fn overlay_refusal(path: &str, cx: &Context) -> (Verdict, Option<String>) {
+    let v = Verdict {
+        fired: vec!["deny-overlay".into()],
+        ..Verdict::about("deny-overlay", &[path.to_owned()])
+    };
+    let out = deny_output(&message(&v, cx));
+    (v, Some(out))
+}
+
 // ---------------------------------------------------------------- messages
 
 /// The op OP of the tool `code` (the one server `drgnx`), as the agent names it, with its ARGS (a JSON object, see
@@ -1296,6 +1326,27 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
         }
         "deny-edit" => {
             "Refused: an in-place sed/perl edit of a project file. Read, then Edit (or Write for a new file).".into()
+        }
+        "deny-edit-file" => {
+            let rel = t
+                .and_then(|s| Path::new(&path).strip_prefix(&s.root).ok())
+                .map_or_else(|| path.clone(), |p| p.display().to_string());
+            let changes = format!(
+                "{{\"changes\":[{{\"path\":{},\"lines\":\"A-B\",\"new\":\"…\"}}]}}",
+                jstr(&rel)
+            );
+            let tool = match cx.kind.as_str() {
+                "opencode" => "drgnx_change",
+                _ => "mcp__drgnx__change",
+            };
+            format!(
+                "Refused: a project file edited by your edit tool. One call changes many places in many files and \
+                 writes nothing until you commit: {tool} op=edit args={changes} (a handle of a code answer names a \
+                 place too). Then tx op=check and tx op=commit."
+            )
+        }
+        "deny-overlay" => {
+            format!("Refused: {path} is in your overlay: tx op=commit or tx op=discard first.")
         }
         "deny-name" => {
             let names: Vec<&str> = v

@@ -639,8 +639,19 @@ fn handle_with(
         HookEvent::PreEdit => {
             let cx = Context {
                 home: home_of(env),
+                kind: kind.to_owned(),
                 ..Context::default()
             };
+            // a file in the agent's overlay is written by `tx commit`: this outranks every other verdict
+            if let Some(file) = events::edited_path(input).map(|f| cx.norm(cwd, &f)) {
+                let asked = json!({"path": file, "kind": kind, "pids": events::agent_pids()});
+                if c.call("tx/holds", asked, HOOK_SLICE)
+                    .is_ok_and(|v| v["held"] == true)
+                {
+                    let (v, out) = hook::overlay_refusal(&file, &cx);
+                    return Ok(Done::of(v, out));
+                }
+            }
             // a write of a memory or research file becomes a record write, made by the hub as this agent
             if let Some(route) = events::route_of(input, &cx) {
                 let kind = c
@@ -677,6 +688,20 @@ fn handle_with(
                 }
             }
             let (v, out) = events::guard(input, &cx, &live_mirrors(c)?);
+            if out.is_some() {
+                return Ok(Done::of(v, out));
+            }
+            // a file that the index holds is changed with `change`
+            let mut full = context(b, c, env, kind, project)?;
+            let (mut v, mut out) = hook::decide_edit(input, &full);
+            if out.is_some()
+                && let Some(file) = events::edited_path(input).map(|f| full.norm(cwd, &f))
+            {
+                full.unheld = unheld_of(b, c, &full, &[file]);
+                if !full.unheld.is_empty() {
+                    (v, out) = hook::decide_edit(input, &full);
+                }
+            }
             Ok(Done::of(v, out))
         }
         HookEvent::SessionStart => {
