@@ -196,7 +196,10 @@ impl DarwinPlatform {
         // out of the probe's lock: `mac_context` reads the disk, and every reader of the facts takes that lock
         let (developer_dir, darwin_user_dir) = {
             let raw = saman::lock(&self.raw);
-            (raw.developer_dir.clone(), raw.darwin_user_dir.clone())
+            (
+                raw.developer_dir.text().to_string(),
+                raw.darwin_user_dir.text().to_string(),
+            )
         };
         let mac = sandbox::mac_context(b, &developer_dir, &darwin_user_dir)
             .map_err(|e| villa::Error::unavailable(format!("the job's profile: {e}")))?;
@@ -219,8 +222,8 @@ impl Platform for DarwinPlatform {
         let (total, boot_id) = {
             let raw = saman::lock(&self.raw);
             (
-                raw.memsize.trim().parse::<u64>().unwrap_or(0) / (1024 * 1024),
-                raw.boot_session.clone(),
+                raw.memsize.text().trim().parse::<u64>().unwrap_or(0) / (1024 * 1024),
+                raw.boot_session.text().to_string(),
             )
         };
         let disk = rustix::fs::statvfs(&self.root).map_err(io::Error::from)?;
@@ -262,18 +265,26 @@ impl Platform for DarwinPlatform {
 
     fn limits(&self, _b: &saman::Blocking, role: MachineRole) -> Limits {
         let raw = saman::lock(&self.raw);
-        let mem = raw.memsize.trim().parse::<u64>().unwrap_or(0) / (1024 * 1024);
-        let cores = raw.ncpu.trim().parse::<u32>().unwrap_or(1);
+        let mem = raw.memsize.text().trim().parse::<u64>().unwrap_or(0) / (1024 * 1024);
+        let cores = raw.ncpu.text().trim().parse::<u32>().unwrap_or(1);
         Limits::for_role(role, mem, cores)
     }
 
     fn boot_id(&self, _b: &saman::Blocking) -> String {
-        saman::lock(&self.raw).boot_session.clone()
+        saman::lock(&self.raw).boot_session.text().to_string()
     }
 
     fn contract(&self, b: &saman::Blocking) -> Result<Facts, Vec<Missing>> {
         // read outside the lock: the probe runs commands, and the other calls read the last one meanwhile
-        let fresh = probe::read(b, &self.root);
+        let mut fresh = probe::read(b, &self.root);
+        fresh.keep_answered(&saman::lock(&self.raw));
+        for (command, read_at) in &fresh.kept {
+            annall::eline!(
+                "sleipnir serve: no answer from `{command}` in {} s: its answer of {} s ago stays",
+                probe::TOOL_LIMIT.as_secs(),
+                fresh.read_at.saturating_sub(*read_at)
+            );
+        }
         *saman::lock(&self.raw) = fresh;
         probe::contract(&saman::lock(&self.raw), self.allow)
     }

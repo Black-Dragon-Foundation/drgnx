@@ -21,46 +21,186 @@ pub struct Allow {
     pub admin: bool,
 }
 
-/// The machine as read, before any judgement: each command's output (empty when it failed).
+/// How long each command of a reading may take.
+pub const TOOL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// What one command of the reading gave. That it is not there and that it did not answer in time are two facts: the
+/// first is a lack, the second says nothing of the machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Answer {
+    /// What it printed.
+    Said(String),
+    /// It is not there, or it ended with an error.
+    #[default]
+    Failed,
+    /// It gave no answer in [`TOOL_LIMIT`].
+    Late,
+}
+
+impl Answer {
+    /// What it printed; empty when it printed nothing to read. [`Raw::unanswered`] is asked first: a late answer is
+    /// never judged by its text.
+    pub fn text(&self) -> &str {
+        match self {
+            Answer::Said(text) => text,
+            Answer::Failed | Answer::Late => "",
+        }
+    }
+
+    pub fn is_late(&self) -> bool {
+        matches!(self, Answer::Late)
+    }
+}
+
+impl From<&str> for Answer {
+    fn from(text: &str) -> Answer {
+        Answer::Said(text.into())
+    }
+}
+
+impl From<String> for Answer {
+    fn from(text: String) -> Answer {
+        Answer::Said(text)
+    }
+}
+
+/// The commands whose answer only informs: no part of the contract and no need of a job reads it.
+const INFORMATIVE: [&str; 3] = [
+    "sysctl -n hw.perflevel0.logicalcpu",
+    "sysctl -n hw.perflevel1.logicalcpu",
+    "pmset -g batt",
+];
+/// The commands whose answers make the identity of what a build uses.
+const IDENTITY: [&str; 5] = [
+    "/usr/bin/sw_vers -productVersion",
+    "/usr/bin/xcode-select -p",
+    "/usr/bin/clang --version",
+    "pkgutil --pkg-info=com.apple.pkg.CLTools_Executables",
+    "brew list --versions",
+];
+
+/// The machine as read, before any judgement: each command's answer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Raw {
     /// `sw_vers -productVersion`: `15.6`.
-    pub product_version: String,
+    pub product_version: Answer,
     /// `sysctl -n hw.optional.arm64`: `1` on Apple silicon, also under Rosetta.
-    pub arm64: String,
+    pub arm64: Answer,
     /// `hw.ncpu`, `hw.perflevel0.logicalcpu`, `hw.perflevel1.logicalcpu`: all, performance and efficiency cores.
-    pub ncpu: String,
-    pub perf_cores: String,
-    pub eff_cores: String,
+    pub ncpu: Answer,
+    pub perf_cores: Answer,
+    pub eff_cores: Answer,
     /// `hw.memsize`, in bytes.
-    pub memsize: String,
+    pub memsize: Answer,
     /// Free bytes on the runner root's volume (`statvfs`).
     pub disk_free: u64,
     /// `pmset -g batt`.
-    pub batt: String,
+    pub batt: Answer,
     /// `kern.bootsessionuuid`: the boot id (the own-machine refusal compares it with the hub's).
-    pub boot_session: String,
+    pub boot_session: Answer,
     /// `id -un`: the account the runner runs as.
-    pub user: String,
+    pub user: Answer,
     /// `dseditgroup -o checkmember admin`: `yes <user> is a member of admin` or `no …`.
-    pub admin: String,
+    pub admin: Answer,
     /// `/usr/bin/sandbox-exec` checked as only root can change it: `None` when it passed, else why not.
     pub sandbox_exec: Option<String>,
     /// `xcode-select -p`: the developer dir.
-    pub developer_dir: String,
+    pub developer_dir: Answer,
     /// `getconf DARWIN_USER_DIR`: the account's per-user folder (`/var/folders/xx/yyy/0/`); a job's profile reads and
     /// writes its parent.
-    pub darwin_user_dir: String,
+    pub darwin_user_dir: Answer,
     /// `/usr/bin/clang --version`, stdout and stderr together: a licence not accepted shows here.
-    pub clang: String,
+    pub clang: Answer,
     /// `pkgutil --pkg-info=com.apple.pkg.CLTools_Executables`: the Command Line Tools' version.
-    pub clt: String,
+    pub clt: Answer,
     /// `brew --prefix`, and `brew list --versions` (one call per probe).
-    pub brew_prefix: String,
-    pub brew_versions: String,
+    pub brew_prefix: Answer,
+    pub brew_versions: Answer,
     /// The user's `mise` (empty: none), and the toolchain records under the root (`tools::installed`).
     pub mise: String,
     pub tools: Vec<String>,
+    /// When this reading was made, in seconds since the epoch.
+    pub read_at: u64,
+    /// The commands whose answer is an earlier reading's ([`Raw::keep_answered`]), each with that reading's time.
+    pub kept: std::collections::BTreeMap<&'static str, u64>,
+}
+
+impl Raw {
+    /// Each command's answer, by the command as the user would type it.
+    fn answers(&self) -> [(&'static str, &Answer); 16] {
+        [
+            ("/usr/bin/sw_vers -productVersion", &self.product_version),
+            ("sysctl -n hw.optional.arm64", &self.arm64),
+            ("sysctl -n hw.ncpu", &self.ncpu),
+            ("sysctl -n hw.perflevel0.logicalcpu", &self.perf_cores),
+            ("sysctl -n hw.perflevel1.logicalcpu", &self.eff_cores),
+            ("sysctl -n hw.memsize", &self.memsize),
+            ("pmset -g batt", &self.batt),
+            ("sysctl -n kern.bootsessionuuid", &self.boot_session),
+            ("/usr/bin/id -un", &self.user),
+            ("dseditgroup -o checkmember admin", &self.admin),
+            ("/usr/bin/xcode-select -p", &self.developer_dir),
+            ("getconf DARWIN_USER_DIR", &self.darwin_user_dir),
+            ("/usr/bin/clang --version", &self.clang),
+            (
+                "pkgutil --pkg-info=com.apple.pkg.CLTools_Executables",
+                &self.clt,
+            ),
+            ("brew --prefix", &self.brew_prefix),
+            ("brew list --versions", &self.brew_versions),
+        ]
+    }
+
+    fn answers_mut(&mut self) -> [(&'static str, &mut Answer); 16] {
+        [
+            (
+                "/usr/bin/sw_vers -productVersion",
+                &mut self.product_version,
+            ),
+            ("sysctl -n hw.optional.arm64", &mut self.arm64),
+            ("sysctl -n hw.ncpu", &mut self.ncpu),
+            ("sysctl -n hw.perflevel0.logicalcpu", &mut self.perf_cores),
+            ("sysctl -n hw.perflevel1.logicalcpu", &mut self.eff_cores),
+            ("sysctl -n hw.memsize", &mut self.memsize),
+            ("pmset -g batt", &mut self.batt),
+            ("sysctl -n kern.bootsessionuuid", &mut self.boot_session),
+            ("/usr/bin/id -un", &mut self.user),
+            ("dseditgroup -o checkmember admin", &mut self.admin),
+            ("/usr/bin/xcode-select -p", &mut self.developer_dir),
+            ("getconf DARWIN_USER_DIR", &mut self.darwin_user_dir),
+            ("/usr/bin/clang --version", &mut self.clang),
+            (
+                "pkgutil --pkg-info=com.apple.pkg.CLTools_Executables",
+                &mut self.clt,
+            ),
+            ("brew --prefix", &mut self.brew_prefix),
+            ("brew list --versions", &mut self.brew_versions),
+        ]
+    }
+
+    /// The commands that gave no answer in time and whose answer the contract or a project's needs read.
+    fn unanswered(&self) -> Vec<&'static str> {
+        self.answers()
+            .into_iter()
+            .filter(|(command, answer)| answer.is_late() && !INFORMATIVE.contains(command))
+            .map(|(command, _)| command)
+            .collect()
+    }
+
+    /// Takes BEFORE's answer for each command that gave none this time, and notes the time of the reading it is from.
+    pub fn keep_answered(&mut self, before: &Raw) {
+        let mut kept = std::collections::BTreeMap::new();
+        for ((command, now), (_, was)) in self.answers_mut().into_iter().zip(before.answers()) {
+            if now.is_late() && !was.is_late() {
+                *now = was.clone();
+                kept.insert(
+                    command,
+                    before.kept.get(command).copied().unwrap_or(before.read_at),
+                );
+            }
+        }
+        self.kept = kept;
+    }
 }
 
 /// `15.6.1` → (15, 6); none when unreadable.
@@ -112,7 +252,7 @@ pub fn brew_features(list: &str) -> Vec<String> {
 
 /// Whether the Command Line Tools answer: a developer dir, and a `clang` that runs (not the licence refusal).
 pub fn clt_ok(raw: &Raw) -> bool {
-    !raw.developer_dir.trim().is_empty() && raw.clang.contains("clang version")
+    !raw.developer_dir.text().trim().is_empty() && raw.clang.text().contains("clang version")
 }
 
 /// Whether `clang` refused for an Xcode licence not yet accepted.
@@ -124,15 +264,15 @@ fn licence_pending(clang: &str) -> bool {
 pub fn facts(raw: &Raw) -> Facts {
     Facts {
         arch: "aarch64".into(),
-        os: format!("macos {}", raw.product_version.trim()),
-        cores: num(&raw.ncpu) as u32,
-        mem_mib: num(&raw.memsize) / (1024 * 1024),
+        os: format!("macos {}", raw.product_version.text().trim()),
+        cores: num(raw.ncpu.text()) as u32,
+        mem_mib: num(raw.memsize.text()) / (1024 * 1024),
         disk_free_gb: raw.disk_free / 1_000_000_000,
         podman_version: String::new(),
         linger: true,
         landlock_abi: 0,
         graphical: false,
-        battery: has_battery(&raw.batt),
+        battery: has_battery(raw.batt.text()),
         swap_max_settable: false,
         cpuset_by_systemd: false,
         net: Vec::new(),
@@ -166,10 +306,10 @@ pub fn features(raw: &Raw) -> Vec<String> {
     if is_admin(raw) {
         f.push("account:admin".into());
     }
-    if raw.user.trim() != RUNNER_ACCOUNT {
+    if !raw.user.is_late() && raw.user.text().trim() != RUNNER_ACCOUNT {
         f.push("account:own".into());
     }
-    f.extend(brew_features(&raw.brew_versions));
+    f.extend(brew_features(raw.brew_versions.text()));
     f.extend(super::tools::features(&raw.tools));
     f.extend(identity(raw));
     f
@@ -177,10 +317,15 @@ pub fn features(raw: &Raw) -> Vec<String> {
 
 /// The [`forseti::MAC_ID`] feature: the identity of what a build on this Mac uses (the system, the developer dir,
 /// `clang`, the Command Line Tools, the Homebrew packages and the root's toolchains). None when the Mac does not report
-/// its Command Line Tools version: the hub then records no pass of a Mac stage.
+/// its Command Line Tools version: the hub then records no pass of a Mac stage. None too while one of its parts is an
+/// earlier reading's: the tools may have changed since, and no pass is recorded under an identity nobody read.
 fn identity(raw: &Raw) -> Option<String> {
+    if raw.kept.keys().any(|command| IDENTITY.contains(command)) {
+        return None;
+    }
     let clt = raw
         .clt
+        .text()
         .lines()
         .find_map(|l| l.strip_prefix("version:"))?
         .trim();
@@ -190,11 +335,11 @@ fn identity(raw: &Raw) -> Option<String> {
     let mut tools = raw.tools.clone();
     tools.sort();
     let text = [
-        raw.product_version.trim(),
-        raw.developer_dir.trim(),
-        raw.clang.trim(),
+        raw.product_version.text().trim(),
+        raw.developer_dir.text().trim(),
+        raw.clang.text().trim(),
         clt,
-        raw.brew_versions.trim(),
+        raw.brew_versions.text().trim(),
         &tools.join("\n"),
     ]
     .join("\0");
@@ -207,10 +352,11 @@ fn identity(raw: &Raw) -> Option<String> {
 
 /// Whether the account is an administrator (`dseditgroup` said anything but `no …`).
 fn is_admin(raw: &Raw) -> bool {
-    !raw.admin.trim_start().starts_with("no ")
+    !raw.admin.is_late() && !raw.admin.text().trim_start().starts_with("no ")
 }
 
-/// The Mac contract: every item the machine lacks, each with its fix; none missing gives the facts.
+/// The Mac contract: every item the machine lacks, each with its fix; none missing gives the facts. A command that gave
+/// no answer in time is an item of its own, marked late: what it reads is not judged, so it is never called lacking.
 pub fn contract(raw: &Raw, allow: Allow) -> Result<Facts, Vec<Missing>> {
     let mut missing = vec![];
     let mut miss = |what: &str, fix: &str| {
@@ -220,17 +366,18 @@ pub fn contract(raw: &Raw, allow: Allow) -> Result<Facts, Vec<Missing>> {
             late: false,
         })
     };
-    match parse_version(&raw.product_version) {
+    match parse_version(raw.product_version.text()) {
+        _ if raw.product_version.is_late() => {}
         Some((major, _)) if major >= MIN_MACOS => {}
         _ => miss(
             &format!(
                 "macOS {MIN_MACOS} or newer (this Mac runs {:?})",
-                raw.product_version.trim()
+                raw.product_version.text().trim()
             ),
             "refused: update macOS (System Settings, General, Software Update)",
         ),
     }
-    if raw.arm64.trim() != "1" {
+    if !raw.arm64.is_late() && raw.arm64.text().trim() != "1" {
         miss(
             "a Mac with Apple silicon",
             "refused: Intel Macs are not runners",
@@ -244,10 +391,10 @@ pub fn contract(raw: &Raw, allow: Allow) -> Result<Facts, Vec<Missing>> {
     }
     const CREATE: &str = "create a standard account `drgnx-runner` (System Settings, Users & Groups), allow it in \
                           Remote Login, and add the hub's key to its ~/.ssh/authorized_keys";
-    let user = raw.user.trim();
+    let user = raw.user.text().trim();
     if user == "root" {
         miss("an account other than root for the runner", CREATE);
-    } else {
+    } else if !raw.user.is_late() {
         if is_admin(raw) && !allow.admin {
             miss(
                 "a standard (non-admin) account for the runner",
@@ -269,12 +416,12 @@ pub fn contract(raw: &Raw, allow: Allow) -> Result<Facts, Vec<Missing>> {
             );
         }
     }
-    if licence_pending(&raw.clang) {
+    if licence_pending(raw.clang.text()) {
         miss(
             "the Xcode licence accepted",
             "run `sudo xcodebuild -license accept` in your own account",
         );
-    } else if !clt_ok(raw) {
+    } else if !raw.developer_dir.is_late() && !raw.clang.is_late() && !clt_ok(raw) {
         miss(
             "the Command Line Tools",
             "run `xcode-select --install` in your own account",
@@ -293,6 +440,14 @@ pub fn contract(raw: &Raw, allow: Allow) -> Result<Facts, Vec<Missing>> {
             "free space on that volume",
         );
     }
+    missing.extend(raw.unanswered().into_iter().map(|command| Missing {
+        what: format!(
+            "an answer from `{command}` (none in {} s: what it reads is not known to be missing)",
+            TOOL_LIMIT.as_secs()
+        ),
+        fix: "none: the Mac is asked again, and `runner add` can be run again".into(),
+        late: true,
+    }));
     if missing.is_empty() {
         Ok(facts(raw))
     } else {
@@ -300,32 +455,69 @@ pub fn contract(raw: &Raw, allow: Allow) -> Result<Facts, Vec<Missing>> {
     }
 }
 
-/// How long each tool of [`read`] may take.
-#[cfg(all(target_os = "macos", feature = "runner"))]
-const TOOL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
-
 /// The machine read now: one call to each tool, in the runner account. ROOT is the runner folder (its volume's free
 /// space).
 #[cfg(all(target_os = "macos", feature = "runner"))]
 pub fn read(b: &saman::Blocking, root: &std::path::Path) -> Raw {
     use crate::linux::run::limited;
-    let out = |prog: &str, args: &[&str]| -> String {
-        limited(b, std::path::Path::new(prog), args, &[], TOOL_LIMIT)
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_default()
+    // a command that takes this long is said in the log, with its time
+    const SLOW_S: f64 = 5.0;
+    // Homebrew's own download of its package index is off: the runner's account can't write Homebrew's folder, and
+    // `brew list` then ends with an error
+    const QUIET: [(&str, &str); 2] = [
+        ("HOMEBREW_NO_INSTALL_FROM_API", "1"),
+        ("HOMEBREW_NO_AUTO_UPDATE", "1"),
+    ];
+    // every answer that does not count and every slow one is logged with its command and its time, so a Mac whose tools
+    // are slow says which; WANT gives the text of an answer, or none for one that does not count
+    let ask = |prog: &str, args: &[&str], want: &dyn Fn(&draugr::run::Output) -> Option<String>| {
+        let started = stund::Instant::now();
+        let got = limited(b, std::path::Path::new(prog), args, &QUIET, TOOL_LIMIT);
+        let took = started.elapsed().as_secs_f64();
+        let command = format!("{prog} {}", args.join(" "));
+        match got {
+            Ok(o) => match want(&o) {
+                Some(text) => {
+                    if took >= SLOW_S {
+                        annall::eline!("sleipnir serve: `{command}` answered after {took:.1} s");
+                    }
+                    Answer::Said(text)
+                }
+                None => {
+                    let said = String::from_utf8_lossy(&o.stderr);
+                    annall::eline!(
+                        "sleipnir serve: `{command}` ended with {} after {took:.1} s: {}",
+                        o.status,
+                        said.lines().next().unwrap_or("it said nothing")
+                    );
+                    Answer::Failed
+                }
+            },
+            Err(e) if e.kind() == villa::Kind::Timeout => {
+                annall::eline!("sleipnir serve: no answer from `{command}` after {took:.1} s");
+                Answer::Late
+            }
+            Err(e) => {
+                annall::eline!("sleipnir serve: `{command}`: {}", e.message());
+                Answer::Failed
+            }
+        }
     };
-    let both = |prog: &str, args: &[&str]| -> String {
-        limited(b, std::path::Path::new(prog), args, &[], TOOL_LIMIT)
-            .map(|o| {
-                format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&o.stdout),
-                    String::from_utf8_lossy(&o.stderr)
-                )
-            })
-            .unwrap_or_default()
+    let out = |prog: &str, args: &[&str]| {
+        ask(prog, args, &|o| {
+            o.status
+                .success()
+                .then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        })
+    };
+    let both = |prog: &str, args: &[&str]| {
+        ask(prog, args, &|o| {
+            Some(format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ))
+        })
     };
     let sysctl = |name: &str| out("/usr/sbin/sysctl", &["-n", name]);
     let disk_free = rustix::fs::statvfs(root)
@@ -348,7 +540,7 @@ pub fn read(b: &saman::Blocking, root: &std::path::Path) -> Raw {
         user: user.clone(),
         admin: both(
             "/usr/sbin/dseditgroup",
-            &["-o", "checkmember", "-m", &user, "admin"],
+            &["-o", "checkmember", "-m", user.text(), "admin"],
         ),
         sandbox_exec: gleipnir::backend::macos::find(b).err().map(|r| r.message),
         developer_dir: out("/usr/bin/xcode-select", &["-p"]),
@@ -358,14 +550,18 @@ pub fn read(b: &saman::Blocking, root: &std::path::Path) -> Raw {
             "/usr/sbin/pkgutil",
             &["--pkg-info=com.apple.pkg.CLTools_Executables"],
         ),
-        brew_prefix: brew.map(|b| out(b, &["--prefix"])).unwrap_or_default(),
-        brew_versions: brew
-            .map(|b| out(b, &["list", "--versions"]))
-            .unwrap_or_default(),
+        // no Homebrew: it has nothing installed, which is an answer
+        brew_prefix: brew.map_or_else(|| "".into(), |b| out(b, &["--prefix"])),
+        brew_versions: brew.map_or_else(|| "".into(), |b| out(b, &["list", "--versions"])),
         mise: super::tools::find_mise(b)
             .map(|m| m.display().to_string())
             .unwrap_or_default(),
         tools: super::tools::installed(b, root),
+        read_at: stund::wall()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        kept: Default::default(),
     }
 }
 
@@ -397,6 +593,8 @@ mod tests {
                 .into(),
             mise: "/opt/homebrew/bin/mise".into(),
             tools: vec!["rust@1.95.json".into()],
+            read_at: 0,
+            kept: Default::default(),
         }
     }
 
@@ -451,7 +649,7 @@ mod tests {
     fn a_macs_identity_is_its_system_and_tools() {
         let id = id_of(&mini()).expect("an identity");
         let same = Raw {
-            clt: mini().clt.replace("1750000000", "1760000000"),
+            clt: mini().clt.text().replace("1750000000", "1760000000").into(),
             boot_session: "other".into(),
             disk_free: 1,
             ..mini()
@@ -463,11 +661,11 @@ mod tests {
                 ..mini()
             },
             Raw {
-                clt: mini().clt.replace("16.4.0", "16.3.0"),
+                clt: mini().clt.text().replace("16.4.0", "16.3.0").into(),
                 ..mini()
             },
             Raw {
-                clang: mini().clang.replace("17.0.0", "16.0.0"),
+                clang: mini().clang.text().replace("17.0.0", "16.0.0").into(),
                 ..mini()
             },
             Raw {
@@ -482,7 +680,7 @@ mod tests {
             assert_ne!(id_of(&other).expect("an identity"), id);
         }
         let silent = Raw {
-            clt: String::new(),
+            clt: Answer::Failed,
             ..mini()
         };
         assert_eq!(id_of(&silent), None);
@@ -498,7 +696,7 @@ mod tests {
             arm64: "0".into(),
             sandbox_exec: Some("owned by uid 501".into()),
             admin: "yes alice is a member of admin".into(),
-            developer_dir: String::new(),
+            developer_dir: Answer::Failed,
             clang: "xcode-select: note: no developer tools were found".into(),
             disk_free: 12_000_000_000,
             mise: String::new(),
@@ -629,7 +827,7 @@ mod tests {
         let plugged = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=123)\t100%; charged;";
         assert!(has_battery(on_batt) && !on_ac(on_batt));
         assert!(has_battery(plugged) && on_ac(plugged));
-        assert!(!has_battery(&mini().batt) && on_ac(&mini().batt));
+        assert!(!has_battery(mini().batt.text()) && on_ac(mini().batt.text()));
     }
 
     /// [D] Versions: `15.6.1`, `26`, and what is not one.
@@ -649,16 +847,124 @@ mod tests {
     #[test]
     fn the_live_read_is_whole() {
         let raw = saman::entry(|b| read(b, std::path::Path::new("/"))).unwrap();
-        assert!(parse_version(&raw.product_version).is_some(), "{raw:?}");
-        assert_eq!(raw.arm64, "1");
-        assert!(num(&raw.ncpu) > 0 && num(&raw.memsize) > 0 && raw.disk_free > 0);
-        assert!(raw.boot_session.len() >= 32, "{raw:?}");
-        assert!(!raw.user.is_empty(), "{raw:?}");
+        assert!(
+            parse_version(raw.product_version.text()).is_some(),
+            "{raw:?}"
+        );
+        assert_eq!(raw.arm64.text(), "1");
+        assert!(num(raw.ncpu.text()) > 0 && num(raw.memsize.text()) > 0 && raw.disk_free > 0);
+        assert!(raw.boot_session.text().len() >= 32, "{raw:?}");
+        assert!(!raw.user.text().is_empty(), "{raw:?}");
         if let Err(m) = contract(&raw, Allow::default()) {
             assert!(
                 m.iter().all(|m| !m.what.is_empty() && !m.fix.is_empty()),
                 "{m:?}"
             );
         }
+    }
+
+    /// [D] A command that gave no answer in time says nothing of the machine: the contract names the command and the
+    /// time, marks the item as late, and never says that the machine lacks what the command reads.
+    #[test]
+    fn an_unanswered_command_is_named_and_is_no_lack() {
+        for (command, raw) in [
+            (
+                "/usr/bin/clang --version",
+                Raw {
+                    clang: Answer::Late,
+                    ..mini()
+                },
+            ),
+            (
+                "/usr/bin/xcode-select -p",
+                Raw {
+                    developer_dir: Answer::Late,
+                    ..mini()
+                },
+            ),
+            (
+                "/usr/bin/sw_vers -productVersion",
+                Raw {
+                    product_version: Answer::Late,
+                    ..mini()
+                },
+            ),
+            (
+                "/usr/bin/id -un",
+                Raw {
+                    user: Answer::Late,
+                    ..mini()
+                },
+            ),
+            (
+                "dseditgroup -o checkmember admin",
+                Raw {
+                    admin: Answer::Late,
+                    ..mini()
+                },
+            ),
+            (
+                "brew list --versions",
+                Raw {
+                    brew_versions: Answer::Late,
+                    ..mini()
+                },
+            ),
+        ] {
+            let m = contract(&raw, Allow::default()).expect_err(command);
+            assert_eq!(m.len(), 1, "{command}: {m:?}");
+            assert!(m[0].late, "{command}: {m:?}");
+            assert!(
+                m[0].what.contains(command) && m[0].what.contains("30 s"),
+                "{command}: {m:?}"
+            );
+        }
+        // what was read as absent is still a lack, beside what gave no answer
+        let raw = Raw {
+            clang: Answer::Late,
+            mise: String::new(),
+            ..mini()
+        };
+        let m = contract(&raw, Allow::default()).unwrap_err();
+        let late: Vec<bool> = m.iter().map(|m| m.late).collect();
+        assert_eq!(late, [false, true], "{m:?}");
+    }
+
+    /// [D] A running serve keeps the last answer of a command that gives none, with the time of that reading; it keeps
+    /// no identity of an earlier reading, so no pass is recorded under one.
+    #[test]
+    fn an_unanswered_command_keeps_its_last_answer() {
+        let first = Raw {
+            read_at: 100,
+            ..mini()
+        };
+        let silent = |read_at| Raw {
+            clang: Answer::Late,
+            clt: Answer::Late,
+            read_at,
+            ..mini()
+        };
+        let mut second = silent(200);
+        second.keep_answered(&first);
+        assert_eq!(contract(&second, Allow::default()).map(|f| f.cores), Ok(10));
+        assert!(features(&second).contains(&"xcode-clt".to_string()));
+        assert_eq!(second.clang, first.clang);
+        assert_eq!(second.kept.get("/usr/bin/clang --version"), Some(&100));
+        assert_eq!(id_of(&second), None);
+        // kept twice: still the time of the reading that answered
+        let mut third = silent(300);
+        third.keep_answered(&second);
+        assert_eq!(third.kept.get("/usr/bin/clang --version"), Some(&100));
+        // a new answer ends it
+        let mut fourth = Raw {
+            read_at: 400,
+            ..mini()
+        };
+        fourth.keep_answered(&third);
+        assert!(fourth.kept.is_empty() && id_of(&fourth).is_some());
+        // with no answer before, there is nothing to keep
+        let mut alone = silent(200);
+        alone.keep_answered(&silent(100));
+        assert_eq!(alone.clang, Answer::Late);
     }
 }
