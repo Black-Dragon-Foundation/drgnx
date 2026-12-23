@@ -752,6 +752,16 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
     // install of 2026-12-20). An update holds the gate only while it holds its lock, so a gate refused is a look again.
     let layout = crate::update::links::layout_of(env);
     let update_lock = layout.lock();
+    // an older build made this folder with the user's umask, and the lock in it is believed only when it is private: it is
+    // corrected before the first look. One that is not there has no update in it, and the hub makes it
+    if eitri::fs::present(b, &layout.root)
+        && let Err(e) = layout.make_private(b, &|line| {
+            annall::err_line(&format!("ratatoskr ensure: {line}"));
+        })
+    {
+        annall::err_line(&format!("ratatoskr ensure: {}", unread_lock(&e)));
+        return 1;
+    }
     let own = env
         .vars
         .get(UPDATE_PID_VAR)
@@ -1010,7 +1020,7 @@ pub const UPDATE_PID_VAR: &str = "RATATOSKR_UPDATE_PID";
 /// Wait until DEADLINE for the update lock to be free, looking with LOOK (the lock's holder), waking on WAKE between looks
 /// (the update's end).
 /// OWN is the pid of the update this `ensure` belongs to (none: a client's own `ensure`). `Err` holds the pid of the update
-/// that still ran at the deadline.
+/// that still ran at the deadline, or says that the lock cannot be read: then it is not known whether an update runs.
 fn wait_update(
     look: &mut dyn FnMut() -> io::Result<Holder>,
     own: Option<u32>,
@@ -1018,10 +1028,13 @@ fn wait_update(
     now: &dyn Fn() -> stund::real::Instant,
     wake: &mut dyn Wake,
 ) -> Result<(), Updating> {
+    // the last wake was an event
+    let mut woke = false;
     loop {
-        // a lock that nobody holds, or that does not read, is no update that is known to run
-        let Ok(Holder::Ratatoskr { pid, .. }) = look() else {
-            return Ok(());
+        let pid = match look() {
+            Ok(Holder::Nobody) => return Ok(()),
+            Ok(Holder::Ratatoskr { pid, .. }) => pid,
+            Err(e) => return Err(Updating::Unread(unread_lock(&e))),
         };
         if own.is_some() && own == pid {
             return Ok(());
@@ -1030,8 +1043,25 @@ fn wait_update(
         if at >= deadline {
             return Err(Updating::Runs(pid));
         }
-        wake.wake(pid, deadline.saturating_duration_since(at));
+        let within = deadline.saturating_duration_since(at);
+        // an event came and the lock is held still: perhaps its process has ended and a child has its file open. Such a
+        // wake answers at once each time, so this wait is on no process
+        woke = if woke {
+            wake.wake(None, within.min(LOOK_AGAIN));
+            false
+        } else {
+            wake.wake(pid, within)
+        };
     }
+}
+
+/// The wait before the next look at an update's lock or gate that no process's end will tell of. A lock (`flock`) that is
+/// let go raises no event for a reader, so this look is a bounded wait; the `ensure`'s own deadline ends them.
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
+
+/// The words for an update's lock that cannot be read, for E.
+fn unread_lock(e: &io::Error) -> String {
+    format!("the update's lock cannot be read, so no hub starts (an update may run): {e}")
 }
 
 /// Why an `ensure` starts no hub.
@@ -1067,8 +1097,14 @@ fn pass_update<G>(
                     "the update gate cannot be read: {e}"
                 )));
             }
-            Ok(None) if now() >= deadline => return Err(Updating::Runs(None)),
-            Ok(None) => {}
+            // the update holds the gate only while it holds its lock: it began after the look at the lock, or is at its end
+            Ok(None) => {
+                let at = now();
+                if at >= deadline {
+                    return Err(Updating::Runs(None));
+                }
+                wake.wake(None, deadline.saturating_duration_since(at).min(LOOK_AGAIN));
+            }
         }
     }
 }

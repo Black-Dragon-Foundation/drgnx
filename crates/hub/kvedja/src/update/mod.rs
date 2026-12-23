@@ -484,7 +484,7 @@ fn run_with(
     args: &Args,
     ph: &phases::Phases,
 ) -> UpdateEnd {
-    if let Err(e) = eitri::fs::create_dir_all(b, &layout.root) {
+    if let Err(e) = layout.make_private(b, &|line| host.say(line)) {
         return refused(Step::Lock, 1, format!("{}: {e}", layout.root.display()));
     }
     // step 1: one update at a time; the kernel drops the lock with the process

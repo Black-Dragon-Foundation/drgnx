@@ -484,7 +484,10 @@ User page: `docs/guide/update.md`. Code: `crates/hub/ratatoskr/src/update/`.
 - **Layout** (`update::swap::Layout`, under the data folder): `versions/<commit>-<build_id>/{bin/, bundle/<arch>/,
   manifest.json}`, the links `current` and `previous`, `bin/ratatoskr -> ../current/bin/ratatoskr`, `backup/pre-<commit>/`
   `update.lock`, and `update.gate` (`update::gate`: the update holds it exclusive for its run, and a client's `ensure`
-  holds it shared from its first look until it returns, so no hub start falls in an update's window). A swap renames a new link over `current` (and the old target over `previous`); nothing else changes
+  holds it shared from its first look until it returns, so no hub start falls in an update's window). A lock is believed only in a private folder
+  (`paths::trusted_dir`), so the update and `ensure` make the data folder 0700 first (`Layout::make_private`, by
+  `paths::private_dir`). An unreadable lock is `Updating::Unread`, never "no update", and `supervise::pass_update` has
+  a wait between any two of its looks. A swap renames a new link over `current` (and the old target over `previous`); nothing else changes
   an install.
 - **Manifest** (`update::manifest::Manifest`): the commit, build id, hub and runner protocol, record count, each store's
   schema number, and a sha256 per file. `ratatoskr version --manifest DIR` writes it; `xtask/runner-bundle.sh --install`

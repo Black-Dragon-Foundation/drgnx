@@ -1025,9 +1025,11 @@ fn cli(b: &saman::Blocking, root: &Root, args: &[&str]) -> ratatoskr::proc::Outp
         .unwrap()
 }
 
-/// `ensure` in ROOT, then `stop` of the hub it started (none: nothing to stop): what `ensure` answered.
+/// `ensure` in ROOT, then `stop` of the hub it started (none: nothing to stop): what `ensure` answered. The socket's folder
+/// is there first, as after any earlier start: the wait for the new hub watches it.
 #[cfg(feature = "test-hooks")]
 fn ensure_then_stop(b: &saman::Blocking, root: &Root) -> ratatoskr::proc::Output {
+    paths::private_dir(b, root.socket(b).parent().unwrap()).unwrap();
     let budget = FAILED_AFTER.as_secs().to_string();
     let out = cli(b, root, &["ensure", "--timeout", &budget]);
     let stopped = cli(b, root, &["stop", "--timeout", &budget]);
