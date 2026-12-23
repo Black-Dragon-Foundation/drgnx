@@ -18,6 +18,7 @@ use toml_edit::{Document, Item, TableLike, Value};
 
 mod flags;
 mod output;
+mod refusal;
 
 /// The pack's file in a tree.
 pub const FILE: &str = ".drgnx/jobs.toml";
@@ -34,6 +35,7 @@ pub const OLDEST: i64 = 1;
 /// key's property row walks, so a field is added in one place.
 pub use forseti::artifact::FIELDS;
 pub use output::{load, load_with_output_keys};
+pub use refusal::{Of, Refusal};
 
 /// The row parsers a stage may name (`sleipnir::linux::parse::PARSERS`; a hub row keeps the two equal). `regex` takes
 /// its pattern after a `:`.
@@ -346,6 +348,8 @@ pub struct JobPack {
     pub presets: Vec<crate::preset::Preset>,
     /// The words of the file that are still accepted and that no program reads: a later release refuses them.
     pub notes: Vec<LintError>,
+    /// What no job can run with, each with whose it is: a check that uses that entry is refused ([`JobPack::refused`]).
+    pub refusals: Vec<Refusal>,
 }
 
 /// The reading state of one file: its text (for lines) and the refusals so far. A preset file reads with it too.
@@ -355,6 +359,8 @@ pub(crate) struct Cx<'a> {
     pub(crate) errs: Vec<LintError>,
     /// What is accepted and not read ([`JobPack::notes`]).
     pub(crate) notes: Vec<LintError>,
+    /// What refuses a part of the pack only ([`Cx::refuse`]).
+    pub(crate) refusals: Vec<Refusal>,
 }
 
 impl Cx<'_> {
@@ -499,7 +505,7 @@ pub(crate) fn env_pairs(cx: &mut Cx, item: &Item, what: &str) -> Vec<(String, St
     out
 }
 
-/// A `{name}` in S that the pack may not use: unknown names are refused, the ones that ship later say so. `{key:NAME}`
+/// A `{name}` in S that the entry may not use ([`Cx::refuse`]): unknown names, and the ones that ship later. `{key:NAME}`
 /// is allowed only where KEYS_OK (an `env` value), `{prev}` only where PREV_OK (a fetch's `steps`). What is a placeholder
 /// is the runner's own rule ([`forseti::placeholder`]).
 pub(crate) fn placeholders(
@@ -513,18 +519,18 @@ pub(crate) fn placeholders(
         let head = name.split([':', '.']).next().unwrap_or("");
         match head {
             "prev" if prev_ok => {}
-            "prev" => cx.err(
+            "prev" => cx.refuse(
                 span.clone(),
                 "`{prev}` is a fetch's earlier folder: it is allowed only in a fetch artifact's `steps`",
             ),
             h if PLACEHOLDERS.contains(&h) => {}
             "art" | "cache" if name.contains(':') => {}
             "key" if name.contains(':') && keys_ok => {}
-            "key" => cx.err(span.clone(), "`{key:NAME}` is allowed only in `env`"),
+            "key" => cx.refuse(span.clone(), "`{key:NAME}` is allowed only in `env`"),
             "cell" | "shard" | "shards" | "input" => {
-                cx.err(span.clone(), format!("`{{{name}}}` {LATER}"))
+                cx.refuse(span.clone(), format!("`{{{name}}}` {LATER}"))
             }
-            _ => cx.err(
+            _ => cx.refuse(
                 span.clone(),
                 format!(
                     "unknown placeholder `{{{name}}}` ({})",
@@ -545,12 +551,12 @@ pub(crate) fn command_placeholders(cx: &mut Cx, item: &Item, prev_ok: bool) {
 }
 
 /// `{build}` and a bare `{out}` in S, a stage's string: only an artifact build has a build folder and an output; the
-/// runner would refuse the job, so the pack is refused here, at the stage's line.
+/// runner would refuse the job, so the stage is refused here, at its line.
 fn artifact_only(cx: &mut Cx, span: Option<Range<usize>>, s: &str) {
     let used = forseti::placeholder::names(s);
     for name in ["build", "out"] {
         if used.contains(&name) {
-            cx.err(
+            cx.refuse(
                 span.clone(),
                 format!(
                     "`{{{name}}}` is an artifact build's folder: a stage writes its build output to the outputs its preset \
@@ -1240,6 +1246,7 @@ fn read(text: &str, file: &str, output_keys: bool) -> Result<JobPack, Vec<LintEr
         text,
         errs: vec![],
         notes: vec![],
+        refusals: vec![],
     };
     let doc = match Document::parse(text.to_string()) {
         Ok(d) => d,
@@ -1276,12 +1283,14 @@ fn read(text: &str, file: &str, output_keys: bool) -> Result<JobPack, Vec<LintEr
     if let Some(ts) = root.get("toolchains").and_then(|t| t.as_table_like()) {
         for (n, it) in ts.iter() {
             toolchains.extend(toolchain(&mut cx, n, it));
+            cx.own(Of::Toolchain(n.to_string()));
         }
     }
     let mut caches = vec![];
     if let Some(cs) = root.get("caches").and_then(|t| t.as_table_like()) {
         for (n, it) in cs.iter() {
             caches.extend(cache(&mut cx, n, it));
+            cx.own(Of::Cache(n.to_string()));
         }
     }
     let read = |cx: &mut Cx, key: &str, artifact: bool| -> Vec<Entry> {
@@ -1307,7 +1316,11 @@ fn read(text: &str, file: &str, output_keys: bool) -> Result<JobPack, Vec<LintEr
             }
         };
         for (t, span) in tables {
-            out.extend(entry(cx, t, span, artifact));
+            let e = entry(cx, t, span, artifact);
+            if let Some(e) = &e {
+                cx.own(Of::Entry(e.name.clone()));
+            }
+            out.extend(e);
         }
         out
     };
@@ -1401,22 +1414,27 @@ fn read(text: &str, file: &str, output_keys: bool) -> Result<JobPack, Vec<LintEr
         replaced: vec![],
         presets: vec![],
         notes: std::mem::take(&mut cx.notes),
+        refusals: vec![],
     };
     pack.check_refs(&mut cx);
     pack.check_jobs_flags(&mut cx);
     pack.check_trace(&mut cx);
     pack.check_output(&mut cx, output_keys);
     if cx.errs.is_empty() {
+        pack.refusals = cx.refusals;
         pack.add_after_needs();
         Ok(pack)
     } else {
-        Err(cx.errs)
+        Err(cx.all())
     }
 }
 
-/// The refusals of TEXT, if any.
+/// The refusals of TEXT, if any: those of the whole pack, or those of its parts ([`JobPack::refusals`]).
 pub fn lint(text: &str, file: &str) -> Vec<LintError> {
-    load(text, file).err().unwrap_or_default()
+    match load(text, file) {
+        Ok(pack) => pack.refusals.into_iter().map(|r| r.error).collect(),
+        Err(all) => all,
+    }
 }
 
 /// The strings of V, in order (a command is a list, or a list of lists).
@@ -1877,7 +1895,11 @@ pub fn merge_overlay(repo: JobPack, overlay: JobPack) -> JobPack {
         .cloned()
         .collect();
     out.policy_files.extend(more);
-    out.notes.extend(overlay.notes);
+    out.notes.extend(overlay.notes.iter().cloned());
+    // a refusal goes with the entry or the table that the overlay replaced
+    out.refusals
+        .retain(|r| !r.of.as_ref().is_some_and(|of| overlay.has(of)));
+    out.refusals.extend(overlay.refusals);
     out.replaced = replaced;
     out
 }

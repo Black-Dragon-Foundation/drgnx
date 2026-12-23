@@ -273,6 +273,7 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
         text,
         errs: vec![],
         notes: vec![],
+        refusals: vec![],
     };
     let doc = match Document::parse(text.to_string()) {
         Ok(d) => d,
@@ -448,9 +449,10 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
     commands_placeholders(&mut cx, root);
     if cx.errs.is_empty() {
         p.notes = cx.notes;
+        p.refusals = cx.refusals.into_iter().map(|r| r.error).collect();
         Ok(p)
     } else {
-        Err(cx.errs)
+        Err(cx.all())
     }
 }
 

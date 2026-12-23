@@ -346,8 +346,10 @@ counts against the runner.
 A command in a language with braces of its own (JavaScript, a shell, Go's templates) can hold text that reads as a
 placeholder: a lower-case word in braces, also after a `$` (`${name}`). Write each literal brace twice there: `${{name}}`
 gives the command `${name}`, and `{{{{.Dir}}}}` gives `{{.Dir}}`. `${HOME}` and `{1,2}` are no placeholders and stay as they
-are. A word that is no placeholder of drgnx is refused with its line when the pack is read (`jobs pack lint` too), in every
-command and variable of a stage, an artifact and a preset of your own: a runner could not start such a job.
+are. A word that is no placeholder of drgnx, or one that may not stand there, is an error of `jobs pack lint` with its line. A
+runner could not start such a job, so a check that uses the stage (by its name, by `needs`, through a pipeline or the gate) is
+refused with the same words before anything runs. The same holds for an artifact, a toolchain, a cache or a preset of your own
+that such a stage uses. The other stages of the pack work as before.
 
 ## Recorded keys: `trace` and `facts` (format 2)
 
