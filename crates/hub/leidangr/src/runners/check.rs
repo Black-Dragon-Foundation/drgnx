@@ -1142,6 +1142,7 @@ mod tests {
     mod dirty_log;
     mod images;
     mod preset_fields;
+    mod refused_stage;
     mod scope;
     mod scratch;
 

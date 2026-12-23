@@ -218,6 +218,17 @@ fn the_pack_of_the_commit_is_linted_with_this_binarys_rules() {
         sh(b, &top, "git add . && git commit -q -m fix && git rev-parse HEAD > ../sha");
         let sha = eitri::fs::read_to_string(b, tmp.path().join("sha")).unwrap();
         assert!(pack_errors_in(b, &top, sha.trim()).unwrap().is_empty());
+        // a stage that no runner could start does not stop an install: only a check of that stage is refused
+        eitri::fs::write(
+            b,
+            top.join(".drgnx/jobs.toml"),
+            "jobs = 1\nproject = \"p\"\n[[stage]]\nname = \"s\"\nhost = true\nrun = [\"echo\", \"{nope}\"]\n",
+        )
+        .unwrap();
+        sh(b, &top, "git add . && git commit -q -m brace && git rev-parse HEAD > ../sha");
+        let sha = eitri::fs::read_to_string(b, tmp.path().join("sha")).unwrap();
+        let errors = pack_errors_in(b, &top, sha.trim()).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
     })
     .unwrap();
 }

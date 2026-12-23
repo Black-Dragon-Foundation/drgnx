@@ -102,6 +102,8 @@ pub struct Preset {
     pub unit_keys: Option<UnitKeys>,
     /// The words of the file that are still accepted and that no program reads ([`JobPack::notes`]).
     pub notes: Vec<LintError>,
+    /// The commands and variables that a runner would refuse: a check that uses a stage of this preset is refused with them.
+    pub refusals: Vec<LintError>,
 }
 
 /// A preset's `[unit-keys]` table (docs/guide/job-packs.md, "Output keys"): facts about the toolchain, with no project
@@ -324,6 +326,7 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
         trace: None,
         unit_keys: None,
         notes: vec![],
+        refusals: vec![],
     };
     if let Some(t) = root.get("outputs").and_then(|i| i.as_table_like()) {
         for (n, item) in t.iter() {
@@ -972,6 +975,8 @@ fn canon(p: &Preset) -> Canon {
         unit_keys: _,
         // words for whoever wrote the file
         notes: _,
+        // a stage with one never runs
+        refusals: _,
     } = p;
     let output = |o: &OutputDecl| {
         let point = match &o.point {
