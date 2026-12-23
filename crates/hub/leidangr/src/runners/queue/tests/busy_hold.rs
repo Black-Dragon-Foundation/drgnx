@@ -210,6 +210,29 @@ fn a_merge_refusal_ends_only_with_the_folder_it_names() {
     .unwrap();
 }
 
+// [D] pure: a runner that held and fills again has more room, and the folder of a merge refusal is no freer for it: the job
+// is not offered again
+#[test]
+fn a_merge_refusal_stays_when_the_runner_fills_again() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            busy_refused(&q, &waits_for_o1());
+            read_room(&q, "r1", 8000, true, 106);
+            read_room(&q, "r1", 8000, false, 107);
+            assert_eq!(placed(&q, 107), None, "its folder still merges");
+            outputs_free(&q, &[1], 108);
+            pull_now(&q, "r1", 109);
+            assert_eq!(placed(&q, 109).as_deref(), Some("r1"), "its folder is free");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a refusal for a pool whose every folder a job holds names no folder: a folder that comes free ends it not, and
 // the runner's word that no attempt is left there (`outputs-free` with no folder) does, as an attempt's end does
 #[test]
