@@ -945,7 +945,7 @@ fn battery_holds_tier2_and_tier1_goes_on() {
 }
 
 /// Pattern B. `index now` overrides the battery wait, in a worker started with `--device auto`; on battery that
-/// worker measures nothing and caches nothing.
+/// worker measures and keeps nothing of it (a figure taken on battery would be wrong on AC).
 #[test]
 fn index_now_overrides_battery() {
     saman::entry(|b| {
@@ -965,11 +965,8 @@ fn index_now_overrides_battery() {
             let facts = embedder.facts();
             assert_eq!(facts.device_arg.as_deref(), Some("auto"), "{facts:?}");
             let ready = facts.ready.expect("the worker said its device");
-            assert_eq!(ready["device"], "cpu");
-            assert!(
-                ready["why"].as_str().unwrap().contains("battery"),
-                "{ready}"
-            );
+            let why = ready["why"].as_str().unwrap();
+            assert!(!why.contains("nothing measured"), "{ready}");
             assert!(
                 !eitri::fs::present_async(&cache.path().join("device.json")).await,
                 "nothing measured on battery is kept"
@@ -1022,9 +1019,9 @@ fn a_wake_with_nothing_missing_stays_idle() {
     .unwrap()
 }
 
-/// Pattern B. A query on battery uses the CPU path, so it doesn't wake a sleeping dGPU.
+/// Pattern B. A query on battery takes the measured device, as on AC (`search.battery-gpu` ships as `dgpu`).
 #[test]
-fn query_on_battery_uses_the_cpu() {
+fn query_on_battery_takes_the_measured_device() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().drive(async move {
             let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
@@ -1035,8 +1032,7 @@ fn query_on_battery_uses_the_cpu() {
                 .unwrap();
             assert_eq!(v.len(), DIMS);
             let facts = embedder.facts();
-            assert_eq!(facts.device_arg.as_deref(), Some("cpu"), "{facts:?}");
-            assert_eq!(facts.ready.unwrap()["device"], "cpu");
+            assert_eq!(facts.device_arg.as_deref(), Some("auto"), "{facts:?}");
             assert_eq!(facts.spawns, 1);
         })
     })

@@ -1537,6 +1537,48 @@ mod tests {
         assert!(core.snapshot().access(Purpose::Question).pool().is_some());
     }
 
+    /// In `dgpu` mode the plan on battery is the plan on AC: a power move resolves nothing, and bulk work keeps the engine.
+    #[test]
+    fn in_dgpu_mode_a_power_move_resolves_nothing() {
+        let now = crate::clock::now();
+        let dgpu = |battery: bool| {
+            let mut i = inputs(true, true, battery);
+            i.settings.cfg.battery = BatteryGpu::Discrete;
+            i
+        };
+        let mut core: Core<Fake> = Core::new();
+        core.transition(now, Event::Inputs(dgpu(false)));
+        let effects = core.transition(now, Event::MachineRead(machine(1)));
+        let generation = effects
+            .iter()
+            .find_map(|e| match e {
+                Effect::Resolve { generation, .. } => Some(*generation),
+                _ => None,
+            })
+            .expect("the machine is in: a resolve starts");
+        core.transition(
+            now,
+            Event::ResolveDone {
+                generation,
+                outcome: Outcome::Ready {
+                    pool: Fake(1, Arc::new(AtomicU64::new(0))),
+                    devices: "d".into(),
+                },
+                extra: Vec::new(),
+            },
+        );
+        for event in [
+            Event::Power(true),
+            Event::Power(false),
+            Event::Inputs(dgpu(true)),
+        ] {
+            let effects = core.transition(now, event);
+            assert!(effects.is_empty(), "{effects:?}");
+            assert!(core.snapshot().access(Purpose::Bulk).pool().is_some());
+            assert!(core.snapshot().access(Purpose::Question).pool().is_some());
+        }
+    }
+
     /// B2-b. The host watch's power event re-resolves when the power moved, and never when it is the power the inputs
     /// hold; before any inputs it does nothing (no reader has asked for the engine).
     #[test]

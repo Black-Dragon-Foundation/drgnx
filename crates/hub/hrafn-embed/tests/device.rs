@@ -221,17 +221,32 @@ fn no_adapter_takes_cpu() {
     assert!(c.why.contains("no GPU"), "{}", c.why);
 }
 
-/// Pattern D. A figure taken on battery would be wrong on AC.
+/// Pattern D. On battery with no cached choice the devices are measured as on AC, and the faster one is taken.
 #[test]
-fn battery_skips_calibration() {
+fn battery_measures_when_nothing_is_cached() {
+    let rx = "AMD Radeon RX 7900 XTX (RADV NAVI31)";
+    let order = order(&[adapter(rx, AdapterKind::Discrete)]);
+    let mut asked = Vec::new();
+    let mut probe = table(
+        vec![
+            (gpu(rx), Ok((9000.0, 0.99999))),
+            (CPU, Ok((1294.0, 0.99999))),
+        ],
+        &mut asked,
+    );
+    let c = choose(MODEL, true, &order, None, &mut probe, 4);
+    assert_eq!(c.device, gpu(rx), "{}", c.why);
+    drop(probe);
+    assert_eq!(asked, [gpu(rx), CPU]);
+}
+
+/// Pattern D. A cached choice counts on battery: nothing is measured.
+#[test]
+fn a_cached_choice_counts_on_battery() {
     let rx = "AMD Radeon RX 7900 XTX (RADV NAVI31)";
     let order = order(&[adapter(rx, AdapterKind::Discrete)]);
     let mut asked = Vec::new();
     let mut probe = table(vec![], &mut asked);
-    let c = choose(MODEL, true, &order, None, &mut probe, 4);
-    assert_eq!(c.device, CPU);
-    assert!(c.why.contains("battery"), "{}", c.why);
-    // a cached choice still counts on battery
     let cached = Choice {
         device: gpu(rx),
         key: key(MODEL, &order),
@@ -243,5 +258,5 @@ fn battery_skips_calibration() {
         cached
     );
     drop(probe);
-    assert!(asked.is_empty(), "nothing is probed on battery");
+    assert!(asked.is_empty(), "nothing is probed");
 }

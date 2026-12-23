@@ -748,6 +748,10 @@ fn settings_are_parsed_and_refused_by_name() {
             "{bad}"
         );
     }
+    assert_eq!(parse_battery_gpu(None), Ok(BatteryGpu::Discrete));
+    assert_eq!(Config::default().battery, BatteryGpu::Discrete);
+    assert_eq!(parse_battery_gpu(Some("pause")), Ok(BatteryGpu::Pause));
+    assert_eq!(parse_battery_gpu(Some("dgpu")), Ok(BatteryGpu::Discrete));
     assert_eq!(parse_battery_gpu(Some("igpu")), Ok(BatteryGpu::Integrated));
     assert!(
         parse_battery_gpu(Some("both"))
