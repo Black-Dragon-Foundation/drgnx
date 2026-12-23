@@ -57,6 +57,44 @@ While you are present on a shared machine, the runner's jobs get the least CPU a
 slice): your programs go first. When you are away, or on a dedicated machine, the weight is 100 again. A change of mode
 changes only these weights; it sets no memory limit and stops no job.
 
+## Add a Mac
+
+A Mac runner runs stages with `os = "macos"` and jobs that ask for macOS, with the Mac's own tools. Each job runs under
+the macOS sandbox (Seatbelt).
+
+A Mac runner cannot do these things:
+
+- containers, images, artifacts and fetch stages: a Mac job runs on the host;
+- keys: a Mac runner never gets one;
+- recorded keys and output keys: they need Linux;
+- `git = "ro"`, `inputs`, `uses` and `outputs-mode = "scratch"` on a Mac stage ([job packs](job-packs.md), "Stages on a
+  Mac");
+- pause a running job when the machine is short of memory;
+- tell that you are at the machine: a Mac is always `away`;
+- show a GPU series.
+
+To add one:
+
+1. Use a Mac with Apple silicon and macOS 15 or newer, with 40 GB free.
+2. In your own account on the Mac, install the Command Line Tools (`xcode-select --install`), Homebrew, and mise
+   (`brew install mise`).
+3. Create a standard account `drgnx-runner` (System Settings, Users & Groups). Allow it in Remote Login. Add the hub
+   machine's public SSH key to its `~/.ssh/authorized_keys`.
+4. Give the hub the Mac program. drgnx does not yet ship it, so build it on a Mac, from the same commit as your hub,
+   with Rust installed:
+
+   ```
+   cargo build --release --locked -p sleipnir --bin sleipnir
+   ```
+
+   Run `ratatoskr runner add` once. It refuses and names the file that the hub lacks. Copy
+   `target/release/sleipnir` from the Mac to that file on the hub machine. Do this again after each hub update.
+5. Run `ratatoskr runner add drgnx-runner@HOST --trust mine`. It checks the Mac and names each thing that is missing,
+   with the command that repairs it.
+
+To run jobs as an administrator or as your own account, add `--allow-admin` or `--allow-own-account`. The refusal
+says what the job can then reach.
+
 ## The host key
 
 When you add a runner, drgnx checks the machine's host key first. If your own `known_hosts` already knows the host,
