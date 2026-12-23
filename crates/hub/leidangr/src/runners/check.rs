@@ -27,7 +27,9 @@ use super::images::{self, Registry, TagDigests};
 use super::jobpack::{self, Found};
 use super::queue::{ROWS, Suite, blank_spec};
 
+mod mac;
 mod packjob;
+pub use mac::{asks_mac, mac_features};
 pub use packjob::{PackJob, apply};
 use packjob::{
     caches_of, cores_range, int_pair, keep_of, pairs_of, seconds, steps_of, str_of, strs,
@@ -91,6 +93,8 @@ pub struct TreeFacts<'a> {
     pub env_stamp: &'a str,
     /// The identity that every Mac runner offers ([`forseti::MAC_ID`]); none: no Mac runner, or they are not one.
     pub mac: Option<&'a str>,
+    /// What the project's settings say its Mac stages need (`brew:` and `tool:` features); no other stage reads it.
+    pub mac_needs: &'a [String],
     /// The runners' own image (`runners.image`), which runs an entry that names no toolchain; none: not set.
     pub image: Option<&'a str>,
     /// The project the check is of ([`forseti::stage::StageId::project`]).
@@ -302,29 +306,6 @@ fn in_runners_image(e: &Entry, artifact: bool, canon: &Canon) -> bool {
     let none =
         e.host || (artifact && (e.kind.as_deref() == Some("image") || steps_of(canon).is_empty()));
     !named && !none
-}
-
-/// A Mac gives a job no container, mount or git dir. A field of the stage that needs one, or whose absence could change
-/// what a pass means, refuses the stage; what else a Mac does not do is a line in the job's log
-/// (`sleipnir::darwin::stage`).
-fn refuse_on_mac(stage: &str, canon: &Canon, e: &Entry) -> villa::Result<()> {
-    let field = [
-        ("git", str_of(canon, "git").is_some()),
-        ("inputs", !e.inputs.is_empty()),
-        ("uses", !e.uses.is_empty()),
-        (
-            "outputs-mode",
-            e.outputs_mode == forseti::OutputsMode::Scratch,
-        ),
-    ]
-    .into_iter()
-    .find_map(|(field, named)| named.then_some(field));
-    match field {
-        Some(field) => Err(villa::Error::invalid(format!(
-            "the stage `{stage}` names `os = \"macos\"` and `{field}`: a Mac runner does not do this; remove one of the two"
-        ))),
-        None => Ok(()),
-    }
 }
 
 /// The toolchain NAME, resolved. With no name: the runners' own image when the entry runs in it (OWN), so its key names the
@@ -734,7 +715,12 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     let mac = str_of(&canon, "os").as_deref() == Some("macos");
     let mac_id = cx.facts.mac.filter(|_| mac);
     if mac {
-        refuse_on_mac(&w.stage, &canon, &e)?;
+        mac::refuse_on_mac(&w.stage, &canon, &e)?;
+        let asked: Vec<String> = strs(&canon, "features")
+            .into_iter()
+            .chain(cx.facts.mac_needs.iter().cloned())
+            .collect();
+        mac::refuse_unnamed_pin(b2, &w.stage, &asked, cx.facts.listing, cx.facts.tree)?;
     }
     let own = !mac && in_runners_image(&e, false, &canon);
     let tc = toolchain_of(b2, cx, e.toolchain.as_deref(), own)?;
@@ -862,7 +848,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         artifacts: keys.clone(),
         // a Mac stage's pass says which Mac tools it passed with; the hub's machine is no part of it
         env_stamp: match mac {
-            true => mac_id.map(|id| format!("macos {id}")).unwrap_or_default(),
+            true => mac::env_stamp(mac_id, cx.facts.mac_needs),
             false => cx.facts.env_stamp.to_string(),
         },
         // a Mac runner is Apple silicon, whatever the rest of the fleet is
@@ -1001,7 +987,11 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         // placement takes a Mac with the tools the key names, and no other
         features: strs(&canon, "features")
             .into_iter()
-            .chain(mac.then(|| "xcode-clt".to_string()))
+            .chain(
+                mac.then(|| cx.facts.mac_needs.to_vec())
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(mac_id.map(str::to_string))
             .collect(),
         heavy: class != Class::Light,
@@ -1362,6 +1352,7 @@ full = ["after", "unit", "perf"]
             overlay: &[],
             env_stamp: stamp,
             mac,
+            mac_needs: &mac_features(None, Some(serde_json::json!(["rust@1.95"]))),
             image,
             project: "p",
             arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
@@ -1412,6 +1403,7 @@ full = ["after", "unit", "perf"]
             overlay: &[],
             env_stamp: "s",
             mac: None,
+            mac_needs: &mac_features(None, None),
             image: None,
             project: "p",
             arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
@@ -1510,6 +1502,7 @@ run = ["true"]
             overlay: &[],
             env_stamp: "s",
             mac: None,
+            mac_needs: &mac_features(None, None),
             image: None,
             project: "p",
             arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
@@ -1736,7 +1729,15 @@ run = ["true"]
             );
             assert_eq!(a.job.os, forseti::Os::Macos);
             assert_eq!(a.job.stage_id.arch, "aarch64");
-            for want in ["mac-id:a", "xcode-clt"] {
+            // what the project names for its Macs is asked of the Mac's stage, and of no other
+            assert!(
+                !plan("stamp-a", Some("mac-id:a"), "lin")
+                    .job
+                    .features
+                    .iter()
+                    .any(|x| x.starts_with("tool:"))
+            );
+            for want in ["mac-id:a", "xcode-clt", "tool:rust@1.95"] {
                 assert!(
                     a.job.features.iter().any(|x| x == want),
                     "{:?}",
@@ -1744,6 +1745,9 @@ run = ["true"]
                 );
             }
             assert!(a.image.is_none());
+            // only a check that has a Mac stage waits for the Macs
+            assert!(mac::asks_mac(&f.pack, &words(&["mac"])));
+            assert!(!mac::asks_mac(&f.pack, &words(&["lin"])));
             let none = plan("stamp-a", None, "mac");
             assert_eq!(none.job.identity, "");
             assert!(none.job.units.is_none());
@@ -2636,6 +2640,7 @@ run = ["true"]
                     overlay: &[],
                     env_stamp: "stamp-a",
                     mac: None,
+                    mac_needs: &mac_features(None, None),
                     image: None,
                     project: "p",
                     arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),

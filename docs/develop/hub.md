@@ -5086,7 +5086,8 @@ project table; `jobs/project-add` names a project, `jobs/project-remove` takes t
 and the index stay), and `jobs/project-list` lists the named ones; all three are the user's. `os` is the start's `os` (`macos`: a Mac runner's host job, counted heavy, refused for a container
 or `local_only` job); a Mac job's `features` are `xcode-clt` and a `brew:NAME` for each of the project's
 `runners.mac-tools`, which the Mac's probe offers by name and at major.minor (`brew:cmake`, `brew:cmake@3.31`),
-and a `tool:PIN` for each of its `runners.mac-toolchains` (`tool:rust@1.95`). The registry installs every
+and a `tool:PIN` for each of its `runners.mac-toolchains` (`tool:rust@1.95`); a check's Mac stages ask the same, and
+their pass key names them. The registry installs every
 project's pins on a Mac (`Settings::values_everywhere`) with `sleipnir tools` over the runner's ssh, as the runner
 account and outside any job, at `runner add` (before the probe) and at `runner check` (its session closed first, then
 dialled again); a pin that fails is logged, and its jobs wait with "`ratatoskr runner check` on the Mac installs the
@@ -5726,6 +5727,11 @@ makes its check due at once. A pass writes `Healthy {at}` and puts it in rotatio
 `runner check`), and the next check, every 300 s or `runner check`, may prove it. A proven runner's failure is a strike
 as above and leaves its health alone. A restart keeps the store's word: an unproven runner stays out and checks again at
 its next link. The list's `checked` is the `Healthy` time; `runner remove` drops the row (`Queue::forget_health`).
+
+**Unknown is not missing.** `Remote::probed` says whether this hub has read an answer of the runner's probe. Until
+then placement lets the machine's features hide nothing: a job that asks for features waits for the answer (`the hub
+waits for the answer of NAME`), and an away machine is judged as away. So "no machine can take it" is said only of
+machines whose facts the hub has read. The end of the wait is the `probe-result` event.
 
 **`runner upgrade` drains first.** `Registry::upgrade` asks `Queue::upgrade_drain(name)`: the runner is offered no job
 (placement reads it as `Draining`; its row says `draining: its bundle is upgraded once its jobs end`), and each tick

@@ -68,6 +68,20 @@ pub fn installed(b: &saman::Blocking, root: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The text of every record under ROOT, in the names' order: what each pin really gave (its folders and variables).
+pub fn record_texts(b: &saman::Blocking, root: &Path) -> String {
+    let mut names = installed(b, root);
+    names.sort();
+    let mut all = String::new();
+    for name in names {
+        let file = env_dir(root).join(name);
+        if let Ok(bytes) = eitri::read_file(b, &file, eitri::SMALL_FILE) {
+            all.push_str(&String::from_utf8_lossy(&bytes));
+        }
+    }
+    all
+}
+
 /// The record of `mise env --json`'s ENV, run with BASE_PATH as its `PATH`: the `PATH` folders mise put before
 /// BASE_PATH, and every other variable but mise's own and the job's. A tool's own homes are whatever `mise env` reports
 /// for its pin, for any language.

@@ -119,6 +119,8 @@ pub struct Raw {
     /// The user's `mise` (empty: none), and the toolchain records under the root (`tools::installed`).
     pub mise: String,
     pub tools: Vec<String>,
+    /// The text of each record in [`Raw::tools`]: what the pin really gave.
+    pub tool_records: String,
     /// When this reading was made, in seconds since the epoch.
     pub read_at: u64,
     /// The commands whose answer is an earlier reading's ([`Raw::keep_answered`]), each with that reading's time.
@@ -355,6 +357,7 @@ fn identity(raw: &Raw) -> Option<String> {
         clt,
         raw.brew_versions.text().trim(),
         &tools.join("\n"),
+        &raw.tool_records,
     ]
     .join("\0");
     Some(format!(
@@ -573,6 +576,7 @@ pub fn read(b: &saman::Blocking, root: &std::path::Path) -> Raw {
             .map(|m| m.display().to_string())
             .unwrap_or_default(),
         tools: super::tools::installed(b, root),
+        tool_records: super::tools::record_texts(b, root),
         read_at: stund::wall()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -609,6 +613,7 @@ mod tests {
                 .into(),
             mise: "/opt/homebrew/bin/mise".into(),
             tools: vec!["rust@1.95.json".into()],
+            tool_records: "{\"path\":[\"/r/rust/1.95.0/bin\"]}".into(),
             read_at: 0,
             kept: Default::default(),
         }
@@ -690,6 +695,11 @@ mod tests {
             },
             Raw {
                 tools: vec!["rust@1.96.json".into()],
+                ..mini()
+            },
+            // the same pin, got at another patch level
+            Raw {
+                tool_records: "{\"path\":[\"/r/rust/1.95.1/bin\"]}".into(),
                 ..mini()
             },
         ] {

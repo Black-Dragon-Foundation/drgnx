@@ -208,7 +208,9 @@ jobs. It can not when its jobs are off, when its own runner is benched or not re
 for the mains and benches nothing, and every bench is logged as a warning with its reason): in each of these states a light job goes to a runner, as with `--jobs off`. When no machine can take
 a job in the states it has now (for example `local` is benched and the only runner is away), the job waits and says why
 for each machine (`local: its runner is benched`, `desktop: away since 14:02Z`), and `jobs check --wait` prints that at
-once. A machine that cannot take a job now is never given a copy of the job's image or artifact: the copy waits for the machine's state, because a copy of a large image takes minutes of two machines, and the job runs on the machine that holds it or waits with the reason. The send mode `none` still keeps every job here, so a job of such a project waits for this machine. A job that you fixed to
+once. After a restart of the hub, a runner's machine counts as one that could take a job until its probe answers: a job
+that needs something of it waits (`desktop: the hub waits for the answer of desktop`) and does not end with `no machine
+can take it`. A machine that cannot take a job now is never given a copy of the job's image or artifact: the copy waits for the machine's state, because a copy of a large image takes minutes of two machines, and the job runs on the machine that holds it or waits with the reason. The send mode `none` still keeps every job here, so a job of such a project waits for this machine. A job that you fixed to
 this machine (`jobs run --machine local`, a pack pinned here) waits and never starts: `jobs why J` says `local: paused
 by user (ratatoskr runner resume local)`, and the job starts at the next try after you switch jobs on.
 `--jobs off` is the pause of the runner `local` ([runners](runners.md), "Pause a runner"): `runner pause local` and

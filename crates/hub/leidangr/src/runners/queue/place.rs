@@ -788,6 +788,19 @@ impl Queue {
                 off.push(refusal(name, why, Class::Transient, None));
                 continue;
             }
+            // no probe of it has answered this hub yet, so what it lacks is not known: a job that asks for features
+            // waits for the answer, and "never" is said of it only once it is in. An away machine is judged as away.
+            if !r.probed
+                && !job.spec.features.is_empty()
+                && !matches!(
+                    state,
+                    RunnerState::Unreachable { .. } | RunnerState::Sleeping { .. }
+                )
+            {
+                let why = WaitReason::Trust(format!("the hub waits for the answer of {name}"));
+                off.push(refusal(name, why, Class::Transient, None));
+                continue;
+            }
             let missing_bytes = match &inputs {
                 Some(f) if !r.synced.contains(&f.input_key) => overlay_bytes(f),
                 _ => 0,
@@ -801,7 +814,12 @@ impl Queue {
                 os: r.r.os,
                 // the runner's features are its probe's: a Mac's packages and tools (a missing one waits with its
                 // install line), a Linux runner's podman, gpu and kvm
-                features: advertised(&r.features, &r.r.enabled, &job.spec.project, r.r.trust),
+                // before its probe's answer nothing is known to be missing: its state says why it takes no job
+                features: if r.probed {
+                    advertised(&r.features, &r.r.enabled, &job.spec.project, r.r.trust)
+                } else {
+                    job.spec.features.clone()
+                },
                 // `runner upgrade` drains it: no new job until its bundle is swapped
                 state: if r.upgrade.is_some() {
                     RunnerState::Draining

@@ -106,6 +106,12 @@ To add one:
 To run jobs as an administrator or as your own account, add `--allow-admin` or `--allow-own-account`. The refusal
 says what the job can then reach.
 
+A Mac has no image, so name the tools a project needs in its settings: `runners.mac-tools` (Homebrew packages, which you
+install on the Mac) and `runners.mac-toolchains` (`rust@1.95`, which `runner add` and `runner check` install into the
+runner's folder). Both `jobs run` and `jobs check` ask a Mac for them, and a job waits, naming what is missing, until
+one has them. A tree that pins a toolchain (`rust-toolchain.toml`, `mise.toml`, `.tool-versions`) that the settings do
+not name is refused before a Mac stage starts, so that no other `cargo` or `node` of the Mac runs it.
+
 ## The host key
 
 When you add a runner, drgnx checks the machine's host key first. If your own `known_hosts` already knows the host,

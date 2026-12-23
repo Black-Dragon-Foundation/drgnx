@@ -436,6 +436,55 @@ impl Queue {
         }
     }
 
+    /// Returns once every Mac runner whose link lives has answered its first probe, or after WITHIN. A check's plan
+    /// reads the Macs' one identity: read before those answers (a hub that just started) it would be none, the stage
+    /// would be another job than the one the same tree made before, and no check would join it or reuse its pass.
+    pub async fn macs_answered(&self, within: Duration) {
+        let answered = async {
+            loop {
+                let heard = self.heard.notified();
+                let mut heard = std::pin::pin!(heard);
+                // registered before the look, so an event between the two is not missed
+                heard.as_mut().enable();
+                let waiting = self
+                    .setup_ask(move |_, _, st| {
+                        st.runners.values().any(|r| {
+                            let coming = matches!(
+                                r.link.link(),
+                                fitness::Link::Up | fitness::Link::Down { since: 0 }
+                            );
+                            r.r.os == Os::Macos && !r.probed && coming && !r.session.ended()
+                        })
+                    })
+                    .await;
+                if !waiting.unwrap_or(false) {
+                    return;
+                }
+                heard.await;
+            }
+        };
+        match crate::clock::timeout(within, answered).await {
+            Ok(()) => {}
+            // the check goes on without the Macs' identity: at worst it does work again, it never takes a wrong pass
+            Err(stund::Elapsed) => {
+                let silent = self
+                    .setup_ask(|_, _, st| {
+                        let silent = st
+                            .runners
+                            .iter()
+                            .filter(|(_, r)| r.r.os == Os::Macos && !r.probed);
+                        silent.map(|(n, _)| n.clone()).collect::<Vec<_>>()
+                    })
+                    .await
+                    .unwrap_or_default();
+                tracing::info!(
+                    "runners: no probe answer within {within:?} from {}; stopped waiting",
+                    silent.join(", ")
+                );
+            }
+        }
+    }
+
     /// Returns once runner NAME's probe is in (its features are known): what a test waits for to put the probe before
     /// a start, deterministically. Woken by each link event, never by a clock.
     #[cfg(any(test, feature = "test-support"))]

@@ -329,23 +329,10 @@ async fn placement(
         _ => forseti::Os::Linux,
     };
     let features: Vec<String> = if os == forseti::Os::Macos {
-        let list = |name: &str| {
-            setting(name)
-                .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
-                .unwrap_or_default()
-        };
-        std::iter::once("xcode-clt".to_string())
-            .chain(
-                list("runners.mac-tools")
-                    .iter()
-                    .map(|t| format!("brew:{t}")),
-            )
-            .chain(
-                list("runners.mac-toolchains")
-                    .iter()
-                    .map(|t| format!("tool:{t}")),
-            )
-            .collect()
+        leidangr::runners::check::mac_features(
+            setting("runners.mac-tools"),
+            setting("runners.mac-toolchains"),
+        )
     } else {
         vec![]
     };
