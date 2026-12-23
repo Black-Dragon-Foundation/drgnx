@@ -143,6 +143,40 @@ fn a_canary_turned_down_for_room_is_offered_again_at_the_next_state() {
     .unwrap();
 }
 
+// [D] pure (the fleet's bench row, 2026-12-23): two checks of one runner in the same second give their canaries two ids.
+// A runner refuses an id that another placement holds, with no typed reason, and that is a strike against a healthy
+// runner. An id has only letters and digits (a runner takes no other job id) and says that it is a health check's
+#[test]
+fn two_checks_in_one_second_have_two_canary_ids() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r-1", 600);
+            hello(&q, "r-1", true, 100);
+            ready_battery(&q, "r-1", false, 100);
+            let ids: Vec<String> = (0..2)
+                .map(|n| {
+                    q.check_now_on_owner("r-1");
+                    q.tick(100);
+                    let id = canary_of(&q, "r-1").unwrap_or_else(|| panic!("check {n}: no canary"));
+                    check_answered(&q, "r-1", "pass", 100);
+                    assert!(!checking(&q, "r-1"), "check {n} ended");
+                    id
+                })
+                .collect();
+            for id in &ids {
+                assert!(
+                    id.starts_with("healthr1") && id.chars().all(|c| c.is_ascii_alphanumeric()),
+                    "{id}"
+                );
+            }
+            assert_ne!(ids[0], ids[1], "each check has a canary id of its own");
+        })
+    })
+    .unwrap();
+}
+
 /// Whether runner NAME has a check under way.
 pub(super) fn checking(q: &Queue, name: &str) -> bool {
     let name = name.to_string();
