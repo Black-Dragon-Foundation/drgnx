@@ -97,6 +97,24 @@ impl Drop for Lease {
 mod tests {
     use super::*;
 
+    // [D] (a restart that was refused, 2026-12-23): a child that another thread starts has a copy of the lock's descriptor
+    // until its `exec`; a lease that ends in that time is free all the same. The copy here is that child's, held for as
+    // long as the test needs
+    #[test]
+    fn a_released_lease_is_free_while_a_child_still_has_its_descriptor() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("x.db");
+            let first = Lease::take(b, &file).unwrap();
+            let childs = first.lock.as_ref().unwrap().try_clone().unwrap();
+            drop(first);
+            let again = Lease::take(b, &file).map(drop);
+            assert!(again.is_ok(), "the next open is refused: {again:?}");
+            drop(childs);
+        })
+        .unwrap();
+    }
+
     #[test]
     fn a_second_holder_is_refused_in_this_process_and_in_any_other() {
         saman::entry(|b| {
