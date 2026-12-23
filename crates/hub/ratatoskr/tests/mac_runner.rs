@@ -12,6 +12,7 @@
 //! type-checks them); only the macOS lane runs them.
 #![cfg(all(unix, not(target_os = "android")))]
 
+use crate::support::{self, BIN, Root};
 use forseti::{Expect, JobSpec, Kind, Lane, Priority, Range, Weight};
 use ratatoskr::runners::link::LinkEvent;
 use ratatoskr::runners::local::{Admission, LocalRunner};
@@ -396,6 +397,124 @@ fn root(b: &saman::Blocking, name: &str) -> String {
     root
 }
 
+/// The project of the real path's row: one stage for a Mac, which says where it ran.
+const SMALL: &str = r#"jobs = 1
+project = "mac-small"
+
+[[stage]]
+name = "unit"
+os = "macos"
+run = ["sh", "-c", "uname -s && cat hello.txt"]
+parser = "exit"
+
+[pipelines]
+default = ["unit"]
+"#;
+
+/// A real hub (the test-hooks build, its boot id set apart from this machine's) on a root of its own, with this Mac's
+/// runner account added through the CLI as the runner `mac`.
+struct OnMac {
+    root: Root,
+    hub: support::Hub,
+}
+
+impl OnMac {
+    fn new(b: &saman::Blocking) -> OnMac {
+        let mut root = Root::new(b);
+        let bundles = root.dir.path().join("bundles");
+        eitri::fs::create_dir_all(b, bundles.join(MAC_BUNDLE)).unwrap();
+        let bundle =
+            stig::var("DRGNX_TEST_MAC_BUNDLE").expect("DRGNX_TEST_MAC_BUNDLE: the lane sets it");
+        eitri::fs::copy(b, &bundle, bundles.join(MAC_BUNDLE).join("sleipnir")).unwrap();
+        root.extra.extend([
+            ("DRGNX_TEST_HUB_BOOT_ID".into(), "a-hub-elsewhere".into()),
+            ("DRGNX_RUNNER_BUNDLES".into(), bundles.display().to_string()),
+        ]);
+        // the hub reaches the runner account with the lane's ssh entry (its key's path is absolute)
+        let mine = PathBuf::from(stig::var(stig::HOME_VAR).expect("a home")).join(".ssh");
+        let ssh = root.dir.path().join("h/.ssh");
+        eitri::fs::create_dir_all(b, &ssh).unwrap();
+        for f in ["config", "known_hosts"] {
+            eitri::fs::copy(b, mine.join(f), ssh.join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
+        }
+        let mut hub = support::Hub::start_from(b, Path::new(BIN), &root, 1, &[]);
+        hub.wait_ready(b, &root.socket(b));
+        let mac = OnMac { root, hub };
+        let top = mac.root.dir.path().to_path_buf();
+        let runner = host();
+        mac.ok(
+            b,
+            &top,
+            &[
+                "runner",
+                "add",
+                &runner,
+                "--trust",
+                "mine",
+                "--name",
+                "mac",
+                "--role",
+                "dedicated",
+            ],
+        );
+        mac
+    }
+
+    /// `ratatoskr ARGS` in DIR against this hub, which must succeed: its output.
+    fn ok(&self, b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
+        let out = ratatoskr::proc::Command::new(BIN)
+            .args(args)
+            .env_clear()
+            .envs(self.root.vars())
+            .current_dir(dir)
+            .output(b)
+            .unwrap_or_else(|e| panic!("ratatoskr {args:?}: {e}"));
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.status.success(),
+            "ratatoskr {args:?}: {text}\n{}",
+            self.hub.stderr_text(b)
+        );
+        text
+    }
+
+    /// A git project of FILES, added to the hub; its folder.
+    fn project(&self, b: &saman::Blocking, name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let wt = self.root.dir.path().join(name);
+        for (path, text) in files {
+            let path = wt.join(path);
+            eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
+            eitri::fs::write(b, path, text).unwrap();
+        }
+        git(b, &wt, &["init", "-q"]);
+        git(b, &wt, &["add", "-A"]);
+        git(b, &wt, &["commit", "-qm", name]);
+        let w = wt.display().to_string();
+        self.ok(b, &wt, &["jobs", "project", "add", &w, "--name", name]);
+        wt
+    }
+
+    /// `jobs check` of WT's STAGE under TAG, which must pass: what it said, its summary and its logs.
+    fn check(&self, b: &saman::Blocking, wt: &Path, tag: &str, stage: &str) -> String {
+        let out = self.root.dir.path().join(format!("out-{tag}"));
+        let (w, o) = (wt.display().to_string(), out.display().to_string());
+        let tag = format!("tag={tag}");
+        let mut text = self.ok(
+            b,
+            wt,
+            &["jobs", "check", &w, &tag, stage, "--wait", "--out", &o],
+        );
+        for entry in eitri::fs::read_dir(b, &out).into_iter().flatten().flatten() {
+            text.push_str(&eitri::fs::read_to_string(b, entry.path()).unwrap_or_default());
+        }
+        text
+    }
+}
+
 mod rows {
     use super::*;
 
@@ -440,6 +559,32 @@ mod rows {
             })
         })
         .unwrap()
+    }
+
+    /// [C] The real path: the hub adds this Mac's runner account through the CLI, checks a small project's Mac stage
+    /// on it, and answers the same check again from that pass, with no new job.
+    #[test]
+    #[ignore = "macos-runner"]
+    fn a_real_hub_checks_a_project_on_this_mac_and_reuses_the_pass() {
+        saman::entry(|b| {
+            let mac = OnMac::new(b);
+            let wt = mac.project(
+                b,
+                "mac-small",
+                &[
+                    (".drgnx/jobs.toml", SMALL),
+                    ("hello.txt", "hello from the hub\n"),
+                ],
+            );
+            let first = mac.check(b, &wt, "first", "unit");
+            for want in ["Darwin", "hello from the hub"] {
+                assert!(first.contains(want), "{want}: {first}");
+            }
+            let again = mac.check(b, &wt, "again", "unit");
+            assert!(again.contains("reused pass from job"), "{again}");
+            mac.hub.end(b);
+        })
+        .unwrap();
     }
 
     /// [C] A job past its 512 MiB grant, with a double-forked child holding as much in a session of its own (found by
