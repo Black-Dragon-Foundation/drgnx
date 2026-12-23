@@ -1666,7 +1666,9 @@ impl Queue {
                 attempt,
                 nonce,
             };
-            let from = self.new_redactor(b, st, &r, true);
+            let Some(from) = self.new_redactor(b, st, &r, true) else {
+                continue;
+            };
             if let Some(rr) = st.runners.get(&runner) {
                 rr.session.send(Frame::Attach {
                     r,
@@ -1675,31 +1677,6 @@ impl Queue {
             }
         }
         held
-    }
-
-    /// Attempt R's redactor, over every key of its job the hub holds; its log is taken in from where the hub's copy
-    /// ends (FROM_COPY), or from the start (a new attempt). Where it starts.
-    fn new_redactor(&self, b: &saman::Blocking, st: &Core, r: &JobRef, from_copy: bool) -> u64 {
-        let names = st.job(&r.job).map(|j| j.place.keys).unwrap_or_default();
-        let values: Vec<secrecy::SecretString> =
-            names.iter().filter_map(|n| self.keys.value(n)).collect();
-        let late = st
-            .attempts
-            .current(&r.job)
-            .is_some_and(|(n, _)| n != r.attempt);
-        let consumed = if from_copy {
-            eitri::fs::metadata(b, log_file(&self.exec_root, r, late)).map_or(0, |m| m.len())
-        } else {
-            0
-        };
-        self.redactors().insert(
-            (r.job.clone(), r.attempt),
-            Redacting {
-                r: Redactor::new(&values),
-                consumed,
-            },
-        );
-        consumed
     }
 
     /// Sends JOB's started attempt ATTEMPT the keys it hasn't had yet (those the hub holds), and masks each in its log.

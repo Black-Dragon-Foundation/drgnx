@@ -4759,7 +4759,11 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   A late attempt whose rows the next attempt reruns gets a `cancel` after each `hello-ok` that lists it. Only the state
   `requeued` in the attempt's own record says that it is late: a refused offer was no start, so the next offer has the same
   attempt number, and a mark by number would stop the attempt that runs. An end by a `cancelled` verdict with no stop in
-  the store reads as `stopped` by the runner that said it, never as a failed step.
+  the store reads as `stopped` by the runner that said it, never as a failed step. The rule reads the job's record, so it
+  holds after the job has ended, also by the user's stop. The log route and the redactor read the same record: the log of a
+  late attempt keeps its redaction after the job's end. With the record pruned nobody knows if the log holds keys, so none
+  of it is taken in: the late attempt gets a `cancel` and no `attach`, and the hub forgets it, so its next `named` list
+  lets the runner remove the attempt's folder.
   The label `shared` (it keeps a result out of a gate) comes from the machines of the rows that count, not only from the
   last runner: one row of a shared runner, or of a runner that was removed, gives it (`Queue::shared_of`). When the rows
   are done while another runner has the offer, the end names the attempt and the runner that gave the latest row.
@@ -6023,7 +6027,7 @@ all debug runs keep at most 4 GB, and a project's own cap is its child key `disk
 Tests: `runners::disk::` [D] (reports, reclaim orders, pins, every eviction recorded, a source item removed only
 through its source after `live`, a report-only item never ordered); `runners::queue::tests::disk_pins` [D] (pins at a
 commit, an entry and an end; a report makes no order); `runners::local::` [D] (light jobs only, the 2 GiB, the local pass never removing what is in use); `runner_cli::runner_disk_prints_classes_sizes_and_states`
-[D]; conformance `runners/disk-user-only` [B]; `fleet_drills::drill::fleet_guard_evicts_an_idle_build_dir_on_order` [C].
+[D]; conformance `runners/disk-user-only` [B]; `fleet_drills::drill::fleet_guard_evicts_an_idle_mirror_on_order` [C].
 
 ## Streams (`ratatoskr::streams`)
 

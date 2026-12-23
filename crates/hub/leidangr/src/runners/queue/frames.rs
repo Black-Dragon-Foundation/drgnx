@@ -2841,35 +2841,53 @@ impl Queue {
                     let runner = a.runner.clone();
                     // a late attempt whose rows the next attempt reruns is stopped, its log and result kept: no row runs to
                     // its end twice. The attempt's own record says it is late: its number alone does not, as the offer after
-                    // a refused one has the same number
+                    // a refused one has the same number. The job may have ended by now, so its record is read, not the live
+                    // job; with the record pruned nothing can use the attempt, and it is stopped too
+                    let record = st.store.get(&job);
                     let stop = a.state == super::super::attempts::AttemptState::Requeued
-                        && st
-                            .job(&job)
-                            .is_some_and(|j| selects_rows(&j.spec, j.place.suite.as_ref()));
+                        && record
+                            .as_ref()
+                            .is_none_or(|j| selects_rows(&j.spec, j.place.suite.as_ref()));
+                    let Some(record) = record else {
+                        // nobody knows which keys its log holds, so none of it is taken in. With no attach its runner
+                        // sends no end of it: the hub forgets it here, and its next list lets the folder there go
+                        self.redactors().remove(&(job.clone(), attempt));
+                        st.attempts.drop_late(&job, attempt);
+                        st.refresh_routes(&job);
+                        if stop && let Some(rr) = st.runners.get(&runner) {
+                            rr.session.send(Frame::Cancel { r });
+                        }
+                        continue;
+                    };
+                    let live = record.phase.ended().is_none();
                     // a keyed job's log is taken in again only through a redactor of all its keys, from where the
                     // hub's copy ends; with a key not back yet it waits for `runners/keys`
-                    let keys = st.job(&job).map(|j| j.place.keys).unwrap_or_default();
+                    let keys = record.place.keys;
                     let copied = self
                         .redactors()
                         .get(&(job.clone(), attempt))
                         .map(|rd| rd.consumed);
                     let offset = if keys.is_empty() {
-                        offset
+                        Some(offset)
                     } else if let Some(c) = copied {
-                        c
+                        Some(c)
                     } else if self.keys.missing(&keys).is_empty() {
                         self.new_redactor(b2, st, &r, true)
                     } else {
                         // its log and result wait for the keys (a hub restart): the user is asked for them, a card
-                        // that is never answered from the event
-                        self.keys.ask(&self.keys.missing(&keys));
-                        continue;
+                        // that is never answered from the event; not for a job that has ended
+                        if live {
+                            self.keys.ask(&self.keys.missing(&keys));
+                        }
+                        None
                     };
                     if let Some(rr) = st.runners.get(&runner) {
-                        rr.session.send(Frame::Attach {
-                            r: r.clone(),
-                            log_offset: offset,
-                        });
+                        if let Some(log_offset) = offset {
+                            rr.session.send(Frame::Attach {
+                                r: r.clone(),
+                                log_offset,
+                            });
+                        }
                         if stop {
                             rr.session.send(Frame::Cancel { r });
                         }
