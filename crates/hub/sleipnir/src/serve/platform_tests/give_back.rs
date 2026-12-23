@@ -474,3 +474,178 @@ fn a_folder_that_a_job_still_holds_is_said_free_when_it_lets_go() {
     })
     .unwrap();
 }
+
+/// [D] The same with a folder that owes its walk: the walk of the build's files leaves a folder that `job-exec` still holds.
+/// Nothing else happens on the runner: the end of that process alone starts the walk, and the folder is said free.
+#[test]
+fn a_folder_whose_walk_met_a_live_job_is_said_free_when_the_job_lets_go() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _calls, _) = serve(b, d.path());
+        let root = d.path().join("root");
+        let (build, suite) = stages(forseti::OutputsMode::Keep);
+        let id = built(b, &root, d.path(), &build);
+        let folder = root.join("pool").join(id.strip_prefix("output:").unwrap());
+        let job = eitri::open_lock(b, &folder.join("hold"), 0o600).unwrap();
+        rustix::fs::flock(&job, rustix::fs::FlockOperation::LockShared).unwrap();
+        hello(b, &mut s);
+        out.take();
+        let pool = Pool::open(b, &root, 6).unwrap();
+        pool.owe_writable(b, &id).unwrap();
+        drop(pool);
+        offer(b, &mut s, &suite);
+        start(b, &mut s);
+        assert_eq!(refused_for(&out.take()), std::slice::from_ref(&id));
+        let (tx, rx) = mpsc::channel();
+        s.events = Some(tx);
+        s.settle_due = true;
+        assert!(s.settle_folders(b) == Next::Go);
+        drive(b, &mut s, &rx, "the look", |s| {
+            !s.settle_due && !s.running("settle")
+        });
+        assert!(free_in(&out.take()).is_empty(), "the job holds the folder");
+        drop(job);
+        drive(b, &mut s, &rx, "no word that the folder is free", |_| {
+            free_in(&out.take()) == std::slice::from_ref(&id)
+        });
+    })
+    .unwrap();
+}
+
+/// [D] (a runner that starts again and does not take a lease up) The folder's build waits for its merge, and a layer beside it
+/// is open with no lease here: its `job-exec` still holds the layer's lock. The end of that process closes the layer, the
+/// merge runs, and the job that waits hears that the folder is free. No other event comes.
+#[test]
+fn a_layer_with_no_lease_here_ends_when_its_job_lets_go() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _calls, _) = serve(b, d.path());
+        let root = d.path().join("root");
+        let (build, suite) = stages(forseti::OutputsMode::Keep);
+        let id = built(b, &root, d.path(), &build);
+        let folder = root.join("pool").join(id.strip_prefix("output:").unwrap());
+        hello(b, &mut s);
+        out.take();
+        for l in ["l1", "l2"] {
+            for sub in ["upper", "work"] {
+                eitri::fs::create_dir_all(b, folder.join("layers").join(l).join(sub)).unwrap();
+            }
+        }
+        let job = eitri::open_lock(b, &folder.join("layers/l2/lock"), 0o600).unwrap();
+        rustix::fs::flock(&job, rustix::fs::FlockOperation::LockShared).unwrap();
+        let mut reg = Register::open(b, &root).unwrap();
+        let source = reg
+            .folder(&id)
+            .and_then(|f| f.content.source().map(str::to_string));
+        let open = |l: &str| Ev::LayerOpen {
+            id: l.into(),
+            owner: Owner {
+                stage: build.name.clone(),
+                share: "compiled".into(),
+                worktree: "w".into(),
+            },
+            over: None,
+        };
+        let close = Ev::LayerClose {
+            id: "l1".into(),
+            source,
+            good: true,
+            entries: 0,
+        };
+        for e in [open("l1"), open("l2"), close] {
+            reg.folder_event(b, &id, None, |_| e).unwrap();
+        }
+        drop(reg);
+        offer(b, &mut s, &suite);
+        start(b, &mut s);
+        assert_eq!(refused_for(&out.take()), std::slice::from_ref(&id));
+        let (tx, rx) = mpsc::channel();
+        s.events = Some(tx);
+        // the hub's word for the refusal: a job waits for this folder's merge
+        s.handle(
+            b,
+            Frame::Demand {
+                folders: vec![forseti::settle::Demand {
+                    folder: id.clone(),
+                    priority: forseti::Priority::P3,
+                    dependents: 0,
+                    waiting: 1,
+                }],
+            },
+        );
+        drive(b, &mut s, &rx, "the look", |s| {
+            !s.settle_due && !s.running("settle")
+        });
+        let open = |b: &saman::Blocking| {
+            Register::open(b, &root)
+                .unwrap()
+                .folder(&id)
+                .is_some_and(|f| f.layer_open())
+        };
+        assert!(open(b), "the job holds its layer");
+        drop(job);
+        drive(b, &mut s, &rx, "no word that the folder is free", |_| {
+            free_in(&out.take()) == std::slice::from_ref(&id)
+        });
+        assert!(!open(b));
+    })
+    .unwrap();
+}
+
+/// [D] The walk of a folder meets a file error (its lock cannot be opened; a full disk is another). No event says that a disk
+/// works again: one deadline starts the next look, and the hub hears the error for the job that waits. An idle runner with no
+/// such error has no deadline, before it and after it.
+#[test]
+fn a_walk_that_met_a_file_error_is_tried_again_at_one_deadline() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _calls, _) = serve(b, d.path());
+        let root = d.path().join("root");
+        let (build, suite) = stages(forseti::OutputsMode::Keep);
+        let id = built(b, &root, d.path(), &build);
+        let hold = root
+            .join("pool")
+            .join(id.strip_prefix("output:").unwrap())
+            .join("hold");
+        hello(b, &mut s);
+        out.take();
+        assert!(s.look_again.is_none(), "no error: no deadline");
+        let pool = Pool::open(b, &root, 6).unwrap();
+        pool.owe_writable(b, &id).unwrap();
+        drop(pool);
+        // a folder in the place of the lock file: it cannot be opened as one
+        eitri::fs::remove_file(b, &hold).unwrap();
+        eitri::fs::create_dir(b, &hold).unwrap();
+        offer(b, &mut s, &suite);
+        start(b, &mut s);
+        assert_eq!(refused_for(&out.take()), std::slice::from_ref(&id));
+        assert!(s.settle_folders(b) == Next::Go);
+        let first = s.look_again;
+        assert!(first.is_some(), "nothing starts the next look");
+        assert!(s.next_wait() <= Duration::from_secs(60));
+        let said = out.take().into_iter().rev().find_map(|f| match f {
+            Frame::Settle { folders } => folders.into_iter().find(|w| w.folder == id),
+            _ => None,
+        });
+        assert_eq!(
+            said.map(|w| (w.action, w.reason)),
+            Some(("wait".to_string(), "file-error".to_string())),
+            "the hub hears why the job waits"
+        );
+        // another look before the deadline that meets the error too: still the one deadline
+        clock.advance(Duration::from_secs(20));
+        assert!(s.settle_folders(b) == Next::Go);
+        assert_eq!(s.look_again, first);
+        eitri::fs::remove_dir(b, &hold).unwrap();
+        out.take();
+        clock.advance(Duration::from_secs(40));
+        s.last_frame = stund::Instant::now();
+        assert!(s.tick(b) == Next::Go);
+        assert_eq!(free_in(&out.take()), [id], "the look after the deadline");
+        assert!(s.look_again.is_none(), "a good look ends the deadline");
+    })
+    .unwrap();
+}

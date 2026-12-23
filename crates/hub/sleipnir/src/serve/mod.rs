@@ -606,6 +606,9 @@ pub struct Serve<W: Write + 'static> {
     settle_due: bool,
     /// The owed settle's class refused it (full): it waits for a call's end, an event, and is never lost.
     settle_refused: bool,
+    /// When the next look of the pool folders is due because an act of the last one met a file error; none while no such
+    /// error is open. One for the runner, not one for each folder ([`Serve::settled`]).
+    look_again: Option<stund::Deadline>,
     /// The private output folders whose removal the guard's class refused (full), by attempt folder: owed, never lost.
     /// Its one writer is the removal's end ([`Serve::private_dropped`]); a settle's end gives them to the class again.
     private_owed: BTreeMap<PathBuf, Vec<String>>,
@@ -784,6 +787,7 @@ impl<W: Write + 'static> Serve<W> {
             ready_due: false,
             settle_due: false,
             settle_refused: false,
+            look_again: None,
             private_owed: BTreeMap::new(),
             merges: merges::Merges::new(),
             health_owed: false,
