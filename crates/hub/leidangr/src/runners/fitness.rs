@@ -296,6 +296,14 @@ impl LinkFacts {
         };
     }
 
+    /// Its `serve` starts and came to STEP (its `starting` frame, before its `hello-ok`).
+    pub fn starting(&mut self, _step: String) {}
+
+    /// The step its `serve` came to last, while the link waits for its `hello-ok`.
+    pub fn start_step(&self) -> Option<&str> {
+        None
+    }
+
     /// Its link lost at NOW: asleep (ASLEEP) or down. A login the user must do stays the reason.
     pub fn lost(&mut self, asleep: bool, now: u64) {
         self.link = if asleep {

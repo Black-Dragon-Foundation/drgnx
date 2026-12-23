@@ -390,16 +390,36 @@ impl Session {
         !self.writer_ended() && self.0.out.send(f).is_ok()
     }
 
+    /// Closes the link and returns once its sessions have ended on the runner, so a new link may take their places there.
+    pub async fn close(&self) -> Closed {
+        self.cut().await;
+        Closed::Ended
+    }
+
     /// Ends the session now and returns once its tasks are gone, so the channels they held (and a transport's
-    /// sessions with them) are free for a new link. Every copy of the session is ended; one that is ended is left as
-    /// it is.
-    pub async fn close(&self) {
+    /// sessions with them) are free here; what still runs on the runner ends later. Every copy of the session is ended;
+    /// one that is ended is left as it is. The hub's own stop: its next start waits for what is left there.
+    pub async fn cut(&self) {
         let tasks = std::mem::take(&mut *self.0.tasks());
         // `stop`, not `abort`: an aborted task's future is dropped later, and the next dial was refused meanwhile
         for t in &tasks {
             annall::done(t.stop().await, "link");
         }
     }
+}
+
+/// How long a runner's sessions may take to end once their input has ended. `serve` takes nothing more then and ends at its
+/// next event; a call that hangs stays on its own thread and does not hold it. The fleet's took 110 ms (2026-12-23); the
+/// rest is for a machine under load.
+pub(super) const SERVE_END: Duration = Duration::from_secs(10);
+
+/// How the close of a link ended ([`Session::close`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Closed {
+    /// Each session has ended on the runner, or the runner had gone before.
+    Ended,
+    /// These did not end within [`SERVE_END`] and may still hold their places there.
+    StillOpen(Vec<&'static str>),
 }
 
 /// The hub's time of day in milliseconds since the epoch.
@@ -898,11 +918,12 @@ pub(super) mod tests {
                 let p = budget.clone().try_acquire_owned().unwrap();
                 Box::new(Held::new(tokio::io::empty(), p)) as Reader
             };
-            // the control channel stays open (the test keeps its far end), so only `close` ends the session
-            let (rx, _far) = tokio::io::duplex(64);
+            // the control channel stays open until its command, played here, sees the end of its input
+            let (rx, far) = tokio::io::duplex(64);
+            let (tx, mut input) = tokio::io::duplex(1 << 16);
             let p = budget.clone().try_acquire_owned().unwrap();
             let channels = Channels {
-                control: Channel::new(Box::new(tokio::io::sink()), Box::new(Held::new(rx, p))),
+                control: Channel::new(Box::new(tx), Box::new(Held::new(rx, p))),
                 bulk_in: Channel::new(Box::new(tokio::io::sink()), held()),
                 bulk_out: Channel::new(Box::new(tokio::io::sink()), held()),
             };
@@ -915,13 +936,167 @@ pub(super) mod tests {
                 events,
             );
             assert_eq!(budget.available_permits(), 0, "the session holds all three");
-            s.close().await;
+            let command = async move {
+                let read = tokio::io::copy(&mut input, &mut tokio::io::sink()).await;
+                annall::done(read, "the test's command");
+                drop(far);
+            };
+            let (closed, ()) = tokio::join!(s.close(), command);
+            assert_eq!(closed, Closed::Ended);
             assert_eq!(
                 budget.available_permits(),
                 3,
                 "the channels are gone when close returns"
             );
             assert!(s.ended());
+        })
+    }
+
+    /// A link whose three commands on the runner are played by the test.
+    struct Far {
+        s: Session,
+        /// The input of the control command, and of each bulk one.
+        inputs: Vec<tokio::io::DuplexStream>,
+        /// The output of each, in the same order: a command ends when its output is dropped.
+        outputs: Vec<Option<tokio::io::DuplexStream>>,
+        events: mpsc::UnboundedReceiver<LinkEvent>,
+    }
+
+    fn far() -> Far {
+        let (mut inputs, mut outputs) = (vec![], vec![]);
+        let mut channel = || {
+            let (tx, input) = tokio::io::duplex(1 << 16);
+            let (output, rx) = tokio::io::duplex(1 << 16);
+            inputs.push(input);
+            outputs.push(Some(output));
+            Channel::new(Box::new(tx), Box::new(rx))
+        };
+        let channels = Channels {
+            control: channel(),
+            bulk_in: channel(),
+            bulk_out: channel(),
+        };
+        let (tx, events) = mpsc::unbounded_channel();
+        let s = Session::start("r1", Default::default(), channels, Arc::new(NoRoute), tx);
+        Far {
+            s,
+            inputs,
+            outputs,
+            events,
+        }
+    }
+
+    /// CLOSE does not return while every task of this runtime takes many turns.
+    async fn waits<F: Future<Output = Closed>>(close: std::pin::Pin<&mut F>, what: &str) {
+        let mut close = close;
+        for _ in 0..1000 {
+            let early = tokio::select! {
+                biased;
+                c = close.as_mut() => Some(c),
+                () = tokio::task::yield_now() => None,
+            };
+            assert_eq!(early, None, "{what}");
+        }
+    }
+
+    // [D] (the desktop and the fleet, December 2026: a step after a close met "no more sessions", and the next `serve` the
+    // lock of the old one) sshd counts a session until its command has ended: a close ends the input of all three commands
+    // and returns only when each one has ended, whichever is the last. What the runner still says reaches nobody, and a second
+    // close at the same time waits as the first does.
+    #[test]
+    fn a_close_returns_only_when_each_command_has_ended() {
+        saman::block_on_current(async move {
+            for last in 0..3 {
+                let Far {
+                    s,
+                    inputs,
+                    mut outputs,
+                    mut events,
+                } = far();
+                let other = s.clone();
+                let (mut one, mut two) = (std::pin::pin!(s.close()), std::pin::pin!(other.close()));
+                waits(one.as_mut(), "a close returned with three commands at work").await;
+                waits(two.as_mut(), "a second close did not wait").await;
+                for mut input in inputs {
+                    let mut rest = vec![];
+                    let read = input.read_to_end(&mut rest);
+                    // real time, only for a failure
+                    let read = stund::real::timeout(Duration::from_secs(20), read).await;
+                    assert!(read.is_ok(), "a command got no end of its input");
+                }
+                assert!(s.ended(), "a link that closes takes nothing more");
+                let mut w = FrameWriter::new(Vec::new());
+                w.write(&Frame::ItemFree { item: "x".into() }).unwrap();
+                let said = outputs[0].as_mut().unwrap().write_all(&w.into_inner());
+                said.await.unwrap();
+                for i in (0..3).filter(|i| *i != last) {
+                    outputs[i] = None;
+                }
+                waits(one.as_mut(), "a close returned with one command at work").await;
+                outputs[last] = None;
+                assert_eq!((one.await, two.await), (Closed::Ended, Closed::Ended));
+                assert!(events.recv().await.is_none(), "a closed link spoke");
+            }
+        })
+    }
+
+    // [D] a command that hangs holds a close for a bound, and the close names it
+    #[test]
+    fn a_close_names_the_command_that_did_not_end_at_its_bound() {
+        saman::block_on_current(async move {
+            for (hangs, name) in [
+                (0, "its control session (`serve`)"),
+                (1, "its bulk session to the runner"),
+                (2, "its bulk session from the runner"),
+            ] {
+                let clock = stund::Manual::default();
+                let _on = clock.on_this_thread();
+                let Far { s, mut outputs, .. } = far();
+                let mut close = std::pin::pin!(s.close());
+                waits(
+                    close.as_mut(),
+                    "a close returned with three commands at work",
+                )
+                .await;
+                for i in (0..3).filter(|i| *i != hangs) {
+                    outputs[i] = None;
+                }
+                waits(close.as_mut(), "a close returned before its bound").await;
+                clock.advance(SERVE_END);
+                assert_eq!(close.await, Closed::StillOpen(vec![name]));
+            }
+        })
+    }
+
+    // [D] a runner that went silent may be gone, so no end of its commands comes: after such a loss a close waits for none
+    #[test]
+    fn a_close_after_a_silent_loss_waits_for_nothing() {
+        saman::block_on_current(async move {
+            let clock = stund::Manual::default();
+            let _on = clock.on_this_thread();
+            let mut f = far();
+            let lost = forseti::sizing::Link::default().sane().lost();
+            // the reader is at its wait once it has taken its first turns
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+            clock.advance(lost);
+            let ev = f.events.recv().await;
+            assert!(matches!(ev, Some(LinkEvent::Lost { .. })), "{ev:?}");
+            let closed = tokio::select! {
+                biased;
+                c = f.s.close() => Some(c),
+                () = async {
+                    for _ in 0..1000 {
+                        tokio::task::yield_now().await;
+                    }
+                } => None,
+            };
+            assert_eq!(
+                closed,
+                Some(Closed::Ended),
+                "the close waits for a runner that is gone"
+            );
         })
     }
 

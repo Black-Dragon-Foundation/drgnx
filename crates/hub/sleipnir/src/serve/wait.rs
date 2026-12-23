@@ -70,7 +70,7 @@ impl<W: std::io::Write + 'static> Serve<W> {
         let left = |every: Duration, since: super::Instant| every.saturating_sub(since.elapsed());
         // the deadlines a protocol sets: the link's bounds (the cleanup has no timer: it runs on events)
         let link = self.sizing.link.sane();
-        let mut wait = left(link.lost(), self.last_frame).min(left(link.ping(), self.last_ping));
+        let mut wait = left(link.lost(), self.last_heard()).min(left(link.ping(), self.last_ping));
         for l in self.live.values() {
             if let Phase::Held { until, .. } = l.meta.record.phase {
                 wait = wait.min(grace_wait(until, now));

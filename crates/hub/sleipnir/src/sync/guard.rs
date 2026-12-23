@@ -877,8 +877,20 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
 /// goes, and a layer that no sync covered leaves its folder, docs/develop/sleipnir.md "Known durable"), free folders too.
 /// The register keeps BOOT after the pass.
 pub fn restart_on_boot(b: &saman::Blocking, reg: &mut Register, boot: &str) -> usize {
+    restart_while(b, reg, boot, &mut |_| true).unwrap_or(0)
+}
+
+/// [`restart_on_boot`], as long as STEP, which hears each item before the pass comes to it, says that it goes on. None: the
+/// pass stopped between two items. The register then keeps the boot id it had, so the next pass sees the same reboot for
+/// the items that are left; what this one did stands, and the next one finds nothing to do there.
+pub fn restart_while(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    boot: &str,
+    step: &mut dyn FnMut(&str) -> bool,
+) -> Option<usize> {
     let rebooted = !reg.boot().is_empty() && reg.boot() != boot;
-    let acted = restart_pass(b, reg, rebooted);
+    let acted = restart_pass(b, reg, rebooted, step);
     if reg.boot() != boot
         && let Err(e) = reg.set_boot(b, boot)
     {
@@ -887,7 +899,12 @@ pub fn restart_on_boot(b: &saman::Blocking, reg: &mut Register, boot: &str) -> u
     acted
 }
 
-fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usize {
+fn restart_pass(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    rebooted: bool,
+    _step: &mut dyn FnMut(&str) -> bool,
+) -> Option<usize> {
     let mut acted = 0;
     let now = epoch_s();
     // a pool folder's record first (output-folder review 6.6): a lent folder that no `job-exec` holds crashed, a change
@@ -958,7 +975,8 @@ fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usiz
     // a crash between a commit's link and its record leaves blobs that no copy holds
     sweep_blobs(b, reg.root());
     sweep_temporaries(b, reg.root());
-    acted + super::outputs::trash_unfinished(b, reg) // a merge or a scratch that did not end: trashed whole
+    // a merge or a scratch that did not end: trashed whole
+    Some(acted + super::outputs::trash_unfinished(b, reg))
 }
 
 /// What a process that was ended in a write or in a probe left in the runner folder ROOT, removed: each temporary file and

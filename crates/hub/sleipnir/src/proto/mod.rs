@@ -262,6 +262,9 @@ mod tests {
                 version: PROTO_VERSION,
                 hub_id: "hub-1".into(),
             },
+            Frame::Starting {
+                step: "waits for the old serve (process 12, starting)".into(),
+            },
             Frame::Named {
                 attempts: vec![r()],
             },

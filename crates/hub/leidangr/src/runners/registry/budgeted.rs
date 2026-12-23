@@ -28,6 +28,8 @@ pub(super) struct Budgeted {
     pub(super) keys: Arc<Mutex<Option<super::super::hostkey::HostKeys>>>,
     /// What the next `serve` whose input ends does before it ends too (none: it ends at once).
     pub(super) serve_end: Arc<Mutex<Option<ServeEnd>>>,
+    /// The words with which the runner refuses every open now (none: it takes them).
+    pub(super) refuse: Arc<Mutex<Option<String>>>,
 }
 
 /// A `serve` that takes its time to end: it says that its input ended, and ends once it is let go.
@@ -81,6 +83,9 @@ impl Transport for Budgeted {
 
     fn open<'a>(&'a self, r: &'a RunnerCfg) -> BoxFuture<'a, Result<Channels, LinkError>> {
         Box::pin(async move {
+            if let Some(why) = saman::lock(&self.refuse).clone() {
+                return Err(LinkError::Refused(why));
+            }
             let mut p = self.budget.clone().try_acquire_many_owned(3).map_err(|_| {
                 LinkError::Refused(format!("{}'s sessions are open already", r.name))
             })?;

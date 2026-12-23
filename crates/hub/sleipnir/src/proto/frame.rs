@@ -404,6 +404,10 @@ pub enum Frame {
     // ---- connection
     /// hub → runner, first on a new channel.
     Hello { version: u32, hub_id: String },
+    /// runner → hub, before its `hello-ok`: the start of its `serve` comes to STEP (words for a person: it waits for the
+    /// `serve` before it, it reads the disk register). A start may take longer than a silent link lives; this is no
+    /// silence.
+    Starting { step: String },
     /// runner → hub: who it is, whether its jobs outlive the link, its attempts, and what the contract finds missing
     /// (re-probed at every hello).
     HelloOk {

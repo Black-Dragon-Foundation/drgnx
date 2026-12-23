@@ -1444,7 +1444,7 @@ impl Registry {
             name: &rec.name,
         };
         if let Some(old) = self.cfg.queue.session(&rec.name).await.map_err(owner)? {
-            old.close().await;
+            self.close_link(&rec.name, &old).await;
         }
         let rec = match self.upgrade_bundle(rec).await {
             Ok(up) => {
@@ -1623,7 +1623,7 @@ impl Registry {
         let tools = rec.os.starts_with("macos") && !(self.cfg.toolchains)().is_empty();
         if tools {
             if let Some(old) = self.cfg.queue.session(name).await.map_err(owner)? {
-                old.close().await;
+                self.close_link(name, &old).await;
             }
             let cfg = self.record_cfg(&rec);
             self.mac_toolchains(&cfg, &rec.root, &rec.bundle).await;
@@ -1666,7 +1666,7 @@ impl Registry {
         })?;
         // the sessions are free for one command only while serve isn't running on them
         if let Some(old) = self.cfg.queue.session(name).await.map_err(owner)? {
-            old.close().await;
+            self.close_link(name, &old).await;
         }
         let speed = self.bench_run(&rec, &img).await;
         let again = self.connect(&rec).await;
@@ -1808,7 +1808,7 @@ impl Registry {
             .await
             .map_err(|e| refused(e.message()))?;
         if let Some(s) = session {
-            s.close().await;
+            self.close_link(name, &s).await;
         }
         let cfg = self.base_cfg(&rec.name, &rec.host);
         let script = format!(
@@ -2269,6 +2269,7 @@ mod tests {
         /// The transport's [`Budgeted::keys`].
         keys: Arc<Mutex<Option<super::super::hostkey::HostKeys>>>,
         serve_end: Arc<Mutex<Option<super::budgeted::ServeEnd>>>,
+        refuse: Arc<Mutex<Option<String>>>,
         _pump: crate::clock::Spawned<()>,
         _dir: tempfile::TempDir,
         /// The stop tree of the registry's owners; strict, and the last field: the registry's drop asks its owners first.
@@ -2339,7 +2340,7 @@ mod tests {
         let part = Arc::new(Mutex::new(None));
         let inputs = Arc::new(Mutex::new(vec![]));
         let keys = Arc::new(Mutex::new(None));
-        let serve_end = Arc::new(Mutex::new(None));
+        let (serve_end, refuse) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None)));
         let reg = Registry::new(Cfg {
             transport: Arc::new(Budgeted {
                 budget: Arc::new(tokio::sync::Semaphore::new(3)),
@@ -2350,6 +2351,7 @@ mod tests {
                 inputs: inputs.clone(),
                 keys: keys.clone(),
                 serve_end: serve_end.clone(),
+                refuse: refuse.clone(),
             }),
             store: store.clone(),
             queue: q.clone(),
@@ -2379,6 +2381,7 @@ mod tests {
             inputs,
             keys,
             serve_end,
+            refuse,
             _pump: pump,
             _dir: dir,
         }
@@ -2977,6 +2980,7 @@ mod tests {
     mod bundle_files;
     mod finish_add;
     mod hostkey;
+    mod link_close;
     mod pause;
     mod probe_end;
     mod reserve_moves;

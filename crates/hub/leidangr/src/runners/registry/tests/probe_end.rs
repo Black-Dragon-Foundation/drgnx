@@ -4,11 +4,11 @@
 //! registry over its fake transport, whose `serve` ends when the test lets it go, and a clock that the test moves.
 
 use super::*;
+use crate::runners::link::SERVE_END;
 use crate::runners::registry::budgeted::ServeEnd;
-use crate::runners::registry::step::SERVE_END;
 
 /// R's next `serve` ends only when the test lets it go: what says that its input ended, and what lets it go.
-fn slow_end(
+pub(super) fn slow_end(
     r: &Rig,
 ) -> (
     tokio::sync::oneshot::Receiver<()>,

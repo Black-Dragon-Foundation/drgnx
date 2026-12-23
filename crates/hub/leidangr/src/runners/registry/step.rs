@@ -5,7 +5,7 @@ use super::super::RunnerCfg;
 use super::super::hostkey::HostKeys;
 use super::super::transport::{Channel, Channels, LinkError, Reader, Writer};
 use super::{RegError, Registry, failed};
-use std::time::Duration;
+use crate::runners::link::{SERVE_END, Session};
 
 /// The longest name of a step in a message, in characters.
 const STEP_CHARS: usize = 60;
@@ -15,6 +15,11 @@ impl Registry {
     pub(super) async fn open_for(&self, cfg: &RunnerCfg, step: &str) -> Result<Channels, RegError> {
         let opened = self.cfg.transport.open(cfg).await;
         opened.map_err(|e| self.at_step(cfg, step, e))
+    }
+
+    /// SESSION, the link of runner NAME, closed before a step that needs its sessions.
+    pub(super) async fn close_link(&self, _name: &str, session: &Session) {
+        session.close().await;
     }
 
     /// The host keys of CFG's runner ([`super::super::transport::Transport::host_keys`]).
@@ -38,11 +43,6 @@ impl Registry {
         e
     }
 }
-
-/// How long a probe's `serve` may take to end once its input has ended. It takes nothing more then and ends at its next
-/// event; a call that hangs stays on its own thread and does not hold it. The fleet's took 110 ms (2026-12-23); the rest
-/// is for a machine under load.
-pub(super) const SERVE_END: Duration = Duration::from_secs(10);
 
 /// The sessions of a probe of runner NAME brought to their end: the input of its CONTROL and of each of BULK ends, and
 /// each command is waited for, within [`SERVE_END`]. sshd counts a session until its command has ended, whoever has let

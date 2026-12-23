@@ -495,6 +495,47 @@ fn a_folder_that_a_sync_covered_is_a_source_after_a_power_loss() {
     .unwrap();
 }
 
+// [D] (power loss) A start whose link ended stops its restart pass between two items, wherever that is: the register keeps
+// the boot id it had, so the next start sees the same reboot, and the folder that no sync covered goes then.
+#[test]
+fn a_restart_pass_that_stops_leaves_the_reboot_to_the_next_one() {
+    saman::entry(|b| {
+        for steps in 0.. {
+            assert!(steps < 100, "the pass never ends");
+            let root = tempfile::tempdir().unwrap();
+            let (_, id) = built(b, root.path(), 8);
+            let dir = root
+                .path()
+                .join("pool")
+                .join(id.strip_prefix("output:").unwrap());
+            let mut reg = booted(b, root.path(), "boot-1");
+            let mut heard = 0;
+            let done = crate::sync::guard::restart_while(b, &mut reg, "boot-2", &mut |_| {
+                heard += 1;
+                heard <= steps
+            });
+            assert_eq!(
+                done.is_none(),
+                heard > steps,
+                "a step that says no stops the pass: {steps} went on, {heard} asked"
+            );
+            assert!(steps > 0 || done.is_none(), "the pass asks no step");
+            let kept = Register::open(b, root.path()).unwrap().boot().to_string();
+            let expected = if done.is_none() { "boot-1" } else { "boot-2" };
+            assert_eq!(kept, expected, "after {steps} steps");
+            booted(b, root.path(), "boot-2");
+            assert!(
+                !eitri::fs::present(b, &dir),
+                "after {steps} steps the next start leaves the lost folder"
+            );
+            if done.is_some() {
+                break;
+            }
+        }
+    })
+    .unwrap();
+}
+
 // [D] (power loss) The folder that went is renamed at the start and its files go later, by the guard's class. A second power
 // loss at any point of that ends the same: no folder, no item, nothing in the trash. While the rename cannot be made, no job
 // takes the folder, also after one more restart in the same boot, and a later look makes it.
