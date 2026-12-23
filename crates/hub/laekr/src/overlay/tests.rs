@@ -68,8 +68,11 @@ fn line(path: &str, n: u32, new: &str) -> Change {
     }
 }
 
-fn set() -> Arc<ParserSet> {
-    saman::entry(|b| Arc::new(muninn::parse_worker::test_set(b))).unwrap()
+/// The tests' grammars, loaded on a blocking thread (the test's own thread is a runtime's).
+async fn set() -> Arc<ParserSet> {
+    crate::clock::blocking(|b| Arc::new(muninn::parse_worker::test_set(b)))
+        .await
+        .unwrap()
 }
 
 /// An edit is in the overlay's text, in the state's base, and not on the disk.
@@ -187,7 +190,7 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
             .await
             .unwrap();
         let v = svc
-            .overlay_check(&s, set(), Commands::default())
+            .overlay_check(&s, set().await, Commands::default())
             .await
             .unwrap();
         assert!(!v.token.is_empty());
@@ -220,7 +223,7 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
         // rebase, check again, commit
         assert!(svc.overlay_rebase(&s).await.unwrap().conflicts.is_empty());
         let v = svc
-            .overlay_check(&s, set(), Commands::default())
+            .overlay_check(&s, set().await, Commands::default())
             .await
             .unwrap();
         let done = svc
