@@ -378,6 +378,7 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
     }
     if let Some(u) = root.get("units").and_then(|i| i.as_table_like()) {
         cx.keys(u, &[UNITS, &["name"]], "`[units]`");
+        unread_units_keys(&mut cx, u);
         let reader = u.get("reader").and_then(|r| r.as_str());
         match reader.and_then(Reader::parse) {
             Some(reader) => {
@@ -448,8 +449,11 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
 
 /// The word at KEY of T; a value that is no string is refused.
 fn word(cx: &mut Cx, t: &dyn toml_edit::TableLike, key: &str) -> Option<String> {
-    let _text = cx.text;
-    t.get(key)?.as_str().map(String::from)
+    let item = t.get(key)?;
+    if item.as_str().is_none() {
+        cx.err(item.span(), format!("`{key}` is a string"));
+    }
+    item.as_str().map(String::from)
 }
 
 /// Whether NAME (at KEY, the value ITEM) is a program that the toolcheck can look up; it is refused when not.

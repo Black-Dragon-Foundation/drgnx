@@ -131,9 +131,7 @@ fn resolve(pack: &JobPack, stage: &Entry, entry: Canon) -> villa::Result<Resolve
         let run = words(get(&kv, "run"));
         // one count, never two: a stage that writes `{jobs}` gives it itself, and a tool in the machine's jobserver that has
         // a count of its own would ignore the tokens
-        // stub: no count reaches a tool
-        let counted = true
-            || jobserver
+        let counted = jobserver
             || run
                 .iter()
                 .chain(env.iter().map(|(_, v)| v))
@@ -174,8 +172,7 @@ fn resolve(pack: &JobPack, stage: &Entry, entry: Canon) -> villa::Result<Resolve
         tools,
         size_env: caches.sizes,
         outputs,
-        // stub
-        unit_from_argv: unit_from_argv.filter(|_| false),
+        unit_from_argv,
         jobserver,
         trace,
         unit_keys,
@@ -229,9 +226,8 @@ fn tools_of(
         return vec![];
     }
     let mut tools = pack.tools.clone();
-    // stub: neither the preset's nor the caches'
-    let _unused = (preset, caches);
-    tools.extend(words(own));
+    tools.extend(own.map_or(preset, |own| words(Some(own))));
+    tools.extend(caches);
     tools.sort();
     tools.dedup();
     tools
@@ -270,18 +266,6 @@ fn caches_of(
     declared: &[CacheDecl],
     sets: &dyn Fn(&str) -> bool,
 ) -> villa::Result<Caches> {
-    // stub: only the size variable reaches the job, as before
-    if !declared.is_empty() || own.is_some() {
-        let sizes = declared
-            .iter()
-            .filter_map(|c| Some((c.name.clone(), c.size_env.clone()?)))
-            .collect();
-        return Ok(Caches {
-            list: own.cloned(),
-            sizes,
-            ..Default::default()
-        });
-    }
     let mut out = Caches::default();
     let tables: Vec<Canon> = match own {
         Some(Canon::List(l)) => l.clone(),
@@ -366,9 +350,8 @@ fn with_flags(
     outputs: &[OutputDecl],
     mut run: Vec<String>,
 ) -> villa::Result<Option<Vec<String>>> {
-    // stub: no flag
     let mut flags = jobs;
-    for o in outputs.iter().take(0) {
+    for o in outputs {
         let place = format!("{{out:{}}}", o.name);
         if let Point::Flag(items) = &o.point
             && !run.iter().any(|w| w.contains(&place))

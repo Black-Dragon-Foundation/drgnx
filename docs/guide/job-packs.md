@@ -101,9 +101,11 @@ gets no stats.
 
 - `default-pipeline = "quick"` (top level) names the pipeline `jobs check` runs when no stage word is given.
 - `tools = ["sh", "cargo"]` (top level for every stage, and on a stage for its own) lists programs the stage's image must
-  have. Whichever machine runs the stage (this one or a runner) looks each up in the stage's image before its command
-  starts, whatever command that is (a stage split into units runs only the units that need it); a missing one ends
-  the job with 127 and `toolcheck: the image has no cargo` in its log, not a confusing failure later.
+  have. A stage that writes no `tools` has its preset's; its own list replaces them (`tools = []`: none). A cache that needs
+  a program (`sccache`) adds it. Whichever machine runs the stage (this one or a runner) looks each up in the stage's image
+  before its command starts, whatever command that is (a stage split into units runs only the units that need it); a missing
+  one ends the job with 127 and `toolcheck: the image has no cargo` in its log, with the image and the line to write, not a
+  confusing failure later.
 - `wall-min = 60` is a stage's wall-clock limit in minutes (a stage's `timebox` wins when both are set). It is
   scheduling-only: it never changes a key.
 - `priority = "gate"` (`gate`, `author` or `background`; also in `[defaults]`) is how soon a stage goes when the request
@@ -223,22 +225,47 @@ reads its rows with its own `parser`, or else with its preset's; with a parser t
 pass (`ran 0 rows, expected at least 1`), also when a filter named no test. With `exit` the tool's exit code must say it. A stage that names no
 preset uses `plain`, which adds nothing.
 
-A preset file may also hold `tools`, `jobs-env`, `jobs-flag`, `unit-from-argv`, `point = { flag = [...] }`, the `kind` and
-`env` of a `[caches.NAME]`, and `pass-exits` and `unit` of `[results]`. They are part of the stage's key, or only read by
-the pack lint, but **they do nothing for the job**: write in the stage what it needs. Name the commands in the stage's (or
-the pack's) `tools`, declare the caches in the pack and name them in `caches`, write `{jobs}` in `run` where the tool
-takes it, and write an output folder that the tool gets by a flag as `{out:NAME}` in `run`.
+A preset also gives:
+
+- **`tools`**: the programs that every stage of the preset needs in its image (see "Defaults, tools and wall time").
+- **`[caches.NAME]`**: `kind`, `env`, `sharing` (`locked`: one job at a time) and `tool` (the program that the cache needs in
+  the image). A stage's `caches` replaces the preset's list (`caches = []`: none), and may name a cache that only the preset
+  declares. When the pack declares it too, the pack's fields win, and `env` merges variable by variable. **A stage that
+  writes no `caches` gets only the preset's caches that need nothing of the image**: `gocache`, `ccache` and `zig-global`,
+  and not one whose variables the stage sets itself. Two kinds are left out until the stage names them, and
+  `jobs pack show` lists them with the line to write:
+  - `sccache` (`tool = "sccache"`): it is the compiler's wrapper, so with no `sccache` in the image every build fails. Write
+    `caches = ["sccache"]` when the image has it.
+  - a `packages` cache (`cargo-home`, `npm`, `pnpm`, `yarn`, `gomodcache`, `uv`, `pip`, `gradle-home`, `m2`): its folder
+    takes the place of the image's own packages, and a job with no network cannot fill it. Name it only for a stage that
+    does not need the packages of its image; to fetch packages, use `deps = true` ("Fetching what a stage needs").
+- **`jobs-env`** (a variable, or a list) and **`jobs-flag`** (words): how the tool gets the job's count of cores. They are
+  used when neither the stage's `run` nor its `env` names `{jobs}`, and a variable that the stage or its toolchain sets is
+  left as it is. A preset with `jobserver = true` (`cargo`) gives no count: the tool follows the machine's jobserver.
+- **`point = { flag = [...] }`**: words that name an output folder (`{dir}`) to the tool, used when `run` does not name
+  `{out:NAME}`. These words and those of `jobs-flag` go after the stage's own words, before a lone `--`, and only when the
+  stage's first word is one of the preset's `tools`. For any other command, such as a script, the stage is refused with the
+  words to write. No built-in preset uses a flag.
+- **`unit-from-argv`**: how the memory peaks name a process.
+
+`name` in `[units]` (or in a stage's `units`) and `unit` in `[results]` do nothing: a row's unit is always the text before
+`::` in its name. They are still accepted, with a note in the hub's log, `jobs pack lint` and `jobs pack show`; a later
+release refuses them.
 
 Built in (one file each, shipped with the hub):
 
 - `cargo`: one reused `target` folder through an env var; units from the workspace's path dependencies.
 - `npm`, `pnpm`, `yarn`: a reused `node_modules` (a bind mount), only when the lockfile's hash matches; units from the
   workspaces.
-- `go`: no output folder (the build cache is the output); units from the package list.
-- `python`: a reused virtual environment, reused only for the same lock files.
-- `gradle`, `maven`: the build folders per module, no mtime trust; the project is one unit.
-- `cmake`: a reused build folder (`-B {out:NAME}` in `run`).
-- `zig`: two reused folders, for the cache and the output (`{out:NAME}` in `run`).
+- `go`: no output folder (the build cache is the output); the count in `GOMAXPROCS`; units from the package list.
+- `python`: a reused virtual environment, reused only for the same lock files. The count is in
+  `PYTEST_XDIST_AUTO_NUM_WORKERS`, which pytest-xdist reads only for `-n auto`: write `-n auto` in `run`, or pytest uses one
+  process.
+- `gradle`, `maven`: the build folders per module, no mtime trust; the project is one unit. The image needs `java`, not
+  `gradle` or `mvn`, so `./gradlew` and `./mvnw` work.
+- `cmake`: a reused build folder, mounted at `build` (write `cmake -B build`); the count in `CMAKE_BUILD_PARALLEL_LEVEL` and
+  `CTEST_PARALLEL_LEVEL`.
+- `zig`: two reused folders, mounted at `.zig-cache` and `zig-out`, where zig writes with no flag.
 - `plain`: nothing, results by exit status.
 - `dotnet`, `git`, `files`: no output folder and no stage defaults; they exist for their `[fetch]` table (see "Fetching
   what a stage needs").

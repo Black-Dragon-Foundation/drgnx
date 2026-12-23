@@ -1,5 +1,5 @@
 # pnpm: a reused node_modules (a bind mount), only for the same lockfile hash.
-tools = ["node", "pnpm"]
+tools = ["node"]
 
 [outputs.node_modules]
 path = "node_modules"
@@ -33,12 +33,10 @@ for (const [d, v] of pk) {
 ''']
 reader = "lines"
 dialect = "args:--filter={name}"
-name = "the workspace name"
 
 [results]
 parser = "junit"
 report = "junit.xml"
-unit = "workspace"
 
 # The packages a stage installs, offline (`deps = true`): `pnpm fetch` fills the store from the lock file alone.
 [fetch]

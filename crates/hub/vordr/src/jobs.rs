@@ -993,7 +993,7 @@ fn entry(
         line: cx.line(span),
     };
     if let Some(u) = t.get("units").and_then(|u| u.as_table_like()) {
-        let _unread = (cx.text, u.len());
+        crate::preset::unread_units_keys(cx, u);
     }
     networked_checks(cx, t, &e, artifact);
     if artifact && let Some((key, _)) = t.get_key_value("git") {
@@ -1705,7 +1705,7 @@ impl JobPack {
             set(&mut kv, "toolchain", toolchain_canon(tc));
         }
         // the entry's list, or the one of `[defaults]`
-        let names = e.caches.clone();
+        let names = crate::preset::words(kv.iter().find(|(k, _)| k == "caches").map(|(_, v)| v));
         if !names.is_empty() {
             let of_preset = e.preset.is_some() && self.stages.iter().any(|s| s.name == name);
             if let Some(c) = names
