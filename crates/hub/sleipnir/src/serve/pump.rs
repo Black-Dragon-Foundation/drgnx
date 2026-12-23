@@ -988,6 +988,18 @@ impl<W: Write + 'static> Serve<W> {
                 self.wait_output(lock);
             }
         }
+        // timer: no event says that a disk works again after a file error: one one-shot deadline for the runner, set by the
+        // first look that met one and ended by the first look that met none
+        self.look_again = if look.failed.is_empty() {
+            None
+        } else {
+            self.look_again.or_else(|| {
+                Some(stund::Deadline::after(
+                    super::Instant::now(),
+                    super::LOOK_AGAIN,
+                ))
+            })
+        };
         for (phase, id, secs) in &look.walks {
             annall::eline!("sleipnir serve: {phase}: {id} took {secs:.1} s");
         }

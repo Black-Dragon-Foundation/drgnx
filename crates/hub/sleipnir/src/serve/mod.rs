@@ -374,6 +374,8 @@ impl Drop for CleanEnd {
 
 /// How long an attempt whose units were listed waits for the hub's plan before it runs as it is, seconds.
 const UNITS_WAIT_S: u64 = 60;
+/// How long after a look of the pool folders that met a file error the next one starts ([`Serve::settled`]).
+const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
 /// An attempt ready to launch: everything `start` made of it. One that keeps pass records per unit waits parked with
 /// this until the hub's plan.
@@ -2104,6 +2106,11 @@ impl<W: Write + 'static> Serve<W> {
         // counts only where no watch can say a unit ended: a watched unit's `cgroup.events` is that word.
         if self.pump(b, check_units) == Next::Stop {
             return Next::Stop;
+        }
+        // the deadline of a look that met a file error ([`Serve::settled`]) passed: one look is owed
+        if self.look_again.is_some_and(|d| d.passed(Instant::now())) {
+            self.look_again = None;
+            self.settle_due = true;
         }
         // an owed settle of the pool folders (a job ended while one ran): the one in flight ended, so it starts now
         if self.settle_due

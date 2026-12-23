@@ -1331,7 +1331,11 @@ attempt ends.
   that a refusal named, after its walks, and says `outputs-free` with the names of those that a job can use now or that are
   gone: one time each, and also for a folder that came free before the refusal went. A folder that is free on record, or
   owes its walk, but is still held by its last job's `job-exec` has one waiter on that lock file (`Serve::wait_output`), and
-  the end of that process owes the look. A refusal with `OutputBusy` names no
+  the end of that process owes the look. A look whose act on a folder met a file error (the folder's lock, the end of its
+  walk or of a layer that cannot be recorded) sets the runner's one deadline (`Serve::look_again`, 60 s, one-shot), because
+  no event says that a disk works again; the first look with no such error ends it, so an idle runner has no such timer. The
+  `settle` frame then says `wait` with the reason `file-error` and the error's words for the folder, and `jobs why` shows
+  them to the user. A refusal with `OutputBusy` names no
   folder and ends at the next end of an attempt here; when one ended since the start call went (`Serve::ends`), or none is
   left, that end may be past, and the runner says `outputs-free` with no name after the refusal. The wait ends on that
   event, with no timer. The hub's hold is the queue's, so a stop ends the waiting job at once, another runner may take it, and a restart of `serve` loses no wait. A given-back attempt
@@ -1961,7 +1965,7 @@ does not parse.
 | `ceiling` | runner → hub | `mib`: the machine's ceiling changed after the `hello-ok` (a new `machine` frame); the hub takes it as the runner's ceiling |
 | `outputs-free` | runner → hub | `folders`: the names of pool folders that refusals named and that a job can use now, or that are gone; the hub gives back the jobs whose `merge-waiting` names one of them. No name: the attempt's end that a job refused `output-busy` waits for came before the refusal, and the hub gives back the jobs refused so |
 | `demand` | hub → runner | `folders`: per pool folder that a held job's `merge-waiting` names, `{folder, priority, dependents, waiting}` (the highest effective priority of the jobs that wait for its merge, the most dependents of one of them, how many wait); the settle scheduler's demand, on change (protocol 21; an empty one only after one that was not) |
-| `settle` | runner → hub | `folders`: the settle scheduler's view, whole: per pool folder that is open or demanded, `{folder, action, reason, words}` (its last decision, `wait` with the budget's reason when none); sent on change and after each `hello-ok`; the hub replaces its copy with each frame and drops it with the link (protocol 21) |
+| `settle` | runner → hub | `folders`: the settle scheduler's view, whole: per pool folder that is open or demanded, `{folder, action, reason, words}` (its last decision, `wait` with the budget's reason when none; `wait` with `file-error` for a folder whose act met a file error in the last look); sent on change and after each `hello-ok`; the hub replaces its copy with each frame and drops it with the link (protocol 21) |
 | `disk` | runner → hub | `forseti::disk::DiskReport`: free and total bytes, what drgnx keeps, the owner's quota, btrfs's unallocated bytes, the use per kind, the items changed since the last report and the ids gone; after `hello-ok` (all items) and after every guard pass |
 | `pins` | hub → runner | `forseti::disk::Pins`: what is in use (active) and what queued jobs and the user keep (pinned); sent at every change (hello, a report, a commit, a job that enters the queue or ends); the runner keeps the last in `pins.json` and plans with it while no hub speaks to it |
 | `evict` / `evicted` | hub → runner / back | the user's `runner reclaim` order (the hub sends none after a report): its number, the item ids, why; each outcome (`Evicted`), with the order's number, or none for the runner's own pass |

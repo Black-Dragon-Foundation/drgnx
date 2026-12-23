@@ -297,6 +297,9 @@ pub struct Pool {
 pub struct Left {
     /// The lock files that a process holds: the end of that process.
     pub held: Vec<PathBuf>,
+    /// The folder ids whose act met a file error, each with the words of what could not be done. No event says that a disk
+    /// works again.
+    pub failed: Vec<(String, String)>,
 }
 
 /// A test's seam in [`Pool`]: called with the new folder before its clone starts.
@@ -716,21 +719,32 @@ impl Pool {
                 .join(POOL)
                 .join(id.strip_prefix(ID_PREFIX).unwrap_or(&id));
             // the folder's lock keeps a job off it while its files change
-            let Ok(hold) = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
-            else {
-                continue;
+            let lock = dir.join("hold");
+            let taken = eitri::open_lock(b, &lock, 0o600).and_then(|f| {
+                Ok(try_lock(b, &f, FlockOperation::NonBlockingLockExclusive)?.then_some(f))
+            });
+            let _hold = match taken {
+                Ok(Some(f)) => f,
+                Ok(None) => {
+                    // a `job-exec` that outlives its job by a moment: its end starts the look that walks the folder
+                    self.left.held.push(lock);
+                    continue;
+                }
+                Err(e) => {
+                    tracing::warn!(id, error = %e, "the output pool: a folder's walk could not start");
+                    let words = format!("its walk could not start: {e}");
+                    self.left.failed.push((id, words));
+                    continue;
+                }
             };
-            if !try_lock(b, &hold, FlockOperation::NonBlockingLockExclusive).unwrap_or(false) {
-                // a `job-exec` that outlives its job by a moment: its end starts the look that walks the folder
-                self.left.held.push(dir.join("hold"));
-                continue;
-            }
             let lap = stund::Lap::start();
             make_writable(b, &dir.join("data"));
             match reg.folder_event(b, &id, None, |_| Event::SettleEnd) {
                 Ok(()) => done.push((id, lap.secs())),
                 Err(e) => {
-                    tracing::warn!(id, error = %e, "the output pool: a folder's walk could not end")
+                    tracing::warn!(id, error = %e, "the output pool: a folder's walk could not end");
+                    let words = format!("its walk could not end: {e}");
+                    self.left.failed.push((id, words));
                 }
             }
         }

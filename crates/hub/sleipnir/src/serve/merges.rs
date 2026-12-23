@@ -26,6 +26,8 @@ pub(super) struct Look {
     pub free: Vec<String>,
     /// The lock files that kept the look from a folder: the `job-exec` of an ended job still holds each.
     pub held: Vec<std::path::PathBuf>,
+    /// The folders whose act met a file error, each with its words ([`crate::sync::outputs::Left`]).
+    pub failed: Vec<(String, String)>,
     pub folders: Vec<fs::FolderFact>,
     pub stack_probe: Option<u32>,
     /// The pool folders no job holds that keep what no sync covered (the reboot rule).
@@ -155,7 +157,21 @@ impl<W: std::io::Write + 'static> Serve<W> {
             .map(|f| (f.id.clone(), f.rates.clone()))
             .collect();
         // the hub hears the view when it changed, whole (its copy is replaced, never patched)
-        let view = fs::view(&self.merges.view, &decisions, &facts, &self.merges.state);
+        let mut view = fs::view(&self.merges.view, &decisions, &facts, &self.merges.state);
+        // a folder whose act met a file error waits for the next look, whatever the budget says: the error is the reason
+        for (folder, words) in look.failed {
+            view.retain(|w| w.folder != folder);
+            view.push(fs::Why {
+                folder,
+                action: "wait".to_string(),
+                reason: "file-error".to_string(),
+                words: format!(
+                    "{words}; the runner looks again within {} s",
+                    super::LOOK_AGAIN.as_secs()
+                ),
+            });
+        }
+        view.sort_by(|a, b| a.folder.cmp(&b.folder));
         if view != self.merges.view {
             self.merges.view = view;
             if self.merges_view_sent() == Next::Stop {

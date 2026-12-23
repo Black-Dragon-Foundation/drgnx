@@ -72,6 +72,11 @@ impl<W: std::io::Write + 'static> Serve<W> {
             let s = (since + UNITS_WAIT_S + 1).saturating_sub(now);
             wait = wait.min(Duration::from_secs(s).max(TICK));
         }
+        // timer: no-event-source: no event says that a disk works again after a file error in the pool folders; one
+        // one-shot deadline, set only while such an error is open ([`Serve::settled`])
+        if let Some(d) = self.look_again {
+            wait = wait.min(d.remaining(super::Instant::now()));
+        }
         // Each beat below is a DEBT row of `platform_tests/idle.rs` (its owner plan, and a test that it still beats).
         // timer: no-event-yet: a failed end is tried again after `testfeed::EVERY`; no event says that the failure passed
         if !self.retest.is_empty() {

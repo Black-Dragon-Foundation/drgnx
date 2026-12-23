@@ -567,8 +567,15 @@ impl Ctx {
         named: Vec<String>,
     ) -> super::merges::Look {
         use forseti::phase_row::name;
-        self.pool(b)
-            .map_or_else(super::merges::Look::default, |mut pool| {
+        self.pool(b).map_or_else(
+            || super::merges::Look {
+                failed: named
+                    .iter()
+                    .map(|id| (id.clone(), "the output pool could not be read".to_string()))
+                    .collect(),
+                ..Default::default()
+            },
+            |mut pool| {
                 let walks = pool
                     .settle_writable(b)
                     .into_iter()
@@ -576,23 +583,26 @@ impl Ctx {
                     .collect();
                 let (folders, stack_probe, undurable) = pool.settle_facts(b, running);
                 let (mut free, mut held) = (vec![], vec![]);
-                for id in named {
-                    match pool.comes_soon(b, &id) {
-                        outputs::Soon::Not => free.push(id),
-                        outputs::Soon::Held => held.push(outputs::hold_of(&self.cfg.root, &id)),
+                for id in &named {
+                    match pool.comes_soon(b, id) {
+                        outputs::Soon::Not => free.push(id.clone()),
+                        outputs::Soon::Held => held.push(outputs::hold_of(&self.cfg.root, id)),
                         outputs::Soon::Change => {}
                     }
                 }
-                held.extend(pool.take_left().held);
+                let left = pool.take_left();
+                held.extend(left.held);
                 super::merges::Look {
                     walks,
                     free,
                     held,
+                    failed: left.failed,
                     folders,
                     stack_probe,
                     undurable,
                 }
-            })
+            },
+        )
     }
 
     /// The end of folder ID's layers, one merge call ([`outputs::Pool::merge_folder`]): STOP, set by the scheduler's
