@@ -944,8 +944,7 @@ fn battery_holds_tier2_and_tier1_goes_on() {
     .unwrap()
 }
 
-/// Pattern B. `index now` overrides the battery wait, in a worker started with `--device auto`; on battery that
-/// worker measures and keeps nothing of it (a figure taken on battery would be wrong on AC).
+/// Pattern B. `index now` overrides the battery wait, in a worker started with `--device auto`, which measures.
 #[test]
 fn index_now_overrides_battery() {
     saman::entry(|b| {
@@ -967,10 +966,45 @@ fn index_now_overrides_battery() {
             let ready = facts.ready.expect("the worker said its device");
             let why = ready["why"].as_str().unwrap();
             assert!(!why.contains("nothing measured"), "{ready}");
-            assert!(
-                !eitri::fs::present_async(&cache.path().join("device.json")).await,
-                "nothing measured on battery is kept"
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern B. A choice measured on battery is kept with a mark: the next worker on battery takes it and measures nothing,
+/// and the first one on AC measures and puts its own choice, with no mark, in its place.
+#[test]
+fn a_choice_measured_on_battery_is_kept_until_ac() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (cache, bat, ac) = (
+                tempfile::tempdir().unwrap(),
+                power(b, false),
+                power(b, true),
             );
+            let file = cache.path().join("device.json");
+            let why = async |power: &Path| {
+                let embedder = WorkerEmbedder::new(spec(cache.path(), power, &[]));
+                embedder.embed_query("where is it", None).await.unwrap();
+                let ready = embedder.facts().ready.expect("the worker said its device");
+                ready["why"].as_str().unwrap().to_string()
+            };
+            let kept = || {
+                eitri::fs::read_to_string(b, &file)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            };
+
+            why(bat.path()).await;
+            let mut first = kept().unwrap_or_default();
+            assert_eq!(first["battery"], true, "kept, with its mark: {first}");
+
+            first["why"] = "kept by the test".into();
+            eitri::fs::write(b, &file, first.to_string()).unwrap();
+            assert_eq!(why(bat.path()).await, "kept by the test");
+            assert_ne!(why(ac.path()).await, "kept by the test", "AC measures");
+            let on_ac = kept().unwrap_or_default();
+            assert_eq!(on_ac["battery"], false, "{on_ac}");
         })
     })
     .unwrap()
