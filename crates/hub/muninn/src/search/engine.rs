@@ -1728,6 +1728,7 @@ fn state_word(s: &EngineState) -> &'static str {
 impl LocalEngine {
     pub fn new(spec: EngineSpec) -> LocalEngine {
         let identity = Identity::new(spec.record.clone(), spec.label.as_str());
+        let stay = spec.keep_warm == KeepWarm::Always;
         LocalEngine {
             spec: Arc::new(spec),
             shared: Arc::new(Shared {
@@ -1735,7 +1736,7 @@ impl LocalEngine {
                     state: EngineState::Absent,
                     held: None,
                     child: saman::supervise::ChildState::Starting,
-                    stay: spec.keep_warm == KeepWarm::Always,
+                    stay,
                 }),
                 docs: Mutex::new(VecDeque::new()),
                 callers: Mutex::new(None),
