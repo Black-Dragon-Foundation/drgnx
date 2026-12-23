@@ -2646,7 +2646,8 @@ pub(crate) mod tests {
                 let deny = SharedDeny::load(b, &home, &config);
                 let writer = db.graph_writer().unwrap().clone();
                 let mut watch = norn::privacy::Watch::default();
-                norn::privacy::tick(&mut watch, &writer, &deny, &home, &config).await;
+                let apply = |list| norn::privacy::apply(&writer, list);
+                norn::privacy::tick(&mut watch, &deny, &home, &config, apply).await;
 
                 put(&db, "task:open", None, "in the open", json!({})).await;
                 let source = format!("spec {}", home.join("den/burrow.md").display());
@@ -2663,7 +2664,7 @@ pub(crate) mod tests {
                     }
                     Trouble::Goes => eitri::fs::remove_file(b, &file).unwrap(),
                 }
-                norn::privacy::tick(&mut watch, &writer, &deny, &home, &config).await;
+                norn::privacy::tick(&mut watch, &deny, &home, &config, apply).await;
                 let norn::deny::DenyState::Stopped(broken, _) = deny.state() else {
                     panic!("{trouble:?}: the list has no problem: {:?}", deny.state());
                 };
@@ -2682,7 +2683,7 @@ pub(crate) mod tests {
                 assert_eq!(d.next_in(until, &deny), None, "it waits for the list");
 
                 eitri::replace_file(b, &file, right.as_bytes()).unwrap();
-                norn::privacy::tick(&mut watch, &writer, &deny, &home, &config).await;
+                norn::privacy::tick(&mut watch, &deny, &home, &config, apply).await;
                 ticks(&mut d, &db, &[&toy], &deny, counts(&db).1, until, until + MIN * 2).await;
                 assert_eq!(
                     toy.texts(),

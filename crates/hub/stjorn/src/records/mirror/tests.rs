@@ -1242,7 +1242,7 @@ fn the_notice_says_that_a_denied_file_is_not_followed() {
             assert!(
                 said.ends_with(
                     "; the hub no longer keeps 1 of your adopted files up to date, because your deny list or your \
-                     opt-ins keep it out"
+                     opt-ins keep them out"
                 ),
                 "{said}"
             );

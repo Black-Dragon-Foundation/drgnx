@@ -524,14 +524,15 @@ fn changed(_: &std::fs::Metadata) -> (i64, i64) {
 }
 
 /// The hub's tick: at the first one, and whenever `CONFIG_DIR/personal-notes-allow.json` or
-/// `personal-notes-deny.json` moved ([`Stamp`]), reload the list into DENY (in force at once) and [`apply`] it.
-/// The report when it changed something; a failure (a store not ready yet) is tried again at the next tick.
-pub async fn tick(
+/// `personal-notes-deny.json` moved ([`Stamp`]), reload the list into DENY (in force at once) and give it to APPLY:
+/// [`apply`], after what the hub ends first. The report when it changed something; a failure (a store not ready yet) is
+/// tried again at the next tick.
+pub async fn tick<F: Future<Output = villa::Result<PrivacyReport>>>(
     watch: &mut Watch,
-    writer: &WriterHandle,
     deny: &SharedDeny,
     home: &Path,
     config_dir: &Path,
+    apply: impl FnOnce(Arc<DenyList>) -> F,
 ) -> Option<PrivacyReport> {
     let (allow, deny_file) = (config_dir.join(ALLOW_FILE), config_dir.join(DENY_FILE));
     let now = saman::blocking::FS
@@ -551,7 +552,7 @@ pub async fn tick(
     );
     deny.set(list);
     // the list in force, not the one just loaded: only it knows that a deny file went away
-    match apply(writer, deny.now()).await {
+    match apply(deny.now()).await {
         Ok(r) => {
             (watch.seen, watch.deny_seen) = now;
             watch.started = true;

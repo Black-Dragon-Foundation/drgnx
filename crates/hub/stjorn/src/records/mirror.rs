@@ -966,6 +966,16 @@ fn begin_render(
     }
     let (text, stamps) = render_in(tx, row)?;
     let target = view::digest(&text);
+    // no record is left (a revert took them, or the deny-list): the text in the file is the user's only copy
+    let had_text = base
+        .on_disk
+        .as_ref()
+        .is_some_and(|d| *d != view::digest(""));
+    if event != "adopt" && had_text && stamps.is_empty() && row.record_kind().is_some() {
+        let why = DetachWhy::Forgot;
+        put(tx, &row.path, event, &State::Detached { why })?;
+        return Ok(None);
+    }
     if base.on_disk.as_ref() == Some(&target) {
         let to = State::Clean {
             rendered: target.clone(),
@@ -1752,14 +1762,111 @@ pub async fn forget(
     .await
 }
 
-/// DENY, the list in force, applied to the graph.
+/// DENY, the list in force, applied to the graph ([`norn::privacy::apply`]), after each mirror whose file it keeps out
+/// ended with the file as the user left it ([`give_back`]).  A list with a fault ends none.  The turn is over before the
+/// records go, so no other mirror waits for that; a mirror made in between ends at its next render ([`begin_render`]).
 pub async fn apply_privacy(
-    _lane: &MirrorLane,
-    _db: &CoordDb,
+    lane: &MirrorLane,
+    db: &CoordDb,
     writer: &WriterHandle,
     deny: Arc<DenyList>,
 ) -> villa::Result<PrivacyReport> {
-    norn::privacy::apply(writer, deny).await
+    let mut ended = 0;
+    if deny.waits().is_none() {
+        let (db, deny) = (db.clone(), Arc::clone(&deny));
+        ended = lane
+            .turn(async move { end_denied(&db, deny).await })
+            .await?;
+    }
+    let mut report = norn::privacy::apply(writer, deny).await?;
+    if ended > 0 {
+        let first = report.notice.map_or(String::new(), |n| n + "; ");
+        report.notice = Some(format!(
+            "{first}the hub no longer keeps {ended} of your adopted files up to date, because your deny list or your \
+             opt-ins keep them out"
+        ));
+    }
+    Ok(report)
+}
+
+/// The live mirrors whose files DENY keeps out, ended: how many.
+async fn end_denied(db: &CoordDb, deny: Arc<DenyList>) -> villa::Result<usize> {
+    let mut denied = all(db).await?;
+    denied.retain(|(_, s)| !matches!(s, State::Detached { .. }));
+    let denied = crate::clock::blocking(move |b| {
+        denied.retain(|(p, _)| deny.refusal(b, p).is_some());
+        denied
+    })
+    .await?;
+    let ended = denied.len();
+    for (path, state) in denied {
+        let edit = match state {
+            State::Applying { edit, .. } | State::Held { edit, .. } => edits(db, &path)
+                .await?
+                .into_iter()
+                .find_map(|e| (e.id == edit).then_some(e.text)),
+            _ => None,
+        };
+        let p = path.clone();
+        let back = crate::clock::blocking(move |b| give_back(b, &p, &state, edit)).await?;
+        if let Err(e) = back {
+            // the text stays where it is, in the store or in the swap file
+            tracing::warn!("a save was not put back into {}: {e}", path.display());
+        }
+        db.write(hub_meta(), move |tx| {
+            let why = DetachWhy::Forgot;
+            put(tx, &path, "forget", &State::Detached { why })
+        })
+        .await
+        .map_err(coord)?;
+    }
+    Ok(ended)
+}
+
+/// The save that a render took out of the file at PATH, and that is only in the swap file (a crash in STATE) or in the
+/// store (EDIT), put back when the file is exactly that render; a newer text in the file stays, and the swap file too.
+fn give_back(
+    b: &saman::Blocking,
+    path: &Path,
+    state: &State,
+    edit: Option<String>,
+) -> villa::Result<()> {
+    let (render, base) = match state {
+        State::Rendering { target, base, .. } => (Some(target), base),
+        State::Applying { base, .. } | State::Held { base, .. } => (base.renders.first(), base),
+        State::Clean { .. } | State::Detached { .. } => return Ok(()),
+    };
+    // the user's own save over the last render is in the file: no render took it out
+    let before = base.on_disk.as_ref();
+    let Some(render) = render.filter(|r| Some(*r) != before) else {
+        return Ok(());
+    };
+    let swap = swap_of(path);
+    let holds = |p: &Path| disk(b, p).map(|t| view::digest(&t));
+    let is_render = |p: &Path| holds(p).as_ref() == Some(render);
+    if let Some(t) = edit.filter(|_| is_render(path)) {
+        eitri::fs::write(b, &swap, t).map_err(|e| io(&swap, e))?;
+    }
+    let Some(swapped) = holds(&swap) else {
+        return Ok(());
+    };
+    if swapped != *render && Some(&swapped) != before {
+        if is_render(path) {
+            eitri::exchange(b, &swap, path)?;
+            if is_render(&swap) {
+                return remove_swap(b, path);
+            }
+            // the user saved in that moment
+            eitri::exchange(b, &swap, path)?;
+        }
+        tracing::warn!(
+            "{} has a newer text; an older save of it stays in {}",
+            path.display(),
+            swap.display()
+        );
+        return Ok(());
+    }
+    remove_swap(b, path)
 }
 
 /// The file at PATH (under ROOT, showing the records whose head is HEAD, of row kind KIND) becomes a mirror, or one

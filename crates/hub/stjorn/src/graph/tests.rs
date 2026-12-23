@@ -239,9 +239,15 @@ fn backups_held_after_a_no_are_offered_again() {
                     if !delete.is_null() {
                         p["delete_copies"] = delete;
                     }
-                    privacy(&w, &coord, Some(&dirs), serde_json::from_value(p).unwrap())
-                        .await
-                        .unwrap()
+                    privacy(
+                        &w,
+                        &coord,
+                        None,
+                        Some(&dirs),
+                        serde_json::from_value(p).unwrap(),
+                    )
+                    .await
+                    .unwrap()
                 }
             };
             race.allow(&[]).await;
@@ -280,7 +286,9 @@ fn a_reload_of_a_broken_deny_file_deletes_nothing() {
             };
             let reload = || async {
                 let p = serde_json::from_value(json!({"reload": true})).unwrap();
-                privacy(&race.w, &race.coord, Some(&dirs), p).await.unwrap()
+                privacy(&race.w, &race.coord, None, Some(&dirs), p)
+                    .await
+                    .unwrap()
             };
             let file = race.config.join(norn::deny::DENY_FILE);
             eitri::fs::write_async(&file, "{not json").await.unwrap();
@@ -331,7 +339,9 @@ fn held_copies_survive_a_restart() {
             };
             race.allow(&[]).await;
             let p = serde_json::from_value(json!({"reload": true})).unwrap();
-            privacy(&race.w, &race.coord, Some(&dirs), p).await.unwrap();
+            privacy(&race.w, &race.coord, None, Some(&dirs), p)
+                .await
+                .unwrap();
             // a new process: only the store remembers (the old writer ends first, joined: its lease is free)
             let old = race.w.db.clone();
             crate::clock::blocking(move |b| old.end(b)).await.unwrap();

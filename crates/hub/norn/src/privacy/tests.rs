@@ -396,15 +396,20 @@ fn a_change_by_anything_raises_a_notice() {
             let mut watch = Watch::default();
             // the first tick: nothing to apply, nothing said
             assert_eq!(
-                tick(&mut watch, &f.writer, &deny, &f.home, &f.config).await,
+                tick(&mut watch, &deny, &f.home, &f.config, |l| apply(
+                    &f.writer, l
+                ))
+                .await,
                 None
             );
             assert!(watch.started);
             // a plain write of the file, as any process of the user's may make
             f.allow(b, &[&f.reading(b)]);
-            let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
-                .await
-                .expect("a notice");
+            let r = tick(&mut watch, &deny, &f.home, &f.config, |l| {
+                apply(&f.writer, l)
+            })
+            .await
+            .expect("a notice");
             assert_eq!(
                 r.notice.as_deref(),
                 Some("personal-file opt-ins changed: +1 / −0")
@@ -416,14 +421,19 @@ fn a_change_by_anything_raises_a_notice() {
             );
             // unchanged file: no tick work
             assert_eq!(
-                tick(&mut watch, &f.writer, &deny, &f.home, &f.config).await,
+                tick(&mut watch, &deny, &f.home, &f.config, |l| apply(
+                    &f.writer, l
+                ))
+                .await,
                 None
             );
             f.put_spec(b).await;
             f.allow(b, &[]);
-            let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
-                .await
-                .expect("a notice");
+            let r = tick(&mut watch, &deny, &f.home, &f.config, |l| {
+                apply(&f.writer, l)
+            })
+            .await
+            .expect("a notice");
             assert_eq!(r.removed, [f.reading(b)]);
             assert_eq!(r.excised, 1);
             // each notice is an event row (counts only, never a path)
@@ -491,9 +501,11 @@ fn a_change_while_the_hub_was_down_is_applied_at_start() {
             f.allow(b, &[]);
             let deny = SharedDeny::new(f.list(b));
             let mut watch = Watch::default();
-            let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
-                .await
-                .expect("applied at start");
+            let r = tick(&mut watch, &deny, &f.home, &f.config, |l| {
+                apply(&f.writer, l)
+            })
+            .await
+            .expect("applied at start");
             assert_eq!(r.removed, [f.reading(b)]);
             assert_eq!(r.excised, 1);
             f.no_canary(b);
@@ -579,9 +591,11 @@ fn a_tick_driven_change_deletes_nothing() {
             // anything (an agent too) edits the file: the hub excises and lists, and deletes no copy
             f.allow(b, &[]);
             let deny = SharedDeny::new(f.list(b));
-            let r = tick(&mut Watch::default(), &f.writer, &deny, &f.home, &f.config)
-                .await
-                .expect("a notice");
+            let r = tick(&mut Watch::default(), &deny, &f.home, &f.config, |l| {
+                apply(&f.writer, l)
+            })
+            .await
+            .expect("a notice");
             assert_eq!(r.excised, 1);
             assert_eq!(r.backups_holding, std::slice::from_ref(&backup));
             assert!(
@@ -722,10 +736,10 @@ fn the_repaired_file_is_applied_at_the_next_tick() {
             opted_in(b, &f).await;
             let deny = SharedDeny::new(f.list(b));
             let mut watch = Watch::default();
-            tick(&mut watch, &f.writer, &deny, &f.home, &f.config).await;
+            tick(&mut watch, &deny, &f.home, &f.config, |l| apply(&f.writer, l)).await;
             let before = records(&f);
             put_file(b, f.config.join(DENY_FILE), "{not json");
-            let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
+            let r = tick(&mut watch, &deny, &f.home, &f.config, |l| apply(&f.writer, l))
                 .await
                 .expect("the user is told");
             assert_eq!(
@@ -738,12 +752,12 @@ fn the_repaired_file_is_applied_at_the_next_tick() {
             assert_eq!(records(&f), before);
             // the same file: said once
             assert_eq!(
-                tick(&mut watch, &f.writer, &deny, &f.home, &f.config).await,
+                tick(&mut watch, &deny, &f.home, &f.config, |l| apply(&f.writer, l)).await,
                 None
             );
             f.deny_entries(b, json!([{"kind": "file", "path": f.plan}]));
             f.allow(b, &[]);
-            let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
+            let r = tick(&mut watch, &deny, &f.home, &f.config, |l| apply(&f.writer, l))
                 .await
                 .expect("applied");
             assert_eq!(r.removed, [f.reading(b)]);
@@ -765,7 +779,10 @@ fn a_deny_entry_in_a_file_that_others_can_write_waits() {
             opted_in(b, &f).await;
             let deny = SharedDeny::new(f.list(b));
             let mut watch = Watch::default();
-            tick(&mut watch, &f.writer, &deny, &f.home, &f.config).await;
+            tick(&mut watch, &deny, &f.home, &f.config, |l| {
+                apply(&f.writer, l)
+            })
+            .await;
             let before = records(&f);
             let at = f.config.join(DENY_FILE);
             let mode = |mode| {
@@ -773,18 +790,22 @@ fn a_deny_entry_in_a_file_that_others_can_write_waits() {
             };
             f.deny_entries(b, json!([{"kind": "file", "path": f.plan}]));
             mode(0o666);
-            let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
-                .await
-                .expect("the user is told");
+            let r = tick(&mut watch, &deny, &f.home, &f.config, |l| {
+                apply(&f.writer, l)
+            })
+            .await
+            .expect("the user is told");
             assert_eq!(
                 r.notice,
                 Some(format!("{DENY_FILE} is writable by group or others{WAITS}"))
             );
             assert_eq!((r.excised, records(&f)), (0, before));
             mode(0o600);
-            let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
-                .await
-                .expect("applied");
+            let r = tick(&mut watch, &deny, &f.home, &f.config, |l| {
+                apply(&f.writer, l)
+            })
+            .await
+            .expect("applied");
             assert_eq!((r.denied_added.len(), r.excised), (1, 1));
             assert!(r.removed.is_empty(), "the opt-in stands");
         })
@@ -802,14 +823,23 @@ fn a_deny_file_that_goes_away_leaves_the_applied_state() {
             f.deny_entries(b, json!([{"kind": "file", "path": f.plan}]));
             let deny = SharedDeny::new(f.list(b));
             let mut watch = Watch::default();
-            tick(&mut watch, &f.writer, &deny, &f.home, &f.config).await;
+            tick(&mut watch, &deny, &f.home, &f.config, |l| {
+                apply(&f.writer, l)
+            })
+            .await;
             let before = records(&f);
             eitri::fs::remove_file(b, f.config.join(DENY_FILE)).unwrap();
-            tick(&mut watch, &f.writer, &deny, &f.home, &f.config).await;
+            tick(&mut watch, &deny, &f.home, &f.config, |l| {
+                apply(&f.writer, l)
+            })
+            .await;
             assert_eq!(records(&f), before);
             f.deny_entries(b, json!([{"kind": "file", "path": f.plan}]));
             assert_eq!(
-                tick(&mut watch, &f.writer, &deny, &f.home, &f.config).await,
+                tick(&mut watch, &deny, &f.home, &f.config, |l| apply(
+                    &f.writer, l
+                ))
+                .await,
                 None,
                 "nothing changed"
             );
