@@ -1086,6 +1086,42 @@ fn a_base_not_allowed_names_the_allow_command() {
     .unwrap();
 }
 
+// [D] pure (the fleet row `an_image_digest_waits_not_allowed_until_the_user_allows_it`): the same for a plain job, which
+// may also run in place on this machine: it waits with the command, for this machine and for r1, and nothing is pulled;
+// after the allow the pull is entered
+#[test]
+fn a_plain_job_with_a_digest_not_allowed_names_the_allow_command() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            let mut s = job("x1", Priority::P3, 64);
+            s.spec.project = ProjectId::from(P);
+            s.spec.artifacts = base_of('c', &[]).into();
+            let v = variant_of(&s, "image");
+            q.submit_on_owner(s, 101);
+            q.tick(101);
+            let digest = digest_of(&key('c'));
+            let w = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
+            assert!(
+                w.contains(&format!("ratatoskr jobs allow p image {digest}")),
+                "{w}"
+            );
+            assert_eq!(copy_on(&q, 'c', v, "r1"), None, "no pull off the list");
+            q.set_allow_on_owner(&P.into(), "image", &digest, true)
+                .unwrap();
+            q.tick(102);
+            assert!(
+                matches!(copy_on(&q, 'c', v, "r1"), Some(CopyState::Building { .. })),
+                "{:?}",
+                copies(&q, 'c', v)
+            );
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: the job that waits on an input shows why the input's build waits, from the build's own phase (no copy of the
 // text): a build whose network entry is new and not allowed names the `jobs allow` command in its consumer's wait too
 #[test]
