@@ -167,8 +167,9 @@ Its caller sets the loop's rules in `urdr::Writes` when it opens the store (`Opt
   "end, then open". A drop is an end too when it is the last of the store and its handles: it joins the thread there,
   so the lease is free when the drop returns; only on a runtime's thread or on one of the store's own threads (where
   it must not block, or would wait for itself) does it report once and ask, and then the lease goes when the thread
-  ends. `urdr::wait_lease_free` waits for a holder of another process (the kernel's lock wakes the wait,
-  with no timer). The lock file stays on disk. The store's thread is named `urdr:<file name>`.
+  ends. The release is an unlock before the close, so a child process that still has a copy of the descriptor (from its
+  start to its `exec`) does not keep the lease. `urdr::wait_lease_free` waits for a holder of another process (the
+  kernel's lock wakes the wait, with no timer). The lock file stays on disk. The store's thread is named `urdr:<file name>`.
 - **The owner's opening rule** (`Writes.open`). Without one the store opens through `urdr::schema`. With one, the rule
   runs on the store thread with the connection and answers `Ready`, `NotReady(text)` (the rule runs again at the next
   group; writes answer `Error::NotReady`) or `Failed` (the store ends). A store with a rule whose file cannot be made
