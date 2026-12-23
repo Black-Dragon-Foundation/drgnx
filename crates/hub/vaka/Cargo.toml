@@ -1,0 +1,44 @@
+[package]
+name = "vaka"
+description = "Vaka, the hub's watch: the control thread with its own socket and watchdog, the forced end, and the dump of the hub's own state"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# What the hub's tests reach: a control `stop` that is ignored, a held stop clock, a held task dump. `ratatoskr/test-hooks`
+# forwards to it. Never on in a release build.
+test-hooks = []
+
+[dependencies]
+annall.workspace = true
+draugr.workspace = true  # the process groups the forced end ends
+eitri.workspace = true   # the socket, the stall record, the dump's file
+saman.workspace = true
+stig.workspace = true    # the service manager's variables
+villa.workspace = true
+eykt = { path = "../eykt", version = "0.1.0" }  # the clock, a thread's kernel state
+runstav = { path = "../runstav", version = "0.1.0" }  # the control socket's rows and paths
+stofn = { path = "../stofn", version = "0.1.0" }  # the exit codes, the dump's name and signal
+stund = { path = "../stund", version = "0.1.0" }
+urdr = { path = "../urdr", version = "0.1.0" }  # `Stopper`: a store's thread that the forced end drains
+libc.workspace = true
+rustix.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+hulda.workspace = true  # a secret that must not be in a dump
+kvedja = { path = "../kvedja", version = "0.1.0" }  # the control socket's client
+raun.workspace = true
+saman = { workspace = true, features = ["test-util"] }  # `recv_held`
+skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests
+tempfile.workspace = true
+urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks"] }  # `Disks::hold_open`: a store whose open is slow
+vitni = { path = "../vitni", version = "0.1.0" }  # `runtime_db`: a real store's beat
+
+[lints]
+workspace = true
