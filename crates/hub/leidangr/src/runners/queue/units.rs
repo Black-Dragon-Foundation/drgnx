@@ -36,7 +36,8 @@ impl Queue {
         // level 2 of an output-keyed stage: what level 1 kept (its units, the ones to run, the tree keys)
         let held = if built {
             let Some(l) = st.store.plan_of(&r.job) else {
-                return self.units_planned(st, runner, r, Answer::off(Unkeyed::PlanTimeout));
+                let off = Answer::off(Unkeyed::PlanTimeout);
+                return self.units_planned(st, runner, r, off, Default::default());
             };
             Some(super::unitcache::Run {
                 units: l.units,
@@ -54,13 +55,13 @@ impl Queue {
         });
         let Some((j, mut uc)) = kept else {
             let why = Unkeyed::UnitsUnknown("the hub has no listing of this stage".into());
-            return self.units_planned(st, runner, r, Answer::off(why));
+            return self.units_planned(st, runner, r, Answer::off(why), Default::default());
         };
         let id = j.place.pack.map(|p| p.stage_id).unwrap_or_default();
         // a failed listing gives no keys; a failed build answer is `programs unknown` for every unit (level 2 says so)
         if let (Some(e), false) = (err, built) {
             let why = Unkeyed::UnitsUnknown(e.to_string());
-            return self.units_planned(st, runner, r, Answer::off(why));
+            return self.units_planned(st, runner, r, Answer::off(why), Default::default());
         }
         // the files the keys are of are kept beside the job, not in its row
         uc.files = st.store.unit_files(job);
@@ -84,14 +85,15 @@ impl Queue {
                 .as_ref()
                 .map(|f| forseti::recorded::TreeIndex::of(f.as_slice()));
             let traced = id.recorded.is_some();
-            let have = |u: &str, k: &str| {
+            // the record of a unit at a key: its job and its time
+            let hit = |u: &str, k: &str| {
                 if traced {
-                    let hit = jb::passes::manifest_hit_in(c, &digest, u, k, index.as_ref()?, keep);
-                    hit.map(|(_, at)| at)
+                    jb::passes::manifest_hit_in(c, &digest, u, k, index.as_ref()?, keep)
                 } else {
-                    jb::passes::pass_in(c, &digest, u, k).map(|(_, at)| at)
+                    jb::passes::pass_in(c, &digest, u, k)
                 }
             };
+            let have = |u: &str, k: &str| hit(u, k).map(|(_, at)| at);
             let ask = super::unitcache::Ask {
                 fresh,
                 now,
@@ -109,22 +111,31 @@ impl Queue {
                 }
                 None => super::unitcache::answer_listed(&uc, &id, &text, &ask),
             };
+            // a job that runs nothing says whose records stand for it
+            let hits: jb::passes::HitJobs = ans
+                .skip
+                .iter()
+                .flat_map(|h| h.iter())
+                .filter_map(|(u, k)| Some((u.to_string(), hit(u, k)?.0)))
+                .collect();
             mail.tell(Msg::Setup(Box::new(
                 move |_b: &saman::Blocking, q: &Queue, st: &mut Core| {
-                    q.units_planned(st, &runner, &r, ans)
+                    q.units_planned(st, &runner, &r, ans, hits)
                 },
             )));
         });
     }
 
     /// The answer to a listing of job R's stage's units (`units-plan`): the command to run, from the passes the job store
-    /// holds at the units' keys. What the listing and the plan are is kept beside the job, for its end.
+    /// holds at the units' keys. What the listing and the plan are is kept beside the job, for its end, with the jobs HITS
+    /// whose records let it run nothing.
     fn units_planned(
         &self,
         st: &mut Core,
         runner: &str,
         r: &JobRef,
         ans: super::unitcache::Answer,
+        hits: jb::passes::HitJobs,
     ) {
         match &ans.off {
             // said with the plan after the build
@@ -149,6 +160,7 @@ impl Queue {
                 tree_only: run.tree_only.clone(),
                 parts: run.parts.clone(),
                 no_key: run.no_key.clone(),
+                hits,
             };
             if let Err(e) = st.store.put_plan(&r.job, &plan) {
                 tracing::warn!(

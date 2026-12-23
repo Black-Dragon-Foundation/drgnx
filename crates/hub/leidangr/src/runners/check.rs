@@ -734,6 +734,20 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
                 w.stage
             )));
         }
+        // it selects no rows, but it names how they are read, or how many it must show: its report counts
+        (None, true)
+            if parser != "exit"
+                && (e.parser.is_some()
+                    || canon.get("expect").and_then(|x| x.get("min-ran")).is_some()) =>
+        {
+            suite = Some(Suite {
+                parser: parser.clone(),
+                dialect: None,
+                listed: vec![],
+                classes: Default::default(),
+            });
+        }
+        // a build or a lint of a preset with a report: its exit code decides
         (None, true) => {}
     }
     // the programs the stage's image must have (the pack's, then the stage's own): the job's own, looked up in its image
@@ -750,6 +764,13 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     let toolchain = tc.as_ref().map(|t| t.identity.clone()).unwrap_or_default();
     // a traced stage: the recorder's settings; the facts it names are in the stage's identity
     let trace = trace_spec(&canon, preset.as_ref(), timing);
+    // a traced key holds no set of units, so a listing that lost one would pass
+    if trace.is_some() && canon.get("units").and_then(|u| u.get("command")).is_some() {
+        return Err(villa::Error::invalid(format!(
+            "the stage `{}` has `trace = true` and lists its units: a traced key does not hold which units were listed; remove one",
+            w.stage
+        )));
+    }
     // the stage's one identity, built once: the canon is resolved (its tools, `env`, command and dialect are in the
     // entry hash), the role and the architecture are in it, so a join, a reuse and a unit key all read this
     let stage_id = forseti::stage::StageId {
@@ -834,7 +855,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     }
     derived.env = env.clone();
     (derived.hosts, derived.net_hash, derived.net_base) = net_of(found, cx.req.role, &e)?;
-    let expect = match canon.get("expect") {
+    let mut expect = match canon.get("expect") {
         Some(x) => Expect {
             min_ran: match x.get("min-ran") {
                 Some(Canon::Int(n)) => u32::try_from(*n).ok(),
@@ -847,6 +868,17 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         },
         None => Expect::default(),
     };
+    // a stage with a report passes only when it ran a row, also when its pack says nothing of it: a selector that matches
+    // nothing proves nothing. Not one shard of a selection (the check as a whole must have a row of it), and not a stage
+    // that may run a part of its units (a unit may have no tests).
+    let whole = match &w.select {
+        Some(_) => cx.words.iter().filter(|x| x.select == w.select).count() == 1,
+        None => dialect.is_none() || canon.get("units").and_then(|u| u.get("command")).is_none(),
+    };
+    let reads_rows = suite.as_ref().is_some_and(|s| s.parser != "exit");
+    if expect.min_ran.is_none() && reads_rows && !timing && whole {
+        expect.min_ran = Some(1);
+    }
     let kind = if timing {
         "timing"
     } else if suite
@@ -1531,7 +1563,9 @@ run = ["true"]
 
     /// The plan of WORDS over the test pack with STAGES added to it.
     fn plan_added(b: &saman::Blocking, stages: &str, w: &[&str]) -> villa::Result<Vec<Planned>> {
-        let text = pack_text(D).replace("[pipelines]", &format!("{stages}\n[pipelines]"));
+        let text = pack_text(D)
+            .replace("jobs = 1\n", "jobs = 2\n")
+            .replace("[pipelines]", &format!("{stages}\n[pipelines]"));
         let f = jobpack::discover(b, Role::Author, &Text(text))
             .unwrap()
             .unwrap();
@@ -1568,6 +1602,38 @@ run = ["true"]
             ] {
                 let p = plan_added(b, &stages, word).unwrap();
                 assert_eq!(p[0].job.expect.min_ran, want, "{word:?}");
+            }
+        })
+        .unwrap();
+    }
+
+    /// [D] pure: a stage that selects no rows and names a parser, or how many rows it must show, has its rows read, so its
+    /// `min-ran` counts. A build of a preset that has a report is not one: it writes none, and its exit code decides.
+    #[test]
+    fn a_stage_with_a_parser_and_no_selector_has_its_rows_read() {
+        saman::entry(|b| {
+            let stage = |name: &str, more: &str| {
+                format!(
+                    "[[stage]]\nname = \"{name}\"\ntoolchain = \"gcc\"\nrun = [\"t\"]\n{more}\n"
+                )
+            };
+            let stages = [
+                stage("own", "parser = \"tap\""),
+                stage("shows", "preset = \"cargo\"\nexpect = { min-ran = 3 }"),
+                stage("build", "preset = \"cargo\""),
+                stage("exits", "preset = \"cargo\"\nparser = \"exit\""),
+            ]
+            .concat();
+            for (word, parser, min) in [
+                ("own", Some("tap"), Some(1)),
+                ("shows", Some("junit"), Some(3)),
+                ("build", None, None),
+                ("exits", None, None),
+            ] {
+                let p = plan_added(b, &stages, &[word]).unwrap();
+                let job = &p[0].job;
+                let read = job.suite.as_ref().map(|s| s.parser.as_str());
+                assert_eq!((read, job.expect.min_ran), (parser, min), "{word}");
             }
         })
         .unwrap();
@@ -2111,7 +2177,7 @@ run = ["true"]
                 hlaup::write(
                     b,
                     &d.path().join("cargo"),
-                    &format!("#!/bin/sh\n{script}\n"),
+                    format!("#!/bin/sh\n{script}\n"),
                 )
                 .unwrap();
                 let path = format!(

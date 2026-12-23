@@ -440,12 +440,9 @@ impl Platform for LinuxPlatform {
         let id = &meta.r.job;
         // the attempt's slice, container, sidecar and label carry its run id: never shared by two attempts of the job
         let run = meta.r.run_id();
-        if !req.env.is_empty() {
-            return Err(villa::Error::unavailable(
-                "variables for the container aren't carried yet",
-            ));
-        }
+        crate::ownvar::carried(&req.env)?;
         let mut ra0 = RunnerArgs::runner(&self.prefix, &self.hub_id, "job.slice");
+        ra0.own = req.env.clone();
         ra0.allowed = podman::allowed_for(
             meta.spec.project.as_str(),
             &self.features,
@@ -591,6 +588,7 @@ impl Platform for LinuxPlatform {
             annall::eline!("sleipnir serve: {slice}: no whole-job OOM kill: {e}");
         }
         let mut ra = RunnerArgs::runner(&self.prefix, &self.hub_id, &slice);
+        ra.own = req.env.clone();
         // the opt-ins the user gave this job's project here (D2)
         ra.allowed = podman::allowed_for(
             meta.spec.project.as_str(),
@@ -874,22 +872,7 @@ impl Platform for LinuxPlatform {
         argv: &[String],
     ) -> villa::Result<String> {
         let out = self.in_attempt(b, req, argv, UNITS_LIMIT)?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            let tail: String = err
-                .chars()
-                .rev()
-                .take(400)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-            return Err(villa::Error::unavailable(format!(
-                "the units command exited {}: {tail}",
-                out.status
-            )));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        crate::serve::listing::listed(out.status.code(), &out.stdout, &out.stderr)
     }
 
     fn run_phase(

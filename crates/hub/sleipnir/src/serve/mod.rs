@@ -41,6 +41,7 @@ mod hand;
 #[cfg(any(test, feature = "fake-platform"))]
 pub use hand::{Hand, HandEvent, PendingCall};
 mod launch;
+mod listing;
 #[cfg(test)]
 mod loop_tests;
 mod merges;

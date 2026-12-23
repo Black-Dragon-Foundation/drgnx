@@ -16,7 +16,7 @@ use crate::cachekey::Feed;
 use crate::row::{Row, RowVerdict};
 
 /// The key's schema: a change here makes every record miss once.
-const SCHEMA: &str = "passkey-v1";
+const SCHEMA: &str = "passkey-v2";
 
 /// The unit of a stage whose preset lists none: the project itself.
 pub const PROJECT: &str = ".";
@@ -339,6 +339,29 @@ pub fn unit_keys_steps(
     steps: &mut Steps,
 ) -> BTreeMap<String, String> {
     let parts = parts(stage, units, files, extras, steps);
+    // who is listed is an input of each unit: a file in a folder that no listed unit has is a file of every unit, so a unit
+    // that leaves the listing (or joins it) moves what the others' keys must cover
+    let mut listed: Vec<(&str, &str)> = match units {
+        [] | [_] => vec![],
+        us => us
+            .iter()
+            .map(|u| (u.name.as_str(), u.dir.as_str()))
+            .collect(),
+    };
+    listed.sort_unstable();
+    listed.dedup();
+    let mut set = Feed(Sha256::new());
+    for (name, dir) in listed {
+        steps.0 = steps.0.saturating_add(1);
+        set.str(name);
+        set.str(dir);
+    }
+    let set: String = set
+        .0
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     parts
         .into_iter()
         .map(|(unit, list)| {
@@ -348,6 +371,7 @@ pub fn unit_keys_steps(
             f.str(stage.options);
             f.str(stage.platform);
             f.str(stage.entry_hash);
+            f.str(&set);
             for part in list {
                 match part {
                     Part::Name(n) => f.str(&n),
@@ -493,8 +517,11 @@ pub fn plan(p: &PlanIn) -> Plan {
     if missing.is_empty() {
         return Plan::Cached(hits);
     }
+    // with no record at all the stage runs whole: what a selection names is only what the listing named, and a whole run's
+    // report shows a unit that the listing lost
+    let part = missing.len() < keys.len();
     Plan::Run {
-        select: (p.has_dialect && !p.select_all).then(|| missing.clone()),
+        select: (p.has_dialect && !p.select_all && part).then(|| missing.clone()),
         record: missing,
     }
 }

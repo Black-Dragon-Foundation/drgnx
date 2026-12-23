@@ -413,6 +413,10 @@ impl Platform for Fake {
     }
     fn launch(&self, b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)> {
         self.at(b, "launch");
+        // as the real platforms do; the rows of output keys alone go on
+        if !saman::lock(&self.calls).output_keys {
+            crate::ownvar::carried(&req.env)?;
+        }
         let unit = format!("fake-{}", req.meta.r.job);
         {
             let mut c = saman::lock(&self.calls);

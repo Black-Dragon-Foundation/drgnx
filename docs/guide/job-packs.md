@@ -219,12 +219,17 @@ the cache's share, in MiB, for a cache of that name that the stage uses), how it
 (`[units]`) and how its results are read (`parser` and `report` in `[results]`). A stage's own fields win over its preset's, field by field, and
 the resolved preset is part of the stage's key: a change to a preset is a change to the key. A stage whose `parser` is
 `exit` reads no report of its preset: the exit code decides, so the report is not looked for. A stage with a `select`
-reads its rows with its own `parser`, or else with its preset's; with a parser that counts rows, a run of no row is no
-pass (`ran 0 rows, expected at least 1`), also when a filter named no test. With `exit` the tool's exit code must say it. A stage that names no
-preset uses `plain`, which adds nothing.
+reads its rows with its own `parser`, or else with its preset's. A stage with no `select` reads its rows when it names a
+`parser` or an `expect = { min-ran = N }` itself; a build of a preset that has a report does not.
+
+A stage whose rows are read passes only when it ran at least one (`min-ran = 1` is the default; `ran 0 rows, expected at
+least 1`). When a filter named no test, `summary.txt` says ``STAGE: no test ran with the filter `F` ``. Two stages have no
+default: one of several that got the same filter (a shard may have no test of it), and one that may run a part of its
+units (a unit may have no tests). With `exit` the tool's exit code must say it. A preset cannot make an exit code for "no
+tests" a pass: `pass-exits` is refused. A stage that names no preset uses `plain`, which adds nothing.
 
 A preset file may also hold `tools`, `jobs-env`, `jobs-flag`, `unit-from-argv`, `point = { flag = [...] }`, the `kind` and
-`env` of a `[caches.NAME]`, and `pass-exits` and `unit` of `[results]`. They are part of the stage's key, or only read by
+`env` of a `[caches.NAME]`, and `unit` of `[results]`. They are part of the stage's key, or only read by
 the pack lint, but **they do nothing for the job**: write in the stage what it needs. Name the commands in the stage's (or
 the pack's) `tools`, declare the caches in the pack and name them in `caches`, write `{jobs}` in `run` where the tool
 takes it, and write an output folder that the tool gets by a flag as `{out:NAME}` in `run`.
@@ -334,6 +339,9 @@ A pack of format 1 that sets `trace` or `facts` is refused with "`trace` needs `
 
 ## Output keys: `keys = "output"`
 
+**Off until after v1.** A pack that sets `keys = "output"` is refused: "output keys are off until after v1". Leave `keys`
+out, or set `keys = "declared"`. This section says how output keys will work when they are on.
+
 A stage with `split = "units"` can key each unit by what the build made for it, in place of the declared keys
 (`key-paths`, `key-whole-tree`, `key-ignore`, `inputs`). Set `keys = "output"` (the default is `"declared"`). The unit's
 key holds the stage's fixed part, a scheme version, the digests of the programs that the build made for the unit and the
@@ -375,14 +383,22 @@ crates. The stage switches from `keys = "declared"` to `keys = "output"` only af
 ## Pass records
 
 A stage that sets `split = "units"` has one **pass record** per unit (a crate, a workspace package, a Go
-package; the whole project when its preset's listing is empty, as Gradle's and Maven's is): "this unit of this stage passed at this key". The units
+package): "this unit of this stage passed at this key". The units
 come from the preset's `[units]`, or from the stage's own `units = { command, reader }` (`dialect` and `name` too: how a
 run is limited to some units, and how a result row names its unit). The stage's own table replaces the preset's whole, so
-a stage that writes one names its `dialect` there too. A stage with `split = "units"` that has neither is refused.
+a stage that writes one names its `dialect` there too. A stage with `split = "units"` that has neither is refused. The
+`gradle`, `maven` and `python` presets have no command that lists units, so there the stage writes its own.
 
-A listing that names no unit is never a pass with nothing run. A stage with declared keys then has one record, for the
-project. A stage with `keys = "output"` or `trace = true` has no key without a unit: it builds, runs whole, records
-nothing, and says so in its log and in `jobs why` (`the listing names no unit`); `jobs green` does not find it green.
+**A pass needs evidence; an empty set is never evidence.**
+- A listing that fails, or that names no unit, makes the stage red: `summary.txt` says `STAGE: listing failed: WHY` with
+  the command's error output, and the stage's command does not run. In a listing that is a pipe, set `pipefail`: without
+  it a first program that fails gives an empty or short list, and its exit code is lost.
+- The key of each unit holds the set of the listed units. A unit that a listing loses makes the stage run again.
+- When no unit has a record, the stage runs whole, with no selection of units.
+- When the report has tests of a suite that no listed unit owns, the run records nothing and says "the report has tests of
+  X, which the listing does not name". Its verdict does not change, but `jobs green` does not find it green. A unit owns
+  the suites whose name is the unit's name, alone or with `::` after it.
+- A stage that lists its units has no `trace = true`: the pack is refused.
 
 - The key of a unit is a hash of the stage and its options, the toolchain's identity, the keys of the artifacts the stage
   uses, the architecture of the machine that ran it, the stage's resolved entry, the stage's global files (those outside every unit's folder), the unit's own files and those of the units it uses. Files

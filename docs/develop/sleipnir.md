@@ -2041,7 +2041,24 @@ while the codec writes a frame (a thread-local flag the writer sets); anywhere e
 reach a log or a file by way of `serde_json`. The writer's and the reader's line buffers are zeroed after a key frame,
 and the value is zeroed when the frame drops.
 
+### The runner's own variables
+
+The runner itself sets some variables of an attempt. They are one typed list, `ownvar::OwnVar`, in `LaunchReq.env`:
+- `Island`: `DRGNX_PERF_ISLAND`, the CPUs of the timing island, for a timing job on a runner that has one. The
+  placeholder `{island}` has the same value; on a runner with no island the placeholder is refused by name.
+- `ViewHook`: the preset's `view-hook` variable. `ownvar::carried` refuses it, because output keys are off until after v1.
+
+`podman::argv` writes the list after the job's own variables, and a host stage gets it in its environment. The variables of
+the pack are in the job's spec, and there a name that starts with `DRGNX_` is refused. The hub cannot add a name: an
+attempt whose `start` frame has an `env` ends as `infra: setup`, and its log has the name but not the value. The fake
+platform asks `ownvar::carried` too, so a unit test finds what the real platform refuses.
+
 ### The units round trip
+
+**A listing that fails.** `serve::listing` reads how the units command ended. Its own exit code, or a list that names no
+unit, ends the attempt red: `listing failed: WHY` and the end of its error output are the tail of the attempt's step.
+Exit 125 (podman could not start the container), a signal, or a failure in an empty source folder ends it as
+`infra: setup`. The job's command does not run in these cases, and the runner sends no `units`.
 
 The three `units` frames, for a stage that keeps pass records per unit, have two phases when the stage has output keys
 (`keys = "output"`, protocol 19; the guide is `docs/guide/job-packs.md`, "Output keys"):
@@ -2063,8 +2080,7 @@ The three `units` frames, for a stage that keeps pass records per unit, have two
 **An output-keyed stage builds and lists before every run.** The run step starts the programs that the `executables`
 command listed, so a run with no build phase would start the programs of an earlier job of the same folder. The runner
 removes the `lists` folder first (a removal that fails ends the job as infra, and nothing runs), then runs the build and
-the listing. This holds also when the job has no key: the plan says `why`, no plan came, the runner makes no views, or
-the listing of the units failed. The job then runs whole, with no view, and records nothing. The reason is a line of the
+the listing. This holds also when the job has no key: the plan says `why`, no plan came, or the runner makes no views. The job then runs whole, with no view, and records nothing. The reason is a line of the
 job's log, of the hub's log and of `jobs why`. A plan that does not come in time has its own line (`no plan from the hub
 in N s`). The result says with `views` that the attempt had a view table: a plan that came after the deadline gives no
 record, because the tests of that attempt had no view.

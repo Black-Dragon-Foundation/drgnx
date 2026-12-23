@@ -372,6 +372,7 @@ pub(super) fn prepare(
             .collect(),
         jobs: at.jobs.max(1),
         keys: spec.keys.iter().cloned().collect::<BTreeSet<_>>(),
+        island: crate::ownvar::island(&ra.own).map(String::from),
         ..Ctx::default()
     };
     let using = Using {
@@ -546,7 +547,7 @@ fn host_stage(
     src: &Path,
     spec: &JobSpec,
     at: &Attempt,
-    _own: &[OwnVar],
+    own: &[OwnVar],
 ) -> villa::Result<Plan> {
     if !spec.artifacts.is_empty() || !spec.keys.is_empty() {
         return Err(bad("a host stage uses no artifact and no key"));
@@ -572,6 +573,7 @@ fn host_stage(
     let mut ctx = Ctx {
         src: src.display().to_string(),
         jobs: at.jobs.max(1),
+        island: crate::ownvar::island(own).map(String::from),
         ..Ctx::default()
     };
     for (o, m) in spec.derived.outputs.iter().zip(&outputs) {
@@ -603,7 +605,11 @@ fn host_stage(
     // as a container job: each cache whose tool keeps its own size gets its share
     pairs.extend(cache::size_vars(&specs));
     pairs.extend(spec.derived.env.iter().cloned());
-    let env = expand::expand_env(&pairs, &ctx)?.vars;
+    let mut env = expand::expand_env(&pairs, &ctx)?.vars;
+    env.extend(own.iter().map(|v| {
+        let (name, value) = v.pair();
+        (name.to_string(), value.to_string())
+    }));
     let cwd = if spec.cwd == Path::new(".") || spec.cwd.as_os_str().is_empty() {
         src.to_path_buf()
     } else {

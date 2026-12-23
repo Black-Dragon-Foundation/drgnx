@@ -8,11 +8,12 @@ use super::phase::{Act, Command, Event, Phase};
 use super::platform::{LaunchReq, ViewMount};
 use super::units::Hashed;
 use super::work::Ctx;
-use super::{Next, Pins, PoolLent, Prepared, Serve, SyncIn, UNITS_WAIT_S, now_s, slot};
+use super::{Next, Pins, PoolLent, Prepared, Serve, SyncIn, UNITS_WAIT_S, listing, now_s, slot};
 use crate::linux::phases;
 use crate::ownvar::OwnVar;
 use crate::proto::{Frame, JobRef, OutputSpec, ProgramDigest, Then};
 use forseti::Verdict;
+use forseti::classify::infra;
 use forseti::phase_row::name;
 use forseti::unitkey::UnitView;
 use std::io::Write;
@@ -72,6 +73,12 @@ impl Prepared {
             view: None,
         })
     }
+}
+
+/// Whether the attempt's source SRC holds anything: a listing that failed in an empty folder says nothing of the project
+/// (the inputs did not come: five jobs of 2026-12-20).
+fn has_tree(b: &saman::Blocking, src: &std::path::Path) -> bool {
+    eitri::fs::read_dir(b, src).is_ok_and(|mut d| d.next().is_some())
 }
 
 /// The phase NAME that LAP started, ended now, noted in the attempt's folder DIR for job-exec to put into its result. A
@@ -210,6 +217,24 @@ impl Ctx {
             .flat_map(|p| p.leases.iter().map(crate::sync::outputs::Lease::pooled))
             .collect();
         let guard_mib = self.guard_mib(b, meta.grant.mem_cap_mib);
+        // what the frames may not ask: a variable (the runner sets its own; the job's are in its spec), and output keys
+        let refused = if let Some((name, _)) = ask.env.first() {
+            Some((
+                format!("the hub's start brings the variable {name}: the runner sets its own"),
+                infra::SETUP,
+            ))
+        } else if matches!(&units, Some((_, Some(_)))) && !self.platform.output_keys() {
+            Some((
+                "output keys are off until after v1".to_string(),
+                infra::PACK,
+            ))
+        } else {
+            None
+        };
+        if let Some((why, reason)) = refused {
+            self.setup_failed(b, &dir, &meta, &why, reason);
+            return Started::Launched(Launched::Failed);
+        }
         let prep = Prepared {
             dir,
             meta,
@@ -232,7 +257,22 @@ impl Ctx {
         // wait for its plan (`units-plan`) before the job runs
         if let (Some((argv, output)), Some(req)) = (units, prep.req(self.limits.role)) {
             let listed = if !argv.is_empty() {
-                self.platform.list_units(b, &req, &argv)
+                match listing::some_unit(self.platform.list_units(b, &req, &argv)) {
+                    Ok(text) => Ok(text),
+                    // no list: the stage's own failure is its red, any other the runner's; the command never runs
+                    // without the list
+                    Err(e) => {
+                        let (dir, meta) = (&prep.dir, &prep.meta);
+                        match listing::red_lines(&e).filter(|_| has_tree(b, &req.src)) {
+                            Some(lines) => self.red_unrun(b, dir, meta, lines),
+                            None => {
+                                let why = format!("the listing of its units: {e}");
+                                self.setup_failed(b, dir, meta, &why, infra::SETUP);
+                            }
+                        }
+                        return Started::Launched(Launched::Failed);
+                    }
+                }
             } else if output.is_some() {
                 Err(villa::Error::invalid(
                     "the stage has output keys and names no command that lists its units",

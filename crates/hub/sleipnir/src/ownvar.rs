@@ -34,8 +34,14 @@ pub fn island(own: &[OwnVar]) -> Option<&str> {
 }
 
 /// Whether a launch carries OWN: the one rule of every platform, the fake of the tests too.
-pub fn carried(_own: &[OwnVar]) -> villa::Result<()> {
-    Ok(())
+pub fn carried(own: &[OwnVar]) -> villa::Result<()> {
+    match own.iter().find(|v| matches!(v, OwnVar::ViewHook { .. })) {
+        None => Ok(()),
+        Some(v) => Err(villa::Error::unavailable(format!(
+            "the view hook {} is not carried to the container: output keys are off until after v1",
+            v.pair().0
+        ))),
+    }
 }
 
 #[cfg(test)]

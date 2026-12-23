@@ -18,7 +18,6 @@ kind = "packages"
 env = { GRADLE_USER_HOME = "{cache:gradle-home}" }
 
 [units]
-command = ["true"]
 reader = "lines"
 dialect = "args::{name}:test"
 name = "the module"

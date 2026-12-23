@@ -17,7 +17,6 @@ kind = "packages"
 env = { PIP_CACHE_DIR = "{cache:pip}" }
 
 [units]
-command = ["true"]
 reader = "lines"
 name = "the unit the project lists"
 

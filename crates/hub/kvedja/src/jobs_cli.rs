@@ -1380,6 +1380,11 @@ pub fn summary_of(state: &CheckState) -> (String, i32) {
         check::exit_code(check::worst(&verdicts))
     };
     let mut text = check::summary_lines(&rows);
+    // what the hub says of a stage (its listing failed, no test matched its filter, nothing was recorded)
+    for line in state.stages.iter().flat_map(|s| &s.warnings) {
+        text.push_str(line);
+        text.push('\n');
+    }
     text.push_str(&phase_lines(state));
     (text, code)
 }

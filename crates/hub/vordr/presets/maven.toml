@@ -12,7 +12,6 @@ kind = "packages"
 env = { MAVEN_OPTS = "-Dmaven.repo.local={cache:m2}" }
 
 [units]
-command = ["true"]
 reader = "lines"
 dialect = "args:-pl={name}"
 name = "the module"

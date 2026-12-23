@@ -57,8 +57,6 @@ pub struct ResultsDecl {
     pub parser: Option<String>,
     /// The report's path, where the tool writes one.
     pub report: Option<String>,
-    /// Exit codes besides 0 that still mean pass.
-    pub pass_exits: Vec<i64>,
     /// How a row names its unit (the text before a separator, or the report's own field).
     pub unit: Option<String>,
 }
@@ -394,13 +392,15 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
         p.results = ResultsDecl {
             parser: s("parser"),
             report: s("report"),
-            pass_exits: r
-                .get("pass-exits")
-                .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|n| n.as_integer()).collect())
-                .unwrap_or_default(),
             unit: s("unit"),
         };
+        if let Some(v) = r.get("pass-exits") {
+            cx.err(
+                v.span(),
+                "`pass-exits` is no longer read, remove it: an exit code for \"no tests\" is no pass"
+                    .to_string(),
+            );
+        }
         if let Some(parser) = &p.results.parser
             && !crate::jobs::PARSERS.contains(&parser.split(':').next().unwrap_or(""))
         {

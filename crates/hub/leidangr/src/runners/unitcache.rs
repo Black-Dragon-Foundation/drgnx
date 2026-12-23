@@ -833,14 +833,26 @@ pub fn view_failures(result: &serde_json::Value) -> BTreeMap<String, Unkeyed> {
         .collect()
 }
 
-/// The suites (the text before the first `::` of a row's name) of ROWS that no unit of RUN's listing owns, sorted.
-pub fn unlisted(_run: &Run, _rows: &[Row]) -> Vec<String> {
-    vec![]
+/// The suites (the text before the first `::` of a row's name) of ROWS that no unit of RUN's listing owns, sorted. None for
+/// a project of one unit, which owns every row; a row that names no suite says nothing.
+pub fn unlisted(run: &Run, rows: &[Row]) -> Vec<String> {
+    if run.units.len() < 2 {
+        return vec![];
+    }
+    let suites: BTreeSet<&str> = rows
+        .iter()
+        .filter(|r| passkey::unit_of(&r.name, &run.units).is_none())
+        .filter_map(|r| Some(r.name.split_once("::")?.0))
+        .collect();
+    suites.into_iter().map(String::from).collect()
 }
 
 /// The units RUN records for a job that ended as PASSED, from its ROWS: each unit's key and test count. A report with a
 /// suite that no unit owns ([`unlisted`]) records nothing: the listing is short, so what its keys cover is not known.
 pub fn recordable(run: &Run, rows: &[Row], passed: bool) -> Vec<(String, String, u32)> {
+    if !unlisted(run, rows).is_empty() {
+        return vec![];
+    }
     let by_unit = passkey::unit_rows(rows, &run.units);
     let got = passkey::recordable(
         &run.record,

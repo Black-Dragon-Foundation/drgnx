@@ -1215,6 +1215,11 @@ pub fn built(
             }
         }
     }
+    for v in &ra.own {
+        let (name, value) = v.pair();
+        a.push("-e".into());
+        a.push(format!("{name}={value}").into());
+    }
     if let Some(k) = &req.keys {
         a.push("-v".into());
         a.push(binds.ro_file(&k.helper, KEY_HELPER, 'Z')?);
