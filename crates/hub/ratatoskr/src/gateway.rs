@@ -29,7 +29,7 @@
 //!   comes.
 
 use crate::front::Front;
-use crate::sessions::{self, Sessions};
+use crate::sessions::Sessions;
 use crate::shape;
 use bifrost::admit::{Registry, token_hash};
 use bifrost::budget::Price;
@@ -1275,7 +1275,7 @@ async fn owner_gone(owner: Option<(u32, u64)>) -> Option<String> {
     let now = crate::clock::blocking(move |b| {
         i32::try_from(pid)
             .ok()
-            .and_then(|p| sessions::owner_start(b, p))
+            .and_then(|p| crate::peer::owner_start(b, p))
     })
     .await
     .ok()
@@ -1305,13 +1305,13 @@ fn owner_of(
                 .ok()
                 .filter(|p| *p > 0)
                 .ok_or_else(|| invalid("owner", "not a process id"))?;
-            let start = sessions::owner_start(b, pid)
+            let start = crate::peer::owner_start(b, pid)
                 .ok_or_else(|| invalid("owner", format!("process {pid} is not running")))?;
             Ok(Some((pid as u32, start)))
         }
         None => Ok(peer_pid
             .filter(|p| *p > 0)
-            .and_then(|p| sessions::owner_start(b, p).map(|s| (p as u32, s)))),
+            .and_then(|p| crate::peer::owner_start(b, p).map(|s| (p as u32, s)))),
     }
 }
 
@@ -1957,7 +1957,7 @@ mod tests {
                 assert_eq!(g.status().registrations, 0);
                 assert!(rows_of(h.dir.path(), "select hash from registration").is_empty());
                 // and at start: a row whose owner is another process is dropped, one of a live owner kept
-                let mine = sessions::owner_start(b, me as i32).unwrap();
+                let mine = crate::peer::owner_start(b, me as i32).unwrap();
                 let db = g.db().unwrap().clone();
                 db.write(move |c| {
                     c.execute_batch(&format!(
@@ -1998,7 +1998,7 @@ mod tests {
             let db = g.db().unwrap().clone();
             kv_set(&db, KV_PORT, &old.to_string()).await;
             let me = me();
-            let mine = sessions::owner_start(b, me).unwrap();
+            let mine = crate::peer::owner_start(b, me).unwrap();
             db.write(move |c| {
             c.execute_batch(&format!(
                 "insert into registration(hash, class, listener, chain, owner, owner_start, at) values \
