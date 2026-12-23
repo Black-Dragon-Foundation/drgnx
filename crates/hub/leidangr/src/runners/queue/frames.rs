@@ -442,12 +442,28 @@ impl Queue {
         }
     }
 
-    /// What runner NAME holds that its refusals named may have changed (an attempt finished there, or its link is new):
-    /// the jobs it refused for its busy threads, slot family, island, output folders or admission are given to it again.
-    fn busy_may_end(st: &mut Core, name: &str) {
+    /// Runner NAME's link is new or lost: every job it refused is given to it again.
+    fn holds_end(st: &mut Core, name: &str) {
         if let Some(r) = st.runners.get_mut(name) {
             r.busy_held.clear();
         }
+    }
+
+    /// What runner NAME holds that its refusals named may have changed (an attempt finished there, or it fills again): the
+    /// jobs it refused for its busy threads, slot family, island, output folders or admission are given to it again. A job
+    /// that waits for a named folder is not: the folder is no freer for either event, and each offer of the job costs a
+    /// checkout ([`Queue::outputs_may_end`]).
+    fn busy_may_end(st: &mut Core, name: &str) {
+        if let Some(r) = st.runners.get_mut(name) {
+            Self::keep_named(&mut r.busy_held);
+        }
+    }
+
+    /// Of HELD only the jobs that wait for a named folder stay.
+    fn keep_named(held: &mut BTreeMap<String, WaitReason>) {
+        held.retain(
+            |_, why| matches!(why, WaitReason::MergeWaiting { folders, .. } if !folders.is_empty()),
+        );
     }
 
     /// Runner NAME said a state that lets more in (more free memory or disk, the stop over), with FREE_MIB free for jobs
@@ -498,16 +514,17 @@ impl Queue {
         }
     }
 
-    /// Runner NAME's settle of its output pool ended (`outputs-free`): the jobs it refused for an output folder
-    /// ([`WaitReason::OutputBusy`], [`WaitReason::MergeWaiting`]) are given to it again; the other busy refusals stay.
-    /// A job's `finished` comes before the settle of the folder it released, so that end alone can not free them.
-    fn outputs_may_end(st: &mut Core, name: &str) {
+    /// Runner NAME says that its pool folders FREE can be used (`outputs-free`): the jobs whose
+    /// [`WaitReason::MergeWaiting`] names one of them are given to it again, and no other job. A FREE with no folder says
+    /// that no attempt is left there: it ends each [`WaitReason::OutputBusy`], whose event (an attempt's end) is past.
+    fn outputs_may_end(st: &mut Core, name: &str, free: &[String]) {
         if let Some(r) = st.runners.get_mut(name) {
-            r.busy_held.retain(|_, why| {
-                !matches!(
-                    why,
-                    WaitReason::OutputBusy { .. } | WaitReason::MergeWaiting { .. }
-                )
+            r.busy_held.retain(|_, why| match why {
+                WaitReason::MergeWaiting { folders, .. } => {
+                    !folders.is_empty() && !folders.iter().any(|f| free.contains(f))
+                }
+                WaitReason::OutputBusy { .. } => !free.is_empty(),
+                _ => true,
             });
         }
     }
@@ -615,7 +632,7 @@ impl Queue {
         out: &mut Vec<Outcome>,
     ) {
         st.telemetry.lost(runner);
-        Self::busy_may_end(st, runner);
+        Self::holds_end(st, runner);
         Self::never_may_end(st, runner);
         Self::link_ended(st, runner);
         // a copy from it ends; one to it waits for its next link
@@ -708,7 +725,7 @@ impl Queue {
                 ceiling_mib,
                 ..
             } => {
-                Self::busy_may_end(st, runner);
+                Self::holds_end(st, runner);
                 Self::never_may_end(st, runner);
                 // a new link: the runner's state, its pull and what it was told are the old link's
                 Self::link_ended(st, runner);
@@ -892,7 +909,7 @@ impl Queue {
                         r.pull = None;
                     } else if opens {
                         // a runner that fills again may take what it refused for threads or other busy reasons
-                        r.busy_held.clear();
+                        Self::keep_named(&mut r.busy_held);
                     }
                     // one ceiling (audit D8): the floor test's and the room test's read the same value. A state with no
                     // figure (0) says nothing of the ceiling: the hello's or the last `ceiling` frame's word stays, and
@@ -1266,9 +1283,9 @@ impl Queue {
                 }
                 return;
             }
-            // a settle of its output pool ended there: the jobs it refused for an output folder may start now
-            Frame::OutputsFree { .. } => {
-                Self::outputs_may_end(st, runner);
+            // folders of its output pool came free there: the jobs that wait for one of them may start now
+            Frame::OutputsFree { folders } => {
+                Self::outputs_may_end(st, runner, &folders);
                 return;
             }
             // the runner's settle view, whole: `jobs why` reads it

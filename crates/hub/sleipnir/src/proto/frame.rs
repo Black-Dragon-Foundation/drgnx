@@ -569,7 +569,8 @@ pub enum Frame {
     Ceiling { mib: u64 },
     /// runner → hub: FOLDERS (their register ids) of the output pool can be used again, or are gone: the merge, the prune
     /// and the walk that a job waited for ended. The hub gives back the jobs whose `merge-waiting` names one of them, and
-    /// no other job. Sent at that end only, never on an interval.
+    /// no other job. With no folder: no attempt is left here, so the jobs refused `output-busy` are given back (the end they
+    /// wait for came before their refusal). Sent at that end only, never on an interval.
     OutputsFree { folders: Vec<String> },
 
     // ---- sync

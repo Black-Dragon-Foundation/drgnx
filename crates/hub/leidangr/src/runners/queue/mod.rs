@@ -729,7 +729,8 @@ struct Remote {
     restarting: bool,
     /// The jobs it refused after it started one for a reason that no pull can know (an output folder, its slot family, its
     /// threads, its island, its lock, its disk, its admission), each with its reason: none is given to it again until an
-    /// attempt finishes there, its link is new, or it says a newer state that fills again ([`Queue::busy_may_end`]).
+    /// attempt finishes there, its link is new, or it says a newer state that fills again ([`Queue::busy_may_end`]); a job
+    /// that waits for a named folder: until its link is new or an `outputs-free` names it ([`Queue::outputs_may_end`]).
     /// Event-driven: no timer retries it, and no loop of jobs and refusals (the concurrency audit, C3).
     busy_held: BTreeMap<String, WaitReason>,
     /// The jobs it refused for a reason that does not end by itself ([`Class::Never`]: its light-only mode, a mode, an

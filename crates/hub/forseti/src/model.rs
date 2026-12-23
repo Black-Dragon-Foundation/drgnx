@@ -731,6 +731,7 @@ pub enum WaitReason {
     },
     /// The runner could not read its output pool's record for the output OUTPUT (an I/O fault): it cannot tell whether a
     /// folder is free, so it says so and takes nothing, never "free". Ends at the runner's next state or a job's end there.
+    /// No runner gives this reason now (such a job gets a private folder): only old records have it.
     OutputsUnreadable {
         output: String,
     },
