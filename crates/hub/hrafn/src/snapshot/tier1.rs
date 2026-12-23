@@ -208,7 +208,7 @@ mod tests {
 
     /// SQLite's steps for a batch of CHANGES that marks MARKED paths in a new store, for each path.
     fn steps_for_each(changes: &[Change], marked: usize) -> u64 {
-        let c = db();
+        let mut c = db();
         let steps = Arc::new(AtomicU64::new(0));
         let seen = Arc::clone(&steps);
         c.progress_handler(
