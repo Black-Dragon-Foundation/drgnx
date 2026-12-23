@@ -305,6 +305,23 @@ fn a_listing_has_the_jobs_container_without_its_features() {
     .unwrap();
 }
 
+/// [D] A job on a digest toolchain that a hub before c59 queued: that hub kept no reference, so the `start` names no image.
+/// The runner says so with what to do, and starts nothing; a job with no toolchain is not told to start again.
+#[test]
+fn a_digest_job_that_an_older_hub_queued_is_refused_with_what_to_do() {
+    saman::entry(|b| {
+        let key = format!("sha256:{}", "a".repeat(64));
+        let mut spec = super::super::tests_spec();
+        spec.derived.toolchain = Some(key.clone());
+        let e = started_as(b, (spec, None), true, None, vec![], |_| {});
+        assert!(is_setup(&e), "{:?} {:?}", e.result, e.frames);
+        for word in [key.as_str(), "older hub", "start it again"] {
+            assert!(e.log.contains(word), "{word}: {}", e.log);
+        }
+    })
+    .unwrap();
+}
+
 /// [D] A job with output keys that an older hub froze is refused with the reason: they are off until after v1. Neither its
 /// listing nor its command runs.
 #[test]

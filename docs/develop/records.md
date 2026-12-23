@@ -379,7 +379,9 @@ a project of 2,000 record files and about 50 MB (900 plans of 20 tasks, 199 ledg
 and a 1,500-row `DEFERRED.md`), then, N times (5 by default) on a fresh store, times the cold import, the second
 (idempotent) import, `sync_all` and `records/status`, and removes the tree. The medians and the process's peak RSS
 are written as a `vag` report to `crates/std/vag/baselines/records_org_scale.json`. They are a baseline, not a bar:
-the bars are set from them. Run it on a quiet machine.
+the bars are set from them. Run it on a quiet machine: `ratatoskr jobs check WORKTREE measure` runs it on the runner's
+timing island. The stage's log then has the cores, the island and the numbers (the job's tree is read-only, so the
+baseline file stays as it is).
 
 The first baseline (5 reps, medians, in a build container on an x86-64 desktop):
 

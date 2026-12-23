@@ -4519,6 +4519,8 @@ Transport`):
   the update's gate) ends the input of its sessions and waits for their commands (`step::ended`, at most 10 s, then an
   error that names `serve`; an `add` then keeps no record). The link's own close does not wait for the old `serve`: up to
   six sessions are open for that moment, below sshd's default `MaxSessions` of 10.
+- A `serve` that hears nothing for `lost-s` (`jobs.sizing.link`, 45 s) ends, also while it works on a probe, whose checks
+  may take longer on a slow or busy host. So the probe sends the link's own `ping` while it waits (`step::pinged`).
 
 `OpensshTransport` and `effective` are `cfg(all(unix, not(target_os = "android")))`: the `openssh` crate (native mux
 only, no process mux) with `config_file`, `KnownHosts::Strict` and `ControlPersist::IdleFor(600)` on the master's
@@ -4913,7 +4915,8 @@ the reason names the table, the key, the value and the ways back.
     waiting batches in one transaction (`OnFail::EndStore`, `Commit::Durable`: `synchronous = FULL`). A failure aborts
     the whole group: nothing of it is acknowledged, the store ends (`Ended(Failed)`), and the owner ends. The restart
     reads the file as the last ack left it. A `jobs.db` that was moved or replaced ends the store in the same way
-    (`Ended(FileChanged)`). An owner that ends by itself writes the reason once (`Queue::down`) before it drops what
+    (`Ended(FileChanged)`); the close of the store looks too, so a rebuild after a panic never opens a file that was put
+    there since the last write. An owner that ends by itself writes the reason once (`Queue::down`) before it drops what
     waits; each ask, `Runner::down` and `status.degraded` read it there.
   - After a commit the store's publish hook puts each batch's change on the bus and runs the batches' reads (so what
     they send is there when the owner hears the ack); then the store's acks move and its
@@ -6857,8 +6860,9 @@ builds and copies start when placement holds the consumer on a machine.
   means a pull by digest, none means the runner builds. The older image under another tag is never offered.
 - **Allow-lists** (`runners::allow`, `jobs/allow`): per project and class (`image`, `tool`, `host`, `fetch`), in
   `runtime.db`'s `kv` as `allow/<project>/<class>`. An `image` entry is an index or a platform digest (an index allows
-  the platforms it lists). A job that pulls a digest its project has not allowed waits `NotAllowed` with the command that
-  allows it. Only the user's connection may call `jobs/allow`; an agent is refused, `host` included. `ptrace` is a runner
+  the platforms it lists), or `any` (`forseti::ANY_IMAGE`, every image of the project, read by the hub and the runner in
+  `forseti::image_allowed`). A job that pulls a digest its project has not allowed waits `NotAllowed` with the command that
+  allows it. The offer of a pull carries the list as it is then, because the runner checks it again. Only the user's connection may call `jobs/allow`; an agent is refused, `host` included. `ptrace` is a runner
   feature like `sandbox`: `runners/feature` refuses it on a `shared` or `my-cloud` runner, and the queue offers it only
   on a `mine` one that has it enabled for the job's project.
 - **The pack** (`jobpack::discover`): an author's run reads `.drgnx/jobs.toml` from the frozen tree, a gate from the

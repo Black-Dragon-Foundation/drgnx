@@ -260,9 +260,9 @@ const PRUNE: &[&str] = &["used", "key", "dirs"];
 const CACHE: &[&str] = &["kind", "env", "size-env", "sharing", "tool"];
 const UNITS: &[&str] = &["command", "reader", "dialect"];
 const RESULTS: &[&str] = &["parser", "report", "pass-exits"];
-/// Why `name` of `[units]` and `unit` of `[results]` do nothing: no key changes the rule for a row's unit. They are accepted
-/// with a note, for a hub also reads the packs of older branches; a later release refuses them.
-const UNIT_RULE: &str = "no program reads it, and a later release refuses it: a row's unit is always the text before `::` in its name; remove it";
+/// Why `name` of `[units]` and `unit` of `[results]` are refused: no key changes the rule for a row's unit.
+const UNIT_RULE: &str =
+    "no program reads it: a row's unit is always the text before `::` in its name; remove it";
 const CACHE_KINDS: &[&str] = &["compiler", "packages", "other"];
 
 /// The preset TEXT (FILE's content) declares, or every refusal with its line. NAME is the file's stem; a `name` key
@@ -413,7 +413,7 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
     }
     if let Some(r) = root.get("results").and_then(|i| i.as_table_like()) {
         if let Some((k, _)) = r.get_key_value("unit") {
-            cx.note(k.span(), format!("`unit` of `[results]`: {UNIT_RULE}"));
+            cx.refuse(k.span(), format!("`unit` of `[results]`: {UNIT_RULE}"));
         }
         cx.keys(r, &[RESULTS, &["unit"]], "`[results]`");
         let s = |k: &str| r.get(k).and_then(|v| v.as_str()).map(String::from);
@@ -509,18 +509,18 @@ fn program(cx: &mut Cx, item: Option<&Item>, key: &str, name: &str) -> bool {
     ok
 }
 
-/// Notes the keys of the units table U (a preset's or a stage's) that no program reads. A stage's table was never checked,
-/// so a word that is unknown there is a note too, no refusal.
+/// The keys of the units table U (a preset's or a stage's) that no program reads: `name` is refused. A stage's table was
+/// never checked, so another unknown word there is a note, no refusal.
 pub(crate) fn unread_units_keys(cx: &mut Cx, u: &dyn toml_edit::TableLike) {
     for (k, _) in u.iter().filter(|(k, _)| !UNITS.contains(k)) {
         let span = u.get_key_value(k).and_then(|(key, _)| key.span());
-        cx.note(
-            span,
-            match k {
-                "name" => format!("`name` of the units: {UNIT_RULE}"),
-                _ => format!("`{k}` of the units: no program reads it; remove it"),
-            },
-        );
+        match k {
+            "name" => cx.refuse(span, format!("`name` of the units: {UNIT_RULE}")),
+            _ => cx.note(
+                span,
+                format!("`{k}` of the units: no program reads it; remove it"),
+            ),
+        }
     }
 }
 

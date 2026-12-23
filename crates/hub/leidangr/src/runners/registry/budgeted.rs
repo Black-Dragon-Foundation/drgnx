@@ -30,6 +30,8 @@ pub(super) struct Budgeted {
     pub(super) serve_end: Arc<Mutex<Option<ServeEnd>>>,
     /// The words with which the runner refuses every open now (none: it takes them).
     pub(super) refuse: Arc<Mutex<Option<String>>>,
+    /// The next `probe` is slow: its answer comes with this many pings after it (none: at once).
+    pub(super) slow_probe: Arc<Mutex<Option<u32>>>,
 }
 
 /// A `serve` that takes its time to end: it says that its input ended, and ends once it is let go.
@@ -120,9 +122,10 @@ impl Transport for Budgeted {
                     annall::done(serve_tx.shutdown().await, "test sh");
                 }));
             } else {
+                let (end, slow) = (self.serve_end.clone(), self.slow_probe.clone());
                 drop(crate::clock::spawn(
                     "test:serve",
-                    fake_serve(serve_rx, serve_tx, self.serve_end.clone()),
+                    fake_serve(serve_rx, serve_tx, end, slow),
                 ));
             }
             let shell = r.remote.control.first().is_some_and(|c| c == "sh");
@@ -157,14 +160,42 @@ impl Transport for Budgeted {
 
 /// `serve` as the hub sees it, until the hub's end closes: `hello` answered `hello-ok`, the hub's `ping` a `pong`
 /// with the hub's own time (its clock), a
-/// `probe` with a host that passes the contract, an offer admitted, and a started attempt run to a pass.
+/// `probe` with a host that passes the contract, an offer admitted, and a started attempt run to a pass. While a SLOW
+/// probe's answer is owed it ends when no frame came for the link's `lost-s`, as the real one does.
 async fn fake_serve(
     rx: tokio::io::DuplexStream,
     mut tx: tokio::io::DuplexStream,
     end: Arc<Mutex<Option<ServeEnd>>>,
+    slow: Arc<Mutex<Option<u32>>>,
 ) {
     let mut rx = BufReader::new(Box::new(rx) as Reader);
-    while let Ok(Some(f)) = link::read_frame(&mut rx).await {
+    let mut owed: Option<u32> = None;
+    loop {
+        let read = link::read_frame(&mut rx);
+        let read = match owed {
+            Some(_) => {
+                let lost = forseti::sizing::Link::default().lost();
+                match crate::clock::timeout(lost, read).await {
+                    Ok(read) => read,
+                    Err(_) => break,
+                }
+            }
+            None => read.await,
+        };
+        let Ok(Some(mut f)) = read else { break };
+        // a slow probe is answered at the last ping that it waits for
+        if matches!(f, Frame::Probe)
+            && let Some(pings) = saman::lock(&slow).take()
+        {
+            owed = Some(pings);
+            continue;
+        }
+        if let (Frame::Ping { .. }, Some(left)) = (&f, owed) {
+            owed = (left > 1).then(|| left - 1);
+            if owed.is_none() {
+                f = Frame::Probe;
+            }
+        }
         let answers = match f {
             Frame::Hello { hub_id, .. } => vec![Frame::HelloOk {
                 version: PROTO_VERSION,

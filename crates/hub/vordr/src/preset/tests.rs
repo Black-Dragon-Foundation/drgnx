@@ -4,8 +4,8 @@ use crate::units::{Unit, lines};
 
 const D: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-/// The five fixture projects' packs (`test/fixtures/projects/NAME/.drgnx/jobs.toml`).
-const FIXTURE_PACKS: [(&str, &str); 5] = [
+/// The six fixture projects' packs (`test/fixtures/projects/NAME/.drgnx/jobs.toml`).
+const FIXTURE_PACKS: [(&str, &str); 6] = [
     (
         "rust",
         include_str!("../../../../../test/fixtures/projects/rust/.drgnx/jobs.toml"),
@@ -25,6 +25,10 @@ const FIXTURE_PACKS: [(&str, &str); 5] = [
     (
         "cmake",
         include_str!("../../../../../test/fixtures/projects/cmake/.drgnx/jobs.toml"),
+    ),
+    (
+        "zig",
+        include_str!("../../../../../test/fixtures/projects/zig/.drgnx/jobs.toml"),
     ),
 ];
 

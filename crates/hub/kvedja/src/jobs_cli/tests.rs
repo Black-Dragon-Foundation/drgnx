@@ -1432,6 +1432,20 @@ fn allow_warns_for_a_short_net_suffix_only() {
     assert_eq!(allow_warning("net", None, true), None);
 }
 
+/// [D] pure: `jobs allow PROJECT image any` says what it opens and how to end it; a digest, a removal and a read say nothing
+#[test]
+fn allow_warns_what_image_any_opens() {
+    let w = allow_warning("image", Some("any"), true).unwrap_or_default();
+    for word in ["every image", "pack", "--rm"] {
+        assert!(w.contains(word), "{word}: {w}");
+    }
+    assert_eq!(w.lines().count(), 1, "one warning: {w}");
+    let digest = format!("sha256:{}", "a".repeat(64));
+    assert_eq!(allow_warning("image", Some(&digest), true), None);
+    assert_eq!(allow_warning("image", Some("any"), false), None);
+    assert_eq!(allow_warning("image", None, true), None);
+}
+
 /// [D] pure (Task 23): the commands that register a project and allow what its jobs may pull or run, which the
 /// user must run by hand (the hub's methods `jobs/project-add`, `jobs/project-list` and `jobs/allow`)
 #[test]
@@ -1551,7 +1565,7 @@ fn pack_schema_prints_the_readers_schema_as_the_contract_file_takes_it() {
 fn pack_show_names_the_caches_a_stage_does_not_get_and_the_words_nobody_reads() {
     let text = format!(
         "{PACK}\n[[stage]]\nname = \"build\"\nrun = [\"cargo\", \"build\"]\nhost = true\npreset = \"cargo\"\n\
-         split = \"units\"\nunits = {{ command = [\"l\"], reader = \"lines\", name = \"x\" }}\n"
+         split = \"units\"\nunits = {{ command = [\"l\"], reader = \"lines\", nme = \"x\" }}\n"
     );
     let show = |text: &str| {
         pack_show(&leidangr::runners::jobpack::Found {
@@ -1568,12 +1582,12 @@ fn pack_show_names_the_caches_a_stage_does_not_get_and_the_words_nobody_reads() 
         "{out}"
     );
     assert!(
-        out.contains("note: .drgnx/jobs.toml:15: `name` of the units: no program reads it"),
+        out.contains("note: .drgnx/jobs.toml:15: `nme` of the units: no program reads it"),
         "{out}"
     );
     let quiet = text
         .replace("host = true\npreset", "host = true\ncaches = []\npreset")
-        .replace(", name = \"x\"", "");
+        .replace(", nme = \"x\"", "");
     let out = show(&quiet);
     assert!(
         !out.contains("not mounted") && !out.contains("note:"),

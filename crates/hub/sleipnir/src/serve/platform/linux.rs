@@ -1250,7 +1250,7 @@ fn image_here(
         Some(0) => Ok(()),
         Some(1) => Err(villa::Error::unavailable(format!(
             "the image {image} is not on the runner {runner}, and a job pulls none: run `podman pull {image}` there as \
-             the runner's user, or make the toolchain an image artifact whose Containerfile begins with `FROM {image}`"
+             the runner's user and start the job again, or make the toolchain an image artifact whose Containerfile begins with `FROM {image}`"
         ))),
         _ => Err(villa::Error::unavailable(format!(
             "podman does not say whether the image {image} is on the runner {runner}: {}",
@@ -1303,6 +1303,7 @@ mod tests {
                 image.as_str(),
                 "r1",
                 &format!("podman pull {image}"),
+                "start the job again",
                 "image artifact",
             ] {
                 assert!(e.contains(word), "{word}: {e}");
