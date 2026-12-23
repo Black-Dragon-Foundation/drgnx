@@ -74,7 +74,92 @@ fn a_cargo_stage_needs_no_sccache_until_it_names_it() {
     assert_eq!(c.size_env.as_deref(), Some("SCCACHE_CACHE_SIZE"));
 }
 
-// [D] pure: a stage with no network keeps the packages of its image: the preset's `packages` cache, which would be an empty
+/// What the placeholders of a preset may stand for on a runner: the caches and outputs of P, its fetch's folders and the
+/// artifact `a` that it uses.
+fn on_a_runner(p: &vordr::preset::Preset) -> sleipnir::artifact::expand::Ctx {
+    let named = |names: Vec<&String>, at: &str| {
+        names
+            .into_iter()
+            .map(|n| (n.clone(), format!("/{at}/{n}")))
+            .collect()
+    };
+    sleipnir::artifact::expand::Ctx {
+        src: "/src".into(),
+        out: Some("/out".into()),
+        prev: Some("/prev".into()),
+        outputs: named(p.outputs.iter().map(|o| &o.name).collect(), "o"),
+        arts: [("a".to_string(), "/art/a".to_string())].into(),
+        caches: named(p.caches.iter().map(|c| &c.name).collect(), "cache"),
+        jobs: 2,
+        ..Default::default()
+    }
+}
+
+// [D] pure: a runner expands the placeholders of every command and every variable that a built-in preset gives it: no text
+// of the command's own language (JavaScript's `${b}`) reads as a placeholder of ours. The listing of `npm`, `pnpm` and
+// `yarn` did, and no stage of theirs with `split = "units"` could start
+#[test]
+fn a_runner_expands_every_command_and_variable_of_every_preset() {
+    use sleipnir::artifact::expand::{expand, expand_env};
+    let mut bad = vec![];
+    for name in vordr::preset::builtin_names() {
+        let p = vordr::preset::builtin(name).unwrap();
+        let ctx = on_a_runner(&p);
+        // the pack reader writes `{art}` as `{art:NAME}`
+        let art = |s: &String| s.replace("{art}", "{art:a}");
+        let mut commands: Vec<(&str, Vec<String>)> = vec![];
+        let mut vars = p.env.clone();
+        vars.extend(p.caches.iter().flat_map(|c| c.env.clone()));
+        if let Some(u) = &p.units {
+            commands.push(("units", u.command.clone()));
+        }
+        if let Some(script) = &p.used_report {
+            commands.push(("used-report", vec![script.clone()]));
+        }
+        if let Some(k) = &p.unit_keys {
+            commands.push(("unit-keys executables", k.executables.clone()));
+            commands.push(("unit-keys lists", k.lists.iter().cloned().collect()));
+        }
+        if let Some(t) = &p.trace {
+            commands.push(("exec-units", t.exec_units.clone()));
+            commands.push(("compile-units", t.compile_units.clone()));
+            commands.push(("unit-edges", t.unit_edges.clone()));
+        }
+        if let Some(f) = &p.fetch {
+            commands.extend(f.steps.iter().map(|s| ("steps", s.clone())));
+            commands.extend(f.resolve_steps.iter().map(|s| ("resolve-steps", s.clone())));
+            let prepare = |s: &Vec<String>| ("prepare", s.iter().map(art).collect());
+            commands.extend(f.prepare.iter().map(prepare));
+            vars.extend(f.fetch_env.clone());
+            vars.extend(f.use_env.iter().map(|(k, v)| (k.clone(), art(v))));
+        }
+        for (what, argv) in &commands {
+            if let Err(e) = expand(argv, &ctx) {
+                bad.push(format!("{name} {what}: {}", e.message()));
+            }
+        }
+        if let Err(e) = expand_env(&vars, &ctx) {
+            bad.push(format!("{name} variables: {}", e.message()));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+// [D] pure: go gets its own template, with the braces of Go: with one pair fewer `go list` prints the template's text, the
+// same line for each package, and no package has a name
+#[test]
+fn a_runner_gives_go_list_its_template() {
+    let p = vordr::preset::builtin("go").unwrap();
+    let argv =
+        sleipnir::artifact::expand::expand(&p.units.clone().unwrap().command, &on_a_runner(&p))
+            .unwrap();
+    assert_eq!(
+        argv,
+        ["go", "list", "-f", "{{.ImportPath}} {{.Dir}}", "./..."]
+    );
+}
+
+// [D] pure: a stage with no network keeps the packages of its image:the preset's `packages` cache, which would be an empty
 // folder over them, is mounted only when the stage names it; Gradle's and Maven's then go to one job at a time
 #[test]
 fn a_packages_cache_is_mounted_only_by_name() {

@@ -6915,7 +6915,8 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
   `FrozenFiles::listing` is the `(path, blob id)` view of the same rows, for artifact globs. A stored listing of the old
   format (`[path, blob]` rows) decodes with no mode: no manifest is made from it. `JobSpec.derived.listing_digest` is the
   digest of the listing (`passkey::listing_digest`) that a traced stage's runner compares with its slot's.
-- **Traced stages** (`check::packjob::trace_spec`): a stage with `trace = true` (and no `timing` lane) gets
+- **Traced stages** (`check::packjob::trace_spec`; off until after v1: the pack reader refuses the stage,
+  `vordr::jobs`, `trace.rs`, and a runner refuses a job that an older hub queued): a stage with `trace = true` (and no `timing` lane) gets
   `JobSpec.derived.trace` (the facts it names and its preset's `[trace]` tables, `forseti::recorded::TraceSpec`) and
   `derived.listing_digest`. The stage's `run` words that name tree files are in every unit key (`unitcache::key_cfg`,
   `extra_files`). `StageId.recorded` (the facts the stage names; none: declared keys) is in `StageId::digest`, so a stage

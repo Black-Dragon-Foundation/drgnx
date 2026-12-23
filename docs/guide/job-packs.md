@@ -343,7 +343,21 @@ A stage reaches its output folders through its preset (the `cargo` preset sets `
 its line. If a runner still meets a placeholder that is not set for the job, the job ends `infra: pack`, which never
 counts against the runner.
 
+A command in a language with braces of its own (JavaScript, a shell, Go's templates) can hold text that reads as a
+placeholder: a lower-case word in braces, also after a `$` (`${name}`). Write each literal brace twice there: `${{name}}`
+gives the command `${name}`, and `{{{{.Dir}}}}` gives `{{.Dir}}`. `${HOME}` and `{1,2}` are no placeholders and stay as they
+are. A word that is no placeholder of drgnx, or one that may not stand there, is an error of `jobs pack lint` with its line. A
+runner could not start such a job, so a check that uses the stage (by its name, by `needs`, through a pipeline or the gate) is
+refused with the same words before anything runs. The same holds for an artifact, a toolchain, a cache or a preset of your own
+that such a stage uses. The other stages of the pack work as before.
+
 ## Recorded keys: `trace` and `facts` (format 2)
+
+**Off until after v1.** A stage or an artifact with `trace = true` is an error of `jobs pack lint`, "recorded keys are off
+until after v1: remove `trace = true`". A check that uses it is refused with the same words; the other stages of the pack
+work. `trace = false` and `facts` stay valid. Remove the line, and give the stage its declared keys if it needs any. An
+older branch whose pack still has the line is refused too: merge the newer pack into the branch, then check it again. This
+section says how recorded keys will work when they are on.
 
 A pack of format 2 (`jobs = 2`) may set two keys on a stage.
 

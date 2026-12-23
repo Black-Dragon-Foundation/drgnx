@@ -29,6 +29,7 @@ pub mod outputs;
 pub mod passkey;
 pub mod phase_row;
 pub mod place;
+pub mod placeholder;
 pub mod priority;
 pub mod recorded;
 pub mod rerun;

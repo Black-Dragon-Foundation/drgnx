@@ -165,6 +165,27 @@ fn a_listing_the_runner_could_not_run_is_infra() {
     .unwrap();
 }
 
+/// [D] A units command that the pack wrote wrong (a placeholder that is unknown) is the pack's fault: `infra: pack`, as for
+/// the job's own command, never a strike against the runner.
+#[test]
+fn a_listing_with_an_unknown_placeholder_is_the_packs_fault() {
+    saman::entry(|b| {
+        let e = started(b, true, list(), vec![], |c| {
+            c.units_refused = Some("the placeholder {b} is unknown".into());
+        });
+        assert_eq!(e.launched, 0);
+        let verdict = e.result.map(|r| r.verdict);
+        assert_eq!(
+            verdict,
+            Some(Verdict::Infra("pack".into())),
+            "{:?}",
+            e.frames
+        );
+        assert!(e.log.contains("{b} is unknown"), "{}", e.log);
+    })
+    .unwrap();
+}
+
 /// [D] The runner sets its own variables; a frame that brings one is refused by the name, before the launch.
 #[test]
 fn a_variable_in_the_start_frame_is_refused_by_name() {
@@ -264,6 +285,31 @@ fn a_frozen_job_with_output_keys_is_refused() {
         );
         assert!(
             e.log.contains("output keys are off until after v1"),
+            "{}",
+            e.log
+        );
+    })
+    .unwrap();
+}
+
+/// [D] A traced job that an older hub froze is refused with the reason: recorded keys are off until after v1. Its command
+/// does not run, so nothing is recorded.
+#[test]
+fn a_frozen_traced_job_is_refused() {
+    saman::entry(|b| {
+        let mut spec = super::super::tests_spec();
+        spec.derived.trace = Some(Default::default());
+        let e = started_as(b, (spec, Some("img")), true, None, vec![], |_| {});
+        assert_eq!(e.launched, 0);
+        let verdict = e.result.map(|r| r.verdict);
+        assert_eq!(
+            verdict,
+            Some(Verdict::Infra("pack".into())),
+            "{:?}",
+            e.frames
+        );
+        assert!(
+            e.log.contains("recorded keys are off until after v1"),
             "{}",
             e.log
         );
