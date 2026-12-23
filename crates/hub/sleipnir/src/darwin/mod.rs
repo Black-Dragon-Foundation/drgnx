@@ -20,4 +20,6 @@ pub mod probe;
 pub mod proxy;
 #[cfg(feature = "runner")]
 pub mod sandbox;
+#[cfg(feature = "runner")]
+pub mod stage;
 pub mod tools;

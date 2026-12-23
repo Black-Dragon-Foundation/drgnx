@@ -248,6 +248,18 @@ drgnx records a pass of a Mac stage only when all your Mac runners have the same
 when one has not answered a probe yet, or when one does not report its Command Line Tools version. The stage still runs,
 and the check says why no pass is recorded. `jobs green` does not find such a stage green.
 
+A Mac has no containers, mounts or overlays. drgnx refuses a Mac stage that names `git`, `inputs`, `uses` or
+`outputs-mode = "scratch"`. Each output folder is a link at its path in the job's source. The report is read from the
+path that the stage writes.
+
+A Mac does not do the things in this list. The job's log has one line for each one that the stage asks for:
+
+- a jobserver (the command keeps its own jobs flag);
+- `tmp-disk`, and a disk limit for the job;
+- `stall`, `silent` and CPU time limits (the time limit still stops the job);
+- progress, and a unit name read from the command;
+- a kept cache: each cache of the stage starts empty in each job.
+
 ## Presets
 
 A stage may name a `preset`: a toolchain's defaults as data. A preset gives its stages the environment (`env`), the

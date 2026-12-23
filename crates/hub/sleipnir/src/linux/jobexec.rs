@@ -1045,7 +1045,7 @@ fn guard_limits(spec: &JobExec) -> GuardLimits {
 }
 
 /// A line of job-exec's own at the end of the attempt's LOG.
-fn note_in_log(b: &saman::Blocking, log: &Path, line: &str) {
+pub(crate) fn note_in_log(b: &saman::Blocking, log: &Path, line: &str) {
     use std::io::Write;
     if let Ok(mut f) = eitri::open_append(b, std::path::Path::new(&log), None)
         && let Err(e) = writeln!(f, "sleipnir job-exec: {line}")

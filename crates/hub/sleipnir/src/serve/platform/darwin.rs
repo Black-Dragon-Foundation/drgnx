@@ -108,6 +108,8 @@ impl cleanup::Host for NoUnits<'_> {
 
 /// What an attempt's command runs under: its environment, its folder and its Seatbelt profile.
 struct Boxed {
+    /// What runs in the box: the stage's argv as this Mac runs it.
+    stage: crate::darwin::stage::Stage,
     env: Vec<(String, String)>,
     chdir: PathBuf,
     profile: PathBuf,
@@ -121,6 +123,7 @@ impl DarwinPlatform {
         b: &saman::Blocking,
         req: &LaunchReq,
         proxy_port: Option<u16>,
+        argv: &[String],
     ) -> villa::Result<Boxed> {
         let (dir, meta) = (req.dir.as_path(), &req.meta);
         let id = &meta.r.job;
@@ -129,13 +132,18 @@ impl DarwinPlatform {
             eitri::fs::create_dir_all(b, d)
                 .map_err(|e| villa::Error::unavailable(format!("{}: {e}", d.display())))?;
         }
-        let pooled = sandbox::link_pooled(
+        let stage = crate::darwin::stage::prepare(
             b,
-            dir,
-            &req.src,
-            &meta.spec.cwd,
-            &meta.spec.derived.outputs,
-            &req.pooled,
+            &crate::darwin::stage::Given {
+                dir,
+                src: &req.src,
+                cwd: &meta.spec.cwd,
+                derived: &meta.spec.derived,
+                disk_gib: meta.spec.disk_gib,
+                jobs: meta.grant.cores,
+                pooled: &req.pooled,
+            },
+            argv,
         )?;
         let marker = format!("{}/{id}/{}", self.hub_id, meta.r.attempt);
         let records = tools::records_for(b, &self.root, &meta.spec.features)?;
@@ -154,8 +162,14 @@ impl DarwinPlatform {
             bin: &bin,
             proxy_port,
         });
-        spec.write.extend(pooled.write);
-        spec.env.extend(pooled.env);
+        spec.write.extend(stage.write.iter().cloned());
+        // the stage's variables stand over the box's; the marker is the runner's
+        for (name, value) in &stage.env {
+            if name != crate::darwin::sandbox::MARKER {
+                spec.env.retain(|(n, _)| n != name);
+                spec.env.push((name.clone(), value.clone()));
+            }
+        }
         let env = spec.env.clone();
         let ctx = gleipnir::Context {
             home: stig::var_os(stig::HOME_VAR)
@@ -192,6 +206,7 @@ impl DarwinPlatform {
         eitri::replace_file(b, &sb, AsRef::<[u8]>::as_ref(&profile))
             .map_err(|e| villa::Error::unavailable(format!("job.sb: {e}")))?;
         Ok(Boxed {
+            stage,
             env,
             chdir: valid.spec().chdir.clone(),
             profile: sb,
@@ -329,16 +344,20 @@ impl Platform for DarwinPlatform {
         let parser =
             Parser::from_name(&req.parser).map_err(|e| villa::Error::unavailable(e.message()))?;
         let Boxed {
+            stage,
             env,
             chdir,
             profile: sb,
-        } = self.boxed(b, req, net.as_ref().map(|n| n.port))?;
+        } = self.boxed(b, req, net.as_ref().map(|n| n.port), &meta.spec.command)?;
+        for note in &stage.notes {
+            crate::linux::jobexec::note_in_log(b, &dir.join(LOG), &note.to_string());
+        }
         let mut argv = vec![
             jobexec::SANDBOX_EXEC.to_string(),
             "-f".into(),
             sb.display().to_string(),
         ];
-        argv.extend(meta.spec.command.iter().cloned());
+        argv.extend(stage.argv);
         JobExec {
             id: id.clone(),
             attempt: meta.r.attempt,
@@ -350,7 +369,7 @@ impl Platform for DarwinPlatform {
             log: dir.join(LOG),
             state_logs: vec![],
             overlay: None,
-            report: None,
+            report: stage.report,
             keyed: false,
             parser,
             expect: meta.spec.expect,
@@ -414,14 +433,14 @@ impl Platform for DarwinPlatform {
         argv: &[String],
     ) -> villa::Result<String> {
         // no proxy: the listing has no network
-        let boxed = self.boxed(b, req, None)?;
+        let boxed = self.boxed(b, req, None, argv)?;
         let out = sandbox::listing(
             b,
             Path::new(jobexec::SANDBOX_EXEC),
             &boxed.profile,
             &boxed.env,
             &boxed.chdir,
-            argv,
+            &boxed.stage.argv,
             std::time::Duration::from_secs(120),
         )?;
         super::super::listing::listed(out.status.code(), &out.stdout, &out.stderr)

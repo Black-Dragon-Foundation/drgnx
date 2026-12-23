@@ -304,6 +304,29 @@ fn in_runners_image(e: &Entry, artifact: bool, canon: &Canon) -> bool {
     !named && !none
 }
 
+/// A Mac gives a job no container, mount or git dir. A field of the stage that needs one, or whose absence could change
+/// what a pass means, refuses the stage; what else a Mac does not do is a line in the job's log
+/// (`sleipnir::darwin::stage`).
+fn refuse_on_mac(stage: &str, canon: &Canon, e: &Entry) -> villa::Result<()> {
+    let field = [
+        ("git", str_of(canon, "git").is_some()),
+        ("inputs", !e.inputs.is_empty()),
+        ("uses", !e.uses.is_empty()),
+        (
+            "outputs-mode",
+            e.outputs_mode == forseti::OutputsMode::Scratch,
+        ),
+    ]
+    .into_iter()
+    .find_map(|(field, named)| named.then_some(field));
+    match field {
+        Some(field) => Err(villa::Error::invalid(format!(
+            "the stage `{stage}` names `os = \"macos\"` and `{field}`: a Mac runner does not do this; remove one of the two"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// The toolchain NAME, resolved. With no name: the runners' own image when the entry runs in it (OWN), so its key names the
 /// image that runs it; none when that image is not set, or is named by a tag, which says nothing of what runs.
 fn toolchain_of(
@@ -710,6 +733,9 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     // a Mac stage runs on the Mac's own tools: no image of the runners', and its pass is keyed by those tools
     let mac = str_of(&canon, "os").as_deref() == Some("macos");
     let mac_id = cx.facts.mac.filter(|_| mac);
+    if mac {
+        refuse_on_mac(&w.stage, &canon, &e)?;
+    }
     let own = !mac && in_runners_image(&e, false, &canon);
     let tc = toolchain_of(b2, cx, e.toolchain.as_deref(), own)?;
     // it runs in an image that a tag names: which one ran is not known, so it records nothing and joins nothing
@@ -1729,6 +1755,42 @@ run = ["true"]
                 none.note
             );
             assert_eq!(none.job.os, forseti::Os::Macos);
+        })
+        .unwrap();
+    }
+
+    /// [D] pure: a field that a Mac cannot honour, and whose absence could change what a pass means, refuses the stage
+    /// with the field's name.
+    #[test]
+    fn a_mac_stage_with_a_field_a_mac_cannot_give_is_refused() {
+        saman::entry(|b| {
+            for (field, extra) in [
+                ("git", "git = \"ro\""),
+                ("inputs", "inputs = [\"src/**\"]"),
+                ("uses", "uses = [{ artifact = \"build\", use = \"ro\" }]"),
+                (
+                    "outputs-mode",
+                    "outputs-share = \"s\"\noutputs-mode = \"scratch\"",
+                ),
+            ] {
+                let stage = format!(
+                    "[[stage]]\nname = \"mac\"\nos = \"macos\"\nrun = [\"true\"]\nparser = \"exit\"\n{extra}\n"
+                );
+                let e = plan_over(
+                    b,
+                    &added(b, &stage),
+                    Role::Author,
+                    false,
+                    ("s", None, Some("mac-id:a")),
+                    &["mac"],
+                )
+                .err()
+                .unwrap_or_else(|| panic!("`{field}` was not refused"));
+                assert!(
+                    e.message().contains(&format!("`{field}`")) && e.message().contains("Mac"),
+                    "{field}: {e}"
+                );
+            }
         })
         .unwrap();
     }
