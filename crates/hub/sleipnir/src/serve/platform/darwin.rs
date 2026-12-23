@@ -400,13 +400,7 @@ impl Platform for DarwinPlatform {
             &[],
             std::time::Duration::from_secs(120),
         )?;
-        if !out.status.success() {
-            return Err(villa::Error::unavailable(format!(
-                "the units command exited {}",
-                out.status
-            )));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        super::super::listing::listed(out.status.code(), &out.stdout, &out.stderr)
     }
 
     fn active(&self, b: &saman::Blocking, unit: &str) -> bool {

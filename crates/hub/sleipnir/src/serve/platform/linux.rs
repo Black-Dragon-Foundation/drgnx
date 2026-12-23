@@ -1,7 +1,7 @@
 //! [`LinuxPlatform`]: transient systemd user units in job slices, containers under rootless podman, cgroups and PSI.
 
 use super::super::attempts::LOG;
-use super::super::{Config, NET_ALLOW, Pins, SLICE_ROOT};
+use super::super::{Config, Pins, SLICE_ROOT};
 use super::super::{cleanup, cleanup_host};
 use super::{LaunchReq, Platform};
 use crate::jobs::cachestats;

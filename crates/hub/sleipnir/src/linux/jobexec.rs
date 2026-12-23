@@ -662,6 +662,7 @@ pub fn setup_failed(b: &saman::Blocking, dir: &Path, why: &str) -> std::process:
         mem_peak_mib: 0,
         peak_with_cache_mib: 0,
         io_mib: 0,
+        written_mib: 0,
         mem_overshoot_mib: None,
         peaks: vec![],
         cache: None,

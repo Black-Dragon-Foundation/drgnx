@@ -1006,7 +1006,7 @@ uses = [{ artifact = "workflows-tools", use = "ro" }]
 # nextest left out and this file's `nextest` runs. `xtask` is the standards scan (`cargo xtask standards`): a tree with an
 # enforced finding is not green, as in the shell's gate.
 [gate]
-stages = ["fmt", "clippy", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "deny", "ship", "workflows", "xtask"]
+stages = ["fmt", "clippy", "clippy-macos", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "deny", "ship", "workflows", "xtask"]
 max-age = { deny = "24h" }
 
 # `conformance` is the three shards together (a word for `jobs check`; `conformance=GLOB` gives the glob to every shard, the
@@ -1015,4 +1015,4 @@ max-age = { deny = "24h" }
 [pipelines]
 quick = ["fmt", "clippy", "build"]
 conformance = ["conformance-1", "conformance-2", "conformance-3"]
-full = ["fmt", "clippy", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "doctest", "deny", "xtask", "bundle", "registry", "ship", "workflows"]
+full = ["fmt", "clippy", "clippy-macos", "build", "nextest", "conformance-1", "conformance-2", "conformance-3", "doctest", "deny", "xtask", "bundle", "registry", "ship", "workflows"]

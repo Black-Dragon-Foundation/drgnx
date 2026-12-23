@@ -8,7 +8,6 @@ use super::calls::AttemptKey;
 use super::disk_line::LayerEnd;
 use super::platform::{self, Platform};
 use super::{BASE, CheckedOut, Config, OUTPUTS_MAX, PATCH_MAX, PoolLent, SyncIn, note, now_s};
-use crate::jobs::result::ResultJson;
 use crate::jobs::result::{ResultJson, StepEnd};
 use crate::linux::jobexec;
 use crate::proto::{JobRef, Sha256};

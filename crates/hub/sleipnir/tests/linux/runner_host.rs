@@ -818,7 +818,7 @@ impl WriteRow<'_> {
     /// How the job starts under CAPS, as `serve` starts it.
     fn start(&self, caps: &Caps) -> villa::Result<(Vec<String>, Option<OwnStart>)> {
         use podman::{Feature, UseMount};
-        const TRY: &str = include_str!("data/write-read-only.sh");
+        const TRY: &str = include_str!("../data/write-read-only.sh");
         let req = ContainerReq {
             features: vec![Feature::NestedContainers],
             image: "base".into(),
