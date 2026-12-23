@@ -100,7 +100,9 @@ for b in $(printf '%s\n' $fleets | sort -u); do
   no_run -p ratatoskr --features fleet,test-hooks --test "$b"
 done
 if [ $need_fleet = 1 ]; then
-  cargo build --locked -j "$jobs" -p sleipnir --features test-hooks --bin sleipnir --bin drgnx-key
+  # every program of the runner's bundle but the relay sidecar: a `serve` that lacks one refuses the health check
+  cargo build --locked -j "$jobs" -p sleipnir --features test-hooks \
+    --bin sleipnir --bin drgnx-key --bin drgnx-njosn --bin drgnx-view
   cargo build --locked -j "$jobs" -p ratatoskr --features test-hooks --bin ratatoskr
 fi
 
@@ -135,7 +137,7 @@ if [ $need_fleet = 1 ] || [ $need_up = 1 ]; then
   else
     # the binaries that the rows start, into the runners' share: fleet.sh finds them beside a test binary, and only an old
     # layout of cargo's build folder has them there
-    for b in sleipnir drgnx-key; do
+    for b in sleipnir drgnx-key drgnx-njosn drgnx-view; do
       [ ! -x "$target/debug/$b" ] || $F put "$target/debug/$b"
     done
     for r in "$@"; do

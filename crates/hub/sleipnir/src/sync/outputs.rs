@@ -287,6 +287,19 @@ pub struct Pool {
     stack_probe: Option<u32>,
     /// The settle's settings (`jobs.sizing.merge`): the stack bound and the drain mark.
     merge: forseti::settle::Settings,
+    /// What the acts of a look left as it was ([`Left`]); the look takes it.
+    left: Left,
+}
+
+/// What the acts of one look ([`Pool::settle_writable`], [`Pool::settle_facts`]) left as it was, by the event that starts the
+/// next look for it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Left {
+    /// The lock files that a process holds: the end of that process.
+    pub held: Vec<PathBuf>,
+    /// The folder ids whose act met a file error, each with the words of what could not be done. No event says that a disk
+    /// works again.
+    pub failed: Vec<(String, String)>,
 }
 
 /// A test's seam in [`Pool`]: called with the new folder before its clone starts.
@@ -386,6 +399,7 @@ impl Pool {
             #[cfg(test)]
             stack_probe: Some(0),
             merge: forseti::settle::Settings::default(),
+            left: Left::default(),
         })
     }
 
@@ -682,8 +696,8 @@ impl Pool {
     }
 
     /// The walks owed by released folders (the folders in `Settling`), one after the other: each makes its files writable
-    /// by their owner and ends as free, its content as it was. A folder some job holds is left. Returns the folder ids and
-    /// the seconds each walk took (the phase row `outputs-writable`).
+    /// by their owner and ends as free, its content as it was. A folder some job holds is left, and its lock said
+    /// ([`Pool::take_left`]). Returns the folder ids and the seconds each walk took (the phase row `outputs-writable`).
     pub fn settle_writable(&mut self, b: &saman::Blocking) -> Vec<(String, f64)> {
         let Ok(mut reg) = Register::open(b, &self.root) else {
             return vec![];
@@ -705,23 +719,41 @@ impl Pool {
                 .join(POOL)
                 .join(id.strip_prefix(ID_PREFIX).unwrap_or(&id));
             // the folder's lock keeps a job off it while its files change
-            let Ok(hold) = eitri::open_lock(b, std::path::Path::new(&dir.join("hold")), 0o600)
-            else {
-                continue;
+            let lock = dir.join("hold");
+            let taken = eitri::open_lock(b, &lock, 0o600).and_then(|f| {
+                Ok(try_lock(b, &f, FlockOperation::NonBlockingLockExclusive)?.then_some(f))
+            });
+            let _hold = match taken {
+                Ok(Some(f)) => f,
+                Ok(None) => {
+                    // a `job-exec` that outlives its job by a moment: its end starts the look that walks the folder
+                    self.left.held.push(lock);
+                    continue;
+                }
+                Err(e) => {
+                    tracing::warn!(id, error = %e, "the output pool: a folder's walk could not start");
+                    let words = format!("its walk could not start: {e}");
+                    self.left.failed.push((id, words));
+                    continue;
+                }
             };
-            if !try_lock(b, &hold, FlockOperation::NonBlockingLockExclusive).unwrap_or(false) {
-                continue;
-            }
             let lap = stund::Lap::start();
             make_writable(b, &dir.join("data"));
             match reg.folder_event(b, &id, None, |_| Event::SettleEnd) {
                 Ok(()) => done.push((id, lap.secs())),
                 Err(e) => {
-                    tracing::warn!(id, error = %e, "the output pool: a folder's walk could not end")
+                    tracing::warn!(id, error = %e, "the output pool: a folder's walk could not end");
+                    let words = format!("its walk could not end: {e}");
+                    self.left.failed.push((id, words));
                 }
             }
         }
         done
+    }
+
+    /// What this look's acts left as it was since the last call.
+    pub fn take_left(&mut self) -> Left {
+        std::mem::take(&mut self.left)
     }
 
     /// [`Pool::release_with`] with no cost measured.

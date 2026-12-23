@@ -1329,11 +1329,17 @@ attempt ends.
   (`guard::set_aside`), whose files the guard's class removes after the look (`guard::empty_aside`; a runner start does it
   too). Then the runner sends `refuse`, after its `admit`, and owes one look of the settle. A look reads each folder
   that a refusal named, after its walks, and says `outputs-free` with the names of those that a job can use now or that are
-  gone: one time each, and also for a folder that came free before the refusal went. A folder that is free on record but still held by its last job's `job-exec` has a waiter
-  on its `hold` (`Serve::wait_output`), and the end of that process owes the look. A refusal with `OutputBusy` names no
+  gone: one time each, and also for a folder that came free before the refusal went. A folder that is free on record, or
+  owes its walk, but is still held by its last job's `job-exec` has one waiter on that lock file (`Serve::wait_output`), and
+  the end of that process owes the look. A look whose act on a folder met a file error (the folder's lock, the end of its
+  walk or of a layer that cannot be recorded) sets the runner's one deadline (`Serve::look_again`, 60 s, one-shot), because
+  no event says that a disk works again; the first look with no such error ends it, so an idle runner has no such timer. A
+  waiter whose thread cannot start sets the same deadline, because no event would come for its lock. The
+  `settle` frame then says `wait` with the reason `file-error` and the error's words for the folder, and `jobs why` shows
+  them to the user. A refusal with `OutputBusy` names no
   folder and ends at the next end of an attempt here; when one ended since the start call went (`Serve::ends`), or none is
-  left, that end may be past, and the runner says `outputs-free` with no name after the refusal. The wait ends on that event, with no timer. The hub's hold is the queue's, so a stop
-  ends the waiting job at once, another runner may take it, and a restart of `serve` loses no wait. A given-back attempt
+  left, that end may be past, and the runner says `outputs-free` with no name after the refusal. The wait ends on that
+  event, with no timer. The hub's hold is the queue's, so a stop ends the waiting job at once, another runner may take it, and a restart of `serve` loses no wait. A given-back attempt
   whose folder stayed (a file error) loses it at the job's next offer (`Ctx::given_back_gone`). Tests:
   `serve::platform_tests::give_back`, `a_job_waits_for_its_shares_folder_that_settles_and_the_settles_end_says_so`.
 - **The order of use** is the register's: each release gives the item the register's next use number (`used_seq`, one
@@ -1449,7 +1455,10 @@ attempt ends.
     of `live_layers`, which the restart uses too) closes as not good, and the folder's layers then merge or drop as above.
     A drop also makes the folder lendable, so the next look says `outputs-free` for it when a refusal named it. The settle is
     owed whenever an attempt leaves the live map (`Serve::forget`, the one way out of it) and whenever a job is given back;
-    a settle with nothing to end says nothing, so this never loops. Tests:
+    a settle with nothing to end says nothing, so this never loops. A layer whose lock a process holds and that no lease
+    here owns (the job's `job-exec` outlived the lease, or a restart did not take the attempt up) has one waiter on its lock
+    file (`Serve::wait_output`): the end of that process owes the look that closes the layer. Tests:
+    `a_layer_with_no_lease_here_ends_when_its_job_lets_go`,
     `a_dropped_leases_layer_closes_at_the_settle_and_the_waiting_merge_runs`,
     `a_layer_held_by_its_job_stays_open_and_closes_at_the_settle_after_the_job_ends`,
     `a_layer_just_opened_is_held_before_it_is_on_record`.
@@ -1957,7 +1966,7 @@ does not parse.
 | `ceiling` | runner → hub | `mib`: the machine's ceiling changed after the `hello-ok` (a new `machine` frame); the hub takes it as the runner's ceiling |
 | `outputs-free` | runner → hub | `folders`: the names of pool folders that refusals named and that a job can use now, or that are gone; the hub gives back the jobs whose `merge-waiting` names one of them. No name: the attempt's end that a job refused `output-busy` waits for came before the refusal, and the hub gives back the jobs refused so |
 | `demand` | hub → runner | `folders`: per pool folder that a held job's `merge-waiting` names, `{folder, priority, dependents, waiting}` (the highest effective priority of the jobs that wait for its merge, the most dependents of one of them, how many wait); the settle scheduler's demand, on change (protocol 21; an empty one only after one that was not) |
-| `settle` | runner → hub | `folders`: the settle scheduler's view, whole: per pool folder that is open or demanded, `{folder, action, reason, words}` (its last decision, `wait` with the budget's reason when none); sent on change and after each `hello-ok`; the hub replaces its copy with each frame and drops it with the link (protocol 21) |
+| `settle` | runner → hub | `folders`: the settle scheduler's view, whole: per pool folder that is open or demanded, `{folder, action, reason, words}` (its last decision, `wait` with the budget's reason when none; `wait` with `file-error` for a folder whose act met a file error in the last look); sent on change and after each `hello-ok`; the hub replaces its copy with each frame and drops it with the link (protocol 21) |
 | `disk` | runner → hub | `forseti::disk::DiskReport`: free and total bytes, what drgnx keeps, the owner's quota, btrfs's unallocated bytes, the use per kind, the items changed since the last report and the ids gone; after `hello-ok` (all items) and after every guard pass |
 | `pins` | hub → runner | `forseti::disk::Pins`: what is in use (active) and what queued jobs and the user keep (pinned); sent at every change (hello, a report, a commit, a job that enters the queue or ends); the runner keeps the last in `pins.json` and plans with it while no hub speaks to it |
 | `evict` / `evicted` | hub → runner / back | the user's `runner reclaim` order (the hub sends none after a report): its number, the item ids, why; each outcome (`Evicted`), with the order's number, or none for the runner's own pass |
@@ -2847,9 +2856,16 @@ and the proxy's `403` for a listed name that resolves link-local, the disk watch
 verdict, and `drgnx-key exec` in the argv with names only.
 
 `tests/fleet_sync.rs` holds sync's fleet rows (`#[ignore = "fleet"]`), run from the fleet's harness over real SSH
-(`fleet.sh test 'sync::'`, with the `sleipnir` binary in `/fleet/share`). `sync::a_dropped_bundle_resumes_not_restarts`
+(`fleet.sh test 'sync::'`, with `sleipnir`, `drgnx-key`, `drgnx-njosn` and `drgnx-view` in `/fleet/share`: a `serve` whose
+bundle lacks one refuses the health check, and its runner is never ready). A row's runner root is on the fake runner's
+storage volume when there is one, where an overlay mounts and the pool has layers. `sync::a_dropped_bundle_resumes_not_restarts`
 sends a 10 MiB bundle, cuts the link at 40 % once the runner has announced that offset, reconnects, and checks that the
-runner resumes there: at most 60 % plus 1 MiB is sent again, and the commit arrives in the mirror.
+runner resumes there: at most 60 % plus 1 MiB is sent again, and the commit arrives in the mirror. Its rows
+`pool_rows::waits::` [C] are the wait for a pool folder with a real `serve`, real jobs and real folders (the queue is in
+the row's process): three scratches that arrive while their build's folder merges or owes its walk wait in the hub and
+start from the build, by the event of the folder's lock alone; the same with a `serve` that dies between the refusals and
+`outputs-free`; and a scratch folder that is still held at its job's end goes with no restart. The first two print for each
+scratch the folder it started from, its wait, its refusals and the time from the lock's end to its start.
 
 ## Fetch artifacts and networked jobs
 

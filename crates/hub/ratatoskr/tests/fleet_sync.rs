@@ -44,13 +44,17 @@ fn ssh_config() -> String {
     format!("{}/.ssh/config", stig::var(stig::HOME_VAR).unwrap())
 }
 
-/// SCRIPT's stdout on RUNNER; panics when it fails.
+/// How long one command of a row on a runner may take: past it the row fails with the command's name.
+const COMMAND: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// SCRIPT's stdout on RUNNER; panics when it fails or takes longer than [`COMMAND`].
 fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
     let out = ratatoskr::proc::Command::new("ssh")
         .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
         .arg(script)
+        .deadline(COMMAND)
         .output(b)
-        .expect("ssh");
+        .unwrap_or_else(|e| panic!("{runner}: {script}: {e}"));
     assert!(
         out.status.success(),
         "{runner}: {script}: {}",
@@ -59,21 +63,34 @@ fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// A fresh runner root at ~/NAME on RUNNER: the shared `sleipnir` as bundle `test`, and the quiet machine.
+/// The programs of a runner's bundle: a `serve` whose bundle lacks one refuses the health check's canary, so its runner is
+/// never ready.
+const BUNDLE: [&str; 4] = ["sleipnir", "drgnx-key", "drgnx-njosn", "drgnx-view"];
+
+/// A fresh runner root NAME on RUNNER: the shared programs as bundle `test`, and the quiet machine. It is on the runner's
+/// storage volume when there is one, else in its home: an overlay's upper folder can't be on the fake runner's own overlay,
+/// and without an overlay the pool has no layers.
 fn root(b: &saman::Blocking, runner: &str, name: &str) -> String {
     let share =
         stig::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
-    assert!(
-        eitri::fs::present(b, PathBuf::from(&share).join("sleipnir")),
-        "fleet.sh test puts sleipnir in the share"
+    for p in BUNDLE {
+        assert!(
+            eitri::fs::present(b, PathBuf::from(&share).join(p)),
+            "fleet.sh test puts {p} in the share"
+        );
+    }
+    let base = sh(
+        b,
+        runner,
+        "test -w /fleet/storage && echo /fleet/storage || echo $HOME",
     );
-    let home = sh(b, runner, "echo $HOME");
-    let root = format!("{home}/{name}");
+    let root = format!("{base}/{name}");
+    let from = BUNDLE.map(|p| format!("/fleet/share/{p}")).join(" ");
     sh(
         b,
         runner,
         &format!(
-            "rm -rf {root} && mkdir -p {root}/bin/test && cp /fleet/share/sleipnir {root}/bin/test/sleipnir \
+            "rm -rf {root} && mkdir -p {root}/bin/test && cp {from} {root}/bin/test/ \
              && printf %s '{QUIET_MACHINE}' > {root}/test-machine.json"
         ),
     );
@@ -1071,6 +1088,480 @@ mod pool_rows {
             })
         })
         .unwrap()
+    }
+
+    /// The rows of a job that waits for a pool folder in the hub's queue. The queue is in the row's process; the runner is a
+    /// real `serve` with real jobs on real folders. The order is forced by two locks and no wait on time: a job parks on
+    /// a FIFO in its container, and the row holds a folder's `hold` as an ended job's `job-exec` does for a moment.
+    mod waits {
+        use super::*;
+        use sleipnir::proto::Frame;
+        use std::cell::RefCell;
+        use tokio::io::AsyncReadExt as _;
+
+        /// A job's end that the row chooses.
+        const PARK: &str = "mkfifo /tmp/gate; read x < /tmp/gate";
+
+        /// What the runner said so far.
+        #[derive(Default)]
+        struct Seen {
+            /// The folders that each `merge-waiting` refusal of a job named.
+            refused: BTreeMap<String, Vec<Vec<String>>>,
+            started: BTreeMap<String, stund::Instant>,
+            lost: u32,
+        }
+
+        /// A lock file held shared by a process on the runner; [`Held::let_go`] ends the process.
+        struct Held(ratatoskr::proc::Piped);
+
+        impl Held {
+            async fn take(b: &saman::Blocking, lock: &str) -> Held {
+                let mut child = Command::new("ssh")
+                    .args(["-F", &ssh_config(), "-o", "BatchMode=yes", "r1"])
+                    .arg(format!(
+                        "flock -s -w 10 '{lock}' sh -c 'echo held; cat > /dev/null'"
+                    ))
+                    .spawn_piped(b)
+                    .expect("ssh");
+                let mut said = [0; 5];
+                let out = child.stdout.as_mut().unwrap();
+                stund::timeout(COMMAND, out.read_exact(&mut said))
+                    .await
+                    .expect("the lock is taken in time")
+                    .expect("the lock is held");
+                assert_eq!(&said, b"held\n");
+                Held(child)
+            }
+
+            /// The process ends (its stdin closes) and the kernel lets the lock go: the moment before it.
+            fn let_go(&mut self) -> stund::Instant {
+                let at = stund::Instant::now();
+                drop(self.0.stdin.take());
+                at
+            }
+        }
+
+        /// The hub's queue and the runner r1.
+        struct Rig {
+            q: ratatoskr::runners::queue::TestQueue,
+            events: UnboundedReceiver<LinkEvent>,
+            outcomes: Vec<Outcome>,
+            seen: Seen,
+            /// The `ssh` that carries `serve`: it lives as long as the rig.
+            _serve: ratatoskr::proc::Piped,
+            project: Project,
+            root: String,
+            prefix: &'static str,
+            hub: &'static str,
+            img: String,
+            /// The answer of the last [`Rig::look`]: a wait that ends without what it waits for prints it.
+            looked: RefCell<String>,
+        }
+
+        impl Rig {
+            /// NAME: the row's own word. No layer stacks on another (`stack-max` 0), so a job whose source waits for its merge
+            /// waits too.
+            async fn new(
+                b: &saman::Blocking,
+                dir: &Path,
+                (prefix, hub): (&'static str, &'static str),
+            ) -> Rig {
+                let root = root(b, "r1", &format!("fl-{prefix}"));
+                let img = image(b, "r1");
+                let project = Project::new(b, dir, "r1");
+                let (q, events, serve) =
+                    queue_on(b, dir, &root, prefix, hub, &img, RunnerTrust::Mine);
+                q.read_sizing(Arc::new(|| serde_json::json!({"merge": {"stack-max": 0}})));
+                let mut rig = Rig {
+                    q,
+                    events,
+                    outcomes: vec![],
+                    seen: Seen::default(),
+                    _serve: serve,
+                    project,
+                    root,
+                    prefix,
+                    hub,
+                    img,
+                    looked: RefCell::default(),
+                };
+                rig.ready().await;
+                rig
+            }
+
+            /// Waits until r1 is in rotation. A health check that failed ends the row at once, in the check's words: the next
+            /// one comes later than the wait.
+            async fn ready(&mut self) {
+                use runstav::methods::runners::RunnerStatus;
+                self.until("r1 ready", |r| {
+                    let state = r.q.runner_on_owner("r1")?.state;
+                    if let RunnerStatus::Unproven { failed: Some(why) } = &state {
+                        panic!("r1's health check: {why}");
+                    }
+                    state.is_ready().then_some(())
+                })
+                .await;
+            }
+
+            /// SCRIPT's answer on r1, kept for the words of a wait that ends without what it waits for.
+            fn look(&self, b: &saman::Blocking, script: &str) -> String {
+                let said = sh(b, "r1", script);
+                *self.looked.borrow_mut() = format!("{script}: {said}");
+                said
+            }
+
+            /// Takes the link's events into the queue, notes them, and returns what CHECK makes of it, within [`WAIT`] of
+            /// elapsed time: a check can be a command on the runner, which takes longer than the wait's own step.
+            async fn until<T>(
+                &mut self,
+                what: &str,
+                mut check: impl FnMut(&Rig) -> Option<T>,
+            ) -> T {
+                let from = stund::Instant::now();
+                self.looked.get_mut().clear();
+                skuld::wait_until_async(what, WAIT, || {
+                    while let Ok(ev) = self.events.try_recv() {
+                        self.note(&ev);
+                        self.outcomes.extend(self.q.on_link(ev, now()));
+                    }
+                    self.outcomes.extend(self.q.tick(now()).outcomes);
+                    let got = check(self);
+                    if got.is_none() && from.elapsed().as_secs() >= WAIT {
+                        panic!(
+                            "{}: {what}: not within {WAIT} s; the last look: {}; refused: {:?}; started: {:?}; links lost: {}",
+                            self.prefix,
+                            self.looked.borrow(),
+                            self.seen.refused,
+                            self.seen.started.keys(),
+                            self.seen.lost
+                        );
+                    }
+                    std::future::ready(got)
+                })
+                .await
+            }
+
+            fn note(&mut self, ev: &LinkEvent) {
+                match ev {
+                    LinkEvent::Lost { .. } => self.seen.lost += 1,
+                    LinkEvent::Frame { frame, .. } => match frame {
+                        Frame::Refuse {
+                            r,
+                            reason: Some(forseti::WaitReason::MergeWaiting { folders, .. }),
+                            ..
+                        } => self
+                            .seen
+                            .refused
+                            .entry(r.job.clone())
+                            .or_default()
+                            .push(folders.clone()),
+                        Frame::Started { r, .. } => {
+                            let at = stund::Instant::now();
+                            self.seen.started.entry(r.job.clone()).or_insert(at);
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+
+            /// Submits job ID of STAGE with SCRIPT; stages share one output, and MODE says what this one keeps of it.
+            fn submit(
+                &self,
+                b: &saman::Blocking,
+                (id, stage): (&str, &str),
+                script: &str,
+                mode: forseti::OutputsMode,
+            ) {
+                let frozen = self.project.freeze(b, false);
+                let mut s = pooled(id, script, frozen, &self.img, "/src/a", Reuse::Always);
+                s.spec.name = stage.into();
+                s.spec.derived.outputs_share = "compiled".into();
+                s.spec.derived.outputs_mode = mode;
+                self.q.submit_on_owner(s, now());
+            }
+
+            /// Job ID's result, once its end came.
+            fn ended(&self, id: &str) -> Option<serde_json::Value> {
+                self.outcomes.iter().find_map(|o| match o {
+                    Outcome::Done { id: i, result, .. } if i == id => Some(result.clone()),
+                    _ => None,
+                })
+            }
+
+            /// The row fails: job ID ended with DONE, and its log says more.
+            fn fell(b: &saman::Blocking, id: &str, done: &serde_json::Value) -> ! {
+                let log = done["log"].as_str().unwrap_or("/dev/null");
+                let text = sh(b, "r1", &format!("tail -c 3000 {log} 2>&1"));
+                panic!("{id}: {done}\n{text}");
+            }
+
+            /// Job ID passed: its result.
+            async fn passed(&mut self, b: &saman::Blocking, id: &str) -> serde_json::Value {
+                let done = self.until(&format!("{id}'s result"), |r| r.ended(id)).await;
+                if done["verdict"] != "Pass" {
+                    Self::fell(b, id, &done);
+                }
+                done
+            }
+
+            /// The container of job ID's first attempt, as the runner names it: its prefix and the attempt's run id.
+            fn container(&self, id: &str) -> String {
+                format!("{}-{id}_1", self.prefix)
+            }
+
+            /// Waits until job ID is at its FIFO. A job that ended before it fails the row at once.
+            async fn parked(&mut self, b: &saman::Blocking, id: &str) {
+                self.until(&format!("{id} started"), |r| {
+                    r.seen.started.get(id).copied()
+                })
+                .await;
+                let at = format!(
+                    "podman exec {} test -p /tmp/gate 2>&1 && echo yes || echo \"no: $?\"",
+                    self.container(id)
+                );
+                self.until(&format!("{id} at its gate"), |r| {
+                    if let Some(done) = r.ended(id) {
+                        Self::fell(b, id, &done);
+                    }
+                    (r.look(b, &at) == "yes").then_some(())
+                })
+                .await;
+            }
+
+            fn go(&self, b: &saman::Blocking, id: &str) {
+                let c = self.container(id);
+                sh(
+                    b,
+                    "r1",
+                    &format!("podman exec {c} sh -c 'echo go > /tmp/gate'"),
+                );
+            }
+
+            /// The one pool folder, as a path below the pool.
+            fn folder(&self, b: &saman::Blocking) -> String {
+                let all = sh(
+                    b,
+                    "r1",
+                    &format!(
+                        "cd {}/pool && find . -name layers -prune -o -path '*/target/o*/hold' -print",
+                        self.root
+                    ),
+                );
+                let one = all
+                    .strip_prefix("./")
+                    .and_then(|p| p.strip_suffix("/hold"))
+                    .unwrap_or_default();
+                assert!(!one.is_empty() && !one.contains('\n'), "one folder: {all}");
+                one.to_string()
+            }
+
+            /// The pid of `serve`.
+            fn pid(&self, b: &saman::Blocking) -> String {
+                let at = format!("pgrep -f '^{}/bin/test/sleipnir [s]erve'", self.root);
+                sh(b, "r1", &at)
+            }
+
+            /// Waits until a look of `serve` met the lock that the row holds: a thread of it waits for a lock.
+            async fn met_the_lock(&mut self, b: &saman::Blocking) {
+                let pid = self.pid(b);
+                let at =
+                    // `grep` ends with 1 when it counts none, and with 2 on an error
+                    format!("grep -Ec -- '-> FLOCK +ADVISORY +WRITE +{pid} ' /proc/locks || test $? = 1");
+                self.until("serve waits for the lock", |r| {
+                    (r.look(b, &at) != "0").then_some(())
+                })
+                .await;
+            }
+
+            /// Waits until each of IDS was refused at least N times for FOLDER, and none started.
+            async fn refused(&mut self, ids: &[&str], n: usize, folder: &str) {
+                let id = format!("output:{folder}");
+                self.until(&format!("{ids:?} refused {n} time(s)"), |r| {
+                    ids.iter()
+                        .all(|j| r.seen.refused.get(*j).is_some_and(|x| x.len() >= n))
+                        .then_some(())
+                })
+                .await;
+                for j in ids {
+                    let named = self.seen.refused.get(*j).unwrap();
+                    assert!(named.iter().all(|f| *f == [id.clone()]), "{j}: {named:?}");
+                    assert!(!self.seen.started.contains_key(*j), "{j} started");
+                }
+            }
+
+            /// A build of the first tree makes the folder, then a build of the second tree ends in a layer over it while the
+            /// row holds the folder's lock: the folder merges and then owes a walk that cannot run. Three scratches of the
+            /// second tree arrive after the merge's end, the first alone (before that end a scratch stacks on the closed layer
+            /// and starts at once). Each is refused and waits.
+            async fn three_wait(&mut self, b: &saman::Blocking) -> (String, Held) {
+                let keep = forseti::OutputsMode::Keep;
+                self.project.commit(b, "u1", "one\n");
+                self.submit(b, ("xa", "build"), "echo one > $OUT/made", keep);
+                self.passed(b, "xa").await;
+                self.project.commit(b, "u1", "two\n");
+                let second =
+                    format!("[ \"$(cat $OUT/made)\" = one ]; echo two > $OUT/made; {PARK}");
+                self.submit(b, ("xb", "build"), &second, keep);
+                self.parked(b, "xb").await;
+                let folder = self.folder(b);
+                let dir = format!("{}/pool/{folder}", self.root);
+                let held = Held::take(b, &format!("{dir}/hold")).await;
+                self.go(b, "xb");
+                self.passed(b, "xb").await;
+                // the merge's end renames each layer folder `lN` to `gone-…`; the folder `layers` stays
+                let layers = format!("find '{dir}/layers' -maxdepth 1 -name 'l[0-9]*' | wc -l");
+                assert_eq!(
+                    self.look(b, &format!("test -d '{dir}/layers' && echo yes || echo no")),
+                    "yes"
+                );
+                self.until("the merge's end", |r| {
+                    (r.look(b, &layers) == "0").then_some(())
+                })
+                .await;
+                self.scratch(b, "xw1");
+                self.refused(&["xw1"], 1, &folder).await;
+                self.scratch(b, "xw2");
+                self.scratch(b, "xw3");
+                self.refused(&["xw1", "xw2", "xw3"], 1, &folder).await;
+                self.met_the_lock(b).await;
+                (folder, held)
+            }
+
+            /// Scratch ID: it passes only on the second build's files.
+            fn scratch(&self, b: &saman::Blocking, id: &str) {
+                let script = "[ \"$(cat $OUT/made)\" = two ]";
+                self.submit(b, (id, "suite"), script, forseti::OutputsMode::Scratch);
+            }
+
+            /// The three scratches started from FOLDER after LET_GO, and passed. One line for each says what it started from,
+            /// how long it waited, how many refusals it met, and the time from the lock's end to its `started` frame.
+            async fn three_passed(
+                &mut self,
+                b: &saman::Blocking,
+                folder: &str,
+                let_go: stund::Instant,
+            ) {
+                let name = folder.rsplit('/').next().unwrap().to_string();
+                for id in ["xw1", "xw2", "xw3"] {
+                    let done = self.passed(b, id).await;
+                    let lend = &done["lend"];
+                    let f = &lend["folders"][0];
+                    let from = ["layered_over", "seeded_from"]
+                        .iter()
+                        .find_map(|k| f[*k].as_str());
+                    assert_eq!(
+                        (from, &f["warm"]),
+                        (Some(name.as_str()), &serde_json::json!(true)),
+                        "{id}: {lend}"
+                    );
+                    let started = self.seen.started[id];
+                    annall::eline!(
+                        "{}: {id}: from {name}, waited {} s, {} refusal(s), started {} ms after the lock's end",
+                        self.prefix,
+                        lend["waited_s"],
+                        self.seen.refused[id].len(),
+                        started.saturating_duration_since(let_go).as_millis()
+                    );
+                }
+            }
+        }
+
+        /// [C] Three scratches arrive while the folder of their build merges or owes its walk. None starts empty: each waits
+        /// in the hub, and the end of the process that holds the folder is the one event that starts them, from the build.
+        #[test]
+        #[ignore = "fleet"]
+        fn fleet_three_scratches_wait_for_the_build_and_start_from_it() {
+            saman::entry(|b| {
+                saman::block_on_current(async move {
+                    let dir = tempfile::tempdir().unwrap();
+                    let mut r = Rig::new(b, dir.path(), ("flw1", "hubw1")).await;
+                    let (folder, mut held) = r.three_wait(b).await;
+                    let let_go = held.let_go();
+                    r.three_passed(b, &folder, let_go).await;
+                    assert_eq!(r.seen.lost, 0, "one link");
+                })
+            })
+            .unwrap()
+        }
+
+        /// [C] The runner dies between the refusals and `outputs-free`, and the folder is still held when the new one starts.
+        /// The scratches are offered again, wait again, and start from the build when the lock goes: none hangs.
+        #[test]
+        #[ignore = "fleet"]
+        fn fleet_a_restart_between_the_refusal_and_the_free_word_loses_no_job() {
+            saman::entry(|b| {
+                saman::block_on_current(async move {
+                    let dir = tempfile::tempdir().unwrap();
+                    let mut r = Rig::new(b, dir.path(), ("flw2", "hubw2")).await;
+                    let (folder, mut held) = r.three_wait(b).await;
+                    let before = r.pid(b);
+                    let kill = format!("pkill -KILL -f '^{}/bin/test/sleipnir [s]erve'", r.root);
+                    sh(b, "r1", &kill);
+                    r.until("the link's loss", |r| (r.seen.lost > 0).then_some(()))
+                        .await;
+                    let told: Vec<usize> = ["xw1", "xw2", "xw3"]
+                        .iter()
+                        .map(|j| r.seen.refused[*j].len())
+                        .collect();
+                    let (channels, serve) = serve(b, "r1", &r.root, r.prefix, r.hub);
+                    r._serve = serve;
+                    let session = Session::start(
+                        "r1",
+                        Default::default(),
+                        channels,
+                        r.q.route(),
+                        r.q.link_events(),
+                    );
+                    assert!(r.q.set_session_on_owner("r1", session));
+                    r.ready().await;
+                    for (j, n) in ["xw1", "xw2", "xw3"].iter().zip(told) {
+                        r.refused(&[*j], n + 1, &folder).await;
+                    }
+                    r.met_the_lock(b).await;
+                    assert_ne!(r.pid(b), before, "a new serve");
+                    let let_go = held.let_go();
+                    r.three_passed(b, &folder, let_go).await;
+                })
+            })
+            .unwrap()
+        }
+
+        /// [C] A scratch folder that a process still holds at its job's end goes when that process ends, with no restart of
+        /// `serve`. The row's own `flock` stands for the job's `job-exec`, whose last moment no row can stretch; it is the same
+        /// lock on the same file, taken while the job runs.
+        #[test]
+        #[ignore = "fleet"]
+        fn fleet_a_held_scratch_folder_goes_without_a_restart() {
+            saman::entry(|b| {
+                saman::block_on_current(async move {
+                    let dir = tempfile::tempdir().unwrap();
+                    let mut r = Rig::new(b, dir.path(), ("flw3", "hubw3")).await;
+                    let script = format!("echo x > $OUT/made; {PARK}");
+                    r.submit(b, ("xs", "suite"), &script, forseti::OutputsMode::Scratch);
+                    r.parked(b, "xs").await;
+                    let (folder, pid) = (r.folder(b), r.pid(b));
+                    let path = format!("{}/pool/{folder}", r.root);
+                    let mut held = Held::take(b, &format!("{path}/hold")).await;
+                    r.go(b, "xs");
+                    r.passed(b, "xs").await;
+                    r.met_the_lock(b).await;
+                    let there = format!("test -d '{path}' && echo yes || echo no");
+                    assert_eq!(sh(b, "r1", &there), "yes", "a held folder stays");
+                    let let_go = held.let_go();
+                    r.until("the scratch folder goes", |r| {
+                        (r.look(b, &there) == "no").then_some(())
+                    })
+                    .await;
+                    assert_eq!(r.pid(b), pid, "the same serve");
+                    annall::eline!(
+                        "flw3: the scratch folder went at most {} ms after the lock's end",
+                        let_go.elapsed().as_millis()
+                    );
+                })
+            })
+            .unwrap()
+        }
     }
 }
 
