@@ -538,12 +538,14 @@ impl Queue {
         };
         for (machine, jobs) in &mut by_machine {
             jobs.sort();
-            for (i, (id, mib, until)) in jobs.iter().enumerate() {
+            let ids: Vec<&str> = jobs.iter().map(|(id, _, _)| id.as_str()).collect();
+            let slots = super::graph::slots(&st.graph, machine, &ids);
+            for ((id, mib, until), slot) in jobs.iter().zip(slots) {
                 f.running.push(Running {
                     job: id.clone(),
                     stage: stage_of(id),
                     runner: machine.clone(),
-                    slot: i as u32 + 1,
+                    slot,
                     reserve_mib: *mib,
                     until: *until,
                 });

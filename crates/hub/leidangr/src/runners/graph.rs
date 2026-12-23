@@ -102,7 +102,7 @@ pub struct Running {
     pub job: String,
     pub stage: Option<String>,
     pub runner: String,
-    /// The slot it runs in, from 1 on its runner.
+    /// The slot it runs in, from 1 on its runner ([`slots`]).
     pub slot: u32,
     pub reserve_mib: u64,
     /// When its reservation is expected to end (epoch seconds), from its history.
@@ -198,6 +198,28 @@ impl Graph {
             .collect();
         Graph { nodes, edges }
     }
+}
+
+/// The slot of each of JOBS, the jobs that run on RUNNER now, in their order. A job keeps the slot that LAST, the graph of
+/// the look before, has it in for as long as it runs there; a new job takes the lowest slot that is free. So a job that
+/// comes or goes changes no edge of another one.
+pub fn slots(last: &Graph, runner: &str, jobs: &[&str]) -> Vec<u32> {
+    let here = format!("{}/", node(Kind::Slot, runner));
+    let was: BTreeMap<&str, u32> = last
+        .edges
+        .iter()
+        .filter(|e| e.rel == Rel::RunsIn)
+        .filter_map(|e| Some((e.from.as_str(), e.to.strip_prefix(&here)?.parse().ok()?)))
+        .collect();
+    let kept: Vec<Option<u32>> = jobs
+        .iter()
+        .map(|j| was.get(node(Kind::Job, j).as_str()).copied())
+        .collect();
+    let taken: BTreeSet<u32> = kept.iter().flatten().copied().collect();
+    let mut free = (1..).filter(|n| !taken.contains(n));
+    kept.into_iter()
+        .filter_map(|k| k.or_else(|| free.next()))
+        .collect()
 }
 
 /// The graph of FACTS: a running job `runs_in` its slot (which is on its runner) and `holds` its reservation; a
@@ -692,6 +714,34 @@ mod tests {
             g.out("slot:desk/1")
                 .any(|e| e.rel == Rel::StoredOn && e.to == "runner:desk")
         );
+    }
+
+    /// [D] pure: a job keeps its slot while other jobs come and go, also over a restart (the graph comes back from its
+    /// events); a new job takes the lowest free slot, and a slot on another runner says nothing
+    #[test]
+    fn a_running_job_keeps_its_slot() {
+        let on = |jobs: &[(&str, &str, u32)]| {
+            build(&Facts {
+                running: jobs
+                    .iter()
+                    .map(|(j, r, s)| running(j, r, *s, 1000, 9))
+                    .collect(),
+                ..Default::default()
+            })
+        };
+        let last = on(&[("b", "desk", 1), ("c", "desk", 2), ("d", "desk", 3)]);
+        // b ended; e and f are new
+        assert_eq!(slots(&last, "desk", &["c", "d"]), [2, 3]);
+        assert_eq!(slots(&last, "desk", &["c", "d", "e", "f"]), [2, 3, 1, 4]);
+        // a job of a name that sorts first moves no other job
+        assert_eq!(slots(&last, "desk", &["a", "b", "c", "d"]), [4, 1, 2, 3]);
+        assert_eq!(slots(&Graph::default(), "desk", &["x", "y"]), [1, 2]);
+        // after a restart the graph is what its events leave
+        let back = at(&diff(&Graph::default(), &last, 5), u64::MAX);
+        assert_eq!(slots(&back, "desk", &["c", "d"]), [2, 3]);
+        // c moved here from another runner, whose name begins as this one's
+        let other = on(&[("c", "desk/2", 7), ("d", "desk", 1)]);
+        assert_eq!(slots(&other, "desk", &["c", "d"]), [2, 1]);
     }
 
     /// [D] pure

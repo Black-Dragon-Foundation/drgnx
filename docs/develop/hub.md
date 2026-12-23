@@ -5309,7 +5309,9 @@ and `Queue::graph_tick` (after every `tick`) turns each appearing or vanishing e
 the live edge set only, so its memory is the graph's, not the table's: `Kept::graph` is the graph the events leave (the
 baseline after a restart), and `Queue::graph_at(Some(t))` replays on the store thread, which every write waits for, so
 more than `REPLAY_MAX_ROWS` rows up to `t` is refused. `Prune` drops events older than 14 days, step by step, and moves the edges true at the cut to one second before it, so a replay
-stays right. `why` follows `waits_for` edges (through the job that holds a reservation or lease) to the root; `uses`
+stays right. A slot's number stays with its job while the job runs on that runner: `graph::slots` reads it from the last graph
+(so also after a restart), and a new job takes the lowest free number. A job that comes or goes so writes its own edges only.
+`why` follows `waits_for` edges (through the job that holds a reservation or lease) to the root; `uses`
 lists holders. Wire: `runners/graph`, `runners/why`, `runners/uses`. Gaps: the lease and cache nodes appear only as far as
 the queue knows them (a lease from a wait's text), and `evicts` edges are not filled yet.
 
