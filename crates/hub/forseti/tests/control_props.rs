@@ -400,6 +400,10 @@ impl World {
                         .iter()
                         .zip(l)
                         .map(|(s, i)| (*s, LEVELS[usize::from(*i)]))
+                        // a machine with no pressure file says critical of itself
+                        .chain(
+                            (!self.psi && seed & 0x80 != 0).then_some((Signal::MemCritical, 20.0)),
+                        )
                         .collect(),
                     per_job_mem_some: self
                         .running
@@ -679,8 +683,10 @@ fn check(
             });
             let in_cd = f.running.iter().any(|r| r.cool_until_ms > f.now_ms);
             let after_freeze = matches!(c.state, State::Freeze { .. });
+            let critical = f.pressure.pct.contains_key(&Signal::MemCritical);
             prop_assert!(
-                past || (stage_over(&tg.freeze, f, false) && (!f.swap || in_cd || after_freeze)),
+                past || critical
+                    || (stage_over(&tg.freeze, f, false) && (!f.swap || in_cd || after_freeze)),
                 "invariant 4: the one-job kill needs a stalled user session and no freeze to use"
             );
         }
@@ -902,7 +908,7 @@ fn check(
             let delayed = matches!(c.state, State::Slow { windows, .. } if windows + 1 >= 4)
                 && others_over(tg, f);
             prop_assert!(
-                direct || delayed,
+                direct || delayed || f.pressure.pct.contains_key(&Signal::MemCritical),
                 "invariant 11: a shed or freeze needs a shed target, or the others after four slow windows"
             );
         }

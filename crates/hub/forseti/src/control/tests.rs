@@ -1156,6 +1156,113 @@ fn without_pressure_files_the_controller_never_sheds() {
     assert_eq!(pulls(&a), 1);
 }
 
+/// A Mac's facts at critical memory: no pressure file, the machine's level as the shell gives it.
+fn critical(role: MachineRole, mode: Mode) -> Facts {
+    let mut f = facts(role, mode);
+    f.psi = false;
+    f.running = vec![
+        job("a", Priority::P3, 800, 800, 900, 100.0),
+        job("b", Priority::P5, 800, 800, 900, 50.0),
+        job("c", Priority::P5, 800, 800, 900, 10.0),
+    ];
+    press(&mut f, Signal::MemSomeSystem, 20.0);
+    press(&mut f, Signal::MemCritical, 20.0);
+    f
+}
+
+fn ends_a_job(a: &[Action]) -> Vec<&Action> {
+    a.iter()
+        .filter(|x| {
+            matches!(
+                x,
+                Action::Shed { .. } | Action::KillPresent { .. } | Action::Freeze { .. }
+            )
+        })
+        .collect()
+}
+
+/// [D] (a Mac at critical memory, c60) A Mac can neither slow nor freeze a job, and has no pressure file: at critical the
+/// lowest priority, youngest job is shed (away, dedicated) or killed by the one-job rule (present, with swap or not).
+#[test]
+fn critical_memory_ends_one_job_with_no_pressure_file() {
+    for (role, mode) in [
+        (MachineRole::Shared, Mode::Away),
+        (MachineRole::Dedicated, Mode::Away),
+    ] {
+        let f = critical(role, mode);
+        let (n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+        assert_eq!(ends_a_job(&a), [&Action::Shed { job: id("c") }], "{a:?}");
+        assert!(matches!(n.state, State::Shed { .. }), "{:?}", n.state);
+    }
+    for swap in [false, true] {
+        let mut f = critical(MachineRole::Shared, Mode::Present);
+        f.swap = swap;
+        let (n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+        assert_eq!(
+            ends_a_job(&a),
+            [&Action::KillPresent { job: id("c") }],
+            "swap {swap}: {a:?}"
+        );
+        assert!(matches!(n.state, State::Shed { .. }), "{:?}", n.state);
+    }
+}
+
+/// [D] A warning ends no job; one job ends for each window, and a protected job none at all.
+#[test]
+fn critical_memory_ends_one_job_each_window_and_no_protected_one() {
+    let mut warned = critical(MachineRole::Shared, Mode::Away);
+    warned.pressure = Pressure::default();
+    press(&mut warned, Signal::MemSomeSystem, 3.0);
+    let (_, a) = run(&ctl_in(&warned, State::Fill), &warned, Event::Window);
+    assert!(ends_a_job(&a).is_empty(), "{a:?}");
+
+    let mut f = critical(MachineRole::Shared, Mode::Away);
+    let (n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert_eq!(ends_a_job(&a), [&Action::Shed { job: id("c") }]);
+    f.running.retain(|r| r.job != id("c"));
+    // an event that closes no window ends nothing
+    let (n, a) = run(&n, &f, Event::Killed(id("c")));
+    assert!(ends_a_job(&a).is_empty(), "{a:?}");
+    // the window after a kill says nothing of its effect yet
+    f.now_ms += WINDOW_MS;
+    let (n, a) = run(&n, &f, Event::Window);
+    assert!(ends_a_job(&a).is_empty(), "{a:?}");
+    // still critical one window later: the next job
+    f.now_ms += WINDOW_MS;
+    let (_, a) = run(&n, &f, Event::Window);
+    assert_eq!(ends_a_job(&a), [&Action::Shed { job: id("b") }], "{a:?}");
+
+    for mode in [Mode::Away, Mode::Present] {
+        let mut only = critical(MachineRole::Shared, mode);
+        only.running.truncate(1);
+        only.running[0].est.protected = true;
+        let (_, a) = run(&ctl_in(&only, State::Fill), &only, Event::Window);
+        assert!(ends_a_job(&a).is_empty(), "{mode:?}: {a:?}");
+    }
+}
+
+/// [D] The system needs time to take a stopped job's memory back and to say its new level: while the job that was ended
+/// for critical memory still runs (10 s here), no other is, however many windows pass; then one window after it is gone.
+#[test]
+fn critical_memory_waits_for_the_ended_job_to_be_gone() {
+    let mut f = critical(MachineRole::Shared, Mode::Away);
+    let (mut n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert_eq!(ends_a_job(&a), [&Action::Shed { job: id("c") }]);
+    for _ in 0..5 {
+        f.now_ms += WINDOW_MS;
+        let (next, a) = run(&n, &f, Event::Window);
+        assert!(ends_a_job(&a).is_empty(), "{a:?}");
+        n = next;
+    }
+    f.running.retain(|r| r.job != id("c"));
+    f.now_ms += WINDOW_MS;
+    let (n, a) = run(&n, &f, Event::Window);
+    assert!(ends_a_job(&a).is_empty(), "{a:?}");
+    f.now_ms += WINDOW_MS;
+    let (_, a) = run(&n, &f, Event::Window);
+    assert_eq!(ends_a_job(&a), [&Action::Shed { job: id("b") }], "{a:?}");
+}
+
 #[test]
 fn a_dedicated_machine_is_always_away() {
     let mut f = facts(MachineRole::Dedicated, Mode::Present);

@@ -97,6 +97,9 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::Pressure { what, value, limit } => {
             format!("{what} pressure is {value:.0} % (the limit is {limit:.0} %)")
         }
+        WaitReason::Over { what, .. } if *what == forseti::control::CRITICAL_MEMORY => {
+            "the machine's memory pressure is critical".into()
+        }
         WaitReason::Over {
             what,
             value,

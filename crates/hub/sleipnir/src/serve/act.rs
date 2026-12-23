@@ -59,6 +59,7 @@ impl FreezeWhy {
     /// The signal and its value, in words, for a log line: `memory pressure 12 %`.
     fn words(self) -> String {
         match self.signal {
+            Some(Signal::MemCritical) => "the machine's memory pressure is critical".to_string(),
             Some(s) => format!("{} pressure {} %", s.pressure_name(), self.pct),
             None => "no pressure named".to_string(),
         }

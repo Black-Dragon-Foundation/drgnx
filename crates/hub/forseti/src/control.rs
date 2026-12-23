@@ -16,7 +16,7 @@ mod targets;
 #[cfg(test)]
 mod tests;
 
-pub use targets::{Pressure, Signal, StageTargets, Targets};
+pub use targets::{CRITICAL_MEMORY, Pressure, Signal, StageTargets, Targets};
 
 /// The pressure window, ms: every trigger window and every settle deadline is this long.
 pub const WINDOW_MS: u64 = 2000;
