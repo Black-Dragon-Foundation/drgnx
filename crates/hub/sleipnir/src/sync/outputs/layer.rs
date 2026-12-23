@@ -1189,6 +1189,8 @@ impl Pool {
         // the entries of a good upper, the unit of its merge's cost (the settle scheduler's order): a walk of this lease's
         // own upper, before the lock, as the evidence's read
         let entries = if wrote {
+            // the next job may stack on this layer before its merge, and the walk that the merged folder is owed is later
+            make_writable(b, &layer.upper);
             count_entries(b, &layer.upper)
         } else {
             0
