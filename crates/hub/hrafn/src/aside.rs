@@ -26,6 +26,12 @@ pub enum Body {
     Gone,
 }
 
+/// The texts of a session's overlay: each path with what it holds.
+pub type Overlaid = Vec<(String, Body)>;
+
+/// The texts that the editor holds and has not saved: each path with its text.
+pub type Unsaved = Vec<(String, Arc<[u8]>)>;
+
 /// One path whose text is not the text on disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Aside {
@@ -51,8 +57,8 @@ impl Asides {
         b: &saman::Blocking,
         root: &Path,
         caller: Caller,
-        overlay: Vec<(String, Body)>,
-        unsaved: Vec<(String, Arc<[u8]>)>,
+        overlay: Overlaid,
+        unsaved: Unsaved,
         allow: &Allow<'_>,
     ) -> Asides {
         let disk = Disk::open(b, root);

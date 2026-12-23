@@ -24,6 +24,7 @@ mod engine;
 #[cfg(test)]
 mod kit_tests;
 mod models;
+mod overlay;
 mod serve;
 mod slots;
 mod transfer;
@@ -1260,11 +1261,13 @@ impl Hub {
         let (p, of) = self
             .view_of(host, Path::new(q.root.as_str()), q.base == Some(true))
             .await?;
+        let asides = self.asides_for(host, &p, &of, q.session.as_deref()).await?;
         if matches!(
             mode,
             w::QueryMode::Text | w::QueryMode::Regex | w::QueryMode::Pattern
         ) {
-            let ex = self.exact_group(host, &p, &of, q, mode, &narrow).await?;
+            let mut ex = self.exact_group(host, &p, &of, q, mode, &narrow).await?;
+            self.overlay_exact(&asides, q, mode, &narrow, &mut ex)?;
             let lag = p.lag_in(None, of.view).await.map_err(project_error)?;
             let a = hrafn::Answer {
                 hits: Vec::new(),
@@ -1291,8 +1294,16 @@ impl Hub {
         if mode == w::QueryMode::Meaning {
             out.epoch = p.store().epoch().await.map_err(internal)?;
         } else {
-            let ex = self.exact_group(host, &p, &of, q, mode, &narrow).await?;
+            let mut ex = self.exact_group(host, &p, &of, q, mode, &narrow).await?;
+            self.overlay_exact(&asides, q, mode, &narrow, &mut ex)?;
             put_exact(&mut out, ex, &of);
+        }
+        // vectors and the keyword index lag behind these texts by nature: the line names the files they did not rank
+        if mode != w::QueryMode::Text
+            && mode != w::QueryMode::Regex
+            && mode != w::QueryMode::Pattern
+        {
+            out.lag_line.push_str(&overlay::lag_line(&asides));
         }
         Ok(out)
     }
@@ -1310,23 +1321,9 @@ impl Hub {
         mode: w::QueryMode,
         cut: &Arc<hrafn::files::PathGlobs>,
     ) -> Result<hrafn::exact::ExactAnswer, Error> {
-        use hrafn::exact::{Case, ExactError, ExactQuery};
+        use hrafn::exact::ExactError;
         let text = q.text.as_str().to_string();
-        let eq = ExactQuery {
-            regex: mode == w::QueryMode::Regex,
-            case: match q.case {
-                None | Some(w::QueryCase::Smart) => Case::Smart,
-                Some(w::QueryCase::Sensitive) => Case::Sensitive,
-                Some(w::QueryCase::Insensitive) => Case::Insensitive,
-            },
-            word: q.word == Some(true) || mode == w::QueryMode::Name,
-            multiline: mode == w::QueryMode::Regex && text.contains("\\n"),
-            include_ignored: q.include_ignored == Some(true),
-            caller: hrafn::files::Caller::Agent,
-            paths: (!cut.is_empty()).then(|| Arc::clone(cut)),
-            pattern: text.clone(),
-            ..ExactQuery::default()
-        };
+        let eq = overlay::exact_query(q, mode, cut);
         let pattern = if mode == w::QueryMode::Pattern {
             let name = q.lang.as_deref().unwrap_or("");
             let lang = hrafn::Lang::parse(name);
@@ -1701,6 +1698,14 @@ impl Hub {
                 base: of.fresh.base.clone(),
                 lags: wire_lags(&view_fresh),
             },
+            overlay_files: u32::try_from(
+                live.files
+                    .iter()
+                    .filter(|f| f.source == Some(hrafn::aside::Source::Overlay))
+                    .count()
+                    + live.removed.len(),
+            )
+            .unwrap_or(u32::MAX),
         })
     }
 
@@ -1760,7 +1765,7 @@ impl Hub {
             scope: a.scope.map_or(Scope::All, |s| scope_of(Some(s))),
             k: a.k.unwrap_or(20) as usize,
         };
-        let live = p.live_of(&of).await.map_err(project_error)?;
+        let live = self.live_for(host, &p, &of, a.session.as_deref()).await?;
         let mut groups = Vec::new();
         for name in asked {
             f.name = name.clone();
@@ -1803,7 +1808,7 @@ impl Hub {
         let (p, of) = self
             .view_of(host, Path::new(a.root.as_str()), a.base == Some(true))
             .await?;
-        let live = p.live_of(&of).await.map_err(project_error)?;
+        let live = self.live_for(host, &p, &of, a.session.as_deref()).await?;
         let o = hrafn::symbols::outline_in(p.store(), of.view, &a.path, &live)
             .await
             .map_err(symbols_error)?;
@@ -1982,7 +1987,7 @@ impl Hub {
         } else {
             USAGES_READ_ALL
         };
-        let live = p.live_of(&of).await.map_err(project_error)?;
+        let live = self.live_for(host, &p, &of, a.session.as_deref()).await?;
         let mut next = None;
         let mut groups = Vec::new();
         for name in asked {

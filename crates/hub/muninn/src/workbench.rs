@@ -3,8 +3,10 @@
 
 use crate::host::Host;
 use crate::search::Hub;
+use hrafn::aside::Body;
 use runstav::methods::search::{NameMatch, ReadAnswer, ReadParams, SymbolHit, SymbolsParams};
 use runstav::wire::{Error, ErrorCode};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 fn internal(message: impl ToString) -> Error {
@@ -17,9 +19,20 @@ pub async fn read(host: &dyn Host, index: &Hub, p: ReadParams) -> Result<ReadAns
     let root = PathBuf::from(p.root.as_str());
     let fresh = p.fresh.unwrap_or(false);
     let (target, limit) = target_of(host, index, &p).await?;
-    let file = file_text(&root, &target.path)
-        .await
-        .map_err(|e| invalid("path", e));
+    // a session reads its overlay's text of a file it changed
+    let overlay = match &p.session {
+        Some(key) => host.overlay_texts(key, &root).await.map_err(internal)?,
+        None => Vec::new(),
+    };
+    let file = match overlay.into_iter().find(|(path, _)| *path == target.path) {
+        Some((_, Body::Text(t))) => Ok(String::from_utf8_lossy(&t).into_owned()),
+        Some((path, Body::Gone)) => {
+            Err(invalid("path", format!("{path}: deleted in your overlay")))
+        }
+        None => file_text(&root, &target.path)
+            .await
+            .map_err(|e| invalid("path", e)),
+    };
     // after the read, so the list that decides is the one in force when the text is there
     let notice = index.refuse_denied(root.join(&target.path), "path").await?;
     let file = file?;
@@ -87,6 +100,7 @@ async fn target_of(
                     scope: None,
                     k: Some(5),
                     base: None,
+                    session: p.session.clone(),
                 },
             )
             .await?;
@@ -157,6 +171,34 @@ const READ_MAX: u64 = 2_000_000;
 
 fn invalid(path: &str, message: impl ToString) -> Error {
     Error::new(ErrorCode::InvalidParams, message.to_string()).with_path(path)
+}
+
+/// The hash of the lines of each of RANGES under ROOT: a file that OVERLAY holds is read there (deleted: none), any other
+/// from the disk, once for all its ranges. A file that cannot be read has no hash, so its range has no handle.
+pub async fn hashes_of(
+    root: &Path,
+    overlay: &[(String, Body)],
+    ranges: Vec<(String, u32, u32)>,
+) -> BTreeMap<(String, u32, u32), String> {
+    let mut out = BTreeMap::new();
+    let mut files: BTreeMap<String, String> = BTreeMap::new();
+    for (path, start, end) in ranges {
+        if !files.contains_key(&path) {
+            let text = match overlay.iter().find(|(p, _)| *p == path) {
+                Some((_, Body::Text(t))) => Some(String::from_utf8_lossy(t).into_owned()),
+                Some((_, Body::Gone)) => None,
+                None => file_text(root, &path).await.ok(),
+            };
+            let Some(text) = text else { continue };
+            files.insert(path.clone(), text);
+        }
+        let Some(text) = files.get(&path) else {
+            continue;
+        };
+        let lines = hefill::ledger::lines(text, start, end);
+        out.insert((path, start, end), hefill::handle::hash_of(&lines));
+    }
+    out
 }
 
 /// The text of the file REL under ROOT: no link in the path is followed, and a file that is large, not text or outside

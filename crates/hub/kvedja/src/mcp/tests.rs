@@ -32,6 +32,7 @@ impl Backend for Rec {
     fn hashes<'a>(
         &'a self,
         _root: &'a Path,
+        _session: Option<&'a str>,
         ranges: Vec<(String, u32, u32)>,
     ) -> BoxFuture<'a, Hashes> {
         Box::pin(async move {

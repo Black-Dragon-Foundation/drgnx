@@ -77,10 +77,13 @@ pub trait Backend: Send + Sync {
     ) -> BoxFuture<'a, Result<Value, String>>;
 
     /// The hash of the text of each of RANGES (a path relative to ROOT, its first and last line) as the files are now:
-    /// a range of a file that cannot be read has none. A backend that does not read files answers none.
+    /// a range of a file that cannot be read has none. A backend that does not read files answers none. SESSION is the
+    /// asking agent: a file that its overlay changed is read as the overlay has it, so that the handle names the text the
+    /// agent sees.
     fn hashes<'a>(
         &'a self,
         _root: &'a Path,
+        _session: Option<&'a str>,
         _ranges: Vec<(String, u32, u32)>,
     ) -> BoxFuture<'a, Hashes> {
         Box::pin(async { Hashes::new() })
@@ -478,7 +481,9 @@ async fn hashes_for(ctx: &SearchCtx, root: &Path, mut ranges: Vec<(String, u32, 
     if ranges.is_empty() {
         return Hashes::new();
     }
-    ctx.backend.hashes(root, ranges).await
+    ctx.backend
+        .hashes(root, ctx.session.as_deref(), ranges)
+        .await
 }
 
 /// The exact lines a text answer shows at most; the rest are counted.
@@ -652,6 +657,7 @@ impl Tool<SearchCtx> for Search {
                 "exclude": a.exclude,
                 "git_scope": a.git_scope,
                 "git_base": a.git_base,
+                "session": ctx.session,
             });
             let params: w::QueryParams = match serde_json::from_value(strip_nulls(params)) {
                 Ok(p) => p,
@@ -680,6 +686,11 @@ impl Tool<SearchCtx> for Search {
 /// still has to index, if any.
 pub fn fresh_line(f: &w::Fresh) -> String {
     let view = f.view.line();
+    let view = match f.overlay_files {
+        0 => view,
+        1 => format!("{view}; 1 overlay file: no vectors"),
+        n => format!("{view}; {n} overlay files: no vectors"),
+    };
     match f.files_pending {
         0 => view,
         n => format!("{view}; index: {n} files waiting to be indexed"),
@@ -933,6 +944,7 @@ impl Tool<SearchCtx> for Symbols {
                 ("scope", json!(a.scope)),
                 ("k", json!(a.k)),
                 ("base", json!(a.base)),
+                ("session", json!(ctx.session)),
             ] {
                 if !v.is_null() {
                     params[key] = v;
@@ -1029,6 +1041,9 @@ impl Tool<SearchCtx> for OutlineTool {
             let mut params = json!({"root": root, "path": a.path, "docs": a.docs.unwrap_or(true)});
             if let Some(b) = a.base {
                 params["base"] = json!(b);
+            }
+            if let Some(session) = &ctx.session {
+                params["session"] = json!(session);
             }
             match ctx.backend.call("search/outline", params).await {
                 Ok(v) => match serde_json::from_value::<w::OutlineAnswer>(v.clone()) {
@@ -1325,6 +1340,7 @@ impl Tool<SearchCtx> for FindUsages {
                 ("base", json!(a.base)),
                 ("include", json!(a.include)),
                 ("exclude", json!(a.exclude)),
+                ("session", json!(ctx.session)),
             ] {
                 if !v.is_null() {
                     params[key] = v;

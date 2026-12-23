@@ -57,9 +57,9 @@ session and worktree. The files on the disk stay as they are until a commit.
   an edit in that overlay.
 - **`code` reads the overlay.** `read`, `symbols`, `outline`, `usages`, exact `search` and structural `pattern` search
   of the agent answer from the overlay text of a changed file (parsed at read time), and from the disk for every other
-  file. Vectors lag by nature: the answer says how many overlay files have none (their text is found by exact and symbol
-  search). A ranked answer cannot rank the overlay text: its lag line says `N overlay files not ranked (ranks are of the
-  disk's text): …` and names them (at most ten).
+  file. Another agent and you do not see the overlay. A structural answer says how many overlay files have no vectors.
+  A ranked search ranks the disk's text: its lag line says `N changed files not ranked (ranks are of the disk's
+  text): …` and names them (at most ten).
 - **`tx check`** answers the problems on the changed lines (the parser's errors, the unresolved names, and the
   problems of the format and rules commands below) and a `token`. The token binds a commit to exactly these texts.
 - **`tx commit`** takes the `token`, and an optional `message`. It writes the files only when the token is the one
@@ -86,10 +86,7 @@ argument: `workbench.format-command` (its output must equal the text, or the dif
 in the verdict; it is never skipped without a word. A repository never sets these commands (a project file cannot choose
 what the hub runs).
 
-### The 24 hours
+### An overlay stays
 
-An overlay that has had no call for 24 hours is `idle` and its texts are dropped. The hub arms one deadline for each
-overlay at the last call plus 24 hours (no event can say that an agent has gone away, so this is a deadline and not a
-tick); after a restart of the hub, it is armed again from the time kept in the overlay's row. A commit or a discard
-cancels it. The time of the last call moves only with a call that changes the overlay (`change`, `tx check`, `tx rebase`);
-a read does not move it.
+An overlay has no time limit. It ends with `tx commit` or `tx discard`. When the agent's session ends, the overlay
+stays with its texts.

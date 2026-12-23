@@ -6134,13 +6134,16 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   the task's `files` do not name is refused (`not-allowed`) and writes no event. `OUTSIDE_STREAM_METHODS` is the streams'
   slice of the outside methods.
 - **The overlay (`change/*`, `tx/*`).** An agent session's overlay is a fork of the worktree's trunk, one for each
-  `(session key, worktree)`. Its state is one enum (`spor::overlay::OverlayState`: empty, open, checked, diverged, idle,
-  ended), changed only by `spor::overlay::step` through the stream store's one writer (`StreamEvent::Overlay`). The service is
-  `ratatoskr::streams::overlay`; `ratatoskr::workbench::serve` answers the tools `change` and `tx` (through
-  `norn::tools::Hub::workbench`) and the user's methods alike. A commit writes the files from the overlay texts after the
-  token and the per-file disk hash match, reads each back, then makes one git commit. The 24 hours are one one-shot `stund`
-  deadline for each overlay, armed again at start from the last call time kept in the overlay's row. Reads of a session
-  close over the overlay at read time (`hrafn::live::read_overlaid`).
+  `(session key, worktree)`. Its state is one enum (`spor::overlay::OverlayState`: empty, open, checked, diverged, ended),
+  changed only by `spor::overlay::step` through the stream store's one writer (`StreamEvent::Overlay`). The service is in
+  `laekr::overlay`; `laekr::overlay::serve` answers the tools `change` and `tx` (through `verk::Hub::workbench`) and the
+  user's methods alike. A commit writes the files from the overlay texts after the token and the per-file disk hash match,
+  reads each back, then makes one git commit. No timer ends an overlay.
+- **Texts that are not on disk.** A query takes one `hrafn::aside::Asides` value at its start (the asking session's
+  overlay, then the editor's unsaved texts, through `muninn::host::Host`) and reads these texts in place of the stored rows
+  of the same paths: the structural answers parse them (`hrafn::live::read_asides`), the exact engine scans them
+  (`hrafn::exact::scan_texts`), and a ranked answer names them in its lag line. The value lives for one query: no store row,
+  no cache.
 - **Worktrees and the disk.** See [Streams](streams.md#worktrees-and-the-disk).
 
 ## Extensions

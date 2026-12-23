@@ -43,6 +43,17 @@ pub trait Host: Base {
     fn provider_base(&self, id: &str) -> Option<String>;
     fn ledger(&self) -> Arc<dyn bifrost::engine::Ledger>;
     fn runtime_db(&self) -> Option<urdr::Handle>;
+    /// The texts of the overlay that the session SESSION has in the worktree ROOT (none when it has none).
+    fn overlay_texts<'a>(
+        &'a self,
+        session: &'a str,
+        root: &'a Path,
+    ) -> Boxed<'a, villa::Result<hrafn::aside::Overlaid>>;
+    /// The texts under ROOT that the user's editor holds and has not saved.
+    fn unsaved_texts<'a>(
+        &'a self,
+        root: &'a Path,
+    ) -> Boxed<'a, villa::Result<hrafn::aside::Unsaved>>;
 }
 
 impl<H: Host + ?Sized> Host for Arc<H> {
@@ -78,5 +89,18 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn runtime_db(&self) -> Option<urdr::Handle> {
         (**self).runtime_db()
+    }
+    fn overlay_texts<'a>(
+        &'a self,
+        session: &'a str,
+        root: &'a Path,
+    ) -> Boxed<'a, villa::Result<hrafn::aside::Overlaid>> {
+        (**self).overlay_texts(session, root)
+    }
+    fn unsaved_texts<'a>(
+        &'a self,
+        root: &'a Path,
+    ) -> Boxed<'a, villa::Result<hrafn::aside::Unsaved>> {
+        (**self).unsaved_texts(root)
     }
 }

@@ -690,6 +690,25 @@ impl muninn::host::Host for Front {
     fn runtime_db(&self) -> Option<urdr::Handle> {
         self.gate.runtime_db()
     }
+    fn overlay_texts<'a>(
+        &'a self,
+        session: &'a str,
+        root: &'a Path,
+    ) -> Boxed<'a, villa::Result<hrafn::aside::Overlaid>> {
+        Box::pin(async move {
+            match laekr::streams::service_of(self) {
+                Some(svc) => svc.overlay_texts(session, root).await,
+                None => Ok(Vec::new()),
+            }
+        })
+    }
+    fn unsaved_texts<'a>(
+        &'a self,
+        _root: &'a Path,
+    ) -> Boxed<'a, villa::Result<hrafn::aside::Unsaved>> {
+        // the hub holds no editor text that is not saved
+        Box::pin(async { Ok(Vec::new()) })
+    }
 }
 
 /// The runners queue as the dump of `debug stacks` reads it (`vaka`'s port). The queue and not the front, so that the dump
