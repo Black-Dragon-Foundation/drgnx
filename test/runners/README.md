@@ -237,6 +237,7 @@ tests can't run in this stage, and it says so, never `ok`:
 
 A row of `fleet_cloud` or `fleet::fleet_runners::` brings the mock cloud up too ("Cloud machines" above; the stage builds
 `ratatoskr-mock`): `fleet=fleet_cloud::` runs its five rows. A failed row prints the mock's words and each machine's.
+Each row that ends a machine or refuses one prints its `end state:` line, so a passed row shows what it saw.
 
 The rows of `ratatoskr`: `fleet=fleet::fleet_sync::pool_rows::,fleet::fleet_runners::,fleet::fleet_keys::,fleet::fleet_real_path::,fleet_drills::`
 (with a row of `fleet_drills` the runners take 3 sessions on one connection, as `drills.sh` asks). `fleet.sh up` takes
