@@ -1256,3 +1256,21 @@ pub async fn finish_pending(f: &dyn Host) {
         }
     }
 }
+
+#[cfg(test)]
+mod hold_tests {
+    use super::Reverts;
+    use std::path::Path;
+
+    #[test]
+    fn a_worktree_is_held_by_one_revert_at_a_time() {
+        let reverts = Reverts::default();
+        let tree = Path::new("/w/one");
+        let held = reverts.hold(tree);
+        assert!(held.is_some());
+        assert!(reverts.hold(tree).is_none());
+        assert!(reverts.hold(Path::new("/w/two")).is_some());
+        drop(held);
+        assert!(reverts.hold(tree).is_some());
+    }
+}

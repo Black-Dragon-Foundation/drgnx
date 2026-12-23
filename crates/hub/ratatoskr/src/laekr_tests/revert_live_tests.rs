@@ -502,6 +502,23 @@ fn cancels_queued_jobs() {
     })
 }
 
+/// The start itself (`agents::Hub::resume_all`) finishes a revert that a crash cut short.
+#[test]
+fn the_start_finishes_a_revert_a_crash_cut_short() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let l = Live::new().await;
+        let r = l.apply_parked(RevertStep::Files, false, || async {}).await;
+        assert!(r.is_err(), "{r:?}");
+        let f2 = l.crash_and_restart().await;
+        f2.core.agents.resume_all(&f2).await;
+        assert_eq!(l.reverts(&f2).await, 1);
+        let svc = laekr::streams::service_of(&f2).unwrap();
+        assert!(laekr::streams::revert::running(&svc).await.is_empty());
+        f2.end_now().await;
+        l.fx.front.end_now().await;
+    })
+}
+
 /// The hub dies after the files are written and before the conversation: the next start finishes the revert from
 /// its pending record, one revert record, the conversation rewound once.
 #[test]
