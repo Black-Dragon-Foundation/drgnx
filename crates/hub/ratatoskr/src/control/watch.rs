@@ -21,6 +21,7 @@
 use saman::beat::{BeatNow, Health, State};
 use serde_json::{Value, json};
 use std::time::Duration;
+use stofn::exit::Exit;
 use stund::real::Instant;
 
 /// A gap between two looks that is longer than this is a pause of the process, not of a beat.
@@ -50,7 +51,7 @@ pub(crate) enum Act {
     /// Take the last line of the hang count back.
     UncountHang,
     /// End the process with EXIT now (the forced end): launchd has no watchdog, so a hub that stays stalled ends itself.
-    ForcedEnd(crate::Exit),
+    ForcedEnd(Exit),
     /// The `Service` beat of this name stalled: it is `degraded` in `status` until it moves ([`Act::Recovered`]).
     Degraded(&'static str),
     /// The `Service` beat of this name moves again.
@@ -200,7 +201,7 @@ impl Watch {
                     && before < HANG_LIMIT
                     && self.episode_for >= HANG_LIMIT
                 {
-                    acts.push(Act::ForcedEnd(crate::Exit::Restart));
+                    acts.push(Act::ForcedEnd(Exit::Restart));
                 }
             }
         } else if self.episode {

@@ -31,8 +31,8 @@ use crate::gateway;
 use crate::hello::Socket;
 use crate::idle;
 use crate::lock::{self, LockError};
+use crate::runtime_db;
 use crate::store::WorkDb;
-use crate::{Exit, runtime_db};
 use runstav::paths::{self, Env};
 use runstav::proof::Cap;
 use saman::tree::{End, Kind, Mode, Spec, Tree};
@@ -41,6 +41,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use stofn::exit::Exit;
 use tokio::net::UnixListener;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 

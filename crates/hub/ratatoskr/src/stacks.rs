@@ -29,12 +29,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use stofn::dump::{PREFIX, SIGNAL, SUFFIX};
 
 /// How long one part may take to answer.
 pub const PART_WAIT: Duration = Duration::from_secs(2);
-
-/// The signal that asks for a dump, and the prefix and suffix of a dump's file name: `kvedja`'s, which asks for it.
-pub use kvedja::stacks_cli::{PREFIX, SIGNAL, SUFFIX};
 
 // ---- the accept loop's counters: written by the accept loop alone, read by the dump ----
 

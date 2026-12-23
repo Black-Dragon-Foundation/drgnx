@@ -6,6 +6,7 @@ use saman::beat::{BeatNow, Health, State};
 use std::os::unix::net::UnixDatagram;
 use std::sync::Arc;
 use std::time::Duration;
+use stofn::exit::Exit;
 use stund::real::Instant;
 
 const BUDGET: Duration = Duration::from_millis(250);
@@ -403,7 +404,7 @@ fn macos_hang_ends_with_75_at_the_hang_limit() {
     let at = acts.iter().find(|(_, a)| ended(a)).map(|(k, _)| *k);
     assert_eq!(count(&acts, ended), 1, "{acts:?}");
     assert!(
-        acts.contains(&(at.unwrap(), Act::ForcedEnd(crate::Exit::Restart))),
+        acts.contains(&(at.unwrap(), Act::ForcedEnd(Exit::Restart))),
         "{acts:?}"
     );
     // 60 s of stall, and the stall was found at its third look

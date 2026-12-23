@@ -10,13 +10,7 @@ use runstav::paths::{self, Env};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-/// The signal that asks for a dump.
-pub const SIGNAL: libc::c_int = libc::SIGUSR2;
-
-/// The prefix and suffix of a dump's file name.
-pub const PREFIX: &str = "stacks-";
-pub const SUFFIX: &str = ".txt";
+use stofn::dump::{PREFIX, SIGNAL, SUFFIX};
 
 /// How long the command waits for the dump's file.
 pub const WAIT: Duration = Duration::from_secs(15);

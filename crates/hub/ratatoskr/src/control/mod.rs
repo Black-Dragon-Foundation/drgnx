@@ -26,12 +26,12 @@ pub mod watch;
 #[cfg(test)]
 mod tests;
 
-use crate::Exit;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
+use stofn::exit::Exit;
 use tokio::sync::Notify;
 
 pub use forced::Drain;

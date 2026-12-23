@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
+use stofn::exit::Exit;
 use stund::real::Instant;
 
 /// How long one poll waits: the longest a look, a stop's clock or a new beat waits for the thread.
@@ -518,7 +519,7 @@ impl Server {
                 Act::ForcedEnd(exit) => {
                     self.log
                         .error("the stall lasts: launchd has no watchdog, so the hub ends and restarts".into());
-                    forced::end(b, &self.drains, exit == crate::Exit::Restart, &self.log);
+                    forced::end(b, &self.drains, exit == Exit::Restart, &self.log);
                 }
             }
         }

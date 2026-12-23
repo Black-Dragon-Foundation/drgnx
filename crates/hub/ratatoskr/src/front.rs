@@ -9,7 +9,6 @@
 //! [`Front::line`] is one line of one connection: [`dispatch::prelude`], the refusal noted, the handler, the answer
 //! queued.
 
-use crate::Exit;
 use crate::agent_core::arm;
 use crate::conn::Outbox;
 use crate::coord::{self, Signals, ToolHub, Writer};
@@ -35,6 +34,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use stofn::exit::Exit;
 
 mod hosts;
 
