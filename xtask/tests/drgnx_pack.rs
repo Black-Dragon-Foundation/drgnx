@@ -52,6 +52,37 @@ fn drgnx_build_is_one_cargo_step_over_every_target() {
     assert_eq!(p.entry("nextest").unwrap().outputs_share, "compiled");
 }
 
+/// [D] pure: a stage's listing that is a pipe (`cargo metadata` into `jq`) ends with the code of the program that failed: a
+/// cargo that fails is a listing that failed, never a listing of no unit.
+#[test]
+fn a_listing_with_a_pipe_fails_when_its_first_program_does() {
+    let p = pack();
+    let mut piped = vec![];
+    for s in &p.stages {
+        let canon = p.resolve(&s.name).unwrap();
+        let Some(forseti::Canon::List(words)) = canon.get("units").and_then(|u| u.get("command"))
+        else {
+            continue;
+        };
+        let script = words
+            .iter()
+            .filter_map(|w| match w {
+                forseti::Canon::Str(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .find(|w| w.contains(" | jq "));
+        if let Some(script) = script {
+            assert!(
+                script.starts_with("set -o pipefail; "),
+                "{}: {script}",
+                s.name
+            );
+            piped.push(s.name.as_str());
+        }
+    }
+    assert_eq!(piped, ["clippy", "build", "nextest"]);
+}
+
 /// [D] pure (unit keys, batch 7): the build step and the run step of an output-keyed `nextest` stage are two scripts. The
 /// build step only builds the test programs (no test runs, no trace tables); the run step runs nextest from the binary
 /// list and the metadata that the preset's `executables` command writes, and builds nothing; the files it reads are the

@@ -163,7 +163,7 @@ impl Queue {
                 r: r.clone(),
                 why: ans.off.as_ref().map(ToString::to_string),
                 argv: ans.argv,
-                skip: ans.skip,
+                skip: ans.skip.is_some(),
                 then: ans.then_build.then_some(sleipnir::proto::Then::Build),
                 views: ans.views,
             });

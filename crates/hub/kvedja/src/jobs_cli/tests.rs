@@ -635,6 +635,24 @@ fn the_summary_has_the_phase_rows_after_the_rc_lines() {
     assert_eq!(summary_of(&plain).0, "build rc=0\n");
 }
 
+/// [D] What the hub says of a stage (its listing failed, its report has a unit that the listing lacks, no test matched the
+/// filter) is in `summary.txt`, each line once, after the `rc=` lines and before the phase rows.
+#[test]
+fn the_summary_has_what_the_hub_says_of_a_stage() {
+    let mut s = state(&[("build", "pass", Some("0")), ("nextest", "fail", Some("1"))]);
+    let line = "nextest: listing failed: exit 101: error: no Cargo.toml";
+    s.stages[1].warnings = vec![line.into()];
+    s.stages[0].phases = vec!["running start=50 secs=5.0".into()];
+    let (text, code) = summary_of(&s);
+    assert_eq!(code, 1);
+    assert!(
+        text.starts_with(&format!(
+            "build rc=0\nnextest rc=1\n{line}\nphase check check"
+        )),
+        "{text}"
+    );
+}
+
 /// [D] A row that is no row is left out; the check's row still spans the rows that read.
 #[test]
 fn a_phase_line_that_does_not_read_is_left_out_of_the_summary() {

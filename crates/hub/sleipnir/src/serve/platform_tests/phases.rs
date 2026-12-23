@@ -62,6 +62,7 @@ fn runner(b: &saman::Blocking, d: &Path) -> (Serve<Out>, Out, Shared<Calls>) {
     {
         let mut c = saman::lock(&calls);
         c.view = true;
+        c.output_keys = true;
         c.units = Some("a crates/a\n".into());
         c.answers = vec![
             ("exes".into(), format!("a\ttest\t{EXE}\n")),

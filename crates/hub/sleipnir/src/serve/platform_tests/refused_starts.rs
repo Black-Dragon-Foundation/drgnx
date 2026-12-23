@@ -1,0 +1,213 @@
+//! Starts that end before the job's command: a listing that failed or named no unit, a runner that could not run the
+//! listing, a frame that brings a variable, and a stage with output keys (off until after v1).
+//!
+//! test-pattern: [D] `serve` driven by hand with the fake platform.
+
+use super::*;
+use crate::linux::result::ResultJson;
+use crate::proto::OutputSpec;
+
+/// What a `start` that ends at once left: its frames, its result, its log, and what the platform was asked to launch.
+struct Ended {
+    frames: Vec<Frame>,
+    result: Option<ResultJson>,
+    log: String,
+    launched: usize,
+}
+
+/// Starts `jr()` with a tree (one file; TREE false: an empty folder), the listing ASK before it and ENV in the frame, on a
+/// fake that SET prepared.
+fn started(
+    b: &saman::Blocking,
+    tree: bool,
+    ask: Option<(Vec<String>, Option<OutputSpec>)>,
+    env: Vec<(String, String)>,
+    set: impl FnOnce(&mut Calls),
+) -> Ended {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, out, calls, _) = serve(b, d.path());
+    set(&mut saman::lock(&calls));
+    let hello = Frame::Hello {
+        version: PROTO_VERSION,
+        hub_id: "hubA".into(),
+    };
+    s.handle(b, hello);
+    let job = Frame::Job {
+        r: jr(),
+        spec: Box::new(super::super::tests_spec()),
+        priority: forseti::Priority::P3,
+        expected: None,
+        input_key: String::new(),
+        head: None,
+        est: Default::default(),
+    };
+    s.handle(b, job);
+    let dir = attempts::dir(&d.path().join("root"), "j1", 1);
+    let src = dir.join("src");
+    eitri::fs::create_dir_all(b, &src).unwrap();
+    if tree {
+        eitri::fs::write(b, src.join("Cargo.toml"), "[workspace]\n").unwrap();
+    }
+    out.take();
+    if let Some((argv, output)) = ask {
+        let r = jr();
+        s.handle(b, Frame::UnitsAsk { r, argv, output });
+    }
+    let start = Frame::Start {
+        r: jr(),
+        image: Some("img".into()),
+        env,
+        net_hosts: vec![],
+        net: vec![],
+        pins: vec![],
+        parser: String::new(),
+    };
+    s.handle(b, start);
+    let launched = saman::lock(&calls).launched.len();
+    Ended {
+        frames: out.take(),
+        result: ResultJson::read(b, &dir).ok(),
+        log: eitri::read_string(b, &dir.join(attempts::LOG), eitri::SMALL_FILE).unwrap_or_default(),
+        launched,
+    }
+}
+
+fn list() -> Option<(Vec<String>, Option<OutputSpec>)> {
+    Some((vec!["list".into()], None))
+}
+
+/// Whether E ended as the runner's own fault, before a launch.
+fn is_setup(e: &Ended) -> bool {
+    e.launched == 0
+        && e.result
+            .as_ref()
+            .is_some_and(|r| r.verdict == Verdict::Infra("setup".into()))
+}
+
+/// [D] A listing that ran and failed is red: the job's command never runs, the result's step has the listing's exit and
+/// its words, and no list goes to the hub. A stage passed with no unit before, when a pipe hid cargo's code.
+#[test]
+fn a_listing_that_fails_is_red_and_runs_nothing() {
+    saman::entry(|b| {
+        let e = started(b, true, list(), vec![], |c| {
+            c.units_err = Some("exit 101\nerror: could not parse Cargo.toml".into());
+        });
+        assert_eq!(e.launched, 0, "{:?}", e.frames);
+        assert!(
+            !e.frames.iter().any(|f| matches!(f, Frame::Units { .. })),
+            "{:?}",
+            e.frames
+        );
+        let r = e.result.expect("a result");
+        assert_eq!(r.verdict, Verdict::Red);
+        let tail = r.step.expect("a step").tail;
+        assert_eq!(
+            tail,
+            [
+                "listing failed: exit 101",
+                "error: could not parse Cargo.toml"
+            ]
+        );
+        assert!(e.log.contains("listing failed: exit 101"), "{}", e.log);
+    })
+    .unwrap();
+}
+
+/// [D] A listing command that names no unit is an error of the stage: an empty set is no evidence. A stage with no
+/// listing command has one unit, the project, and is not asked.
+#[test]
+fn a_listing_that_names_no_unit_is_red() {
+    saman::entry(|b| {
+        let e = started(b, true, list(), vec![], |c| {
+            c.units = Some(" \n".into());
+        });
+        assert_eq!(e.launched, 0, "{:?}", e.frames);
+        let r = e.result.expect("a result");
+        assert_eq!(r.verdict, Verdict::Red);
+        let tail = r.step.expect("a step").tail;
+        assert_eq!(tail, ["listing failed: it named no unit"]);
+        let none = started(b, true, Some((vec![], None)), vec![], |_| {});
+        assert!(
+            matches!(none.frames.as_slice(), [Frame::Units { text, err: None, .. }] if text.is_empty()),
+            "{:?}",
+            none.frames
+        );
+    })
+    .unwrap();
+}
+
+/// [D] A listing that the runner could not run, and one that failed because the tree is not there, are the runner's fault:
+/// `infra: setup`, never a red of the project and never a run without its units.
+#[test]
+fn a_listing_the_runner_could_not_run_is_infra() {
+    saman::entry(|b| {
+        let e = started(b, true, list(), vec![], |_| {});
+        assert!(is_setup(&e), "{:?} {:?}", e.result, e.frames);
+        let e = started(b, false, list(), vec![], |c| {
+            c.units_err = Some("exit 101\nerror: could not find `Cargo.toml`".into());
+        });
+        assert!(is_setup(&e), "{:?} {:?}", e.result, e.frames);
+        assert!(e.log.contains("could not find"), "{}", e.log);
+    })
+    .unwrap();
+}
+
+/// [D] The runner sets its own variables; a frame that brings one is refused by the name, before the launch.
+#[test]
+fn a_variable_in_the_start_frame_is_refused_by_name() {
+    saman::entry(|b| {
+        for name in ["DRGNX_PERF_ISLAND", "RUSTC_WRAPPER"] {
+            let e = started(
+                b,
+                true,
+                None,
+                vec![(name.into(), "SECRETISH".into())],
+                |_| {},
+            );
+            assert!(is_setup(&e), "{name}: {:?} {:?}", e.result, e.frames);
+            assert!(e.log.contains(name), "{}", e.log);
+            assert!(!e.log.contains("SECRETISH"), "the value is in the log");
+        }
+        assert_eq!(started(b, true, None, vec![], |_| {}).launched, 1);
+    })
+    .unwrap();
+}
+
+/// [D] A job with output keys that an older hub froze is refused with the reason: they are off until after v1. Neither its
+/// listing nor its command runs.
+#[test]
+fn a_frozen_job_with_output_keys_is_refused() {
+    saman::entry(|b| {
+        let output = OutputSpec {
+            build: vec!["b".into()],
+            executables: vec!["exes".into()],
+            view_hook_env: None,
+            view_skip_args: vec![],
+            lists: None,
+        };
+        let e = started(
+            b,
+            true,
+            Some((vec!["list".into()], Some(output))),
+            vec![],
+            |c| {
+                c.view = true;
+                c.units = Some("a crates/a\n".into());
+            },
+        );
+        assert_eq!(e.launched, 0);
+        let verdict = e.result.map(|r| r.verdict);
+        assert_eq!(
+            verdict,
+            Some(Verdict::Infra("pack".into())),
+            "{:?}",
+            e.frames
+        );
+        assert!(
+            e.log.contains("output keys are off until after v1"),
+            "{}",
+            e.log
+        );
+    })
+    .unwrap();
+}

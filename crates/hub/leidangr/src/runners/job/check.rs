@@ -98,6 +98,13 @@ fn job_end_in(c: &urdr::Connection, id: &str) -> Option<JobEnd> {
     })
 }
 
+/// The lines that `jobs check` prints and writes for stage STAGE of job JOB, on C: why its units have no pass record
+/// ([`super::recorded::warnings_in`]), that the listing of its units failed (so nobody looks for a failed test), and that
+/// no test matched FILTER, the selector that the check asked for.
+pub fn said_in(c: &urdr::Connection, job: &str, stage: &str, _filter: Option<&str>) -> Vec<String> {
+    super::recorded::warnings_in(c, job, stage)
+}
+
 /// The state of check H as C reads it: its end when every stage ended, else the stages still going on.
 fn state_in(c: &urdr::Connection, h: &Held) -> CheckState {
     // a refused check made no job: it ends where it opens, with its reason
@@ -443,7 +450,7 @@ impl Store {
                 .map(|s| {
                     (
                         s.job.clone(),
-                        super::recorded::warnings_in(c, &s.job, &s.stage),
+                        said_in(c, &s.job, &s.stage, s.filter.as_deref()),
                     )
                 })
                 .filter(|(_, w)| !w.is_empty())

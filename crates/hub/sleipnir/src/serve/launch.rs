@@ -10,6 +10,7 @@ use super::units::Hashed;
 use super::work::Ctx;
 use super::{Next, Pins, PoolLent, Prepared, Serve, SyncIn, UNITS_WAIT_S, now_s, slot};
 use crate::linux::phases;
+use crate::ownvar::OwnVar;
 use crate::proto::{Frame, JobRef, OutputSpec, ProgramDigest, Then};
 use forseti::Verdict;
 use forseti::phase_row::name;
@@ -123,6 +124,8 @@ struct StartIn {
     meta: Meta,
     sync: Option<SyncIn>,
     ask: StartAsk,
+    /// What the runner itself sets for the job.
+    own: Vec<OwnVar>,
     jobserver: Option<std::path::PathBuf>,
     /// The island set on (its CPUs) or off before the job starts, when that changes.
     island: Option<Option<String>>,
@@ -146,6 +149,7 @@ impl Ctx {
             mut meta,
             sync,
             ask,
+            own,
             jobserver,
             island,
             units,
@@ -211,7 +215,7 @@ impl Ctx {
             meta,
             src,
             image: ask.image,
-            env: ask.env,
+            env: own,
             net_hosts: ask.net_hosts,
             net: ask.net,
             pins: ask.pins,
@@ -349,7 +353,10 @@ impl Ctx {
         let table = req.dir.join(crate::viewtable::TABLE_FOLDER);
         crate::viewtable::write_table(b, &table, &classes, &v.views, &v.programs)?;
         if let Some(var) = &v.output.view_hook_env {
-            req.env.push((var.clone(), crate::viewtable::HELPER.into()));
+            req.env.push(OwnVar::ViewHook {
+                name: var.clone(),
+                wrapper: crate::viewtable::HELPER.into(),
+            });
         }
         // the wrapper's records of the views it could not make: a folder of the attempt's own, writable in the container
         let failures = req.dir.join(crate::viewtable::FAILURES_FOLDER);
@@ -402,13 +409,16 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Go;
         }
         let (dir, meta, sync) = (l.dir.clone(), l.meta.clone(), l.sync.clone());
-        let mut ask = ask;
         let timing = matches!(meta.spec.lane, forseti::Lane::Timing { pinned: Some(_) })
             && self.cfg.island.is_some();
-        if let Some(island) = self.cfg.island.clone().filter(|_| timing) {
-            // its harness checks its CPUs by this before it measures
-            ask.env.push(("DRGNX_PERF_ISLAND".into(), island));
-        }
+        let own = self
+            .cfg
+            .island
+            .clone()
+            .filter(|_| timing)
+            .map(OwnVar::Island)
+            .into_iter()
+            .collect();
         // the island goes on for a timing job before it starts (set here as asked: the call sets it)
         let island = if timing { self.island_change() } else { None };
         let key: AttemptKey = (r.job.clone(), r.attempt);
@@ -419,6 +429,7 @@ impl<W: Write + 'static> Serve<W> {
             meta,
             sync,
             ask,
+            own,
             jobserver,
             island,
             units,

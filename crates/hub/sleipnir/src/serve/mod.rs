@@ -385,7 +385,8 @@ struct Prepared {
     meta: Meta,
     src: villa::Result<PathBuf>,
     image: Option<String>,
-    env: Vec<(String, String)>,
+    /// What the runner itself sets for the job.
+    env: Vec<crate::ownvar::OwnVar>,
     net_hosts: Vec<String>,
     /// The `start` frame's project `net` entries: what [`crate::net::check_launch_hosts`] checks `net_hosts` against.
     net: Vec<String>,

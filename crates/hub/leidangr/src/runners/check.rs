@@ -1529,6 +1529,74 @@ run = ["true"]
         .unwrap();
     }
 
+    /// The plan of WORDS over the test pack with STAGES added to it.
+    fn plan_added(b: &saman::Blocking, stages: &str, w: &[&str]) -> villa::Result<Vec<Planned>> {
+        let text = pack_text(D).replace("[pipelines]", &format!("{stages}\n[pipelines]"));
+        let f = jobpack::discover(b, Role::Author, &Text(text))
+            .unwrap()
+            .unwrap();
+        plan_with(b, &f, Role::Author, false, "stamp-a", w)
+    }
+
+    /// [D] pure: a stage with a report passes only when it ran a row, also when its pack says nothing of it; the pack's own
+    /// number wins. No default: a stage that only exits, one selector given to several stages (a shard may have no row of
+    /// it: the check as a whole needs one), and a stage that runs a part of its units (a unit may have no tests).
+    #[test]
+    fn a_stage_with_a_report_expects_a_row_unless_it_is_a_shard_of_a_selection() {
+        saman::entry(|b| {
+            let stage = |name: &str, more: &str| {
+                format!(
+                    "[[stage]]\nname = \"{name}\"\ntoolchain = \"gcc\"\nrun = [\"t\", \"{{rows}}\"]\nselect = \"args:{{name}}\"\n{more}\n"
+                )
+            };
+            let stages = [
+                stage("s1", "parser = \"tap\""),
+                stage("s2", "parser = \"tap\""),
+                stage("own", "parser = \"tap\"\nexpect = { min-ran = 7 }"),
+                stage("exits", "parser = \"exit\""),
+                "[[stage]]\nname = \"part\"\npreset = \"go\"\ntoolchain = \"gcc\"\nrun = [\"t\", \"{rows}\"]\nsplit = \"units\"\n"
+                    .to_string(),
+            ]
+            .concat();
+            for (word, want) in [
+                (&["s1"][..], Some(1)),
+                (&["s1=typo"], Some(1)),
+                (&["s1=a", "s2=a"], None),
+                (&["own"], Some(7)),
+                (&["exits"], None),
+                (&["part"], None),
+            ] {
+                let p = plan_added(b, &stages, word).unwrap();
+                assert_eq!(p[0].job.expect.min_ran, want, "{word:?}");
+            }
+        })
+        .unwrap();
+    }
+
+    /// [D] pure: a traced stage that lists units is refused by name: its key does not hold the set of the listed units, so a
+    /// listing that lost a unit would pass. A traced stage with no listing is as it was.
+    #[test]
+    fn a_traced_stage_that_lists_units_is_refused() {
+        saman::entry(|b| {
+            let stage = |more: &str| {
+                format!(
+                    "[[stage]]\nname = \"watched\"\npreset = \"cargo\"\ntoolchain = \"gcc\"\nrun = [\"t\", \"{{rows}}\"]\ntrace = true\n{more}\n"
+                )
+            };
+            let e = plan_added(b, &stage("split = \"units\""), &["watched"])
+                .err()
+                .map(|e| e.to_string());
+            assert!(
+                e.as_deref().is_some_and(|e| e.contains("`watched`")
+                    && e.contains("`trace = true`")
+                    && e.contains("units")),
+                "{e:?}"
+            );
+            assert!(plan_added(b, &stage(""), &["watched"]).is_ok());
+        })
+        .unwrap();
+    }
+
     /// [D] (the flip's write-back stages: `fix`, `lock`, `schema`) a stage's `writes` and `outputs` reach
     /// its job: the globs of the files whose changes come back as a patch, and the files that come back whole; a stage that
     /// names none carries none
@@ -2023,6 +2091,61 @@ run = ["true"]
             assert_eq!(code, Some(0));
             assert_eq!(seen, "test -p x");
             assert!(used.is_empty(), "{used:?}");
+        })
+        .unwrap();
+    }
+
+    /// [D] the cargo preset's listing is `cargo metadata` read by `jq`: when cargo fails, the listing fails, with cargo's own
+    /// words (a pipe ends with the code of its last program, so a cargo that failed listed no unit and passed); when cargo
+    /// answers, each package is one line.
+    #[test]
+    fn the_cargo_presets_listing_fails_when_cargo_does() {
+        saman::entry(|b| {
+            let argv = vordr::preset::builtin("cargo")
+                .unwrap()
+                .units
+                .unwrap()
+                .command;
+            let list = |script: &str| {
+                let d = tempfile::tempdir().unwrap();
+                hlaup::write(
+                    b,
+                    &d.path().join("cargo"),
+                    &format!("#!/bin/sh\n{script}\n"),
+                )
+                .unwrap();
+                let path = format!(
+                    "{}:{}",
+                    d.path().display(),
+                    stig::var("PATH").unwrap_or_default()
+                );
+                let out = draugr::run(
+                    b,
+                    draugr::Spec {
+                        program: argv[0].clone().into(),
+                        args: argv[1..].iter().map(std::ffi::OsString::from).collect(),
+                        env: draugr::env::build(&[], &[], &[("PATH", path.as_ref())]),
+                        cwd: None,
+                        stdin_null: true,
+                        pass_fds: Vec::new(),
+                        new_session: false,
+                    },
+                    std::time::Duration::from_secs(60),
+                )
+                .unwrap();
+                (
+                    out.status.success(),
+                    String::from_utf8_lossy(&out.stdout).to_string(),
+                    String::from_utf8_lossy(&out.stderr).to_string(),
+                )
+            };
+            let (ok, text, err) = list("echo 'error: could not find `Cargo.toml`' >&2; exit 101");
+            assert!(!ok, "{text:?} {err:?}");
+            assert!(err.contains("could not find"), "{err:?}");
+            let one = r#"{"workspace_root":"/w","packages":[{"name":"a","manifest_path":"/w/crates/a/Cargo.toml","dependencies":[]}]}"#;
+            let (ok, text, err) = list(&format!("echo '{one}'"));
+            assert!(ok, "{err:?}");
+            assert_eq!(text, "a crates/a\n");
         })
         .unwrap();
     }

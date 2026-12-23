@@ -1847,11 +1847,6 @@ impl Queue {
         let Some(listed) = kept.filter(|l| l.off.is_none()) else {
             return unrecorded(jb::recorded::NotRecorded::NoPlan);
         };
-        let ok_exits = pack
-            .units
-            .as_ref()
-            .map(|u| u.ok_exits.clone())
-            .unwrap_or_default();
         // a traced stage has one key for every unit (its fixed part), and its pass record is the manifest, not a declared
         // pass; any other has the keys its listing made (on the job store's thread): the owner walks no tree here
         let lookup = listed.fixed.clone();
@@ -1876,7 +1871,7 @@ impl Queue {
             ..Default::default()
         };
         let rows = super::unitcache::rows_of(result);
-        let mut ran = super::unitcache::recordable(&run, &rows, passed, &ok_exits);
+        let mut ran = super::unitcache::recordable(&run, &rows, passed);
         // a unit whose view the runner's wrapper could not make ran with no view: it records nothing, of either key
         let failed = super::unitcache::view_failures(result);
         ran.retain(|(u, _, _)| !failed.contains_key(u));

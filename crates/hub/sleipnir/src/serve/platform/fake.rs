@@ -96,8 +96,12 @@ pub struct Calls {
     pub fs: Vec<forseti::disk::FsReading>,
     /// The kind of storage it says it works on.
     pub storage: Storage,
-    /// What the fake's units command prints (none: it fails).
+    /// What the fake's units command prints (none: it can't start).
     pub units: Option<String>,
+    /// What a units command that ran and failed left: its exit, then its words (none: it does not fail).
+    pub units_err: Option<String>,
+    /// Whether output keys work on the fake: off, as on every real platform; their own rows set it.
+    pub output_keys: bool,
     /// Each units command it was asked to run.
     pub listed: Vec<Vec<String>>,
     /// What a units command prints when its words (joined by a space) hold the key: the first that fits answers, else
@@ -369,9 +373,15 @@ impl Platform for Fake {
         if let Some((_, text)) = c.answers.iter().find(|(k, _)| words.contains(k.as_str())) {
             return Ok(text.clone());
         }
+        if let Some(err) = &c.units_err {
+            return Err(villa::Error::invalid(err.clone()).with_detail(forseti::classify::LISTING));
+        }
         c.units
             .clone()
-            .ok_or_else(|| villa::Error::unavailable("the fake's units command fails"))
+            .ok_or_else(|| villa::Error::unavailable("the fake can't start the units command"))
+    }
+    fn output_keys(&self) -> bool {
+        saman::lock(&self.calls).output_keys
     }
     fn run_phase(
         &self,
@@ -411,7 +421,13 @@ impl Platform for Fake {
                 .push(req.view.as_ref().map(|v| v.table.clone()));
             c.launched
                 .push((req.meta.r.job.clone(), req.src.to_path_buf()));
-            c.envs.push(req.env.clone());
+            c.envs.push(
+                req.env
+                    .iter()
+                    .map(|v| v.pair())
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            );
             c.dirs.push(req.dir.to_path_buf());
             c.start_limits.push((
                 req.meta.r.job.clone(),

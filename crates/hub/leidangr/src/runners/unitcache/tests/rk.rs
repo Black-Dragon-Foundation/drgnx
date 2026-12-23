@@ -88,13 +88,13 @@ fn a_traced_stage_keys_every_unit_by_its_fixed_part() {
     let fixed = id.fixed_part(&kernel("k1")).unwrap();
     let have = |_: &str, k: &str| (k == fixed).then_some(5);
     let a = answer_at(&uc(), &id, UNITS, false, 10, &have, Some(&kernel("k1")));
-    assert!(a.skip && a.argv.is_none(), "{a:?}");
+    assert!(a.skip.is_some() && a.argv.is_none(), "{a:?}");
     let run = a.run.unwrap();
     assert_eq!(run.fixed.as_deref(), Some(fixed.as_str()));
     assert!(run.keys.values().all(|k| *k == fixed));
     // another kernel: the same manifests are under another fixed part, so every unit runs
     let b = answer_at(&uc(), &id, UNITS, false, 10, &have, Some(&kernel("k2")));
-    assert!(!b.skip && b.argv.is_some(), "{b:?}");
+    assert!(b.skip.is_none() && b.argv.is_some(), "{b:?}");
 }
 
 // [D] pure: a listing that names no unit gives a traced stage no key, and that is no skip: it runs whole and says why
@@ -102,7 +102,7 @@ fn a_traced_stage_keys_every_unit_by_its_fixed_part() {
 fn a_traced_stage_with_no_unit_is_no_skip() {
     let all = |_: &str, _: &str| Some(5);
     let a = answer_at(&uc(), &traced(), "", false, 10, &all, Some(&kernel("k1")));
-    assert!(!a.skip && a.run.is_none(), "{a:?}");
+    assert!(a.skip.is_none() && a.run.is_none(), "{a:?}");
     assert_eq!(a.off, Some(no_units()));
 }
 
@@ -115,10 +115,10 @@ fn a_declared_stage_with_no_unit_is_the_project() {
     };
     let none = |_: &str, _: &str| None;
     let a = answer_at(&uc(), &id, "", false, 10, &none, None);
-    assert!(!a.skip, "{a:?}");
+    assert!(a.skip.is_none(), "{a:?}");
     let all = |_: &str, _: &str| Some(5);
     let a = answer_at(&uc(), &id, "", false, 10, &all, None);
-    assert!(a.skip, "{a:?}");
+    assert!(a.skip.is_some(), "{a:?}");
     assert!(a.run.unwrap().keys.contains_key(passkey::PROJECT));
 }
 
@@ -147,17 +147,9 @@ fn a_traced_stage_without_key_facts_makes_no_lookup() {
     let id = traced();
     let all = |_: &str, _: &str| Some(5);
     let a = answer_at(&uc(), &id, UNITS, false, 10, &all, None);
-    assert!(!a.skip, "{a:?}");
-    assert_eq!(
-        a.argv.as_deref(),
-        Some(
-            &[
-                "run".to_string(),
-                "--package=a".into(),
-                "--package=b".into()
-            ][..]
-        )
-    );
+    assert!(a.skip.is_none(), "{a:?}");
+    // no unit has a record, so nothing is left out: the run is whole
+    assert_eq!(a.argv.as_deref(), Some(&["run".to_string()][..]));
     let run = a.run.unwrap();
     assert_eq!(run.fixed, None);
     assert_eq!(run.record, ["a", "b"]);

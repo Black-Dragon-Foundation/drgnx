@@ -223,6 +223,7 @@ mod psi;
 mod pulls;
 mod ready;
 mod record;
+mod refused_starts;
 mod reread;
 mod returned;
 mod stop_sync;
@@ -1278,7 +1279,7 @@ fn a_skipped_plan_passes_without_running() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _) = serve(b, d.path());
-        saman::lock(&calls).units = Some(String::new());
+        saman::lock(&calls).units = Some("a crates/a\n".into());
         offered_with_units(b, &mut s, &out, Some(vec!["list".into()]));
         out.take();
         s.handle(
@@ -1303,19 +1304,15 @@ fn a_skipped_plan_passes_without_running() {
     .unwrap();
 }
 
-/// [D] A listing that fails says so (`err`), and a plan of none runs the job as it is; an attempt with no units
-/// command starts at once; an empty command is answered with empty text and no platform call.
+/// [D] A plan of none runs the job as it is; an empty command is answered with empty text and no platform call.
 #[test]
-fn a_failed_listing_or_no_plan_runs_the_job_whole() {
+fn no_plan_runs_the_job_whole() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _) = serve(b, d.path());
+        saman::lock(&calls).units = Some("a crates/a\n".into());
         offered_with_units(b, &mut s, &out, Some(vec!["list".into()]));
-        let frames = out.take();
-        assert!(
-            matches!(frames.as_slice(), [Frame::Units { err: Some(_), .. }]),
-            "{frames:?}"
-        );
+        out.take();
         s.handle(
             b,
             Frame::UnitsPlan {

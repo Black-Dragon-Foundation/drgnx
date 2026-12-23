@@ -3,6 +3,36 @@
 
 use super::*;
 
+/// The rows below are of the feature itself, so they read a pack with output keys on; [`output_keys_are_off`] reads one as
+/// the product does.
+fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
+    load_with_output_keys(text, file)
+}
+
+fn lint(text: &str, file: &str) -> Vec<LintError> {
+    load(text, file).err().unwrap_or_default()
+}
+
+// [D] pure: output keys are off until after v1: a stage with `keys = "output"` is refused with its name and the reason, and
+// with nothing else (no other rule of a stage that may not exist); `declared` stays right
+#[test]
+fn output_keys_are_off() {
+    let e = super::super::lint(&output("trace = true"), "jobs.toml");
+    let words: Vec<_> = e.iter().map(|e| e.msg.as_str()).collect();
+    assert!(
+        matches!(words.as_slice(), [one] if one.contains("`s`")
+            && one.contains("output keys are off until after v1")),
+        "{words:?}"
+    );
+    let e = super::super::lint(&pack("build = [\"true\"]", ""), "jobs.toml");
+    assert!(
+        e.iter()
+            .any(|e| e.msg.contains("`build`") && e.msg.contains("off until after v1")),
+        "{e:?}"
+    );
+    assert!(super::super::load(&pack("keys = \"declared\"", ""), "jobs.toml").is_ok());
+}
+
 fn pack(stage_extra: &str, tail: &str) -> String {
     format!(
         "jobs = 2\nproject = \"p\"\n\n[[stage]]\nname = \"s\"\nhost = true\nrun = [\"true\"]\n{stage_extra}\n{tail}"

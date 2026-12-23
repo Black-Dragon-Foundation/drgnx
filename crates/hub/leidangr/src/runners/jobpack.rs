@@ -1148,7 +1148,7 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
              view-extra = { xtask = [\".\"], vordr = [\"data/x\", \"out:target/debug/h\"] }\n\
              view-extra-all = [\"docs\"]\nview-git = [\"vordr\"]",
         );
-        let pack = load(&text, "jobs.toml").unwrap();
+        let pack = jobs::load_with_output_keys(&text, "jobs.toml").unwrap();
         let canon = pack.resolve("s").unwrap();
         let preset = vordr::preset::builtin("cargo");
         let cfg = output_cfg(&canon, preset.as_ref())
@@ -1191,7 +1191,10 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
     }
 
     fn pack_of(text: &str) -> Canon {
-        load(text, "jobs.toml").unwrap().resolve("s").unwrap()
+        jobs::load_with_output_keys(text, "jobs.toml")
+            .unwrap()
+            .resolve("s")
+            .unwrap()
     }
 
     // [D] pure: what the runner is told of the build phase: the lists that the preset's command writes, and the fetch's
