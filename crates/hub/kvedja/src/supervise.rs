@@ -496,6 +496,12 @@ impl Wake for OsWake<'_> {
     }
 }
 
+/// The wake of an `ensure` for the hub of SOCKET, whose log folder is LOG.
+fn ensure_wake<'a>(b: &'a saman::Blocking, socket: &Path, log: PathBuf) -> OsWake<'a> {
+    let dir = socket.parent().unwrap_or(Path::new("/"));
+    OsWake::new(b, dir).with_log(log)
+}
+
 /// The time left until DEADLINE.
 fn left(deadline: stund::real::Instant) -> Duration {
     deadline.saturating_duration_since(clock::real_now())
@@ -766,8 +772,7 @@ fn ensure_say(b: &saman::Blocking, env: &Env, timeout: Duration, say: bool) -> i
         .vars
         .get(UPDATE_PID_VAR)
         .and_then(|p| p.parse::<u32>().ok());
-    let mut wake = OsWake::new(b, socket.parent().unwrap_or(Path::new("/")))
-        .with_log(crate::start_wait::log_dir(env));
+    let mut wake = ensure_wake(b, &socket, crate::start_wait::log_dir(env));
     let _gate = match pass_update(
         &mut || lock::holder(b, &update_lock),
         &mut || crate::update::gate::shared(b, &layout.gate()),
@@ -2080,6 +2085,49 @@ mod tests {
                 wake.wake(None, Duration::from_secs(2)),
                 "a log line in the gap was lost"
             );
+        })
+        .unwrap();
+    }
+
+    // [D] (the fleet's first install, 2026-12-23: the first `ensure` slept its whole 30 s): on a machine where no hub ran
+    // yet the socket's folder and the log's folder are not there; the wake of an `ensure` makes them, private, so that the
+    // socket and the log lines of the hub it starts wake it. A folder that is there keeps its mode
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_first_ensure_wakes_for_a_hub_whose_folders_were_not_there() {
+        use std::os::unix::fs::PermissionsExt;
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let (run, log) = (root.path().join("run"), root.path().join("state/hub/log"));
+            let mode = |dir: &Path| {
+                eitri::fs::metadata(b, dir)
+                    .map(|m| m.permissions().mode() & 0o777)
+                    .ok()
+            };
+            // what the hub makes itself when it starts, while the `ensure` waits
+            let made = |file: PathBuf| {
+                eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
+                eitri::fs::write(b, file, "").unwrap();
+            };
+            let mut wake = ensure_wake(b, &run.join("hub.sock"), log.clone());
+            wake.arm(None);
+            made(run.join("hub.sock"));
+            assert!(
+                wake.wake(None, Duration::from_secs(2)),
+                "the socket was not seen: the wait ran to its bound"
+            );
+            made(log.join("hub-2026-12-23.jsonl"));
+            assert!(
+                wake.wake(None, Duration::from_secs(2)),
+                "the log was not seen: the wait ran to its bound"
+            );
+            assert_eq!((mode(&run), mode(&log)), (Some(0o700), Some(0o700)));
+
+            let open = root.path().join("open");
+            eitri::fs::create_dir_all(b, &open).unwrap();
+            let before = mode(&open);
+            ensure_wake(b, &open.join("hub.sock"), log.clone());
+            assert_eq!(mode(&open), before, "a folder that was there is changed");
         })
         .unwrap();
     }
