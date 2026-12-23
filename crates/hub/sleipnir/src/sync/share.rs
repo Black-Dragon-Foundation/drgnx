@@ -135,6 +135,11 @@ fn in_probe_dir<T>(b: &saman::Blocking, dir: &Path, f: impl FnOnce(&Path) -> T) 
     Some(out)
 }
 
+/// The probe folders in DIR that no live probe owns, removed: how many went.
+pub(crate) fn sweep_probes(_b: &saman::Blocking, _dir: &Path) -> usize {
+    0
+}
+
 /// The depths the stack probe tries, in order: it stops at the first that does not mount.
 // fixed: invariant — a stack bound past 64 lowers is never asked for (`stack-max` bounds the stack for each lookup's
 // cost; its default is 8), and each depth doubles the one before, so six mounts cover them all

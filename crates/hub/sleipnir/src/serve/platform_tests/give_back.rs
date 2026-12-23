@@ -299,9 +299,10 @@ fn the_folder_of_a_given_back_attempt_moves_at_once_and_its_files_go_later() {
             eitri::fs::write(b, dir.join("again"), b"1").unwrap();
             if restarts {
                 crate::sync::guard::restart(b, &mut Register::open(b, &root).unwrap());
-            } else {
-                ctx.remove_gone(b);
+                assert_eq!(trashed(), 1, "the start waits for no removal");
             }
+            // a look's end, also the one that each hello starts
+            ctx.remove_gone(b);
             assert_eq!(trashed(), 0, "the files went (a restart: {restarts})");
             assert!(eitri::fs::present(b, dir.join("again")));
             let jobs: Vec<String> = Register::open(b, &root)
@@ -823,6 +824,211 @@ fn a_merge_that_its_class_refused_waits_for_an_event() {
         assert!(s.tick(b) == Next::Go);
         let ran = run_calls(b, &mut s);
         assert_eq!(merges(&ran), 1, "{ran:?}");
+    })
+    .unwrap();
+}
+
+/// How a folder stands that a job of `suite` waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stands {
+    /// Built and free.
+    Built,
+    /// The stage's own, free, and nothing says what is in it: its last job did not end well.
+    OwnUnknown,
+    /// It owes its walk.
+    Walk,
+    /// The end of its prune is not on record.
+    Prune,
+    /// A good layer waits for its merge.
+    MergeOwed,
+    /// Its merge has begun and is not ended.
+    MergeBegun,
+}
+
+/// What keeps a look from the folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Trouble {
+    None,
+    /// The `job-exec` of an ended job holds the folder.
+    Held,
+    /// Its lock file cannot be opened.
+    NoLock,
+    /// Nothing can be recorded.
+    NoRecord,
+}
+
+/// [D] (the look design, 1 and 2) A folder that a look leaves has the event that starts the next look for it, whatever kept the
+/// look from it: the job that waits for the folder hears that it is free after that one event. An own folder with no known
+/// content that `job-exec` still holds (E), and a prune whose end is not on record (F), are two of them.
+#[test]
+fn every_folder_that_a_look_leaves_has_its_event() {
+    use Stands::*;
+    let cases = [
+        (Built, Trouble::Held),
+        (OwnUnknown, Trouble::Held),
+        (Walk, Trouble::None),
+        (Walk, Trouble::Held),
+        (Walk, Trouble::NoLock),
+        (Walk, Trouble::NoRecord),
+        (Prune, Trouble::None),
+        (Prune, Trouble::Held),
+        (Prune, Trouble::NoLock),
+        (Prune, Trouble::NoRecord),
+        (MergeOwed, Trouble::None),
+        (MergeOwed, Trouble::NoRecord),
+        (MergeBegun, Trouble::None),
+        (MergeBegun, Trouble::NoRecord),
+    ];
+    saman::entry(|b| {
+        let mut wrong = vec![];
+        for (stands, trouble) in cases {
+            if let Err(e) = left_and_freed(b, stands, trouble) {
+                wrong.push(format!("{stands:?}, {trouble:?}: {e}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    })
+    .unwrap();
+}
+
+/// One case of [`every_folder_that_a_look_leaves_has_its_event`].
+fn left_and_freed(b: &saman::Blocking, stands: Stands, trouble: Trouble) -> Result<(), String> {
+    let clock = stund::Manual::default();
+    clock.advance(Duration::from_secs(3600));
+    let _clock = clock.on_this_thread();
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, out, _calls, _) = serve(b, d.path());
+    let root = d.path().join("root");
+    let (build, suite) = stages(forseti::OutputsMode::Keep);
+    let id = match stands {
+        Stands::OwnUnknown => {
+            let id = built(b, &root, d.path(), &suite);
+            let mut reg = Register::open(b, &root).unwrap();
+            reg.folder_event(b, &id, None, |_| Ev::SourceLost).unwrap();
+            id
+        }
+        _ => built(b, &root, d.path(), &build),
+    };
+    // the hello's own look comes before the folder stands as the case says
+    hello(b, &mut s);
+    out.take();
+    match stands {
+        Stands::Built | Stands::OwnUnknown => {}
+        Stands::Walk => Pool::open(b, &root, 6)
+            .unwrap()
+            .owe_writable(b, &id)
+            .unwrap(),
+        Stands::Prune => {
+            let mut reg = Register::open(b, &root).unwrap();
+            reg.folder_event(b, &id, None, |_| Ev::PruneBegin).unwrap();
+        }
+        Stands::MergeOwed => layer_closed(b, &root, &id, &build, false),
+        Stands::MergeBegun => layer_closed(b, &root, &id, &build, true),
+    }
+    let folder = root.join("pool").join(id.strip_prefix("output:").unwrap());
+    let (hold, lock) = (folder.join("hold"), root.join("register.lock"));
+    let mut job = None;
+    if trouble == Trouble::Held {
+        let f = eitri::open_lock(b, &hold, 0o600).unwrap();
+        rustix::fs::flock(&f, rustix::fs::FlockOperation::LockShared).unwrap();
+        job = Some(f);
+    }
+    offer(b, &mut s, &suite);
+    start(b, &mut s);
+    let refused = refused_for(&out.take());
+    if refused != std::slice::from_ref(&id) {
+        return Err(format!("the refusal names {refused:?}"));
+    }
+    let (tx, rx) = mpsc::channel();
+    s.events = Some(tx);
+    s.calls.defer();
+    // a folder in the place of a lock file: it cannot be opened as one
+    let blocked = match trouble {
+        Trouble::NoLock => Some(&hold),
+        Trouble::NoRecord => Some(&lock),
+        Trouble::None | Trouble::Held => None,
+    };
+    if let Some(at) = blocked {
+        eitri::fs::remove_file(b, at).unwrap();
+        eitri::fs::create_dir(b, at).unwrap();
+    }
+    assert!(s.settle_folders(b) == Next::Go);
+    run_calls(b, &mut s);
+    if s.settle_due {
+        assert!(s.settle_folders(b) == Next::Go);
+        run_calls(b, &mut s);
+    }
+    let said = free_in(&out.take());
+    if trouble == Trouble::None {
+        return if said == [id] {
+            Ok(())
+        } else {
+            Err("no trouble, and it is not said free".to_string())
+        };
+    }
+    if !said.is_empty() {
+        return Err("it is said free too early".to_string());
+    }
+    // the trouble ends, and its one event comes
+    if let Some(job) = job.take() {
+        if s.output_waits.is_empty() {
+            return Err("nothing waits for the process that holds it".to_string());
+        }
+        drop(job);
+        while !s.output_waits.is_empty() {
+            match saman::recv_timeout(b, &rx, Duration::from_secs(10)) {
+                Ok(Event::OutputLet(lock)) => s.output_let(&lock),
+                Ok(_) => {}
+                Err(_) => return Err("the waiter says nothing".to_string()),
+            }
+        }
+        assert!(s.settle_folders(b) == Next::Go);
+    }
+    if let Some(at) = blocked {
+        if s.look_again.is_none() {
+            return Err("no deadline for the next look".to_string());
+        }
+        eitri::fs::remove_dir(b, at).unwrap();
+        clock.advance(Duration::from_secs(60));
+        s.last_frame = stund::Instant::now();
+        assert!(s.tick(b) == Next::Go);
+    }
+    run_calls(b, &mut s);
+    if free_in(&out.take()) != [id] {
+        return Err("it is not said free after the event".to_string());
+    }
+    if s.look_again.is_some() {
+        return Err("a deadline with no error".to_string());
+    }
+    Ok(())
+}
+
+/// [D] (the look design, F) A prune whose end is not on record is over when no process holds the folder: the look records it as
+/// interrupted, so no job reads the folder as a whole build.
+#[test]
+fn a_prune_that_is_not_ended_on_record_is_interrupted_by_the_look() {
+    use forseti::disk::folder::{Content, Op, Phase, Why};
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _out, _calls, _) = serve(b, d.path());
+        let root = d.path().join("root");
+        let (build, _) = stages(forseti::OutputsMode::Keep);
+        let id = built(b, &root, d.path(), &build);
+        let mut reg = Register::open(b, &root).unwrap();
+        reg.folder_event(b, &id, None, |_| Ev::PruneBegin).unwrap();
+        drop(reg);
+        hello(b, &mut s);
+        assert!(s.settle_folders(b) == Next::Go);
+        let f = Register::open(b, &root).unwrap().folder(&id).unwrap();
+        assert_eq!(
+            (f.phase, f.content),
+            (
+                Phase::Free,
+                Content::Unknown {
+                    why: Why::Interrupted(Op::Prune)
+                }
+            )
+        );
     })
     .unwrap();
 }

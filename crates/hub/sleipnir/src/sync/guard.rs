@@ -915,6 +915,12 @@ fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usiz
             continue;
         }
         acted += 1;
+        if let Some(words) = reg.folder(&id).and_then(|now| folder.dropped(&now)) {
+            let mib = reg.get(&id).map_or(0, |(i, _)| i.bytes.div_ceil(1 << 20));
+            annall::eline!(
+                "sleipnir serve: the restart dropped from {id} ({mib} MiB at its last measure): {words}"
+            );
+        }
         // a merge that did not end stays `Changing(Merge)` and resumes (the settle scheduler's resumable merges): the
         // layers the record no longer names (merged by a `MergeStep`) go like any other
         if let Some(now) = reg.folder(&id) {
@@ -949,7 +955,23 @@ fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usiz
     }
     // a crash between a commit's link and its record leaves blobs that no copy holds
     sweep_blobs(b, reg.root());
+    sweep_temporaries(b, reg.root());
     acted + super::outputs::trash_unfinished(b, reg) // a merge or a scratch that did not end: trashed whole
+}
+
+/// What a process that was ended in a write or in a probe left in the runner folder ROOT, removed: each temporary file and
+/// each probe folder whose lock no live process holds.
+fn sweep_temporaries(b: &saman::Blocking, root: &Path) {
+    let files = eitri::sweep_temps(b, root).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "the disk guard: the temporary files were not swept");
+        0
+    });
+    let probes = super::share::sweep_probes(b, root);
+    if files + probes > 0 {
+        annall::eline!(
+            "sleipnir serve: {files} temporary file(s) and {probes} probe folder(s) of ended processes removed"
+        );
+    }
 }
 
 /// Item ID, `Making` with no live maker, goes with its files, for WHY by RULE.

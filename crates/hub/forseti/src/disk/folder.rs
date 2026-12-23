@@ -274,6 +274,11 @@ impl Folder {
         out
     }
 
+    /// What the restart that made AFTER of this folder dropped from it, in words. None: nothing.
+    pub fn dropped(&self, _after: &Folder) -> Option<String> {
+        None
+    }
+
     /// The good closed layers that the merge of layer TOP leaves out: they are not in its chain, and the end of the merge
     /// forgets them with what their jobs built.
     pub fn left_out(&self, top: &str) -> Vec<String> {

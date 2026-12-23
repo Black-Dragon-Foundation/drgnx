@@ -348,6 +348,13 @@ pub fn write_regular(
     write::write_regular(dir, rel, bytes, mode)
 }
 
+/// The temporary files of [`write_regular`] and its kin that a process left in the directory DIR when it was ended in a write
+/// (`.eitri-<16 hex>`), removed: each whose lock no process holds. The writer of such a file holds its lock from its making
+/// to its rename. Returns how many went.
+pub fn sweep_temps(_b: &Blocking, dir: &Path) -> io::Result<usize> {
+    write::sweep_temps(dir)
+}
+
 /// [`write_regular`] for an async caller: DIR is duplicated for the blocking thread.
 pub async fn write_regular_async(
     dir: BorrowedFd<'_>,
