@@ -716,9 +716,20 @@ pub struct Locks {
     git_dir: PathBuf,
 }
 
-/// A held lock, released when dropped.
+/// A held lock, let go when dropped, by an unlock and not by the close alone: a child that another thread starts has a
+/// copy of the descriptor until its `exec`, and a close leaves the lock with that copy. Nothing keeps a slot by such a
+/// copy: a job's job-exec takes a lock on a descriptor of its own ([`hold_for_job`]).
 pub struct Held {
     file: fs::File,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // the close that follows lets it go too, once no child has a copy
+        if let Err(e) = rustix::fs::flock(&self.file, FlockOperation::Unlock) {
+            tracing::warn!(error = %e, "a checkout slot's lock was not unlocked: it goes with its descriptor");
+        }
+    }
 }
 
 impl Locks {

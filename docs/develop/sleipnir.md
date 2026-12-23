@@ -943,9 +943,9 @@ the job's job-exec takes its own at its start (`hold_for_job`, on the slot the a
 job-exec started). A job that writes the tree reads its own copy, so its hold ends after the copies.
 
 Locks can't be handed to job-exec: a systemd-run unit inherits no file descriptor. A lock belongs to its open file description, which a
-child forked by another thread shares until it execs: a `try_*` can see a lock held a moment after its holder let it
-go. So the locks' test (`tests/slot_locks.rs`) runs in a process of its own (nextest gives each test one), where no
-other thread spawns git.
+child forked by another thread shares until it execs. So a `Held` ends with an explicit unlock: a close alone leaves
+the lock with that child, and a `try_update` a moment later (the next step of `hold`) would read a free slot as one that a
+job reads, and end the attempt with "every slot of its family is in use".
 
 `register(reg, paths, key, n, now)` puts the instance's slot (`slot:<id>-<n>`, at `slots/<id>-<n>`) in the disk register
 on lease, and touches it on every use. A slot owns its checkout only: build output is the stage's declared outputs
