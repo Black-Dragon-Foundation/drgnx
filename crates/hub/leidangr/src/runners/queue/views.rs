@@ -1,7 +1,5 @@
 use super::*;
-
-/// Who may hold a pin of the user's (`jobs pin`).
-const USER_PIN: &str = "user";
+use crate::runners::artifact::store::USER_PIN;
 
 /// The phase histories of jobs, by job ID, as the writer read them ([`jb::Store::histories_later`]).
 pub(super) type Histories = BTreeMap<String, Vec<crate::runners::job::store::JobEvent>>;

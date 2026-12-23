@@ -4818,6 +4818,24 @@ readable). A job that waited for it before goes on waiting, and so does its chec
 has an attempt of it is told what it is told of any attempt that the hub does not know. Only a bad row does this
 (`villa::Kind::Invalid`): when SQLite cannot read the file or a table, the load fails, so no hub starts with jobs missing.
 
+**A row that cannot be read, in any table.** The start reads every table through one reader (`job/rows.rs`: `read` with a
+`Rows`, the table, how many columns are its key, and what the hub does without a row). A bad row never stops the load: it stays
+in the file, the hub uses the safe value, and the log has one warning for each start with the table and the key.
+
+| Table | The safe value |
+|---|---|
+| `req` | the command counts as made: its repeat is refused, and names the request |
+| `runner_health` | the runner is unproven, so its check runs before a job goes there; a bench of it is lost |
+| `runner_allow` | nothing on the list is allowed (`Allow::lost`); the wait of each job that needs the list says so, `jobs/allow` answers `lost`, a removal is refused and the next entry is the new list |
+| `artifact` | each column alone: pins become the user's pin, a trust the strictest one, a digest or a number none; without its variant or its kind the row is left out |
+| `artifact_copy` | no copy: the runner's inventory brings it back; a copy that is wanted takes the build of its id that goes on |
+| `outbox` | the effect is not carried out |
+| `job_check` | the check is not shown and ends no batch |
+
+The two numbers that a start counts on from, `epoch` in `meta` and the store's row in `version`, have no safe value: from 0, an
+old version of a job would count as a new one. The load fails (`rows::start_number`), the hub runs with its runners down, and
+the reason names the table, the key, the value and the ways back.
+
 - **The state** (`job/phase.rs`): `Phase` is the only state a job has, and its reason is data, never text:
   `Held(Needs(ids) | StatePath {path, holder})`, `Ready {why, since, deadline}` with `Why = New(requeue) | Behind(p) |
   Drain(m) | Card(reason) | Machines(each machine's Refusal)`, `Starting {site, attempt, since, unit}`, `Offered

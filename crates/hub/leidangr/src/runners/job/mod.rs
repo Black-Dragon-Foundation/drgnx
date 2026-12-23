@@ -17,6 +17,7 @@ pub mod reason;
 pub mod recorded;
 pub mod render;
 pub mod retention;
+pub mod rows;
 pub mod store;
 pub mod tables;
 pub mod transition;

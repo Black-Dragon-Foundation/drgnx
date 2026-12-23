@@ -61,9 +61,19 @@ impl Changes {
     }
 }
 
-/// The store's version as C sees it.
-pub(super) fn version_of(c: &urdr::Connection) -> u64 {
-    urdr::version::current(c, STORE).unwrap_or(0)
+/// The payload of effect E as a T; one that does not decode is said and not carried out.
+fn effect_of<T: for<'de> Deserialize<'de>>(e: &urdr::outbox::Effect) -> Option<T> {
+    decode(&e.payload)
+        .inspect_err(|why| {
+            super::rows::BadRow {
+                table: "outbox",
+                keys: vec![e.kind.clone(), e.id.to_string()],
+                why: why.message().to_string(),
+                then: "the effect is not carried out",
+            }
+            .warn();
+        })
+        .ok()
 }
 
 /// What an effect is called in the outbox.
@@ -209,19 +219,21 @@ impl Store {
     }
 
     /// [`Store::started`], read as the job store's own effects: the effects to carry out again (job, effect), and the
-    /// starts that may have run and never run again (job, attempt, site). Taken once.
+    /// starts that may have run and never run again (job, attempt, site). Taken once. The end of a check is no effect of a
+    /// job: the load reads those ([`super::check`]).
     pub fn replay(&mut self) -> Replay {
         let start = self.started();
         let effects = start
             .again
             .iter()
-            .filter_map(|e| decode::<(String, Effect)>(&e.payload).ok())
+            .filter(|e| e.kind != super::check::TOLD)
+            .filter_map(effect_of::<(String, Effect)>)
             .collect();
         let lost = start
             .lost
             .iter()
             .filter(|l| l.effect.kind == "start")
-            .filter_map(|l| decode::<(String, u32, String)>(&l.effect.payload).ok())
+            .filter_map(|l| effect_of::<(String, u32, String)>(&l.effect))
             .collect();
         Replay { effects, lost }
     }

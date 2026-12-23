@@ -35,3 +35,14 @@ Your records (`work.db`) and your edit histories are never made again by the hub
 
 Both commands, and `ratatoskr store apply`, hold the hub's lock for the whole change: they refuse while a hub runs
 (`ratatoskr stop` first), and no hub starts until they end. They ask once, on a terminal; off a terminal they need `--yes`.
+
+## A damaged row in `jobs.db`
+
+One row that cannot be read does not stop the hub or the runners. The hub leaves the row in the file, goes on with a safe
+value, and says it once at each start in its log, with the table and the key: a runner whose health is lost is checked again
+before it gets a job, an allow-list that is lost allows nothing until you set it again ([Jobs](jobs.md)), and a pinned
+artifact stays pinned.
+
+Two numbers are the exception, the `epoch` and the version of the store. When one of them cannot be read, the hub starts and
+its runners stay down. Each command for them says the reason and the two ways back: `ratatoskr update --back`, or
+`ratatoskr store restore jobs.db FILE` with your last backup from the folder above.

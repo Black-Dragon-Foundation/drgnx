@@ -1761,9 +1761,11 @@ fn update_back_carries_the_good_lists_and_names_the_bad_one() {
         );
         let said = fake.said();
         assert!(
-            said.lines().any(|l| l.contains("WARNING")
-                && l.contains("`runner_allow`")
-                && l.contains("p/net")),
+            said.lines()
+                .next_back()
+                .is_some_and(|l| l.contains("WARNING")
+                    && l.contains("`runner_allow`")
+                    && l.contains("p/net")),
             "{said}"
         );
         assert!(said.contains("allow-lists kept: 1"), "{said}");
