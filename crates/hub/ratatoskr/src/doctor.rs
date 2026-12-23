@@ -836,6 +836,9 @@ fn summary(v: &Value) -> String {
         out.push_str(&store_lines(s));
     }
     out.push_str(&keys_refused_line(&v["gateway"]));
+    for d in v["degraded"].as_array().into_iter().flatten() {
+        out.push_str(&format!("\n{}: {}", text(&d["part"]), text(&d["why"])));
+    }
     out.push_str(&format!("\njob agents: {}", text(&v["job_agents"])));
     out
 }
