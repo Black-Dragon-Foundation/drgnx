@@ -93,6 +93,11 @@ fn kind_of(id: &str) -> Option<&str> {
     id.split_once(':').map(|(k, _)| k)
 }
 
+/// Why DENY refuses a record: the problem of the user's file while that keeps every path out, else [`DENIED`].
+fn refusal(deny: &DenyList) -> String {
+    deny.closed().unwrap_or_else(|| DENIED.into())
+}
+
 fn is_denied(v: &Verdict) -> bool {
     matches!(v, Verdict::Denied { .. })
 }
@@ -330,7 +335,7 @@ fn check_update(b: &saman::Blocking, deny: &DenyList, u: &ParsedUpdate) -> Resul
             .as_ref()
             .is_some_and(|p| PATH_KEYS.iter().any(|k| data_path_denied(b, deny, p, k)))
     {
-        return Err(DENIED.into());
+        return Err(refusal(deny));
     }
     let kind = kind_of(id).unwrap_or("");
     if RECORDS_OWN.contains(&kind) {
@@ -709,7 +714,7 @@ pub fn put_with(
     let mut accepted: Vec<ParsedSource> = Vec::new();
     for s in sources {
         let why = if source_denied(b, deny, &s) {
-            Some(DENIED.to_string())
+            Some(refusal(deny))
         } else {
             check_shape(tx, &s).err()
         };
@@ -954,7 +959,7 @@ pub fn record(
 ) -> Result<RecordAnswer, WriteError> {
     let repo = req.repo.as_str().to_string();
     if is_denied(&deny.check(b, Path::new(&repo))) || id_denied(b, deny, &req.task) {
-        return Err(WriteError::Refused(DENIED.into()));
+        return Err(WriteError::Refused(refusal(deny)));
     }
     if let Some(key) = &req.collected {
         if !api::is_collected_key(key) {

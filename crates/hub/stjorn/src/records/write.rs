@@ -12,6 +12,7 @@ use crate::coord::fail;
 use crate::dispatch::Caller;
 use crate::host::Host;
 use crate::runner::effects::Scope;
+use norn::deny::DenyList;
 use norn::store::{CoordDb, CoordError, WTx};
 use runstav::methods::plans::{PlanWritten, TaskId, WriteParams};
 use runstav::methods::records::{DocKind, RecordKind, RecordWrite, RecordWritten, SectionId};
@@ -19,6 +20,7 @@ use runstav::wire::{Error, ErrorCode};
 use saga::import::{self, AnyDoc, GraphOp};
 use saga::spec::{SectionEdit, SpecEdits};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use urdr::graph::TxMeta;
 use urdr::graph::entity;
 
@@ -33,6 +35,21 @@ pub struct Actor {
     pub root: Option<PathBuf>,
     /// The matrix lets this agent approve (`task.done`).
     pub may_approve: bool,
+    /// What the user keeps out: a record is never written to such a file. The text is the caller's, so a problem of the
+    /// user's file stops nothing here.
+    pub deny: Arc<DenyList>,
+}
+
+impl Actor {
+    /// FILE is one this actor may write a record of.
+    async fn reaches(&self, file: &Path) -> Result<(), Error> {
+        self.scope.allows_path(file).map_err(fail)?;
+        let (deny, at) = (self.deny.clone(), file.to_path_buf());
+        let why = crate::clock::blocking(move |b| deny.refusal(b, &at))
+            .await
+            .map_err(|e| invalid(format!("the record's place was not read: {e}")))?;
+        why.map_or(Ok(()), |why| Err(refuse(why)))
+    }
 }
 
 fn invalid(msg: impl ToString) -> Error {
@@ -82,6 +99,7 @@ pub async fn actor_for(
         scope,
         root,
         may_approve,
+        deny: super::deny_of(f)?.now(),
     })
 }
 
@@ -264,7 +282,7 @@ async fn create_file(
         .await
         .map_err(|e| invalid(format!("the record's place was not read: {e}")))?
         .map_err(invalid)?;
-    actor.scope.allows_path(&file).map_err(fail)?;
+    actor.reaches(&file).await?;
     let (ops, data) = graph_of(&file, rk, super::parse_of(rk), text, false)?;
     let (r, f, t) = (root.to_path_buf(), file.clone(), text.to_string());
     saman::blocking::FS
@@ -481,7 +499,7 @@ pub async fn write_core_states(
             if kind != p.kind {
                 return Err(invalid("that record is of the other kind"));
             }
-            actor.scope.allows_path(&file).map_err(fail)?;
+            actor.reaches(&file).await?;
             writable(db, &file).await?;
             let ps = pieces(db, &file).await?;
             let current = version_of(db, &file).await?;

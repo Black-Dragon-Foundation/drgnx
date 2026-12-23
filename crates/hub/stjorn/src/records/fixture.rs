@@ -32,7 +32,7 @@ pub struct Fix {
     pub hub: PathBuf,
     pub db: CoordDb,
     pub mirrors: Mirrors,
-    pub deny: Arc<DenyList>,
+    pub deny: SharedDeny,
     /// The settings the records read `records.adopt` from, over `<dir>/config`.
     pub settings: Arc<hattr::Settings>,
     pub _store: urdr::Store,
@@ -133,7 +133,7 @@ pub fn fix_on(b: &saman::Blocking, disks: Option<urdr::disk::Disks>) -> Fix {
         root,
         db,
         mirrors,
-        deny: Arc::new(DenyList::load(b, &dir.path().join("home"), &config)),
+        deny: SharedDeny::load(b, &dir.path().join("home"), &config),
         settings,
         _store,
         _dir: dir,
@@ -191,7 +191,17 @@ impl Fix {
     }
     /// The imported file at P read again; how many graph changes it made.
     pub async fn sync(&self, p: &Path) -> u64 {
-        self.mirrors.sync(&self.db, p).await.unwrap()
+        self.mirrors.sync(&self.db, p, &self.deny).await.unwrap()
+    }
+
+    /// The user's deny file is TEXT now, and the list of it is in force.
+    pub fn deny_file(&self, b: &saman::Blocking, text: &str) {
+        let (home, config) = (
+            self._dir.path().join("home"),
+            self._dir.path().join("config"),
+        );
+        eitri::replace_file(b, &config.join(norn::deny::DENY_FILE), text.as_bytes()).unwrap();
+        self.deny.set(Arc::new(DenyList::load(b, &home, &config)));
     }
     pub async fn count(&self, sql: &'static str) -> i64 {
         self.db

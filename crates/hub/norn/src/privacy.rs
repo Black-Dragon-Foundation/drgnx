@@ -97,14 +97,18 @@ struct Applied {
 }
 
 impl Applied {
-    /// DENY's state: the opt-ins that open something (an opt-in in the hard tier is ignored), its user entries and
-    /// its warnings.
-    fn of(b: &saman::Blocking, deny: &DenyList) -> Applied {
-        let opt_ins = deny
+    /// DENY's state after OLD: the opt-ins that open something (an opt-in in the hard tier is ignored) and those of OLD
+    /// whose file is not there now, its user entries and its warnings.
+    fn of(b: &saman::Blocking, deny: &DenyList, old: &[String]) -> Applied {
+        let shown = |p: &PathBuf| p.to_string_lossy().into_owned();
+        let open = deny
             .opt_ins()
             .iter()
             .filter(|p| deny.check(b, p) == Verdict::OptedIn)
-            .map(|p| p.to_string_lossy().into_owned())
+            .map(shown);
+        let kept = deny.absent().iter().filter(|p| deny.keeps(b, p));
+        let opt_ins = open
+            .chain(kept.map(shown).filter(|p| old.contains(p)))
             .collect();
         let denied = deny
             .user_entries()
@@ -141,7 +145,8 @@ struct Found {
 }
 
 /// Whether one of the absolute paths the record carries is denied by DENY. A relative path (a `file:` id of a code
-/// file, `~/…`) is not looked at: the doors refuse those, and what a door let in is not removed for its form.
+/// file, `~/…`) is not looked at: the doors refuse those, and what a door let in is not removed for its form. Nor is an
+/// opted-in file that is not there now ([`DenyList::keeps`]): the user did not take its entry out.
 fn carries_denied(
     b: &saman::Blocking,
     deny: &DenyList,
@@ -153,7 +158,7 @@ fn carries_denied(
     deny::paths_of(&source, id, data)
         .iter()
         .filter(|p| p.is_absolute())
-        .any(|p| matches!(deny.check(b, p), Verdict::Denied { .. }))
+        .any(|p| matches!(deny.check(b, p), Verdict::Denied { .. }) && !deny.keeps(b, p))
 }
 
 /// The applied state in C (none when never applied).
@@ -339,9 +344,9 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
         return Err(villa::Error::internal(e.to_string()));
     }
     // reads the list's opt-in paths: on a blocking class, never on a runtime worker
-    let listed = Arc::clone(&deny);
+    let (listed, before) = (Arc::clone(&deny), old.opt_ins.clone());
     let new = saman::blocking::FS
-        .run("privacy-applied", move |b| Applied::of(b, &listed))
+        .run("privacy-applied", move |b| Applied::of(b, &listed, &before))
         .await?;
     let mut report = PrivacyReport {
         added: minus(&new.opt_ins, &old.opt_ins)

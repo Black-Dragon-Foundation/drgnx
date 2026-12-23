@@ -6,7 +6,7 @@
 //! on a fresh store, times the cold import, the second (idempotent) import, `sync_all` and `records/status`. OUT gets
 //! the medians in milliseconds, the peak RSS and the tree's size, as one JSON object. TREE is removed at the end.
 
-use norn::deny::DenyList;
+use norn::deny::SharedDeny;
 use norn::store::CoordDb;
 use ratatoskr::records::{Ears, Mirrors, Pick, ViewEvent, import_core, status_core};
 use serde_json::json;
@@ -160,9 +160,7 @@ async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
     let owners = saman::tree::Tree::new("records-rep", saman::tree::Mode::InOrder);
     mirrors.start(&owners);
     let (home, config) = (state.join("home"), state.join("config"));
-    let deny =
-        ratatoskr::clock::blocking(move |b| std::sync::Arc::new(DenyList::load(b, &home, &config)))
-            .await?;
+    let deny = ratatoskr::clock::blocking(move |b| SharedDeny::load(b, &home, &config)).await?;
     let hub = state.join("hub");
     let quiet = |_e: ViewEvent| {};
     let ears = Ears {
@@ -186,7 +184,7 @@ async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
         .map_err(fail)?;
     let again_ms = ms(t);
     let t = stund::Instant::now();
-    mirrors.sync_all(&db).await.map_err(fail)?;
+    mirrors.sync_all(&db, &deny).await.map_err(fail)?;
     let sync_ms = ms(t);
     let t = stund::Instant::now();
     status_core(&db, &mirrors, None).await.map_err(fail)?;

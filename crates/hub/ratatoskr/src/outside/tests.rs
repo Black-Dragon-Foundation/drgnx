@@ -5,7 +5,6 @@ use super::*;
 use crate::dispatch::Caller;
 use crate::front::Front;
 use crate::runner::effects::Scope;
-use crate::runner::effects::tests::front_in;
 use norn::bindings;
 use norn::identity::Identity;
 use norn::matrix::Role;
@@ -93,11 +92,35 @@ async fn world() -> World {
     w
 }
 
+/// The front of the hub in DIR with its graph store and the user's deny-list, as at the server's start: a record's write
+/// asks that list.
+fn front_in(b: &saman::Blocking, dir: &Path) -> Front {
+    let (hub, file) = (dir.join("hub"), dir.join("hub/work.db"));
+    let db = norn::store::CoordDb::spawn(b, file.clone());
+    let graph = verk::GraphStore {
+        writer: db.graph_writer().unwrap().clone(),
+        pool: urdr::graph::ReadPool::open(&file, 2),
+        deny: norn::deny::SharedDeny::load(b, &dir.join("home"), &dir.join("config")),
+    };
+    let tree = saman::tree::Tree::strict("test-front", saman::tree::Mode::InOrder);
+    // first in the tree: the writer ends last, joined
+    db.register(&tree);
+    Front::with_graph(
+        runstav::proof::Cap::generate().unwrap(),
+        hub.join("hub-x.sock"),
+        crate::store::WorkDb::spawn(file).unwrap(),
+        db,
+        Some(graph),
+        straumr::Bus::new(straumr::Limits::default()),
+        tree,
+    )
+}
+
 fn world_in(b: &saman::Blocking) -> World {
     let dir = tempfile::tempdir().unwrap();
     let hub = dir.path().join("hub");
     eitri::fs::create_dir_all(b, &hub).unwrap();
-    let f = Arc::new(front_in(b, &hub));
+    let f = Arc::new(front_in(b, dir.path()));
     f.tool_hub.bind(&f);
     // the debugger is made by its bind, as at the server's start
     f.debug.bind(&f);

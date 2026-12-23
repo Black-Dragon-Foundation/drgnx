@@ -453,8 +453,17 @@ one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak`
   or others still applies its entries; a bad entry is skipped. Any of those also drops every opt-in, since what the
   user meant to keep out is not known. Each problem is a warning (`warnings()`, for the doctor). A deny file or an
   entry that cannot be read also makes the list `Broken`, which stops the search: `SharedDeny::search` gives an error
-  then. The work graph reads `SharedDeny::now` and goes on with the entries that could be read, but no fault deletes a
-  record: `DenyList::waits` says so for each fault that drops the opt-ins, and `apply` (below) waits then.
+  then. No fault deletes a record: `DenyList::waits` says so for each fault that drops the opt-ins, and `apply` (below)
+  waits then.
+- **The doors of the work graph** ask one list, `SharedDeny::door`: the list in force (with the user's bypass, what the
+  bypass holds to), and while the list is `Broken` one that denies every path, with the problem as the reason
+  (`DenyList::closed`). So `graph/put-parsed`, `graph/record`, `graph/import`, `records/import`, `records/adopt` and
+  `graph/export` refuse a record with a path then, and one with no path goes on. The reader of a record file asks
+  `DenyList::file` for each read: `Open`, `Denied` (the file counts as one that is not there: a denied ledger beside a
+  plan gives it no marks, rulings or commits) or `Waits` (a fault keeps it out: it is not read, and its records stay).
+  `records/write` and a new plan refuse a file that the list in force denies, and go on while it is `Broken`: the text
+  is the caller's own. A list that comes in force during an import, an adopt or a read of a file is applied again after
+  it, so nothing that it denies stays. An open mirror does not ask the list yet.
 - **Paths are resolved, never trusted as text.** `check` resolves `..`, doubled slashes, a trailing `/` and links
   with `std::fs::canonicalize` (no `/proc`); a path that does not exist is resolved from its nearest existing parent,
   and a dangling link is followed to its target. A path is denied when its resolved form is, and also when the name
@@ -499,7 +508,11 @@ the store; the user's commands write them (call 8; question 5).
   change of the files, and the doctor lists it. The applied state stays, so the first list with no fault is compared with
   the last one that had none, with no restart. A new deny entry in a file that others can write waits too. **A deleted
   opt-in file is a decision, not a fault:** a user who deletes it expects the notes to go, so every opt-in is revoked. An
-  entry of it that opens nothing (no such file, a glob) is no fault either: that opt-in goes.
+  entry of it that opens nothing (a glob, a folder) is no fault either: that opt-in goes.
+- **An opted-in file that is not there keeps its records.** A move or a disk that is away is no decision: the entry opens
+  nothing, but `DenyList` holds its path in `absent`, and `apply`, the only reader of it (`DenyList::keeps`), leaves the
+  records and the opt-in in the applied state. The entry taken out, or a deny entry for the file, deletes them; a path in
+  the hard tier is never kept. The file that comes back is open again from the next load of the list.
 - **What the list now denies goes.** Every entity one of whose absolute paths (`deny::paths_of`) the list denies is
   retired with its current links (one tx, which reads the applied state and the denied entities itself, inside the
   writer: a write queued before it is seen, so nothing it stored with the old list stays; when nothing is denied

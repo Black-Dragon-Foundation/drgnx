@@ -712,6 +712,65 @@ fn a_file_with_a_fault_deletes_nothing() {
     .unwrap();
 }
 
+/// An opted-in file that is not there (it was moved, or its disk is away) opens nothing, but the user did not take its
+/// entry out: its records stay. It comes back, and the entry opens it again.
+#[test]
+fn an_opted_in_file_that_is_not_there_keeps_its_records() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            opted_in(b, &f).await;
+            let (before, reading) = (records(&f), f.reading(b));
+            eitri::fs::remove_file(b, &reading).unwrap();
+            let list = f.list(b);
+            assert!(list.refusal(b, &reading).is_some(), "it opens nothing");
+            let r = apply(&f.writer, list).await.unwrap();
+            assert_eq!((r.excised, r.removed.len()), (0, 0));
+            assert_eq!(f.applied().opt_ins, [reading.to_str().unwrap()]);
+            put_file(b, &reading, format!("* {CANARY}\n"));
+            let list = f.list(b);
+            assert_eq!(list.check(b, &reading), Verdict::OptedIn);
+            let r = apply(&f.writer, list).await.unwrap();
+            assert_eq!((r.excised, r.added.len()), (0, 0));
+            let same = |all: Vec<String>| -> Vec<String> {
+                all.into_iter().filter(|l| !l.starts_with('{')).collect()
+            };
+            assert_eq!(same(records(&f)), same(before));
+        })
+    })
+    .unwrap();
+}
+
+/// What the user decides still removes the records of a file that is not there: its entry taken out, or an entry of the
+/// deny file for it. An entry in the hard tier keeps nothing.
+#[test]
+fn a_decision_of_the_user_removes_the_records_of_a_file_that_is_not_there() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            for denied in [false, true] {
+                let f = fx(b).await;
+                opted_in(b, &f).await;
+                let (reading, notes) = (f.reading(b), f.notes(b));
+                eitri::fs::remove_file(b, &reading).unwrap();
+                eitri::fs::remove_file(b, &notes).unwrap();
+                f.allow(b, &[&reading, &notes]);
+                let list = f.list(b);
+                assert!(!list.keeps(b, &notes), "the hard tier");
+                assert_eq!(apply(&f.writer, list).await.unwrap().excised, 0);
+                if denied {
+                    f.deny_entries(b, json!([{"kind": "file", "path": reading}]));
+                } else {
+                    f.allow(b, &[]);
+                }
+                let r = apply(&f.writer, f.list(b)).await.unwrap();
+                assert_eq!(r.excised, 1, "denied: {denied}");
+                f.no_canary(b);
+            }
+        })
+    })
+    .unwrap();
+}
+
 /// The hub's tick, with no restart: the deny file breaks (nothing goes, and the user is told that it waits), then it is
 /// right again with one entry more, and an opt-in is taken out in the same moment: both are applied.
 #[test]
