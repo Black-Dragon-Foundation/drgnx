@@ -200,6 +200,11 @@ impl Graph {
     }
 }
 
+/// The slot of each of JOBS, the jobs that run on RUNNER now, in their order.
+pub fn slots(_last: &Graph, _runner: &str, jobs: &[&str]) -> Vec<u32> {
+    (1..).take(jobs.len()).collect()
+}
+
 /// The graph of FACTS: a running job `runs_in` its slot (which is on its runner) and `holds` its reservation; a
 /// waiting job `waits_for` the job, reservation or resource it waits on.
 pub fn build(f: &Facts) -> Graph {
@@ -692,6 +697,34 @@ mod tests {
             g.out("slot:desk/1")
                 .any(|e| e.rel == Rel::StoredOn && e.to == "runner:desk")
         );
+    }
+
+    /// [D] pure: a job keeps its slot while other jobs come and go, also over a restart (the graph comes back from its
+    /// events); a new job takes the lowest free slot, and a slot on another runner says nothing
+    #[test]
+    fn a_running_job_keeps_its_slot() {
+        let on = |jobs: &[(&str, &str, u32)]| {
+            build(&Facts {
+                running: jobs
+                    .iter()
+                    .map(|(j, r, s)| running(j, r, *s, 1000, 9))
+                    .collect(),
+                ..Default::default()
+            })
+        };
+        let last = on(&[("b", "desk", 1), ("c", "desk", 2), ("d", "desk", 3)]);
+        // b ended; e and f are new
+        assert_eq!(slots(&last, "desk", &["c", "d"]), [2, 3]);
+        assert_eq!(slots(&last, "desk", &["c", "d", "e", "f"]), [2, 3, 1, 4]);
+        // a job of a name that sorts first moves no other job
+        assert_eq!(slots(&last, "desk", &["a", "b", "c", "d"]), [4, 1, 2, 3]);
+        assert_eq!(slots(&Graph::default(), "desk", &["x", "y"]), [1, 2]);
+        // after a restart the graph is what its events leave
+        let back = at(&diff(&Graph::default(), &last, 5), u64::MAX);
+        assert_eq!(slots(&back, "desk", &["c", "d"]), [2, 3]);
+        // c moved here from another runner, whose name begins as this one's
+        let other = on(&[("c", "desk/2", 7), ("d", "desk", 1)]);
+        assert_eq!(slots(&other, "desk", &["c", "d"]), [2, 1]);
     }
 
     /// [D] pure

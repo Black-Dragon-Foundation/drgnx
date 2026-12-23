@@ -229,3 +229,43 @@ fn graph_nodes_body(b: &saman::Blocking, dir: tempfile::TempDir) {
         "{g:?}"
     );
 }
+
+// [D] pure: one job that comes or goes writes the edges of that job only: the jobs that run on keep their slots, so no
+// `runs_in` edge of theirs goes and comes again (836,238 such rows on 2026-12-20)
+#[test]
+fn a_job_that_ends_renumbers_no_other_job() {
+    use super::super::super::graph::{Rel, diff};
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(b, dir.path(), None, false);
+        for id in ["x1", "x2", "x3"] {
+            q.adopt_on_owner(id, Priority::P1, 100);
+        }
+        q.graph_tick_on_owner(101);
+        let before = q.graph_on_owner();
+        assert_eq!(
+            before.edges.iter().filter(|e| e.rel == Rel::RunsIn).count(),
+            3,
+            "{before:?}"
+        );
+        q.release_on_owner("x1");
+        q.graph_tick_on_owner(102);
+        let fewer = q.graph_on_owner();
+        q.adopt_on_owner("x0", Priority::P1, 103);
+        q.graph_tick_on_owner(103);
+        let mut events = diff(&before, &fewer, 102);
+        events.extend(diff(&fewer, &q.graph_on_owner(), 103));
+        let others: Vec<_> = events
+            .iter()
+            .filter(|e| ["job:x2", "job:x3"].contains(&e.edge.from.as_str()))
+            .collect();
+        assert!(others.is_empty(), "{others:?}");
+        assert!(
+            events
+                .iter()
+                .any(|e| e.add && e.edge.from == "job:x0" && e.edge.to.ends_with("/1")),
+            "the new job takes the slot that is free: {events:?}"
+        );
+    })
+    .unwrap();
+}
