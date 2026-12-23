@@ -383,6 +383,7 @@ fn artifact(
         .ok_or_else(|| villa::Error::invalid(format!("the pack has no artifact `{name}`")))?
         .clone();
     let canon = pack.resolve(name)?;
+    jobpack::usable(pack, name, &canon)?;
     cx.stack.push(name.to_string());
     let own = in_runners_image(&e, true, &canon);
     let tc = toolchain_of(b, cx, e.toolchain.as_deref(), own)?;
@@ -702,6 +703,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         left_out: _,
         entry: canon,
     } = found.pack.resolved(&w.stage)?;
+    jobpack::usable(&found.pack, &w.stage, &canon)?;
     no_mem_line(&canon, &w.stage)?;
     let own = in_runners_image(&e, false, &canon);
     let tc = toolchain_of(b2, cx, e.toolchain.as_deref(), own)?;
@@ -1142,6 +1144,7 @@ mod tests {
     mod dirty_log;
     mod images;
     mod preset_fields;
+    mod refused_stage;
     mod scope;
     mod scratch;
 
@@ -1611,15 +1614,19 @@ run = ["true"]
         .unwrap();
     }
 
-    /// The plan of WORDS over the test pack with STAGES added to it.
-    fn plan_added(b: &saman::Blocking, stages: &str, w: &[&str]) -> villa::Result<Vec<Planned>> {
+    /// The test pack with STAGES added to it.
+    fn added(b: &saman::Blocking, stages: &str) -> Found {
         let text = pack_text(D)
             .replace("jobs = 1\n", "jobs = 2\n")
             .replace("[pipelines]", &format!("{stages}\n[pipelines]"));
-        let f = jobpack::discover(b, Role::Author, &Text(text))
+        jobpack::discover(b, Role::Author, &Text(text))
             .unwrap()
-            .unwrap();
-        plan_with(b, &f, Role::Author, false, "stamp-a", w)
+            .unwrap()
+    }
+
+    /// The plan of WORDS over the test pack with STAGES added to it.
+    fn plan_added(b: &saman::Blocking, stages: &str, w: &[&str]) -> villa::Result<Vec<Planned>> {
+        plan_with(b, &added(b, stages), Role::Author, false, "stamp-a", w)
     }
 
     /// [D] pure: a stage with a report passes only when it ran a row, also when its pack says nothing of it; the pack's own
@@ -1714,7 +1721,8 @@ run = ["true"]
     }
 
     /// [D] pure: a traced stage that lists units is refused by name: its key does not hold the set of the listed units, so a
-    /// listing that lost a unit would pass. A traced stage with no listing is as it was.
+    /// listing that lost a unit would pass. A traced stage with no listing is as it was. (The pack's own refusal of recorded
+    /// keys is taken out here: they are off until after v1.)
     #[test]
     fn a_traced_stage_that_lists_units_is_refused() {
         saman::entry(|b| {
@@ -1723,16 +1731,19 @@ run = ["true"]
                     "[[stage]]\nname = \"watched\"\npreset = \"cargo\"\ntoolchain = \"gcc\"\nrun = [\"t\", \"{{rows}}\"]\ntrace = true\n{more}\n"
                 )
             };
-            let e = plan_added(b, &stage("split = \"units\""), &["watched"])
-                .err()
-                .map(|e| e.to_string());
+            let plan = |more: &str| {
+                let mut f = added(b, &stage(more));
+                f.pack.refusals.clear();
+                plan_with(b, &f, Role::Author, false, "stamp-a", &["watched"])
+            };
+            let e = plan("split = \"units\"").err().map(|e| e.to_string());
             assert!(
                 e.as_deref().is_some_and(|e| e.contains("`watched`")
                     && e.contains("`trace = true`")
                     && e.contains("units")),
                 "{e:?}"
             );
-            assert!(plan_added(b, &stage(""), &["watched"]).is_ok());
+            assert!(plan("").is_ok());
         })
         .unwrap();
     }

@@ -2162,8 +2162,9 @@ async fn privacy(
             .await
             .map_err(|e| internal(e.to_string()))?,
     );
-    g.deny.set(Arc::clone(&new));
-    let r = norn::privacy::apply(&g.writer, new)
+    g.deny.set(new);
+    // the list in force, not the one just loaded: only it knows that a deny file went away
+    let r = norn::privacy::apply(&g.writer, g.deny.now())
         .await
         .map_err(|t| internal(format!("graph/privacy: {t}")))?;
     if r.notice.is_some() {

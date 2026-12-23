@@ -1616,12 +1616,9 @@ fn say(line: &str) {
     annall::out_line(line);
 }
 
-/// The warning `jobs allow` prints when it adds a `net` entry that is a suffix of fewer than three labels.
+/// The warning `jobs allow` prints when it adds an entry that opens more than one thing.
 fn allow_warning(class: &str, value: Option<&str>, on: bool) -> Option<String> {
-    if class != "net" || !on {
-        return None;
-    }
-    leidangr::runners::allow::Allow::net_warning(value?)
+    leidangr::runners::allow::Allow::warning(class, value.filter(|_| on)?)
 }
 
 fn fail(what: &str, e: impl std::fmt::Display) -> i32 {

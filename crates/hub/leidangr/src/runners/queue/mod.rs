@@ -648,6 +648,7 @@ fn new_job(b2: &saman::Blocking, s: &Submit, now: u64) -> QJob {
         frozen_attempt: None,
         freeze_reruns: 0,
         lends: vec![],
+        reds: vec![],
         attempt: 0,
         phase: Phase::Held(Held::Needs(vec![])),
     }
@@ -1359,6 +1360,14 @@ struct Piece<'a> {
 /// `.kept`: its size, when it stayed on the runner for a fetch).
 pub fn returned_file(dir: &std::path::Path, what: &str, ext: &str) -> PathBuf {
     dir.join(format!("returned.{what}{ext}"))
+}
+
+/// Every [`returned_file`] of WHAT in DIR goes.
+fn forget_returned(b: &saman::Blocking, dir: &std::path::Path, what: &str) {
+    for ext in ["", ".part", ".left", ".kept"] {
+        let file = returned_file(dir, what, ext);
+        annall::done(eitri::fs::remove_file(b, file), "std::fs::remove_file");
+    }
 }
 
 /// Appends BYTES at the end of the file at PATH.

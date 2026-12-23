@@ -16,6 +16,7 @@
 //! - `claim`: a shared `flock` on a path that shows a live maker or reader, and the probe that tells a live holder from a
 //!   dead one (`take`, `probe`; the runner disk owners design, rule R3). A claim holds the inode it locked: a path that
 //!   was removed or replaced meanwhile is refused.
+//! - `lock`: the open file of a lock (`open_lock`), whose drop unlocks it.
 //! - `cow`: NOCOW (`chattr +C`) on btrfs, set on a file just made empty (`create_new_nocow`) and read back
 //!   (`nocow_of`); no other file system has the flag, and nothing is set there.
 //! - `tree`: the one walk that sizes a tree (`tree_blocks`, `st_blocks`, a stop for its time budget) and the one
@@ -39,6 +40,7 @@ mod commit;
 mod cow;
 mod extents;
 pub mod fs;
+mod lock;
 mod open;
 mod read;
 pub mod socket;
@@ -51,6 +53,7 @@ mod write;
 
 pub use commit::{Commit, commit_way, fast_commit_of};
 pub use extents::{Extents, tree_extents};
+pub use lock::LockFile;
 pub use open::{Kind, Meta, Pinned};
 pub use token::{
     exchange, exchange_async, open_path, open_path_async, read_regular, read_regular_async,
@@ -184,13 +187,13 @@ pub async fn open_existing_async(abs: &Path) -> Result<File, FsError> {
 }
 
 /// The regular file at the absolute path ABS opened for reading and writing, made with MODE when absent, never
-/// truncated: the file a process holds a lock on.
-pub fn open_lock(_b: &Blocking, abs: &Path, mode: u32) -> Result<File, FsError> {
-    write::open_lock(abs, mode)
+/// truncated: the file a process holds a lock on, until the [`LockFile`] drops.
+pub fn open_lock(_b: &Blocking, abs: &Path, mode: u32) -> Result<LockFile, FsError> {
+    write::open_lock(abs, mode).map(LockFile::new)
 }
 
 /// [`open_lock`] for an async caller.
-pub async fn open_lock_async(abs: &Path, mode: u32) -> Result<File, FsError> {
+pub async fn open_lock_async(abs: &Path, mode: u32) -> Result<LockFile, FsError> {
     let abs = abs.to_path_buf();
     on_fs("eitri-open-lock", move |b| open_lock(b, &abs, mode)).await
 }

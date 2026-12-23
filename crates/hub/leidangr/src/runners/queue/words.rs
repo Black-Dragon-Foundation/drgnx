@@ -263,7 +263,7 @@ fn unreach_text(u: &forseti::Unreach) -> String {
             format!("{machine} ({trust}) may not hold it")
         }
         forseti::Unreach::BuildFails { job, error } => {
-            format!("its build (job {job}) failed: {error}")
+            format!("its build (job {job}) failed for this tree: {error}")
         }
         forseti::Unreach::NoRoom {
             machine,

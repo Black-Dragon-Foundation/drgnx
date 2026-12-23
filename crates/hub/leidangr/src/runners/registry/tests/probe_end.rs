@@ -79,6 +79,32 @@ fn a_probe_returns_only_once_its_serve_has_ended() {
     .unwrap();
 }
 
+// a `serve` ends when it heard nothing for `lost-s`, and a host's checks may take longer: the probe keeps its link with
+// the link's own ping (the fleet, 2026-12-23: `runner add` failed after 46 s with "serve ended before it answered")
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_probe_that_takes_longer_than_a_silent_link_may_last_is_answered() {
+    saman::entry(|b| {
+        crate::clock::on_virtual(async {
+            let r = rig(b).await;
+            let link = forseti::sizing::Link::default();
+            // the first ping is sent at once, so the last of these comes after the bound
+            let pings = u32::try_from(link.lost_s / link.ping_s).unwrap() + 2;
+            *saman::lock(&r.slow_probe) = Some(pings);
+            let (reg, rec) = (r.reg.clone(), r.rec.clone());
+            let probe = crate::clock::spawn("test:probe", async move {
+                reg.probe_serve(&rec).await.map_err(|e| e.to_string())
+            });
+            crate::clock::advance(link.ping() * pings).await;
+            // real time, only for a failure
+            let told = stund::real::timeout(std::time::Duration::from_secs(20), probe).await;
+            let got = told.expect("the probe did not end").unwrap();
+            assert_eq!(got.err(), None, "the probe lost its serve");
+        })
+    })
+    .unwrap();
+}
+
 // the input of a remote command is a pipe that only a drop closes: a probe that shuts it down and keeps it waits for an
 // end that never comes, on every host over ssh (the fleet, 2026-12-23)
 #[test]

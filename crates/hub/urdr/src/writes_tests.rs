@@ -644,6 +644,39 @@ fn a_moved_file_ends_an_end_store_store_and_is_whole_when_put_back() {
     .unwrap();
 }
 
+// `EndStore`, another file (or none) at the path, and no write since: the close itself sees it, so the owner is not told that
+// its file is as it left it. A file that is still there closes as before
+#[test]
+fn a_close_of_an_end_store_store_says_that_its_file_was_replaced() {
+    use crate::state::End;
+    saman::entry(|b| {
+        for (at_path, word) in [(None, "moved"), (Some("other"), "replaced")] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("g.db");
+            let writes = || Writes {
+                on_fail: OnFail::EndStore,
+                ..Writes::default()
+            };
+            let (store, h) = open(b, &path, writes()).unwrap();
+            saman::block_on_current(h.write(insert(1))).unwrap();
+            store.shutdown();
+            assert_eq!(h.state(), StoreState::Ended(End::Closed));
+            let (store, h) = open(b, &path, writes()).unwrap();
+            eitri::rename_file(b, &path, &dir.path().join("away.db")).unwrap();
+            if let Some(text) = at_path {
+                eitri::fs::write(b, &path, text).unwrap();
+            }
+            store.shutdown();
+            let end = h.state();
+            assert!(
+                matches!(&end, StoreState::Ended(End::FileChanged(w)) if w.contains(word) && w.contains("g.db")),
+                "{word}: {end:?}"
+            );
+        }
+    })
+    .unwrap();
+}
+
 // `EndStore`, another file put at the path with a log of its own: the next write ends the store. The file at the path, its
 // `-wal` and its `-shm` stay byte for byte as they were, through the store's close too; the old file, with its log beside
 // it, holds what was written until then

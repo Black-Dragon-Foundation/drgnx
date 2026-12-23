@@ -4,6 +4,7 @@
 //! for every package).
 
 mod build_profile;
+mod conformance_script;
 mod drgnx_pack;
 mod drgnx_pack_runner;
 mod drgnx_scratch;

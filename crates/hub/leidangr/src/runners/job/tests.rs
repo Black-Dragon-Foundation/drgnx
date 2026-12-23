@@ -1504,6 +1504,44 @@ fn red() -> Event {
     }
 }
 
+// [D] pure: a build's record keeps the last red end of each tree, oldest first, and no more than `RED_ENDS` of them
+#[test]
+fn a_builds_red_ends_are_one_for_each_tree_and_bounded() {
+    let mut j = job("art", &[]);
+    j.kind = super::phase::Kind::Build;
+    let mut ends_red = |tree: usize, error: &str| {
+        j.input = Some(format!("t{tree}"));
+        j.phase = Phase::Ended(End {
+            verdict: Verdict::Red,
+            at: 100,
+            how: How::Ran(Site::Runner("r1".into())),
+            failure: Some(Failure::Step {
+                step: 1,
+                steps: 1,
+                exit: Some(101),
+                signal: None,
+                tail: vec![error.into(), " ".into()],
+            }),
+            cache: None,
+            phases: vec![],
+        });
+        j.reds = j.red_ends();
+        let of = |r: &super::phase::RedEnd| (r.input.clone().unwrap_or_default(), r.error.clone());
+        j.reds.iter().map(of).collect::<Vec<_>>()
+    };
+    let end = |tree: usize, error: &str| (format!("t{tree}"), error.to_string());
+    assert_eq!(ends_red(0, "one"), [end(0, "one")]);
+    assert_eq!(ends_red(1, "two"), [end(0, "one"), end(1, "two")]);
+    assert_eq!(ends_red(0, "three"), [end(1, "two"), end(0, "three")]);
+    let max = super::phase::RED_ENDS;
+    let mut last = vec![];
+    for tree in 2..max + 2 {
+        last = ends_red(tree, "e");
+    }
+    assert_eq!(last.len(), max);
+    assert_eq!(last.first(), Some(&end(2, "e")), "the oldest went");
+}
+
 // [D] pure (allocator design, 5.3.5): a fail of the attempt a runner's controller froze runs the job once more, with its
 // own reason and counted as no fail (a restart keeps the count); a second fail, of an attempt not frozen, ends it red
 #[test]

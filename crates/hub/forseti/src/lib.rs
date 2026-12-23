@@ -29,6 +29,7 @@ pub mod outputs;
 pub mod passkey;
 pub mod phase_row;
 pub mod place;
+pub mod placeholder;
 pub mod priority;
 pub mod recorded;
 pub mod rerun;
@@ -53,8 +54,8 @@ pub use grant::Basis;
 pub use styri;
 // `history::Reuse` stays in its module: at the root `outputs::Reuse` is the name.
 pub use artifact::{
-    ArtifactBuild, ArtifactKey, Canon, ImageBuild, Keep, KeyInputs, SCHEDULING_ONLY, artifact_key,
-    image_allowed, image_entry_ok, period_index, period_of, toolchain_identity,
+    ANY_IMAGE, ArtifactBuild, ArtifactKey, Canon, ImageBuild, Keep, KeyInputs, SCHEDULING_ONLY,
+    artifact_key, image_allowed, image_entry_ok, period_index, period_of, toolchain_identity,
 };
 pub use caches::{CacheSpec, Sharing, StatsSpec};
 pub use classify::{ExitEvidence, classify};

@@ -236,8 +236,8 @@ clippy = [
     "std::fs::remove_dir_all",
     "std::fs::File::open",
     # the same questions asked of a path (`Path` and, by deref, `PathBuf`): each stats or reads the disk. `ReadDir::next` needs
-# no entry (only a banned call makes a `ReadDir`). The wasm plugin guests (crates/hub/plugins/fixtures, a separate target,
-# not a workspace crate) are outside this row: they run in a sandbox with no host disk and eitri cannot build for them.
+# no entry (only a banned call makes a `ReadDir`). The row holds for the wasm plugin guests too (crates/hub/plugins/fixtures):
+# eitri cannot build for them, and a guest that asks about files calls `wasi:filesystem` itself (`wasip2`).
     "std::path::Path::exists",
     "std::path::Path::try_exists",
     "std::path::Path::is_dir",

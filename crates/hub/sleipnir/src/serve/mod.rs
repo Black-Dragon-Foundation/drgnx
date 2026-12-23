@@ -2236,6 +2236,11 @@ pub(crate) fn warm_est(mem_p95_mib: u64) -> forseti::estimate::KeyEstimate {
     }
 }
 
+/// The image of the tests' jobs: pinned by digest, as every image that a hub sends.
+#[cfg(test)]
+pub(crate) const TESTS_IMAGE: &str =
+    "img@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
 #[cfg(test)]
 pub(crate) fn tests_spec() -> forseti::JobSpec {
     use forseti::{Expect, JobTrust, Kind, Lane, Range, Weight};

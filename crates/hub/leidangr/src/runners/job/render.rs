@@ -17,7 +17,17 @@ pub fn refusal(r: &Refusal) -> String {
         super::super::queue::wait_text(&r.reason)
     );
     if let Class::NeedsUser(cmd) = &r.class {
-        s.push_str(&format!(" (`{cmd}`)"));
+        let second = match &r.reason {
+            forseti::WaitReason::InputUnreachable { why, .. } => match &**why {
+                forseti::Unreach::NoAllow { value, .. } => {
+                    super::super::allow::any_image_way(cmd, value)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let second = second.map(|w| format!(", {w}")).unwrap_or_default();
+        s.push_str(&format!(" (`{cmd}`{second})"));
     }
     if let Some(at) = r.last_seen {
         s.push_str(&format!(", last heard {}", clock(at)));

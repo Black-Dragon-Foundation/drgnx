@@ -43,6 +43,11 @@ A word that a pack may no longer have is first a note (`JobPack::notes`, `Cx::no
 log and in `jobs pack lint` and `jobs pack show`. A hub reads the packs of older branches and of a gate's base commit, so a
 refusal comes one release later.
 
+An error in one stage does not refuse the whole pack when the rest can be read. The reader calls `Cx::refuse` instead of
+`Cx::err`, and `JobPack::refusals` (a preset's: `Preset::refusals`) holds the error with whose it is: an entry, a toolchain or a
+cache. `jobs pack lint` lists them all. The plan of a check asks `JobPack::refused` for each stage and artifact that it uses
+(`jobpack::usable`) and is refused before anything runs. The placeholders go this way.
+
 The one `[units]` reader is `lines` (`NAME DIR DEP…`, in `units/`): a tool whose own listing is another shape gets a
 `command` in its preset that prints it (the Rust preset pipes `cargo metadata` through `jq`, the Node ones run a
 script). The old `cargo-metadata` and `npm-workspaces` readers are refused with that advice. A standards test

@@ -205,7 +205,8 @@ A stage runs in the image that its key names, and so does the build of an artifa
 - `toolchain = NAME` where NAME is an image by digest (`image = "REPO@sha256:HEX"`): the stage runs in that image. The
   digest must be on the project's `image` list: `ratatoskr jobs allow PROJECT image sha256:HEX`. Until then the stage
   waits, `jobs why` names the command, and `jobs check` ends with exit 1 and "waits for you". The entry is per project and
-  per digest, so a stage with a new image waits again.
+  per digest, so a stage with a new image waits again. For a project whose pack you trust, `ratatoskr jobs allow PROJECT
+  image any` allows every image at once ([jobs](jobs.md)).
 - `toolchain = NAME` where NAME is an `image` artifact: the stage runs in the image that the runner built or copied. Its
   own list entry is for its base image only.
 - No toolchain: the stage runs in the runners' own image, the setting `runners.image`. That image needs no list entry. Name
@@ -218,8 +219,8 @@ start in another image than the one the job's key names (`infra: setup`, with bo
 
 **A runner pulls no image for a stage.** When the runner does not have it, the stage ends `infra: setup`, never as a test
 failure, and records nothing. The text names the image, the runner and the two ways to get it there: run `podman pull
-REPO@sha256:HEX` on that machine as the runner's user, or make the toolchain an `image` artifact whose Containerfile begins
-with `FROM REPO@sha256:HEX` (the runner gets the base of an image build itself).
+REPO@sha256:HEX` on that machine as the runner's user and start the job again, or make the toolchain an `image`
+artifact whose Containerfile begins with `FROM REPO@sha256:HEX` (the runner gets the base of an image build itself).
 
 ## Stages on the host
 
@@ -243,7 +244,8 @@ that sets a cache's own size limit (`size-env` in `[caches.NAME]`, such as `SCCA
 the cache's share, in MiB, for a cache of that name that the stage uses), how its units are listed and selected
 (`[units]`) and how its results are read (`parser` and `report` in `[results]`). A stage's own fields win over its preset's, field by field, and
 the resolved preset is part of the stage's key: a change to a preset is a change to the key. A stage whose `parser` is
-`exit` reads no report of its preset: the exit code decides, so the report is not looked for. A stage with a `select`
+`exit` reads no report of its preset: the exit code decides, so the report is not looked for. A stage with another `parser`
+than its preset's (a `regex:` over its log) has no report either: its rows come from the log. A stage with a `select`
 reads its rows with its own `parser`, or else with its preset's. A stage with no `select` reads its rows when it names a
 `parser` or an `expect = { min-ran = N }` itself; a build of a preset that has a report does not.
 
@@ -276,9 +278,8 @@ A preset also gives:
   words to write. No built-in preset uses a flag.
 - **`unit-from-argv`**: how the memory peaks name a process.
 
-`name` in `[units]` (or in a stage's `units`) and `unit` in `[results]` do nothing: a row's unit is always the text before
-`::` in its name. They are still accepted, with a note in the hub's log, `jobs pack lint` and `jobs pack show`; a later
-release refuses them.
+`name` in `[units]` (or in a stage's `units`) and `unit` in `[results]` are refused: a row's unit is always the text before
+`::` in its name. Remove them. Only a check that uses that stage or preset is refused; `jobs pack lint` names the line.
 
 Built in (one file each, shipped with the hub):
 
@@ -343,7 +344,21 @@ A stage reaches its output folders through its preset (the `cargo` preset sets `
 its line. If a runner still meets a placeholder that is not set for the job, the job ends `infra: pack`, which never
 counts against the runner.
 
+A command in a language with braces of its own (JavaScript, a shell, Go's templates) can hold text that reads as a
+placeholder: a lower-case word in braces, also after a `$` (`${name}`). Write each literal brace twice there: `${{name}}`
+gives the command `${name}`, and `{{{{.Dir}}}}` gives `{{.Dir}}`. `${HOME}` and `{1,2}` are no placeholders and stay as they
+are. A word that is no placeholder of drgnx, or one that may not stand there, is an error of `jobs pack lint` with its line. A
+runner could not start such a job, so a check that uses the stage (by its name, by `needs`, through a pipeline or the gate) is
+refused with the same words before anything runs. The same holds for an artifact, a toolchain, a cache or a preset of your own
+that such a stage uses. The other stages of the pack work as before.
+
 ## Recorded keys: `trace` and `facts` (format 2)
+
+**Off until after v1.** A stage or an artifact with `trace = true` is an error of `jobs pack lint`, "recorded keys are off
+until after v1: remove `trace = true`". A check that uses it is refused with the same words; the other stages of the pack
+work. `trace = false` and `facts` stay valid. Remove the line, and give the stage its declared keys if it needs any. An
+older branch whose pack still has the line is refused too: merge the newer pack into the branch, then check it again. This
+section says how recorded keys will work when they are on.
 
 A pack of format 2 (`jobs = 2`) may set two keys on a stage.
 
@@ -434,8 +449,8 @@ crates. The stage switches from `keys = "declared"` to `keys = "output"` only af
 
 A stage that sets `split = "units"` has one **pass record** per unit (a crate, a workspace package, a Go
 package): "this unit of this stage passed at this key". The units
-come from the preset's `[units]`, or from the stage's own `units = { command, reader }` (`dialect` and `name` too: how a
-run is limited to some units, and how a result row names its unit). The stage's own table replaces the preset's whole, so
+come from the preset's `[units]`, or from the stage's own `units = { command, reader }` (`dialect` too: how a
+run is limited to some units). The stage's own table replaces the preset's whole, so
 a stage that writes one names its `dialect` there too. A stage with `split = "units"` that has neither is refused. The
 `gradle`, `maven` and `python` presets have no command that lists units, so there the stage writes its own.
 
@@ -451,6 +466,9 @@ a stage that writes one names its `dialect` there too. A stage with `split = "un
   X, which the listing does not name". Its verdict does not change, but `jobs green` does not find it green. A unit owns
   the suites whose name is the unit's name, alone or with `::` after it. When the listing names one unit, that unit owns
   every test of the report, whatever its suite is called: one that fails leaves the unit with no record.
+- A unit with no tests is recorded as empty, apart from a unit whose tests passed. `summary.txt` names the empty units and
+  says how many tests ran and how many the records of the other units hold. When only empty units changed, the stage runs
+  the unit with the fewest tests beside them, so that the test tool has a test to run.
 - A stage that lists its units has no `trace = true`: the pack is refused.
 
 - The key of a unit is a hash of the stage and its options, the toolchain's identity, the keys of the artifacts the stage
@@ -528,7 +546,7 @@ are named caches, and the stages are `fmt`, `clippy` (every feature, `--all-feat
 every machine), `build`, `nextest` (the `junit` parser, its report from nextest's
 `ci` profile in `.config/nextest.toml`, and `select = "args:--filterset={?class:binary_id(={class}) & :?}test(={test})"`),
 `doctest`, `deny`, `xtask`, `bundle` (the runner bundle for the musl target, `xtask/runner-bundle.sh --arch x86_64`: a
-change that breaks that build is red; it is in `full`, not in the gate), `ship` (clippy `-D warnings` over the shipped packages for both musl targets), `registry` (the wire registry's test), `workflows` (the workflow files' check, with its tools from the `workflows-tools` fetch) and `measure` (the timing lane). `full` has every stage but `measure`. Every stage that runs cargo names the `cargo` preset, so its
+change that breaks that build is red; it is in `full`, not in the gate), `ship` (clippy `-D warnings` over the shipped packages for both musl targets), `registry` (the wire registry's test), `workflows` (the workflow files' check, with its tools from the `workflows-tools` fetch), `workspaces` (clippy over each workspace of its own below `crates/`: the fuzz targets, the plugin fixtures and the template) and `measure` (the timing lane). `full` has every stage but `measure`. Every stage that runs cargo names the `cargo` preset, so its
 `target` folder is a pooled output that stays warm between runs. No stage but `fmt` has a network: the stages that build
 set `deps = true` and read their crates from the `deps-cargo` fetch; `deny` reads the advisory database from the
 `deny-data` fetch; the grammars are built from the `grammar-sources` fetch (`.gitlinks`, the packs' own pins), and the
@@ -556,7 +574,8 @@ without the feature refuses the build with a typed reason that names the command
 that runs its own containers, [Runners](runners.md)); the pack reader refuses it on an artifact. drgnx's `fleet` stage asks
 for it: it runs the fake fleet in its own containers, in its own toolchain `ci-fleet`, with its images as the artifacts
 `fleet-base` and `fleet-runner-image` (`test/runners/README.md`, "The fleet in a runner job"). It is in no pipeline and not
-in the gate.
+in the gate. Its `fleet-fixtures` stage is the same with one more image, `fixture-tools`: it runs small rust, node, go,
+python, cmake and zig projects on the fake fleet.
 
 ## Fetch artifacts and networked stages
 

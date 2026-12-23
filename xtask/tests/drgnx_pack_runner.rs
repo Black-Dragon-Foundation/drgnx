@@ -57,8 +57,12 @@ fn found(b: &saman::Blocking) -> Found {
         .unwrap()
 }
 
-/// The fake runner's image folder (`fleet-runner-image`, which the `fleet` stage uses), as the tree holds it.
-const FAKE_RUNNER: [(&str, &[u8]); 8] = [
+/// The folders of the images that the fleet's stages use (`fleet-runner-image` and `fixture-tools`), as the tree holds them.
+const FLEET_IMAGES: [(&str, &[u8]); 9] = [
+    (
+        "test/runners/fixture-tools/Containerfile",
+        include_bytes!("../../test/runners/fixture-tools/Containerfile"),
+    ),
     (
         "test/runners/fake-runner/Containerfile",
         include_bytes!("../../test/runners/fake-runner/Containerfile"),
@@ -107,7 +111,7 @@ fn plan(b: &saman::Blocking, f: &Found, role: Role, names: &[&str]) -> Vec<Plann
     ];
     // the image artifacts that a stage uses (not a toolchain's, which `found` gives as a digest) are keyed by their
     // Containerfile and what it copies: the real files
-    for (path, bytes) in FAKE_RUNNER {
+    for (path, bytes) in FLEET_IMAGES {
         tree.0.insert(path.to_string(), bytes.to_vec());
         listing.push((path.to_string(), format!("f{}", listing.len())));
     }

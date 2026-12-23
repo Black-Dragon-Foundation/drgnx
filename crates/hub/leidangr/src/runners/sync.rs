@@ -339,6 +339,12 @@ impl Frozen {
         }
     }
 
+    /// The input key of [`Frozen::for_fetch`] of KEY.
+    pub fn fetch_input_key(&self, key: &str) -> &str {
+        let f = self.fetched.iter().find(|f| f.key == key);
+        f.map_or(&self.input_key, |f| &f.input_key)
+    }
+
     /// The inputs of every fetch artifact among USES (and, under each, the artifacts it uses), as [`Frozen::keep_fetch`].
     pub fn keep_fetches(
         &mut self,

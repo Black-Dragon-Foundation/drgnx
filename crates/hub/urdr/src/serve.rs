@@ -450,6 +450,16 @@ impl Serve {
         for (_, req) in self.parked.drain(..) {
             req.ask.end(Some(Error::Closed));
         }
+        // the owner of an `EndStore` store may open the file again after this end: a file that was moved or replaced since the
+        // last write is said here, not left for that open to find out
+        if self.writes.on_fail == OnFail::EndStore
+            && self.id.is_some()
+            && let Some(why) = self.changed(b)
+        {
+            self.track
+                .transition(Input::EndedByFile(self.moved_text(&why)));
+        }
+        // an end stays an end
         self.track.transition(Input::Closed);
         // every connection of the file closes before the thread's end signal: the readers' and the sync thread's too
         if let Some(r) = self.readers.take() {
@@ -482,6 +492,18 @@ impl Serve {
             Some(id) if Some(id) != self.id => Some(NotReady::Replaced),
             Some(_) => None,
         }
+    }
+
+    /// What happened to the file at the path, for the end of a store in `EndStore`.
+    fn moved_text(&self, why: &NotReady) -> String {
+        format!(
+            "{} was {} while it was open",
+            self.spec.path.display(),
+            match why {
+                NotReady::Replaced => "replaced by another file",
+                _ => "moved away or deleted",
+            }
+        )
     }
 
     /// The file at the path is opened again (WHY: another file, or none, stands there; none: the owner's rule said "not
@@ -657,14 +679,7 @@ impl Serve {
             if self.writes.on_fail == OnFail::EndStore {
                 // the owner of such a store counts on the acks, and the file that is there now does not hold what it wrote:
                 // the store ends, makes no file and opens none. Its connections stay on the old file until the close
-                let what = format!(
-                    "{} was {} while it was open",
-                    self.spec.path.display(),
-                    match why {
-                        NotReady::Replaced => "replaced by another file",
-                        _ => "moved away or deleted",
-                    }
-                );
+                let what = self.moved_text(&why);
                 return self.end_store(group, Input::EndedByFile(what.clone()), &what);
             }
             // the group that sees another file is refused: its writes were meant for the file that was there. The new file
