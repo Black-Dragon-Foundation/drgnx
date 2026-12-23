@@ -16,9 +16,7 @@ pub mod anchors;
 pub mod buffer_view;
 pub use einherjar::follow;
 pub use skyggna::marks;
-pub mod project;
 pub mod proposals;
-pub mod ranges;
 
 #[cfg(test)]
 mod changed_tests;

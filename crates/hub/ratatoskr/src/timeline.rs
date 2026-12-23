@@ -4,4 +4,3 @@
 pub use starf::timeline::*;
 
 pub mod effects;
-pub mod snapshot;
