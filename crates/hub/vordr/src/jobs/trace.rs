@@ -66,7 +66,7 @@ impl JobPack {
                 .and_then(|n| crate::preset::builtin(n).map(|p| p.trace.is_some()));
             if is_stage && (e.preset.is_none() || table == Some(false)) {
                 bad(format!(
-                    "`{}` is traced: its preset needs a `[trace]` table (the `cargo` preset has one)",
+                    "`{}` is traced: its preset needs a `[trace]` table",
                     e.name
                 ));
             }
