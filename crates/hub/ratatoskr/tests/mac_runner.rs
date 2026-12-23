@@ -130,6 +130,13 @@ fn real_tempdir(b: &saman::Blocking) -> tempfile::TempDir {
     tempfile::Builder::new().tempdir_in(tmp).unwrap()
 }
 
+/// The bundle's `sleipnir` that the macOS lane built.
+fn lane_bundle() -> PathBuf {
+    stig::var("DRGNX_TEST_MAC_BUNDLE")
+        .expect("DRGNX_TEST_MAC_BUNDLE: the lane sets it")
+        .into()
+}
+
 /// The hub of a row: a registry and its queue on DIR, the bundle from the lane, and the queue's link events.
 struct Hub {
     _owners: saman::tree::Tree,
@@ -144,12 +151,10 @@ struct Hub {
 }
 
 impl Hub {
-    fn new(b: &saman::Blocking, dir: &Path) -> Hub {
-        let bundle =
-            stig::var("DRGNX_TEST_MAC_BUNDLE").expect("DRGNX_TEST_MAC_BUNDLE: the lane sets it");
+    async fn new(b: &saman::Blocking, dir: &Path, bundle: &Path) -> Hub {
         let bundles = dir.join("bundles");
         eitri::fs::create_dir_all(b, bundles.join(MAC_BUNDLE)).unwrap();
-        eitri::fs::copy(b, &bundle, bundles.join(MAC_BUNDLE).join("sleipnir")).unwrap();
+        eitri::fs::copy(b, bundle, bundles.join(MAC_BUNDLE).join("sleipnir")).unwrap();
         let run = dir.join("run");
         eitri::fs::create_dir_all(b, &run).unwrap();
         let (q, events) = Queue::for_test(
@@ -565,6 +570,23 @@ impl OnMac {
 mod rows {
     use super::*;
 
+    /// [D] The rows' own hub answers what `add` asks of its queue: a queue that has not run its restore holds every ask,
+    /// and `add` then ends as "the job store is too slow" on the Mac alone. This row needs no Mac, so it runs anywhere.
+    #[test]
+    fn a_rows_hub_answers_what_an_add_asks_of_its_queue() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = real_tempdir(b);
+                let bundle = dir.path().join("sleipnir");
+                eitri::fs::write(b, &bundle, "a bundle").unwrap();
+                let hub = Hub::new(b, dir.path(), &bundle).await;
+                hub.q.set_unproven("mac").await.unwrap();
+                assert!(hub.q.session("mac").await.unwrap().is_none());
+            })
+        })
+        .unwrap();
+    }
+
     /// [C] `runner add` of the Mac (the contract passes, the bundle is copied into its root, `serve` linked) shows it
     /// as macOS; a private host job reads its committed file on Darwin under the build profile and passes; a job's
     /// `brew --prefix` gets the shim's answer; `remove` leaves no root and no process of the hub behind.
@@ -575,7 +597,7 @@ mod rows {
             saman::block_on_current(async move {
                 let dir = real_tempdir(b);
                 let root = root(b, "e2e");
-                let mut hub = Hub::new(b, dir.path());
+                let mut hub = Hub::new(b, dir.path(), &lane_bundle()).await;
                 let view = hub.add("mac", &root).await;
                 assert!(view.to_string().contains("macos"), "{view}");
                 assert!(!sh(b, &format!("ls '{root}/bin'")).is_empty());
@@ -688,7 +710,7 @@ mod rows {
             saman::block_on_current(async move {
                 let dir = real_tempdir(b);
                 let root = root(b, "oom");
-                let mut hub = Hub::new(b, dir.path());
+                let mut hub = Hub::new(b, dir.path(), &lane_bundle()).await;
                 hub.add("mac", &root).await;
                 let (work, blobs) = project(b, dir.path());
                 let hog = |pre: &str| {
@@ -715,7 +737,7 @@ mod rows {
         saman::entry(|b| saman::block_on_current(async move {
             let dir = real_tempdir(b);
             let root = root(b, "link");
-            let mut hub = Hub::new(b, dir.path());
+            let mut hub = Hub::new(b, dir.path(), &lane_bundle()).await;
             hub.add("mac", &root).await;
             let (work, blobs) = project(b, dir.path());
             // the job runs until the row writes `go` into its TMPDIR (a job writes nothing else of its attempt folder)
@@ -782,7 +804,7 @@ mod rows {
             saman::block_on_current(async move {
                 let dir = real_tempdir(b);
                 let root = root(b, "net");
-                let mut hub = Hub::new(b, dir.path());
+                let mut hub = Hub::new(b, dir.path(), &lane_bundle()).await;
                 hub.add("mac", &root).await;
                 let (work, blobs) = project(b, dir.path());
                 // a /bin/sh here-document in a job that doesn't write its tree: bash 3.2 makes it in /tmp (the build addition's
