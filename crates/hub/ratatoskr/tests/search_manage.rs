@@ -69,6 +69,8 @@ struct Gated {
     hold: Option<Arc<Semaphore>>,
     /// Whether the probe answers (a source that is down fails it).
     up: std::sync::atomic::AtomicBool,
+    /// Whether it fails the texts it is sent, though its probe answers.
+    refuses: std::sync::atomic::AtomicBool,
     /// Probes begun; and while there is a gate, each probe waits for one permit of it.
     probes: tokio::sync::watch::Sender<usize>,
     probe_gate: Mutex<Option<Arc<Semaphore>>>,
@@ -93,6 +95,7 @@ impl Gated {
             calls: tokio::sync::watch::channel(0).0,
             hold,
             up: std::sync::atomic::AtomicBool::new(true),
+            refuses: std::sync::atomic::AtomicBool::new(false),
             probes: tokio::sync::watch::channel(0).0,
             probe_gate: Mutex::new(None),
         })
@@ -108,6 +111,9 @@ impl Gated {
     }
     fn set_up(&self, up: bool) {
         self.up.store(up, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn refuse(&self, on: bool) {
+        self.refuses.store(on, std::sync::atomic::Ordering::SeqCst);
     }
     fn texts(&self) -> Vec<String> {
         saman::lock(&self.texts).clone()
@@ -151,7 +157,8 @@ impl Source for Gated {
                 h.acquire().await.unwrap().forget();
             }
             // a source that went down (an engine that died) fails what it was asked
-            if !self.up.load(std::sync::atomic::Ordering::SeqCst) {
+            let refuses = self.refuses.load(std::sync::atomic::Ordering::SeqCst);
+            if refuses || !self.up.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(EmbedError("down".into()));
             }
             saman::lock(&self.texts).extend(items.iter().map(|(_, _, t)| t.clone()));
@@ -2351,6 +2358,101 @@ fn a_clock_that_moves_before_the_wait_does_not_move_a_silent_sources_deadline() 
             }
             until_kept(&p, "on").await;
             assert_eq!(missing(&p, &far).await, 0);
+        })
+    })
+    .unwrap()
+}
+
+/// The other order that a loaded machine gave: the deadline passes in the middle of a round. The round did not ask the
+/// source, which was in its backoff at the round's start; the look at the round's end finds that it answers and that its
+/// keys are missing. That is the next round's work, so the next round comes at once: no event and no other clock starts it.
+#[test]
+fn a_source_whose_deadline_passes_in_a_round_is_the_next_rounds() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path(), "a", 5, false);
+            let (far, near) = (ident("far"), ident("near"));
+            let e = Gated::named("far", SourceKind::Embed, &far, None);
+            let other = Gated::named("near", SourceKind::Embed, &near, None);
+            e.set_up(false);
+            let permits = Arc::new(Semaphore::new(1000));
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                as_sources(&[e.clone(), other.clone()]),
+                &no_power(),
+                &permits,
+            )
+            .await;
+            p.index_now().await.unwrap();
+            let hold = p.hold_rounds();
+            p.start_tier2();
+            hold.reached(1).await;
+            // the wake of `index_now`, stored from before the start, ends the first wait: its look probes `near` once, then
+            // the second round passes `far` by and stops at its own probe of `near`
+            let seen = other.probes();
+            let gate = other.gate_probes(true);
+            gate.add_permits(1);
+            hold.let_go();
+            until_probes(&other, seen + 2).await;
+            assert_eq!(e.probes(), 1, "in its backoff: the round did not ask it");
+            e.set_up(true);
+            clock::advance(PROBE_BACKOFF.first).await;
+            gate.add_permits(1000);
+            for _ in 0..100 {
+                hold.let_go();
+            }
+            until_kept(&p, "on").await;
+            assert_eq!(missing(&p, &far).await, 0);
+        })
+    })
+    .unwrap()
+}
+
+/// Work that a round could not do is no reason for another round: a source that answers its probe and refuses the texts
+/// leaves its keys missing, and tier 2 waits for the retry's deadline. A round before it would stop at the hold, which
+/// lets only the two rounds go that the ask and its wake give, and `index now` would not end.
+#[test]
+fn work_that_a_round_could_not_do_waits_for_its_deadline() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("main");
+            let e = Gated::named("e", SourceKind::Embed, &id, None);
+            e.refuse(true);
+            let permits = Arc::new(Semaphore::new(1000));
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                as_sources(std::slice::from_ref(&e)),
+                &no_power(),
+                &permits,
+            )
+            .await;
+            p.index_now().await.unwrap();
+            let hold = p.hold_rounds();
+            p.start_tier2();
+            hold.reached(1).await;
+            hold.let_go();
+            hold.reached(2).await;
+            let Tier2::Failed {
+                retry_at: Some(at), ..
+            } = p.status().borrow().tier2.clone()
+            else {
+                panic!("a failure with its retry: {:?}", p.status().borrow().tier2);
+            };
+            hold.let_go();
+            clock::barrier().await;
+            e.refuse(false);
+            clock::advance(at.saturating_duration_since(clock::now())).await;
+            until_kept(&p, "on").await;
+            assert_eq!(missing(&p, &id).await, 0);
         })
     })
     .unwrap()
