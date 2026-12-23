@@ -465,9 +465,8 @@ pub enum Event {
 }
 
 /// A merge call starts to move files into the folder N: a change for a sync that runs now. What a sync covered of the folder's
-/// own files stays covered (a rename loses none of them), and a folder that no change wrote yet has nothing uncovered.
+/// own files stays covered: a rename loses none of them.
 fn merge_starts(n: &mut Folder) {
-    n.durable.data |= n.changes == 0;
     n.changes += 1;
 }
 
