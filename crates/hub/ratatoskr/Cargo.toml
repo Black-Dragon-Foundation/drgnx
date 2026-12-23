@@ -154,7 +154,7 @@ ring = { version = "0.17", default-features = false, features = ["alloc"] }
 quick-xml = { workspace = true }  # the heat view's XML reports (view::heat)
 
 [dev-dependencies]
-laekr = { path = "../laekr", version = "0.1.0", features = ["test-hooks"] }  # `undo::revert::Park`, in laekr_tests
+laekr = { path = "../laekr", version = "0.1.0", features = ["revert-park"] }  # `undo::revert::Park`, in laekr_tests
 skald = { path = "../skald", version = "0.1.0", features = ["test-support"] }  # `plain_launch_for_tests`: stages a fixture grammar without the sandbox
 tree-sitter.workspace = true  # tests/hrafn_parse.rs parses with Hrafn's grammars
 stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }  # eitri::fs::disk (a slow disk) and exe::pin_exe_for_test
