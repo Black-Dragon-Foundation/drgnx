@@ -1355,7 +1355,8 @@ one). The watcher is an accelerator, never the only way: with no proof, the tree
 - A tree: `seeding` is seeded; `stale` and `unwatched` are re-diffed; `live` and watched is re-diffed when its stamp
   (`tree.head`, `tree.index_stat`) differs from the stamp now or there is no proof. The gate waits for the tree's jobs
   (seed, re-diff, re-checks) at most `GATE_WAIT` (2 s). A seed that has not ended leaves the base answering (lag
-  `seeding`); a check that has not ended leaves the stored rows (lag `checking`).
+  `seeding`); a check that has not ended leaves the stored rows (lag `checking`). A job of the tree that failed is the
+  same lag, and each query checks the tree again until a seed or a check ends well.
 - The watcher says the truth about itself. A directory gone before its watch was added (`ENOENT`) is skipped, not a
   loss. A real loss (`ENOSPC`, another error) sends `WatchEvent::Lost{tree, why}`: the watcher drops the tree from its
   router, and the project marks the tree `unwatched` with the reason `lost` and clears its `watched` flag in the same

@@ -205,11 +205,16 @@ impl Inner {
                 .tier1
                 .run(async move { clock::blocking(move |_b| rt.block_on(i2.run(t, &j2))).await })
                 .await;
-            match r {
-                Ok(Ok(Ok(()))) => {}
-                Ok(Ok(Err(e))) => tracing::warn!("search: worktree overlay {}: {e}", t.0),
-                Ok(Err(e)) => tracing::warn!("search: worktree overlay {}: {e}", t.0),
-                Err(e) => tracing::warn!("search: worktree overlay {}: {e}", t.0),
+            let failed = match r {
+                Ok(Ok(Ok(()))) => None,
+                Ok(Ok(Err(e))) => Some(e.to_string()),
+                Ok(Err(e)) => Some(e.to_string()),
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(e) = failed {
+                tracing::warn!("search: worktree overlay {}: {e}", t.0);
+                // before the count falls: a gate that sees the tree idle sees this too
+                inner.live(t, |l| l.failed = true);
             }
             if !matches!(job, Job::Recheck(_)) {
                 let again = inner.live(t, |l| {
@@ -287,6 +292,10 @@ impl Inner {
             l.last = Some(s);
             if matches!(job, Job::Check) {
                 l.checks += 1;
+            }
+            // a seed or a check reads the whole tree: what a failed job was for is in the rows now
+            if !matches!(job, Job::Recheck(_)) {
+                l.failed = false;
             }
             (l.watched, l.lost)
         });

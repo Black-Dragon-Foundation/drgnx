@@ -392,6 +392,9 @@ struct Live {
     busy: bool,
     /// A check was asked for while one ran: it runs again after.
     again: bool,
+    /// A job ended with an error, and no seed or check has ended well since: the stored rows can lack what it was for.
+    /// (After a restart every tree is checked.)
+    failed: bool,
     checked: Option<stund::Pace>,
     checks: u64,
     last: Option<hrafn::overlay::Seed>,

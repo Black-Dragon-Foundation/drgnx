@@ -255,7 +255,7 @@ impl Inner {
         let rows = self.store.trees().await?;
         let row = rows.iter().find(|r| r.id == t);
         let state = row.map_or(hrafn::TreeState::Seeding(hrafn::SeedWhy::New), |r| r.state);
-        let watched = self.live(t, |l| l.watched);
+        let (watched, failed) = self.live(t, |l| (l.watched, l.failed));
         match state {
             hrafn::TreeState::Seeding(_) => {
                 self.start(t, Job::Seed);
@@ -267,7 +267,7 @@ impl Inner {
                     .await
                     .map_err(io::Error::other)?;
                 let same = row.is_some_and(|r| r.head == stamp.head && r.index_stat == stamp.index);
-                if !proved || !same {
+                if !proved || !same || failed {
                     self.start(t, Job::Check);
                 }
             }
@@ -278,8 +278,8 @@ impl Inner {
                 self.start(t, Job::Check);
             }
         }
-        // the answer says "checking" unless the tree was seen idle; we stopped waiting is not "idle"
-        let ended = matches!(self.wait_idle(t).await, Ok(true));
+        // the answer says "checking" unless the tree was seen idle with no failed job; we stopped waiting is not "idle"
+        let ended = matches!(self.wait_idle(t).await, Ok(true)) && !self.live(t, |l| l.failed);
         let row = self.store.trees().await?.into_iter().find(|r| r.id == t);
         let state = row.as_ref().map_or(state, |r| r.state);
         let mut lags = base.lags;
@@ -288,7 +288,7 @@ impl Inner {
                 hrafn::SeedWhy::BaseMoved => LagWhy::SeedBaseMoved,
                 hrafn::SeedWhy::New | hrafn::SeedWhy::Again => LagWhy::Seeding,
             }));
-        } else if !ended {
+        } else if !ended || matches!(state, hrafn::TreeState::Stale(_)) {
             lags.push(Lagging::of(LagWhy::Checking));
         }
         Ok((
