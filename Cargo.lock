@@ -3642,6 +3642,7 @@ version = "0.1.0"
 dependencies = [
  "regex-lite",
  "saman",
+ "similar",
  "stund",
  "vefr",
  "villa",

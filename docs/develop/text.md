@@ -43,6 +43,21 @@ through the edits made since.
 
 The window is keyed by the local version, so an old anchor is a miss and never a stale answer.
 
+## Compare and merge
+
+`hlidskjalf::compare::compare(a, b)` is the line diff of two texts: the `Hunk`s (line ranges `a` of the first text that
+became `b` of the second), by the shortest edit script. Equal texts have none.
+
+`hlidskjalf::merge3::merge3(base, ours, theirs)` walks the base. A stretch that no side changed is `Same`. A stretch that
+one side changed, or that both changed to the same text, is `Clean` (with the side). Changes that overlap or touch and
+differ are one `Conflict`, and the result holds git's diff3 markers for it (`<<<<<<< ours`, the base after
+`||||||| base`, `=======`, `>>>>>>> theirs`).
+
+The markers are text in a document, so a hand edit can move or end a conflict. `conflicts(text)` finds the marker
+regions in the text as it is now (char ranges), and `take(text, n, side)` is the one `vefr::Edit` that replaces conflict
+`n` with ours, theirs or both. A conflict whose markers are gone is refused (`Kind::Refused`). The edit goes through the
+document's one writer, so a take is one undo step.
+
 ## Measured
 
 `cargo bench -p vefr --bench vefr_huge` (through `drgnx-check.sh`, `measure=vefr_huge`) opens a 1 GiB file and makes

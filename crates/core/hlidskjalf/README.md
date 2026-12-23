@@ -35,7 +35,8 @@ built from a `vefr::Buffer` (`Model::build(&Buffer, tab_width)`) and is told eac
 ## Crate rules
 
 - Standard library, `vefr` for the text, and `regex-lite` (exact pin, no default features) for the MARK sections'
-  expression, which drgnx documents in Rust regex syntax, and the search's translated queries; nothing else.
+  expression, which drgnx documents in Rust regex syntax, and the search's translated queries; and `similar` for the
+  line diff of `compare` and `merge3`; nothing else.
 - The first build of a text of 1 MB or more runs on a thread of its own, from a copy of the text; the edits made
   meanwhile are kept and replayed when it is installed.
 - It has no C ABI: the crate is Rust, called from the UI's own code.
