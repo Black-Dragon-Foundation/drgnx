@@ -69,11 +69,19 @@ on() { local i=$1; shift; podman exec -e HOME="$state/home" "$hub" timeout 20 ss
 # with another one it takes the machine for restarted and wants these two folders gone, as a restart leaves them. Then the
 # unit that loads the image runs again, as at a start: it has the capabilities to make podman's user namespace, which a
 # session of ssh joins and cannot make here.
+# A second, clean proc goes in first: the kernel lets a container of the runner mount its own proc only while some proc in
+# the runner is fully visible, and a file mounted inside the one at /proc ends that for it.
 own_boot_id() {
   podman exec "$(runner "$1")" sh -c 'cat /proc/sys/kernel/random/uuid > /run/fleet-boot-id &&
+    mkdir /run/fleet-proc && mount -t proc -o nosuid,nodev,noexec proc /run/fleet-proc &&
     chmod 444 /run/fleet-boot-id && mount --bind /run/fleet-boot-id /proc/sys/kernel/random/boot_id &&
     run=/run/user/$(id -u runner) && rm -rf "$run/containers" "$run/libpod/tmp" &&
     systemctl restart fleet-load-base.service'
+}
+
+# a container of the base image starts in runner I, over ssh as the health check starts its own
+container_starts() {
+  on "$1" 'podman run --rm --pull=never --network none registry.fedoraproject.org/fedora:45 true' 2>&1
 }
 
 # The file host: in the hub's container, the folder $state/files. Its first line is the event that it listens.
@@ -162,6 +170,10 @@ row_up() {
     [ "$got" = "$want" ] || no "a user unit of r$i reads the boot id [$got], its session [$want]" || return 1
   done
   echo "up: three boot ids"
+  for i in 1 2; do
+    got=$(container_starts "$i") || no "no container starts in r$i: $got" || return 1
+  done
+  echo "up: a container starts in each runner"
 
   # the closed network. The probe itself works (r1's sshd), the network is internal, and a connect out of it ends with
   # "Network is unreachable" at once: with any route out, a connect to 192.0.2.1 (a documentation address, no host) would

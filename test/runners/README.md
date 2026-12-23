@@ -257,7 +257,9 @@ The two builds are release builds, which read no test variable. So the script gi
 `DRGNX_TEST_*`:
 
 - **A boot id for each runner.** `runner add` refuses the hub's own machine by its boot id, and the fleet's containers
-  share one kernel. The script mounts a file over `/proc/sys/kernel/random/boot_id` in each runner's container.
+  share one kernel. The script mounts a file over `/proc/sys/kernel/random/boot_id` in each runner's container. A second
+  `proc` at `/run/fleet-proc` goes in first: with a file mounted inside the only one, no container starts in the runner
+  ("mount `proc` to `proc`: Operation not permitted"). The row `up` starts one in each.
 - **A file host.** `fleet-files.zsh FOLDER PORT` serves the plain files of a folder over HTTP from the hub's container, as
   `files.fleet.example.org`. It is zsh's own TCP module: the image needs no web server.
 - **A public address for it.** A runner's proxy refuses every address that is not public, so this fleet is on
