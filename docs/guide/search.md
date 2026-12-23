@@ -158,7 +158,12 @@ search works again by itself, with no restart.
 
 A problem of the file also deletes nothing. When you add an entry, the hub deletes the tasks and notes that it read from
 that file, and they do not come back. It waits with this until the file is right. A notice names the
-problem and says that nothing is removed until then.
+problem and says that nothing is removed until then. In that time no file of yours goes into the hub's tasks and notes or
+out of them: an import of records, a scan and an import of an exported folder are refused with the problem, and an export
+leaves out each record that names a file. What has no file goes on, and you can read all that is there.
+
+A file under `~/org` that you opted in and that is not there for a time (you moved it, or its disk is away) keeps its tasks
+and notes. They go when you take its entry out, or when you add the file to the deny-list.
 
 **An adopted file keeps its text.** When you put a plan, spec or decision that you adopted on the deny-list, or take its
 opt-in out, the hub deletes its records and does not change the file. From then on the hub does not keep the file up to
@@ -178,6 +183,7 @@ still holds and what can show, and asks you. There is no `--yes`, and no agent c
 - Other files that you keep out can show in answers, also to agents. What an agent reads now cannot be taken back.
 - Each answer that shows files says that a bypass is on, and `ratatoskr doctor` says it too.
 - No text gets a new vector, and no vector pack is exported.
+- The hub's tasks and notes take files in and give them out again, with the same entries that hold.
 - It is for the problem that you saw. It ends when the file changes, when the hub starts again, or with
   `ratatoskr search bypass-deny --off`. If the file then still has a problem, the search is stopped, and the error does not
   say that you had a bypass before. When the file is right, all that it names leaves the index before the first answer.

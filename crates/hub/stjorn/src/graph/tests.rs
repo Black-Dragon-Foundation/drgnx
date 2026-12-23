@@ -189,6 +189,80 @@ impl Race {
         norn::privacy::apply(&self.writer(), list).await.unwrap()
     }
 
+    /// The user's deny file is not JSON, or (AWAY) it had an entry and is gone: its list is in force.
+    async fn stop(&self, b: &saman::Blocking, away: bool) {
+        let file = self.config.join(norn::deny::DENY_FILE);
+        if away {
+            let entry = json!({"kind": "file", "path": self.dir.path().join("other.md")});
+            let text = json!({"version": 1, "entries": [entry]}).to_string();
+            eitri::fs::write_async(&file, text).await.unwrap();
+            self.reload(b).await;
+            eitri::fs::remove_file(b, &file).unwrap();
+        } else {
+            eitri::fs::write_async(&file, "{not json").await.unwrap();
+        }
+        self.reload(b).await;
+    }
+
+    /// The user lets the search go on past the problem.
+    fn bypass(&self) {
+        let broken = self.deny.search().unwrap_err();
+        assert!(self.deny.bypass(broken.mark()));
+    }
+
+    /// The scan's put of a spec outside `~/org`, its title the canary.
+    async fn put_plain(&self) -> Value {
+        let p = self.dir.path().join("w/plain.md");
+        let p: api::PutParsedParams = serde_json::from_value(json!({"sources": [
+            {"source": {"kind": "spec", "path": p}, "mtime": 1.0,
+             "entities": [{"id": format!("spec:{}", p.display()), "kind": "spec", "title": CANARY,
+                           "data": {"path": p, "line": 1}}]}
+        ]}))
+        .unwrap();
+        put_parsed(&self.w, &self.coord, p).await.unwrap()
+    }
+
+    /// A task with no path.
+    async fn task(&self) {
+        self.authored("task:t1", "t", json!({})).await;
+    }
+
+    /// A task that names a file outside `~/org`, its title the canary. It is authored, so an export carries it.
+    async fn task_of_a_file(&self) {
+        let data = json!({"path": self.dir.path().join("w/plain.md")});
+        self.authored("task:t2", CANARY, data).await;
+    }
+
+    async fn authored(&self, id: &str, title: &str, data: Value) {
+        let new = entity::EntityNew {
+            id: id.into(),
+            kind: "task".into(),
+            project: None,
+            title: Some(title.into()),
+            status: Some("open".into()),
+            body: None,
+            priority: None,
+            assignee: None,
+            data,
+            origin: entity::Origin::Recorded,
+            source: None,
+        };
+        let write = self.w.db.write(system(), |tx| {
+            entity::create(tx, new)?;
+            Ok(())
+        });
+        write.await.unwrap();
+    }
+
+    /// `graph/export` into the folder NAME: the answer, and the entities' file.
+    async fn export(&self, name: &str) -> (Value, String) {
+        let out = self.dir.path().join(name);
+        let p = serde_json::from_value(json!({"out": out})).unwrap();
+        let a = export_of(&self.w, &self.coord, p).await.unwrap();
+        let text = eitri::fs::read_to_string_async(out.join("entities.jsonl"));
+        (a, text.await.unwrap())
+    }
+
     async fn canaries(&self) -> i64 {
         let like = format!("%{CANARY}%");
         self.w
@@ -353,6 +427,118 @@ fn a_reload_of_a_broken_deny_file_deletes_nothing() {
             let a = reload().await;
             assert_eq!(a["excised"], 1, "{a}");
             assert_eq!(race.canaries().await, 0);
+        })
+    })
+    .unwrap();
+}
+
+/// `graph/put-parsed` while the deny file has a problem or is away: a record with a path is refused with the problem, and
+/// the user's bypass lets it in.
+#[test]
+fn a_put_waits_for_a_right_deny_file() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for away in [false, true] {
+                let race = Race::new(b).await;
+                race.stop(b, away).await;
+                let a = race.put_plain().await;
+                let why = a["refused"][0]["why"].as_str().unwrap_or_default();
+                assert!(why.starts_with(norn::deny::DENY_FILE), "{a}");
+                assert_eq!(race.canaries().await, 0);
+                race.bypass();
+                let a = race.put_plain().await;
+                assert_eq!(a["refused"], json!([]), "{a}");
+                assert_eq!(race.canaries().await, 1);
+            }
+        })
+    })
+    .unwrap();
+}
+
+/// The same for `graph/record`, whose repository is a path.
+#[test]
+fn a_record_waits_for_a_right_deny_file() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for away in [false, true] {
+                let race = Race::new(b).await;
+                race.task().await;
+                let repo = race.dir.path().join("w/repo");
+                eitri::fs::create_dir_all_async(&repo).await.unwrap();
+                let commits = json!([{"sha": "abcdef0123456789", "date": 1.0, "subject": CANARY}]);
+                let p: api::RecordParams = serde_json::from_value(
+                    json!({"task": "task:t1", "repo": repo, "commits": commits}),
+                )
+                .unwrap();
+                race.stop(b, away).await;
+                let e = record(&race.w, &race.coord, &user(), p.clone()).await;
+                let e = e.expect_err("refused").message;
+                assert!(e.contains(norn::deny::DENY_FILE), "{e}");
+                assert_eq!(race.canaries().await, 0);
+                race.bypass();
+                record(&race.w, &race.coord, &user(), p).await.unwrap();
+                assert_eq!(race.canaries().await, 1);
+            }
+        })
+    })
+    .unwrap();
+}
+
+/// `graph/export` while the deny file has a problem or is away: a record with a path does not leave, one with no path
+/// does, and the answer says why.
+#[test]
+fn an_export_holds_the_paths_back_until_the_deny_file_is_right() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for away in [false, true] {
+                let race = Race::new(b).await;
+                race.task().await;
+                race.task_of_a_file().await;
+                let (_, text) = race.export("right").await;
+                assert!(text.contains(CANARY), "{text}");
+                race.stop(b, away).await;
+                let (a, text) = race.export("held").await;
+                assert!(text.contains("task:t1") && !text.contains(CANARY), "{text}");
+                let why = a["error"].as_str().unwrap_or_default();
+                assert!(why.starts_with(norn::deny::DENY_FILE), "{a}");
+                race.bypass();
+                let (a, text) = race.export("open").await;
+                assert!(text.contains("task:t1") && text.contains(CANARY), "{text}");
+                assert!(a["error"].is_null(), "{a}");
+            }
+        })
+    })
+    .unwrap();
+}
+
+/// The same for `graph/import`, of a folder that another store exported.
+#[test]
+fn an_import_holds_the_paths_back_until_the_deny_file_is_right() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let from = Race::new(b).await;
+            from.task().await;
+            from.task_of_a_file().await;
+            let (_, text) = from.export("all").await;
+            assert!(text.contains(CANARY), "{text}");
+            let dir = from.dir.path().join("all");
+            for away in [false, true] {
+                let race = Race::new(b).await;
+                race.stop(b, away).await;
+                let bring = || async {
+                    let p = serde_json::from_value(json!({"dir": dir})).unwrap();
+                    import(&race.w, &race.coord, p).await.unwrap()
+                };
+                let a = bring().await;
+                let why = a["error"].as_str().unwrap_or_default();
+                assert!(why.starts_with(norn::deny::DENY_FILE), "{a}");
+                assert_eq!(race.canaries().await, 0);
+                assert!(status_of(&race.w, "task:t1").await.is_some(), "{a}");
+                race.bypass();
+                let a = bring().await;
+                assert!(a["error"].is_null(), "{a}");
+                assert_eq!(race.canaries().await, 1, "{a}");
+            }
         })
     })
     .unwrap();

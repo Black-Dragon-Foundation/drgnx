@@ -12,6 +12,7 @@ mod tests {
     use runstav::methods::plans::WriteParams;
     use runstav::methods::records::{RecordWrite, RecordWritten};
     use runstav::registry::Class;
+    use runstav::wire::ErrorCode;
     use serde_json::{Value, json};
     use std::path::PathBuf;
     use stjorn::records::fixture::Fix;
@@ -36,6 +37,7 @@ mod tests {
             scope: Scope::Anyone,
             root: Some(f.root.clone()),
             may_approve: true,
+            deny: f.deny.now(),
         }
     }
 
@@ -57,6 +59,7 @@ mod tests {
             },
             root: Some(f.root.clone()),
             may_approve,
+            deny: f.deny.now(),
         }
     }
 
@@ -653,6 +656,40 @@ mod tests {
                 );
             }
         })
+    }
+
+    /// A record is never written to a file that the user keeps out: no new spec or plan, and no edit of a spec whose file
+    /// was denied later. A deny file with a problem stops no write: the text is the caller's own.
+    #[test]
+    fn a_write_to_a_denied_file_is_refused() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let f = fix().await;
+                let plan = f.root.join("docs/plans/r/p2.md");
+                let entry = |p: PathBuf| json!({"kind": "file", "path": p});
+                let entries = json!([entry(file_of(&f)), entry(plan.clone())]);
+                let denied = json!({"version": 1, "entries": entries}).to_string();
+                f.deny_file(b, &denied);
+                let e = write_core(&f.db, &f.mirrors, &user(&f), new_spec(SPEC_PATH)).await;
+                assert_eq!(e.unwrap_err().code, ErrorCode::NotAllowed);
+                let (params, rel) = (plan_params(json!({})), "docs/plans/r/p2.md");
+                let e = create_plan_core(&f.db, &f.mirrors, &user(&f), &params, rel).await;
+                assert_eq!(e.unwrap_err().code, ErrorCode::NotAllowed);
+                for p in [file_of(&f), plan] {
+                    assert!(!eitri::fs::present_async(&p).await, "{p:?}");
+                }
+
+                f.deny_file(b, "{not json");
+                let r = created(&f).await;
+                f.deny_file(b, &denied);
+                let edit = w(json!({"record": r.record, "kind": "spec",
+                "sections": [{"key": "section data", "heading": "Data", "body": "New rows.\n"}],
+                "base_version": r.version}));
+                let e = write_core(&f.db, &f.mirrors, &user(&f), edit).await;
+                assert_eq!(e.unwrap_err().code, ErrorCode::NotAllowed);
+            })
+        })
+        .unwrap();
     }
 
     #[test]

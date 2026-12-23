@@ -50,6 +50,8 @@ finds `docs/specs/**/*.md`, `docs/plans/**/*.md` (ledgers end in `.ledger.md`), 
 `docs/adr/**/*.md`, `DEFERRED.md` and `BUILD-BOARD.md` under DIR; `board.org` only with `--only board`. A spec a
 plan's `**Spec:**` line names (`.md` or `.org`, anywhere) is read too, by its plain path (`a/../b` as `b`), unless the
 privacy deny-list refuses it: a file under `~/org` is read only when the user opted it in (`personal-notes-allow.json`).
+Each later read of an imported file, and of the ledger beside a plan, asks the same list ([the store](store.md), "The
+doors of the work graph"); while the user's deny file has a problem the import is refused and no file is read again.
 
 - **One file.** `--path FILE` imports only that file: it must lie under DIR (compared as written and as canonical
   paths), be one the importer would find (same kinds) and not be ignored or denied; only it is backed up, imported
