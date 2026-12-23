@@ -243,7 +243,8 @@ that sets a cache's own size limit (`size-env` in `[caches.NAME]`, such as `SCCA
 the cache's share, in MiB, for a cache of that name that the stage uses), how its units are listed and selected
 (`[units]`) and how its results are read (`parser` and `report` in `[results]`). A stage's own fields win over its preset's, field by field, and
 the resolved preset is part of the stage's key: a change to a preset is a change to the key. A stage whose `parser` is
-`exit` reads no report of its preset: the exit code decides, so the report is not looked for. A stage with a `select`
+`exit` reads no report of its preset: the exit code decides, so the report is not looked for. A stage with another `parser`
+than its preset's (a `regex:` over its log) has no report either: its rows come from the log. A stage with a `select`
 reads its rows with its own `parser`, or else with its preset's. A stage with no `select` reads its rows when it names a
 `parser` or an `expect = { min-ran = N }` itself; a build of a preset that has a report does not.
 
