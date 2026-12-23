@@ -3637,6 +3637,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "hlid"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "bifrost",
+ "draugr",
+ "eitri",
+ "eykt",
+ "hattr",
+ "hrafn",
+ "hrafn-embed",
+ "hulda",
+ "libc",
+ "muninn",
+ "norn",
+ "runstav",
+ "saman",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "skuld",
+ "spegill",
+ "stjorn",
+ "stofn",
+ "straumr",
+ "stund",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "urdr",
+ "verk",
+ "villa",
+ "vitni",
+]
+
+[[package]]
 name = "hlidskjalf"
 version = "0.1.0"
 dependencies = [
@@ -6095,6 +6132,7 @@ dependencies = [
  "heimdall",
  "hermod",
  "hlaup",
+ "hlid",
  "hrafn",
  "hrafn-embed",
  "http",

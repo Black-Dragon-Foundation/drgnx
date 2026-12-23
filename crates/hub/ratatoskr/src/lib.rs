@@ -3,7 +3,7 @@
 //! **What stays here** after the split (docs/develop/hub.md, "Crates of the hub"): the server and its connections
 //! (`server`, `conn`, `hello`, `dispatch`, `sequencer`, `stall`), the front (`front`, with `front/hosts.rs`: the
 //! `Host` of `stjorn`, `starf` and `einherjar` and their ports) and every method handler that takes it, the command
-//! lines that still need the hub (`doctor`, `idle`'s watch, and in `main` `serve`, `status`, `restart`), the gateway, the sessions' MCP sockets
+//! lines that still need the hub (`doctor`, `idle`'s watch, and in `main` `serve`, `status`, `restart`), the sessions' MCP sockets
 //! (`sessions`) and `mcp-bridge`, the streams the edit history is (`streams`), the work facts that read them
 //! (`work::{edits, changes, target}`), the hubs of search, extensions, debug and notebooks, the
 //! settings the hub serves, and the tests that build a front. Every other module lives in a split crate (`stofn`,
@@ -54,7 +54,7 @@
 //!   agents' bridges (`mcp/session`, `mcp/session-close`, `mcp/attach`), kept in `runtime.db`.
 //! - [`peer`]: the process behind a connection: its parent and start time, for an outside agent's identity; the
 //!   process listening on a socket, `stop`'s only target.
-//! - [`gateway`]: the gateway in the hub: registrations (hashes only) in `runtime.db`, keys in memory, the provider
+//! - [`gateway`] (`hlid`): the gateway in the hub: registrations (hashes only) in `runtime.db`, keys in memory, the provider
 //!   table, spend from `work.db`, the engine's events.
 //! - [`bridge`]: `mcp-bridge`, an agent's stdio MCP server copied to a session's socket or, for an outside agent, to
 //!   the main socket as `service`; it redials after a hub restart.
@@ -118,10 +118,10 @@ pub mod exec;
 pub mod extensions;
 pub mod forecast;
 pub mod front;
-pub use stofn::{proc, shell_env};
-pub mod gateway;
+pub use hlid::gateway;
 pub use kvedja::graph_cli;
 pub use stjorn::graph;
+pub use stofn::{proc, shell_env};
 pub mod hello;
 pub mod hub_disk;
 pub mod reported_disk;

@@ -132,7 +132,7 @@ async fn watch(s: &Sessions, db: urdr::Handle, key: AgentId) {
     }
     let pid = key.pid().and_then(|p| i32::try_from(p).ok());
     let start = match pid {
-        Some(pid) => crate::clock::blocking(move |b| crate::sessions::owner_start(b, pid))
+        Some(pid) => crate::clock::blocking(move |b| crate::peer::owner_start(b, pid))
             .await
             .ok()
             .flatten(),

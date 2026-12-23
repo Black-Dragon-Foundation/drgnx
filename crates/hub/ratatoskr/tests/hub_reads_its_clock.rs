@@ -92,25 +92,66 @@ fn sites_of(text: &str, patterns: &[&str]) -> Vec<(usize, String)> {
     found
 }
 
-/// The non-test sources of this crate, of `eykt` (where the clock, the watchdog and the snapshots live), of `dromi`
-/// (the sandbox, which spawns the helper's stdout pump) and of the crates split out of the hub that run its tasks
-/// (`skyggna`, the debugger; `leidangr`, the jobs and runners; `muninn`, the search index; `stjorn`, the control layer; `starf`, the work facts; `fylgja`, what goes with a session; `einherjar`, the sessions),
-/// as (path under the crate's `src/`, text), in path order.
+/// The names the manifest of crate NAME (a folder beside this crate) gives as path dependencies, the dev ones left out.
+fn path_deps(b: &saman::Blocking, hub: &Path, name: &str) -> Vec<String> {
+    let manifest = eitri::fs::read_to_string(b, hub.join(name).join("Cargo.toml")).unwrap();
+    manifest
+        .split("\n[dev-dependencies]")
+        .next()
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.split_once("path = \"../")?.1.split('"').next())
+        .filter(|d| !d.contains('/'))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The crates of the hub whose sources this scans: this crate and every crate of its dependency tree (`crates/hub`) that
+/// depends on `eykt`, so can name the hub's clock.  The tree is read from the manifests, so a crate split out of the hub
+/// is scanned with no list to remember.  A crate that does not depend on `eykt` cannot call the hub's clock: `cargo xtask
+/// standards` bans the calls of `std` and `tokio` time and `tokio::spawn` in every crate marked `clean` in
+/// `standards.toml` (the clippy stage), so such a crate must be marked so.
+fn scanned(b: &saman::Blocking, hub: &Path) -> Vec<String> {
+    let table = eitri::fs::read_to_string(b, hub.join("../../standards.toml")).unwrap();
+    let clean = |name: &str| {
+        table
+            .lines()
+            .any(|l| l.starts_with(&format!("{name} = {{")) && l.contains("clean = true"))
+    };
+    let mut tree = std::collections::BTreeSet::new();
+    let mut next = vec!["ratatoskr".to_owned()];
+    while let Some(name) = next.pop() {
+        if tree.insert(name.clone()) {
+            next.extend(path_deps(b, hub, &name));
+        }
+    }
+    tree.into_iter()
+        .filter(|name| {
+            let ours = name == "ratatoskr"
+                || name == "eykt"
+                || path_deps(b, hub, name).iter().any(|d| d == "eykt");
+            assert!(
+                ours || clean(name),
+                "{name} is in the hub's tree, does not depend on eykt and is not `clean` in standards.toml: nothing \
+                 checks how it reads time"
+            );
+            ours
+        })
+        .collect()
+}
+
+/// The non-test sources of the crates of [`scanned`], as (path under the crate's `src/`, with the crate's name before it
+/// but for this crate, and the text), in path order.
 fn hub_sources(b: &saman::Blocking) -> Vec<(String, String)> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let hub = manifest.parent().unwrap();
     let mut out = Vec::new();
-    for (prefix, src) in [
-        ("", manifest.join("src")),
-        ("eykt/", manifest.join("../eykt/src")),
-        ("dromi/", manifest.join("../dromi/src")),
-        ("skyggna/", manifest.join("../skyggna/src")),
-        ("leidangr/", manifest.join("../leidangr/src")),
-        ("muninn/", manifest.join("../muninn/src")),
-        ("stjorn/", manifest.join("../stjorn/src")),
-        ("starf/", manifest.join("../starf/src")),
-        ("fylgja/", manifest.join("../fylgja/src")),
-        ("einherjar/", manifest.join("../einherjar/src")),
-    ] {
+    for name in scanned(b, hub) {
+        let (prefix, src) = if name == "ratatoskr" {
+            (String::new(), manifest.join("src"))
+        } else {
+            (format!("{name}/"), hub.join(&name).join("src"))
+        };
         let mut files = Vec::new();
         sources(b, &src, &mut files);
         out.extend(files.into_iter().filter_map(|f| {
@@ -167,7 +208,7 @@ const RAW_SPAWNS: &[(&str, usize, &str)] = &[
         "the relay sidecar's channel, its log and its reports",
     ),
     (
-        "gateway.rs",
+        "hlid/gateway.rs",
         1,
         "the gateway's TCP listener, owned by the tree: its events reach clients through gateway::run_events",
     ),
@@ -255,6 +296,11 @@ const RAW_BLOCKINGS: &[(&str, usize, &str)] = &[
         "starf/work/trace/shell.rs",
         1,
         "a trace socket's offer, answered on its own thread: no task awaits it",
+    ),
+    (
+        "vitni/decisions_db.rs",
+        1,
+        "a store's end for the tests that start it again: the wait for its thread, which the clock does not move",
     ),
 ];
 

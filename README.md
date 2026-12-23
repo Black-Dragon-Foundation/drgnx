@@ -299,6 +299,7 @@ All crate names are Old Norse, in ASCII and lower case. This table lists the mai
 | `hrafn` | Code search: the code store, the file list and the chunker |
 | `hrafn-embed` | Hrafn's model table, model cache checks and built-in embedder |
 | `muninn` | The hub's memory: Hrafn in the hub, with its tiers, sources and engine |
+| `hlid` | The hub's model gateway: providers, keys in memory, registrations and spend |
 | `laekr` | The hub's edit history: the streams service, the undo of agents' work and the git actions |
 | `leidangr` | Jobs and runners: the execution layer, the queue over every machine and the runners |
 | `forseti` | The scheduler core: the job model, priority, admission, the memory cap and placement |

@@ -34,7 +34,7 @@ Every piece of hub state has one store, and one module that writes it (the data-
 | `hub-sessions` | `ratatoskr` | live | `runtime.db` | 15 | `msession` | `crates/hub/ratatoskr/src/sessions.rs` | the row id | read from the file; a session of a gone client is closed |
 | `agent-sessions` | `hefill` | live | `runtime.db` | 15 | `agent_session` | `crates/hub/hefill/src/session.rs` | the bridge identity (one row per agent process) | read from the file; a session whose process is gone ends with a reason, and an ended row goes at the next start |
 | `agent-seen` | `hefill` | live | `runtime.db` | 15 | `seen`, `seen_blob`, `seen_state` | `crates/hub/hefill/src/seen.rs` | the agent's key and the call number of its last send (one row per agent, one per range sent) | read from the file; the rows stay (the session goes on), and a lost last row only means that a range is sent in full again; the end of the session deletes them |
-| `registrations` | `ratatoskr` | live | `runtime.db` | 15 | `registration` | `crates/hub/ratatoskr/src/gateway.rs` | the row id | read from the file |
+| `registrations` | `hlid` | live | `runtime.db` | 15 | `registration` | `crates/hub/hlid/src/gateway.rs` | the row id | read from the file |
 | `hub-procs` | `ratatoskr` | live | `runtime.db` | 15 | `proc` | `crates/hub/ratatoskr/src/proc_record.rs` | the row id | rows of processes that are gone are deleted at start |
 | `runtime-meta` | `vitni` | source | `runtime.db` | 15 | `meta` | `crates/hub/vitni/src/runtime_db.rs`, `crates/hub/ratatoskr/src/server.rs` | the schema number | read from the file |
 | `runtime-kv` | `vitni` | source | `runtime.db` | 15 | `kv` | `crates/hub/vitni/src/kv.rs` | the row's own stamp | read from the file |

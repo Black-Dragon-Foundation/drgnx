@@ -30,7 +30,7 @@ impl Mock {
     /// [`Mock::start_in`] from async code: one blocking hop.
     async fn start(dir: &Path, script: &Value) -> Mock {
         let (dir, script) = (dir.to_owned(), script.clone());
-        crate::clock::blocking(move |b| Mock::start_in(b, &dir, &script))
+        eykt::clock::blocking(move |b| Mock::start_in(b, &dir, &script))
             .await
             .unwrap()
     }
@@ -40,7 +40,7 @@ impl Mock {
         let file = dir.join("script.json");
         eitri::fs::write(b, &file, script.to_string()).unwrap();
         let log = dir.join("mock.log");
-        let mut child = crate::proc::Command::new(skuld::workspace_bin_built(
+        let mut child = stofn::proc::Command::new(skuld::workspace_bin_built(
             b,
             "domr",
             "ratatoskr-mock",
@@ -54,9 +54,9 @@ impl Mock {
         .arg(std::process::id().to_string())
         .spawn(
             b,
-            crate::proc::Io::Inherit,
-            crate::proc::Io::Pipe,
-            crate::proc::Io::Inherit,
+            stofn::proc::Io::Inherit,
+            stofn::proc::Io::Pipe,
+            stofn::proc::Io::Inherit,
         )
         .unwrap();
         let mut line = String::new();
@@ -96,7 +96,7 @@ impl Mock {
 
 /// A gateway listening, with the `tei` provider at PORT; and its embedder.
 async fn tei(dir: &Path, port: u16) -> (Gate, ProviderEmbedder, saman::tree::Tree) {
-    let gate = Gate::new(crate::runner::graph_plan_tests::coord(dir.join("gw.db")).await);
+    let gate = Gate::new(super::kit_tests::coord(dir.join("gw.db")).await);
     let table: Vec<ProviderConfig> = serde_json::from_value(json!([
         {"id": "tei", "kind": "tei", "base": format!("http://127.0.0.1:{port}"), "auth": "none",
          "messages": false, "caps": ["embed"]}]))
@@ -104,7 +104,7 @@ async fn tei(dir: &Path, port: u16) -> (Gate, ProviderEmbedder, saman::tree::Tre
     gate.apply(&table).unwrap();
     let tree = saman::tree::Tree::strict("test", saman::tree::Mode::InOrder);
     gate.listen(None, &tree).await.unwrap();
-    let chain = [crate::settings::ChainStep {
+    let chain = [hattr::ChainStep {
         provider: "tei".into(),
         model: None,
     }];
@@ -166,7 +166,7 @@ fn vecs(n: usize) -> String {
 /// The deny-list of DIR's `home` and `config`, loaded on a blocking thread.
 async fn allow_all(dir: &Path) -> SharedDeny {
     let dir = dir.to_owned();
-    crate::clock::blocking(move |b| SharedDeny::load(b, &dir.join("home"), &dir.join("config")))
+    eykt::clock::blocking(move |b| SharedDeny::load(b, &dir.join("home"), &dir.join("config")))
         .await
         .unwrap()
 }
@@ -179,7 +179,7 @@ fn never_starts_the_provider() {
         let down = eitri::socket::refused_port().unwrap();
         let port = down.port();
         let (gate, e, tree) = tei(dir.path(), port).await;
-        let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
+        let db = super::kit_tests::coord(dir.path().join("work.db")).await;
         put(&db, "task:a", None, "alpha", json!({})).await;
         let out = fill(&db, &e, &allow_all(dir.path()).await).await;
         assert!(
@@ -212,7 +212,7 @@ fn a_denied_source_is_never_sent() {
         let notes = home.join("org/notes.org");
         let mock = Mock::start(dir.path(), &json!([{"path": "/embed", "body": vecs(2)}])).await;
         let (_gate, e, tree) = tei(dir.path(), mock.port).await;
-        let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
+        let db = super::kit_tests::coord(dir.path().join("work.db")).await;
         put(&db, "task:ok1", None, "fine one", json!({})).await;
         put(
             &db,
@@ -278,7 +278,7 @@ fn fills_stale_vectors_in_batches() {
         ]);
         let mock = Mock::start(dir.path(), &script).await;
         let (_gate, e, tree) = tei(dir.path(), mock.port).await;
-        let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
+        let db = super::kit_tests::coord(dir.path().join("work.db")).await;
         for i in 0..130 {
             put(
                 &db,
@@ -333,7 +333,7 @@ fn embed_idle_dead_provider() {
         let down = eitri::socket::refused_port().unwrap();
         let port = down.port();
         let (_gate, e, tree) = tei(dir.path(), port).await;
-        let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
+        let db = super::kit_tests::coord(dir.path().join("work.db")).await;
         for i in 0..300 {
             put(
                 &db,

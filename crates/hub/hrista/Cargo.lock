@@ -3203,6 +3203,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "hlid"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "bifrost",
+ "draugr",
+ "eykt",
+ "hattr",
+ "hulda",
+ "muninn",
+ "norn",
+ "runstav",
+ "saman",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "spegill",
+ "stjorn",
+ "stofn",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "urdr",
+ "verk",
+ "villa",
+ "vitni",
+]
+
+[[package]]
 name = "hmac"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5260,6 +5289,7 @@ dependencies = [
  "heimdall",
  "hermod",
  "hlaup",
+ "hlid",
  "hrafn",
  "hrafn-embed",
  "http",

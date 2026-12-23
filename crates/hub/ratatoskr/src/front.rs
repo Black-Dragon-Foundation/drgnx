@@ -36,6 +36,8 @@ use std::time::Duration;
 use stofn::arm;
 use stofn::exit::Exit;
 
+#[cfg(test)]
+mod gateway_host_tests;
 mod hosts;
 pub(crate) use hosts::DumpedQueue;
 #[cfg(test)]
@@ -1063,12 +1065,7 @@ impl Front {
             Params::GatewayRegister(p) => {
                 let before = self.gate.keys_held();
                 let peer = s.peer_pid;
-                let r = arm!(
-                    self.gate
-                        .register(p, peer, &self.mcp)
-                        .await
-                        .map(|r| json!(r))
-                );
+                let r = arm!(self.gate.register(p, peer, self).await.map(|r| json!(r)));
                 self.keys_changed(&before);
                 r
             }
