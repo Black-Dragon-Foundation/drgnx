@@ -1314,7 +1314,9 @@ attempt ends.
      (`Pick::Free`), or in a new one.
   5. A scratch lease needs no place. A `Keep` lease needs a folder of its own or room for one more; a stage with no room
      uses its own ready folder also when another source is closer, waits when that folder is *soon*, and with a job in each
-     of its folders the answer is `OutputBusy`.
+     of its folders the answer is `OutputBusy`. A free folder that no stage claimed, or one of the stage's own with nothing
+     known in it (its last job ended badly), is room for a copy: the source is copied in its place (`Folder::spare`; one
+     rename, `guard::set_aside`), so also a stage with no room never starts empty beside a source.
 
   Before it, the offer's check and the borrow had each a rule, and a merge that started between them gave a job an empty
   folder (desktop, 2026-12-22: 6 of 18 conformance shards compiled 701 to 1,114 crates again; `nextest` did so in 11 of 16
@@ -1326,11 +1328,11 @@ attempt ends.
   sets its folder aside, because the next offer has the same attempt number: one rename to `trash/<n>`, an item of its own
   (`guard::set_aside`), whose files the guard's class removes after the look (`guard::empty_aside`; a runner start does it
   too). Then the runner sends `refuse`, after its `admit`, and owes one look of the settle. A look reads each folder
-  that a refusal named, after its walks, and says `outputs-free` with the names of those that a job can use now or that are gone: one time each, and also for a folder that
-  came free before the refusal went. A folder that is free on record but still held by its last job's `job-exec` has a waiter
+  that a refusal named, after its walks, and says `outputs-free` with the names of those that a job can use now or that are
+  gone: one time each, and also for a folder that came free before the refusal went. A folder that is free on record but still held by its last job's `job-exec` has a waiter
   on its `hold` (`Serve::wait_output`), and the end of that process owes the look. A refusal with `OutputBusy` names no
-  folder and ends at the next end of an attempt here; when none is left, that end came before the refusal, and the runner
-  says `outputs-free` with no name. The wait ends on that event, with no timer. The hub's hold is the queue's, so a stop
+  folder and ends at the next end of an attempt here; when one ended since the start call went (`Serve::ends`), or none is
+  left, that end may be past, and the runner says `outputs-free` with no name after the refusal. The wait ends on that event, with no timer. The hub's hold is the queue's, so a stop
   ends the waiting job at once, another runner may take it, and a restart of `serve` loses no wait. A given-back attempt
   whose folder stayed (a file error) loses it at the job's next offer (`Ctx::given_back_gone`). Tests:
   `serve::platform_tests::give_back`, `a_job_waits_for_its_shares_folder_that_settles_and_the_settles_end_says_so`.
@@ -1953,7 +1955,7 @@ does not parse.
 | `cancel`, `attach`, `done` | hub → runner | stop the attempt; after a reconnect, stream its log from the hub's offset and its end; the hub has the result, so the attempt's folder may go |
 | `preempting`, `idle` | runner → hub | when; since when (a cloud machine's watchdog said it is idle: the hub's idle stop reads it, runner backends design 3.4) |
 | `ceiling` | runner → hub | `mib`: the machine's ceiling changed after the `hello-ok` (a new `machine` frame); the hub takes it as the runner's ceiling |
-| `outputs-free` | runner → hub | `folders`: the names of pool folders that refusals named and that a job can use now, or that are gone; the hub gives back the jobs whose `merge-waiting` names one of them. No name: no attempt is left on the runner, and the hub gives back the jobs refused `output-busy` |
+| `outputs-free` | runner → hub | `folders`: the names of pool folders that refusals named and that a job can use now, or that are gone; the hub gives back the jobs whose `merge-waiting` names one of them. No name: the attempt's end that a job refused `output-busy` waits for came before the refusal, and the hub gives back the jobs refused so |
 | `demand` | hub → runner | `folders`: per pool folder that a held job's `merge-waiting` names, `{folder, priority, dependents, waiting}` (the highest effective priority of the jobs that wait for its merge, the most dependents of one of them, how many wait); the settle scheduler's demand, on change (protocol 21; an empty one only after one that was not) |
 | `settle` | runner → hub | `folders`: the settle scheduler's view, whole: per pool folder that is open or demanded, `{folder, action, reason, words}` (its last decision, `wait` with the budget's reason when none); sent on change and after each `hello-ok`; the hub replaces its copy with each frame and drops it with the link (protocol 21) |
 | `disk` | runner → hub | `forseti::disk::DiskReport`: free and total bytes, what drgnx keeps, the owner's quota, btrfs's unallocated bytes, the use per kind, the items changed since the last report and the ids gone; after `hello-ok` (all items) and after every guard pass |

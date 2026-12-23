@@ -1096,6 +1096,7 @@ impl<W: Write + 'static> Serve<W> {
     ) -> Next {
         self.forget(key);
         self.end_tries.remove(key);
+        self.ends += 1;
         if self.send(&Frame::Finished {
             r,
             result: std::mem::take(&mut result),

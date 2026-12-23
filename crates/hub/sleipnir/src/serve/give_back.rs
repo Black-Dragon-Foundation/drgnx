@@ -112,7 +112,7 @@ impl<W: std::io::Write + 'static> Serve<W> {
         r: &JobRef,
         reason: WaitReason,
         since: Option<u64>,
-        _ends: u64,
+        ends: u64,
     ) -> Next {
         let why = words(&reason);
         annall::eline!(
@@ -135,9 +135,11 @@ impl<W: std::io::Write + 'static> Serve<W> {
         // what it held is free: the next look at the machine says so
         self.ready_due = true;
         self.settle_due = true;
-        // the hub gives a job back that was refused for a full pool at the next end of an attempt here: with none left, that
-        // end came between the choice and this refusal, and the runner says so
-        let past = matches!(reason, WaitReason::OutputBusy { .. }) && self.live.is_empty();
+        // the hub gives a job back that was refused for a full pool at the next end of an attempt here. When one ended since
+        // the start call went, or none is left, that end may be past: the runner says so. Only a real end counts, so two
+        // refused jobs never wake each other
+        let past = matches!(reason, WaitReason::OutputBusy { .. })
+            && (self.live.is_empty() || self.ends != ends);
         let refuse = Frame::Refuse {
             r: r.clone(),
             why,

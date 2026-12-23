@@ -516,7 +516,7 @@ impl Queue {
 
     /// Runner NAME says that its pool folders FREE can be used (`outputs-free`): the jobs whose
     /// [`WaitReason::MergeWaiting`] names one of them are given to it again, and no other job. A FREE with no folder says
-    /// that no attempt is left there: it ends each [`WaitReason::OutputBusy`], whose event (an attempt's end) is past.
+    /// that the event of an [`WaitReason::OutputBusy`] (an attempt's end) came before its refusal: it ends each of them.
     fn outputs_may_end(st: &mut Core, name: &str, free: &[String]) {
         if let Some(r) = st.runners.get_mut(name) {
             r.busy_held.retain(|_, why| match why {
