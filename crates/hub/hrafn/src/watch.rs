@@ -335,6 +335,22 @@ impl Router {
                     None => Vec::new(),
                 }
             }
+            // the main checkout's own part of the config is in the common dir
+            ["config.worktree"] => {
+                let common = self.common.clone();
+                match self.key_of_gitdir(&common) {
+                    Some(tree) => vec![WatchEvent::Rules { tree }],
+                    None => Vec::new(),
+                }
+            }
+            // the repository's rules are the rules of each tree
+            ["config"] | ["info", "exclude" | "attributes"] => self
+                .trees
+                .iter()
+                .map(|(t, _)| WatchEvent::Rules {
+                    tree: t.key.clone(),
+                })
+                .collect(),
             ["packed-refs"] => self.ref_wake(b, None, true),
             ["refs", "heads", name @ ..] if !name.is_empty() => {
                 let name = name.join("/");
@@ -355,7 +371,7 @@ impl Router {
             .map(|(t, _)| t.key.clone())
     }
 
-    /// `HEAD`, `index` or `index.lock` in the tree's own gitdir.
+    /// `HEAD`, `index`, `index.lock` or `config.worktree` in the tree's own gitdir.
     fn own_file(
         &mut self,
         b: &saman::Blocking,
@@ -375,6 +391,9 @@ impl Router {
                 }]
             }
             Some("index") => vec![WatchEvent::Git {
+                tree: key.to_string(),
+            }],
+            Some("config.worktree") => vec![WatchEvent::Rules {
                 tree: key.to_string(),
             }],
             _ => Vec::new(),
@@ -502,7 +521,8 @@ mod host {
     pub type IgnoredCheck = Box<dyn Fn(&saman::Blocking, &Path) -> bool + Send>;
 
     /// The directories to watch under a root and its gitdir: every directory git does not ignore, and of the gitdir
-    /// only itself (`HEAD`, `index`, `index.lock`, `packed-refs`) and the `refs/` tree, never `objects/`.
+    /// only itself (`HEAD`, `index`, `index.lock`, `packed-refs`, `config`), `info/` (`exclude`) and the `refs/` tree,
+    /// never `objects/`.
     pub struct Walker<A: Adder> {
         adder: A,
         root: PathBuf,
@@ -513,7 +533,8 @@ mod host {
         check: IgnoredCheck,
         watched: HashSet<PathBuf>,
         /// The repository's common git dir when it is not the gitdir (a linked worktree's): its own narrow part
-        /// (`packed-refs`) and its `refs/` tree are watched too, so a branch that moves in another tree is seen.
+        /// (`packed-refs`, `config`), its `info/` and its `refs/` tree are watched too, so a branch that moves in another
+        /// tree is seen, and a change of the rules that hold for every tree.
         common: Option<PathBuf>,
     }
 
@@ -549,11 +570,19 @@ mod host {
             self
         }
 
-        /// Whether DIR is the common git dir or under its `refs/` (watched for this tree when it is linked).
+        /// Whether DIR is the common git dir, its `info/` or under its `refs/` (watched for this tree when it is linked).
         pub fn wants(&self, dir: &Path) -> bool {
-            self.common
-                .as_ref()
-                .is_some_and(|c| dir == c || dir.starts_with(c.join("refs")))
+            self.common.as_ref().is_some_and(|c| {
+                dir == c || dir == c.join("info") || dir.starts_with(c.join("refs"))
+            })
+        }
+
+        /// Whether DIR is the `info/` of the gitdir or of the common git dir.
+        fn is_info(&self, dir: &Path) -> bool {
+            [Some(&self.gitdir), self.common.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|g| dir == g.join("info"))
         }
 
         /// Whether DIR is in a `refs/` tree this walker watches (its gitdir's, or the common git dir's).
@@ -573,7 +602,8 @@ mod host {
             self.watched.contains(dir)
         }
 
-        /// Watch the root's tree and the gitdir's narrow part, and for a linked tree the common git dir's.
+        /// Watch the root's tree and the gitdir's narrow part, and for a linked tree the common git dir's. A second call
+        /// adds the directories that came since the first one.
         pub fn seed(&mut self, b: &saman::Blocking) -> Result<(), AddError> {
             let root = self.root.clone();
             self.tree(b, &root, &mut Vec::new())?;
@@ -584,6 +614,10 @@ mod host {
                 .filter(|g| eitri::fs::is_dir(b, g))
             {
                 self.watch(&g)?;
+                let info = g.join("info");
+                if eitri::fs::is_dir(b, &info) {
+                    self.watch_info(b, &info)?;
+                }
                 let refs = g.join("refs");
                 if eitri::fs::is_dir(b, &refs) {
                     self.tree(b, &refs, &mut Vec::new())?;
@@ -606,11 +640,31 @@ mod host {
             if dir.starts_with(&self.gitdir) || self.wants(dir) {
                 if self.in_refs(dir) {
                     self.tree(b, dir, &mut files)?;
+                } else if self.is_info(dir) {
+                    files = self.watch_info(b, dir)?;
                 }
             } else if dir.starts_with(&self.root) && !self.skip(dir) && !(self.check)(b, dir) {
                 self.tree(b, dir, &mut files)?;
             }
             Ok(files)
+        }
+
+        /// The `info/` INFO alone, with no directory below it. The rules' files that are in it already.
+        fn watch_info(
+            &mut self,
+            b: &saman::Blocking,
+            info: &Path,
+        ) -> Result<Vec<PathBuf>, AddError> {
+            match self.watch(info) {
+                // made and removed before its watch: nothing to watch, nothing lost
+                Err(AddError::Gone(_)) => return Ok(Vec::new()),
+                r => r?,
+            }
+            Ok(["exclude", "attributes"]
+                .into_iter()
+                .map(|f| info.join(f))
+                .filter(|f| eitri::fs::present(b, f))
+                .collect())
         }
 
         /// DIR (and what was under it) is gone: the kernel dropped its watches, so a directory of that name made
@@ -823,10 +877,15 @@ mod inotify_backend {
         /// read, with its tree's walker out of `trees`.
         #[cfg(test)]
         gate: Mutex<Option<Gate>>,
+        /// A test's door into a join: run after the first look at the tree's directories, before the tree takes events.
+        #[cfg(test)]
+        joins: Mutex<Option<Joins>>,
     }
 
     #[cfg(test)]
     type Gate = (PathBuf, Box<dyn FnOnce(&saman::Blocking) + Send>);
+    #[cfg(test)]
+    type Joins = Box<dyn FnOnce(&saman::Blocking, &InotifyWatch) + Send>;
 
     struct Tree {
         spec: TreeSpec,
@@ -910,6 +969,8 @@ mod inotify_backend {
                 refuse: Mutex::default(),
                 #[cfg(test)]
                 gate: Mutex::default(),
+                #[cfg(test)]
+                joins: Mutex::default(),
             });
             Ok(InotifyWatch {
                 rx: Mutex::new(Some(rx)),
@@ -942,6 +1003,18 @@ mod inotify_backend {
         #[cfg(test)]
         pub(super) fn gate(&self, dir: &Path, open: Box<dyn FnOnce(&saman::Blocking) + Send>) {
             *lock(&self.shared.gate) = Some((dir.to_path_buf(), open));
+        }
+
+        /// A test's door: OPEN runs in the next join, after the first look at the tree's directories.
+        #[cfg(test)]
+        pub(super) fn in_join(&self, open: Joins) {
+            *lock(&self.shared.joins) = Some(open);
+        }
+
+        /// A test's door: whether the directory DIR has a watch.
+        #[cfg(test)]
+        pub(super) fn has(&self, dir: &Path) -> bool {
+            lock(&self.shared.by_path).contains_key(dir)
         }
 
         /// A test's door: whether a step holds the turn now.
@@ -1067,8 +1140,9 @@ mod inotify_backend {
             }
         }
 
+        /// A tree that is served already joins again under its key: git's ignored directories are read again, and it keeps
+        /// the watches that it has until the new ones run, so no event is lost between the two.
         fn add_tree(&self, b: &saman::Blocking, spec: TreeSpec) -> Result<(), AddError> {
-            self.remove_tree(&spec.key);
             let ignored = ignored_dirs(b, &spec.root);
             let root = spec.root.clone();
             // runs on the watcher's thread, with its token
@@ -1090,16 +1164,31 @@ mod inotify_backend {
                 check,
             )
             .with_common(&common);
-            let seeded = walker.seed(b);
-            let failed = settle(&mut walker, seeded.clone());
-            let ok = failed.is_none();
+            let first = walker.seed(b);
+            #[cfg(test)]
+            {
+                let open = lock(&self.shared.joins).take();
+                if let Some(open) = open {
+                    open(b, self);
+                }
+            }
             // the router's entry and the tree join in one step: a route copies the router for its reads
             let turn = self.shared.step.enter(b);
-            if ok {
+            // a directory that came while the first look went on was told of before this tree could take the event: the
+            // second look finds it, and an event from now on waits for the step
+            let seeded = first.and_then(|()| walker.seed(b));
+            let failed = settle(&mut walker, seeded.clone());
+            if failed.is_none() {
                 // the router reads HEAD with no lock held: no `trees` or `router` guard is alive here
                 self.shared.join_router(&turn, b, spec.clone());
             }
             let mut trees = lock(&self.shared.trees);
+            // the walker that the tree had: every walker is in, because this step has the turn
+            if let Some(i) = trees.iter().position(|t| t.spec.key == spec.key)
+                && let Some(mut old) = trees.remove(i).walker
+            {
+                old.clear();
+            }
             if let Some(why) = failed {
                 self.shared.unwatch(&spec.key, why);
             } else {
@@ -1616,6 +1705,16 @@ mod tests {
                 f.names(base)
                     .contains(&"main/.git/refs/heads/new".to_string())
             );
+            // the rules that hold for each tree (`info/exclude`): the folder may come later, with its file in it
+            mk(b, base, &["main/.git/info/deeper"]);
+            let exclude = common.join("info/exclude");
+            eitri::replace_file(b, &exclude, b"*.tmp\n").unwrap();
+            assert!(w.wants(&common.join("info")));
+            let files = w.created(b, &common.join("info")).unwrap();
+            assert_eq!(files, [exclude], "the rules that are there already");
+            let names = f.names(base);
+            assert!(names.contains(&"main/.git/info".to_string()));
+            assert!(!names.contains(&"main/.git/info/deeper".to_string()));
         })
         .unwrap();
     }
@@ -1634,6 +1733,7 @@ mod tests {
                     ".git/refs/tags",
                     ".git/logs/refs",
                     ".git/hooks",
+                    ".git/info",
                 ],
             );
             let f = Fake::new(1000);
@@ -1649,6 +1749,7 @@ mod tests {
                 git,
                 [
                     ".git",
+                    ".git/info",
                     ".git/refs",
                     ".git/refs/heads",
                     ".git/refs/heads/feat",
@@ -1829,6 +1930,33 @@ mod route_tests {
             assert_eq!(r.route(b, &common.join("index")), [git(MAIN_TREE)]);
             // a worktree the router was not told about gives nothing
             assert!(r.route(b, &common.join("worktrees/nope/HEAD")).is_empty());
+        })
+        .unwrap();
+    }
+
+    // pattern: D
+    /// Git's own rules of which files count: the repository's are each tree's, and a tree's own part of the config is its
+    /// alone. Their lock files and git's other files are no change of a rule.
+    #[test]
+    fn a_change_of_gits_own_rules_is_told_for_each_tree_that_it_is_a_rule_of() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (common, mut r) = layout(b, t.path());
+            let rules = |tree: &str| WatchEvent::Rules { tree: tree.into() };
+            for of_all in ["config", "info/exclude", "info/attributes"] {
+                assert_eq!(
+                    r.route(b, &common.join(of_all)),
+                    [rules(MAIN_TREE), rules("x")],
+                    "{of_all}"
+                );
+            }
+            let own = common.join("worktrees/x/config.worktree");
+            assert_eq!(r.route(b, &own), [rules("x")]);
+            let own = common.join("config.worktree");
+            assert_eq!(r.route(b, &own), [rules(MAIN_TREE)]);
+            for no in ["config.lock", "info/sparse-checkout", "description"] {
+                assert!(r.route(b, &common.join(no)).is_empty(), "{no}");
+            }
         })
         .unwrap();
     }
@@ -2253,6 +2381,55 @@ mod inotify_tests {
             saman::join(b, one).unwrap();
             saman::join(b, two).unwrap();
             assert_eq!(file_counts(&rx), [1, 1], "each file once");
+        })
+        .unwrap();
+    }
+
+    // pattern: D
+    /// A directory made while its tree joins, after the join has read the folder that it is in, has a watch when the join
+    /// ends: its event came before the tree could take one, and nothing else tells of it.
+    #[test]
+    fn a_directory_made_while_the_tree_joins_is_watched() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = eitri::fs::canonicalize(b, t.path()).unwrap();
+            eitri::fs::create_dir_all(b, root.join(".git")).unwrap();
+            let wt = InotifyWatch::new(&root.join(".git")).unwrap();
+            // only the injected event is handled: the kernel's own could come after the join and add the watch
+            wt.quiet();
+            let late = root.join("late");
+            let made = late.clone();
+            wt.in_join(Box::new(move |b, wt| {
+                eitri::fs::create_dir_all(b, &made).unwrap();
+                wt.inject(b, Raw::DirCreated(made), None);
+            }));
+            wt.add_tree(b, TreeSpec::main(&root)).unwrap();
+            assert!(wt.has(&root), "the join watches the root");
+            assert!(wt.has(&late), "and the directory that came meanwhile");
+        })
+        .unwrap();
+    }
+
+    // pattern: D
+    /// A tree that joins again under its key keeps its watches meanwhile, and only one set of them is left: a file saved
+    /// while it joins is told of, and once the tree leaves, no watch stays.
+    #[test]
+    fn a_tree_that_joins_again_is_served_meanwhile() {
+        saman::entry(|b| {
+            let (_t, root, wt, rx) = watched_main(b);
+            let at = root.clone();
+            wt.in_join(Box::new(move |b, wt| {
+                wt.inject(b, Raw::Changed(at.join("meanwhile.rs")), None);
+            }));
+            wt.add_tree(b, TreeSpec::main(&root)).unwrap();
+            let want = WatchEvent::File {
+                tree: MAIN_TREE.into(),
+                rel: "meanwhile.rs".into(),
+            };
+            assert!(rx.try_iter().any(|e| e == want), "the save is told of");
+            assert!(wt.has(&root));
+            wt.remove_tree(MAIN_TREE);
+            assert!(!wt.has(&root), "the watches of the first join are gone too");
         })
         .unwrap();
     }
