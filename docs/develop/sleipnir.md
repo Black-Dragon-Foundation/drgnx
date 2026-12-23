@@ -1332,7 +1332,7 @@ attempt ends.
   gone: one time each, and also for a folder that came free before the refusal went. A folder that is free on record, or
   owes its walk, but is still held by its last job's `job-exec` has one waiter on that lock file (`Serve::wait_output`), and
   the end of that process owes the look. A look whose act on a folder met a file error (the folder's lock, the end of its
-  walk or of a layer that cannot be recorded) sets the runner's one deadline (`Serve::look_again`, 60 s, one-shot), because
+  walk or of a layer that cannot be recorded, or a merge that is owed, below) sets the runner's one deadline (`Serve::look_again`, 60 s, one-shot), because
   no event says that a disk works again; the first look with no such error ends it, so an idle runner has no such timer. A
   waiter whose thread cannot start sets the same deadline, because no event would come for its lock. The
   `settle` frame then says `wait` with the reason `file-error` and the error's words for the folder, and `jobs why` shows
@@ -1436,7 +1436,7 @@ attempt ends.
     it, and the runner pulled nothing for minutes). The partition's lock is held for record steps, never across files:
     `finish_layers` takes it for `MergeBegin` (or `LayersDropped`) and lets it go; the renames run with no lock, because the
     record (`Changing(Merge)`) keeps every borrower and every new layer off the folder; it takes the lock again for
-    `MergeEnd`, the owed walk and the renames to `gone-*`, as one unit. A release walks its own upper for the evidence
+    `MergeEnd` (which owes the walk) and the renames to `gone-*`, as one unit. A release walks its own upper for the evidence
     before it takes the lock. An offer asks the pool nothing. Tests: `sync::outputs::lock_hold_tests`.
   - *Merge waiting.* A folder with a good layer closed takes no new layer over its files (`Folder::merge_waiting`): a job of
     its share **stacks** on that layer's chain while the chain is under its stack bound (the settle scheduler's rule 2,
@@ -1611,6 +1611,19 @@ attempt ends.
     it): the layers left in the chain are merged, then `MergeEnd`. The one sync before each `MergeStep` and before
     `MergeEnd` stays; a crash loses only renames after the last sync, and the resume redoes them. A merge that fails (an
     I/O error, not a yield) is trashed whole, as before.
+
+    **A merge that is owed** (`Finish::Owed`). The register is one file for all the folders of a runner, so an error of it is
+    never the fault of one folder. When the register or the partition's lock cannot be read, taken or written, at the begin,
+    at a step, at the end or at the drop of bad layers, the folder stays as its record says. The same holds for a rename or a
+    commit that says that the disk is full, over its quota or read-only. The next try starts at the layer whose step is not on
+    record; it moves only what is still there, and it ends with the same folder as a merge that met no error. `serve` starts
+    no merge of an owed folder before its one deadline (`Serve::look_again`), whatever look comes in between
+    (`Merges::errors`, in memory only), and the hub sees `file-error`. The tries have no limit in number: each is small (it
+    copies no file). A half merged folder stays `Changing(Merge)`, so no job gets it, also after a restart; a folder whose
+    begin is not on record is whole and stays `Shared`. `MergeEnd` gives `Settling`: the end and the walk that it owes are one
+    record. A merge call that its class refuses waits for a call's end, or for the deadline when no call runs. Tests:
+    `sync::outputs::owed_tests`, `a_merge_that_cannot_be_recorded_is_tried_again_at_one_deadline`,
+    `a_merge_that_its_class_refused_waits_for_an_event`.
 
     Tests (red first, one per rule): `settle::tests` (`demand_orders_by_priority_then_dependents_then_count`,
     `the_budget_grows_under_the_target_and_falls_on_a_rise`, `equal_demand_goes_cheapest_first`,

@@ -11,7 +11,7 @@
 //!   +--layer-open--> Shared (layers: open, closed) --layer-close--> Shared
 //!                    Shared, none open, a good one closed --merge-begin(newest good)--> Changing(Merge)
 //!                         --merge-step(the chain's bottom layer)--> Changing(Merge), that layer gone
-//!                         --end--> Free{Built or Unknown(NoEvidence)}, layers gone
+//!                         --end--> Settling{Built or Unknown(NoEvidence)}, layers gone
 //!                         --failed--> Free{Unknown(Interrupted(Merge))}   (the host trashes the folder)
 //!                         --restart--> Changing(Merge) as it was   (the merge resumes from the record)
 //!                    Shared, none open, none good --layers-dropped--> Free{content as it was}
@@ -387,7 +387,8 @@ pub enum Event {
     MergeStep {
         id: String,
     },
-    /// The chain is in the folder; SOURCE as in `Release`; RATES: the folder's merge rates with this merge learned.
+    /// The chain is in the folder, which owes its walk (`Settling`); SOURCE as in `Release`; RATES: the folder's merge rates
+    /// with this merge learned.
     MergeEnd {
         worktree: String,
         source: Option<String>,
@@ -567,7 +568,8 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
                 rates,
             },
         ) => {
-            n.phase = Phase::Free;
+            // the layer's files keep the modes that the job's tool gave them: the walk is owed by this same record
+            n.phase = Phase::Settling;
             n.layers.clear();
             n.merge = None;
             if rates.is_some() {

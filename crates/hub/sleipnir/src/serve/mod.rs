@@ -2108,10 +2108,13 @@ impl<W: Write + 'static> Serve<W> {
         if self.pump(b, check_units) == Next::Stop {
             return Next::Stop;
         }
-        // the deadline of a look that met a file error ([`Serve::settled`]) passed: one look is owed
+        // the deadline of a look that met a file error ([`Serve::settled`]) passed: one look is owed, and it may start the
+        // merges that met one
         if self.look_again.is_some_and(|d| d.passed(Instant::now())) {
             self.look_again = None;
+            self.merges.try_again();
             self.settle_due = true;
+            self.settle_refused = false;
         }
         // an owed settle of the pool folders (a job ended while one ran): the one in flight ended, so it starts now
         if self.settle_due

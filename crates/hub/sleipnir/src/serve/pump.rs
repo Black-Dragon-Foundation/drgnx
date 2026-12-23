@@ -983,6 +983,7 @@ impl<W: Write + 'static> Serve<W> {
             .filter_map(|l| l.pool.as_ref())
             .flat_map(|p| p.leases.iter().map(crate::sync::outputs::Lease::hold_path))
             .collect();
+        self.merges.errors_in(&mut look);
         // the first look that met no file error ends the deadline of the ones before it; a waiter below that cannot start sets
         // it again, so the clear comes first
         if look.failed.is_empty() {

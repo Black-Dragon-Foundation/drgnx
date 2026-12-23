@@ -264,6 +264,32 @@ fn a_merge_on_a_full_or_read_only_disk_keeps_its_folder() {
     .unwrap();
 }
 
+// [D] (the look design, D) A merge that failed for its own folder, while nothing can be recorded, is owed too: the record
+// still says that it merges, so a trash at once would fail and the merge would start again at once. When the failure can be
+// recorded, the folder goes.
+#[test]
+fn a_failed_merge_that_cannot_be_recorded_is_ended_later() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, id, f) = chain(b, root.path());
+        let lock = root.path().join("register.lock");
+        let (n, at) = (AtomicU32::new(0), lock.clone());
+        p.on_sync = Some(Arc::new(move |b, _| {
+            if n.fetch_add(1, Ordering::SeqCst) == 0 {
+                block(b, &at);
+            }
+            Err(villa::Error::internal("the test's sync fails"))
+        }));
+        let end = try_merge(b, &mut p, &id);
+        assert!(matches!(end, Some(Finish::Owed(_))), "{end:?}");
+        assert!(eitri::fs::present(b, &f), "the folder stays");
+        unblock(b, &lock);
+        assert_eq!(try_merge(b, &mut p, &id), Some(Finish::Failed));
+        assert!(!eitri::fs::present(b, &f), "the folder goes");
+    })
+    .unwrap();
+}
+
 // [D] (the look design, D) Layers that are not good go later when their drop cannot be recorded: the folder is as it was,
 // before and after.
 #[test]

@@ -61,6 +61,9 @@ pub(super) struct Merges {
     view: Vec<fs::Why>,
     /// A sync call of the reboot rule runs (one at a time).
     syncing: bool,
+    /// The folders whose merge met an error of the machine ([`Finish::Owed`]), with its words: no merge of them starts before
+    /// the runner's one deadline ([`Serve::look_later`]), whatever look comes in between.
+    errors: BTreeMap<String, String>,
 }
 
 impl Merges {
@@ -74,7 +77,26 @@ impl Merges {
             quiet_owed: None,
             view: vec![],
             syncing: false,
+            errors: BTreeMap::new(),
         }
+    }
+
+    /// The deadline passed: the next look may start each merge again.
+    pub(super) fn try_again(&mut self) {
+        self.errors.clear();
+    }
+
+    /// The folders of LOOK whose last merge met an error leave the scheduler's facts, and their error is one of the look's
+    /// own. A folder that needs no merge any more is forgotten.
+    pub(super) fn errors_in(&mut self, look: &mut Look) {
+        self.errors.retain(|id, _| {
+            look.folders.iter().any(|f| {
+                f.id == *id && !matches!(f.kind, fs::Kind::Busy | fs::Kind::Running { .. })
+            })
+        });
+        look.folders.retain(|f| !self.errors.contains_key(&f.id));
+        look.failed
+            .extend(self.errors.iter().map(|(id, w)| (id.clone(), w.clone())));
     }
 
     /// The merge calls in flight, each with whether a job waited for it at its start (the look's facts).
@@ -294,9 +316,13 @@ impl<W: std::io::Write + 'static> Serve<W> {
         let end = match done {
             Ok(end) => end,
             Err(e) => {
-                // the class refused the call: the folder is as it was, and the next look decides again
+                // the class refused the call: the folder is as it was, and the next look decides again. A look at once would
+                // ask the full class again: it waits for a call's end, or for the deadline when no call runs
                 annall::eline!("sleipnir serve: settle: the merge of {folder} did not run: {e}");
-                None
+                self.settle_due = true;
+                self.settle_refused = true;
+                self.look_later();
+                return Next::Go;
             }
         };
         let freed = match end {
@@ -321,7 +347,12 @@ impl<W: std::io::Write + 'static> Serve<W> {
                 });
                 true
             }
-            Some((Finish::Owed(_), _)) | None => false,
+            Some((Finish::Owed(words), _)) => {
+                annall::eline!("sleipnir serve: settle: {folder}: its merge is owed: {words}");
+                self.merges.errors.insert(folder.clone(), words);
+                false
+            }
+            None => false,
         };
         if freed {
             annall::eline!(
