@@ -40,8 +40,7 @@ DEFAULT=(
 cannot_run() {
   case $1 in
     fleet::fleet_fixtures::*) echo "it builds images: it needs a hub with podman and a network" ;;
-    fleet_cloud | fleet_cloud::*) echo "it needs the mock cloud and a name server: the offline fleet has none" ;;
-    fleet::fleet_runners::watchdog::a_spot_notice_*) echo "it needs the mock cloud: the offline fleet has none" ;;
+    fleet::fleet_runners::watchdog::a_spot_notice_*) [ -n "$mock" ] || echo "it needs the mock cloud: name the row fleet::fleet_runners::" ;;
     fleet::fleet_real_path::a_filtered_run_of_an_output_keyed_*) echo "output keys are off until after v1 (docs/guide/job-packs.md)" ;;
     fleet_drills::*::a_set_spreads_*) echo "a timing test: it needs a quiet machine (drills.sh --timing)" ;;
   esac
@@ -50,9 +49,10 @@ base=${1:?usage: fleet-stage.sh FLEET_BASE_DIR FLEET_RUNNER_ROOTFS [ROW...]}
 rootfs=${2:?usage: fleet-stage.sh FLEET_BASE_DIR FLEET_RUNNER_ROOTFS [ROW...]}
 shift 2
 lines=()
+mock=""   # the mock cloud's program, when a row needs it
 if [ $# = 0 ]; then
   set -- "${DEFAULT[@]}"
-  for r in fleet::fleet_fixtures:: fleet_cloud; do lines+=("NOT RUN  $r ($(cannot_run "$r"))"); done
+  r=fleet::fleet_fixtures::; lines+=("NOT RUN  $r ($(cannot_run "$r"))")
 fi
 [ -f "$base/base.tar" ] || { echo "fleet-stage: no base.tar in $base (the fleet-base artifact)" >&2; exit 2; }
 [ -x "$rootfs/sbin/init" ] || { echo "fleet-stage: no /sbin/init in $rootfs (the fleet-runner-image artifact)" >&2; exit 2; }
@@ -126,6 +126,11 @@ if [ $need_fleet = 1 ]; then
   cargo build --locked -j "$jobs" -p ferja --bin drgnx-px --target "$musl"
   cp "$target/$musl/debug/drgnx-px" "$target/debug/drgnx-px-$(uname -m)-linux-musl"
   cargo build --locked -j "$jobs" -p ratatoskr --features test-hooks --bin ratatoskr
+  # the mock cloud, for the rows that start its machines or read its metadata
+  case " $*" in *" fleet_cloud"* | *" fleet::fleet_runners::"*)
+    cargo build --locked -j "$jobs" -p domr --bin ratatoskr-mock
+    mock=$target/debug/ratatoskr-mock ;;
+  esac
 fi
 
 rc=0
@@ -141,6 +146,20 @@ sshd_words() {
   echo "== r1's sshd"
   podman exec "$DRGNX_FLEET_PREFIX-$DRGNX_FLEET_RUN-r1" journalctl -b --no-pager -o short-precise --since "@$1" \
     -t sshd -t sshd-session 2>&1 | tail -120 || true
+}
+# the mock cloud's words (a machine that did not start), and of each machine that is left its failed units and journal
+cloud_words() {
+  [ -n "$mock" ] || return 0
+  local c=$DRGNX_FLEET_PREFIX-$DRGNX_FLEET_RUN-cloud m
+  echo "== the mock cloud"
+  podman logs --tail 40 "$c" 2>&1 || true
+  tail -20 "$DRGNX_FLEET_DIR/$DRGNX_FLEET_RUN/podman-service.log" || true
+  for m in $(podman ps -a --filter "name=^$c-" --format '{{.Names}}'); do
+    echo "== $m"
+    podman ps -a --filter "name=^$m\$" --format '{{.Status}}' || true
+    podman exec "$m" systemctl --no-pager --failed 2>&1 || true
+    podman exec "$m" journalctl -b --no-pager -p warning 2>&1 | tail -30 || true
+  done
 }
 # each test of harness binary $1 (its file $2) that FILTER $3 names, alone and in its own time; ROW $4 is the word that
 # named them
@@ -159,7 +178,7 @@ harness_row() {
     echo "== $bin::$t"
     began=$SECONDS code=0 at=$(date +%s)
     DRGNX_FLEET_ROW_LIMIT=$ROW_LIMIT DRGNX_FLEET_TEST_BIN=$exe $F test --test-threads=1 --exact "$t" || code=$?
-    [ "$code" = 0 ] || sshd_words "$at"
+    [ "$code" = 0 ] || { sshd_words "$at"; cloud_words; }
     case $code in
       0) ok "$bin::$t ($((SECONDS - began)) s)" ;;
       124 | 137) fail "$bin::$t ($ROW_LIMIT s)" "TIME LIMIT"; linger_on ;;
@@ -193,7 +212,7 @@ if [ $need_fleet = 1 ] || [ $need_up = 1 ]; then
   mkdir -p /tmp/fleet-rootfs && cp -a --reflink=auto "$rootfs/." /tmp/fleet-rootfs/
   # the drills hold the link to 3 sessions on one connection (drills.sh), and so does the real path's row for a closed link
   sessions=(); case " $*" in *" fleet_drills"* | *"::fleet_real_path::"*) sessions=(--max-sessions 3) ;; esac
-  if ! $F up --runners 2 ${sessions[@]+"${sessions[@]}"} --base-tar "$base/base.tar" --runner-rootfs /tmp/fleet-rootfs --hub-rootfs /; then
+  if ! $F up --runners 2 ${sessions[@]+"${sessions[@]}"} ${mock:+--cloud "$mock"} --base-tar "$base/base.tar" --runner-rootfs /tmp/fleet-rootfs --hub-rootfs /; then
     fail "fleet-up"
   else
     ok "fleet-up"

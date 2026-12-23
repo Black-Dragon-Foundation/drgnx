@@ -334,8 +334,8 @@ pieces in tests).
 
 ```
 ratatoskr-mock cloud --listen 127.0.0.1:0 --podman-remote SOCK|none --prefix P --run R [--hub ID]
-                     [--image IMG] [--network NET] [--podman PATH] [--metadata-url URL] [--run-opt OPT]... [--log FILE]
-                     [--parent PID]
+                     [--image IMG | --rootfs DIR] [--network NET] [--ip ADDR] [--podman PATH] [--metadata-url URL]
+                     [--run-opt OPT]... [--log FILE] [--parent PID]
 ```
 
 It prints `MOCK-CLOUD-PORT N`. With `--podman-remote SOCK` each instance that reaches `running` is a container
@@ -346,7 +346,10 @@ which the fake runner's stand-in for cloud-init reads its user-data from (`test/
 machines"; `fleet.sh up --cloud`). Each `--run-opt OPT` (one `podman run` argument, such as `--volume=SRC:DST:ro`
 with SRC on the podman host) is added to every instance's `podman run`: `fleet.sh` gives the machines what its runners
 have (systemd, `/dev/fuse` and `/dev/net/tun`, `unmask=ALL`, `SYS_ADMIN`, the share and the base image), so rootless
-podman runs jobs on them. `none` keeps instances in memory. With `--hub ID` it models the fixture policy: tag
+podman runs jobs on them. The machines have the numbers 101, 102, …, and `{n}` in a `--run-opt` is the machine's, so each
+can have a folder of its own. For the offline fleet: `--ip ADDR` (such as `10.91.0.{n}`) gives each machine its address,
+which `DescribeInstances` gives as `ipAddress`, and `--rootfs DIR` makes the machines of a root file system (an overlay
+over DIR, on the podman host) and not of an image. `none` keeps instances in memory. With `--hub ID` it models the fixture policy: tag
 conditions and the explicit denies (`iam:PassRole`, `ModifyImageAttribute`, `ModifySnapshotAttribute`), answering
 `UnauthorizedOperation`, and `DryRunOperation` for an allowed `DryRun`. It does not evaluate IAM in general.
 

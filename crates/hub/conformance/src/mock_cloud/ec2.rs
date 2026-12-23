@@ -115,9 +115,13 @@ pub(super) fn instance_xml(i: &Instance) -> String {
         .as_deref()
         .map(|t| format!("<clientToken>{}</clientToken>", esc(t)))
         .unwrap_or_default();
+    let ip =
+        i.ip.as_deref()
+            .map(|ip| format!("<ipAddress>{}</ipAddress>", esc(ip)))
+            .unwrap_or_default();
     format!(
         "<item><instanceId>{}</instanceId><imageId>{}</imageId><instanceState><code>{code}</code><name>{name}</name></instanceState>\
-         <dnsName>{}</dnsName><instanceType>{}</instanceType><launchTime>{}</launchTime>\
+         {ip}<dnsName>{}</dnsName><instanceType>{}</instanceType><launchTime>{}</launchTime>\
          <placement><availabilityZone>{}</availabilityZone></placement>{spot}{token}{}\
          <metadataOptions><httpTokens>{}</httpTokens><httpPutResponseHopLimit>{}</httpPutResponseHopLimit></metadataOptions></item>",
         i.id,

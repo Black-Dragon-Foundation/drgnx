@@ -237,6 +237,8 @@ impl State {
         }
         i.stuck_start |= std::mem::take(&mut self.next.stuck_start);
         i.stuck_end |= std::mem::take(&mut self.next.stuck_end);
+        i.slot = FIRST_SLOT + self.instances.len();
+        i.ip = self.podman.ip.as_ref().map(|ip| numbered(ip, i.slot));
         self.instances.push(i);
         self.instances.len() - 1
     }
@@ -304,8 +306,8 @@ pub(crate) struct Podman {
 }
 
 /// TEXT for the machine numbered SLOT.
-fn numbered(text: &str, _slot: usize) -> String {
-    text.to_string()
+fn numbered(text: &str, slot: usize) -> String {
+    text.replace("{n}", &slot.to_string())
 }
 
 impl Podman {
@@ -339,7 +341,20 @@ impl Podman {
         }
         a.extend(self.run_opts.iter().map(|o| numbered(o, i.slot)));
         a.extend(["--network".into(), self.network.clone()]);
-        a.push(self.image.clone());
+        if let Some(ip) = &i.ip {
+            a.extend(["--ip".into(), ip.clone()]);
+        }
+        match &self.rootfs {
+            // an overlay over the folder, which has none of an image's settings: its stop signal and its command are here
+            Some(dir) => a.extend([
+                "--stop-signal".into(),
+                "SIGRTMIN+3".into(),
+                "--rootfs".into(),
+                format!("{dir}:O"),
+                "/sbin/init".into(),
+            ]),
+            None => a.push(self.image.clone()),
+        }
         a
     }
 
