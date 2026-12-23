@@ -23,6 +23,10 @@ pub struct Paused {
 /// [`Record::battery_pause`], as every runner's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalSwitches {
+    /// An older hub's battery switch, for that hub alone after `update --back` (this build reads
+    /// [`Record::battery_pause`]): as that hub left it, until the user sets the pause here.
+    #[serde(default)]
+    pub battery_ok: bool,
     /// The end of the laptop-only mode, unix seconds.
     #[serde(default)]
     pub heavy_until: Option<u64>,
@@ -168,6 +172,7 @@ impl Registry {
                 let mut rec = me.local_stored().await?;
                 if let Some(b) = p.battery_ok {
                     rec.battery_pause = !b;
+                    rec.local.battery_ok = b;
                 }
                 if let Some(m) = p.heavy_for_min {
                     rec.local.heavy_until = (m > 0).then(|| now + u64::from(m) * 60);

@@ -159,7 +159,8 @@ The steps, in order:
 Jobs now run on battery by default, on this machine and on each runner. Before, a `shared` machine waited for mains
 power. Who wants the pause switches it on once after the update: `ratatoskr runner switch --battery-ok off` for this
 machine, `ratatoskr runner profile NAME --battery-ok off` for a runner. The old setting does not move: its "off" was the
-default, so it does not say what you chose. After `update --back`, the older hub pauses this machine on battery again.
+default, so it does not say what you chose. After `update --back`, the older hub reads its old setting again: this
+machine runs jobs on battery if you had allowed that, there or since the update with `--battery-ok on`; else it pauses.
 
 ## Your agents after an update
 
