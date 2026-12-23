@@ -37,7 +37,16 @@ pub struct RealHost<'a> {
     held: std::sync::Mutex<Option<crate::lock::Lock>>,
 }
 
-impl RealHost<'_> {
+impl<'a> RealHost<'a> {
+    /// The host of ENV's hub, that holds no lock yet.
+    pub fn new(env: &'a Env, json: bool) -> RealHost<'a> {
+        RealHost {
+            env,
+            json,
+            held: Default::default(),
+        }
+    }
+
     /// The binary that asks the hub things: the install's stable path when it is there, else this one.
     fn me(&self, b: &saman::Blocking, layout: Option<&Layout>) -> PathBuf {
         layout
@@ -756,11 +765,7 @@ pub fn build_check(top: &Path, commit: &str, state: &Path, arches: &[String]) ->
 /// `update`: the exit code.
 pub fn run(b: &saman::Blocking, env: &Env, args: &Args) -> i32 {
     let layout = Layout::new(&paths::data_dir(env));
-    let host = RealHost {
-        env,
-        json: args.json,
-        held: Default::default(),
-    };
+    let host = RealHost::new(env, args.json);
     let (end, phases) = super::run_timed(b, &host, env, &layout, args);
     if args.json {
         let mut doc = match &end {
