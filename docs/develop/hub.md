@@ -6139,11 +6139,14 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   changed only by `spor::overlay::step` through the stream store's one writer (`StreamEvent::Overlay`). The service is in
   `laekr::overlay`; `laekr::overlay::serve` answers the tools `change` and `tx` (through `verk::Hub::workbench`) and the
   user's methods alike. A commit writes the files from the overlay texts after the token and the per-file disk hash match,
-  reads each back, then makes one git commit. No timer ends an overlay.
+  reads each back, then makes one git commit. No timer ends an overlay. The agent's other edit tools are refused for a
+  file that the overlay holds: the hook of an outside agent asks `tx/holds` (the file, the agent's kind and the process
+  ids of the hook's parents), and the file requests of a hub-run session ask the same of their own session key through
+  `einherjar::host::Host::overlay_holds`.
 - **Texts that are not on disk.** A query takes one `hrafn::aside::Asides` value at its start (the asking session's
   overlay, then the editor's unsaved texts, through `muninn::host::Host`) and reads these texts in place of the stored rows
   of the same paths: the structural answers parse them (`hrafn::live::read_asides`), the exact engine scans them
-  (`hrafn::exact::scan_texts`), and a ranked answer names them in its lag line. The value lives for one query: no store row,
+  (`hrafn::exact::scan_texts`), and a ranked answer gives no hit of their stored rows and names them in its lag line. The value lives for one query: no store row,
   no cache.
 - **Worktrees and the disk.** See [Streams](streams.md#worktrees-and-the-disk).
 

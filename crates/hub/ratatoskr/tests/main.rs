@@ -6,6 +6,7 @@
 //! The lanes name rows by filter: `-E 'test(timing::)' --run-ignored only`. Only the fleet files are binaries of their
 //! own (`tests/groups/fleet.rs` and three `[[test]]`s, built with `--features fleet`), also in `APART`.
 
+mod agent_tools;
 mod agents_hook;
 mod agents_setup;
 mod browser_real;
