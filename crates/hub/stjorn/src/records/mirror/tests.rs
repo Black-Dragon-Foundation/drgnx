@@ -1325,6 +1325,29 @@ fn a_mirror_waits_while_the_deny_file_has_a_problem() {
     .unwrap();
 }
 
+/// Pattern D. A record changed while the deny file had a problem, and nobody touched the file: the hub does not write it in
+/// that time, and writes the change when the deny file is right.
+#[test]
+fn a_change_of_the_records_waits_for_a_right_deny_file() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            let was = text(&p).await;
+            f.deny_file(b, BROKEN);
+            set_status(&f, &p, "1", "parked").await;
+            moved(&f, &p).await;
+            assert_eq!(text(&p).await, was);
+
+            f.deny_file(b, RIGHT);
+            let s = looked_at(&f, &p).await;
+            assert!(matches!(s, State::Clean { .. }), "{s:?}");
+            assert!(text(&p).await.contains("**Status:** parked"));
+        })
+    })
+    .unwrap();
+}
+
 /// Pattern D. The user and a record changed the same task while the deny file had a problem: the edit is held as a conflict
 /// when the file is right, and the file keeps the user's bytes.
 #[test]
