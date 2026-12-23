@@ -236,8 +236,10 @@ fn a_pull_is_offered_with_the_list_as_it_is_now() {
                 super::disk_pins::frames_heard(&q, "r1", &mut heard, 1, "job"),
             )
             .await;
-            assert_eq!(offers.len(), 1, "{offers:?}");
-            let list = &offers[0]["spec"]["derived"]["build"]["image"]["allow"];
+            // the runner's health check is offered too
+            let ours: Vec<&Value> = offers.iter().filter(|f| f["r"]["job"] == "x1").collect();
+            assert_eq!(ours.len(), 1, "{offers:?}");
+            let list = &ours[0]["spec"]["derived"]["build"]["image"]["allow"];
             assert_eq!(*list, json!([digest('a')]));
         })
     })
