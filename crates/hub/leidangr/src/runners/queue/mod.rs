@@ -366,6 +366,7 @@ impl Default for Placement {
             machines_cell: true,
             cell_unasked: false,
             image: None,
+            images: BTreeMap::new(),
             weight: 1.0,
             visibility: sync::Visibility::Private,
             shared_overlay: false,
