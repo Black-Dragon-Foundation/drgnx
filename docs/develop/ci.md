@@ -82,7 +82,8 @@ held-inputs findings of 2026-12-20). The shard's program, `test/jobs/conformance
    report).
 2. It builds the plugin fixtures that the `hooks/*` rows install: brokkr's `host` test writes them to
    `target/plugin-fixtures` of the tree.
-3. It runs `domr` and the hub from the target folder of step 1.
+3. It runs `domr` and the hub from the target folder of step 1. A shard of a whole run (no selection) that ran no row ends
+   red with `ran no row`; a skipped row is not a run.
 
 The pack tests `the_conformance_shards_run_the_build_stages_binaries_in_a_view_of_its_folder` and
 `the_conformance_shards_run_what_build_compiles` keep this so.

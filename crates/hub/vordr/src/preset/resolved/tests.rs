@@ -18,6 +18,25 @@ fn on(name: &str, run: &str, extra: &str) -> ResolvedStage {
     pack(name, "", run, extra).resolved("s").unwrap()
 }
 
+/// [D] pure: the report is what the preset's own parser reads. A stage with another parser reads its rows from its log, so it
+/// has no report: with one, a run whose rows all passed was red, because the stage never wrote the file.
+#[test]
+fn a_stage_with_its_own_parser_has_no_report_of_its_preset() {
+    for (extra, report) in [
+        ("", Some("target/nextest/ci/junit.xml")),
+        ("parser = \"junit\"", Some("target/nextest/ci/junit.xml")),
+        ("parser = \"tap\"", None),
+        (
+            "parser = '''regex:^(?P<verdict>PASS|FAIL) (?P<name>\\S+)'''",
+            None,
+        ),
+        ("parser = \"exit\"", None),
+    ] {
+        let r = on("cargo", "[\"t\"]", extra);
+        assert_eq!(r.report.as_deref(), report, "{extra:?}");
+    }
+}
+
 /// The names of R's caches.
 fn cache_names(r: &ResolvedStage) -> Vec<String> {
     match r.entry.get("caches") {
