@@ -842,6 +842,9 @@ fn summary(v: &Value) -> String {
         out.push_str(&store_lines(s));
     }
     out.push_str(&keys_refused_line(&v["gateway"]));
+    for d in v["degraded"].as_array().into_iter().flatten() {
+        out.push_str(&format!("\n{}: {}", text(&d["part"]), text(&d["why"])));
+    }
     out.push_str(&format!("\njob agents: {}", text(&v["job_agents"])));
     out
 }
@@ -2167,6 +2170,25 @@ mod tests {
             assert!(store_notices(&[]).is_empty());
         })
         .unwrap();
+    }
+
+    /// [D] pure: each reduced part has its line in the text, as the guide says of `ratatoskr status`; none has none
+    #[test]
+    fn the_summary_says_each_reduced_part_with_why() {
+        let base = json!({"pid": 5, "socket": "/s", "runtime": {"commit": "c1"}, "job_agents": ""});
+        let mut v = base.clone();
+        v["degraded"] = json!([
+            {"part": "runners", "kind": "store-missing", "why": "jobs.db was missing"},
+            {"part": "runners/local", "kind": "jobs-off", "why": "paused by user"},
+        ]);
+        let s = summary(&v);
+        for line in [
+            "runners: jobs.db was missing",
+            "runners/local: paused by user",
+        ] {
+            assert!(s.lines().any(|l| l == line), "{line}: {s}");
+        }
+        assert!(!summary(&base).contains("runners"), "{}", summary(&base));
     }
 
     #[test]

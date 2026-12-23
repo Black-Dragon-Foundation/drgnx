@@ -156,6 +156,27 @@ fn a_stage_with_no_digest_of_its_own_starts_with_the_runners_image() {
     .unwrap();
 }
 
+// [D] pure: a stage on a digest toolchain that a hub before c59 queued: its kept placement has no `images`. It is read, and
+// its `start` names no image, so no other image stands in for it (the runner refuses it and says "start it again")
+#[test]
+fn a_digest_job_that_an_older_hub_queued_starts_in_no_other_image() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = with_r1(b, dir.path(), &['a']);
+            let mut s = on_digest("x1", 'a');
+            let mut kept = serde_json::to_value(&s.place).unwrap();
+            assert!(kept.as_object_mut().unwrap().remove("images").is_some());
+            s.place = serde_json::from_value(kept).expect("an older placement is read");
+            assert_eq!(s.place.image.as_deref(), Some(IMG));
+            q.submit_on_owner(s, 101);
+            q.tick(101);
+            assert_eq!(started_in(&q, "x1"), None);
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a stage's image must be on its project's `image` list. Off it, the stage waits: the words name the project, the
 // stage, the whole reference and the command; it needs the user (so a check with no terminal ends, exit 1); another
 // project's list is no help, and other jobs go on. The user's own `runners.image` needs no entry.

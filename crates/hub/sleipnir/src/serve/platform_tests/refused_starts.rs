@@ -165,6 +165,27 @@ fn a_listing_the_runner_could_not_run_is_infra() {
     .unwrap();
 }
 
+/// [D] A units command that the pack wrote wrong (a placeholder that is unknown) is the pack's fault: `infra: pack`, as for
+/// the job's own command, never a strike against the runner.
+#[test]
+fn a_listing_with_an_unknown_placeholder_is_the_packs_fault() {
+    saman::entry(|b| {
+        let e = started(b, true, list(), vec![], |c| {
+            c.units_refused = Some("the placeholder {b} is unknown".into());
+        });
+        assert_eq!(e.launched, 0);
+        let verdict = e.result.map(|r| r.verdict);
+        assert_eq!(
+            verdict,
+            Some(Verdict::Infra("pack".into())),
+            "{:?}",
+            e.frames
+        );
+        assert!(e.log.contains("{b} is unknown"), "{}", e.log);
+    })
+    .unwrap();
+}
+
 /// [D] The runner sets its own variables; a frame that brings one is refused by the name, before the launch.
 #[test]
 fn a_variable_in_the_start_frame_is_refused_by_name() {
@@ -228,6 +249,23 @@ fn a_start_in_another_image_than_the_keys_is_refused() {
         assert_eq!(run(&by_id, &other, None).launched, 1, "an image artifact");
         spec.derived.toolchain = None;
         assert_eq!(run(&spec, &other, None).launched, 1, "no toolchain");
+    })
+    .unwrap();
+}
+
+/// [D] A job on a digest toolchain that a hub before c59 queued: that hub kept no reference, so the `start` names no image.
+/// The runner says so with what to do, and starts nothing; a job with no toolchain is not told to start again.
+#[test]
+fn a_digest_job_that_an_older_hub_queued_is_refused_with_what_to_do() {
+    saman::entry(|b| {
+        let key = format!("sha256:{}", "a".repeat(64));
+        let mut spec = super::super::tests_spec();
+        spec.derived.toolchain = Some(key.clone());
+        let e = started_as(b, (spec, None), true, None, vec![], |_| {});
+        assert!(is_setup(&e), "{:?} {:?}", e.result, e.frames);
+        for word in [key.as_str(), "older hub", "start it again"] {
+            assert!(e.log.contains(word), "{word}: {}", e.log);
+        }
     })
     .unwrap();
 }

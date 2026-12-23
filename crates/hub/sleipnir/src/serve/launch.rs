@@ -116,9 +116,14 @@ const NO_INPUTS: &str =
     "the stage was started with no inputs synced: it never runs on an empty source";
 
 /// Why a `start` in IMAGE is refused for a job of SPEC: its key names another image by digest, so its result would be recorded
-/// for an image that did not run. No image: the launch refuses it itself.
+/// for an image that did not run. No image: a hub that kept no reference of the digest (before c59) queued the job.
 fn other_image(spec: &forseti::JobSpec, image: Option<&str>) -> Option<String> {
-    let (key, image) = (spec.image_digest()?, image?);
+    let key = spec.image_digest()?;
+    let Some(image) = image else {
+        return Some(format!(
+            "the job's key names the image {key}, and the hub's start names none: an older hub queued this job, so start it again"
+        ));
+    };
     let digest = image.rsplit_once('@').map(|(_, d)| d);
     (digest != Some(key)).then(|| {
         format!("the hub's start names the image {image}, and the job's key names {key}: a job runs in no other image")
@@ -277,7 +282,8 @@ impl Ctx {
                             Some(lines) => self.red_unrun(b, dir, meta, lines),
                             None => {
                                 let why = format!("the listing of its units: {e}");
-                                self.setup_failed(b, dir, meta, &why, infra::SETUP);
+                                let reason = forseti::classify::cant_start(&e);
+                                self.setup_failed(b, dir, meta, &why, reason);
                             }
                         }
                         return Started::Launched(Launched::Failed);

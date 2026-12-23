@@ -1,0 +1,26 @@
+{"scenario": "runners/a-missing-job-store-is-said", "requires": ["v1"], "doc": "[B] jobs.db is gone when the hub starts again: the hub makes an empty one and its runners work, and the log and `status` say that the file was missing, with the command that puts a backup back. The first start on a machine says nothing of this, and neither does the start after."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "status"}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"pid": "$PID(h)"}}, "within_ms": 10000}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "! grep -rq 'jobs.db was missing' $STATE/hub/log"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "rm $STATE/hub/jobs.db*"], "expect_code": 0}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "connect", "conn": "c2", "hub": "h2"}
+{"do": "send", "conn": "c2", "json": {"id": 1, "method": "status"}}
+{"do": "expect", "conn": "c2", "json": {"id": 1, "result": {"pid": "$PID(h2)", "degraded": {"$contains": [{"part": "runners", "kind": "store-missing", "why": {"$text": ["jobs.db was missing", "ratatoskr stop", "ratatoskr store restore jobs.db"]}}]}}}, "within_ms": 10000}
+{"do": "send", "conn": "c2", "json": {"id": 2, "method": "exec/list", "params": {}}}
+{"do": "expect", "conn": "c2", "json": {"id": 2, "result": {}}, "within_ms": 10000}
+{"do": "kill", "hub": "h2", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h2", "code": 0, "within_ms": 15000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "test $(cat $STATE/hub/log/* | grep -c 'jobs.db was missing') = 1"], "expect_code": 0}
+{"do": "start", "hub": "h3", "same_root_as": "h"}
+{"do": "connect", "conn": "c3", "hub": "h3"}
+{"do": "send", "conn": "c3", "json": {"id": 1, "method": "status"}}
+{"do": "expect", "conn": "c3", "json": {"id": 1, "result": {"pid": "$PID(h3)"}}, "within_ms": 10000}
+{"do": "kill", "hub": "h3", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h3", "code": 0, "within_ms": 15000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "test $(cat $STATE/hub/log/* | grep -c 'jobs.db was missing') = 1"], "expect_code": 0}

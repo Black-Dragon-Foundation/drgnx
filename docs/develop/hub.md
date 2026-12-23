@@ -4519,6 +4519,8 @@ Transport`):
   the update's gate) ends the input of its sessions and waits for their commands (`step::ended`, at most 10 s, then an
   error that names `serve`; an `add` then keeps no record). The link's own close does not wait for the old `serve`: up to
   six sessions are open for that moment, below sshd's default `MaxSessions` of 10.
+- A `serve` that hears nothing for `lost-s` (`jobs.sizing.link`, 45 s) ends, also while it works on a probe, whose checks
+  may take longer on a slow or busy host. So the probe sends the link's own `ping` while it waits (`step::pinged`).
 
 `OpensshTransport` and `effective` are `cfg(all(unix, not(target_os = "android")))`: the `openssh` crate (native mux
 only, no process mux) with `config_file`, `KnownHosts::Strict` and `ControlPersist::IdleFor(600)` on the master's
@@ -4912,7 +4914,8 @@ the reason names the table, the key, the value and the ways back.
     waiting batches in one transaction (`OnFail::EndStore`, `Commit::Durable`: `synchronous = FULL`). A failure aborts
     the whole group: nothing of it is acknowledged, the store ends (`Ended(Failed)`), and the owner ends. The restart
     reads the file as the last ack left it. A `jobs.db` that was moved or replaced ends the store in the same way
-    (`Ended(FileChanged)`). An owner that ends by itself writes the reason once (`Queue::down`) before it drops what
+    (`Ended(FileChanged)`); the close of the store looks too, so a rebuild after a panic never opens a file that was put
+    there since the last write. An owner that ends by itself writes the reason once (`Queue::down`) before it drops what
     waits; each ask, `Runner::down` and `status.degraded` read it there.
   - After a commit the store's publish hook puts each batch's change on the bus and runs the batches' reads (so what
     they send is there when the owner hears the ack); then the store's acks move and its

@@ -341,16 +341,22 @@ impl Writer {
             .map_err(of_store)?;
         // a failed start ends the store (`EndStore`): its read is dropped unrun, and the state says why
         let started = match saman::recv(b, &rx) {
-            Ok(Some(started)) => started?,
-            Ok(None) | Err(_) => {
-                return Err(match saman::lock(&slot).take() {
-                    Some(Err(e)) => e,
-                    _ => villa::Error::unavailable(format!(
-                        "{}: the job store did not start: {:?}",
-                        path.display(),
-                        store.state()
-                    )),
-                });
+            Ok(Some(started)) => started,
+            Ok(None) | Err(_) => match saman::lock(&slot).take() {
+                Some(Err(e)) => Err(e),
+                _ => Err(villa::Error::unavailable(format!(
+                    "{}: the job store did not start: {:?}",
+                    path.display(),
+                    store.state()
+                ))),
+            },
+        };
+        let started = match started {
+            Ok(s) => s,
+            // the store has no owner yet: its thread is ended here, with the lease of the file
+            Err(e) => {
+                store.close(super::store::CLOSE_BOUND);
+                return Err(e);
             }
         };
         let acks = handle.acks();

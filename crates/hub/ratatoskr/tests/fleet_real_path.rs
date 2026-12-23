@@ -517,12 +517,10 @@ reuse = "always"
 command = ["printf", 'a a\nb b\n']
 reader = "lines"
 dialect = "args:{name}"
-name = "the suite name before ::"
 
 [results]
 parser = "junit"
 report = "out/junit.xml"
-unit = "suite"
 
 [unit-keys]
 lists = "{out:out}/lists"

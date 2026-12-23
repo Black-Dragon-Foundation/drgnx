@@ -1565,7 +1565,7 @@ fn pack_schema_prints_the_readers_schema_as_the_contract_file_takes_it() {
 fn pack_show_names_the_caches_a_stage_does_not_get_and_the_words_nobody_reads() {
     let text = format!(
         "{PACK}\n[[stage]]\nname = \"build\"\nrun = [\"cargo\", \"build\"]\nhost = true\npreset = \"cargo\"\n\
-         split = \"units\"\nunits = {{ command = [\"l\"], reader = \"lines\", name = \"x\" }}\n"
+         split = \"units\"\nunits = {{ command = [\"l\"], reader = \"lines\", nme = \"x\" }}\n"
     );
     let show = |text: &str| {
         pack_show(&leidangr::runners::jobpack::Found {
@@ -1582,12 +1582,12 @@ fn pack_show_names_the_caches_a_stage_does_not_get_and_the_words_nobody_reads() 
         "{out}"
     );
     assert!(
-        out.contains("note: .drgnx/jobs.toml:15: `name` of the units: no program reads it"),
+        out.contains("note: .drgnx/jobs.toml:15: `nme` of the units: no program reads it"),
         "{out}"
     );
     let quiet = text
         .replace("host = true\npreset", "host = true\ncaches = []\npreset")
-        .replace(", name = \"x\"", "");
+        .replace(", nme = \"x\"", "");
     let out = show(&quiet);
     assert!(
         !out.contains("not mounted") && !out.contains("note:"),

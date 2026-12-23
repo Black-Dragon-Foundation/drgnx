@@ -86,6 +86,8 @@ fn resolve(pack: &JobPack, stage: &Entry, entry: Canon) -> villa::Result<Resolve
         unit_keys,
         // shown by whoever read the file
         notes: _,
+        // a check that uses the stage asks for them (`JobPack::refused`)
+        refusals: _,
     } = preset;
     let ResultsDecl { parser, report } = results;
     let Canon::Plist(mut kv) = entry else {

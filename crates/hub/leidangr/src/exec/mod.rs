@@ -853,12 +853,16 @@ const SPLIT: &str = "split";
 const RETURNED: &str = "returned";
 /// The job folder's file with the runner's memory peaks by command and unit (the result's `peaks`, as JSON).
 const PEAKS: &str = "peaks";
+/// What the user reads when `jobs.db` was missing at the hub's start.
+const STORE_MISSING: &str = "jobs.db was missing at this start, and the hub made an empty one: its jobs, pass records and allow-lists are not there. To get them back: `ratatoskr stop`, `ratatoskr store restore jobs.db FILE` with your last backup, then `ratatoskr ensure`. If you removed the file yourself, do nothing: this line goes with the next start of the hub";
 
 /// The jobs the hub runs.
 pub struct Runner {
     inner: OnceLock<Arc<Inner>>,
     /// Why the runners are down: the queue did not open ([`Runner::open`]).
     down: OnceLock<String>,
+    /// `jobs.db` was missing at this start of the hub, on a machine where a hub ran before ([`Runner::store_missing`]).
+    store_missing: OnceLock<()>,
     /// Held while [`Runner::open`] runs: one open at a time.
     opening: saman::Serial,
     live: Arc<Live>,
@@ -887,6 +891,7 @@ impl Runner {
         Runner {
             inner: OnceLock::new(),
             down: OnceLock::new(),
+            store_missing: OnceLock::new(),
             opening: saman::Serial::new(),
             live: Arc::new(Live::with_bus(bus)),
             events: tokio::sync::broadcast::channel(256).0,
@@ -1270,6 +1275,25 @@ impl Runner {
             Some(why) => Some(why),
             None => self.inner.get()?.queue.down(),
         }
+    }
+
+    /// The hub's start found no `jobs.db` where a hub ran before, and made an empty one: said once in the log, and in
+    /// `status` until the hub ends.
+    pub fn store_was_missing(&self) {
+        if self.store_missing.set(()).is_ok() {
+            tracing::warn!("runners: {STORE_MISSING}");
+        }
+    }
+
+    /// The row of `status.degraded` for a `jobs.db` that was missing at this start.
+    pub fn store_missing(&self) -> Option<runstav::methods::hub::Degraded> {
+        self.store_missing
+            .get()
+            .map(|()| runstav::methods::hub::Degraded {
+                part: "runners".into(),
+                kind: "store-missing".into(),
+                why: STORE_MISSING.into(),
+            })
     }
 
     /// [`Runner::inner`] for the calls whose error is a [`villa::Error`].

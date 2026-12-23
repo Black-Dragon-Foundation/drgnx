@@ -219,8 +219,8 @@ start in another image than the one the job's key names (`infra: setup`, with bo
 
 **A runner pulls no image for a stage.** When the runner does not have it, the stage ends `infra: setup`, never as a test
 failure, and records nothing. The text names the image, the runner and the two ways to get it there: run `podman pull
-REPO@sha256:HEX` on that machine as the runner's user, or make the toolchain an `image` artifact whose Containerfile begins
-with `FROM REPO@sha256:HEX` (the runner gets the base of an image build itself).
+REPO@sha256:HEX` on that machine as the runner's user and start the job again, or make the toolchain an `image`
+artifact whose Containerfile begins with `FROM REPO@sha256:HEX` (the runner gets the base of an image build itself).
 
 ## Stages on the host
 
@@ -277,9 +277,8 @@ A preset also gives:
   words to write. No built-in preset uses a flag.
 - **`unit-from-argv`**: how the memory peaks name a process.
 
-`name` in `[units]` (or in a stage's `units`) and `unit` in `[results]` do nothing: a row's unit is always the text before
-`::` in its name. They are still accepted, with a note in the hub's log, `jobs pack lint` and `jobs pack show`; a later
-release refuses them.
+`name` in `[units]` (or in a stage's `units`) and `unit` in `[results]` are refused: a row's unit is always the text before
+`::` in its name. Remove them. Only a check that uses that stage or preset is refused; `jobs pack lint` names the line.
 
 Built in (one file each, shipped with the hub):
 
@@ -343,6 +342,14 @@ A stage reaches its output folders through its preset (the `cargo` preset sets `
 `{out:NAME}`. `{build}` and a bare `{out}` are an artifact build's own folders: a stage that names one is refused with
 its line. If a runner still meets a placeholder that is not set for the job, the job ends `infra: pack`, which never
 counts against the runner.
+
+A command in a language with braces of its own (JavaScript, a shell, Go's templates) can hold text that reads as a
+placeholder: a lower-case word in braces, also after a `$` (`${name}`). Write each literal brace twice there: `${{name}}`
+gives the command `${name}`, and `{{{{.Dir}}}}` gives `{{.Dir}}`. `${HOME}` and `{1,2}` are no placeholders and stay as they
+are. A word that is no placeholder of drgnx, or one that may not stand there, is an error of `jobs pack lint` with its line. A
+runner could not start such a job, so a check that uses the stage (by its name, by `needs`, through a pipeline or the gate) is
+refused with the same words before anything runs. The same holds for an artifact, a toolchain, a cache or a preset of your own
+that such a stage uses. The other stages of the pack work as before.
 
 ## Recorded keys: `trace` and `facts` (format 2)
 
@@ -435,8 +442,8 @@ crates. The stage switches from `keys = "declared"` to `keys = "output"` only af
 
 A stage that sets `split = "units"` has one **pass record** per unit (a crate, a workspace package, a Go
 package): "this unit of this stage passed at this key". The units
-come from the preset's `[units]`, or from the stage's own `units = { command, reader }` (`dialect` and `name` too: how a
-run is limited to some units, and how a result row names its unit). The stage's own table replaces the preset's whole, so
+come from the preset's `[units]`, or from the stage's own `units = { command, reader }` (`dialect` too: how a
+run is limited to some units). The stage's own table replaces the preset's whole, so
 a stage that writes one names its `dialect` there too. A stage with `split = "units"` that has neither is refused. The
 `gradle`, `maven` and `python` presets have no command that lists units, so there the stage writes its own.
 

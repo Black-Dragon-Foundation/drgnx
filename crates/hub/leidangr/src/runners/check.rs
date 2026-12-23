@@ -383,6 +383,7 @@ fn artifact(
         .ok_or_else(|| villa::Error::invalid(format!("the pack has no artifact `{name}`")))?
         .clone();
     let canon = pack.resolve(name)?;
+    jobpack::usable(pack, name, &canon)?;
     cx.stack.push(name.to_string());
     let own = in_runners_image(&e, true, &canon);
     let tc = toolchain_of(b, cx, e.toolchain.as_deref(), own)?;
@@ -702,6 +703,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         left_out: _,
         entry: canon,
     } = found.pack.resolved(&w.stage)?;
+    jobpack::usable(&found.pack, &w.stage, &canon)?;
     no_mem_line(&canon, &w.stage)?;
     let own = in_runners_image(&e, false, &canon);
     let tc = toolchain_of(b2, cx, e.toolchain.as_deref(), own)?;
@@ -1142,6 +1144,7 @@ mod tests {
     mod dirty_log;
     mod images;
     mod preset_fields;
+    mod refused_stage;
     mod scope;
     mod scratch;
 
