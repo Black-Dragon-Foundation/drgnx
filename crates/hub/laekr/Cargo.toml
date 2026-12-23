@@ -1,0 +1,23 @@
+[package]
+name = "laekr"
+description = "Laekr, the hub's edit history: the streams service, the undo of agents' work and the git actions, without the hub's front"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# The test-only surfaces that the hub's tests reach.
+test-hooks = ["muninn/test-hooks", "urdr/test-hooks"]
+
+[dependencies]
+einherjar = { path = "../einherjar", version = "0.1.0" }  # the sessions an undo stops, prompts and rewinds
+stjorn = { path = "../stjorn", version = "0.1.0" }
+muninn = { path = "../muninn", version = "0.1.0" }  # the open index project of a folder, for its watch events
+urdr = { path = "../urdr", version = "0.1.0" }
+straumr = { path = "../straumr", version = "0.1.0" }
+runstav = { path = "../runstav", version = "0.1.0" }
+
+[lints]
+workspace = true

@@ -37,6 +37,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 mod hosts;
+#[cfg(test)]
+mod streams_host_tests;
 
 /// What `status` and the doctor say of agents: every session starts in the job sandbox (`agents::launch`), and a host
 /// that cannot give one refuses to start the session.

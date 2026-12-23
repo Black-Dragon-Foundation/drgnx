@@ -3936,6 +3936,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "laekr"
+version = "0.1.0"
+dependencies = [
+ "einherjar",
+ "muninn",
+ "runstav",
+ "stjorn",
+ "straumr",
+ "urdr",
+]
+
+[[package]]
 name = "landlock"
 version = "0.4.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5222,6 +5234,7 @@ dependencies = [
  "kall",
  "kanna",
  "kvedja",
+ "laekr",
  "las",
  "leidangr",
  "lexopt",

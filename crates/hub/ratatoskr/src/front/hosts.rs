@@ -584,6 +584,30 @@ impl JobEnds for RunnerEnds {
     }
 }
 
+/// The edit history's port ([`laekr::host::Host`]).
+impl laekr::host::Host for Front {
+    fn bus(&self) -> &straumr::Bus {
+        self.bus.bus()
+    }
+    fn ref_watches(&self) -> &stjorn::refs::RefWatches {
+        &self.ref_watches
+    }
+    fn disks(&self) -> urdr::disk::Disks {
+        self.search.disks()
+    }
+    fn index_project<'a>(
+        &'a self,
+        _root: &'a Path,
+    ) -> Boxed<'a, Result<Arc<muninn::search::project::Project>, Error>> {
+        Box::pin(async {
+            Err(Error::new(
+                runstav::wire::ErrorCode::Internal,
+                "no index project".to_string(),
+            ))
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
