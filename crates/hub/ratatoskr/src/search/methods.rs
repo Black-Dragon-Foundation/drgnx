@@ -589,9 +589,16 @@ impl Hub {
             .collect()
     }
 
-    /// The built-in model's worker, once its install row says it is installed.
+    /// The built-in model's worker, once its install row says it is installed. Everybody that embeds with it takes it here,
+    /// so it knows what the settings say of the GPU on battery now.
     pub async fn builtin(&self) -> Option<Arc<WorkerEmbedder>> {
-        self.search.get()?.builtin().await
+        let worker = self.search.get()?.builtin().await?;
+        if let Some(front) = self.front() {
+            worker.set_gpu_on_battery(crate::search::engine_setup::builtin_gpu_on_battery(
+                &front.settings.current().loaded.values,
+            ));
+        }
+        Some(worker)
     }
 
     /// `search/extra-gpus`: the answer to that notice. It is stored in the settings (the global overrides, as the editor's

@@ -407,7 +407,8 @@ proxy-pinned-addresses = {}
 builtin = true
 rules = {}
 off = false
-battery-engine = false
+battery-engine = true
+battery-gpu = "dgpu"
 rerank = false
 ignore-rules = "index"
 

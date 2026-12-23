@@ -3260,8 +3260,10 @@ Every root's index has a state the user controls, kept in its store's `meta` (`i
   reading, the sources; never on an interval). The pure decision is `project/tier2.rs` (`Facts`, `decide`). A clock stays
   only where no event can end the pause, one one-shot with its reason in a `// timer:` comment: the disk floor (free
   blocks have no kernel event; 10 s doubling to 5 min), the load (30 s), the battery on a host with no power event
-  (60 s), a transient IO error of a store (30 s doubling to 10 min). *Battery*: the local sources (the built-in model, the engine) wait for AC, unless `index now` or
-  `search.battery-engine`. *Load*: the local sources wait while the 1-minute load average is above 2 per online
+  (60 s), a transient IO error of a store (30 s doubling to 10 min). *Battery*: with `search.battery-engine` off, the local sources (the built-in model, the engine) wait for AC, unless
+  `index now`. It ships as on, and as off where only `search.battery-gpu = "pause"` is set (`hattr`, `values_in`). On
+  battery the built-in model's worker takes the measured device where both settings let the discrete GPU run
+  (`engine_setup::builtin_gpu_on_battery`), else the CPU path. *Load*: the local sources wait while the 1-minute load average is above 2 per online
   CPU (the machine's CPUs, `/sys/devices/system/cpu/online`, not a container's share), unless `index now`.
   *Disk floor*: every source waits while the state directory's filesystem has less free than 2 GiB or 5% of it,
   whichever is more (`statvfs`), even for `index now`, since tier 2 writes vectors. Remote sources are never held by

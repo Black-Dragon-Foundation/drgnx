@@ -24,7 +24,7 @@ use tokio::sync::watch;
 use urdr::graph::search::BoxFuture;
 
 use super::engine_pick::{
-    BatteryGpu, EngineDevice, Machine, WaitCause, bulk_hold, question_on_battery,
+    EngineDevice, Machine, WaitCause, bulk_hold, power_moves_plan, question_on_battery,
 };
 use super::engine_pool::EnginePool;
 use super::engine_setup::EngineSettings;
@@ -142,8 +142,8 @@ pub struct InstallView {
 impl PartialEq for Inputs {
     fn eq(&self, other: &Inputs) -> bool {
         self.consented == other.consented
-            // in `pause` mode the power moves no plan (a question plans as on AC): it is no new resolve
-            && (self.on_battery == other.on_battery || self.settings.cfg.battery == BatteryGpu::Pause)
+            // where the power moves no plan it is no new resolve
+            && (self.on_battery == other.on_battery || !power_moves_plan(&self.settings.cfg))
             && self.install == other.install
             && self.settings.key() == other.settings.key()
     }
@@ -532,7 +532,7 @@ impl<P: Pool> Core<P> {
         match event {
             Event::Inputs(inputs) => {
                 if self.inputs.as_ref() == Some(&inputs) {
-                    // equal for the plan: in `pause` mode the power may still have moved, and that is the snapshot's
+                    // equal for the plan: the power may still have moved, and that is the snapshot's
                     if let Some(held) = self.inputs.as_mut()
                         && held.on_battery != inputs.on_battery
                     {
@@ -554,8 +554,8 @@ impl<P: Pool> Core<P> {
                     return Vec::new();
                 }
                 inputs.on_battery = on_battery;
-                if inputs.settings.cfg.battery == BatteryGpu::Pause {
-                    // the power moves the bulk hold only, never the plan
+                if !power_moves_plan(&inputs.settings.cfg) {
+                    // the power moves at most the bulk hold, never the plan
                     self.version += 1;
                     return Vec::new();
                 }

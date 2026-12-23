@@ -365,6 +365,14 @@ pub(crate) fn values_in(snap: &SettingsSnapshot, scope: &Scope) -> RuntimeValues
             tracing::warn!("the value of {} is not used: {}", s.name, e.message);
         }
     }
+    // a user who set only `search.battery-gpu = "pause"` holds every local source on battery: the shipped `battery-engine`
+    // does not start the built-in model there. A `battery-engine` that is set is taken as it is
+    let shipped = snap
+        .provenance_in("search.battery-engine", scope)
+        .is_ok_and(|p| p.level == Level::BuiltIn);
+    if shipped && values.search_battery_gpu.as_deref().map(str::trim) == Some("pause") {
+        values.search_battery_engine = false;
+    }
     values
 }
 

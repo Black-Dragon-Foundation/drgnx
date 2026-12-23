@@ -10,8 +10,8 @@
 //! each batch: over 1.5 GiB it answers the request with the reason and `"exit": true` and exits, and the hub starts
 //! a fresh worker for the next request. It exits after `--idle-ms` (300 s) without a request and at the end of its stdin, so a dead hub leaves no worker.
 //!
-//! Its device: `--device cpu`, or `auto` (`hrafn_embed::device`: a cached choice, the CPU path on battery, otherwise
-//! measured, and the choice written to `--device-cache` unless on battery). With the `test-hooks` feature `gpu:NAME`
+//! Its device: `--device cpu`, or `auto` (`hrafn_embed::device`: a cached choice, otherwise measured, and the choice
+//! written to `--device-cache` unless on battery). With the `test-hooks` feature `gpu:NAME`
 //! names an adapter and destroys that device after the first batch, `--test-park` announces `{"parked": n}` before
 //! each later batch of a request and waits for a line, `--test-crash-once FILE` and `--test-crash-always` abort inside
 //! a request, and `--test-power-root DIR` stands for `/sys`.
@@ -182,14 +182,7 @@ fn auto(b: &saman::Blocking, spec: &'static ModelSpec, args: &WorkerArgs) -> Cho
         .and_then(|t| Choice::parse(&t));
     let order = device::order(&adapters());
     let mut probe = |d: &Device| device::probe(b, spec, &args.dir, d);
-    let choice = device::choose(
-        spec.id,
-        battery,
-        &order,
-        cached.as_ref(),
-        &mut probe,
-        args.threads,
-    );
+    let choice = device::choose(spec.id, &order, cached.as_ref(), &mut probe, args.threads);
     let measured = cached.as_ref().is_none_or(|c| c.key != choice.key);
     if !battery && measured {
         let tmp = args.device_cache.with_extension("json.tmp");
@@ -546,7 +539,8 @@ pub struct WorkerSpec {
     pub device_cache: PathBuf,
     pub threads: usize,
     pub idle_ms: Option<u64>,
-    /// The sysfs root (`/sys`): on battery the worker starts with `--device cpu`.
+    /// The sysfs root (`/sys`): on battery the worker starts with `--device cpu` when the settings keep it off the GPU
+    /// ([`Core::set_gpu_on_battery`]).
     pub power_root: PathBuf,
     /// Arguments after the hub's own (test-hooks switches); the last `--device` counts.
     pub test_args: Vec<String>,
@@ -671,6 +665,8 @@ pub struct Core {
     live: Mutex<Option<Live>>,
     facts: Arc<Mutex<WorkerFacts>>,
     next: AtomicU64,
+    /// Whether a worker on battery takes the measured device ([`Core::set_gpu_on_battery`]).
+    gpu_on_battery: std::sync::atomic::AtomicBool,
     /// [`WorkerEmbedder::stop`] ran: no request starts a worker again.
     stopped: std::sync::atomic::AtomicBool,
     /// The worker's process under the supervisor (transient: an idle exit is no crash). Each crash is one restart; the
@@ -691,6 +687,7 @@ impl WorkerEmbedder {
                 live: Mutex::new(None),
                 facts: Arc::new(Mutex::new(WorkerFacts::default())),
                 next: AtomicU64::new(1),
+                gpu_on_battery: std::sync::atomic::AtomicBool::new(true),
                 stopped: std::sync::atomic::AtomicBool::new(false),
                 sup: Arc::new(Mutex::new(saman::supervise::Supervised::new(
                     "embed-worker",
@@ -729,8 +726,18 @@ impl Core {
         }
     }
 
-    /// The power rule's mode: the battery is read on a blocking thread (a read it cannot make counts as mains).
+    /// Whether a worker that starts on battery takes the measured device, as on AC (ON, the default), or the CPU path
+    /// ([`super::engine_setup::builtin_gpu_on_battery`] reads it from the settings). Applies at the next request.
+    pub fn set_gpu_on_battery(&self, on: bool) {
+        self.gpu_on_battery.store(on, Ordering::Relaxed);
+    }
+
+    /// The power rule's mode: the battery is read on a blocking thread (a read it cannot make counts as mains), and only
+    /// when the settings keep the worker off the GPU there.
     async fn power_mode(&self) -> Mode {
+        if self.gpu_on_battery.load(Ordering::Relaxed) {
+            return Mode::Auto;
+        }
         let root = self.spec.power_root.clone();
         let battery = crate::clock::blocking(move |b| power::on_battery(b, &root))
             .await
@@ -938,8 +945,8 @@ impl WorkerEmbedder {
         )))
     }
 
-    /// Document vectors. On battery the worker is the CPU path's, unless OVERRIDING (`search/index` with `now`), which
-    /// takes `--device auto`, so the cached device.
+    /// Document vectors, by the power rule ([`Core::power_mode`]); OVERRIDING (`search/index` with `now`) takes `--device
+    /// auto` whatever the rule says.
     pub async fn embed_docs(
         &self,
         texts: &[String],
@@ -954,7 +961,7 @@ impl WorkerEmbedder {
     }
 
     /// A query's vector: a running worker answers it, whatever its device; otherwise one is started by the power rule
-    /// (on battery the CPU path, so a sleeping dGPU stays asleep).
+    /// ([`Core::power_mode`]).
     pub async fn embed_query(
         &self,
         q: &str,

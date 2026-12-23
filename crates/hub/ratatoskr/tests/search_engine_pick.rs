@@ -637,6 +637,26 @@ fn a_software_rasteriser_is_no_gpu() {
     ));
 }
 
+/// The built-in model's worker takes the measured device on battery only where the settings let the discrete GPU run
+/// there: a value that the user set to keep it asleep goes on doing so.
+#[test]
+fn the_built_in_model_keeps_off_the_gpu_on_battery_when_the_settings_say_so() {
+    use ratatoskr::search::engine_setup::builtin_gpu_on_battery;
+    for (engine, gpu, want) in [
+        (true, None, true),
+        (true, Some("dgpu"), true),
+        (true, Some("igpu"), false),
+        (true, Some("pause"), false),
+        (false, None, false),
+        (false, Some("dgpu"), false),
+    ] {
+        let mut v = ratatoskr::settings::defaults().values.clone();
+        v.search_battery_engine = engine;
+        v.search_battery_gpu = gpu.map(str::to_string);
+        assert_eq!(builtin_gpu_on_battery(&v), want, "{engine} {gpu:?}");
+    }
+}
+
 /// B2-d (decision 6). A question on battery plans as on AC in `pause` mode and by its own rule in `igpu` and `dgpu`; only
 /// `pause` holds bulk work, and says why.
 #[test]

@@ -2,14 +2,13 @@
 //!
 //! 1. A cached [`Choice`] whose key matches is used. The key names the model, [`ENGINE_VERSION`] and each adapter
 //!    with its driver, so a driver update or a kernel change measures again.
-//! 2. On battery with no cached choice: the CPU path, nothing probed and nothing to cache (a figure taken on battery
-//!    would be wrong on AC).
-//! 3. Otherwise the first adapter of [`order`] that passes its self-check, and the CPU path, are probed, and the
-//!    faster one is taken: a slow iGPU loses to a few CPU cores.
-//! 4. A device whose vector misses the stored one (cosine under [`SELF_CHECK`]) is out, and the next adapter takes its
+//! 2. Otherwise the first adapter of [`order`] that passes its self-check, and the CPU path, are probed, and the
+//!    faster one is taken: a slow iGPU loses to a few CPU cores. On battery too.
+//! 3. A device whose vector misses the stored one (cosine under [`SELF_CHECK`]) is out, and the next adapter takes its
 //!    place. When the CPU path misses too, nothing is usable and only keyword and symbol results remain.
 //!
-//! The caller writes the choice to its cache file; no adapter at all (no loader, a container without `/dev/dri`)
+//! The caller writes the choice to its cache file, but not a choice made on battery: its figures would be wrong on AC.
+//! No adapter at all (no loader, a container without `/dev/dri`)
 //! means the CPU path, and nothing asks.
 
 use crate::gpu::{AdapterFacts, AdapterKind};
@@ -114,7 +113,6 @@ fn name(d: &Device) -> String {
 /// The rule in this module's header. `probe` measures one device (the real one is [`probe`]).
 pub fn choose(
     model: &str,
-    on_battery: bool,
     order: &[AdapterFacts],
     cached: Option<&Choice>,
     probe: &mut dyn FnMut(&Device) -> Result<Candidate, LoadError>,
@@ -127,14 +125,6 @@ pub fn choose(
         return c.clone();
     }
     let cpu = Device::Cpu { threads };
-    if on_battery {
-        return Choice {
-            device: cpu,
-            key,
-            why: "on battery: the CPU path, nothing measured".into(),
-            usable: true,
-        };
-    }
     let mut misses = Vec::new();
     let mut passed = |d: &Device, misses: &mut Vec<String>| match probe(d) {
         Ok(c) if c.cosine >= SELF_CHECK => Some(c),

@@ -1039,6 +1039,26 @@ fn query_on_battery_takes_the_measured_device() {
     .unwrap()
 }
 
+/// Pattern B. Where the settings keep the GPU asleep on battery, a query there takes the CPU path and measures nothing.
+#[test]
+fn query_on_battery_takes_the_cpu_when_the_settings_say_so() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
+            let embedder = WorkerEmbedder::new(spec(cache.path(), bat.path(), &[]));
+            embedder.set_gpu_on_battery(false);
+            embedder
+                .embed_query("where does the editor call the hub", None)
+                .await
+                .unwrap();
+            let facts = embedder.facts();
+            assert_eq!(facts.device_arg.as_deref(), Some("cpu"), "{facts:?}");
+            assert_eq!(facts.ready.unwrap()["device"], "cpu");
+        })
+    })
+    .unwrap()
+}
+
 // ---- worktree overlays in the hub (H16 overlay design §6, O6) ----
 
 /// A project of three Lisp files, its base built, and N linked worktrees `wt-0`… on branches `b0`….
