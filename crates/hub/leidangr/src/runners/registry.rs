@@ -202,6 +202,7 @@ mod install_gate;
 mod pause;
 mod redial;
 mod reserve;
+mod step;
 mod store;
 use connect::{RestartEnds, UpgradeEnds};
 pub use pause::{LocalSwitches, Paused, local_record_in, seed_local};
@@ -632,7 +633,7 @@ impl Registry {
     ) -> Result<Out, RegError> {
         let mut c = cfg.clone();
         c.remote.control = vec!["sh".into(), "-c".into(), wrapped(script)];
-        let channels = self.cfg.transport.open(&c).await?;
+        let channels = self.open_for(&c, script).await?;
         let Channels {
             control,
             bulk_in,
@@ -715,13 +716,12 @@ impl Registry {
     /// when it returns.
     async fn probe_serve(&self, r: &Record) -> Result<Probe, RegError> {
         let cfg = self.serve_cfg(r).await?;
-        let channels = self.cfg.transport.open(&cfg).await?;
+        let channels = self.open_for(&cfg, "sleipnir serve (probe)").await?;
         let Channels {
             control,
             bulk_in,
             bulk_out,
         } = channels;
-        let _held = (bulk_in, bulk_out, control.err);
         let (mut tx, rx) = (control.tx, control.rx);
         let mut w = FrameWriter::new(Vec::new());
         for f in [
@@ -775,6 +775,8 @@ impl Registry {
                     PROBE.as_secs()
                 ))
             })??;
+        // the next step opens three sessions of its own: these three are over first
+        step::ended(&cfg.name, (tx, Box::new(rx)), [bulk_in, bulk_out]).await?;
         for m in more {
             if !missing.iter().any(|x| x.what == m.what) {
                 missing.push(m);
@@ -811,12 +813,7 @@ impl Registry {
         let name = format!("probe-{:.8}", hex(&Sha256::digest(host.as_bytes())));
         let mut rc = self.base_cfg(&name, host);
         rc.check().map_err(|e| refused(e.message()))?;
-        let found = self
-            .cfg
-            .transport
-            .host_keys(&rc)
-            .await
-            .map_err(RegError::from)?;
+        let found = self.host_keys_of(&rc).await?;
         let keys = match hostkey::decide(host, &found, pin) {
             Ok(keys) => keys,
             Err(hostkey::KeyRefusal::Unconfirmed { presented, .. }) => {
@@ -1296,12 +1293,7 @@ impl Registry {
         }
         // the host key first (networking design 9.2): the hub never trusts an unknown one by itself and never asks; the
         // keys the user confirmed go into the record
-        let found = self
-            .cfg
-            .transport
-            .host_keys(&self.base_cfg(&name, &host))
-            .await
-            .map_err(RegError::from)?;
+        let found = self.host_keys_of(&self.base_cfg(&name, &host)).await?;
         let pin: Vec<String> = p.pin.iter().map(|s| s.as_str().to_string()).collect();
         let keys = hostkey::decide(&host, &found, &pin).map_err(|r| refused(r.to_string()))?;
         let staged = self
@@ -2275,6 +2267,7 @@ mod tests {
         inputs: Arc<Mutex<Vec<(String, usize)>>>,
         /// The transport's [`Budgeted::keys`].
         keys: Arc<Mutex<Option<super::super::hostkey::HostKeys>>>,
+        serve_end: Arc<Mutex<Option<super::budgeted::ServeEnd>>>,
         _pump: crate::clock::Spawned<()>,
         _dir: tempfile::TempDir,
         /// The stop tree of the registry's owners; strict, and the last field: the registry's drop asks its owners first.
@@ -2345,6 +2338,7 @@ mod tests {
         let part = Arc::new(Mutex::new(None));
         let inputs = Arc::new(Mutex::new(vec![]));
         let keys = Arc::new(Mutex::new(None));
+        let serve_end = Arc::new(Mutex::new(None));
         let reg = Registry::new(Cfg {
             transport: Arc::new(Budgeted {
                 budget: Arc::new(tokio::sync::Semaphore::new(3)),
@@ -2354,6 +2348,7 @@ mod tests {
                 part: part.clone(),
                 inputs: inputs.clone(),
                 keys: keys.clone(),
+                serve_end: serve_end.clone(),
             }),
             store: store.clone(),
             queue: q.clone(),
@@ -2382,6 +2377,7 @@ mod tests {
             part,
             inputs,
             keys,
+            serve_end,
             _pump: pump,
             _dir: dir,
         }
@@ -2981,6 +2977,7 @@ mod tests {
     mod finish_add;
     mod hostkey;
     mod pause;
+    mod probe_end;
     mod reserve_moves;
     mod role;
 }

@@ -4494,6 +4494,15 @@ Transport`):
   **The hub never sends `-O exit`**, and dropping an `OpensshTransport` detaches its masters, which stay up for
   `ControlPersist 10m` so the next hub resumes them. Sessions are opened from a handle that owns nothing (dropping it
   never touches the master); one owner per master stops or detaches it.
+- `lost_because(r)`: ssh's words when the last `open` of R counted its link as lost. `LinkError::Lost` itself has none,
+  because nothing decides by them. Each loss that ssh reports is a line of the hub's log (`ssh lost the link`, with the
+  crate's `kind`: `Connect`, `Disconnected`, `RemoteProcessTerminated`, `SshMux`, `ChildIo`, or `Deadline`). A step of
+  the registry (`registry/step.rs`: the host key, a script, the probe of `serve`) that meets a lost link names itself and
+  these words to the person and in a warning of the log.
+- sshd counts a session until its command has ended, not until the hub has dropped it. So the probe of `serve` (`add`,
+  the update's gate) ends the input of its sessions and waits for their commands (`step::ended`, at most 10 s, then an
+  error that names `serve`; an `add` then keeps no record). The link's own close does not wait for the old `serve`: up to
+  six sessions are open for that moment, below sshd's default `MaxSessions` of 10.
 
 `OpensshTransport` and `effective` are `cfg(all(unix, not(target_os = "android")))`: the `openssh` crate (native mux
 only, no process mux) with `config_file`, `KnownHosts::Strict` and `ControlPersist::IdleFor(600)` on the master's

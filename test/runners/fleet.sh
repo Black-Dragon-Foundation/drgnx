@@ -111,6 +111,8 @@ up() {
   podman network exists "$NET" || podman network create ${netopt[@]+"${netopt[@]}"} "$NET" >/dev/null
   {
     printf 'MaxSessions %s\n' "${max_sessions:-10}"
+    # each session's start and close is a line of the journal, which the stage prints for a row that failed
+    printf 'LogLevel VERBOSE\n'
     for o in ${opts[@]+"${opts[@]}"}; do printf '%s\n' "$o"; done
   } > "$STATE/50-fleet.conf"
   # the image's base-load unit runs as `runner` outside a PAM session, so no_new_privs (a job's fleet) leaves its podman
