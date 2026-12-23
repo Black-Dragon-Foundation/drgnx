@@ -102,7 +102,7 @@ pub struct Running {
     pub job: String,
     pub stage: Option<String>,
     pub runner: String,
-    /// The slot it runs in, from 1 on its runner.
+    /// The slot it runs in, from 1 on its runner ([`slots`]).
     pub slot: u32,
     pub reserve_mib: u64,
     /// When its reservation is expected to end (epoch seconds), from its history.
@@ -200,9 +200,26 @@ impl Graph {
     }
 }
 
-/// The slot of each of JOBS, the jobs that run on RUNNER now, in their order.
-pub fn slots(_last: &Graph, _runner: &str, jobs: &[&str]) -> Vec<u32> {
-    (1..).take(jobs.len()).collect()
+/// The slot of each of JOBS, the jobs that run on RUNNER now, in their order. A job keeps the slot that LAST, the graph of
+/// the look before, has it in for as long as it runs there; a new job takes the lowest slot that is free. So a job that
+/// comes or goes changes no edge of another one.
+pub fn slots(last: &Graph, runner: &str, jobs: &[&str]) -> Vec<u32> {
+    let here = format!("{}/", node(Kind::Slot, runner));
+    let was: BTreeMap<&str, u32> = last
+        .edges
+        .iter()
+        .filter(|e| e.rel == Rel::RunsIn)
+        .filter_map(|e| Some((e.from.as_str(), e.to.strip_prefix(&here)?.parse().ok()?)))
+        .collect();
+    let kept: Vec<Option<u32>> = jobs
+        .iter()
+        .map(|j| was.get(node(Kind::Job, j).as_str()).copied())
+        .collect();
+    let taken: BTreeSet<u32> = kept.iter().flatten().copied().collect();
+    let mut free = (1..).filter(|n| !taken.contains(n));
+    kept.into_iter()
+        .filter_map(|k| k.or_else(|| free.next()))
+        .collect()
 }
 
 /// The graph of FACTS: a running job `runs_in` its slot (which is on its runner) and `holds` its reservation; a
