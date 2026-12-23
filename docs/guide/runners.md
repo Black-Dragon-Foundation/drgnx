@@ -75,8 +75,8 @@ A Mac runner cannot do these things:
 
 To add one:
 
-1. Use a Mac with Apple silicon and macOS 15 or newer. The runner starts no job with less than 20 GB free
-   ([Disk](#disk)), and your builds need room of their own.
+1. Use a Mac with Apple silicon and macOS 15 or newer, with 40 GB free on the volume of the runner's folder.
+   `runner add` refuses a Mac with less.
 2. In your own account on the Mac, install the Command Line Tools (`xcode-select --install`), Homebrew, and mise
    (`brew install mise`).
 3. Create a standard account `drgnx-runner`. Allow it in Remote Login. Add the hub machine's public SSH key to its
