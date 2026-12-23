@@ -548,6 +548,11 @@ impl Queue {
         self.ask_owner(|_, q, st| q.fleet_arch_in(st)).await
     }
 
+    /// The build tools' identity of the Mac runners ([`Queue::mac_id_in`]).
+    pub async fn mac_id(&self) -> villa::Result<Option<String>> {
+        self.ask_owner(|_, q, st| q.mac_id_in(st)).await
+    }
+
     // the runners
 
     /// Whether a runner of that name is known.

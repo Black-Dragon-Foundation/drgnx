@@ -12,6 +12,9 @@ use crate::runners::queue::Suite;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PackJob {
     pub stage: String,
+    /// The OS the stage names (`os = "macos"`).
+    #[serde(default)]
+    pub os: forseti::Os,
     /// The check this job belongs to.
     pub check: String,
     /// What makes two jobs one ([`super::identity`]); empty: never joined, never reused.
@@ -242,6 +245,10 @@ pub fn apply(job: &PackJob, spec: &mut JobSpec) {
         spec.timeout_s = t;
     }
     spec.features.extend(job.features.iter().cloned());
+    // a stage with no `os` leaves the job's own
+    if job.os == forseti::Os::Macos {
+        spec.os = job.os;
+    }
     if job.heavy {
         spec.weight = Weight::Heavy;
     }

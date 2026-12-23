@@ -235,6 +235,19 @@ The allow binds the command, not the code the command runs. A host stage builds 
 runner with no container, so a command such as `cargo xtask measure` runs whatever the branch's `xtask` is. Allow a host
 stage only for trees you trust, and prefer to give it to the gate role (your own merged code).
 
+## Stages on a Mac
+
+A stage with `os = "macos"` runs on a Mac runner, with that Mac's own tools. It has no container, so it names no
+`toolchain`: a stage with both is refused. A Mac runner gets no keys.
+
+The pass record of such a stage names the Mac's tools: the macOS version, the developer directory, `clang`, the version
+of the Command Line Tools, the Homebrew packages and the toolchains in the runner's folder. The job goes only to a Mac
+with those tools. A pass on Linux never answers a Mac stage.
+
+drgnx records a pass of a Mac stage only when all your Mac runners have the same tools. It records none when two differ,
+when one has not answered a probe yet, or when one does not report its Command Line Tools version. The stage still runs,
+and the check says why no pass is recorded. `jobs green` does not find such a stage green.
+
 ## Presets
 
 A stage may name a `preset`: a toolchain's defaults as data. A preset gives its stages the environment (`env`), the

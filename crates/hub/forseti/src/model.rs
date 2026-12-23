@@ -212,6 +212,10 @@ pub enum Os {
     Macos,
 }
 
+/// The feature a Mac runner offers for the identity of its build tools (`mac-id:HEX`): the hub keys a Mac stage's pass
+/// by it.
+pub const MAC_ID: &str = "mac-id:";
+
 /// What a job is and what it needs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct JobSpec {

@@ -53,6 +53,8 @@ pub struct Raw {
     pub darwin_user_dir: String,
     /// `/usr/bin/clang --version`, stdout and stderr together: a licence not accepted shows here.
     pub clang: String,
+    /// `pkgutil --pkg-info=com.apple.pkg.CLTools_Executables`: the Command Line Tools' version.
+    pub clt: String,
     /// `brew --prefix`, and `brew list --versions` (one call per probe).
     pub brew_prefix: String,
     pub brew_versions: String,
@@ -169,7 +171,38 @@ pub fn features(raw: &Raw) -> Vec<String> {
     }
     f.extend(brew_features(&raw.brew_versions));
     f.extend(super::tools::features(&raw.tools));
+    f.extend(identity(raw));
     f
+}
+
+/// The [`forseti::MAC_ID`] feature: the identity of what a build on this Mac uses (the system, the developer dir,
+/// `clang`, the Command Line Tools, the Homebrew packages and the root's toolchains). None when the Mac does not report
+/// its Command Line Tools version: the hub then records no pass of a Mac stage.
+fn identity(raw: &Raw) -> Option<String> {
+    let clt = raw
+        .clt
+        .lines()
+        .find_map(|l| l.strip_prefix("version:"))?
+        .trim();
+    if clt.is_empty() || !clt_ok(raw) {
+        return None;
+    }
+    let mut tools = raw.tools.clone();
+    tools.sort();
+    let text = [
+        raw.product_version.trim(),
+        raw.developer_dir.trim(),
+        raw.clang.trim(),
+        clt,
+        raw.brew_versions.trim(),
+        &tools.join("\n"),
+    ]
+    .join("\0");
+    Some(format!(
+        "{}{}",
+        forseti::MAC_ID,
+        forseti::passkey::entry_hash(&text)
+    ))
 }
 
 /// Whether the account is an administrator (`dseditgroup` said anything but `no …`).
@@ -321,6 +354,10 @@ pub fn read(b: &saman::Blocking, root: &std::path::Path) -> Raw {
         developer_dir: out("/usr/bin/xcode-select", &["-p"]),
         darwin_user_dir: out("/usr/bin/getconf", &["DARWIN_USER_DIR"]),
         clang: both("/usr/bin/clang", &["--version"]),
+        clt: out(
+            "/usr/sbin/pkgutil",
+            &["--pkg-info=com.apple.pkg.CLTools_Executables"],
+        ),
         brew_prefix: brew.map(|b| out(b, &["--prefix"])).unwrap_or_default(),
         brew_versions: brew
             .map(|b| out(b, &["list", "--versions"]))
@@ -354,6 +391,7 @@ mod tests {
             developer_dir: "/Library/Developer/CommandLineTools".into(),
             darwin_user_dir: "/var/folders/6m/g3m822tx5754yy400ffqz8km0000gp/0/".into(),
             clang: "Apple clang version 17.0.0 (clang-1700.0.13.5)\nTarget: arm64-apple-darwin24.6.0\n".into(),
+            clt: "package-id: com.apple.pkg.CLTools_Executables\nversion: 16.4.0.0.1.1747106510\ninstall-time: 1750000000\n".into(),
             brew_prefix: "/opt/homebrew".into(),
             brew_versions: "gnutls 3.8.4 3.8.10\nautoconf 2.72\ntexinfo 7.2\nlibgccjit 15.1.0\nweird HEAD-abc\n"
                 .into(),
@@ -375,8 +413,12 @@ mod tests {
         assert_eq!(f.disk_free_gb, 200);
         assert!(!f.battery);
         assert!(f.linger);
+        let named: Vec<String> = features(&mini())
+            .into_iter()
+            .filter(|f| !f.starts_with(forseti::MAC_ID))
+            .collect();
         assert_eq!(
-            features(&mini()),
+            named,
             vec![
                 "arch:aarch64",
                 "host-jobs",
@@ -394,6 +436,57 @@ mod tests {
                 "tool:rust@1.95",
             ]
         );
+    }
+
+    /// The `mac-id:` feature of RAW, if it offers one.
+    fn id_of(raw: &Raw) -> Option<String> {
+        features(raw)
+            .into_iter()
+            .find(|f| f.starts_with(forseti::MAC_ID))
+    }
+
+    /// [D] pure: two Macs offer one identity only with the same system, tools and packages; a Mac that does not report
+    /// its Command Line Tools version offers none, and meets the contract as before.
+    #[test]
+    fn a_macs_identity_is_its_system_and_tools() {
+        let id = id_of(&mini()).expect("an identity");
+        let same = Raw {
+            clt: mini().clt.replace("1750000000", "1760000000"),
+            boot_session: "other".into(),
+            disk_free: 1,
+            ..mini()
+        };
+        assert_eq!(id_of(&same).as_ref(), Some(&id));
+        for other in [
+            Raw {
+                product_version: "15.7\n".into(),
+                ..mini()
+            },
+            Raw {
+                clt: mini().clt.replace("16.4.0", "16.3.0"),
+                ..mini()
+            },
+            Raw {
+                clang: mini().clang.replace("17.0.0", "16.0.0"),
+                ..mini()
+            },
+            Raw {
+                brew_versions: "gnutls 3.8.4\n".into(),
+                ..mini()
+            },
+            Raw {
+                tools: vec!["rust@1.96.json".into()],
+                ..mini()
+            },
+        ] {
+            assert_ne!(id_of(&other).expect("an identity"), id);
+        }
+        let silent = Raw {
+            clt: String::new(),
+            ..mini()
+        };
+        assert_eq!(id_of(&silent), None);
+        assert!(contract(&silent, Allow::default()).is_ok());
     }
 
     /// [D] Every item a Mac lacks is in the refusal, each with its fix: an old macOS, an Intel Mac, a sandbox-exec

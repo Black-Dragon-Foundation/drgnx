@@ -927,6 +927,43 @@ fn mac_goes_quiet(b: &saman::Blocking, on_battery: bool) -> (tempfile::TempDir, 
     (dir, q)
 }
 
+// [D] pure: the hub has one identity of the Macs' build tools only when every Mac runner offers the same one
+#[test]
+fn the_macs_are_one_only_when_every_mac_offers_the_same_tools() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let add = |name: &str, os: Os| {
+                q.add_runner_on_owner(
+                    RemoteRunner {
+                        os,
+                        image: None,
+                        ..remote(name, 600)
+                    },
+                    Session::start(name, Default::default(), idle(), q.route(), q.link_events()),
+                );
+            };
+            let offers = |name: &str, f: &str| q.set_features_on_owner(name, vec![f.to_string()]);
+            add("l1", Os::Linux);
+            assert_eq!(q.mac_id().await.unwrap(), None);
+            add("m1", Os::Macos);
+            assert_eq!(q.mac_id().await.unwrap(), None, "not probed");
+            offers("m1", "mac-id:a");
+            assert_eq!(q.mac_id().await.unwrap().as_deref(), Some("mac-id:a"));
+            add("m2", Os::Macos);
+            assert_eq!(q.mac_id().await.unwrap(), None, "m2 is not probed");
+            offers("m2", "mac-id:a");
+            assert_eq!(q.mac_id().await.unwrap().as_deref(), Some("mac-id:a"));
+            offers("m2", "mac-id:b");
+            assert_eq!(q.mac_id().await.unwrap(), None, "they differ");
+            offers("m2", "xcode-clt");
+            assert_eq!(q.mac_id().await.unwrap(), None, "m2 says no identity");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a Mac job needing a Homebrew package or a toolchain no Mac runner has waits, and its reason is the
 // user's line to fix it (the runner user never installs into Homebrew) and the check that installs the toolchain
 #[test]

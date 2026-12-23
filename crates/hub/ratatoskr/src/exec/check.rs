@@ -373,6 +373,7 @@ async fn ask_tree(
     let tree_key = format!("{}:{}", frozen.tree, frozen.input_key);
     let now = crate::clock::wall_secs() as u64;
     let fleet = q.fleet_arch().await.map_err(villa_err)?;
+    let mac = q.mac_id().await.map_err(villa_err)?;
     let image_allow = q.allow_list(&who.0, "image").await.map_err(villa_err)?;
     // the pack and the graph read the frozen tree (git): one blocking hop, no await while they do
     let (gate, planned) = {
@@ -411,6 +412,7 @@ async fn ask_tree(
                     now,
                     overlay: &frozen.pack_overlay,
                     env_stamp: &env,
+                    mac: mac.as_deref(),
                     image: own_image.as_deref(),
                     project: project.as_str(),
                     arch: &|declared, host| {
@@ -650,6 +652,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     );
     let allow = q.allow_list(&who.0, "image").await.map_err(villa_err)?;
     let fleet = q.fleet_arch().await.map_err(villa_err)?;
+    let mac = q.mac_id().await.map_err(villa_err)?;
     // the pack and the graph read the frozen tree (git) and nothing else: one blocking hop, no await while they do
     let planned = {
         let (files, frozen, project, top, base_listing, check) = (
@@ -689,6 +692,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
                 now: crate::clock::wall_secs() as u64,
                 overlay: &frozen.pack_overlay,
                 env_stamp: &env,
+                mac: mac.as_deref(),
                 image: own_image.as_deref(),
                 project: project.as_str(),
                 arch: &|declared, host| {

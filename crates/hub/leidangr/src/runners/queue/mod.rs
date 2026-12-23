@@ -2704,6 +2704,19 @@ impl Queue {
             .unwrap_or_else(|| LOCAL_ARCH.to_string())
     }
 
+    /// The [`forseti::MAC_ID`] feature that every Mac runner offers. None: there is no Mac runner, one offers none (not
+    /// probed, or it does not say its Command Line Tools version), or two differ: then no record answers a Mac stage.
+    pub(super) fn mac_id_in(&self, st: &mut Core) -> Option<String> {
+        let mut one: Option<&String> = None;
+        for r in st.runners.values().filter(|r| r.r.os == Os::Macos) {
+            let id = r.features.iter().find(|f| f.starts_with(forseti::MAC_ID))?;
+            if one.replace(id).is_some_and(|other| other != id) {
+                return None;
+            }
+        }
+        one.cloned()
+    }
+
     /// The machines that are the user's own: this one, and the runners of trust `mine`.
     fn mine_names(st: &Core) -> Vec<String> {
         st.runners
