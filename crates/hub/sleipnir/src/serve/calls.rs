@@ -70,6 +70,10 @@ pub(super) static SETTLE: Class = Class::new("serve-settle", 1, 1);
 // fixed: invariant — the budget's default top is 4, and a merge is disk work that more threads do not speed past the
 // disk's own queue; the queue holds one merge for each pool folder a runner keeps at once
 pub(super) static MERGE: Class = Class::new("serve-merge", 4, 64);
+/// The sync that covers the pool folders' files against a power loss: a class of its own, because it can take minutes on a
+/// busy disk (76 s on the desktop, 2026-12-22) and a merge that a job waits for must not wait behind it. One sync is in
+/// flight at a time, so the class is never full.
+pub(super) static DURABLE: Class = Class::new("serve-durable", 1, 1);
 /// The artifact copies: an export's staging and its chunks' reads, an import's chunks' writes and its end.
 pub(super) static COPY: Class = Class::new("serve-copy", 2, 32);
 
@@ -234,21 +238,19 @@ impl<W: Write + 'static> Serve<W> {
         F: FnOnce(&saman::Blocking) -> T + Send + 'static,
         G: FnOnce(&mut Serve<W>, &saman::Blocking, villa::Result<T>) -> Next + 'static,
     {
-        let Some(tx) = self.events.clone() else {
-            // driven by hand with deferred calls: the call is in flight and its work waits for the driver
-            #[cfg(any(test, feature = "fake-platform"))]
-            if self.calls.deferred.is_some() {
-                let (id, _started) = self.flight_in(label, key, then);
-                if let Some(d) = self.calls.deferred.as_mut() {
-                    d.insert(
-                        id,
-                        Box::new(move |b: &saman::Blocking| {
-                            Box::new(work(b)) as Box<dyn Any + Send>
-                        }),
-                    );
-                }
-                return Next::Go;
+        // driven by hand with deferred calls: the call is in flight and its work waits for the driver
+        #[cfg(any(test, feature = "fake-platform"))]
+        if self.calls.deferred.is_some() {
+            let (id, _started) = self.flight_in(label, key, then);
+            if let Some(d) = self.calls.deferred.as_mut() {
+                d.insert(
+                    id,
+                    Box::new(move |b: &saman::Blocking| Box::new(work(b)) as Box<dyn Any + Send>),
+                );
             }
+            return Next::Go;
+        }
+        let Some(tx) = self.events.clone() else {
             // driven by hand, the work and THEN run on this thread, which no runtime owns
             return saman::entry(|b| {
                 // the work is the class's, off the loop's mark; THEN is the loop's

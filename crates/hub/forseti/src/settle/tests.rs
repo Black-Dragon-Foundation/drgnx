@@ -29,6 +29,7 @@ fn quiet(folders: Vec<FolderFact>, demand: Vec<Demand>) -> Facts {
         io_pct: Some(1.0),
         stack_probe: Some(8),
         undurable: 0,
+        overdue: None,
     }
 }
 
@@ -526,7 +527,7 @@ mod property {
                 .filter(|(_, d)| **d)
                 .map(|(f, _)| demand(&f.id, Priority::P3, 0, 1))
                 .collect();
-            let f = Facts { folders: folders.clone(), demand: wanted, io_pct: io, stack_probe: Some(8), undurable: 0 };
+            let f = Facts { folders: folders.clone(), demand: wanted, io_pct: io, stack_probe: Some(8), undurable: 0, overdue: None };
             let mut st = State::start();
             for e in &events {
                 let (next, out) = step(&st, &f, e, &t, &s);
@@ -632,7 +633,10 @@ fn the_view_holds_the_last_decision_of_each_open_or_demanded_folder() {
 #[test]
 fn a_quiet_disk_with_no_merge_syncs_what_no_sync_covered() {
     let (t, s) = (Targets::default(), Settings::default());
-    let sync = decided(Action::Sync, Reason::Undurable { folders: 2 });
+    let sync = decided(
+        Action::Sync { folder: None },
+        Reason::Undurable { folders: 2 },
+    );
     let mut f = quiet(vec![folder("i", Kind::Idle)], vec![]);
     f.undurable = 2;
     let (_, actions) = step(&limit(1), &f, &Event::Look, &t, &s);
@@ -652,4 +656,48 @@ fn a_quiet_disk_with_no_merge_syncs_what_no_sync_covered() {
     f.folders = vec![folder("i", Kind::Idle)];
     let (_, actions) = step(&limit(1), &f, &Event::Look, &t, &s);
     assert!(actions.is_empty(), "nothing to sync: {actions:?}");
+}
+
+// [A] (rule 6, its bound) A folder that waited too long for its sync gets it on a busy disk and beside a merge too, alone.
+// A sync of all the folders holds it already, and a folder whose merge starts now is changed again: its sync waits.
+#[test]
+fn a_folder_that_waited_too_long_is_synced_on_a_busy_disk_and_beside_a_merge() {
+    let (t, s) = (Targets::default(), Settings::default());
+    let syncs = |f: &Facts| -> Vec<Decision> {
+        let (_, out) = step(&limit(1), f, &Event::Look, &t, &s);
+        out.into_iter()
+            .filter(|d| matches!(d.action(), Action::Sync { .. }))
+            .collect()
+    };
+    let one = decided(
+        Action::Sync {
+            folder: Some("i".into()),
+        },
+        Reason::Overdue { secs: 61 },
+    );
+    let overdue = |folder: FolderFact, demand: Vec<Demand>| {
+        let mut f = quiet(vec![folder], demand);
+        f.undurable = 2;
+        f.overdue = Some(Overdue {
+            folder: "i".into(),
+            secs: 61,
+        });
+        f
+    };
+    let mut busy = overdue(folder("i", Kind::Idle), vec![]);
+    busy.io_pct = Some(90.0);
+    assert_eq!(syncs(&busy), std::slice::from_ref(&one), "a busy disk");
+    let beside = overdue(folder("r", Kind::Running { demanded: true }), vec![]);
+    assert_eq!(syncs(&beside), [one], "a merge of another folder runs");
+    let all = overdue(folder("i", Kind::Idle), vec![]);
+    let both = decided(
+        Action::Sync { folder: None },
+        Reason::Undurable { folders: 2 },
+    );
+    assert_eq!(syncs(&all), [both], "a quiet disk: one sync holds them all");
+    let merged = overdue(
+        folder("i", Kind::Waiting),
+        vec![demand("i", Priority::P3, 0, 1)],
+    );
+    assert_eq!(syncs(&merged), [], "its merge starts in this step");
 }

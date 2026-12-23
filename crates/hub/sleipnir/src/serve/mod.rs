@@ -374,6 +374,8 @@ impl Drop for CleanEnd {
 
 /// How long an attempt whose units were listed waits for the hub's plan before it runs as it is, seconds.
 const UNITS_WAIT_S: u64 = 60;
+/// How long after a look of the pool folders that met a file error the next one starts ([`Serve::settled`]).
+const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
 /// An attempt ready to launch: everything `start` made of it. One that keeps pass records per unit waits parked with
 /// this until the hub's plan.
@@ -513,8 +515,8 @@ enum Event {
     Pressure,
     /// The platform's source of presence says the machine's sessions ([`Serve::presence_event`]).
     Presence(presence::Seen),
-    /// The kernel gave the lock of this output folder: the process of an ended job let it go ([`Serve::output_let`]).
-    OutputLet(String),
+    /// The kernel gave this lock file of an output folder: the process of an ended job let it go ([`Serve::output_let`]).
+    OutputLet(PathBuf),
 }
 
 impl Event {
@@ -606,6 +608,10 @@ pub struct Serve<W: Write + 'static> {
     settle_due: bool,
     /// The owed settle's class refused it (full): it waits for a call's end, an event, and is never lost.
     settle_refused: bool,
+    /// When the next look of the pool folders is due because an act of the last one met a file error, or because
+    /// a waiter's thread could not start; none while no such error is open. One for the runner, not one for each folder
+    /// ([`Serve::look_later`]).
+    look_again: Option<stund::Deadline>,
     /// The private output folders whose removal the guard's class refused (full), by attempt folder: owed, never lost.
     /// Its one writer is the removal's end ([`Serve::private_dropped`]); a settle's end gives them to the class again.
     private_owed: BTreeMap<PathBuf, Vec<String>>,
@@ -662,8 +668,8 @@ pub struct Serve<W: Write + 'static> {
     presence: presence::Presence,
     /// The items a copy was told busy on and whose one waiter thread has not sent `item-free` yet ([`copies`]).
     item_waits: BTreeSet<String>,
-    /// The output folders that have a waiter ([`Serve::wait_output`]): one each at most.
-    output_waits: BTreeSet<String>,
+    /// The lock files of output folders that have a waiter ([`Serve::wait_output`]): one each at most.
+    output_waits: BTreeSet<PathBuf>,
     /// How many attempts this `serve` told the hub `finished` ([`Serve::give_back`] reads whether one ended since a choice).
     ends: u64,
     /// A removal of the finished folders was asked while one ran: its end starts the next ([`Serve::remove_gone`]).
@@ -784,6 +790,7 @@ impl<W: Write + 'static> Serve<W> {
             ready_due: false,
             settle_due: false,
             settle_refused: false,
+            look_again: None,
             private_owed: BTreeMap::new(),
             merges: merges::Merges::new(),
             health_owed: false,
@@ -2100,6 +2107,18 @@ impl<W: Write + 'static> Serve<W> {
         // counts only where no watch can say a unit ended: a watched unit's `cgroup.events` is that word.
         if self.pump(b, check_units) == Next::Stop {
             return Next::Stop;
+        }
+        // the deadline of a look that met a file error ([`Serve::settled`]) passed: one look is owed, and it may start the
+        // merges that met one
+        if self.look_again.is_some_and(|d| d.passed(Instant::now())) {
+            self.look_again = None;
+            self.merges.try_again();
+            self.settle_due = true;
+            self.settle_refused = false;
+        }
+        // a folder waited too long for the sync that covers its files: one look is owed, and it starts that sync
+        if self.sync_look().is_some_and(|d| d.passed(Instant::now())) {
+            self.settle_due = true;
         }
         // an owed settle of the pool folders (a job ended while one ran): the one in flight ended, so it starts now
         if self.settle_due

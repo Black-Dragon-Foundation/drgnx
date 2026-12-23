@@ -865,15 +865,17 @@ fn sweep_blobs(b: &saman::Blocking, root: &Path) {
 
 /// At start (spec §6.4): what each item's state asks, read from the register. `Making` goes into trash, `Doomed` is
 /// `Kept` again, `Trashed` renames what is still outside its trash folder and empties it, `Held` is released (the
-/// holder was this runner's, which stopped). Returns how many items it acted on.
+/// holder was this runner's, which stopped). A folder set aside keeps its files until the first look ([`empty_aside`]).
+/// Returns how many items it acted on.
 pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
     let boot = reg.boot().to_string();
     restart_on_boot(b, reg, &boot)
 }
 
 /// [`restart`] on the machine whose boot id is BOOT now. A boot id other than the one the register saw last (none:
-/// the first start) is a reboot: each folder's record takes it (the reboot rule: a folder that holds anything no sync
-/// covered goes, docs/develop/sleipnir.md "Known durable"), free folders too. The register keeps BOOT after the pass.
+/// the first start) is a reboot: each folder's record takes it (the reboot rule: a folder whose own files no sync covered
+/// goes, and a layer that no sync covered leaves its folder, docs/develop/sleipnir.md "Known durable"), free folders too.
+/// The register keeps BOOT after the pass.
 pub fn restart_on_boot(b: &saman::Blocking, reg: &mut Register, boot: &str) -> usize {
     let rebooted = !reg.boot().is_empty() && reg.boot() != boot;
     let acted = restart_pass(b, reg, rebooted);
@@ -898,7 +900,7 @@ fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usiz
             continue;
         };
         // after a reboot a free folder takes the restart too: what it holds may not be on the disk
-        if folder.phase == Phase::Free && !(rebooted && !folder.known_durable()) {
+        if folder.phase == Phase::Free && !(rebooted && folder.lost_to_reboot()) {
             continue;
         }
         let hold_live = claim_live(b, reg, &id);
@@ -915,6 +917,9 @@ fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usiz
             continue;
         }
         acted += 1;
+        if let Some(words) = reg.folder(&id).and_then(|now| folder.dropped(&now)) {
+            annall::eline!("sleipnir serve: the restart: {id}: {words}");
+        }
         // a merge that did not end stays `Changing(Merge)` and resumes (the settle scheduler's resumable merges): the
         // layers the record no longer names (merged by a `MergeStep`) go like any other
         if let Some(now) = reg.folder(&id) {
@@ -924,6 +929,8 @@ fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usiz
     for (id, state) in reg.states() {
         let r = match on_restart(&state) {
             RestartStep::Stay => continue,
+            // its files go after the start, by the guard's class ([`empty_aside`])
+            RestartStep::CheckMaker if is_aside(b, reg, &id) => continue,
             // a holder or a maker of another serve (or another hub that shares the folder) is alive while it holds the
             // item's claim: its item stays as it is (rule R3)
             RestartStep::CheckHolder | RestartStep::CheckMaker if claim_live(b, reg, &id) => {
@@ -947,9 +954,26 @@ fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usiz
             tracing::warn!(id, error = %e, "the disk guard: an item's restart step failed");
         }
     }
+    set_lost_aside(b, reg);
     // a crash between a commit's link and its record leaves blobs that no copy holds
     sweep_blobs(b, reg.root());
+    sweep_temporaries(b, reg.root());
     acted + super::outputs::trash_unfinished(b, reg) // a merge or a scratch that did not end: trashed whole
+}
+
+/// What a process that was ended in a write or in a probe left in the runner folder ROOT, removed: each temporary file and
+/// each probe folder whose lock no live process holds.
+fn sweep_temporaries(b: &saman::Blocking, root: &Path) {
+    let files = eitri::sweep_temps(b, root).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "the disk guard: the temporary files were not swept");
+        0
+    });
+    let probes = super::share::sweep_probes(b, root);
+    if files + probes > 0 {
+        annall::eline!(
+            "sleipnir serve: {files} temporary file(s) and {probes} probe folder(s) of ended processes removed"
+        );
+    }
 }
 
 /// Item ID, `Making` with no live maker, goes with its files, for WHY by RULE.
@@ -1008,14 +1032,51 @@ pub fn set_aside(b: &saman::Blocking, reg: &mut Register, id: &str) -> io::Resul
     reg.remove(b, id).map_err(io::Error::other)
 }
 
-/// The files of the folders that [`set_aside`] moved, removed; how many folders. One whose rename did not come yet stays.
+/// Each pool folder whose files a reboot lost (`Folder::is_lost`) set aside, one rename each, said with its reason and its
+/// size. One that cannot be moved now stays, and no job takes it: the next look or the next start tries again.
+fn set_lost_aside(b: &saman::Blocking, reg: &mut Register) {
+    for (id, _) in reg.states() {
+        let lost = reg
+            .folder(&id)
+            .is_some_and(|f| f.is_lost() && f.phase == Phase::Free);
+        if !lost || claim_live(b, reg, &id) {
+            continue;
+        }
+        let Some((item, rel)) = reg.get(&id) else {
+            continue;
+        };
+        // moved, and the runner stopped before it forgot the name
+        if !eitri::fs::present(b, reg.root().join(&rel)) {
+            if let Err(e) = reg.remove(b, &id) {
+                tracing::warn!(id, error = %e, "the disk guard: a folder that is gone stays on record");
+            }
+            continue;
+        }
+        let mib = item.bytes.div_ceil(1 << 20);
+        let why = forseti::disk::folder::Why::Reboot.text();
+        match set_aside(b, reg, &id) {
+            Ok(()) => {
+                annall::eline!("sleipnir serve: {id} goes ({mib} MiB at its last measure): {why}")
+            }
+            Err(e) => annall::eline!(
+                "sleipnir serve: {id} must go ({why}) and cannot be moved yet, so no job takes it: {e}"
+            ),
+        }
+    }
+}
+
+/// Whether item ID is a folder that [`set_aside`] moved, whose files are still there.
+fn is_aside(b: &saman::Blocking, reg: &Register, id: &str) -> bool {
+    Path::new(id).starts_with(super::register::TRASH) && eitri::fs::present(b, reg.root().join(id))
+}
+
+/// The files of the folders that [`set_aside`] moved, removed; how many folders. One whose rename did not come yet stays. The
+/// folders that a reboot lost and that no rename moved yet are moved first ([`set_lost_aside`]).
 pub fn empty_aside(b: &saman::Blocking, reg: &mut Register) -> usize {
+    set_lost_aside(b, reg);
     let mut gone = 0;
     for (id, state) in reg.states() {
-        if state != ItemState::Making
-            || !Path::new(&id).starts_with(super::register::TRASH)
-            || !eitri::fs::present(b, reg.root().join(&id))
-        {
+        if state != ItemState::Making || !is_aside(b, reg, &id) {
             continue;
         }
         match drop_made(b, reg, &id, "a folder set aside", "aside") {

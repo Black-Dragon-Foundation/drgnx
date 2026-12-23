@@ -17,6 +17,10 @@ eitri::replace_file(&stig::state().join("session.json"), &bytes)?;
   parent's descriptor. A reader sees the old bytes or the new ones, never a part; a link at the target is replaced,
   never followed, and a link in a parent is refused; an existing file keeps its mode; on any error the old file is
   left whole and no temporary file remains.
+- A writer that is killed, or a power loss, leaves its temporary file (`.eitri-<16 hex>`). `eitri::sweep_temps(dir)` removes
+  those in one directory whose writer is gone: a writer holds a shared `flock` on its file from its making to its rename, so
+  the sweep never takes the file of a live one. The owner of a directory calls it at its start (the runner folder:
+  `sleipnir::sync::guard`).
 
 - `eitri::rename_dir(from, to)` moves a directory, and `eitri::rename_file(from, to)` a file too large to rewrite (both
   parents opened with `open_path`; a link as `from`, even to a directory, is refused; both parents are synced).

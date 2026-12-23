@@ -567,31 +567,41 @@ impl Ctx {
         named: Vec<String>,
     ) -> super::merges::Look {
         use forseti::phase_row::name;
-        self.pool(b)
-            .map_or_else(super::merges::Look::default, |mut pool| {
+        self.pool(b).map_or_else(
+            || super::merges::Look {
+                left: named
+                    .iter()
+                    .map(|id| {
+                        let words = "the output pool could not be read".to_string();
+                        (id.clone(), outputs::Left::Failed(words))
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            |mut pool| {
                 let walks = pool
                     .settle_writable(b)
                     .into_iter()
                     .map(|(id, secs)| (name::OUTPUTS_WRITABLE, id, secs))
                     .collect();
                 let (folders, stack_probe, undurable) = pool.settle_facts(b, running);
-                let (mut free, mut held) = (vec![], vec![]);
-                for id in named {
-                    match pool.comes_soon(b, &id) {
-                        outputs::Soon::Not => free.push(id),
-                        outputs::Soon::Held => held.push(id),
-                        outputs::Soon::Change => {}
+                let (mut free, mut left) = (vec![], pool.take_left());
+                for id in &named {
+                    match pool.comes_soon(b, id) {
+                        None => free.push(id.clone()),
+                        Some(why) => left.push((id.clone(), why)),
                     }
                 }
                 super::merges::Look {
                     walks,
                     free,
-                    held,
+                    left,
                     folders,
                     stack_probe,
                     undurable,
                 }
-            })
+            },
+        )
     }
 
     /// The end of folder ID's layers, one merge call ([`outputs::Pool::merge_folder`]): STOP, set by the scheduler's
@@ -606,10 +616,14 @@ impl Ctx {
         pool.merge_folder(b, id, &|| stop.load(std::sync::atomic::Ordering::Relaxed))
     }
 
-    /// One sync of the runner folder's file system, then each pool folder's record takes it (the reboot rule,
-    /// [`outputs::durable::sync_durable`]): how many records it marked, and the sync's seconds.
-    pub(super) fn sync_durable(&self, b: &saman::Blocking) -> villa::Result<(usize, f64)> {
-        outputs::durable::sync_durable(b, &self.cfg.root)
+    /// The files that no sync covered written to the disk, of the pool folder ONLY or of each one, then each folder's record
+    /// takes it (the reboot rule, [`outputs::durable::sync_durable`]).
+    pub(super) fn sync_durable(
+        &self,
+        b: &saman::Blocking,
+        only: Option<&str>,
+    ) -> villa::Result<outputs::durable::Synced> {
+        outputs::durable::sync_durable(b, &self.cfg.root, only)
     }
 
     /// The files of what ended removed: the output pool's finished layers ([`outputs::Pool::remove_gone`]), the folders of

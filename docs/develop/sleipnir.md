@@ -85,7 +85,8 @@ There is no reduced mode. A `user_u` runner that passed once (its login remapped
 too: the attempt ends `infra: setup` with the same reason. Linger is a fact, not a refusal: without it, jobs end when the link drops, and the runner
 list says so. The facts: architecture, OS (`ID VERSION_ID`), cores, memory, disk free, podman's version, linger, the
 Landlock ABI, a graphical session, a battery, whether `memory.swap.max` can be set, and whether systemd writes
-cpusets.
+cpusets. The battery is the machine's own: a supply whose `scope` is `Device` (a wireless mouse) counts neither as a
+battery nor as mains power.
 
 **cpusets.** A user manager started before `cpuset` was delegated accepts `AllowedCPUs=` and never writes the
 slice's `cpuset.cpus`, while `user@.service`'s `cgroup.subtree_control` still lists `cpuset`. So the probe judges by
@@ -269,7 +270,7 @@ Dirty from 1.1 GB to 8 kB for one plain unmount; 3.2 ms and Dirty unchanged with
 - A mount option's value has at most 255 bytes in the kernel, and its error names no option: a longer path is refused
   with the path (`ownmount::options`).
 - Durability is not the mount's: a layer that a merge keeps is made durable by the quiet-band sync, and one that no sync
-  covered goes at a reboot with its folder ("Known durable"). A work folder is mounted once: the kernel
+  covered goes at a reboot ("Known durable"). A work folder is mounted once: the kernel
   refuses one that a `volatile` mount used and a crash left (`work/incompat/volatile`), and `ownmount::mount` refuses a
   work folder that is not empty before any process runs.
 - Unmounts by record, when job-exec died before its own: a layer of a job that did not end well, at its release
@@ -1329,11 +1330,23 @@ attempt ends.
   (`guard::set_aside`), whose files the guard's class removes after the look (`guard::empty_aside`; a runner start does it
   too). Then the runner sends `refuse`, after its `admit`, and owes one look of the settle. A look reads each folder
   that a refusal named, after its walks, and says `outputs-free` with the names of those that a job can use now or that are
-  gone: one time each, and also for a folder that came free before the refusal went. A folder that is free on record but still held by its last job's `job-exec` has a waiter
-  on its `hold` (`Serve::wait_output`), and the end of that process owes the look. A refusal with `OutputBusy` names no
+  gone: one time each, and also for a folder that came free before the refusal went. A folder that is free on record, or
+  owes its walk, but is still held by its last job's `job-exec` has one waiter on that lock file (`Serve::wait_output`), and
+  the end of that process owes the look. This holds also for a folder with nothing known in it: the job waits for that
+  process and does not start empty beside it. A folder whose prune has no end on record and that no process holds is
+  recorded as interrupted and walked by the look, so its next job does not take it for a whole build.
+  **A look leaves no folder without an event.** Each folder that it leaves as it was has one `outputs::Left`, and one
+  `match` with no wildcard (`Serve::settled`) starts the event of each: `Held` (a process holds the lock file: the waiter),
+  `Change` (this runner's own merge, prune or walk: its end owes the look) or `Failed` (a file error: the deadline). A new
+  reason does not compile until it has its event. A look whose act on a folder met a file error (the folder's lock, the end of its
+  walk or of a layer that cannot be recorded, or a merge that is owed, below) sets the runner's one deadline (`Serve::look_again`, 60 s, one-shot), because
+  no event says that a disk works again; the first look with no such error ends it, so an idle runner has no such timer. A
+  waiter whose thread cannot start sets the same deadline, because no event would come for its lock. The
+  `settle` frame then says `wait` with the reason `file-error` and the error's words for the folder, and `jobs why` shows
+  them to the user. A refusal with `OutputBusy` names no
   folder and ends at the next end of an attempt here; when one ended since the start call went (`Serve::ends`), or none is
-  left, that end may be past, and the runner says `outputs-free` with no name after the refusal. The wait ends on that event, with no timer. The hub's hold is the queue's, so a stop
-  ends the waiting job at once, another runner may take it, and a restart of `serve` loses no wait. A given-back attempt
+  left, that end may be past, and the runner says `outputs-free` with no name after the refusal. The wait ends on that
+  event, with no timer. The hub's hold is the queue's, so a stop ends the waiting job at once, another runner may take it, and a restart of `serve` loses no wait. A given-back attempt
   whose folder stayed (a file error) loses it at the job's next offer (`Ctx::given_back_gone`). Tests:
   `serve::platform_tests::give_back`, `a_job_waits_for_its_shares_folder_that_settles_and_the_settles_end_says_so`.
 - **The order of use** is the register's: each release gives the item the register's next use number (`used_seq`, one
@@ -1430,7 +1443,7 @@ attempt ends.
     it, and the runner pulled nothing for minutes). The partition's lock is held for record steps, never across files:
     `finish_layers` takes it for `MergeBegin` (or `LayersDropped`) and lets it go; the renames run with no lock, because the
     record (`Changing(Merge)`) keeps every borrower and every new layer off the folder; it takes the lock again for
-    `MergeEnd`, the owed walk and the renames to `gone-*`, as one unit. A release walks its own upper for the evidence
+    `MergeEnd` (which owes the walk) and the renames to `gone-*`, as one unit. A release walks its own upper for the evidence
     before it takes the lock. An offer asks the pool nothing. Tests: `sync::outputs::lock_hold_tests`.
   - *Merge waiting.* A folder with a good layer closed takes no new layer over its files (`Folder::merge_waiting`): a job of
     its share **stacks** on that layer's chain while the chain is under its stack bound (the settle scheduler's rule 2,
@@ -1449,7 +1462,10 @@ attempt ends.
     of `live_layers`, which the restart uses too) closes as not good, and the folder's layers then merge or drop as above.
     A drop also makes the folder lendable, so the next look says `outputs-free` for it when a refusal named it. The settle is
     owed whenever an attempt leaves the live map (`Serve::forget`, the one way out of it) and whenever a job is given back;
-    a settle with nothing to end says nothing, so this never loops. Tests:
+    a settle with nothing to end says nothing, so this never loops. A layer whose lock a process holds and that no lease
+    here owns (the job's `job-exec` outlived the lease, or a restart did not take the attempt up) has one waiter on its lock
+    file (`Serve::wait_output`): the end of that process owes the look that closes the layer. Tests:
+    `a_layer_with_no_lease_here_ends_when_its_job_lets_go`,
     `a_dropped_leases_layer_closes_at_the_settle_and_the_waiting_merge_runs`,
     `a_layer_held_by_its_job_stays_open_and_closes_at_the_settle_after_the_job_ends`,
     `a_layer_just_opened_is_held_before_it_is_on_record`.
@@ -1589,9 +1605,19 @@ attempt ends.
        ahead of other demand of the same priority (it is half done). Else the next quiet look resumes it.
     6. **Durable while quiet** (the reboot rule, below). When the disk is quiet, no merge runs or starts in the step, and
        folders that no job holds keep what no sync covered (`Facts::undurable`), `step` gives `Sync` with the reason
-       `undurable`. The executor runs one `syncfs` of the runner folder's file system on the class `serve-merge` (one at
-       a time, `durable::sync_durable`), then each folder's record takes `Synced`. A sync is never on a merge's path.
-       Test: `a_quiet_disk_with_no_merge_syncs_what_no_sync_covered`.
+       `undurable`. The executor writes those folders' files on the class `serve-durable` (one call at a time,
+       `durable::sync_durable`), then each folder's record takes `Synced`.
+       **The bound:** a folder that waited 60 s (`settle::SYNC_WITHIN`, from the first look that saw it,
+       or from the end of a sync that was for it and did not cover it) is synced on a busy disk and beside a merge too, alone, the one that waited longest first (`Facts::overdue`, `Sync { folder }`, reason
+       `overdue`). One one-shot deadline of the loop starts that look (`Serve::sync_look`), set only while a folder waits. A
+       folder whose merge runs has no turn: its end is a change. No start waits for a sync: it has a thread of its own and
+       writes the files under no lock. A sync that fails is a file error of the folder (`file-error`, tried again at the
+       runner's one deadline, "A look leaves no folder without an event"), and the next folder gets its turn; on this path
+       there is no `syncfs`. Before the bound, 145 of 438 merges waited over 60 s, one for almost 3 hours (desktop, 2026-12-22).
+       Tests: `a_quiet_disk_with_no_merge_syncs_what_no_sync_covered`,
+       `a_folder_that_waited_too_long_is_synced_on_a_busy_disk_and_beside_a_merge`,
+       `a_busy_disk_holds_the_sync_of_a_folder_for_a_minute_at_most`, `a_late_sync_that_fails_gives_the_next_folder_its_turn`,
+       `a_sync_that_runs_delays_no_start`.
 
     **A merge of a chain, resumable.** `MergeBegin { id }` names the newest good closed layer; the merge moves its
     chain into the folder from the bottom (`l1` first), and records each layer done (`MergeStep { id }`, under the
@@ -1602,6 +1628,19 @@ attempt ends.
     it): the layers left in the chain are merged, then `MergeEnd`. The one sync before each `MergeStep` and before
     `MergeEnd` stays; a crash loses only renames after the last sync, and the resume redoes them. A merge that fails (an
     I/O error, not a yield) is trashed whole, as before.
+
+    **A merge that is owed** (`Finish::Owed`). The register is one file for all the folders of a runner, so an error of it is
+    never the fault of one folder. When the register or the partition's lock cannot be read, taken or written, at the begin,
+    at a step, at the end or at the drop of bad layers, the folder stays as its record says. The same holds for a rename or a
+    commit that says that the disk is full, over its quota or read-only. The next try starts at the layer whose step is not on
+    record; it moves only what is still there, and it ends with the same folder as a merge that met no error. `serve` starts
+    no merge of an owed folder before its one deadline (`Serve::look_again`), whatever look comes in between
+    (`Merges::errors`, in memory only), and the hub sees `file-error`. The tries have no limit in number: each is small (it
+    copies no file). A half merged folder stays `Changing(Merge)`, so no job gets it, also after a restart; a folder whose
+    begin is not on record is whole and stays `Shared`. `MergeEnd` gives `Settling`: the end and the walk that it owes are one
+    record. A merge call that its class refuses waits for a call's end, or for the deadline when no call runs. Tests:
+    `sync::outputs::owed_tests`, `a_merge_that_cannot_be_recorded_is_tried_again_at_one_deadline`,
+    `a_merge_that_its_class_refused_waits_for_an_event`.
 
     Tests (red first, one per rule): `settle::tests` (`demand_orders_by_priority_then_dependents_then_count`,
     `the_budget_grows_under_the_target_and_falls_on_a_rise`, `equal_demand_goes_cheapest_first`,
@@ -1629,10 +1668,15 @@ attempt ends.
     - `Synced { changes, layers }` is the end of a sync that the host began after it read the record: it marks the
       layers that were closed at that read and are still on record, and `durable.data` only when no change came
       between the read and the end (`changes` is still the same). What closed or changed during the sync is not covered.
+      A merge moves files while a sync reads them, so each start of a merge call is a change too (`MergeBegin`, also when
+      an interrupted merge goes on), and a sync that it overtook covers nothing of the folder, its layers included. A merge
+      that stands still can be covered: the sync writes the folder's own files, where the moved ones are, and its layers.
+      Tests: `a_sync_that_a_merge_overtook_covers_nothing_of_the_folder`, `a_merges_begin_uncovers_nothing`,
+      `a_sync_of_a_merge_that_stands_still_writes_the_files_it_moved`.
     - A folder is known durable (`Folder::known_durable`) when its own files are covered (or it had no change, or its
       content is `Unknown` and claims nothing) and every closed good layer is covered. An open layer is a job's of this
       boot: no reboot keeps its job.
-    - One sync makes folders durable, never one on a merge's path: the settle scheduler's quiet-band `Sync` (rule 6). It
+    - One sync makes folders durable, never one on a merge's path: the settle scheduler's `Sync` (rule 6 and its bound). It
       writes the files of the folders that owe it, and nothing else (`outputs::durable::sync_durable`): the folder's own
       files when a change came since the last sync, and each closed good layer not covered yet, by `fdatasync` (a file
       that is on the disk already costs one open), then one commit of their directories. It is no `syncfs`: that wrote
@@ -1643,13 +1687,34 @@ attempt ends.
       no sync covered stays, pending the next quiet-band sync; a sync at the stop held the runner folder for minutes
       while the next `serve` waited (2026-12-22).
     - **After a reboot** (the register's boot id, `Register::boot`, differs from the machine's at the restart pass,
-      `guard::restart_on_boot`), each folder that is not known durable, a free one too, goes: its content becomes
-      `Unknown { why: Reboot }`, its layers leave the record (their folders go with `sweep_layers`) and it is `Free`.
-      A folder that is known durable stays as it was. A restart of the runner alone, with the same boot id, changes
-      nothing of it.
+      `guard::restart_on_boot`), a free folder takes the restart too:
+      - **A folder whose own files no sync covered goes** (`Folder::lost_to_reboot`: a change came since the last sync, a
+        job wrote in it in place, or a merge moved files in from a layer that no sync covered), whatever its content
+        says. Its content becomes `Unknown { why: Reboot }`, and the restart sets the folder aside: one rename to
+        `trash/<n>` (`guard::set_aside`), so the start waits for no removal; the guard's class removes the files after
+        the first look (`guard::empty_aside`). No job takes a folder with that content (`Folder::is_lost`, also when the
+        rename cannot be made: each look tries it again). A second power loss in between finds the same record and ends
+        the same way.
+      - **A closed layer that no sync covered leaves its folder**, with the layers over it. The covered files under it stay
+        a build: the folder is a warm source, and only the last build is made again.
+      - A folder that is known durable stays as it was. A restart of the runner alone, with the same boot id, drops
+        nothing for this rule.
+    - The log says it: `the restart: <folder>: <what it dropped>` for each folder that the restart changed
+      (`Folder::dropped`: its content with the reason, each layer with the reason), and `<folder> goes (<size>): <why>`
+      for one that a reboot lost.
+    - A pass record made before the power loss stays: its job read the files from the page cache, which was whole.
 
-    Tests: `a_reboot_keeps_a_folder_only_when_a_sync_covered_all_of_it`, `a_quiet_sync_marks_only_what_closed_before_it`,
-    `an_orderly_stop_marks_every_closed_layer`, `a_stop_runs_no_sync_and_a_restart_in_the_same_boot_keeps_what_no_sync_covered`.
+    Tests: `a_reboot_drops_the_layers_that_no_sync_covered_and_keeps_the_covered_folder`,
+    `a_reboot_loses_each_folder_whose_own_files_no_sync_covered`, `no_job_meets_the_files_that_no_sync_covered_at_a_power_loss`,
+    `a_folder_that_a_sync_covered_is_a_source_after_a_power_loss`,
+    `a_folder_lost_to_a_power_loss_goes_by_a_rename_whatever_stops_the_restart`, `a_restart_says_what_it_dropped_from_a_folder`,
+    `a_quiet_sync_marks_only_what_closed_before_it`, `an_orderly_stop_marks_every_closed_layer`,
+    `a_stop_runs_no_sync_and_a_restart_in_the_same_boot_keeps_what_no_sync_covered`.
+  - *What ended processes leave.* A process that is killed in a write or in the file system's probe leaves its temporary
+    entry in the runner folder: `.eitri-<16 hex>` (`eitri::replace_file`) or `.share-probe-<pid>-<n>` (`sync::share`). Each
+    has a lock that its process holds to its end. The restart pass removes those whose lock nobody holds
+    (`eitri::sweep_temps`, `share::sweep_probes`) and says how many. Test:
+    `a_restart_removes_the_temporary_entries_that_no_process_owns`.
   - A scratch view over a folder is a layer on record that always closes as not good: it blocks a merge while it reads the
     folder and is removed at its end (`release_scratch`).
   - Where the merged view differs from what the job saw: a job that wrote through a hard link into the lower file in
@@ -1957,7 +2022,7 @@ does not parse.
 | `ceiling` | runner → hub | `mib`: the machine's ceiling changed after the `hello-ok` (a new `machine` frame); the hub takes it as the runner's ceiling |
 | `outputs-free` | runner → hub | `folders`: the names of pool folders that refusals named and that a job can use now, or that are gone; the hub gives back the jobs whose `merge-waiting` names one of them. No name: the attempt's end that a job refused `output-busy` waits for came before the refusal, and the hub gives back the jobs refused so |
 | `demand` | hub → runner | `folders`: per pool folder that a held job's `merge-waiting` names, `{folder, priority, dependents, waiting}` (the highest effective priority of the jobs that wait for its merge, the most dependents of one of them, how many wait); the settle scheduler's demand, on change (protocol 21; an empty one only after one that was not) |
-| `settle` | runner → hub | `folders`: the settle scheduler's view, whole: per pool folder that is open or demanded, `{folder, action, reason, words}` (its last decision, `wait` with the budget's reason when none); sent on change and after each `hello-ok`; the hub replaces its copy with each frame and drops it with the link (protocol 21) |
+| `settle` | runner → hub | `folders`: the settle scheduler's view, whole: per pool folder that is open or demanded, `{folder, action, reason, words}` (its last decision, `wait` with the budget's reason when none; `wait` with `file-error` for a folder whose act met a file error in the last look); sent on change and after each `hello-ok`; the hub replaces its copy with each frame and drops it with the link (protocol 21) |
 | `disk` | runner → hub | `forseti::disk::DiskReport`: free and total bytes, what drgnx keeps, the owner's quota, btrfs's unallocated bytes, the use per kind, the items changed since the last report and the ids gone; after `hello-ok` (all items) and after every guard pass |
 | `pins` | hub → runner | `forseti::disk::Pins`: what is in use (active) and what queued jobs and the user keep (pinned); sent at every change (hello, a report, a commit, a job that enters the queue or ends); the runner keeps the last in `pins.json` and plans with it while no hub speaks to it |
 | `evict` / `evicted` | hub → runner / back | the user's `runner reclaim` order (the hub sends none after a report): its number, the item ids, why; each outcome (`Evicted`), with the order's number, or none for the runner's own pass |
@@ -2161,6 +2226,7 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
 | `serve-sync` | 2 | 32 | blobs, bundle chunks and their unpack, the sync need, the origin fetch |
 | `serve-pump` | 1 | 1 | one pass over every attempt's log |
 | `serve-guard` | 1 | 2 | the disk guard: the free-space check's reconcile and sizing, a pass's plan and its removals |
+| `serve-durable` | 1 | 1 | the sync that covers the pool folders' files against a power loss: minutes on a busy disk, so no merge and no start waits behind it |
 | `serve-copy` | 2 | 32 | artifact copies: an export's staging and chunk reads, an import's begin, chunk writes and end |
 
 - **The owner never waits on the disk or a pipe in its steady state.** Every read or write of a file, a fifo, a
@@ -2847,9 +2913,16 @@ and the proxy's `403` for a listed name that resolves link-local, the disk watch
 verdict, and `drgnx-key exec` in the argv with names only.
 
 `tests/fleet_sync.rs` holds sync's fleet rows (`#[ignore = "fleet"]`), run from the fleet's harness over real SSH
-(`fleet.sh test 'sync::'`, with the `sleipnir` binary in `/fleet/share`). `sync::a_dropped_bundle_resumes_not_restarts`
+(`fleet.sh test 'sync::'`, with `sleipnir`, `drgnx-key`, `drgnx-njosn` and `drgnx-view` in `/fleet/share`: a `serve` whose
+bundle lacks one refuses the health check, and its runner is never ready). A row's runner root is on the fake runner's
+storage volume when there is one, where an overlay mounts and the pool has layers. `sync::a_dropped_bundle_resumes_not_restarts`
 sends a 10 MiB bundle, cuts the link at 40 % once the runner has announced that offset, reconnects, and checks that the
-runner resumes there: at most 60 % plus 1 MiB is sent again, and the commit arrives in the mirror.
+runner resumes there: at most 60 % plus 1 MiB is sent again, and the commit arrives in the mirror. Its rows
+`pool_rows::waits::` [C] are the wait for a pool folder with a real `serve`, real jobs and real folders (the queue is in
+the row's process): three scratches that arrive while their build's folder merges or owes its walk wait in the hub and
+start from the build, by the event of the folder's lock alone; the same with a `serve` that dies between the refusals and
+`outputs-free`; and a scratch folder that is still held at its job's end goes with no restart. The first two print for each
+scratch the folder it started from, its wait, its refusals and the time from the lock's end to its start.
 
 ## Fetch artifacts and networked jobs
 
