@@ -250,6 +250,241 @@ fn a_late_attempt_is_stopped_after_a_restart_of_the_hub() {
     .unwrap();
 }
 
+/// Job S runs as attempt 1 on r1, whose link is lost past its grace, then as attempt 2 on r2, where it passes: the job has
+/// ended, and r1 was not heard from. Attempt 1.
+async fn ended_on_r2(b: &saman::Blocking, q: &TestQueue, s: Submit) -> JobRef {
+    let (_h1, _a1) = up_heard(q, "r1", &[], 100);
+    q.submit_on_owner(s, 100);
+    let r = runs_on(q, "r1", 100);
+    lost(q, "r1", 110);
+    q.tick(711);
+    q.settle(b);
+    let (_h2, _a2) = up_heard(q, "r2", &[], 712);
+    let second = runs_on(q, "r2", 713);
+    let result = json!({ "verdict": "Pass" });
+    let out = frame(q, "r2", Frame::Finished { r: second, result }, 717);
+    assert!(
+        matches!(&out[..], [Outcome::Done { id, .. }] if id == "x1"),
+        "x1 did not end: {out:?}"
+    );
+    q.settle(b);
+    r
+}
+
+// [D] (the fleet row `a_dropped_link_at_row_150_of_240_reruns_only_the_rest`, 2026-12-23): the job ended on r2 before r1 is
+// heard from. Its attempt 1 still runs there for a result nobody uses: r1's hello stops it, with one `cancel`, and once
+// the attempt ended there is nothing to stop
+#[test]
+fn a_late_attempt_is_stopped_after_its_job_has_ended() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = ended_on_r2(b, &q, rows_job()).await;
+            let (mut heard, _answer) = up_heard(&q, "r1", &[&r], 720);
+            assert_eq!(
+                cancelled(b, &q, "r1", &mut heard, 1).await,
+                [u64::from(r.attempt)],
+                "the late attempt of an ended job runs on"
+            );
+            let result = json!({ "verdict": "Cancelled" });
+            let out = frame(&q, "r1", Frame::Finished { r, result }, 721);
+            assert!(
+                matches!(&out[..], [Outcome::Late { id, attempt: 1, .. }] if id == "x1"),
+                "{out:?}"
+            );
+            lost(&q, "r1", 725);
+            let (mut heard, _answer) = up_heard(&q, "r1", &[], 730);
+            assert_eq!(
+                cancelled(b, &q, "r1", &mut heard, 2).await,
+                Vec::<u64>::new()
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] the user stops the job while it waits in the queue after attempt 1's loss: r1's hello stops that attempt
+#[test]
+fn a_late_attempt_is_stopped_after_the_user_stopped_its_job() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = lost_past_grace(b, &q).await;
+            let phase = q.stop("x1", "you", 712).await.unwrap();
+            assert!(phase.ended().is_some(), "x1 did not end: {phase:?}");
+            let (mut heard, _answer) = up_heard(&q, "r1", &[&r], 720);
+            assert_eq!(
+                cancelled(b, &q, "r1", &mut heard, 1).await,
+                [u64::from(r.attempt)]
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] the ended job's record is pruned before r1 is heard from: nothing can use the attempt, so r1's hello stops it and the
+// hub forgets it. With no attach r1 sends no result, so the next hello's list, which does not name the attempt, is what
+// lets its folder go there
+#[test]
+fn a_late_attempt_is_stopped_after_its_jobs_record_was_pruned() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = ended_on_r2(b, &q, rows_job()).await;
+            q.core(|st| st.store.prune(1000).unwrap());
+            q.settle(b);
+            assert!(q.core(|st| st.store.get("x1").is_none()), "x1 is pruned");
+            let (mut heard, _answer) = up_heard(&q, "r1", &[&r], 720);
+            assert_eq!(
+                cancelled(b, &q, "r1", &mut heard, 1).await,
+                [u64::from(r.attempt)]
+            );
+            lost(&q, "r1", 725);
+            let (mut heard, _answer) = up_heard(&q, "r1", &[&r], 730);
+            q.settle(b);
+            let named = super::disk_pins::frames_heard(&q, "r1", &mut heard, 2, "named").await;
+            assert_eq!(named.len(), 1, "{named:?}");
+            assert_eq!(
+                named[0]["attempts"],
+                json!([]),
+                "r1 keeps the attempt's folder for a hub that has no record of its job"
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] a job whose command selects no rows: its late attempt runs on to its end, before the job's end and after it
+#[test]
+fn a_late_attempt_of_a_job_without_rows_runs_on() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = ended_on_r2(b, &q, job("x1", Priority::P3, 64)).await;
+            let (mut heard, _answer) = up_heard(&q, "r1", &[&r], 720);
+            assert_eq!(
+                cancelled(b, &q, "r1", &mut heard, 1).await,
+                Vec::<u64>::new()
+            );
+        })
+    })
+    .unwrap();
+}
+
+// [D] the log of a late attempt of an ended job that has keys: its route still says that the log goes through the redactor
+// (the job's end dropped that, so no byte is kept), never as it is into the hub's copy
+#[test]
+fn the_log_of_a_late_attempt_stays_keyed_after_its_job_has_ended() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let mut s = rows_job();
+            s.spec.keys = vec!["TOKEN".into()];
+            s.spec.trust = JobTrust::PrivateKeys;
+            s.place.keys = vec!["TOKEN".into()];
+            let r = ended_on_r2(b, &q, s).await;
+            let route = q.routes.find("r1", &r).expect("attempt 1's route");
+            assert!(route.late, "attempt 1 is a late one");
+            assert!(route.keyed, "its log would be kept with the keys in it");
+            // no key is held, and no user is asked for one: the attempt is stopped all the same
+            let (mut heard, _answer) = up_heard(&q, "r1", &[&r], 720);
+            assert_eq!(
+                cancelled(b, &q, "r1", &mut heard, 1).await,
+                [u64::from(r.attempt)]
+            );
+        })
+    })
+    .unwrap();
+}
+
+/// The kinds of the frames about a job on LINES, in order, up to a mark sent now.
+async fn told(
+    b: &saman::Blocking,
+    q: &Queue,
+    runner: &str,
+    lines: &mut Heard,
+    mark: u64,
+) -> Vec<String> {
+    q.settle(b);
+    let name = runner.to_string();
+    assert!(q.core(move |st| {
+        let ping = Frame::Ping { at: mark, ms: 0 };
+        st.runners[&name].session.send(ping)
+    }));
+    let mut kinds = vec![];
+    while let Some(line) = lines.next_line().await.unwrap() {
+        let Ok(f) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if f["t"] == "ping" && f["at"] == mark {
+            return kinds;
+        }
+        if f["r"]["job"] == "x1" {
+            kinds.push(f["t"].as_str().unwrap_or_default().to_string());
+        }
+    }
+    panic!("the link to {runner} ended");
+}
+
+// [D] the record of an ended job that has keys is pruned: nothing says any more that the log of its late attempt may hold a
+// key, so the hub takes nothing of it in. r1's hello stops the attempt and attaches to no log, the hub's list does not
+// name it (its runner lets it go), and a chunk that comes all the same is not in the hub's copy
+#[test]
+fn the_log_of_a_late_attempt_with_no_record_is_not_taken_in() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let mut s = rows_job();
+            s.spec.keys = vec!["TOKEN".into()];
+            s.spec.trust = JobTrust::PrivateKeys;
+            s.place.keys = vec!["TOKEN".into()];
+            let r = ended_on_r2(b, &q, s).await;
+            q.core(|st| st.store.prune(1000).unwrap());
+            q.settle(b);
+            assert!(q.core(|st| st.store.get("x1").is_none()), "x1 is pruned");
+            let (mut heard, _answer) = up_heard(&q, "r1", &[&r], 720);
+            assert_eq!(told(b, &q, "r1", &mut heard, 1).await, ["cancel"]);
+            no_late_log(b, &q, &r);
+        })
+    })
+    .unwrap();
+}
+
+// [D] the routes of a job are made again while its record is pruned and r1 is not heard from yet: no record is no word that
+// the job has no keys, so a chunk of its late attempt goes through a redactor, and with none it is not kept
+#[test]
+fn a_route_made_with_no_record_says_that_the_log_may_hold_keys() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let r = ended_on_r2(b, &q, rows_job()).await;
+            q.core(|st| st.store.prune(1000).unwrap());
+            q.settle(b);
+            q.core(|st| st.refresh_routes("x1"));
+            assert!(q.routes.find("r1", &r).is_some(), "attempt 1's route");
+            no_late_log(b, &q, &r);
+        })
+    })
+    .unwrap();
+}
+
+/// A chunk of late attempt R's log from r1 is not taken into the hub's copy.
+fn no_late_log(b: &saman::Blocking, q: &Arc<Queue>, r: &JobRef) {
+    let wrote = q.route().write_log(b, "r1", r, 0, 0, b"a key in the log\n");
+    assert!(wrote.is_none(), "{wrote:?}");
+    assert!(
+        !eitri::fs::present(b, log_file(&q.exec_root, r, true)),
+        "the hub's copy holds a late log with no redaction"
+    );
+}
+
 /// RUNNER gives a pass for each row of NAMES, as rows of attempt R, at NOW.
 fn rows_from(q: &Queue, runner: &str, r: &JobRef, names: &[&str], now: u64) {
     for t in names {

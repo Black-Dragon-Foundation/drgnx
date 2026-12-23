@@ -106,8 +106,11 @@ check` (docs/develop/ci.md, "The real-path row"). The fleet's hub and runners ar
 share its boot id, by which `runner add` refuses the hub's own machine: the row's hub takes `DRGNX_TEST_HUB_BOOT_ID`
 (read by a test-hooks build only) and stands for another machine.
 
-`test` copies the `sleipnir` binary beside the test's `deps/` into the share and tells the rows where the share is
-(`DRGNX_FLEET_SHARE`); each row installs it into its own runner root as a bundle (`<root>/bin/<name>/sleipnir`).
+`test` copies the programs of the runner bundle that it finds beside the test's `deps/` into the share and tells the rows
+where the share is (`DRGNX_FLEET_SHARE`); `put FILE...` copies them from any other place. Each `ratatoskr` row installs the
+whole bundle into its own runner root (`<root>/bin/test/`): the list is `fleet_root::programs`
+(`crates/hub/ratatoskr/tests/support/fleet_root.rs`), and a row fails at once when the share lacks one of them, because a
+`serve` with a part of the bundle refuses the health check. The root is on the runner's storage volume where there is one.
 A runner's `/proc/pressure`, `/proc/meminfo`, disk and power supplies are the host's, so each row also writes
 `test-machine.json` into its root: a quiet machine with room (and, for a `workstation` runner, on mains power), whose
 figures the `test-hooks` build admits on (`sleipnir.md`, "The machine probe"). A busy or nearly full host never
@@ -133,7 +136,7 @@ runner's own log and attempt record, no key bytes on the runner, the job's proxy
 
 ```
 cargo test -p ratatoskr --features fleet,test-hooks --test fleet_drills --no-run   # in the dev container
-cargo build -p sleipnir --features sleipnir/test-hooks --bin sleipnir --bin drgnx-key
+cargo build -p sleipnir --features sleipnir/test-hooks --bins
 cargo build -p ferja --bin drgnx-px --target x86_64-unknown-linux-musl --target-dir target/fwd
 cp target/fwd/x86_64-unknown-linux-musl/debug/drgnx-px target/debug/drgnx-px-x86_64-linux-musl
 DRGNX_FLEET_TEST_BIN=<the binary> $HEAVY test/runners/drills.sh --container [--times N] [--timing] [FILTER]
@@ -208,8 +211,24 @@ guessed under `target/`), runs the job's own rows (`nested`: sleipnir's
 `nested_job`; `up` compiles nothing and only brings the fleet up and down, the quick check of the fleet itself), then brings the fleet up offline and runs the runner and harness rows (`host:BIN::FILTER`,
 `BIN::FILTER`, `sleipnir:BIN::FILTER` for a harness binary of sleipnir; the runner's root file system is copied to the job's `/tmp` first, because an overlay over the
 artifact's folder passes the kernel's stacking depth), and always takes it down. With no row named it runs its default list (the job's rows, the fake runner's
-own checks, the jump-host row of `fleet_link` and the five projects of `fleet_fixtures`). `fleet.sh up` takes the
-offline mode from three options:
+own checks and the jump-host row of `fleet_link`).
+
+Each test of a harness row runs alone, with 300 s, and the next one runs after a failure too. The end of the job's log has
+one line for each: `ok`, `FAILED`, `TIME LIMIT`, or `NOT RUN` with the reason. A row that ran no test fails the job. A row
+named more than once runs that many times. A test that failed is followed by what r1's sshd said meanwhile (each
+session's start and close). With a `fleet_drills` row in the list, every row runs with `MaxSessions 3`, else with 10. Some
+tests can't run in this stage, and it says so, never `ok`:
+
+| Test | Why not here |
+|---|---|
+| `fleet::fleet_fixtures::` | it builds images: it needs a hub with podman and a network |
+| `fleet_cloud` | it needs the mock cloud and a name server, and the offline fleet has none |
+| `fleet::fleet_runners::watchdog::a_spot_notice_…` | it needs the mock cloud, and the offline fleet has none |
+| the drills' `a_set_spreads_…` | a timing test: `drills.sh --timing`, on a quiet machine |
+
+The rows of `ratatoskr`: `fleet=fleet::fleet_sync::pool_rows::,fleet::fleet_runners::,fleet::fleet_keys::,fleet::fleet_real_path::,fleet_drills::`
+(with a row of `fleet_drills` the runners take 3 sessions on one connection, as `drills.sh` asks). `fleet.sh up` takes
+the offline mode from three options:
 
 ```
 fleet.sh up --runners N --base-tar FILE --runner-rootfs DIR --hub-rootfs DIR

@@ -1,0 +1,135 @@
+//! The end of a probe's sessions (the fleet, 2026-12-23: `runner add` on a host with `MaxSessions 3` failed with "no more
+//! sessions", for the `serve` of its probe still held one when the next step opened three): the probe returns only once
+//! its `serve` has ended, and a `serve` that does not end ends the add with nothing kept. test-pattern: [D] the rig's
+//! registry over its fake transport, whose `serve` ends when the test lets it go, and a clock that the test moves.
+
+use super::*;
+use crate::runners::registry::budgeted::ServeEnd;
+use crate::runners::registry::step::SERVE_END;
+
+/// R's next `serve` ends only when the test lets it go: what says that its input ended, and what lets it go.
+fn slow_end(
+    r: &Rig,
+) -> (
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    let (input_ended, asked) = tokio::sync::oneshot::channel();
+    let (let_go, gate) = tokio::sync::oneshot::channel();
+    *saman::lock(&r.serve_end) = Some(ServeEnd {
+        input_ended,
+        let_go: gate,
+    });
+    (asked, let_go)
+}
+
+// the next step of an add opens its sessions when the probe returns: a `serve` that has not ended still holds one
+#[test]
+fn a_probe_returns_only_once_its_serve_has_ended() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b).await;
+            let (mut asked, let_go) = slow_end(&r);
+            let mut probe = std::pin::pin!(r.reg.probe_serve(&r.rec));
+            // the probe first at each turn: one that returns without the end is seen before the end's word
+            let early = tokio::select! {
+                biased;
+                p = &mut probe => Some(p.is_ok()),
+                _ = &mut asked => None,
+            };
+            assert_eq!(early, None, "the probe returned while its serve still ran");
+            // asked to end, and not ended: the probe still waits
+            let early = tokio::select! {
+                biased;
+                p = &mut probe => Some(p.is_ok()),
+                () = tokio::task::yield_now() => None,
+            };
+            assert_eq!(early, None, "the probe returned while its serve still ran");
+            let_go.send(()).unwrap();
+            probe.await.unwrap();
+        })
+    })
+    .unwrap();
+}
+
+// the input of a remote command is a pipe that only a drop closes: a probe that shuts it down and keeps it waits for an
+// end that never comes, on every host over ssh (the fleet, 2026-12-23)
+#[test]
+fn a_probe_ends_the_input_of_its_sessions_as_a_pipe_ends() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b).await;
+            let mut probe = std::pin::pin!(r.reg.probe_serve(&r.rec));
+            // every task of the probe and of its played `serve` runs on this runtime: turns bound it, no clock
+            for _ in 0..10_000 {
+                let ended = tokio::select! {
+                    biased;
+                    p = &mut probe => Some(p.is_ok()),
+                    () = tokio::task::yield_now() => None,
+                };
+                if let Some(ok) = ended {
+                    assert!(ok, "the probe failed");
+                    return;
+                }
+            }
+            panic!("the probe's commands never got the end of their input");
+        })
+    })
+    .unwrap();
+}
+
+// a `serve` that does not end: the add ends at the bound and says what did not end; no record is kept, and the next add
+// of the same name works
+#[test]
+fn an_add_whose_probe_does_not_end_keeps_nothing_and_the_next_one_works() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig_with(b, Some(b"sleipnir"), None).await;
+            let clock = stund::Manual::default();
+            let _on = clock.on_this_thread();
+            let params = || -> AddParams {
+                serde_json::from_value(serde_json::json!({
+                    "host": "h2", "name": "r2", "trust": "mine"
+                }))
+                .unwrap()
+            };
+            let names = || async {
+                let all = r.store.list().await.unwrap();
+                all.into_iter().map(|x| x.name).collect::<Vec<_>>()
+            };
+            let (mut asked, _never) = slow_end(&r);
+            let mut add = std::pin::pin!(r.reg.add(params()));
+            tokio::select! {
+                biased;
+                a = &mut add => panic!("the add ended before its probe: {:?}", a.err()),
+                _ = &mut asked => {}
+                // real time, only for a failure: the add reads the bundle and asks the queue on threads of their own
+                () = stund::real::sleep(std::time::Duration::from_secs(20)) => {
+                    panic!("the probe's serve never got the end of its input")
+                }
+            }
+            // the turn runs in a task of its own: it is at its wait once a timer of the bound's length waits
+            for _ in 0..10_000 {
+                if clock.sleepers() > 0 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            clock.advance(SERVE_END);
+            match add.await {
+                Ok(_) => panic!("the add went on while the serve of its probe still ran"),
+                Err(e) => {
+                    let e = e.to_string();
+                    assert!(
+                        e.starts_with("r2: ") && e.contains("did not end within 10 s"),
+                        "{e}"
+                    );
+                }
+            }
+            assert_eq!(names().await, ["r1"], "nothing of r2 is kept");
+            r.reg.add(params()).await.unwrap();
+            assert_eq!(names().await, ["r1", "r2"]);
+        })
+    })
+    .unwrap();
+}

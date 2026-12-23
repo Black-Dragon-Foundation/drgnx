@@ -12,9 +12,14 @@
 #   BIN[::FILTER]         a fleet binary of ratatoskr (fleet, fleet_link, …) in the fleet's harness
 #   sleipnir:BIN[::FILTER]  one of sleipnir (fleet_serve) there
 # No row named: every row of DEFAULT. The fleet comes up once, offline (`fleet.sh up --base-tar --runner-rootfs
-# --hub-rootfs /`: nothing is pulled or built), after the `nested` rows, and always goes down. Exit 0 only when every
-# part passed.
+# --hub-rootfs /`: nothing is pulled or built), after the `nested` rows, and always goes down. Each test of a harness row
+# runs alone with a time limit, the rows go on after one that failed, and the last lines say of each what became of it:
+# ok, FAILED, TIME LIMIT or NOT RUN with the reason. Exit 0 only when no row failed and each row named ran a test.
 set -euo pipefail
+# the time of one test, its fleet's waits included: a wait of a row fails it in at most 150 s
+ROW_LIMIT=300
+# no test starts later than this, so the job has the time to say what the others did (its time box is an hour)
+LAST_START=3000
 DEFAULT=(
   nested
   # the fake runner's own checks; the first maps many ids as `runner` (rootless podman, no_new_privs on)
@@ -28,14 +33,26 @@ DEFAULT=(
   "sleipnir:fleet_serve::serve::a_restart_unmounts_the_layers_of_a_job_whose_executor_died"
   # a nested-containers job tries to write each read-only folder it has, and none changes
   "host:runner_host::fleet_a_nested_job_writes_no_read_only_folder"
-  # R-G 12: the jump-host row; T37: five projects end to end
+  # R-G 12: the jump-host row
   "fleet_link::a_runner_behind_a_jump_host"
-  "fleet::fleet_fixtures::"
 )
+# why a test (BIN::NAME, or the BIN of a row) does not run in this stage: no word when it runs. Such a test is never "ok"
+cannot_run() {
+  case $1 in
+    fleet::fleet_fixtures::*) echo "it builds images: it needs a hub with podman and a network" ;;
+    fleet_cloud | fleet_cloud::*) echo "it needs the mock cloud and a name server: the offline fleet has none" ;;
+    fleet::fleet_runners::watchdog::a_spot_notice_*) echo "it needs the mock cloud: the offline fleet has none" ;;
+    fleet_drills::*::a_set_spreads_*) echo "a timing test: it needs a quiet machine (drills.sh --timing)" ;;
+  esac
+}
 base=${1:?usage: fleet-stage.sh FLEET_BASE_DIR FLEET_RUNNER_ROOTFS [ROW...]}
 rootfs=${2:?usage: fleet-stage.sh FLEET_BASE_DIR FLEET_RUNNER_ROOTFS [ROW...]}
 shift 2
-[ $# -gt 0 ] || set -- "${DEFAULT[@]}"
+lines=()
+if [ $# = 0 ]; then
+  set -- "${DEFAULT[@]}"
+  for r in fleet::fleet_fixtures:: fleet_cloud; do lines+=("NOT RUN  $r ($(cannot_run "$r"))"); done
+fi
 [ -f "$base/base.tar" ] || { echo "fleet-stage: no base.tar in $base (the fleet-base artifact)" >&2; exit 2; }
 [ -x "$rootfs/sbin/init" ] || { echo "fleet-stage: no /sbin/init in $rootfs (the fleet-runner-image artifact)" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "fleet-stage: the job is not root of its namespace: the runner gave no nested-containers" >&2; exit 2; }
@@ -100,15 +117,56 @@ for b in $(printf '%s\n' $fleets | sort -u); do
   no_run -p ratatoskr --features fleet,test-hooks --test "$b"
 done
 if [ $need_fleet = 1 ]; then
-  # every program of the runner's bundle but the relay sidecar: a `serve` that lacks one refuses the health check
+  # every program of the runner's bundle: a `serve` that lacks one refuses the health check. The relay sidecar runs in a
+  # job's container, whatever its libc: a static one, under the name that the hub gives it
   cargo build --locked -j "$jobs" -p sleipnir --features test-hooks \
     --bin sleipnir --bin drgnx-key --bin drgnx-njosn --bin drgnx-view
+  musl=$(uname -m)-unknown-linux-musl
+  cargo build --locked -j "$jobs" -p ferja --bin drgnx-px --target "$musl"
+  cp "$target/$musl/debug/drgnx-px" "$target/debug/drgnx-px-$(uname -m)-linux-musl"
   cargo build --locked -j "$jobs" -p ratatoskr --features test-hooks --bin ratatoskr
 fi
 
 rc=0
-fails=""
-fail() { rc=1; fails="$fails $1"; echo "== $1 FAILED"; }
+ok() { lines+=("ok       $1"); }
+fail() { rc=1; lines+=("${2:-FAILED}   $1"); echo "== $1 ${2:-FAILED}"; }
+# what a test that failed may have left on every runner: linger off (the drills' linger row turns it off by the share)
+linger_on() {
+  rm -f "$DRGNX_FLEET_DIR/$DRGNX_FLEET_RUN/share/disable-linger"
+  for i in 1 2; do podman exec "$DRGNX_FLEET_PREFIX-$DRGNX_FLEET_RUN-r$i" loginctl enable-linger runner || true; done
+}
+# the runner that the single-runner rows use, as its sshd saw it since second $1 of the epoch: logins, sessions, ends
+sshd_words() {
+  echo "== r1's sshd"
+  podman exec "$DRGNX_FLEET_PREFIX-$DRGNX_FLEET_RUN-r1" journalctl -b --no-pager -o short-precise --since "@$1" \
+    -t sshd -t sshd-session 2>&1 | tail -120 || true
+}
+# each test of harness binary $1 (its file $2) that FILTER $3 names, alone and in its own time; ROW $4 is the word that
+# named them
+harness_row() {
+  local bin=$1 exe=$2 filt=$3 row=$4 tests t why began at code ran=0
+  if ! tests=$(DRGNX_FLEET_TEST_BIN=$exe $F test --list ${filt:+"$filt"} | sed -n 's/: test$//p'); then
+    fail "$row"; return
+  fi
+  for t in $tests; do
+    why=$(cannot_run "$bin::$t")
+    [ -z "$why" ] || { lines+=("NOT RUN  $bin::$t ($why)"); continue; }
+    ran=1
+    if [ "$SECONDS" -gt "$LAST_START" ]; then
+      rc=1; lines+=("NOT RUN  $bin::$t (the job's time is used)"); continue
+    fi
+    echo "== $bin::$t"
+    began=$SECONDS code=0 at=$(date +%s)
+    DRGNX_FLEET_ROW_LIMIT=$ROW_LIMIT DRGNX_FLEET_TEST_BIN=$exe $F test --test-threads=1 --exact "$t" || code=$?
+    [ "$code" = 0 ] || sshd_words "$at"
+    case $code in
+      0) ok "$bin::$t ($((SECONDS - began)) s)" ;;
+      124 | 137) fail "$bin::$t ($ROW_LIMIT s)" "TIME LIMIT"; linger_on ;;
+      *) fail "$bin::$t ($((SECONDS - began)) s)"; linger_on ;;
+    esac
+  done
+  [ "$ran" = 1 ] || fail "$row (no test of it ran)"
+}
 # a row whose binary cargo did not name fails with that reason, never as an empty command
 run_built() {
   local exe; exe=$(built "$1"); shift
@@ -117,7 +175,7 @@ run_built() {
 }
 if [ $need_nested = 1 ]; then
   echo "== nested"
-  run_built nested_job --test-threads=1 nested:: || fail nested
+  if run_built nested_job --test-threads=1 nested::; then ok nested; else fail nested; fi
 fi
 if [ $need_fleet = 1 ] || [ $need_up = 1 ]; then
   export DRGNX_FLEET_DIR=/tmp/fleet DRGNX_FLEET_RUN=stage DRGNX_FLEET_PREFIX=stage-fleet
@@ -132,12 +190,15 @@ if [ $need_fleet = 1 ] || [ $need_up = 1 ]; then
   # (r-fleet1, 2026-12-21: "mount overlay ... lowerdir=/art/fleet-runner-image ... invalid argument"; the artifact's
   # folder is a view of the runner's own, so one more overlay passes the kernel's stacking depth)
   mkdir -p /tmp/fleet-rootfs && cp -a --reflink=auto "$rootfs/." /tmp/fleet-rootfs/
-  if ! $F up --runners 2 --base-tar "$base/base.tar" --runner-rootfs /tmp/fleet-rootfs --hub-rootfs /; then
+  # the drills hold the link to 3 sessions on one connection (drills.sh)
+  sessions=(); case " $*" in *" fleet_drills"*) sessions=(--max-sessions 3) ;; esac
+  if ! $F up --runners 2 ${sessions[@]+"${sessions[@]}"} --base-tar "$base/base.tar" --runner-rootfs /tmp/fleet-rootfs --hub-rootfs /; then
     fail "fleet-up"
   else
+    ok "fleet-up"
     # the binaries that the rows start, into the runners' share: fleet.sh finds them beside a test binary, and only an old
     # layout of cargo's build folder has them there
-    for b in sleipnir drgnx-key drgnx-njosn drgnx-view; do
+    for b in sleipnir drgnx-key drgnx-njosn drgnx-view "drgnx-px-$(uname -m)-linux-musl"; do
       [ ! -x "$target/debug/$b" ] || $F put "$target/debug/$b"
     done
     for r in "$@"; do
@@ -148,16 +209,17 @@ if [ $need_fleet = 1 ] || [ $need_up = 1 ]; then
           echo "== $r"
           exe=$(built "$b")
           if [ -z "$exe" ]; then echo "fleet-stage: cargo named no test binary $b" >&2; fail "$r"; continue; fi
-          $F host "$exe" ${filt:+"$filt"} || fail "$r" ;;
+          if $F host "$exe" ${filt:+"$filt"}; then ok "$r"; else fail "$r"; fi ;;
         *)
           b=${r#sleipnir:}; filt=""; case $b in *::*) filt=${b#*::}; b=${b%%::*} ;; esac
-          echo "== $r"
           exe=$(built "$b")
           if [ -z "$exe" ]; then echo "fleet-stage: cargo named no test binary $b" >&2; fail "$r"; continue; fi
-          DRGNX_FLEET_TEST_BIN=$exe $F test --test-threads=1 ${filt:+"$filt"} || fail "$r" ;;
+          harness_row "$b" "$exe" "$filt" "$r" ;;
       esac
     done
   fi
 fi
-echo "fleet-stage: rc=$rc${fails:+ failed:$fails}"
+echo "== fleet-stage: the rows"
+printf '%s\n' "${lines[@]}"
+echo "fleet-stage: rc=$rc"
 exit $rc

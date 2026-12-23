@@ -7,6 +7,7 @@
 #   fleet.sh exec I -- CMD...        as `runner` in runner I (1-based)
 #   fleet.sh check I                 runner I's podman has the controllers the caps need (`up` checks every runner)
 #   fleet.sh test FILTER             the test binary $DRGNX_FLEET_TEST_BIN in the harness, with --ignored FILTER
+#                                    (DRGNX_FLEET_ROW_LIMIT: its time limit in seconds; its end is exit 124)
 #   fleet.sh host BIN [FILTER...]    a runner-host test binary in every runner, with --ignored
 #   fleet.sh down                    removes this run's containers, network and state
 #   fleet.sh status                  prints this run's containers
@@ -110,6 +111,8 @@ up() {
   podman network exists "$NET" || podman network create ${netopt[@]+"${netopt[@]}"} "$NET" >/dev/null
   {
     printf 'MaxSessions %s\n' "${max_sessions:-10}"
+    # each session's start and close is a line of the journal, which the stage prints for a row that failed
+    printf 'LogLevel VERBOSE\n'
     for o in ${opts[@]+"${opts[@]}"}; do printf '%s\n' "$o"; done
   } > "$STATE/50-fleet.conf"
   # the image's base-load unit runs as `runner` outside a PAM session, so no_new_privs (a job's fleet) leaves its podman
@@ -273,7 +276,10 @@ case "${1:-}" in
           [ ! -x "$(dirname "$bin")/../$b" ] || cp "$(dirname "$bin")/../$b" "$STATE/share/$b"
         done
         cenv=(); [ ! -f "$STATE/cloud.env" ] || cenv=(-e "$(cat "$STATE/cloud.env")")
-        podman exec -e HOME="$STATE/home" -e DRGNX_FLEET_SHARE="$STATE/share" ${cenv[@]+"${cenv[@]}"} "$(name hub)" "$bin" --ignored "$@" ;;
+        # the limit is in the container: the end of `podman exec` here does not end the test there. 124: the time was up
+        limit=(); [ -z "${DRGNX_FLEET_ROW_LIMIT:-}" ] || limit=(timeout -k 10 "$DRGNX_FLEET_ROW_LIMIT")
+        podman exec -e HOME="$STATE/home" -e DRGNX_FLEET_SHARE="$STATE/share" ${cenv[@]+"${cenv[@]}"} "$(name hub)" \
+          ${limit[@]+"${limit[@]}"} "$bin" --ignored "$@" ;;
   put) shift; for f in "$@"; do cp "$f" "$STATE/share/"; done ;;   # files appear in every runner at /fleet/share
   check-linger)   # log in over ssh, start a unit, log out, log in again: the unit is still active
         h=$(name hub)

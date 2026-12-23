@@ -308,10 +308,15 @@ impl World {
             return false;
         }
         let (dir, key) = running.swap_remove(nth % running.len());
+        // a canary's id ends with a part of its nonce, which is random as every nonce is: the trace leaves it out
+        let id = if crate::runners::queue::is_canary(&key.0) {
+            "canary"
+        } else {
+            &key.0
+        };
         self.trace.push(format!(
-            "{} unit {}.{} {}",
+            "{} unit {id}.{} {}",
             r.name,
-            key.0,
             key.1,
             match result {
                 Some(true) => "passes",
