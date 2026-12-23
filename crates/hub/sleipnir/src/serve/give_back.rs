@@ -4,7 +4,7 @@
 //! `admit`. The refusal names the folder, and a look of the settle says `outputs-free` for it when a job can use it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use forseti::WaitReason;
 use forseti::attempt::{Event, Release};
@@ -154,35 +154,34 @@ impl<W: std::io::Write + 'static> Serve<W> {
         Next::Go
     }
 
-    /// The one waiter of output folder ID, whose `hold` an ended job's `job-exec` still has: the kernel gives the lock when
-    /// that process ends, and the event starts a look, which says the folder free or removes an ended scratch. No timer and
-    /// no poll. The thread lets the lock go before it sends. It needs no stop: it ends with this process, as the waiter of
-    /// an item does, and a runner start does the cleanup again (`guard::restart`). A `serve` driven by hand has no loop, so
-    /// no waiter.
-    pub(super) fn wait_output(&mut self, id: String) {
+    /// The one waiter of LOCK, a lock file of an output folder (its `hold`) that an ended job's `job-exec` still has: the
+    /// kernel gives the lock when that process ends, and the event starts a look, which walks the folder, says it free or
+    /// removes an ended scratch. No timer and no poll. The thread lets the lock go before it sends. It needs no stop: it ends
+    /// with this process, as the waiter of an item does, and a runner start does the cleanup again (`guard::restart`). A
+    /// `serve` driven by hand has no loop, so no waiter.
+    pub(super) fn wait_output(&mut self, lock: PathBuf) {
         let Some(events) = self.events.clone() else {
             return;
         };
-        if !self.output_waits.insert(id.clone()) {
+        if !self.output_waits.insert(lock.clone()) {
             return;
         }
-        let hold = crate::sync::outputs::hold_of(&self.cfg.root, &id);
-        let waited = id.clone();
+        let waited = lock.clone();
         let started = saman::spawn_thread("output-wait", move |b| {
-            if let Err(e) = eitri::claim::wait_free(b, &hold) {
-                tracing::warn!(folder = %waited, error = %e, "the wait for an output folder's lock failed; a look reads it");
+            if let Err(e) = eitri::claim::wait_free(b, &waited) {
+                tracing::warn!(lock = %waited.display(), error = %e, "the wait for an output folder's lock failed; a look reads it");
             }
             drop(events.send(super::Event::OutputLet(waited)));
         });
         if let Err(e) = started {
-            self.output_waits.remove(&id);
-            annall::eline!("sleipnir serve: the waiter of {id}: {e}");
+            annall::eline!("sleipnir serve: the waiter of {}: {e}", lock.display());
+            self.output_waits.remove(&lock);
         }
     }
 
-    /// The waiter of output folder ID ended ([`Serve::wait_output`]): a look is owed.
-    pub(super) fn output_let(&mut self, id: &str) {
-        self.output_waits.remove(id);
+    /// The waiter of LOCK ended ([`Serve::wait_output`]): a look is owed.
+    pub(super) fn output_let(&mut self, lock: &Path) {
+        self.output_waits.remove(lock);
         self.settle_due = true;
     }
 

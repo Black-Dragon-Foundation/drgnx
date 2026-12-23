@@ -513,8 +513,8 @@ enum Event {
     Pressure,
     /// The platform's source of presence says the machine's sessions ([`Serve::presence_event`]).
     Presence(presence::Seen),
-    /// The kernel gave the lock of this output folder: the process of an ended job let it go ([`Serve::output_let`]).
-    OutputLet(String),
+    /// The kernel gave this lock file of an output folder: the process of an ended job let it go ([`Serve::output_let`]).
+    OutputLet(PathBuf),
 }
 
 impl Event {
@@ -665,8 +665,8 @@ pub struct Serve<W: Write + 'static> {
     presence: presence::Presence,
     /// The items a copy was told busy on and whose one waiter thread has not sent `item-free` yet ([`copies`]).
     item_waits: BTreeSet<String>,
-    /// The output folders that have a waiter ([`Serve::wait_output`]): one each at most.
-    output_waits: BTreeSet<String>,
+    /// The lock files of output folders that have a waiter ([`Serve::wait_output`]): one each at most.
+    output_waits: BTreeSet<PathBuf>,
     /// How many attempts this `serve` told the hub `finished` ([`Serve::give_back`] reads whether one ended since a choice).
     ends: u64,
     /// A removal of the finished folders was asked while one ran: its end starts the next ([`Serve::remove_gone`]).

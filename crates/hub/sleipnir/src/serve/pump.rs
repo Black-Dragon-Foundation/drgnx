@@ -975,8 +975,8 @@ impl<W: Write + 'static> Serve<W> {
             }
         };
         let free = std::mem::take(&mut look.free);
-        for id in std::mem::take(&mut look.held) {
-            self.wait_output(id);
+        for lock in std::mem::take(&mut look.held) {
+            self.wait_output(lock);
         }
         for (phase, id, secs) in &look.walks {
             annall::eline!("sleipnir serve: {phase}: {id} took {secs:.1} s");
@@ -1030,7 +1030,7 @@ impl<W: Write + 'static> Serve<W> {
                         let ended: Vec<String> =
                             held.into_iter().filter(|id| !leased(id)).collect();
                         for id in ended {
-                            s.wait_output(id);
+                            s.wait_output(crate::sync::outputs::hold_of(&s.cfg.root, &id));
                         }
                     }
                     Err(e) => {

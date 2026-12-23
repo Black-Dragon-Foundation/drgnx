@@ -1329,11 +1329,12 @@ attempt ends.
   (`guard::set_aside`), whose files the guard's class removes after the look (`guard::empty_aside`; a runner start does it
   too). Then the runner sends `refuse`, after its `admit`, and owes one look of the settle. A look reads each folder
   that a refusal named, after its walks, and says `outputs-free` with the names of those that a job can use now or that are
-  gone: one time each, and also for a folder that came free before the refusal went. A folder that is free on record but still held by its last job's `job-exec` has a waiter
-  on its `hold` (`Serve::wait_output`), and the end of that process owes the look. A refusal with `OutputBusy` names no
+  gone: one time each, and also for a folder that came free before the refusal went. A folder that is free on record, or
+  owes its walk, but is still held by its last job's `job-exec` has one waiter on that lock file (`Serve::wait_output`), and
+  the end of that process owes the look. A refusal with `OutputBusy` names no
   folder and ends at the next end of an attempt here; when one ended since the start call went (`Serve::ends`), or none is
-  left, that end may be past, and the runner says `outputs-free` with no name after the refusal. The wait ends on that event, with no timer. The hub's hold is the queue's, so a stop
-  ends the waiting job at once, another runner may take it, and a restart of `serve` loses no wait. A given-back attempt
+  left, that end may be past, and the runner says `outputs-free` with no name after the refusal. The wait ends on that
+  event, with no timer. The hub's hold is the queue's, so a stop ends the waiting job at once, another runner may take it, and a restart of `serve` loses no wait. A given-back attempt
   whose folder stayed (a file error) loses it at the job's next offer (`Ctx::given_back_gone`). Tests:
   `serve::platform_tests::give_back`, `a_job_waits_for_its_shares_folder_that_settles_and_the_settles_end_says_so`.
 - **The order of use** is the register's: each release gives the item the register's next use number (`used_seq`, one

@@ -579,10 +579,11 @@ impl Ctx {
                 for id in named {
                     match pool.comes_soon(b, &id) {
                         outputs::Soon::Not => free.push(id),
-                        outputs::Soon::Held => held.push(id),
+                        outputs::Soon::Held => held.push(outputs::hold_of(&self.cfg.root, &id)),
                         outputs::Soon::Change => {}
                     }
                 }
+                held.extend(pool.take_left().held);
                 super::merges::Look {
                     walks,
                     free,
