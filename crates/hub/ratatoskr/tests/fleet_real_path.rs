@@ -336,10 +336,11 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
 /// The time for the runner's last job (its health check) to end before a `remove`, in seconds.
 const LAST_JOB_S: u64 = 120;
 
-/// [C] A link's close on a real sshd that takes no more sessions than one link has (`MaxSessions 3`): `runner check`,
-/// `runner bench` (which closes the link, runs its own command on the sessions and links again) and `runner remove`
-/// (which closes it for good) each succeed the first time, the folder has one `serve` at a time, and no close reached its
-/// bound. A close that returned before the sessions ended gets "no more sessions" from this sshd.
+/// [C] A link's close on a real sshd that takes no more sessions than one link has (`MaxSessions 3`): `runner bench`
+/// (which closes the link, runs its own command on the sessions and links again) and `runner remove` (which closes it for
+/// good, once the runner has no job) each find the sessions free, the folder has one `serve` at a time, and no close reached its bound. A close
+/// that returned before the sessions ended gets "no more sessions" from this sshd. `runner check` closes no live link, so
+/// it is not here.
 #[test]
 #[ignore = "fleet"]
 fn a_step_after_a_closed_link_finds_the_sessions_free() {
@@ -361,10 +362,8 @@ fn a_step_after_a_closed_link_finds_the_sessions_free() {
         };
         let first = serves(b);
         assert_eq!(first.len(), 1, "one serve after the add: {first:?}");
-        for step in ["check", "bench"] {
-            let (rc, text) = cli(b, &on.root, &on.bin, top, &["runner", step, "rone"]);
-            assert_eq!(rc, 0, "runner {step}: {text}\n{}", hub_log(b, &on.root));
-        }
+        let (rc, text) = cli(b, &on.root, &on.bin, top, &["runner", "bench", "rone"]);
+        assert_eq!(rc, 0, "runner bench: {text}\n{}", hub_log(b, &on.root));
         let second = serves(b);
         assert_eq!(second.len(), 1, "one serve after the bench: {second:?}");
         assert_ne!(
@@ -372,7 +371,7 @@ fn a_step_after_a_closed_link_finds_the_sessions_free() {
             "the bench closed the link and made a new one"
         );
 
-        // the health check that `check` made due is a job there, and a runner with a job is not removed
+        // the health check that the new link makes due is a job there, and a runner with a job is not removed
         skuld::wait_until("the runner removed", LAST_JOB_S, || {
             let (rc, text) = cli(
                 b,
