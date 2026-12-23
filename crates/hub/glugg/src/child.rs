@@ -37,7 +37,7 @@ pub fn has_children(b: &saman::Blocking, pid: u32) -> bool {
 
 /// Whether PID has a child process.
 #[cfg(target_os = "macos")]
-pub fn has_children(pid: u32) -> bool {
+pub fn has_children(_b: &saman::Blocking, pid: u32) -> bool {
     let mut pids = [0 as libc::pid_t; 16];
     // SAFETY: the buffer and its size in bytes.
     let n = unsafe {
@@ -52,6 +52,6 @@ pub fn has_children(pid: u32) -> bool {
 
 /// Whether PID has a child process (unknown here: no).
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn has_children(_pid: u32) -> bool {
+pub fn has_children(_b: &saman::Blocking, _pid: u32) -> bool {
     false
 }

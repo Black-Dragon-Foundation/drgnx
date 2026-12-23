@@ -120,8 +120,8 @@ filter builds with its own default features, so name a package whose test hooks 
 
 ## The macOS type-check
 
-The stage `clippy-macos` runs clippy for `aarch64-apple-darwin` and `x86_64-apple-darwin` over `sleipnir` and
-`leidangr`, with every feature (`xtask/apple-clippy.sh`). Nothing is linked and nothing runs, so it says that the macOS
+The stage `clippy-macos` runs clippy for `aarch64-apple-darwin` and `x86_64-apple-darwin` over `sleipnir`,
+`leidangr` and `ratatoskr` (and what they depend on), with every feature (`xtask/apple-clippy.sh`). Nothing is linked and nothing runs, so it says that the macOS
 code still type-checks, and no more. Some build scripts compile C for the target (ring), and there is no Apple
 toolchain on Linux: zig's C compiler does it, against the macOS headers that zig carries. The CI image holds both
 standard libraries (`test/container/mise.toml`). It is a stage of the gate. Run it alone with

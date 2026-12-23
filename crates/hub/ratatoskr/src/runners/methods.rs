@@ -166,6 +166,8 @@ mod on {
         }
         #[cfg(target_os = "macos")]
         {
+            // a sysctl, not a file: the token is for the Linux read
+            _ = b;
             let mut buf = [0u8; 64];
             let mut len = buf.len();
             // SAFETY: a NUL-terminated name, a buffer of LEN bytes and its length; no new value
