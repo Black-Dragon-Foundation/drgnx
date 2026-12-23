@@ -430,6 +430,11 @@ pub trait Transport: Send + Sync {
             })
         })
     }
+    /// Why the last `open` of R counted its link as lost ([`LinkError::Lost`]), in ssh's words: for a person's message
+    /// only, nothing decides by it. None: the last `open` had no such end, or the transport has no words.
+    fn lost_because(&self, _r: &str) -> Option<String> {
+        None
+    }
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
@@ -473,6 +478,73 @@ mod openssh_impl {
     struct Slot {
         turns: saman::ordered::Ordered,
         link: std::sync::Mutex<Option<Link>>,
+        said: Said,
+    }
+
+    /// What ssh said when runner NAME's link counted as lost: each one is a line of the hub's log (`info`: a machine that
+    /// is off says it at each redial), and the last one of an `open` is kept for a person's message
+    /// ([`Transport::lost_because`]).
+    #[derive(Clone)]
+    pub(super) struct Said {
+        name: String,
+        last: Arc<std::sync::Mutex<Option<String>>>,
+    }
+
+    impl Said {
+        pub(super) fn new(name: &str) -> Said {
+            Said {
+                name: name.into(),
+                last: Arc::default(),
+            }
+        }
+
+        pub(super) fn words(&self) -> Option<String> {
+            saman::lock(&self.last).clone()
+        }
+
+        /// The link is lost: KIND of error, in WORDS.
+        fn lost(&self, kind: &str, words: &str) -> LinkError {
+            tracing::info!(kind, "runners: {}: ssh lost the link: {words}", self.name);
+            *saman::lock(&self.last) = Some(words.to_string());
+            LinkError::Lost
+        }
+
+        /// E, which ssh's output STDERR was classified as: a lost link is told with the one line of STDERR that says it
+        /// (another line may name a key's file).
+        fn of_output(&self, stderr: &str, e: LinkError) -> LinkError {
+            if e != LinkError::Lost {
+                return e;
+            }
+            let line = stderr
+                .lines()
+                .find(|l| LOST.iter().any(|p| l.contains(p)))
+                .unwrap_or_default();
+            self.lost("Connect", line.trim())
+        }
+
+        /// The `openssh` crate's error as a link error: a failed connect is classified from ssh's output; a broken mux
+        /// connection is a lost link.
+        pub(super) fn from_ssh(&self, e: openssh::Error) -> LinkError {
+            let kind = match &e {
+                openssh::Error::Connect(io) => {
+                    let text = io.to_string();
+                    return self.of_output(&text, link_error_named(&text));
+                }
+                openssh::Error::Disconnected => "Disconnected",
+                openssh::Error::RemoteProcessTerminated => "RemoteProcessTerminated",
+                openssh::Error::SshMux(_) => "SshMux",
+                openssh::Error::ChildIo(_) => "ChildIo",
+                e => return LinkError::Refused(e.to_string()),
+            };
+            // the crate's own words name no cause: that is in the errors under it
+            let mut words = e.to_string();
+            let mut under = std::error::Error::source(&e);
+            while let Some(e) = under {
+                words = format!("{words}: {e}");
+                under = e.source();
+            }
+            self.lost(kind, &words)
+        }
     }
 
     impl Slot {
@@ -505,6 +577,7 @@ mod openssh_impl {
     /// One runner's state: its config, its master, its session budget and, while its sessions are open, what the
     /// control channel has heard.
     struct Link {
+        said: Said,
         cfg: RunnerCfg,
         master: Option<Master>,
         budget: Arc<Semaphore>,
@@ -606,7 +679,7 @@ mod openssh_impl {
                     (l, handle)
                 })
                 .await?;
-            handle.check().await.map_err(from_ssh)
+            handle.check().await.map_err(|e| link.said.from_ssh(e))
         }
 
         fn link(&self, name: &str) -> Option<Arc<Slot>> {
@@ -625,9 +698,12 @@ mod openssh_impl {
                     let turns = saman::ordered::Ordered::new("runners-link");
                     // the owner of the link's changes starts with the link, before its first change
                     turns.start(owners);
+                    let said = Said::new(&r.name);
                     Arc::new(Slot {
                         turns,
+                        said: said.clone(),
                         link: std::sync::Mutex::new(Some(Link {
+                            said,
                             cfg: r.clone(),
                             master: None,
                             budget: Arc::new(Semaphore::new(SESSIONS as usize)),
@@ -659,7 +735,7 @@ mod openssh_impl {
             Some(m) => m,
             None => {
                 let config = ssh_config::path(runtime_dir, &l.cfg.name);
-                Master::new(dial(&config, &dir, &l.cfg.host).await?)
+                Master::new(dial(&config, &dir, &l.cfg.host, &l.said).await?)
             }
         };
         let handle = m.handle.clone();
@@ -755,9 +831,14 @@ mod openssh_impl {
     }
 
     /// A new master for HOST under CONFIG with its socket in DIR ([`await_dial`]).
-    async fn dial(config: &Path, dir: &Path, host: &str) -> Result<Session, LinkError> {
+    async fn dial(
+        config: &Path,
+        dir: &Path,
+        host: &str,
+        said: &Said,
+    ) -> Result<Session, LinkError> {
         let b = builder(config, dir);
-        await_dial(b.connect_mux(host), dir, DIAL_BOUND).await
+        await_dial(b.connect_mux(host), dir, DIAL_BOUND, said).await
     }
 
     /// CONNECT, the dial of a master in DIR, to its end. An ssh that prints a login (Tailscale's additional check, a
@@ -770,6 +851,7 @@ mod openssh_impl {
         connect: impl std::future::Future<Output = Result<T, openssh::Error>>,
         dir: &Path,
         bound: Duration,
+        said: &Said,
     ) -> Result<T, LinkError> {
         let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel::<()>();
         let watch = eitri::watch::watch_with(
@@ -812,7 +894,7 @@ mod openssh_impl {
         };
         let raced = async {
             tokio::select! {
-                r = connect => r.map_err(from_ssh),
+                r = connect => r.map_err(|e| said.from_ssh(e)),
                 e = login => Err(e),
             }
         };
@@ -820,14 +902,17 @@ mod openssh_impl {
         // no event
         let out = match clock::timeout(bound, raced).await {
             Ok(r) => r,
-            Err(_) => Err(read().await.unwrap_or(LinkError::Lost)),
+            Err(_) => Err(match read().await {
+                Some(login) => login,
+                None => said.lost("Deadline", "the dial did not end in time"),
+            }),
         };
         drop(watch);
         out
     }
 
     /// `true` on HANDLE's master within [`ROUND_TRIP_DEADLINE`]: a real trip to the runner and back.
-    async fn noop(handle: &Arc<Session>) -> Result<Duration, LinkError> {
+    async fn noop(handle: &Arc<Session>, said: &Said) -> Result<Duration, LinkError> {
         let start = clock::real_now();
         let mut cmd = Session::to_command(handle.clone(), "true");
         cmd.stdin(Stdio::null())
@@ -835,13 +920,13 @@ mod openssh_impl {
             .stderr(Stdio::piped());
         let out = clock::timeout(ROUND_TRIP_DEADLINE, cmd.output())
             .await
-            .map_err(|_| LinkError::Lost)?
-            .map_err(from_ssh)?;
+            .map_err(|_| said.lost("Deadline", "`true` had no answer in time"))?
+            .map_err(|e| said.from_ssh(e))?;
         if out.status.success() {
             return Ok(start.elapsed());
         }
         let stderr = String::from_utf8_lossy(&out.stderr);
-        Err(match link_error_named(&stderr) {
+        Err(match said.of_output(&stderr, link_error_named(&stderr)) {
             // a failed `true` that ssh says nothing about is the runner's shell refusing us
             LinkError::Refused(s) if s.is_empty() => {
                 LinkError::Refused(format!("`true` exited with {}", out.status))
@@ -856,13 +941,14 @@ mod openssh_impl {
         argv: &[String],
         heard: Option<Arc<Heard>>,
         permit: OwnedSemaphorePermit,
+        said: &Said,
     ) -> Result<Channel, LinkError> {
         let mut cmd = Session::to_command(handle.clone(), argv[0].as_str());
         cmd.args(&argv[1..])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = cmd.spawn().await.map_err(from_ssh)?;
+        let mut child = cmd.spawn().await.map_err(|e| said.from_ssh(e))?;
         let lost = || LinkError::Refused("a session came without its pipes".into());
         let tx = child.stdin().take().ok_or_else(lost)?;
         let rx = child.stdout().take().ok_or_else(lost)?;
@@ -880,19 +966,6 @@ mod openssh_impl {
         })
     }
 
-    /// The `openssh` crate's error as a link error: a failed connect is classified from ssh's output; a broken mux
-    /// connection is a lost link.
-    fn from_ssh(e: openssh::Error) -> LinkError {
-        match e {
-            openssh::Error::Connect(io) => link_error_named(&io.to_string()),
-            openssh::Error::Disconnected
-            | openssh::Error::RemoteProcessTerminated
-            | openssh::Error::SshMux(_)
-            | openssh::Error::ChildIo(_) => LinkError::Lost,
-            e => LinkError::Refused(e.to_string()),
-        }
-    }
-
     impl Transport for OpensshTransport {
         fn start(&self, tree: &saman::tree::Tree) {
             // once: a second start keeps the first tree
@@ -907,6 +980,8 @@ mod openssh_impl {
                 r.check()
                     .map_err(|e| LinkError::Refused(e.message().to_owned()))?;
                 let link = self.link_for(r)?;
+                // what an earlier open said is not this one's
+                *saman::lock(&link.said.last) = None;
                 let (runtime_dir, cfg) = (self.runtime_dir.clone(), r.clone());
                 link.turn(move |mut l| async move {
                     let out = open_link(&runtime_dir, &cfg, &mut l).await;
@@ -933,7 +1008,7 @@ mod openssh_impl {
                     })
                     .await?;
                 match (permit, heard) {
-                    (Some(_permit), _) => noop(&handle).await,
+                    (Some(_permit), _) => noop(&handle, &link.said).await,
                     (None, Some(heard)) => {
                         let start = clock::real_now();
                         clock::timeout(ROUND_TRIP_DEADLINE, heard.notify.notified())
@@ -962,6 +1037,10 @@ mod openssh_impl {
 
         fn host_keys<'a>(&'a self, r: &'a RunnerCfg) -> BoxFuture<'a, Result<HostKeys, LinkError>> {
             Box::pin(async move { probe_keys(&self.runtime_dir, r).await })
+        }
+
+        fn lost_because(&self, r: &str) -> Option<String> {
+            self.link(r)?.said.words()
         }
 
         fn stop<'a>(&'a self, r: &'a str) -> BoxFuture<'a, ()> {
@@ -1029,15 +1108,16 @@ mod openssh_impl {
             .map_err(|e| LinkError::Refused(format!("writing {}'s ssh config: {e}", r.name)))?;
         let handle = master(runtime_dir, l).await.map_err(|e| for_runner(r, e))?;
         // the link answers, and no login stands in the way, before any session of ours starts
-        noop(&handle).await.map_err(|e| for_runner(r, e))?;
+        noop(&handle, &l.said).await.map_err(|e| for_runner(r, e))?;
         let heard = Arc::new(Heard::default());
         let (p1, p2) = (permits.split(1), permits.split(1));
         let (Some(p1), Some(p2)) = (p1, p2) else {
             unreachable!("three permits were taken")
         };
-        let control = session(&handle, &r.remote.control, Some(heard.clone()), p1).await?;
-        let bulk_in = session(&handle, &r.remote.bulk_in, None, p2).await?;
-        let bulk_out = session(&handle, &r.remote.bulk_out, None, permits).await?;
+        let (said, argv) = (&l.said, &r.remote);
+        let control = session(&handle, &argv.control, Some(heard.clone()), p1, said).await?;
+        let bulk_in = session(&handle, &argv.bulk_in, None, p2, said).await?;
+        let bulk_out = session(&handle, &argv.bulk_out, None, permits, said).await?;
         l.heard = Arc::downgrade(&heard);
         Ok(Channels {
             control,
@@ -1059,7 +1139,7 @@ mod openssh_impl {
             .await
             .map_err(|e| LinkError::Refused(format!("{r}'s master socket folder: {e}")))?;
         let config = ssh_config::path(runtime_dir, r);
-        let owner = dial(&config, &dir, &l.cfg.host)
+        let owner = dial(&config, &dir, &l.cfg.host, &l.said)
             .await
             .map_err(|e| for_runner(&l.cfg, e))?;
         l.master = Some(Master::new(owner));
@@ -1155,7 +1235,7 @@ mod openssh_impl {
                 Some(l) => return Err(LinkError::NeedsLogin(l)),
                 // the host key is checked before the login: a refused key still means the key is the user's known one
                 None if stderr.contains("Permission denied") => UserFile::Known,
-                None => return Err(link_error(&stderr)),
+                None => return Err(Said::new(&r.name).of_output(&stderr, link_error(&stderr))),
             }
         };
         if user == UserFile::Known {
@@ -1564,6 +1644,7 @@ mod tests {
                 std::future::pending::<Result<(), openssh::Error>>(),
                 t.path(),
                 Duration::from_secs(30),
+                &super::openssh_impl::Said::new("r1"),
             ));
             assert_eq!(
                 got,
@@ -1573,5 +1654,32 @@ mod tests {
             );
         })
         .unwrap();
+    }
+
+    // [D] pure: a lost link keeps the words of the error under the crate's own, and of ssh's output only the line that
+    // says the loss; what is no lost link has none
+    #[cfg(all(unix, not(target_os = "android")))]
+    #[test]
+    fn a_lost_link_keeps_the_words_of_ssh() {
+        let io = |s: &str| std::io::Error::other(s.to_string());
+        let said = super::openssh_impl::Said::new("r1");
+        assert_eq!(said.words(), None);
+        let e = said.from_ssh(openssh::Error::Connect(io(
+            "Permission denied (publickey).",
+        )));
+        assert!(matches!(e, LinkError::Refused(_)), "{e:?}");
+        assert_eq!(said.words(), None);
+        let e = said.from_ssh(openssh::Error::ChildIo(io("the pipe has gone")));
+        assert_eq!(e, LinkError::Lost);
+        let words = said.words().unwrap();
+        assert!(words.ends_with(": the pipe has gone"), "{words}");
+        let e = said.from_ssh(openssh::Error::Connect(io(
+            "Load key \"/keys/id\": invalid format\r\nConnection closed by 10.0.0.7 port 22\r\n",
+        )));
+        assert_eq!(e, LinkError::Lost);
+        assert_eq!(
+            said.words().as_deref(),
+            Some("Connection closed by 10.0.0.7 port 22")
+        );
     }
 }

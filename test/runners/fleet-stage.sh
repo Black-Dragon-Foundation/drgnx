@@ -135,10 +135,16 @@ linger_on() {
   rm -f "$DRGNX_FLEET_DIR/$DRGNX_FLEET_RUN/share/disable-linger"
   for i in 1 2; do podman exec "$DRGNX_FLEET_PREFIX-$DRGNX_FLEET_RUN-r$i" loginctl enable-linger runner || true; done
 }
+# the runner that the single-runner rows use, as its sshd saw it since second $1 of the epoch: logins, sessions, ends
+sshd_words() {
+  echo "== r1's sshd"
+  podman exec "$DRGNX_FLEET_PREFIX-$DRGNX_FLEET_RUN-r1" journalctl -b --no-pager -o short-precise --since "@$1" \
+    -t sshd -t sshd-session 2>&1 | tail -120 || true
+}
 # each test of harness binary $1 (its file $2) that FILTER $3 names, alone and in its own time; ROW $4 is the word that
 # named them
 harness_row() {
-  local bin=$1 exe=$2 filt=$3 row=$4 tests t why began code ran=0
+  local bin=$1 exe=$2 filt=$3 row=$4 tests t why began at code ran=0
   if ! tests=$(DRGNX_FLEET_TEST_BIN=$exe $F test --list ${filt:+"$filt"} | sed -n 's/: test$//p'); then
     fail "$row"; return
   fi
@@ -150,8 +156,9 @@ harness_row() {
       rc=1; lines+=("NOT RUN  $bin::$t (the job's time is used)"); continue
     fi
     echo "== $bin::$t"
-    began=$SECONDS code=0
+    began=$SECONDS code=0 at=$(date +%s)
     DRGNX_FLEET_ROW_LIMIT=$ROW_LIMIT DRGNX_FLEET_TEST_BIN=$exe $F test --test-threads=1 --exact "$t" || code=$?
+    [ "$code" = 0 ] || sshd_words "$at"
     case $code in
       0) ok "$bin::$t ($((SECONDS - began)) s)" ;;
       124 | 137) fail "$bin::$t ($ROW_LIMIT s)" "TIME LIMIT"; linger_on ;;

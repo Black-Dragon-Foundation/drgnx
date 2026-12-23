@@ -163,7 +163,12 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
             "user",
         ],
     );
-    let runner_root = format!("{}/real-path", on_r1(b, crate::fleet_root::BASE));
+    // a folder of this run's own: a run after another on the same fleet copies its bundle again
+    let runner_root = format!(
+        "{}/real-path-{}",
+        on_r1(b, crate::fleet_root::BASE),
+        std::process::id()
+    );
     let (rc, text) = cli(b,
         &root,
         &bin,
