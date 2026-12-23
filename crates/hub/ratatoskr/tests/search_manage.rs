@@ -60,6 +60,7 @@ fn ident(model: &str) -> Identity {
 
 /// A source the test steers: every text it was sent is recorded, and while HOLD has no permit a request waits.
 struct Gated {
+    id: &'static str,
     kind: SourceKind,
     ident: Identity,
     texts: Mutex<Vec<String>>,
@@ -68,18 +69,42 @@ struct Gated {
     hold: Option<Arc<Semaphore>>,
     /// Whether the probe answers (a source that is down fails it).
     up: std::sync::atomic::AtomicBool,
+    /// Probes begun; and while there is a gate, each probe waits for one permit of it.
+    probes: tokio::sync::watch::Sender<usize>,
+    probe_gate: Mutex<Option<Arc<Semaphore>>>,
 }
 
 impl Gated {
     fn new(kind: SourceKind, ident: &Identity, hold: Option<Arc<Semaphore>>) -> Arc<Gated> {
+        Gated::named("e", kind, ident, hold)
+    }
+    /// [`Gated::new`] with an ID of its own: two sources of one project need two (a source's backoff is kept by its id).
+    fn named(
+        id: &'static str,
+        kind: SourceKind,
+        ident: &Identity,
+        hold: Option<Arc<Semaphore>>,
+    ) -> Arc<Gated> {
         Arc::new(Gated {
+            id,
             kind,
             ident: ident.clone(),
             texts: Mutex::new(Vec::new()),
             calls: tokio::sync::watch::channel(0).0,
             hold,
             up: std::sync::atomic::AtomicBool::new(true),
+            probes: tokio::sync::watch::channel(0).0,
+            probe_gate: Mutex::new(None),
         })
+    }
+    /// The probes wait for permits of the gate given back, from now on; none: they do not wait.
+    fn gate_probes(&self, on: bool) -> Arc<Semaphore> {
+        let gate = Arc::new(Semaphore::new(0));
+        *saman::lock(&self.probe_gate) = on.then(|| gate.clone());
+        gate
+    }
+    fn probes(&self) -> usize {
+        *self.probes.borrow()
     }
     fn set_up(&self, up: bool) {
         self.up.store(up, std::sync::atomic::Ordering::SeqCst);
@@ -94,7 +119,7 @@ impl Gated {
 
 impl Source for Gated {
     fn id(&self) -> &str {
-        "e"
+        self.id
     }
     fn kind(&self) -> SourceKind {
         self.kind
@@ -134,7 +159,12 @@ impl Source for Gated {
         })
     }
     fn probe(&self) -> BoxFuture<'_, Result<Identity, EmbedError>> {
+        self.probes.send_modify(|n| *n += 1);
+        let gate = saman::lock(&self.probe_gate).clone();
         Box::pin(async move {
+            if let Some(g) = gate {
+                g.acquire().await.unwrap().forget();
+            }
             if self.up.load(std::sync::atomic::Ordering::SeqCst) {
                 Ok(self.ident.clone())
             } else {
@@ -229,6 +259,23 @@ async fn open_judged(
     p.refresh_now().await.unwrap();
     p.add_sources(sources);
     p
+}
+
+/// Until the source has begun N probes.
+async fn until_probes(s: &Gated, n: usize) {
+    let mut rx = s.probes.subscribe();
+    stund::real::timeout(SOON, rx.wait_for(|c| *c >= n))
+        .await
+        .unwrap_or_else(|_| panic!("the source got {} probes, not {n}", s.probes()))
+        .unwrap();
+}
+
+/// Until P's store keeps the user's state as WANT.
+async fn until_kept(p: &Project, want: &str) {
+    skuld::wait_until_async(&format!("the store keeps {want:?}"), 10, || async {
+        (kept(p).await.as_deref() == Some(want)).then_some(())
+    })
+    .await;
 }
 
 /// Until tier 2 publishes a state F accepts.
@@ -1537,6 +1584,10 @@ enum T2Ev {
     Restart,
     /// A second model is installed: the sources change (`set_sources`).
     Install,
+    /// `index now` while the source is down.
+    NowWhileDown,
+    /// A stop that comes while an `index now` waits for the store.
+    StopDuringNow,
 }
 
 fn t2_ev() -> impl proptest::strategy::Strategy<Value = T2Ev> {
@@ -1553,6 +1604,8 @@ fn t2_ev() -> impl proptest::strategy::Strategy<Value = T2Ev> {
         Just(T2Ev::Stop),
         Just(T2Ev::Restart),
         Just(T2Ev::Install),
+        Just(T2Ev::NowWhileDown),
+        Just(T2Ev::StopDuringNow),
     ]
 }
 
@@ -1614,7 +1667,7 @@ fn tier2_over(evs: Vec<T2Ev>) {
             let id = ident("main");
             let hold = Arc::new(Semaphore::new(1 << 20));
             let e = Gated::new(SourceKind::Embed, &id, Some(hold.clone()));
-            let second = Gated::new(SourceKind::Builtin, &ident("second"), None);
+            let second = Gated::named("second", SourceKind::Builtin, &ident("second"), None);
             let permits = Arc::new(Semaphore::new(1 << 20));
             let mut sources: Vec<Arc<dyn Source>> = vec![e.clone()];
             let reopen = |sources: Vec<Arc<dyn Source>>| {
@@ -1625,9 +1678,21 @@ fn tier2_over(evs: Vec<T2Ev>) {
             let mut p = reopen(sources.clone()).await;
             p.start_tier2();
             let mut edits = 0;
+            // the user asked for `index now` and no end of it was seen; the ask came while the source was down
+            let (mut asked, mut asked_down, mut down) = (false, false, false);
             for ev in evs {
+                if asked && !now_is_kept(&p).await {
+                    assert_eq!(
+                        missing(&p, &id).await,
+                        0,
+                        "`index now` ended with keys missing"
+                    );
+                    asked = false;
+                }
                 match ev {
                     T2Ev::Edit => {
+                        // an end from here on may be older than the edit or newer: not known here which
+                        asked = false;
                         edits += 1;
                         eitri::fs::write(
                             b,
@@ -1637,13 +1702,39 @@ fn tier2_over(evs: Vec<T2Ev>) {
                         .unwrap();
                         p.refresh_now().await.unwrap();
                     }
-                    T2Ev::IndexNow => p.index_now().await.unwrap(),
+                    T2Ev::IndexNow => {
+                        p.index_now().await.unwrap();
+                        (asked, asked_down) = (true, down);
+                    }
+                    T2Ev::NowWhileDown => {
+                        e.set_up(false);
+                        p.index_now().await.unwrap();
+                        (asked, asked_down, down) = (true, true, true);
+                    }
+                    T2Ev::StopDuringNow => {
+                        let store = HeldStore::of(&p).await;
+                        {
+                            let mut now = Box::pin(p.index_now());
+                            begin(now.as_mut(), "index now").await;
+                            let mut stop = Box::pin(p.stop());
+                            begin(stop.as_mut(), "the stop").await;
+                            store.release().await;
+                            now.await.unwrap();
+                            stop.await.unwrap();
+                        }
+                        assert_eq!(p.state(), RootState::Stopped, "the stop was lost");
+                        (asked, asked_down) = (true, down);
+                    }
                     T2Ev::Hold => {
                         hold.forget_permits(usize::MAX);
                     }
                     T2Ev::Release => hold.add_permits(1 << 20),
-                    T2Ev::Down => e.set_up(false),
+                    T2Ev::Down => {
+                        e.set_up(false);
+                        down = true;
+                    }
                     T2Ev::Up => {
+                        (down, asked_down) = (false, false);
                         e.set_up(true);
                         p.set_sources(sources.clone(), false);
                     }
@@ -1674,6 +1765,12 @@ fn tier2_over(evs: Vec<T2Ev>) {
                         p.set_sources(sources.clone(), false);
                     }
                 }
+                if asked_down {
+                    assert!(
+                        now_is_kept(&p).await,
+                        "`index now` ended while the source is down"
+                    );
+                }
                 // every state has its reason: a failure its fault's words, a root's pause its why
                 if let Tier2::Failed { reason, .. } = &p.status().borrow().tier2 {
                     assert!(!reason.detail().is_empty(), "{reason:?}");
@@ -1687,6 +1784,11 @@ fn tier2_over(evs: Vec<T2Ev>) {
             hold.add_permits(1 << 20);
             p.set_sources(sources.clone(), false);
             until_settled(&p).await;
+            // an index that is complete ends `index now`
+            skuld::wait_until_async("the end of `index now`", 30, || async {
+                (!now_is_kept(&p).await || p.status().borrow().tier2 != Tier2::Idle).then_some(())
+            })
+            .await;
             // a restart is idempotent: opened twice over the same state, the same state and keys missing
             end(p, state.path()).await;
             let once = reopen(sources.clone()).await;
@@ -1786,6 +1888,11 @@ async fn begin<F: std::future::Future>(mut fut: std::pin::Pin<&mut F>, what: &st
 /// What P's store keeps of the user's state.
 async fn kept(p: &Project) -> Option<String> {
     p.store().meta_get(manage::META_STATE).await.unwrap()
+}
+
+/// Whether P's store keeps `index now`.
+async fn now_is_kept(p: &Project) -> bool {
+    kept(p).await.is_some_and(|k| k.ends_with(" now"))
 }
 
 /// F with a project of no source and its root; tier 2 is not started, so every change of the user's state is F's.
@@ -1924,6 +2031,268 @@ fn an_index_request_ends_a_stop() {
                 .await
                 .is_some_and(|kept| !kept.starts_with("stopped"))
         );
+    });
+}
+
+/// F with a project of SOURCES on battery (tier 2 not started), and its sources' first identity.
+fn on_battery_with(sources: Vec<Arc<Gated>>, f: impl AsyncFnOnce(&Project, &Path)) {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let root = repo(b, home.path(), "a", 5, false);
+            let permits = Arc::new(Semaphore::new(1000));
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                as_sources(&sources),
+                &power(b, sys.path(), false),
+                &permits,
+            )
+            .await;
+            f(&p, &root).await;
+        })
+    })
+    .unwrap()
+}
+
+fn as_sources(gated: &[Arc<Gated>]) -> Vec<Arc<dyn Source>> {
+    gated.iter().map(|s| s.clone() as Arc<dyn Source>).collect()
+}
+
+/// A pass that found its source down says nothing of what is missing: `index now` stays on, so the source that is on this
+/// machine works on battery, and it ends when each source answered and nothing is missing.
+#[test]
+fn a_source_that_is_down_keeps_index_now() {
+    let (far, near) = (ident("far"), ident("near"));
+    let e = Gated::named("far", SourceKind::Embed, &far, None);
+    let local = Gated::named("near", SourceKind::LocalEngine, &near, None);
+    e.set_up(false);
+    on_battery_with(vec![e.clone()], async |p, _| {
+        p.index_now().await.unwrap();
+        p.start_tier2();
+        until(p, "without a source", |t| {
+            *t == Tier2::Waiting(Wait::NoSource(None))
+        })
+        .await;
+        assert_eq!(kept(p).await.as_deref(), Some("on now"), "nobody looked");
+        // the engine on this machine becomes a source: `index now` lets it work on battery
+        p.set_sources(as_sources(&[e.clone(), local.clone()]), false);
+        until(p, "done with the engine", |t| *t == Tier2::Idle).await;
+        assert_eq!(missing(p, &near).await, 0, "the engine waited for AC");
+        assert_eq!(
+            kept(p).await.as_deref(),
+            Some("on now"),
+            "the far source did not answer"
+        );
+        // the far source answers: the index is complete
+        e.set_up(true);
+        p.set_sources(as_sources(&[e.clone(), local.clone()]), false);
+        until_kept(p, "on").await;
+        assert_eq!(
+            missing(p, &far).await,
+            0,
+            "`index now` ended with keys missing"
+        );
+    });
+}
+
+/// The same for the look that a wake makes when tier 2 is idle: a probe that fails there ends nothing. No loop comes of it:
+/// the source is asked again at its deadline or at an event, not before.
+#[test]
+fn a_probe_that_fails_on_a_wake_keeps_index_now() {
+    let id = ident("main");
+    let e = Gated::new(SourceKind::Embed, &id, None);
+    on_battery_with(vec![e.clone()], async |p, _| {
+        p.start_tier2();
+        until(p, "idle", |t| *t == Tier2::Idle).await;
+        assert_eq!(missing(p, &id).await, 0);
+        e.set_up(false);
+        p.index_now().await.unwrap();
+        until_soon(p, "without a source", |t| {
+            *t == Tier2::Waiting(Wait::NoSource(None))
+        })
+        .await;
+        assert_eq!(
+            kept(p).await.as_deref(),
+            Some("on now"),
+            "a failed probe ended it"
+        );
+        let probes = e.probes();
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            e.probes(),
+            probes,
+            "the source is asked with no event and no pause"
+        );
+        // it answers again (an event: the sources are set)
+        e.set_up(true);
+        p.set_sources(as_sources(&[e.clone()]), false);
+        until_kept(p, "on").await;
+    });
+}
+
+/// An `index now` that comes while a look is on its way is newer than the look: the look does not end it. The next look does.
+#[test]
+fn an_index_now_during_a_look_outlives_the_look() {
+    let e = Gated::new(SourceKind::Embed, &ident("main"), None);
+    on_battery_with(vec![e.clone()], async |p, _| {
+        p.start_tier2();
+        until(p, "idle", |t| *t == Tier2::Idle).await;
+        let (gate, before) = (e.gate_probes(true), e.probes());
+        p.index_now().await.unwrap();
+        until_probes(&e, before + 1).await;
+        // the look waits in its probe; the user asks again
+        p.index_now().await.unwrap();
+        gate.add_permits(1);
+        // the second ask's look waits in its probe: the first look has ended
+        until_probes(&e, before + 2).await;
+        assert_eq!(
+            kept(p).await.as_deref(),
+            Some("on now"),
+            "an older look ended it"
+        );
+        gate.add_permits(1000);
+        until_kept(p, "on").await;
+    });
+}
+
+/// `index now` on an index that tier 1 has not built, or builds again, does not end: no key is missing only because no
+/// chunk is there yet. It ends after the pass, also when the vectors were there already.
+#[test]
+fn index_now_waits_for_tier_1() {
+    let id = ident("main");
+    let e = Gated::new(SourceKind::Embed, &id, None);
+    on_battery_with(vec![e.clone()], async |p, _| {
+        p.start_tier2();
+        until(p, "idle", |t| *t == Tier2::Idle).await;
+        hrafn::reset(p.store()).await.unwrap();
+        let before = e.probes();
+        p.index_now().await.unwrap();
+        until_probes(&e, before + 1).await;
+        // a change of the user's state runs after the end of the look, if there is one
+        let gate = e.gate_probes(true);
+        p.set_battery_engine(true);
+        until_probes(&e, before + 2).await;
+        assert_eq!(
+            kept(p).await.as_deref(),
+            Some("on now"),
+            "an empty index is not complete"
+        );
+        gate.add_permits(1000);
+        p.refresh_now().await.unwrap();
+        until_kept(p, "on").await;
+        assert_eq!(missing(p, &id).await, 0);
+        // a file that waits for its pass is the same, and the pass that finds it unchanged ends the wait
+        hrafn::state::mark_dirty(
+            p.store(),
+            &["core/a0.el".to_owned()],
+            hrafn::state::Cause::Edit,
+            1,
+        )
+        .await
+        .unwrap();
+        let (gate, before) = (e.gate_probes(true), e.probes());
+        p.index_now().await.unwrap();
+        until_probes(&e, before + 1).await;
+        gate.add_permits(1);
+        until_probes(&e, before + 2).await;
+        assert_eq!(
+            kept(p).await.as_deref(),
+            Some("on now"),
+            "a file waits for tier 1"
+        );
+        gate.add_permits(1000);
+        let r = p.refresh_now().await.unwrap();
+        assert_eq!((r.files_changed, r.keys_missing), (0, 0));
+        until_kept(p, "on").await;
+    });
+}
+
+/// With a source that answers beside one that does not, `index now` waits for the second one, and that one is asked again at
+/// its deadline: a remote source that comes back sends no event. The hub clock moves only by `advance`.
+#[test]
+fn index_now_asks_a_silent_source_again_at_its_deadline() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path(), "a", 5, false);
+            let (far, near) = (ident("far"), ident("near"));
+            let e = Gated::named("far", SourceKind::Embed, &far, None);
+            let other = Gated::named("near", SourceKind::Embed, &near, None);
+            e.set_up(false);
+            let permits = Arc::new(Semaphore::new(1000));
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                as_sources(&[e.clone(), other.clone()]),
+                &no_power(),
+                &permits,
+            )
+            .await;
+            p.index_now().await.unwrap();
+            p.start_tier2();
+            until(&p, "idle", |t| *t == Tier2::Idle).await;
+            assert_eq!(kept(&p).await.as_deref(), Some("on now"));
+            e.set_up(true);
+            let probes = e.probes();
+            clock::advance(Duration::from_secs(1)).await;
+            assert_eq!(e.probes(), probes, "asked before its deadline");
+            clock::advance(PROBE_BACKOFF.first).await;
+            until_kept(&p, "on").await;
+            assert_eq!(missing(&p, &far).await, 0);
+        })
+    })
+    .unwrap()
+}
+
+/// A pause or a stop by hand ends the work of an `index now` at once, also while the source is down: nothing is asked of the
+/// source after it. The ask is kept for the resume.
+#[test]
+fn a_pause_and_a_stop_hold_an_index_now_that_waits_for_its_source() {
+    let e = Gated::new(SourceKind::Embed, &ident("main"), None);
+    e.set_up(false);
+    on_battery_with(vec![e.clone()], async |p, _| {
+        p.index_now().await.unwrap();
+        p.start_tier2();
+        until(p, "without a source", |t| {
+            *t == Tier2::Waiting(Wait::NoSource(None))
+        })
+        .await;
+        p.pause().await.unwrap();
+        assert_eq!(p.state(), RootState::Paused(PauseWhy::User));
+        skuld::wait_until_async("the loop holds", 10, || async {
+            (p.tier2_loop() == Tier2::Waiting(Wait::User)).then_some(())
+        })
+        .await;
+        assert_eq!(kept(p).await.as_deref(), Some("paused now"));
+        let probes = e.probes();
+        e.set_up(true);
+        p.set_sources(as_sources(&[e.clone()]), false);
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            (e.probes(), e.calls()),
+            (probes, 0),
+            "asked after the pause"
+        );
+        p.stop().await.unwrap();
+        assert_eq!(p.state(), RootState::Stopped);
+        assert_eq!(kept(p).await.as_deref(), Some("stopped now"));
+        assert_eq!((e.probes(), e.calls()), (probes, 0), "asked after the stop");
+        p.resume().await.unwrap();
+        until_kept(p, "on").await;
+        assert!(e.calls() > 0, "the ask goes on after the resume");
     });
 }
 

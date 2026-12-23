@@ -515,16 +515,16 @@ impl Inner {
                 continue;
             }
             for e in self.sources() {
+                let Ok(id) = e.probe().await else { continue };
+                let Ok(cache) = self.cache_held(&id).await else {
+                    continue;
+                };
                 // a store error is the pass's to report
-                if let Ok(id) = e.probe().await
-                    && let Ok(cache) = self.cache_held(&id).await
-                    && !matches!(hrafn::missing(&self.store, &cache, 1).await, Ok(k) if k.is_empty())
-                {
+                if !matches!(hrafn::missing(&self.store, &cache, 1).await, Ok(k) if k.is_empty()) {
                     return;
                 }
                 // the history's keys wake it too
-                if let (Ok(id), Some(h)) = (e.probe().await, self.history_opened())
-                    && let Ok(cache) = self.cache_held(&id).await
+                if let Some(h) = self.history_opened()
                     && !matches!(h.missing(&cache, 1).await, Ok(k) if k.is_empty())
                 {
                     return;
