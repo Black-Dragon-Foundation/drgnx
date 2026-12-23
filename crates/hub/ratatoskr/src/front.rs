@@ -37,6 +37,8 @@ use std::time::Duration;
 use stofn::arm;
 
 mod hosts;
+#[cfg(test)]
+mod index_host_tests;
 
 /// What `status` and the doctor say of agents: every session starts in the job sandbox (`agents::launch`), and a host
 /// that cannot give one refuses to start the session.

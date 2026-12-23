@@ -584,6 +584,61 @@ impl JobEnds for RunnerEnds {
     }
 }
 
+/// The search service's port ([`muninn::host::Host`]).
+impl muninn::host::Host for Front {
+    fn settings(&self) -> &Arc<hattr::Settings> {
+        &self.settings
+    }
+    fn bus(&self) -> &straumr::Bus {
+        self.bus.bus()
+    }
+    fn broadcast(&self, event: &str, data: Value) {
+        Front::broadcast(self, event, data);
+    }
+    fn door(&self) -> norn::project::Door {
+        Front::door(self)
+    }
+    fn project_names<'a>(
+        &'a self,
+        _at: &'a Path,
+    ) -> muninn::host::Boxed<'a, villa::Result<Vec<String>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn is_touched<'a>(&'a self, _root: &'a Path) -> muninn::host::Boxed<'a, bool> {
+        Box::pin(async { false })
+    }
+    fn commit_links(
+        &self,
+        _shas: Vec<String>,
+    ) -> muninn::host::Boxed<
+        '_,
+        std::collections::HashMap<String, muninn::search::history::graph::CommitLinks>,
+    > {
+        Box::pin(async { std::collections::HashMap::new() })
+    }
+    fn embedders(
+        &self,
+        chain: &[hattr::providers::ChainStep],
+    ) -> Result<Vec<muninn::embed::ProviderEmbedder>, Error> {
+        self.gate.embedders(chain)
+    }
+    fn vectors(&self) -> Vec<(String, String, Option<String>, bool)> {
+        self.gate.vectors()
+    }
+    fn vectors_stamp(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn provider_base(&self, _id: &str) -> Option<String> {
+        None
+    }
+    fn ledger(&self) -> Arc<dyn bifrost::engine::Ledger> {
+        self.gate.ledger()
+    }
+    fn runtime_db(&self) -> Option<urdr::Handle> {
+        self.gate.runtime_db()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

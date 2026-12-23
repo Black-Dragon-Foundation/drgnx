@@ -32,5 +32,6 @@ pub mod embed;
 pub mod embed_direct;
 pub mod embed_serve;
 pub mod eval_cli;
+pub mod host;
 pub mod parse_worker;
 pub mod search;
