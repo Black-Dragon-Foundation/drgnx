@@ -195,14 +195,15 @@ fn a_merge_refusal_ends_only_with_the_folder_it_names() {
             q.submit_on_owner(job("x2", Priority::P3, 64), 99);
             q.tick(99);
             busy_refused(&q, &waits_for_o1());
+            // the runner pulls before each look, so only the hold keeps the job from it
             outputs_free(&q, &[2], 106);
-            ready(&q, "r1", 8000, &[], &[], 107);
+            pull_now(&q, "r1", 107);
             assert_eq!(placed(&q, 107), None, "another folder came free");
             finished_on(&q, "r1", "x2", "Pass", 108);
-            ready(&q, "r1", 8000, &[], &[], 109);
+            pull_now(&q, "r1", 109);
             assert_eq!(placed(&q, 109), None, "an attempt finished there");
             outputs_free(&q, &[2, 1], 110);
-            ready(&q, "r1", 8000, &[], &[], 111);
+            pull_now(&q, "r1", 111);
             assert_eq!(placed(&q, 111).as_deref(), Some("r1"), "its folder is free");
         })
     })
