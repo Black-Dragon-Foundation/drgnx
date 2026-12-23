@@ -89,7 +89,8 @@ fn rs_files(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
         let p = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
         if eitri::fs::is_dir(b, &p) {
-            if name != "tests" {
+            // the modules of a skipped `x_tests.rs` are in the folder `x_tests`
+            if name != "tests" && !name.ends_with("_tests") {
                 rs_files(b, &p, out);
             }
         } else if name.ends_with(".rs") && name != "tests.rs" && !name.ends_with("_tests.rs") {

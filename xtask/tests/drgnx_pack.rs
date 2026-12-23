@@ -1099,10 +1099,10 @@ fn drgnx_build_and_clippy_write_the_list_of_units_they_used() {
             assert!(run.contains(want), "{name}: no {want} in {run}");
         }
     }
-    // the script is the preset's: the pack's own text names none of it
+    // the script is the preset's: the pack's own text names none of it (its `pipefail` is the listings')
     let raw = include_str!("../../.drgnx/jobs.toml");
     assert!(
-        !raw.contains("json-render-diagnostics") && !raw.contains("pipefail"),
+        !raw.contains("json-render-diagnostics") && !raw.contains("used-units"),
         "the pack carries the report script"
     );
     assert!(

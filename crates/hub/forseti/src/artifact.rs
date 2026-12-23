@@ -102,6 +102,7 @@ pub const FIELDS: &[&str] = &[
     "after",
     "split",
     "split-select",
+    "keep-going",
     "scope-from",
     "scope-features",
     "trace",

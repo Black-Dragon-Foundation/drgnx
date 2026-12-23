@@ -14,7 +14,7 @@ fn stage<'a>(inputs: &'a [String], ignore: &'a [String]) -> StageKey<'a> {
 }
 
 // [D] pure: a file's mode is in no declared key (phase 1 keeps every pass record), and the key of a fixed listing is
-// the value that the key function gave before the listing had modes
+// the value that the key function gives since the set of listed units is in it (`passkey-v2`)
 #[test]
 fn declared_keys_ignore_the_mode() {
     let plain = vec![
@@ -34,7 +34,7 @@ fn declared_keys_ignore_the_mode() {
         unit_keys(&stage(&[], &[]), &[], &other, &Extras::default())
     );
     assert_eq!(
-        k[PROJECT], "79bcfa225a06b0a81ce861c873f963338726994fc57027a92c2dd67ff24a845a",
+        k[PROJECT], "fdc09eb317db83a1cfb315bac96f47372e569ebcd5e23707fa657317b45731eb",
         "the key of this listing changed: every pass record would miss"
     );
 }
