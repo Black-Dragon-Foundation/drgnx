@@ -1065,12 +1065,7 @@ impl Front {
             Params::GatewayRegister(p) => {
                 let before = self.gate.keys_held();
                 let peer = s.peer_pid;
-                let r = arm!(
-                    self.gate
-                        .register(p, peer, &self.mcp)
-                        .await
-                        .map(|r| json!(r))
-                );
+                let r = arm!(self.gate.register(p, peer, self).await.map(|r| json!(r)));
                 self.keys_changed(&before);
                 r
             }

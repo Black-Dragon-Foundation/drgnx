@@ -220,7 +220,7 @@ impl einherjar::host::Host for Front {
     ) -> Boxed<'a, Result<runstav::methods::gateway::Registration, Error>> {
         Box::pin(
             self.gate
-                .register_session(chain, job, agent, scope, &self.mcp, sid),
+                .register_session(chain, job, agent, scope, self, sid),
         )
     }
     fn unregister_gateway<'a>(&'a self, token: &'a str) -> Boxed<'a, Result<bool, Error>> {
@@ -756,23 +756,30 @@ mod tests {
 }
 
 impl hlid::host::Host for Front {
-    fn is_live(&self, _sid: &str) -> bool {
-        false
+    fn is_live(&self, sid: &str) -> bool {
+        self.mcp.is_live(sid)
     }
     fn session_socket<'a>(
         &'a self,
-        _sid: &'a str,
-        _serve: hlid::host::Serve,
+        sid: &'a str,
+        serve: hlid::host::Serve,
     ) -> Boxed<'a, Result<PathBuf, Error>> {
-        Box::pin(async {
-            Err(Error::new(
-                runstav::wire::ErrorCode::Internal,
-                "not built yet",
-            ))
+        Box::pin(self.mcp.gateway_socket(sid, move |listener, cancel| {
+            self.mcp.serve("gateway", serve(listener, cancel));
+        }))
+    }
+    fn tool_results_cleared<'a>(&'a self, sid: &'a str) -> Boxed<'a, ()> {
+        Box::pin(async move {
+            crate::workbench::tool_results_cleared(&self.mcp, sid).await;
+            // the session's turn core counts the clear cycles; a session with no process has none to count
+            if let Ok(s) = self.core.agents.find_process(sid) {
+                s.tool_results_cleared();
+            }
         })
     }
-    fn tool_results_cleared<'a>(&'a self, _sid: &'a str) -> Boxed<'a, ()> {
-        Box::pin(async {})
+    fn context_input(&self, sid: &str, tokens: u64, trigger: u32) {
+        if let Ok(s) = self.core.agents.find_process(sid) {
+            s.context_input(tokens, trigger);
+        }
     }
-    fn context_input(&self, _sid: &str, _tokens: u64, _trigger: u32) {}
 }

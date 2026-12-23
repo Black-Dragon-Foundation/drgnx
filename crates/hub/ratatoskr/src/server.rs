@@ -854,7 +854,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             if let Some(port) = front.gate.port() {
                 front.browser_nevers.never.hold(port);
             }
-            front.gate.restore(&front.mcp).await;
+            front.gate.restore(&*front).await;
             long.spawn("gateway:events", gateway::run_events(events, front.clone()));
             long.spawn("gateway:watch", gateway::watch(front.clone()));
         }

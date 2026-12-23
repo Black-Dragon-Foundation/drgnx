@@ -29,7 +29,6 @@
 //!   comes.
 
 use crate::front::Front;
-use crate::sessions::Sessions;
 use crate::shape;
 use bifrost::admit::{Registry, token_hash};
 use bifrost::budget::Price;
@@ -37,6 +36,7 @@ use bifrost::engine::{BoxFuture, Gateway, GatewayEvent, Ledger, SpendRow};
 use bifrost::keys::Keys;
 use bifrost::upstream::{Upstream, UpstreamOpts};
 use bifrost::{Auth, Caps, Class, Kind, ListenerId, Provider, Registration, Restrictions, Step};
+use hlid::host::Host;
 use muninn::host::VectorsProvider;
 use norn::store::{CoordDb, CoordError};
 use runstav::methods::Params;
@@ -564,7 +564,7 @@ impl Gate {
     /// to tell each new subscriber.  When the kept port was taken ([`Gate::listen`]), every loopback registration (the
     /// editor's tokens, agents' on 127.0.0.1) is deleted: its holder still knows the old port, where whoever took it
     /// would collect the token, so it must ask again (the editor does on its next proven connect).
-    pub async fn restore(&self, sessions: &Sessions) {
+    pub async fn restore(&self, host: &dyn Host) {
         let Ok(db) = self.db() else { return };
         let moved_from = *lock(&self.moved_from);
         let rows = match rows(db).await {
@@ -586,7 +586,7 @@ impl Gate {
                     continue;
                 }
             };
-            if let Some(why) = gone(&kept, sessions).await {
+            if let Some(why) = gone(&kept, host).await {
                 tracing::info!(agent = kept.reg.agent, "dropped a registration: {why}");
                 fates.push((hash, None));
                 continue;
@@ -602,7 +602,7 @@ impl Gate {
                 continue;
             }
             if let ListenerId::Session(sid) = &kept.reg.listener
-                && let Err(e) = self.session_socket(sessions, sid).await
+                && let Err(e) = self.session_socket(host, sid).await
             {
                 tracing::warn!(sid, "dropped a registration: {}", e.message);
                 fates.push((hash, None));
@@ -667,11 +667,11 @@ impl Gate {
     }
 
     /// Prune the registrations whose owner is gone or whose session closed (each tick).
-    pub async fn prune(&self, sessions: &Sessions) {
+    pub async fn prune(&self, host: &dyn Host) {
         let Ok(db) = self.db() else { return };
         let asked: Vec<Asked> = read(&self.regs.0)
             .iter()
-            .map(|(h, k)| (h.clone(), k.owner, closed(k, sessions)))
+            .map(|(h, k)| (h.clone(), k.owner, closed(k, host)))
             .collect();
         let mut gone: Vec<(String, String)> = Vec::new();
         for (hash, owner, closed) in asked {
@@ -705,7 +705,7 @@ impl Gate {
         &self,
         p: RegisterParams,
         peer_pid: Option<i32>,
-        sessions: &Sessions,
+        host: &dyn Host,
     ) -> Result<Registered, Error> {
         let RegisterParams {
             chain,
@@ -752,7 +752,7 @@ impl Gate {
         let (listener, url, socket) = match sid {
             Some(sid) => {
                 let sid = sid.as_str().to_owned();
-                let path = self.session_socket(sessions, &sid).await?;
+                let path = self.session_socket(host, &sid).await?;
                 (ListenerId::Session(sid), None, Some(path))
             }
             None => (
@@ -800,19 +800,21 @@ impl Gate {
     }
 
     /// Session SID's `gateway.sock`, served by the engine until the session closes.
-    async fn session_socket(&self, sessions: &Sessions, sid: &str) -> Result<PathBuf, Error> {
+    async fn session_socket(&self, host: &dyn Host, sid: &str) -> Result<PathBuf, Error> {
         let gw = self.engine()?.0.clone();
         let id = ListenerId::Session(sid.to_owned());
-        sessions
-            .gateway_socket(sid, move |l: UnixListener, cancel: CancellationToken| {
-                sessions.serve(module_path!(), async move {
+        host.session_socket(
+            sid,
+            Box::new(move |l: UnixListener, cancel: CancellationToken| {
+                Box::pin(async move {
                     tokio::select! {
                         () = cancel.cancelled() => {}
                         () = bifrost::listen::serve_unix(gw, l, id) => {}
                     }
-                });
-            })
-            .await
+                })
+            }),
+        )
+        .await
     }
 
     /// The registration's chain, judged: at least one step usable now, else every step's reason.
@@ -995,7 +997,7 @@ impl Gate {
         job: &str,
         agent: &str,
         scope: &runstav::methods::timeline::BudgetScope,
-        sessions: &Sessions,
+        host: &dyn Host,
         sid: Option<&str>,
     ) -> Result<Registered, Error> {
         let chain: Vec<Value> = chain.into_iter().map(|(p, m)| json!([p, m])).collect();
@@ -1007,7 +1009,7 @@ impl Gate {
         }
         let p: RegisterParams =
             serde_json::from_value(params).map_err(|e| invalid("chain", e.to_string()))?;
-        let r = self.register(p, None, sessions).await?;
+        let r = self.register(p, None, host).await?;
         if let Some(b) = self.budgets.get() {
             b.bind_job(job, scope);
             self.follow_budget(b, job).await;
@@ -1265,8 +1267,8 @@ impl Gate {
 }
 
 /// Why kept registration K goes: its owner is gone (a dead pid, or another start time), or its session closed.
-async fn gone(k: &Kept, sessions: &Sessions) -> Option<String> {
-    owner_gone(k.owner).await.or_else(|| closed(k, sessions))
+async fn gone(k: &Kept, host: &dyn Host) -> Option<String> {
+    owner_gone(k.owner).await.or_else(|| closed(k, host))
 }
 
 /// Why the owner (its pid and start time) is gone, read from /proc on the FS class.
@@ -1284,9 +1286,9 @@ async fn owner_gone(owner: Option<(u32, u64)>) -> Option<String> {
 }
 
 /// Why K's session is closed, if it is one.
-fn closed(k: &Kept, sessions: &Sessions) -> Option<String> {
+fn closed(k: &Kept, host: &dyn Host) -> Option<String> {
     match &k.reg.listener {
-        ListenerId::Session(sid) if !sessions.is_live(sid) => {
+        ListenerId::Session(sid) if !host.is_live(sid) => {
             Some(format!("its session {sid} is closed"))
         }
         _ => None,
@@ -1579,21 +1581,13 @@ pub async fn run_events(mut events: mpsc::UnboundedReceiver<GatewayEvent>, front
                 front.broadcast("gateway/need-keys", json!({"providers": providers}));
             }
             GatewayEvent::ToolResultsCleared { session } => {
-                crate::workbench::tool_results_cleared(&front.mcp, &session).await;
-                // the session's turn core counts the clear cycles; a session with no process has none to count
-                if let Ok(s) = front.core.agents.find_process(&session) {
-                    s.tool_results_cleared();
-                }
+                Host::tool_results_cleared(&*front, &session).await;
             }
             GatewayEvent::ContextInput {
                 session,
                 tokens,
                 trigger,
-            } => {
-                if let Ok(s) = front.core.agents.find_process(&session) {
-                    s.context_input(tokens, trigger);
-                }
-            }
+            } => Host::context_input(&*front, &session, tokens, trigger),
         }
     }
 }
@@ -1624,9 +1618,9 @@ pub async fn watch(front: Arc<Front>) {
                         }
                     });
                 }
-                Some(Seen::SessionEnded) => front.gate.prune(&front.mcp).await,
+                Some(Seen::SessionEnded) => front.gate.prune(&*front).await,
             },
-            Some(()) = gone_rx.recv() => front.gate.prune(&front.mcp).await,
+            Some(()) = gone_rx.recv() => front.gate.prune(&*front).await,
         }
     }
 }
@@ -1752,7 +1746,7 @@ mod tests {
                                        "budget": 2, "owner": me}),
                     ),
                     None,
-                    &h.front.mcp,
+                    &h.front,
                 )
                 .await
                 .unwrap();
@@ -1809,13 +1803,13 @@ mod tests {
             let reg = |job: &str| register_params(json!({"chain": [["local", null]], "job": job}));
             let budgets =
                 |dir: &Path| rows_of(dir, "select job, budget from registration order by job");
-            g.register(reg("j1"), None, &h.front.mcp).await.unwrap();
-            g.register(reg("j2"), None, &h.front.mcp).await.unwrap();
+            g.register(reg("j1"), None, &h.front).await.unwrap();
+            g.register(reg("j2"), None, &h.front).await.unwrap();
             // the params' budget wins over the job's
             g.register(
                 register_params(json!({"chain": [["local", null]], "job": "j1", "budget": 0.5})),
                 None,
-                &h.front.mcp,
+                &h.front,
             )
             .await
             .unwrap();
@@ -1843,7 +1837,7 @@ mod tests {
                 g.register(
                     register_params(json!({"chain": [["local", null]], "job": job, "budget": 1})),
                     None,
-                    &h.front.mcp,
+                    &h.front,
                 )
                 .await
                 .unwrap();
@@ -1903,7 +1897,7 @@ mod tests {
                 g.register(
                     register_params(json!({"chain": [["local", null]], "owner": child.id()})),
                     None,
-                    &front.mcp,
+                    &front,
                 )
                 .await
                 .unwrap();
@@ -1942,18 +1936,18 @@ mod tests {
                 g.register(
                     register_params(json!({"chain": [["local", null]], "owner": me})),
                     None,
-                    &h.front.mcp,
+                    &h.front,
                 )
                 .await
                 .unwrap();
-                g.prune(&h.front.mcp).await;
+                g.prune(&h.front).await;
                 assert_eq!(g.status().registrations, 1, "its owner lives");
                 // the pid is the same, its start time another: another process
                 for k in write(&g.regs.0).values_mut() {
                     let (pid, start) = k.owner.unwrap();
                     k.owner = Some((pid, start + 1));
                 }
-                g.prune(&h.front.mcp).await;
+                g.prune(&h.front).await;
                 assert_eq!(g.status().registrations, 0);
                 assert!(rows_of(h.dir.path(), "select hash from registration").is_empty());
                 // and at start: a row whose owner is another process is dropped, one of a live owner kept
@@ -1971,7 +1965,7 @@ mod tests {
                 })
                 .await
                 .unwrap();
-                g.restore(&h.front.mcp).await;
+                g.restore(&h.front).await;
                 assert_eq!(
                     rows_of(h.dir.path(), "select hash from registration order by hash"),
                     vec![vec![json!("a")], vec![json!("c")]],
@@ -2013,7 +2007,7 @@ mod tests {
             let now = g.status().port.unwrap();
             assert_ne!(now, u64::from(old));
             assert_eq!(kv_get(&db, KV_PORT).await, Some(now.to_string()));
-            g.restore(&h.front.mcp).await;
+            g.restore(&h.front).await;
             assert_eq!(
                 rows_of(h.dir.path(), "select hash from registration"),
                 Vec::<Vec<Value>>::new(),
@@ -2038,7 +2032,7 @@ mod tests {
                         json!({"chain": [["nowhere", null], ["chat", "m"], ["keyed", null]]}),
                     ),
                     None,
-                    &h.front.mcp,
+                    &h.front,
                 )
                 .await
                 .unwrap_err();
@@ -2057,7 +2051,7 @@ mod tests {
             g.register(
                 register_params(json!({"chain": [["nowhere", null], ["local", null]]})),
                 None,
-                &h.front.mcp,
+                &h.front,
             )
             .await
             .unwrap();
@@ -2075,7 +2069,7 @@ mod tests {
                 .register(
                     register_params(json!({"chain": [["keyed", null]]})),
                     None,
-                    &h.front.mcp,
+                    &h.front,
                 )
                 .await
                 .unwrap_err();
@@ -2094,7 +2088,7 @@ mod tests {
                         json!({"chain": [["keyed", null]], "keys": {"keyed": "canary-key-1"}}),
                     ),
                     None,
-                    &h.front.mcp,
+                    &h.front,
                 )
                 .await
                 .unwrap();
@@ -2162,7 +2156,7 @@ mod tests {
                 .register(
                     register_params(json!({"chain": [["local", null]], "sid": sid.as_str()})),
                     None,
-                    &h.front.mcp,
+                    &h.front,
                 )
                 .await
                 .unwrap();
@@ -2203,7 +2197,7 @@ mod tests {
             .await
             .unwrap();
             write(&g.regs.0).clear();
-            g.restore(&h.front.mcp).await;
+            g.restore(&h.front).await;
             assert!(
                 g.regs
                     .find(&token_hash(t.token.expose().as_bytes()))
@@ -2266,7 +2260,7 @@ mod tests {
                 // pruned with its owner
                 other.kill().unwrap();
                 other.wait().unwrap();
-                g.prune(&h.front.mcp).await;
+                g.prune(&h.front).await;
                 assert!(
                     g.regs
                         .find(&token_hash(theirs.token.expose().as_bytes()))
@@ -2319,7 +2313,7 @@ mod tests {
             .await
             .unwrap();
             write(&g.regs.0).clear();
-            g.restore(&h.front.mcp).await;
+            g.restore(&h.front).await;
             assert_eq!(g.regs.find(&hash), Some(Registration::editor()));
             let p: SetBudgetParams =
                 decoded("gateway/set-budget", json!({"job": "j1", "budget": 7}));
@@ -2333,7 +2327,7 @@ mod tests {
             .await
             .unwrap();
             write(&g.regs.0).clear();
-            g.restore(&h.front.mcp).await;
+            g.restore(&h.front).await;
             assert!(g.regs.find(&hash).is_none());
             assert!(rows_of(h.dir.path(), "select hash from registration").is_empty());
             h.front.end_now().await;
@@ -2382,7 +2376,7 @@ mod tests {
                         json!({"chain": [["keyed", null]], "keys": {"keyed": "canary-key-m2"}}),
                     ),
                     None,
-                    &h.front.mcp,
+                    &h.front,
                 )
                 .await
                 .unwrap_err();
@@ -2400,7 +2394,7 @@ mod tests {
                 g.register(
                     register_params(json!({"chain": [["local", null]]})),
                     None,
-                    &h.front.mcp
+                    &h.front
                 )
                 .await
                 .is_ok()
