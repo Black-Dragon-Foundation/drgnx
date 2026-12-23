@@ -3264,7 +3264,9 @@ Every root's index has a state the user controls, kept in its store's `meta` (`i
   cancelled now (a request in flight is dropped) and what it wrote stays; the watcher stays on, and the next change
   (tier 1 with files changed) or `search/index` goes on. A root that is not open gets the state written to its store and
   stays closed, except that a resume of one root opens it (it goes on now). The answer comes after the change is in the
-  store. A call waits for what runs on that root at the time (at the longest its open); with `all`, one late root delays the
+  store. A call waits for what runs on that root at the time (at the longest its open). When it
+  must wait, one `notice` for each root and call (key `index-wait:ID`) names the root and what runs: the project opens, the
+  index is deleted, or another call on it. With `all`, one late root delays the
   answer and no other root, and a root that cannot be changed is an `internal` error that names it, after the others were
   changed.
 - `search/extra-gpus {answer: "use"|"dismiss"}` → `{gpus, changed}`: the answer to the one-time **extra-GPU notice**. When the engine

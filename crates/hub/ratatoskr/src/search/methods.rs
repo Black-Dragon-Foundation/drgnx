@@ -996,20 +996,22 @@ impl Hub {
                 names_engine,
             },
         );
+        let held = slot.clone();
         slot.turn(move |mut open| async move {
-            let opened = me.open_project(&bound, given, &mut open).await;
+            let opened = me.open_project(&bound, given, &held, &mut open).await;
             (open, opened)
         })
         .await
         .map_err(|e| internal(format!("search: the project's turn: {e}")))?
     }
 
-    /// The part of [`Hub::project`] that is one turn of the project's slot: OPEN is the state the slot kept (none: not
+    /// The part of [`Hub::project`] that is one turn of the project's SLOT: OPEN is the state the slot kept (none: not
     /// open), and what it holds after is what the slot keeps.
     async fn open_project(
         &self,
         front: &Front,
         given: OpenWith,
+        slot: &slots::Slot<Open>,
         open: &mut Option<Open>,
     ) -> Result<Arc<Project>, Error> {
         let OpenWith {
@@ -1038,6 +1040,7 @@ impl Hub {
             }
             return Ok(o.project.clone());
         }
+        slot.doing("the project opens");
         let begun = clock::now();
         let config = self
             .config_for(front, base.as_deref().unwrap_or(&real))
@@ -2461,8 +2464,10 @@ impl Hub {
         let caches = self.dirs()?.caches.clone();
         let (at, named) = (real.clone(), id.clone());
         // the project's own turn: its close, its files' removal and nothing else of it run between
+        let held = slot.clone();
         let gone = slot
             .turn(move |open| async move {
+                held.doing("the index is deleted");
                 let base = match open {
                     Some(o) => {
                         let base = o.project.base_root().to_path_buf();

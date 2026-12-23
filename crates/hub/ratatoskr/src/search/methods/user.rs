@@ -8,18 +8,21 @@
 //! - **The wait.** A change waits for the turns before it. The turn of a call on an open project only gives it its
 //!   settings and awaits nothing; the turn of an open lasts as long as the open (git, the store, the file list), and the
 //!   change holds after it. Only the caller waits: its connection's next request, no thread and no other connection.
+//!   When its turn is not free at once, one `notice` for each root and call names the root and what runs before it
+//!   ([`super::slots::Slot::doing`]).
 //! - **No turn waits for itself.** What a turn of this module calls (`Project::pause`, `resume`, `stop`,
 //!   [`manage::set_closed`]) is in `muninn`, which knows no slots. Nothing called in a turn may ask for a turn of the
 //!   same slot ([`Hub::project`], [`Hub::manage`]): it would wait for ever.
 
-use super::{Hub, error, internal, project_error, project_id};
+use super::{Hub, Open, error, internal, project_error, project_id};
 use crate::front::Front;
 use crate::search::manage::{self, UserState};
-use crate::search::project::Project;
+use crate::search::project::{META_BASE_ROOT, Project};
 use runstav::methods::search as w;
 use runstav::paths;
 use runstav::wire::{Error, ErrorCode};
-use std::path::Path;
+use serde_json::json;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Where a change of the user's state was written.
@@ -59,7 +62,7 @@ impl Hub {
         if let Some(root) = &p.root {
             let root = Path::new(root.as_str());
             let id = self.indexed(front, root).await?;
-            let open = match self.change(&id, user).await? {
+            let open = match self.change(front, verb, &id, Some(root), user).await? {
                 Changed::Open(project) => Some(project),
                 // a resume goes on now, so it opens its root
                 Changed::Closed if user == UserState::On => Some(self.project(front, root).await?),
@@ -86,7 +89,7 @@ impl Hub {
             .map(|id| {
                 let (front, named) = (bound.clone(), id.clone());
                 let change = crate::clock::spawn("search:user-state", async move {
-                    front.search.change(&named, user).await
+                    front.search.change(&front, verb, &named, None, user).await
                 });
                 (id, change)
             })
@@ -132,33 +135,68 @@ impl Hub {
         Ok(id)
     }
 
-    /// The user's state of project ID is USER, in its store when this returns: one turn of the project's slot.
-    async fn change(&self, id: &str, user: UserState) -> Result<Changed, Error> {
+    /// The user's state of project ID is USER, in its store when this returns: one turn of the project's slot. When the turn
+    /// is not free at once, one notice says that the VERB of the index of ROOT (read from its store when none is given)
+    /// waits, and for what.
+    async fn change(
+        &self,
+        front: &Front,
+        verb: &'static str,
+        id: &str,
+        root: Option<&Path>,
+        user: UserState,
+    ) -> Result<Changed, Error> {
         let dirs = self.dirs()?;
         let (caches, parsers, named) = (dirs.caches.clone(), dirs.parsers.clone(), id.to_owned());
         let file = hrafn::CodeStore::path_of(&paths::state_dir(&dirs.env), id);
-        self.projects
-            .slot(id)
-            .turn(move |open| async move {
-                let Some(open) = open else {
-                    if !eitri::fs::present_async(&file).await {
-                        return (None, Ok(Changed::Gone));
-                    }
-                    let written = manage::set_closed(&caches, &named, parsers, user).await;
-                    return (None, written.map(|()| Changed::Closed).map_err(internal));
-                };
-                let project = open.project.clone();
-                let changed = match user {
-                    UserState::Paused => project.pause().await,
-                    UserState::Stopped => project.stop().await,
-                    UserState::On => project.resume().await,
-                };
-                let changed = changed.map(|()| Changed::Open(project));
-                (Some(open), changed.map_err(project_error))
-            })
-            .await
-            .map_err(|e| internal(format!("search: the project's turn: {e}")))?
+        let store = file.clone();
+        let slot = self.projects.slot(id);
+        let (ahead, turn) = slot.ask(move |open: Option<Open>| async move {
+            let Some(open) = open else {
+                if !eitri::fs::present_async(&file).await {
+                    return (None, Ok(Changed::Gone));
+                }
+                let written = manage::set_closed(&caches, &named, parsers, user).await;
+                return (None, written.map(|()| Changed::Closed).map_err(internal));
+            };
+            let project = open.project.clone();
+            let changed = match user {
+                UserState::Paused => project.pause().await,
+                UserState::Stopped => project.stop().await,
+                UserState::On => project.resume().await,
+            };
+            let changed = changed.map(|()| Changed::Open(project));
+            (Some(open), changed.map_err(project_error))
+        });
+        let say = async {
+            let Some(work) = ahead else { return };
+            let root = match root {
+                Some(root) => root.display().to_string(),
+                None => root_of(store).await.unwrap_or_else(|| id.to_owned()),
+            };
+            front.broadcast(
+                "notice",
+                json!({
+                    "source": "hub", "level": "info", "key": format!("index-wait:{id}"), "life": "event",
+                    "text": format!("The {verb} of the index of {root} waits: {work}."),
+                }),
+            );
+        };
+        // the turn is polled first, so it has its place in the queue before the notice goes out
+        let (changed, ()) = tokio::join!(biased; turn, say);
+        changed.map_err(|e| internal(format!("search: the project's turn: {e}")))?
     }
+}
+
+/// The root that the store FILE is of, none when it does not say.
+async fn root_of(file: PathBuf) -> Option<String> {
+    crate::clock::blocking(move |_b| {
+        let c = urdr::open_probe(&file).ok()?;
+        urdr::meta(&c, META_BASE_ROOT).ok().flatten()
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[cfg(test)]
