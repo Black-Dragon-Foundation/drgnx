@@ -1387,6 +1387,31 @@ mod tests {
         );
     }
 
+    // [D] pure: a project of one unit owns every row, also of a suite with another name and of none: a red one is its own
+    #[test]
+    fn a_project_of_one_unit_owns_every_row() {
+        let one = [unit("a", &[])];
+        for name in ["a::t", "n::x", "plain"] {
+            assert_eq!(unit_of(name, &one).as_deref(), Some("a"), "{name}");
+        }
+        let rows = unit_rows(
+            &[
+                row("a::t", RowVerdict::Pass),
+                row("n::x", RowVerdict::Fail),
+                row("plain", RowVerdict::Pass),
+            ],
+            &one,
+        );
+        assert_eq!(
+            rows,
+            [UnitRows {
+                unit: "a".into(),
+                passed: 2,
+                failed: 1
+            }]
+        );
+    }
+
     // [D] pure: a red run still records the units whose tests all passed
     #[test]
     fn a_red_run_still_records_its_green_units() {

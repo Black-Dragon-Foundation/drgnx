@@ -1159,7 +1159,35 @@ mod tests {
             .unwrap();
         let rows = passes(&["any::t"]);
         assert_eq!(unlisted(&run, &rows), Vec::<String>::new());
-        assert_eq!(recordable(&run, &rows, true).len(), 1);
+        let got = recordable(&run, &rows, true);
+        assert!(
+            matches!(got.as_slice(), [(u, _, 1)] if u == "one"),
+            "the one test is the one unit's: {got:?}"
+        );
+    }
+
+    /// [D] pure: a red row that no unit owns leaves a red run with no record, also of a stage that keeps going: no unit would
+    /// run again for that row, so the next check would be green over it.
+    #[test]
+    fn a_red_row_with_no_owner_leaves_no_record() {
+        let (short, uc) = lost_n("n1");
+        let none = |_: &str, _: &str| None;
+        let run = Run {
+            keep_going: true,
+            ..answer(&uc, &sid("nextest"), short, false, 10, &none)
+                .run
+                .unwrap()
+        };
+        let mut rows = passes(&["outer::t", "other::t"]);
+        rows.push(Row::fail("plain", forseti::RowClass::Assert));
+        assert_eq!(recordable(&run, &rows, false), vec![]);
+        // a red row with an owner keeps only its own unit from a record
+        rows[2] = Row::fail("other::u", forseti::RowClass::Assert);
+        let got = recordable(&run, &rows, false);
+        assert!(
+            matches!(got.as_slice(), [(u, _, 1)] if u == "outer"),
+            "{got:?}"
+        );
     }
 
     /// A cache for a stage with `key-paths` ([`claiming`]).
