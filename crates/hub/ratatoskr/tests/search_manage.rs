@@ -2305,6 +2305,57 @@ fn index_now_asks_a_silent_source_again_at_its_deadline() {
     .unwrap()
 }
 
+/// The row above in the order that a loaded machine gave (2026-12-23): the clock passes the source's deadline after tier 2
+/// said its state and before it waits. The deadline is an instant, so the wait is over at once; a time left that became a
+/// deadline there ended one advance late, and no later advance came to end it.
+#[test]
+fn a_clock_that_moves_before_the_wait_does_not_move_a_silent_sources_deadline() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path(), "a", 5, false);
+            let (far, near) = (ident("far"), ident("near"));
+            let e = Gated::named("far", SourceKind::Embed, &far, None);
+            let other = Gated::named("near", SourceKind::Embed, &near, None);
+            e.set_up(false);
+            let permits = Arc::new(Semaphore::new(1000));
+            let p = open(
+                b,
+                home.path(),
+                state.path(),
+                &root,
+                as_sources(&[e.clone(), other.clone()]),
+                &no_power(),
+                &permits,
+            )
+            .await;
+            p.index_now().await.unwrap();
+            let hold = p.hold_rounds();
+            p.start_tier2();
+            // the first round's wait ends at once: the wake of `index_now` is stored from before the start. The second
+            // round's wait has only the deadline to end it
+            hold.reached(1).await;
+            hold.let_go();
+            hold.reached(2).await;
+            assert_eq!(
+                e.probes(),
+                1,
+                "asked once, and not again before its deadline"
+            );
+            e.set_up(true);
+            clock::advance(PROBE_BACKOFF.first).await;
+            assert_eq!(e.probes(), 1, "tier 2 is still at the hold");
+            // this round, and each one after it
+            for _ in 0..100 {
+                hold.let_go();
+            }
+            until_kept(&p, "on").await;
+            assert_eq!(missing(&p, &far).await, 0);
+        })
+    })
+    .unwrap()
+}
+
 /// A pause or a stop by hand ends the work of an `index now` at once, also while the source is down: nothing is asked of the
 /// source after it. The ask is kept for the resume.
 #[test]

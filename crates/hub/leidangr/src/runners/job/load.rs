@@ -1,14 +1,18 @@
 //! What a start reads of `jobs.db`, once, before the owner's first message: every derived field of the store's memory has
 //! one rebuild rule here (hub supervisor design, "S3b-2 stage 2", table "The state type"). After this the owner reads the
 //! file no more; the writer reads it for the owner when something outside the memory is asked ([`super::store::Store::later`]).
+//!
+//! Every table is read by the one reader of [`super::rows`]: a bad row is left out or gets the safe value that its query
+//! names, and is one warning.
 
 use super::super::attempts::Attempt;
 use super::super::fitness::Fitness;
 use super::super::sync::Frozen;
 use super::passes::Listed;
-use super::phase::{Job, Phase};
+use super::phase::Phase;
 use super::publish::{Outcome, STORE};
-use super::store::{Boot, Entry, JobEvent, Kept, bad_row, db, decode};
+use super::rows::{BadRow, Rows, read, start_number};
+use super::store::{Boot, Entry, JobEvent, Kept, db, decode};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -33,158 +37,140 @@ pub(super) struct Loaded {
     pub boot: Boot,
 }
 
-/// The jobs set aside, by id, each with why: one bad row of a job must not take the queue from every other job.
-type Unread = BTreeMap<String, String>;
+/// What the hub does without a row of a job: one bad row of a job must not take the queue from every other job.
+const ASIDE: &str = "its job is set aside";
 
-/// What GOT gives of job ID's row in TABLE; none when the row is bad (its job goes to UNREAD, with the first reason). An
-/// error of the file itself is no bad row: it stays an error, so no hub starts with jobs missing.
-fn readable<T>(
-    got: villa::Result<T>,
-    table: &str,
-    id: &str,
-    unread: &mut Unread,
-) -> villa::Result<Option<T>> {
-    match got {
-        Ok(v) => Ok(Some(v)),
-        Err(e) if e.kind() == villa::Kind::Invalid => {
-            unread
-                .entry(id.to_string())
-                .or_insert_with(|| format!("its row in `{table}` cannot be read: {}", e.message()));
-            Ok(None)
-        }
-        Err(e) => Err(e),
-    }
-}
-
-/// Every row of TABLE, a table with one body for a job, as its job and the body it holds (bytes that are no text are a bad
-/// row).
-fn bodies(
+/// The body of each live job (LIVE says) in TABLE, a table with one body for a job. The job of a bad one goes to ASIDE.
+fn bodies<T: for<'de> serde::Deserialize<'de>>(
     c: &urdr::Connection,
-    table: &str,
-) -> villa::Result<Vec<(String, villa::Result<String>)>> {
-    let mut st = c
-        .prepare(&format!("select job, body from {table}"))
-        .map_err(db)?;
-    let rows = st
-        .query_map([], |r| {
-            let body = r.get_ref(1)?.as_str().map(String::from).map_err(bad_row);
-            Ok((r.get::<_, String>(0)?, body))
-        })
-        .map_err(db)?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(db)
-}
-
-/// The two columns of every row SQL selects on C.
-fn pairs(c: &urdr::Connection, sql: &str) -> villa::Result<Vec<(String, String)>> {
-    let mut st = c.prepare(sql).map_err(db)?;
-    let rows = st
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-        .map_err(db)?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(db)
+    table: &'static str,
+    live: &dyn Fn(&str) -> bool,
+    aside: &mut Vec<BadRow>,
+) -> villa::Result<Vec<(String, T)>> {
+    let q = Rows {
+        table,
+        keys: 1,
+        sql: &format!("select job, body from {table}"),
+        then: ASIDE,
+    };
+    let got = read(c, &q, &[], aside, |r| {
+        let job: String = r.col(0)?;
+        if !live(&job) {
+            return Ok(None);
+        }
+        Ok(Some((job, decode(&r.col::<String>(1)?)?)))
+    })?;
+    Ok(got.into_iter().flatten().collect())
 }
 
 /// Reads every field of the store's memory from C. A job with a row that cannot be read is left out of all of them and is in
-/// `unread` with the reason, which the log says once; its rows stay in the file.
+/// `unread` with the reason, which the log says once; its rows stay in the file. The other tables' bad rows are said once
+/// each. An error of the file itself is no bad row: it stays an error, so no hub starts with jobs missing.
 pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
     let instance = urdr::version::instance(c).map_err(db)?;
-    let epoch = urdr::meta(c, "epoch")
-        .map_err(db)?
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    let version = super::publish::version_of(c);
-    // the jobs, each with its rev
-    let mut jobs = BTreeMap::new();
-    let mut unread = Unread::new();
-    // each list a job's row names, read once
+    let epoch = start_number(c, "meta", "epoch", "select value from meta where key = ?1")?;
+    let version = start_number(
+        c,
+        "version",
+        STORE,
+        "select value from version where store = ?1",
+    )?;
+    let mut aside = vec![];
+    let mut bad = vec![];
+    // the jobs, each with its rev; each list a job's row names is read once
     let mut lists = HashMap::new();
-    {
-        let mut st = c
-            .prepare("select id, body, rev, due_at from job order by id")
-            .map_err(db)?;
-        let rows = st
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get_ref(1)?.as_str().map(String::from).map_err(bad_row),
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, Option<i64>>(3)?,
-                ))
-            })
-            .map_err(db)?;
-        for r in rows {
-            let (id, body, rev, due) = r.map_err(db)?;
-            let job = body.and_then(|b| super::blobs::decode_job(c, &b, &mut lists));
-            let Some(job): Option<Job> = readable(job, "job", &id, &mut unread)? else {
-                continue;
-            };
-            jobs.insert(
-                job.id.clone(),
-                Entry {
-                    job: Arc::new(job),
-                    rev: rev.max(0) as u64,
-                    due,
-                },
-            );
-        }
-    }
+    let q = Rows {
+        table: "job",
+        keys: 1,
+        sql: "select id, body, rev, due_at from job order by id",
+        then: ASIDE,
+    };
+    let mut jobs: BTreeMap<String, Entry> = read(c, &q, &[], &mut aside, |r| {
+        let job = super::blobs::decode_job(c, &r.col::<String>(1)?, &mut lists)?;
+        let entry = Entry {
+            job: Arc::new(job),
+            rev: r.col::<i64>(2)?.max(0) as u64,
+            due: r.col(3)?,
+        };
+        Ok((entry.job.id.clone(), entry))
+    })?
+    .into_iter()
+    .collect();
     let live = |id: &str| {
         jobs.get(id)
             .is_some_and(|e: &Entry| e.job.phase.ended().is_none())
     };
-    let mut cmds = HashMap::new();
-    for (actor, req, body, at) in urdr::req::all(c, STORE).map_err(db)? {
-        let outcome: Outcome = decode(&body)?;
-        cmds.insert(
-            (actor, req),
-            Kept {
-                outcome,
-                batch: 0,
-                at,
-            },
-        );
-    }
-    let mut fitness = BTreeMap::new();
-    for (name, body) in pairs(c, "select name, fitness from runner_health")? {
-        fitness.insert(name, decode::<Fitness>(&body)?);
-    }
-    let mut units = HashMap::new();
-    for (job, body) in bodies(c, "job_units")? {
-        if live(&job) {
-            let files = body.and_then(|b| decode::<Vec<forseti::passkey::TreeFile>>(&b));
-            if let Some(files) = readable(files, "job_units", &job, &mut unread)? {
-                units.insert(job, Arc::new(files));
-            }
-        }
-    }
+    let q = Rows {
+        table: "req",
+        keys: 2,
+        sql: "select actor, req, body, at from req where store = ?1",
+        then: "a repeat of this request is refused",
+    };
+    let cmds = read(c, &q, &[STORE], &mut bad, |r| {
+        let outcome = r.part(r.col::<String>(2).and_then(|b| decode::<Outcome>(&b)))?;
+        let kept = Kept {
+            outcome,
+            batch: 0,
+            // a time that cannot be read is not old: the refusal stays
+            at: r.or(r.col(3), i64::MAX)?.max(0) as u64,
+        };
+        Ok(((r.col(0)?, r.col(1)?), kept))
+    })?
+    .into_iter()
+    .collect();
+    let q = Rows {
+        table: "runner_health",
+        keys: 1,
+        sql: "select name, fitness from runner_health",
+        then: "the runner is unproven until its check passes, and a bench of it is lost",
+    };
+    let fitness = read(c, &q, &[], &mut bad, |r| {
+        let kept = r.col::<String>(1).and_then(|b| decode::<Fitness>(&b));
+        Ok((r.col(0)?, r.or(kept, Fitness::default())?))
+    })?
+    .into_iter()
+    .collect();
+    let mut units: HashMap<String, _> =
+        bodies::<Vec<forseti::passkey::TreeFile>>(c, "job_units", &live, &mut aside)?
+            .into_iter()
+            .map(|(job, files)| (job, Arc::new(files)))
+            .collect();
     // the listings stay with the ended jobs (`jobs green` reads them), so each live job's is asked for by its key: the
     // others are most of the table, and no start needs them
-    let mut plans = HashMap::new();
-    {
-        let mut st = c
-            .prepare("select body from job_listing where job = ?1")
-            .map_err(db)?;
-        for id in jobs.keys().filter(|id| live(id)) {
-            let mut rows = st.query([id]).map_err(db)?;
-            if let Some(r) = rows.next().map_err(db)? {
-                let body = r.get_ref(0).map_err(db)?.as_str().map_err(bad_row);
-                let plan = body.and_then(decode::<Listed>);
-                if let Some(plan) = readable(plan, "job_listing", id, &mut unread)? {
-                    plans.insert(id.clone(), plan);
-                }
-            }
-        }
+    let mut plans: HashMap<String, Listed> = HashMap::new();
+    let q = Rows {
+        table: "job_listing",
+        keys: 1,
+        sql: "select job, body from job_listing where job = ?1",
+        then: ASIDE,
+    };
+    for id in jobs.keys().filter(|id| live(id)) {
+        let got: Vec<(String, Listed)> = read(c, &q, &[id.as_str()], &mut aside, |r| {
+            Ok((r.col(0)?, decode(&r.col::<String>(1)?)?))
+        })?;
+        plans.extend(got);
     }
-    let mut frozen = HashMap::new();
-    for (job, body) in bodies(c, "job_input")? {
-        if live(&job) {
-            let input = body.and_then(|b| decode::<Frozen>(&b));
-            if let Some(input) = readable(input, "job_input", &job, &mut unread)? {
-                frozen.insert(job, Arc::new(input));
-            }
-        }
+    let mut frozen: HashMap<String, _> = bodies::<Frozen>(c, "job_input", &live, &mut aside)?
+        .into_iter()
+        .map(|(job, input)| (job, Arc::new(input)))
+        .collect();
+    let q = Rows {
+        table: "attempt",
+        keys: 1,
+        sql: "select job, n, body from attempt order by job, n",
+        then: ASIDE,
+    };
+    let mut attempts = read(c, &q, &[], &mut aside, |r| {
+        let attempt: Attempt = decode(&r.col::<String>(2)?)?;
+        Ok((r.col::<String>(0)?, r.col::<i64>(1)?.max(0) as u32, attempt))
+    })?;
+    // a job is whole or set aside, with the first reason: what was read of one set aside goes from the memory
+    let mut unread = BTreeMap::new();
+    for b in aside {
+        unread
+            .entry(b.keys.concat())
+            .or_insert_with(|| format!("its row in `{}` cannot be read: {}", b.table, b.why));
     }
-    let mut attempts = attempts_in(c, &mut unread)?;
-    // a job is whole or set aside: what was read of one set aside goes from the memory
     for (id, why) in &unread {
         tracing::warn!(
             "runners: job {id} is set aside: {why}; its rows stay in jobs.db as they are, and the other jobs go on"
@@ -207,15 +193,18 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
             }
         }
     }
-    let checks = pairs(c, "select id, id from job_check")?
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
-    let untold = super::check::untold_in(c)?;
-    let art = super::super::artifact::store::ArtState::load(c)?;
+    let checks = super::check::ids_in(c, &mut bad)?;
+    let untold = super::check::untold_in(c, &mut bad)?;
+    let art = super::super::artifact::store::ArtState::load(c, &mut bad)?;
+    let mut lost = vec![];
+    let allow = super::tables::allow_rows_in(c, &mut lost)?;
+    for b in bad.iter().chain(&lost) {
+        b.warn();
+    }
     let boot = Boot {
         retained_at: super::retention::ran_at(c).map_err(db)?,
-        allow: super::tables::allow_rows_in(c)?,
+        allow,
+        lost_allow: lost,
         attempts,
     };
     Ok(Loaded {
@@ -235,34 +224,6 @@ pub(super) fn load(c: &urdr::Connection) -> villa::Result<Loaded> {
         art,
         boot,
     })
-}
-
-/// Every attempt kept on C that can be read, by job and number; the job of a bad one goes to UNREAD.
-fn attempts_in(
-    c: &urdr::Connection,
-    unread: &mut Unread,
-) -> villa::Result<Vec<(String, u32, Attempt)>> {
-    let mut st = c
-        .prepare("select job, n, body from attempt order by job, n")
-        .map_err(db)?;
-    let rows = st
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get_ref(2)?.as_str().map(String::from).map_err(bad_row),
-            ))
-        })
-        .map_err(db)?;
-    let mut out = vec![];
-    for r in rows {
-        let (job, n, body) = r.map_err(db)?;
-        let attempt = body.and_then(|b| decode::<Attempt>(&b));
-        if let Some(attempt) = readable(attempt, "attempt", &job, unread)? {
-            out.push((job, n.max(0) as u32, attempt));
-        }
-    }
-    Ok(out)
 }
 
 /// Job ID's phase history on C, oldest first.

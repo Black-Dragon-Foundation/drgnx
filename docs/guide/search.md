@@ -273,9 +273,19 @@ Either answer is remembered (`search.gpus-noticed`), so it is not shown again; a
 
 A machine with no usable GPU waits for your choice (`search.no-gpu`): `"pack"` (vectors from a pack or a remote
 GPU), `"cpu"` (indexing on the CPU within your CPU limit) or `"cpu-idle"` (on the CPU only while the machine is idle).
-On battery, `search.battery-gpu` is `"pause"` (the default), `"igpu"` or `"dgpu"`. With `"pause"`, a question still
-uses the engine as on AC, and only bulk indexing waits for AC. With `"igpu"` or `"dgpu"`, the engine runs on that GPU for
-both.
+On battery, search works as on AC: it uses the fast GPU, for a question and for bulk indexing. This uses more of the battery.
+Two settings change it:
+
+- `search.battery-gpu` is `"dgpu"` (the default: the chosen GPUs), `"igpu"` (only the integrated GPU) or `"pause"`. With
+  `"pause"`, a question still uses the engine as on AC, and only bulk indexing waits for AC. With `"igpu"` or `"pause"`, the
+  built-in model stays on the CPU on battery, so a GPU that sleeps is not woken for it.
+- `search.battery-engine` is `true` (the default) or `false`. With `false`, bulk indexing on this machine waits for AC, with
+  the engine and with the built-in model. If you set only `search.battery-gpu = "pause"`, it counts as `false`.
+
+A value that you set stays as you set it.
+
+The built-in model runs on the device that was the fastest when it was measured. That choice is kept. One that was measured on
+battery counts only on battery: the first start on AC measures again and keeps the new choice.
 
 `ratatoskr search index ROOT --now` fills the index now, also on battery and on a busy machine (not when the disk is near its
 floor). This holds until the index is complete: each source of vectors has answered, and nothing is missing. When a source
@@ -285,8 +295,8 @@ stop ends the work at once. After you resume, it goes on.
 ## Fresh vectors
 
 An answer is as of now, like grep's. A saved file is indexed about 100 ms after the last save, and its new chunks are
-embedded before anything else, on battery and while you type too. Only the backlog (files never embedded) waits for AC
-and for a pause in typing.
+embedded before anything else, on battery and while you type too. Only the backlog (files never embedded) waits for a
+pause in typing, and for AC where your settings say so ([No GPU, and battery](#no-gpu-and-battery)).
 
 A question asked right after an edit embeds the edited files' missing chunks first, within `search.fresh-ms`
 (150 ms by default; 0 turns it off), at most 32 keys for one question. A request that is still running when the time

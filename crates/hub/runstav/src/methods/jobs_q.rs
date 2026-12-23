@@ -77,6 +77,10 @@ pub struct Allowed {
     /// The `NAME@HASH` entries this change took out of the list: the older hashes of the NAME it added.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub replaced: Vec<String>,
+    /// The hub cannot read the list that it kept: why, in words. Nothing on it counts; the user's next entry is the new
+    /// list, and the answer to it says this once more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost: Option<String>,
 }
 
 /// `jobs/move`'s params: job JOB goes to MACHINE (`local` or a runner's name).

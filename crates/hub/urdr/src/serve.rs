@@ -417,7 +417,12 @@ impl Serve {
             };
             match req.kind {
                 Kind::Read => self.read(req, &mut keeper, beat),
-                Kind::After(seq) if seq > self.floor => self.parked.push((seq, req)),
+                Kind::After(seq) if seq > self.floor => match self.refusal() {
+                    // the store ended with that write, or before it: it never commits, and no group drains the parked
+                    // reads again. The read ends here, unrun
+                    Some(ended @ Error::Ended(_)) => req.ask.end(Some(ended)),
+                    _ => self.parked.push((seq, req)),
+                },
                 Kind::After(_) => self.read(req, &mut keeper, beat),
                 Kind::Write(seq) => {
                     // the group: this write, then every write already queued behind it in its lane
@@ -556,7 +561,7 @@ impl Serve {
     fn refusal(&self) -> Option<Error> {
         match self.track.now() {
             crate::StoreState::Ended(end) => Some(Error::Ended(match end {
-                crate::state::End::Failed(t) => t,
+                crate::state::End::Failed(t) | crate::state::End::FileChanged(t) => t,
                 other => format!("{other:?}"),
             })),
             crate::StoreState::NotReady(NotReady::Refused(text)) => Some(Error::NotReady(text)),
@@ -649,6 +654,19 @@ impl Serve {
             });
         }
         if let Some(why) = self.changed(b) {
+            if self.writes.on_fail == OnFail::EndStore {
+                // the owner of such a store counts on the acks, and the file that is there now does not hold what it wrote:
+                // the store ends, makes no file and opens none. Its connections stay on the old file until the close
+                let what = format!(
+                    "{} was {} while it was open",
+                    self.spec.path.display(),
+                    match why {
+                        NotReady::Replaced => "replaced by another file",
+                        _ => "moved away or deleted",
+                    }
+                );
+                return self.end_store(group, Input::EndedByFile(what.clone()), &what);
+            }
             // the group that sees another file is refused: its writes were meant for the file that was there. The new file
             // is opened first (owner, read lane, sync thread), then the refusal is answered: a caller's next read or
             // write, sent after the answer, finds only the new file's connections
@@ -674,16 +692,21 @@ impl Serve {
             }
             Grouped::Failed { answered } => self.answer(answered, keeper, beat),
             Grouped::Ended { group, what } => {
-                self.track.transition(Input::Grouped(Some(what.clone())));
-                Serve::refuse(group, || Error::Ended(what.clone()));
-                // reads after commit that wait for a write of a store that ended get no write
-                for (_, req) in self.parked.drain(..) {
-                    req.ask.end(Some(Error::Ended(what.clone())));
-                }
-                // the owner learns the end as it learns an ack: it reads the state when woken
-                self.wake_owner();
+                self.end_store(group, Input::Grouped(Some(what.clone())), &what);
             }
         }
+    }
+
+    /// The store ends by INPUT, in `EndStore`: no write of GROUP is answered as written, WHAT says why.
+    fn end_store(&mut self, group: Vec<(Seq, Req)>, input: Input, what: &str) {
+        self.track.transition(input);
+        Serve::refuse(group, || Error::Ended(what.to_string()));
+        // reads after commit that wait for a write of a store that ended get no write
+        for (_, req) in self.parked.drain(..) {
+            req.ask.end(Some(Error::Ended(what.to_string())));
+        }
+        // the owner learns the end as it learns an ack: it reads the state when woken
+        self.wake_owner();
     }
 
     /// The transaction of one group.

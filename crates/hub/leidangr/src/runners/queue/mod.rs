@@ -1264,6 +1264,8 @@ pub struct Queue {
     /// The text of the owner's last panic, written by the owner when it catches one ([`owner::serve`]); read by an asker
     /// whose ask ended with no answer, to say why ([`Queue::owner_ended`]).
     panicked: Mutex<Option<String>>,
+    /// Why the owner thread ended by itself, written by it once, before it drops what waits on it ([`Queue::down`]).
+    down: std::sync::OnceLock<String>,
     /// How many launches are in flight: the slots made and not yet passed to a process or dropped ([`Queue::launching`]).
     launching: std::sync::atomic::AtomicUsize,
     /// Told when a launch ends, so [`Queue::launches_settled`] looks again.
@@ -1509,6 +1511,7 @@ impl Queue {
             views: Mutex::new(views),
             ack_pending,
             panicked: Mutex::default(),
+            down: std::sync::OnceLock::new(),
             launching: Default::default(),
             launch_ended: tokio::sync::Notify::new(),
             forced_end: std::sync::OnceLock::new(),

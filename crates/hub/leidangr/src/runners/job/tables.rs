@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use super::rows::{BadRow, Rows, read};
 use super::store::{Store, db, decode, encode};
 
 /// One allow-list as the store keeps it: `(project, class, values)`.
@@ -32,16 +33,22 @@ impl Store {
     }
 
     /// Every allow-list of the `runtime.db` or `jobs.db` file at PATH, read without a write and at any schema number; none
-    /// when the file is missing or has no such table. The hub must not run (a stopped hub's file is whole).
-    pub fn allow_rows_at(b: &saman::Blocking, path: &Path) -> villa::Result<Vec<AllowRow>> {
+    /// when the file is missing or has no such table. Beside them, the lists that cannot be read. The hub must not run (a
+    /// stopped hub's file is whole).
+    pub fn allow_rows_at(
+        b: &saman::Blocking,
+        path: &Path,
+    ) -> villa::Result<(Vec<AllowRow>, Vec<BadRow>)> {
         if !eitri::fs::present(b, path) {
-            return Ok(vec![]);
+            return Ok(Default::default());
         }
         let c = urdr::open_probe(path).map_err(db)?;
         if !has_allow_table(&c)? {
-            return Ok(vec![]);
+            return Ok(Default::default());
         }
-        allow_rows_in(&c)
+        let mut lost = vec![];
+        let rows = allow_rows_in(&c, &mut lost)?;
+        Ok((rows, lost))
     }
 
     /// ROWS written into the file at PATH (of SCHEMA's kind: `runtime.db`) by [`Store::put_allow`], the file kept at the
@@ -99,7 +106,7 @@ impl Store {
 impl Store {
     /// Every allow-list kept: `(project, class, values)`, by project and class.
     pub fn allow_rows(&self) -> Vec<AllowRow> {
-        self.read_sync(|c| allow_rows_in(c).unwrap_or_default())
+        self.read_sync(|c| allow_rows_in(c, &mut vec![]).unwrap_or_default())
     }
 }
 
@@ -128,24 +135,20 @@ pub(super) fn put_allow_in(
 }
 
 /// Every allow-list on C: `(project, class, values)`, by project and class.
-pub(super) fn allow_rows_in(c: &urdr::Connection) -> villa::Result<Vec<AllowRow>> {
-    let mut st = c
-        .prepare("select project, class, body from runner_allow order by project, class")
-        .map_err(db)?;
-    let rows = st
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })
-        .map_err(db)?;
-    rows.map(|r| {
-        let (p, c, b) = r.map_err(db)?;
-        Ok((p, c, decode(&b)?))
+/// One that cannot be read is in LOST.
+pub(super) fn allow_rows_in(
+    c: &urdr::Connection,
+    lost: &mut Vec<BadRow>,
+) -> villa::Result<Vec<AllowRow>> {
+    let q = Rows {
+        table: "runner_allow",
+        keys: 2,
+        sql: "select project, class, body from runner_allow order by project, class",
+        then: "nothing on this allow-list is allowed until the user sets it again",
+    };
+    read(c, &q, &[], lost, |r| {
+        Ok((r.col(0)?, r.col(1)?, decode(&r.col::<String>(2)?)?))
     })
-    .collect()
 }
 
 #[cfg(test)]

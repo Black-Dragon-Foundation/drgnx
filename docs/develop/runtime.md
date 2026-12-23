@@ -1930,9 +1930,10 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
   list, the driver and the engine tag: another key measures again.
 - **Never the CPU, silently.** No usable GPU (a software rasteriser is none) gives `Plan::Wait`: the engine does not
   start, bulk indexing waits and `doctor` offers a pack or remote GPU, the CPU within a limit, or the CPU when idle
-  (`drgnx-search-no-gpu`). On battery `drgnx-search-battery-gpu` decides: in `pause` the power moves no plan (the
+  (`drgnx-search-no-gpu`). On battery `search.battery-gpu` decides (`dgpu` by default): in `pause` the power moves no plan (the
   resolve plans as on AC) and only `Access` for `Purpose::Bulk` waits (`Snapshot.bulk_hold`, cause `OnBattery`; the
-  charger moves the snapshot's version, no resolve); `igpu` and `dgpu` re-resolve on a power move. Background embeds ask
+  charger moves the snapshot's version, no resolve); in `dgpu` the plan on battery is the plan on AC, so a power move resolves nothing; `igpu` re-resolves on a
+  power move (`power_moves_plan`). Background embeds ask
   `Hub::engine_bulk`, queries `Hub::engine`.
 - **Pool.** `engine_pool::EnginePool` holds one `LocalEngine` per member, hands each a share of a batch by its rate
   (`split_weighted`, a moving average of vectors per second), and moves a failed member's share to the others. A
@@ -2108,7 +2109,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   `watch:` line per unwatched project. A project without watches diffs the blobs at query time
   (`fresh::diff`, at most 2,000 differences named).
 - **The device (`hrafn_embed::device`).** A cached choice whose key (model, `ENGINE_VERSION`, each adapter's name and
-  driver) matches; on battery the CPU path with nothing measured or cached; otherwise the first adapter of `order`
+  driver) matches, one with the mark `battery` (measured there) only on battery; otherwise the first adapter of `order`
   (software adapters dropped, discrete and Metal before integrated) that passes its self-check and the CPU path are
   probed on the model's `data/<model>.selfcheck.json`, and the faster wins. A cosine under 0.999 puts a device out; when
   the CPU path misses too, nothing embeds and only keyword and symbol results remain.
@@ -2191,7 +2192,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   files from `Project::order_hint`, files the history feed names as edited, then the paths of the newest 300 commits,
   at most 500 paths), then the rest in chunk order. **The built-in model's chain** (its own fingerprint, its own
   vectors) steps only in a pass where no main chain filled anything (MP-15). **Battery:** the local sources (built-in,
-  local engine) wait unless `index now` or `drgnx-search-battery-engine` is on; remote sources are never held, and
+  local engine) wait unless `index now` or `search.battery-engine` is on (it is by default); remote sources are never held, and
   `Waiting(Battery)` shows only when a local source is all there is. `search/status` has `sources`: per fingerprint the
   chain's entries (`cache`, then each source with `answering`, `down` and why, `held` or `no text`).
 - **The query (`hrafn::query`).** Lists from the routes, fused by RRF (k = 60): an exact one-identifier query pins its

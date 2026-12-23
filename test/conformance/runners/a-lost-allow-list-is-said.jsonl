@@ -1,0 +1,22 @@
+{"scenario": "runners/a-lost-allow-list-is-said", "requires": ["v1", "test-hooks"], "doc": "[B] an allow-list whose row in jobs.db cannot be read allows nothing, and the hub's runners start all the same: reading it answers no value and says in `lost` why, a removal from it is refused, and the user's next entry is the new list, whose answer says once that the old one was lost."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo && cd $ROOT/repo && git init -q && git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m first"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/project-add", "params": {"path": "$ROOT/repo", "name": "fx"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:pid", "name": "fx"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/allow", "params": {"project": "fx", "class": "host", "value": "make-docs"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"project": "$pid", "class": "host", "values": ["make-docs"], "lost": "$absent"}}, "within_ms": 10000}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
+{"do": "sqlite", "path": "$STATE/hub/jobs.db", "sql": ["update runner_allow set body = '{' where class = 'host'"]}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "connect", "conn": "c2", "hub": "h2"}
+{"do": "send", "conn": "c2", "json": {"id": 1, "method": "jobs/allow", "params": {"project": "fx", "class": "host"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 1, "result": {"project": "$pid", "class": "host", "values": [], "lost": "$string"}}, "within_ms": 10000}
+{"do": "send", "conn": "c2", "json": {"id": 2, "method": "jobs/allow", "params": {"project": "fx", "class": "host", "value": "make-docs", "on": false}}}
+{"do": "expect", "conn": "c2", "json": {"id": 2, "error": {"code": "invalid-params"}}, "within_ms": 10000}
+{"do": "send", "conn": "c2", "json": {"id": 3, "method": "jobs/allow", "params": {"project": "fx", "class": "host", "value": "make-docs"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 3, "result": {"project": "$pid", "class": "host", "values": ["make-docs"], "lost": "$string"}}, "within_ms": 10000}
+{"do": "send", "conn": "c2", "json": {"id": 4, "method": "jobs/allow", "params": {"project": "fx", "class": "host"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 4, "result": {"project": "$pid", "class": "host", "values": ["make-docs"], "lost": "$absent"}}, "within_ms": 10000}

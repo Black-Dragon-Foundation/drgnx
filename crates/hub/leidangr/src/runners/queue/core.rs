@@ -277,7 +277,8 @@ impl Core {
     /// The queue's state over STORE, nothing else known yet; LOGS: the jobs' folders (`<state>/hub/exec`).
     pub(super) fn new(store: jb::Store) -> Core {
         // the allow-lists are the store's own rows; this machine's opt-ins and the pauses come from the registry's records
-        let allow = crate::runners::allow::Allow::from_rows(store.boot_allow());
+        let (rows, lost) = store.boot_allow();
+        let allow = crate::runners::allow::Allow::from_rows(rows).with_lost(lost);
         let store_pruned = store.boot_retained_at();
         Core {
             store,

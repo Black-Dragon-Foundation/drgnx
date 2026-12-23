@@ -15,11 +15,12 @@
 
 use super::super::checks::{CheckRec, JobEnd, all_ended, finish};
 use super::phase::Job;
+use super::rows::{BadRow, Rows, read};
 use super::store::{Store, attempt_of, db, decode, encode};
 use super::transition::Ctx;
 use runstav::methods::runners::{CheckEnded, TestRow};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -33,7 +34,7 @@ pub(super) struct Held {
 }
 
 /// The kind of the outbox effect that tells a check's end; its payload is the check's id.
-const TOLD: &str = "check-ended";
+pub(super) const TOLD: &str = "check-ended";
 
 /// How job ID ended as read in C (the transaction that ends it, or the store's own connection): its end, the machine its
 /// last attempt ran on and when that attempt started (its phase history), and its test rows. None while it goes on.
@@ -117,26 +118,43 @@ fn state_in(c: &urdr::Connection, h: &Held) -> CheckState {
     }
 }
 
+/// The checks that SQL selects (`id, rec, ended`; its `?1` is ARGS) as C has them, each with its end when it has one. A
+/// row that cannot be read is left out and added to BAD: the start says it once, and the other checks go on.
 fn held_rows(
     c: &urdr::Connection,
-    open_only: bool,
+    sql: &str,
+    args: &[&str],
+    bad: &mut Vec<BadRow>,
 ) -> villa::Result<Vec<(Held, Option<CheckEnded>)>> {
-    let sql = if open_only {
-        "select rec, ended from job_check where ended is null order by seq"
-    } else {
-        "select rec, ended from job_check order by seq"
+    let q = Rows {
+        table: "job_check",
+        keys: 1,
+        sql,
+        then: "the check is not shown, and its end is not told",
     };
-    let mut st = c.prepare(sql).map_err(db)?;
-    let rows = st
-        .query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
-        })
-        .map_err(db)?;
-    rows.map(|r| {
-        let (rec, ended) = r.map_err(db)?;
-        Ok((decode(&rec)?, ended.map(|e| decode(&e)).transpose()?))
+    read(c, &q, args, bad, |r| {
+        let held = decode(&r.col::<String>(1)?)?;
+        let ended = r.col::<Option<String>>(2)?;
+        Ok((held, ended.map(|e| decode(&e)).transpose()?))
     })
-    .collect()
+}
+
+/// The open checks, the oldest first.
+const OPEN: &str = "select id, rec, ended from job_check where ended is null order by seq";
+
+/// The id of every check on C. The open ones are read too, so that a start says which of them cannot be (BAD).
+pub(super) fn ids_in(
+    c: &urdr::Connection,
+    bad: &mut Vec<BadRow>,
+) -> villa::Result<BTreeSet<String>> {
+    held_rows(c, OPEN, &[], bad)?;
+    let q = Rows {
+        table: "job_check",
+        keys: 1,
+        sql: "select id from job_check",
+        then: "the check is not known",
+    };
+    Ok(read(c, &q, &[], bad, |r| r.col(0))?.into_iter().collect())
 }
 
 /// The jobs ENDED ended in transaction TX: every open check one of them is a stage of, whose stages have all ended now,
@@ -152,7 +170,7 @@ pub(super) fn end_checks(
     if ended.is_empty() {
         return Ok(());
     }
-    for (h, _) in held_rows(tx, true)? {
+    for (h, _) in held_rows(tx, OPEN, &[], &mut vec![])? {
         if !h.rec.stages.iter().any(|s| ended.contains(&s.job)) {
             continue;
         }
@@ -189,39 +207,48 @@ pub type CheckView = (
     BTreeMap<String, Vec<String>>,
 );
 
-/// The checks that ended and were not told yet, on C, oldest first: what a start reads.
-pub(super) fn untold_in(c: &urdr::Connection) -> villa::Result<Vec<CheckEnded>> {
+/// The checks that ended and were not told yet, on C, oldest first: what a start reads. An effect that names no check, or
+/// a check that cannot be read, goes to BAD.
+pub(super) fn untold_in(
+    c: &urdr::Connection,
+    bad: &mut Vec<BadRow>,
+) -> villa::Result<Vec<CheckEnded>> {
+    let q = Rows {
+        table: "outbox",
+        keys: 2,
+        sql: "select kind, effect_id, payload from outbox \
+              where store = ?1 and kind = ?2 and state = 'pending' order by effect_id",
+        then: "the end of its check is not told",
+    };
+    let ids = read(c, &q, &[super::publish::STORE, TOLD], bad, |r| {
+        decode::<String>(&r.col::<String>(2)?)
+    })?;
     let mut out = vec![];
-    for e in urdr::outbox::pending(c, super::publish::STORE)
-        .map_err(db)?
-        .into_iter()
-        .filter(|e| e.kind == TOLD)
-    {
-        let Ok(id) = decode::<String>(&e.payload) else {
-            continue;
-        };
-        if let Some((_, CheckState::Ended(done))) = check_in(c, &id) {
+    for id in ids {
+        if let Some((_, CheckState::Ended(done))) = one_in(c, &id, bad)? {
             out.push(done);
         }
     }
     Ok(out)
 }
 
-/// Check ID on C, with its state.
+/// Check ID on C, with its state; none when no row has the id, or the row goes to BAD.
+fn one_in(
+    c: &urdr::Connection,
+    id: &str,
+    bad: &mut Vec<BadRow>,
+) -> villa::Result<Option<(CheckRec, CheckState)>> {
+    let sql = "select id, rec, ended from job_check where id = ?1";
+    let one = held_rows(c, sql, &[id], bad)?.pop();
+    Ok(one.map(|(held, ended)| {
+        let state = ended.map_or_else(|| state_in(c, &held), CheckState::Ended);
+        (held.rec, state)
+    }))
+}
+
+/// [`one_in`] for a reader that has the start's word on the bad rows.
 pub(super) fn check_in(c: &urdr::Connection, id: &str) -> Option<(CheckRec, CheckState)> {
-    let (rec, ended): (String, Option<String>) = c
-        .query_row(
-            "select rec, ended from job_check where id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .ok()?;
-    let held: Held = decode(&rec).ok()?;
-    let state = match ended {
-        Some(e) => CheckState::Ended(decode(&e).ok()?),
-        None => state_in(c, &held),
-    };
-    Some((held.rec, state))
+    one_in(c, id, &mut vec![]).ok()?
 }
 
 /// The row operation that opens check REC: its row, and its end at once when no stage is left to wait for.
@@ -287,19 +314,10 @@ fn listing_in(c: &urdr::Connection, limit: usize) -> villa::Result<Vec<Listed>> 
     let mut out = vec![];
     for (open, n) in [(true, i64::MAX), (false, limit as i64)] {
         let sql = format!(
-            "select rec, ended from job_check where ended is {} null order by seq desc limit ?1",
+            "select id, rec, ended from job_check where ended is {} null order by seq desc limit {n}",
             if open { "" } else { "not" }
         );
-        let mut st = c.prepare(&sql).map_err(db)?;
-        let rows = st
-            .query_map([n], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
-            })
-            .map_err(db)?;
-        for r in rows {
-            let (rec, ended) = r.map_err(db)?;
-            let held: Held = decode(&rec)?;
-            let done: Option<CheckEnded> = ended.map(|e| decode(&e)).transpose()?;
+        for (held, done) in held_rows(c, &sql, &[], &mut vec![])? {
             let stages = held
                 .rec
                 .stages
@@ -483,7 +501,7 @@ impl Store {
     /// The checks the store holds that have not ended, by id.
     pub fn open_checks(&self) -> Vec<(CheckRec, CheckState)> {
         self.read_sync(|c| {
-            held_rows(c, true)
+            held_rows(c, OPEN, &[], &mut vec![])
                 .unwrap_or_default()
                 .into_iter()
                 .map(|(h, _)| {

@@ -3,6 +3,22 @@
 
 use super::*;
 
+/// What PROJECT's CLASS list in ALLOW lacks: VALUE, said by TEXT, and that the list cannot be read when it is so.
+fn need(
+    allow: &super::super::allow::Allow,
+    project: &ProjectId,
+    class: &str,
+    value: &str,
+    text: String,
+) -> forseti::AllowNeed {
+    forseti::AllowNeed {
+        project: project.to_string(),
+        class: class.into(),
+        value: value.into(),
+        text: words::with_lost(text, allow.lost(project, class).as_deref()),
+    }
+}
+
 /// What a project's `host` allow-list holds for the stage SPEC runs: its name and a hash of its command, so a stage
 /// whose command changed (a pull request's) is not the one the user allowed.
 pub fn host_value(spec: &JobSpec) -> String {
@@ -31,12 +47,7 @@ fn net_wait(allow: &super::super::allow::Allow, spec: &JobSpec) -> Vec<forseti::
         return vec![];
     }
     let project = &spec.project;
-    let need = |value: &str, text: String| forseti::AllowNeed {
-        project: project.to_string(),
-        class: "net".into(),
-        value: value.into(),
-        text,
-    };
+    let need = |value: &str, text: String| need(allow, project, "net", value, text);
     let mut needs = vec![];
     for h in &d.hosts {
         let covered = gleipnir::net::host::parse_allow(h)
@@ -74,15 +85,14 @@ pub(super) fn not_allowed(allow: &super::super::allow::Allow, job: &Job) -> Opti
     if job.spec.derived.host {
         let value = host_value(&job.spec);
         if !allow.allowed(&job.spec.project, "host", &value) {
-            return Some(WaitReason::NotAllowed(vec![forseti::AllowNeed {
-                project: job.spec.project.to_string(),
-                class: "host".into(),
-                text: format!(
-                    "it runs on the host, which {} does not allow for the stage {} as it is now: `ratatoskr jobs allow {} host {value}`",
-                    job.spec.project, job.spec.name, job.spec.project
-                ),
-                value,
-            }]));
+            let project = &job.spec.project;
+            let text = format!(
+                "it runs on the host, which {project} does not allow for the stage {} as it is now: `ratatoskr jobs allow {project} host {value}`",
+                job.spec.name
+            );
+            return Some(WaitReason::NotAllowed(vec![need(
+                allow, project, "host", &value, text,
+            )]));
         }
     }
     let net = net_wait(allow, &job.spec);
@@ -93,14 +103,10 @@ pub(super) fn not_allowed(allow: &super::super::allow::Allow, job: &Job) -> Opti
     let digest = image.digest.as_deref()?;
     let project = &job.spec.project;
     (!allow.image_allowed(project, digest, image.index.as_deref())).then(|| {
-        WaitReason::NotAllowed(vec![forseti::AllowNeed {
-            project: project.to_string(),
-            class: "image".into(),
-            value: digest.into(),
-            text: format!(
-                "it pulls {digest} from {}, which {project} does not allow: `ratatoskr jobs allow {project} image {digest}`",
-                image.repo
-            ),
-        }])
+        let text = format!(
+            "it pulls {digest} from {}, which {project} does not allow: `ratatoskr jobs allow {project} image {digest}`",
+            image.repo
+        );
+        WaitReason::NotAllowed(vec![need(allow, project, "image", digest, text)])
     })
 }
