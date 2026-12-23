@@ -221,6 +221,92 @@ fn a_paused_runner_gets_no_job_and_no_health_check_until_it_resumes() {
     .unwrap();
 }
 
+/// What became of stage `x1`, which needs the feature `gpu-x` and may go to ON only, on [`two_machines`] and a runner
+/// `r2`, when only HAS has the feature and PAUSED is paused: the refusals it ended with, or none while it waits.
+fn ended_with(
+    b: &saman::Blocking,
+    on: Machine,
+    has: &str,
+    paused: &str,
+) -> (tempfile::TempDir, TestQueue, Option<Vec<Refusal>>) {
+    let dir = tempfile::tempdir().unwrap();
+    let q = two_machines(b, dir.path());
+    add(&q, "r2", 600);
+    hello(&q, "r2", true, 100);
+    ready(&q, "r2", 8000, &[], &[], 100);
+    q.set_features_on_owner(has, vec!["gpu-x".into()]);
+    q.set_paused_on_owner(paused, true);
+    let mut s = stage_job("x1", Priority::P3, 64);
+    s.spec.features = vec!["gpu-x".into()];
+    s.place.machine = on;
+    q.submit_on_owner(s, 100);
+    q.tick(100);
+    let end = match q.job_on_owner("x1").unwrap().phase {
+        Phase::Ended(End {
+            how: jb::How::NoMachine(each),
+            ..
+        }) => Some(each),
+        Phase::Ready { .. } => None,
+        p => panic!("{p:?}"),
+    };
+    (dir, q, end)
+}
+
+// [D] pure (the fleet's image job of 2026-12-23, which waited for ever): a machine that the job may not go to refuses it for
+// good, paused or not. A stage fixed to r1, which refuses it until the user acts, ends with r1's reason though this
+// machine, or another runner, is paused: no resume of theirs could start it
+#[test]
+fn a_pause_of_a_machine_the_job_may_not_go_to_holds_no_job() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for paused in [LOCAL, "r2"] {
+                let (_dir, _q, end) = ended_with(b, Machine::Runner("r1".into()), paused, paused);
+                let each = end.unwrap_or_else(|| panic!("{paused} paused: it waits for ever"));
+                let of = |m: &str| each.iter().find(|r| r.machine == m).unwrap();
+                assert!(
+                    matches!(of("r1").reason, WaitReason::Features(_)),
+                    "{each:?}"
+                );
+                assert_eq!(
+                    (&of(paused).reason, &of(paused).class),
+                    (&WaitReason::Pinned("r1".into()), &Class::Never),
+                    "{each:?}"
+                );
+            }
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: a paused machine that the job may go to is waited for, whether the job is fixed to it or free, and the resume
+// starts the job there
+#[test]
+fn a_job_waits_for_the_resume_of_a_machine_it_may_go_to() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for paused in [LOCAL, "r2"] {
+                for on in [Machine::Auto, Machine::Runner(paused.into())] {
+                    let (_dir, q, end) = ended_with(b, on.clone(), paused, paused);
+                    assert!(end.is_none(), "{paused} paused, on {on:?}: {end:?}");
+                    let waiting = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
+                    assert!(
+                        waiting.contains(&format!("{paused}: paused by user")),
+                        "{waiting}"
+                    );
+                    q.set_paused_on_owner(paused, false);
+                    q.tick(101);
+                    assert_eq!(
+                        q.row_on_owner("x1").unwrap().machine.as_deref(),
+                        Some(paused),
+                        "on {on:?}"
+                    );
+                }
+            }
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: status and the machine line say the switch, typed: a `jobs-off` part of `status.degraded` and the machine
 // line's `jobs_off`
 #[test]

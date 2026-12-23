@@ -1516,6 +1516,36 @@ fn an_artifact_that_cannot_start_now_is_queued_at_once() {
     .unwrap();
 }
 
+// [D] pure: `jobs why` of a stage that is held for its build says what the build waits for, in the words of `jobs --once`
+#[test]
+fn why_of_a_held_stage_says_what_its_build_waits_for() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up_small(&q, "r1", 300);
+            let later = later_stage("x2", "x1", 'm', 512);
+            let v = variant_of(&later, "command");
+            q.submit_on_owner(first_stage("r1"), 100);
+            q.submit_on_owner(later, 100);
+            q.tick(100);
+            finished_on(&q, "r1", "x1", "Pass", 101);
+            q.tick(101);
+            assert!(
+                matches!(phase(&q, "x2"), Phase::Held(Held::Inputs { .. })),
+                "{:?}",
+                phase(&q, "x2")
+            );
+            let build = building(&q, 'm', v, "r1");
+            let row = q.row_on_owner("x2").unwrap().waiting.unwrap_or_default();
+            assert!(row.contains(&format!("its build {build} waits: ")), "{row}");
+            let why = q.why("x2").await.unwrap();
+            assert!(why[0].text.contains(&row), "{why:?} does not say: {row}");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a stage two steps behind the placed one (x3 needs x2, x2 needs x1) has its artifact asked at once too, from
 // the machine of the placed stage at the end of the chain
 #[test]
