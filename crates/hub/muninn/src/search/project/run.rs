@@ -580,25 +580,29 @@ impl Inner {
     }
 
     /// The end of a pass that sent nothing: `index now` ends when a look finds the index complete. What it could not see
-    /// keeps it on; then the answer is when a source that did not answer is asked again (none: an event says so).
+    /// or do keeps it on; then the answer is when a source that did not answer is asked again (none: an event says so).
+    ///
+    /// `probes` names each source this round did not reach, with its deadline. One that passed during the round is now:
+    /// the look may have found that source's work, which no pass has tried. The next round asks the source, and so ends
+    /// its entry or gives it a new deadline. Work with no such source has no clock here: the pass's failure has its own.
     async fn settle_now(self: &Arc<Self>) -> Option<stund::Instant> {
         if !self.user_set().now {
             return None;
         }
         let asked = self.now_asked();
         match self.look().await {
-            Look::Complete => self.end_now(asked).await,
-            Look::Work => {}
-            Look::Unknown(why) => {
-                tracing::info!(
-                    "search: `index now` of {} goes on: {why}",
-                    self.root.display()
-                );
-                let now = clock::now();
-                return saman::lock(&self.probes).due(now).map(|d| now + d);
+            Look::Complete => {
+                self.end_now(asked).await;
+                return None;
             }
+            Look::Work => {}
+            Look::Unknown(why) => tracing::info!(
+                "search: `index now` of {} goes on: {why}",
+                self.root.display()
+            ),
         }
-        None
+        let now = clock::now();
+        saman::lock(&self.probes).due(now).map(|d| now + d)
     }
 
     /// `index now` ends: a look that began at the ask ASKED found the index complete.
