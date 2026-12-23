@@ -388,6 +388,8 @@ mod window {
             use std::os::unix::ffi::OsStrExt;
 
             let rec = Recorder::start("mutter");
+            // the compositor keeps the buffer it replaced last, so the third frame always finds both buffers busy
+            rec.control(b2, r#"{"cmd":"mode","hold_buffers":1}"#);
             let display =
                 std::ffi::CString::new(rec.dir.path().join("wl").as_os_str().as_bytes()).unwrap();
             let mut shell =
