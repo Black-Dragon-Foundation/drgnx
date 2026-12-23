@@ -203,6 +203,15 @@ impl Raw {
     }
 }
 
+/// Whether USER is an administrator, as ASK says for a name. A user that is not known is not asked about: the answer
+/// is then the user's own (late, or failed), and no reading of an empty name is taken for one.
+pub fn admin_answer(user: &Answer, ask: impl FnOnce(&str) -> Answer) -> Answer {
+    match user {
+        Answer::Said(name) => ask(name),
+        unknown => unknown.clone(),
+    }
+}
+
 /// `15.6.1` → (15, 6); none when unreadable.
 pub fn parse_version(v: &str) -> Option<(u32, u32)> {
     let mut it = v.trim().split('.');
@@ -318,9 +327,14 @@ pub fn features(raw: &Raw) -> Vec<String> {
 /// The [`forseti::MAC_ID`] feature: the identity of what a build on this Mac uses (the system, the developer dir,
 /// `clang`, the Command Line Tools, the Homebrew packages and the root's toolchains). None when the Mac does not report
 /// its Command Line Tools version: the hub then records no pass of a Mac stage. None too while one of its parts is an
-/// earlier reading's: the tools may have changed since, and no pass is recorded under an identity nobody read.
+/// earlier reading's, or its command failed: the tools may have changed since, and no pass is recorded under an identity
+/// nobody read. (A Mac without Homebrew has answered: it has no package.)
 fn identity(raw: &Raw) -> Option<String> {
-    if raw.kept.keys().any(|command| IDENTITY.contains(command)) {
+    let unread = raw.answers().into_iter().any(|(command, answer)| {
+        IDENTITY.contains(&command)
+            && (raw.kept.contains_key(command) || !matches!(answer, Answer::Said(_)))
+    });
+    if unread {
         return None;
     }
     let clt = raw
@@ -538,10 +552,12 @@ pub fn read(b: &saman::Blocking, root: &std::path::Path) -> Raw {
         batt: out("/usr/bin/pmset", &["-g", "batt"]),
         boot_session: sysctl("kern.bootsessionuuid"),
         user: user.clone(),
-        admin: both(
-            "/usr/sbin/dseditgroup",
-            &["-o", "checkmember", "-m", user.text(), "admin"],
-        ),
+        admin: admin_answer(&user, |name| {
+            both(
+                "/usr/sbin/dseditgroup",
+                &["-o", "checkmember", "-m", name, "admin"],
+            )
+        }),
         sandbox_exec: gleipnir::backend::macos::find(b).err().map(|r| r.message),
         developer_dir: out("/usr/bin/xcode-select", &["-p"]),
         darwin_user_dir: out("/usr/bin/getconf", &["DARWIN_USER_DIR"]),
@@ -966,5 +982,46 @@ mod tests {
         let mut alone = silent(200);
         alone.keep_answered(&silent(100));
         assert_eq!(alone.clang, Answer::Late);
+    }
+
+    /// [D] A command of the identity that failed gives none: a failed `brew list` would else read as "no package", the
+    /// same before and after an upgrade. A Mac without Homebrew has answered, and has one.
+    #[test]
+    fn a_failed_command_gives_no_identity() {
+        let failed = Raw {
+            brew_versions: Answer::Failed,
+            ..mini()
+        };
+        assert_eq!(id_of(&failed), None);
+        assert!(contract(&failed, Allow::default()).is_ok());
+        let no_brew = Raw {
+            brew_versions: "".into(),
+            ..mini()
+        };
+        assert!(id_of(&no_brew).is_some());
+    }
+
+    /// [D] Whether the account is an administrator is asked only of a user that is known: a late `id -un` gives a late
+    /// answer, and a serve then keeps both of its last reading, with no false lack.
+    #[test]
+    fn an_unknown_user_is_not_asked_about() {
+        for unknown in [Answer::Late, Answer::Failed] {
+            let got = admin_answer(&unknown, |name| panic!("asked about {name:?}"));
+            assert_eq!(got, unknown);
+        }
+        let got = admin_answer(&"drgnx-runner".into(), |name| name.into());
+        assert_eq!(got, "drgnx-runner".into());
+
+        let mut silent = Raw {
+            user: Answer::Late,
+            admin: admin_answer(&Answer::Late, |_| Answer::Failed),
+            read_at: 200,
+            ..mini()
+        };
+        silent.keep_answered(&Raw {
+            read_at: 100,
+            ..mini()
+        });
+        assert!(contract(&silent, Allow::default()).is_ok());
     }
 }
