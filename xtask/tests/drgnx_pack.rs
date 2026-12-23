@@ -1065,6 +1065,7 @@ fn drgnx_fetches_of_pinned_data_leave_the_image_out_of_their_key() {
         "agents-dsh-src",
         "test-models",
         "deny-data",
+        "prev-src",
     ] {
         let r = p.resolve(name).unwrap();
         assert_eq!(
@@ -1106,6 +1107,10 @@ fn every_fetch_of_the_pack_names_its_network_lines() {
         ),
         (
             "deny-data",
+            "fatal: unable to access 'https://github.com/x/': CONNECT tunnel failed, response 502",
+        ),
+        (
+            "prev-src",
             "fatal: unable to access 'https://github.com/x/': CONNECT tunnel failed, response 502",
         ),
         (
@@ -1604,7 +1609,7 @@ fn only_the_hub_grammars_artifact_and_the_fsmatrix_stage_ask_for_the_sandbox() {
             "hub-grammars" => &["sandbox"],
             "fsmatrix" => &["sandbox", "fs-matrix"],
             "install-gate" => &["installed-bundle"],
-            "fleet" => &["nested-containers"],
+            "fleet" | "fleet-update" => &["nested-containers"],
             _ => &[],
         };
         assert_eq!(asked, want, "`{}`", e.name);
@@ -1736,6 +1741,7 @@ fn drgnx_s_install_stage_keeps_to_its_install_contract() {
 
 const IMAGES_PIN: &str = include_str!("../../test/runners/images.pin");
 const FAKE_RUNNER: &str = include_str!("../../test/runners/fake-runner/Containerfile");
+const PREV_RELEASE: &str = include_str!("../../test/runners/prev-release.pin");
 
 /// [D] pure (nested-containers design, sections 4 and 7; the user, 2026-12-21: Q4 a separate `ci-fleet` toolchain, Q5
 /// the stage goes into `[gate]` only on the user's word): the `fleet` stage runs the fake fleet in its own containers,
@@ -1840,4 +1846,72 @@ fn the_fleet_stage_runs_offline_in_its_own_toolchain_and_in_no_gate() {
         Some(pin),
         "the fake runner starts from the pinned base"
     );
+}
+
+/// [D] pure (the update design's rule 2: the update path is tested end to end before a release): the `fleet-update` stage
+/// runs on the fake fleet as the `fleet` stage does: offline (no `hosts`), with `nested-containers` and nothing else, in
+/// the `ci-fleet` image, with `/tmp` on disk and the fleet's two images as artifacts. It is in no pipeline and not in
+/// `[gate]`.
+#[test]
+fn the_fleet_update_stage_runs_offline_on_the_fleet_and_in_no_gate() {
+    let p = pack();
+    let r = p
+        .resolve("fleet-update")
+        .expect("the pack has a `fleet-update` stage");
+    assert_eq!(strs(&r, "features"), ["nested-containers"]);
+    assert_eq!(strs(&r, "hosts"), Vec::<String>::new());
+    assert_eq!(format!("{:?}", r.get("tmp")), "Some(Str(\"disk\"))");
+    assert!(
+        format!("{:?}", r.get("toolchain")).contains("ci-fleet"),
+        "{:?}",
+        r.get("toolchain")
+    );
+    assert!(
+        strs(&r, "run")
+            .iter()
+            .any(|w| w == "test/runners/fleet-update.sh")
+    );
+    let uses: Vec<(&str, &str)> = p
+        .entry("fleet-update")
+        .unwrap()
+        .uses
+        .iter()
+        .map(|u| (u.artifact.as_str(), u.how.as_str()))
+        .collect();
+    for want in [
+        ("fleet-base", "ro"),
+        ("fleet-runner-image", "ro"),
+        ("bundle-prev", "ro"),
+        ("bundle-next", "ro"),
+    ] {
+        assert!(uses.contains(&want), "{want:?} is not in {uses:?}");
+    }
+    // the last release: its source at the pinned commit, from the one host, and a build that only the pin and its script key
+    let src = p.resolve("prev-src").unwrap();
+    assert_eq!(strs(&src, "hosts"), ["github.com:443"]);
+    assert_eq!(strs(&src, "pins"), ["test/runners/prev-release.pin"]);
+    assert_eq!(
+        p.entry("bundle-prev").unwrap().inputs,
+        [
+            "test/runners/prev-release.pin",
+            "test/runners/fleet-bundle.sh"
+        ]
+    );
+    let commit: Vec<&str> = PREV_RELEASE
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    assert!(
+        matches!(commit[..], [c] if c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit())),
+        "prev-release.pin names one full commit id: {commit:?}"
+    );
+    let gate = p.gate.as_ref().unwrap();
+    assert!(!gate.stages.iter().any(|s| s == "fleet-update"));
+    for pl in &p.pipelines {
+        assert!(
+            !pl.stages.iter().any(|s| s == "fleet-update"),
+            "{}",
+            pl.name
+        );
+    }
 }
