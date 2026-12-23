@@ -75,11 +75,22 @@ A Mac runner cannot do these things:
 
 To add one:
 
-1. Use a Mac with Apple silicon and macOS 15 or newer, with 40 GB free.
+1. Use a Mac with Apple silicon and macOS 15 or newer. The runner starts no job with less than 20 GB free
+   ([Disk](#disk)), and your builds need room of their own.
 2. In your own account on the Mac, install the Command Line Tools (`xcode-select --install`), Homebrew, and mise
    (`brew install mise`).
-3. Create a standard account `drgnx-runner` (System Settings, Users & Groups). Allow it in Remote Login. Add the hub
-   machine's public SSH key to its `~/.ssh/authorized_keys`.
+3. Create a standard account `drgnx-runner`. Allow it in Remote Login. Add the hub machine's public SSH key to its
+   `~/.ssh/authorized_keys`. Do this in System Settings (Users & Groups, then General, Sharing, Remote Login), or in a
+   terminal from an administrator account:
+
+   ```
+   sudo sysadminctl -addUser drgnx-runner -password -
+   sudo createhomedir -c -u drgnx-runner
+   sudo systemsetup -setremotelogin on
+   ```
+
+   `sysadminctl` asks for the new account's password. If Remote Login allows only some users, add the account to them:
+   `sudo dseditgroup -o edit -a drgnx-runner -t user com.apple.access_ssh`.
 4. Give the hub the Mac program. drgnx does not yet ship it, so build it on a Mac, from the same commit as your hub,
    with Rust installed:
 
