@@ -1257,6 +1257,7 @@ fn a_failed_fetch_job_keeps_its_typed_reason() {
             "xf",
             Event::Verdict {
                 verdict: Verdict::Red,
+                ran_on: None,
                 failure: Some(failure.clone()),
                 cache: None,
                 phases: vec![],
@@ -1496,6 +1497,7 @@ fn a_stop_takes_a_starting_job() {
 fn red() -> Event {
     Event::Verdict {
         verdict: Verdict::Red,
+        ran_on: None,
         failure: None,
         cache: None,
         phases: vec![],

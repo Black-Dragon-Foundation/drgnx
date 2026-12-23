@@ -93,8 +93,16 @@ fn runs_on(q: &Queue, runner: &str, now: u64) -> JobRef {
     r
 }
 
-/// The attempts the `cancel` frames on LINES name, up to a mark sent now.
-async fn cancelled(q: &Queue, runner: &str, lines: &mut Heard, mark: u64) -> Vec<u64> {
+/// The attempts the `cancel` frames on LINES name, up to a mark sent now. A frame about a job waits for the ack of the
+/// store's writer and the mark does not: the queue settles first, or the mark could pass a `cancel`.
+async fn cancelled(
+    b: &saman::Blocking,
+    q: &Queue,
+    runner: &str,
+    lines: &mut Heard,
+    mark: u64,
+) -> Vec<u64> {
+    q.settle(b);
     super::disk_pins::frames_heard(q, runner, lines, mark, "cancel")
         .await
         .iter()
@@ -131,7 +139,7 @@ fn a_refused_offer_marks_no_stop_for_the_attempt_that_takes_its_number() {
             lost(&q, "r1", 110);
             let (mut heard, _answer) = up_heard(&q, "r1", &[&r], 120);
             assert_eq!(
-                cancelled(&q, "r1", &mut heard, 1).await,
+                cancelled(b, &q,"r1", &mut heard, 1).await,
                 Vec::<u64>::new(),
                 "the running attempt was told to stop"
             );
@@ -171,13 +179,13 @@ fn the_hello_of_a_runner_that_refused_stops_no_attempt_on_another() {
             assert_eq!(r.attempt, first.attempt);
             lost(&q, "r1", 110);
             let (mut h1, _a1) = up_heard(&q, "r1", &[&first], 120);
-            assert_eq!(cancelled(&q, "r1", &mut h1, 1).await, Vec::<u64>::new());
-            assert_eq!(cancelled(&q, "r2", &mut h2, 2).await, Vec::<u64>::new());
+            assert_eq!(cancelled(b, &q, "r1", &mut h1, 1).await, Vec::<u64>::new());
+            assert_eq!(cancelled(b, &q, "r2", &mut h2, 2).await, Vec::<u64>::new());
             // r2's own link comes back too: its attempt runs on
             lost(&q, "r2", 121);
             let (mut h2, _a2) = up_heard(&q, "r2", &[&r], 122);
             assert_eq!(
-                cancelled(&q, "r2", &mut h2, 3).await,
+                cancelled(b, &q, "r2", &mut h2, 3).await,
                 Vec::<u64>::new(),
                 "the running attempt was told to stop"
             );
@@ -209,7 +217,7 @@ fn a_late_attempt_is_stopped_at_each_hello_that_lists_it() {
             for (at, mark) in [(720, 1), (740, 2)] {
                 let (mut heard, _answer) = up_heard(&q, "r1", &[&r], at);
                 assert_eq!(
-                    cancelled(&q, "r1", &mut heard, mark).await,
+                    cancelled(b, &q, "r1", &mut heard, mark).await,
                     [u64::from(r.attempt)],
                     "at {at}"
                 );
@@ -234,7 +242,7 @@ fn a_late_attempt_is_stopped_after_a_restart_of_the_hub() {
             assert!(super::super::hand::block(q.restore_owned(Kept::default(), alive)).is_ok());
             let (mut heard, _answer) = up_heard(&q, "r1", &[&r], 720);
             assert_eq!(
-                cancelled(&q, "r1", &mut heard, 1).await,
+                cancelled(b, &q, "r1", &mut heard, 1).await,
                 [u64::from(r.attempt)]
             );
         })
@@ -242,8 +250,82 @@ fn a_late_attempt_is_stopped_after_a_restart_of_the_hub() {
     .unwrap();
 }
 
+/// RUNNER gives a pass for each row of NAMES, as rows of attempt R, at NOW.
+fn rows_from(q: &Queue, runner: &str, r: &JobRef, names: &[&str], now: u64) {
+    for t in names {
+        frame(
+            q,
+            runner,
+            Frame::Row {
+                r: r.clone(),
+                name: (*t).into(),
+                verdict: "pass".into(),
+            },
+            now,
+        );
+    }
+}
+
+/// The user's trust in runner NAME is TRUST from now on (none: the runner is removed).
+fn trusted(q: &Queue, name: &str, trust: Option<RunnerTrust>) {
+    let name = name.to_string();
+    q.core(move |st| match trust {
+        Some(t) => st.runners.get_mut(&name).expect("the runner").r.trust = t,
+        None => drop(st.runners.remove(&name)),
+    });
+}
+
+/// The runner a job is labelled `shared` for: the late attempt 1 on r1 gave the row t1, attempt 2 on r2 (the user's own)
+/// gives the rows LAST and passes. TRUST: r1's at the end.
+async fn label_of(
+    b: &saman::Blocking,
+    trust: Option<RunnerTrust>,
+    last: &[&str],
+) -> Option<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _rx) = test_queue(b, dir.path(), None, true);
+    let r = lost_past_grace(b, &q).await;
+    let (_h2, _a2) = up_heard(&q, "r2", &[], 712);
+    let second = runs_on(&q, "r2", 713);
+    let (_h1, _a1) = up_heard(&q, "r1", &[&r], 714);
+    rows_from(&q, "r1", &r, &["t1"], 715);
+    rows_from(&q, "r2", &second, last, 716);
+    trusted(&q, "r1", trust);
+    let result = json!({ "verdict": "Pass" });
+    let out = frame(&q, "r2", Frame::Finished { r: second, result }, 717);
+    match &out[..] {
+        [Outcome::Done { shared, .. }] => shared.clone(),
+        _ => panic!("the job did not end: {out:?}"),
+    }
+}
+
+// [D] the label `shared` keeps a result out of a gate, so it comes from the machines of the rows that count, not from the
+// last runner: one row of a shared runner gives it, also of a runner that is gone (its trust cannot be told); a row that a
+// later attempt gave again does not count, and the user's own runners give none
+#[test]
+fn one_row_of_a_shared_runner_labels_the_job() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            use RunnerTrust::{Mine, MyCloud, Shared};
+            let rest = ["t2", "t3"];
+            let all = ["t1", "t2", "t3"];
+            for (trust, last, label, what) in [
+                (Some(Mine), &rest[..], None, "the user's own"),
+                (Some(MyCloud), &rest[..], None, "the user's cloud"),
+                (Some(Shared), &all[..], None, "t1 ran again on r2"),
+                (Some(Shared), &rest[..], Some("r1"), "a shared runner"),
+                (None, &rest[..], Some("r1"), "a removed runner"),
+            ] {
+                assert_eq!(label_of(b, trust, last).await.as_deref(), label, "{what}");
+            }
+        })
+    })
+    .unwrap();
+}
+
 // [D] a refused offer of a job whose rows are all done by then: attempt 1 is late on r1 and gives its last row while
-// attempt 2 is offered to r2, which refuses. The job ends from the rows, each with the machine that ran it
+// attempt 2 is offered to r2, which refuses. The job ends from the rows, each with the machine that ran it, and its end
+// names the attempt that ran and never the one that was refused
 #[test]
 fn a_refusal_after_the_late_attempts_last_row_ends_the_job_from_the_rows() {
     saman::entry(|b| {
@@ -256,22 +338,35 @@ fn a_refusal_after_the_late_attempts_last_row_ends_the_job_from_the_rows() {
             let second = current(&q, "x1");
             assert_eq!(second.attempt, r.attempt + 1);
             let (_h1, _a1) = up_heard(&q, "r1", &[&r], 714);
-            for t in ["t1", "t2", "t3"] {
-                frame(
-                    &q,
-                    "r1",
-                    Frame::Row {
-                        r: r.clone(),
-                        name: t.into(),
-                        verdict: "pass".into(),
-                    },
-                    715,
-                );
-            }
+            rows_from(&q, "r1", &r, &["t1", "t2", "t3"], 715);
+            trusted(&q, "r1", Some(RunnerTrust::Shared));
             let out = refused(b, &q, "r2", &second, 716);
-            let [Outcome::Done { result, .. }] = &out[..] else {
+            let [
+                Outcome::Done {
+                    result,
+                    attempt,
+                    machine,
+                    shared,
+                    ..
+                },
+            ] = &out[..]
+            else {
                 panic!("the job did not end from its rows: {out:?}");
             };
+            assert_eq!(
+                (*attempt, machine.as_deref(), shared.as_deref()),
+                (r.attempt, Some("r1"), Some("r1")),
+                "the end is of the attempt that ran, and says that its runner is shared"
+            );
+            let j = q.job("x1").await.unwrap().expect("the job is in the store");
+            assert!(
+                matches!(
+                    j.phase.ended().map(|e| &e.how),
+                    Some(crate::runners::job::How::Ran(crate::runners::job::Site::Runner(m))) if m == "r1"
+                ),
+                "{:?}",
+                j.phase
+            );
             assert_eq!(result["verdict"], "Pass", "{result}");
             let ran_on: Vec<_> = result["rows"]
                 .as_array()

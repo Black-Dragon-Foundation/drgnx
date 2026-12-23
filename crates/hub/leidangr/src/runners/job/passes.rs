@@ -66,6 +66,9 @@ pub struct UnitResult {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Evidence {
     pub units: Vec<UnitResult>,
+    /// The runner of the attempt that ran, when it is not the one of the job's phase (the rows were done while another
+    /// runner had the offer); none: the phase's.
+    pub ran_on: Option<String>,
     /// What the attempt failed with, for a verdict that is not a pass ([`Event::Verdict`]).
     pub failure: Option<super::phase::Failure>,
     /// What the attempt's compiler cache did for it, as its runner read it ([`Event::Verdict`]).
@@ -257,6 +260,7 @@ impl Store {
             (Verdict::Shed | Verdict::ContentionOom, _, Some(run)) => Event::Evicted(run.clone()),
             _ => Event::Verdict {
                 verdict,
+                ran_on: ev.ran_on.clone(),
                 failure: ev.failure.clone(),
                 cache: ev.cache,
                 phases: ev.phases.clone(),

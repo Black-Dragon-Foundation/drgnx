@@ -4752,6 +4752,9 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   `requeued` in the attempt's own record says that it is late: a refused offer was no start, so the next offer has the same
   attempt number, and a mark by number would stop the attempt that runs. An end by a `cancelled` verdict with no stop in
   the store reads as `stopped` by the runner that said it, never as a failed step.
+  The label `shared` (it keeps a result out of a gate) comes from the machines of the rows that count, not only from the
+  last runner: one row of a shared runner, or of a runner that was removed, gives it (`Queue::shared_of`). When the rows
+  are done while another runner has the offer, the end names the attempt and the runner that gave the latest row.
 - `restore` puts the database's attempts back after a restart, before `HubRestarted` detaches the open ones; `forget`
   drops a job once its verdict is recorded and no late attempt is open.
 
