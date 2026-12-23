@@ -126,6 +126,8 @@ impl Inner {
                 }
             }
         }
+        #[cfg(feature = "test-hooks")]
+        self.events_hook().await?;
         let now = now_ms();
         if !saves.is_empty() {
             // each save is one small commit with its row, grams and snapshot; what the fast path cannot vouch for is
@@ -189,6 +191,24 @@ impl Inner {
             .await
             .map_err(io::Error::other)?;
         Ok(hrafn::state::due(&self.store, now, settle, locked).await?)
+    }
+
+    /// Test-hooks: the place between the take of the watcher's events and their write ([`Project::hold_events`],
+    /// [`Project::fail_events_once`]).
+    #[cfg(feature = "test-hooks")]
+    async fn events_hook(&self) -> Result<(), ProjectError> {
+        let hold = saman::lock(&self.events_hold).take();
+        if let Some(hold) = hold {
+            hold.pass().await;
+        }
+        if self
+            .events_fail
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            let refused = io::Error::other("the test's store refuses the write");
+            return Err(StoreError::Io(refused).into());
+        }
+        Ok(())
     }
 
     /// Tier 1 now, one pass at a time: the listing (git and a read of every file) and the chunking (CPU work) run on

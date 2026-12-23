@@ -531,10 +531,19 @@ struct Inner {
     /// Test-hooks: holds tier 2 between the state a round says and its wait ([`Project::hold_rounds`]).
     #[cfg(feature = "test-hooks")]
     round_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: holds the next step that takes the watcher's events between the take and the write
+    /// ([`Project::hold_events`]).
+    #[cfg(feature = "test-hooks")]
+    events_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: the next step that takes the watcher's events ends with a store error after the take
+    /// ([`Project::fail_events_once`]).
+    #[cfg(feature = "test-hooks")]
+    events_fail: std::sync::atomic::AtomicBool,
 }
 
-/// Test-hooks: a hold of tier 2 at the one place where a round has said its state and does not wait yet. A test that moves
-/// the clock there forces the order that a loaded machine gives by itself.
+/// Test-hooks: a hold at one place of the project's work: where a round of tier 2 has said its state and does not wait yet
+/// ([`Project::hold_rounds`]), or where the watcher's events are taken and not written yet ([`Project::hold_events`]). A
+/// test that acts there forces the order that a loaded machine gives by itself.
 #[cfg(feature = "test-hooks")]
 pub struct RoundHold {
     /// How many rounds came to the hold.
@@ -760,6 +769,10 @@ impl Project {
                 test_pressure: spec.test_pressure,
                 #[cfg(feature = "test-hooks")]
                 round_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                events_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                events_fail: false.into(),
             }),
             tier2: Mutex::new(None),
         };
@@ -1242,6 +1255,26 @@ impl Project {
         });
         *saman::lock(&self.inner.round_hold) = Some(hold.clone());
         hold
+    }
+
+    /// Test-hooks: the next step that takes the watcher's events, and no later one, stops after the take and before the
+    /// write until the test lets it go ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_events(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.events_hold) = Some(hold.clone());
+        hold
+    }
+
+    /// Test-hooks: the next step that takes the watcher's events ends with a store error after the take.
+    #[cfg(feature = "test-hooks")]
+    pub fn fail_events_once(&self) {
+        self.inner
+            .events_fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Starts tier 2 (once; again when it ended), unless the user stopped it.
