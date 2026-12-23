@@ -627,6 +627,15 @@ impl Tasks {
         )
     }
 
+    /// What the next notification of `tid` finds noted: that its view is watched, and that an `execve` is pending.
+    #[cfg(test)]
+    pub(crate) fn call_notes(&self, tid: u32) -> (bool, bool) {
+        let g = saman::lock(&self.inner);
+        g.by_tid
+            .get(&tid)
+            .map_or((false, false), |e| (e.watch_view, e.pending.is_some()))
+    }
+
     /// The tasks now in the table.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
