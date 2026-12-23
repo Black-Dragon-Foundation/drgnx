@@ -574,7 +574,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     front.extensions.configure(&env);
     front.search.bind(&front);
     // before the debug sessions are made: they take the hub's parser set holder from here
-    if let Some(d) = front.dirs.get() {
+    if let Some(g) = front.tools.graph() {
         // the hub's one parser set: the lock's grammars and the fetched packs' workers, loaded now (from disk)
         let parsers = {
             let at = env.clone();
@@ -587,8 +587,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         };
         front.search.configure(
             &env,
-            d.home.clone(),
-            d.config.clone(),
+            // the hub's one deny-list: the graph's, which the watch of the config folder keeps
+            g.deny.clone(),
             kept.clone(),
             Arc::new(hrafn::chunk::Parsers::new(parsers)),
             disks.clone(),
@@ -1501,7 +1501,7 @@ async fn open_store(
     let list = crate::clock::blocking(move |b| norn::deny::DenyList::load(b, &at_home, &config))
         .await
         .map_err(|e| e.to_string())?;
-    let deny: norn::deny::SharedDeny = Arc::new(std::sync::RwLock::new(Arc::new(list)));
+    let deny = norn::deny::SharedDeny::new(list);
     let graph = verk::GraphStore {
         writer: handle.clone(),
         pool: urdr::graph::ReadPool::on(Arc::clone(lane)),
@@ -1699,13 +1699,7 @@ fn embed_idle(front: &Arc<Front>, shots: &crate::clock::Shots) {
     shared
         .retry
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    let (front, deny) = (
-        front.clone(),
-        g.deny
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone(),
-    );
+    let (front, deny) = (front.clone(), g.deny.now());
     shots.spawn("server:embed", async move {
         let entries = embed_entries(&front).await;
         let mut held = held;

@@ -346,6 +346,10 @@ pub struct HubStatus {
     /// works as it should. Read from each part's own state when asked, never kept here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub degraded: Vec<Degraded>,
+    /// The user's deny-list while its file has a problem: the search is stopped, or the user bypasses it
+    /// (`search/bypass-deny`). Absent while the file is right.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deny_list: Option<super::search::DenyListStatus>,
     /// The embedder, for a client with no project open (the start page), from the hub's start, the same whatever path
     /// serves `status`: `none` (no engine runs here, and `why`: no GPU is visible and the CPU is not chosen), `waiting`
     /// (the engine would run and cannot yet, and `why`: not installed, a driver that does not answer), `planned` (the

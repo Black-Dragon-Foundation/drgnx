@@ -67,6 +67,7 @@ impl Inner {
             Tier2::Waiting(Wait::Battery) => RootState::Paused(PauseWhy::Battery),
             Tier2::Waiting(Wait::Load) => RootState::Paused(PauseWhy::Load),
             Tier2::Waiting(Wait::DiskFloor) => RootState::Paused(PauseWhy::DiskFloor),
+            Tier2::Waiting(Wait::DenyList) => RootState::Paused(PauseWhy::DenyList),
             Tier2::Waiting(Wait::StoreSlow(why)) => RootState::Paused(PauseWhy::StoreSlow(why)),
             // no source at all, or none answered its probe (a built-in model not downloaded, a server not there)
             Tier2::Waiting(Wait::NoSource(Some(why))) => RootState::Paused(PauseWhy::Engine(why)),
@@ -121,6 +122,7 @@ impl Inner {
             let stores = self.stores().await;
             let facts = tier2::Facts {
                 user,
+                deny_bypassed: self.deny_bypassed(),
                 typing_until,
                 fresh,
                 host,

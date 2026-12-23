@@ -58,7 +58,7 @@ pub fn mcp_may_call(method: &str) -> bool {
 /// What a backend answers a method no MCP tool may call.
 pub fn not_for_mcp(method: &str) -> String {
     format!(
-        "{method} is not for an MCP tool: it is the user's (Search: pause, resume, stop, delete)"
+        "{method} is not for an MCP tool: it is the user's (Search: pause, resume, stop, delete, bypass-deny)"
     )
 }
 
@@ -506,6 +506,11 @@ fn handle_tail(hashes: &Hashes, path: &str, symbol: Option<&str>, start: u32, en
         })
 }
 
+/// The last line of an answer that has a NOTICE for the user (a bypass of the deny-list); nothing without one.
+pub fn notice_line(notice: Option<&str>) -> String {
+    notice.map_or_else(String::new, |n| format!("notice for the user: {n}\n"))
+}
+
 /// [`render`] with each ranked hit ending in its handle, where HASHES has the hash of its lines.
 pub fn render_at(a: &w::QueryAnswer, hashes: &Hashes) -> String {
     let mut out = String::new();
@@ -562,6 +567,10 @@ pub fn render_at(a: &w::QueryAnswer, hashes: &Hashes) -> String {
     if !a.lag_line.is_empty() {
         out.push_str(&a.lag_line);
         out.push('\n');
+    }
+    // the other notices are about the vectors, which the line above says
+    for n in a.notices.iter().filter(|n| n.kind == "deny-list") {
+        out.push_str(&notice_line(Some(&n.detail)));
     }
     out
 }
@@ -715,6 +724,7 @@ pub fn render_symbols_at(a: &w::SymbolsAnswer, hashes: &Hashes) -> String {
     out.push('\n');
     out.push_str(&fresh_line(&a.fresh));
     out.push('\n');
+    out.push_str(&notice_line(a.notice.as_deref()));
     out
 }
 
@@ -770,6 +780,7 @@ pub fn render_outline_at(a: &w::OutlineAnswer, hashes: &Hashes) -> String {
     out.push('\n');
     out.push_str(&fresh_line(&a.fresh));
     out.push('\n');
+    out.push_str(&notice_line(a.notice.as_deref()));
     out
 }
 
@@ -1043,7 +1054,12 @@ impl Tool<SearchCtx> for OutlineTool {
 
 /// `search/map`'s text answer: the map (its last line has the counts and the estimate), then the freshness line.
 pub fn render_map(a: &w::MapAnswer) -> String {
-    format!("{}\n\n{}\n", a.text, fresh_line(&a.fresh))
+    format!(
+        "{}\n\n{}\n{}",
+        a.text,
+        fresh_line(&a.fresh),
+        notice_line(a.notice.as_deref())
+    )
 }
 
 /// `search/usages`' text answer: a head line with where NAME is defined and that the match is by name, then one line
@@ -1070,6 +1086,7 @@ pub fn render_usages_at(name: &str, a: &w::UsagesAnswer, hashes: &Hashes) -> Str
     out.push('\n');
     out.push_str(&fresh_line(&a.fresh));
     out.push('\n');
+    out.push_str(&notice_line(a.notice.as_deref()));
     out
 }
 
@@ -1523,6 +1540,7 @@ pub fn render_commits(a: &w::CommitsAnswer) -> String {
         ));
     }
     out.push('\n');
+    out.push_str(&notice_line(a.notice.as_deref()));
     out
 }
 
@@ -1562,6 +1580,10 @@ pub fn render_commit(a: &w::CommitAnswer) -> String {
             out.push('\n');
         }
     }
+    if a.notice.is_some() {
+        out.push('\n');
+    }
+    out.push_str(&notice_line(a.notice.as_deref()));
     out
 }
 
@@ -1804,10 +1826,11 @@ pub fn render_why(path: &str, a: &w::WhyAnswer) -> String {
         w::WhyList::NoEmbed => "no-embed",
         w::WhyList::Default => "default",
     };
-    match &a.rule {
+    let said = match &a.rule {
         Some(rule) => format!("{path}: {verdict} by the {layer}'s {list} list: {rule}\n"),
         None => format!("{path}: {verdict} (no rule matched; {layer} {list})\n"),
-    }
+    };
+    said + &notice_line(a.notice.as_deref())
 }
 
 #[derive(Deserialize)]
@@ -1953,10 +1976,11 @@ impl Tool<SearchCtx> for SymbolAt {
                 Ok(v) => match serde_json::from_value::<w::SymbolAt>(v.clone()) {
                     Ok(answer) => ToolResult::Ok {
                         text: format!(
-                            "{}:{}: {}\n",
+                            "{}:{}: {}\n{}",
                             a.file,
                             a.line,
-                            answer.name.as_deref().unwrap_or("no definition")
+                            answer.name.as_deref().unwrap_or("no definition"),
+                            notice_line(answer.notice.as_deref())
                         ),
                         structured: Some(v),
                     },
@@ -2035,6 +2059,7 @@ impl Tool<SearchCtx> for FilesTool {
                         if text.is_empty() {
                             text.push_str("no file name matches\n");
                         }
+                        text.push_str(&notice_line(answer.notice.as_deref()));
                         ToolResult::Ok {
                             text,
                             structured: Some(v),
@@ -2391,7 +2416,11 @@ impl Tool<SearchCtx> for Read {
             match ctx.backend.call("search/read", params).await {
                 Ok(v) => match serde_json::from_value::<w::ReadAnswer>(v) {
                     Ok(answer) => ToolResult::Ok {
-                        text: answer.text,
+                        // a line of its own, after the lines of the file
+                        text: match answer.notice.as_deref() {
+                            Some(n) => format!("{}\n\n{}", answer.text, notice_line(Some(n))),
+                            None => answer.text,
+                        },
                         structured: None,
                     },
                     Err(e) => ToolResult::Err(e.to_string()),

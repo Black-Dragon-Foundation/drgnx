@@ -681,12 +681,38 @@ pub async fn hold(
     now: i64,
 ) -> Result<(), StoreError> {
     let id = store.holder_id();
-    let held_of = id.clone();
-    let sets = store
+    for (kind, live, held) in key_sets(store, cache).await? {
+        let added: Vec<[u8; 32]> = live.difference(&held).copied().collect();
+        let removed: Vec<[u8; 32]> = held.difference(&live).copied().collect();
+        cache.hold(&id, root, kind, &added, &removed, now).await?;
+    }
+    Ok(())
+}
+
+/// The keys CACHE has STORE as a holder of and that no content of STORE has any more, forgotten with their vectors
+/// ([`VectorCache::forget`]): for content that went because it may not be kept. How many vectors went.
+pub async fn forget(store: &CodeStore, cache: &VectorCache) -> Result<u32, StoreError> {
+    let id = store.holder_id();
+    let mut n = 0;
+    for (kind, live, held) in key_sets(store, cache).await? {
+        let gone: Vec<[u8; 32]> = held.difference(&live).copied().collect();
+        n += cache.forget(&id, kind, &gone).await?;
+    }
+    Ok(n)
+}
+
+/// A set of vector keys.
+type Keys = HashSet<[u8; 32]>;
+
+/// Of each kind, the keys STORE's content has now and the keys CACHE has it as a holder of.
+async fn key_sets(
+    store: &CodeStore,
+    cache: &VectorCache,
+) -> Result<[(KeyKind, Keys, Keys); 2], StoreError> {
+    let held_of = store.holder_id();
+    store
         .attach_cache(cache.path(), move |c| {
-            let keys = |sql: &'static str,
-                        p: &[&dyn rusqlite::ToSql]|
-             -> urdr::Result<HashSet<[u8; 32]>> {
+            let keys = |sql: &'static str, p: &[&dyn rusqlite::ToSql]| -> urdr::Result<Keys> {
                 let mut st = c.prepare(sql)?;
                 let rows = st.query_map(p, |r| r.get::<_, Vec<u8>>(0))?;
                 let mut out = HashSet::new();
@@ -711,13 +737,7 @@ pub async fn hold(
                 ),
             ])
         })
-        .await?;
-    for (kind, live, held) in sets {
-        let added: Vec<[u8; 32]> = live.difference(&held).copied().collect();
-        let removed: Vec<[u8; 32]> = held.difference(&live).copied().collect();
-        cache.hold(&id, root, kind, &added, &removed, now).await?;
-    }
-    Ok(())
+        .await
 }
 
 /// Up to `limit` keys CACHE lacks, with the text to embed: the chunk keys in chunk order, each file's path key after its

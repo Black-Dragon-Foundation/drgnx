@@ -667,6 +667,39 @@ impl VectorCache {
             .await?)
     }
 
+    /// STORE_ID holds KEYS of KIND no more and nothing may keep what they were made of (the deny-list names their files):
+    /// their vectors go now, not at the next collection. A key that another live holder holds keeps its vector (the same
+    /// text is in a file that is allowed there). How many vectors went.
+    pub async fn forget(
+        &self,
+        store_id: &str,
+        kind: KeyKind,
+        keys: &[[u8; 32]],
+    ) -> Result<u32, StoreError> {
+        let (id, keys) = (store_id.to_string(), keys.to_vec());
+        Ok(self
+            .handle
+            .write(move |c| {
+                let k = kind.as_i64();
+                let mut unhold =
+                    c.prepare("delete from held where holder = ?1 and kind = ?2 and key = ?3")?;
+                let mut held = c.prepare(
+                    "select 1 from held h join holder o on o.id = h.holder
+                     where h.kind = ?1 and h.key = ?2 and o.live = 1",
+                )?;
+                let mut del = c.prepare(&format!("delete from {} where key = ?1", table(kind)))?;
+                let mut n = 0u32;
+                for key in &keys {
+                    unhold.execute(params![id, k, key.as_slice()])?;
+                    if !held.exists(params![k, key.as_slice()])? {
+                        n += del.execute([key.as_slice()])? as u32;
+                    }
+                }
+                Ok(n)
+            })
+            .await?)
+    }
+
     /// Whether a live holder holds each of KEYS.
     pub async fn referenced(
         &self,

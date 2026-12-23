@@ -433,8 +433,8 @@ own daily and weekly copies; the register only removes what is old and unneeded 
 one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak` is denied).
 
 - **`DenyList::load(home, config_dir)`** is the only constructor; nothing sets a list's contents (a test reads the
-  source to keep it so). The hub keeps the current list in a `SharedDeny` (`Arc<RwLock<Arc<DenyList>>>`): a reload
-  replaces it whole, readers take a snapshot.
+  source to keep it so). The hub keeps the current list in one `SharedDeny` (a `tokio::sync::watch`): a reload
+  replaces it whole, readers take a snapshot, and a list that says something else is an event for its followers.
 - **Two tiers.** The hard tier is `HOME/org/notes.org`; under `HOME/org/` at any depth, a file whose name starts with
   `notes`, `journal`, `diary` or `personal` (any case), or anything under a folder so named (`HARD_PATTERNS`); and
   the user's own entries. The soft tier is the rest of `HOME/org/`. `check` tries the hard tier before the opt-ins,
@@ -451,7 +451,9 @@ one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak`
 - **Failing closed.** A missing file means none. An opt-in file that is unreadable, malformed or writable by group
   or others opens nothing. A deny file that is unreadable or malformed leaves the built-ins; one writable by group
   or others still applies its entries; a bad entry is skipped. Any of those also drops every opt-in, since what the
-  user meant to keep out is not known. Each problem is a warning (`warnings()`, for the doctor).
+  user meant to keep out is not known. Each problem is a warning (`warnings()`, for the doctor). A deny file or an
+  entry that cannot be read also makes the list `Broken`, which stops the search: `SharedDeny::search` gives an error
+  then. The work graph reads `SharedDeny::now` and goes on with the entries that could be read.
 - **Paths are resolved, never trusted as text.** `check` resolves `..`, doubled slashes, a trailing `/` and links
   with `std::fs::canonicalize` (no `/proc`); a path that does not exist is resolved from its nearest existing parent,
   and a dangling link is followed to its target. A path is denied when its resolved form is, and also when the name

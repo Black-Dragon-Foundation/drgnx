@@ -7,6 +7,7 @@
 //! before it, with no clock and no timeout.
 #![cfg(feature = "test-hooks")]
 
+use norn::deny::SharedDeny;
 use ratatoskr::search::caches::Caches;
 use ratatoskr::search::project::{Project, ProjectSpec};
 use std::path::{Path, PathBuf};
@@ -73,8 +74,7 @@ async fn open_judged(
         root: root.to_path_buf(),
         caches: Caches::new(state),
         state: state.to_path_buf(),
-        home: home.to_path_buf(),
-        config_dir: home.join(".config/drgnx"),
+        deny: SharedDeny::load(b, home, &home.join(".config/drgnx")),
         parsers: ratatoskr::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),

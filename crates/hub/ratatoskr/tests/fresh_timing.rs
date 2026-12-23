@@ -16,6 +16,7 @@
 //! `DRGNX_TEST_REQUEST_TOKENS` one request's token budget when it is to be compared with the hub's.
 
 use hrafn::{Query, Scope, missing, search};
+use norn::deny::SharedDeny;
 use ratatoskr::search::EMBED_TEXT_VERSION;
 use ratatoskr::search::engine::{EngineSpec, LocalEngine, SelfCheck};
 use ratatoskr::search::project::{Project, ProjectSpec, SAVE_DEBOUNCE};
@@ -204,8 +205,7 @@ fn edit_to_vector_and_engine_start() {
             root: root.clone(),
             caches: ratatoskr::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
-            home: home.path().to_path_buf(),
-            config_dir: home.path().join(".config/drgnx"),
+            deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
             parsers: ratatoskr::parse_worker::test_parsers(b),
             config: hrafn::Config::default(),
             embedders: Vec::new(),

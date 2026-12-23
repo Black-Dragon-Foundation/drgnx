@@ -1,0 +1,366 @@
+//! The deny-list at the hub's search: the one door of its answers, and the projects that follow the list.
+//!
+//! - **The door** ([`Hub::steady`]). A question is asked under the list that is in force, and its answer goes out only when
+//!   the same list is in force at its end: a question that the list moved under is asked again. A project is opened under
+//!   the list too ([`Hub::open_project`]), so an answer is never of rows that the list took out.
+//! - **The projects** ([`Hub::follow_deny`]). A change of the list closes and opens again each open project that it touches
+//!   (the open takes out what the list names now); a project that it does not touch stays open.
+//! - **A file with a problem** ([`stopped`]). Nobody knows all that the user keeps out, so each question is an error that
+//!   names the file and the problem, and every project ends: nothing is indexed, and nothing leaves an index either.
+//! - **The user's bypass** ([`Hub::bypass_deny`]). The user lets the search go on past the problem that they saw, with what
+//!   can still be known of the list. Each answer that shows files says it ([`Told`]), nothing gets a vector and no pack is
+//!   written. The bypass ends with the problem, and then each project opens again, so what the right list names goes out.
+
+use super::{Hub, Open, error};
+use crate::front::Front;
+use crate::search::project::project_id;
+use norn::deny::{Broken, DenyList, DenyState, Holds, RootVerdict};
+use runstav::methods::search as w;
+use runstav::paths;
+use runstav::wire::{Error, ErrorCode};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// How often a question is asked while the list moves under it.
+const ASKS: usize = 3;
+
+/// An answer that shows the user's files, and so says that the user bypasses a problem of the deny-list.
+pub(super) trait Told {
+    fn tell(&mut self, notice: String);
+}
+
+macro_rules! told {
+    ($($answer:ident)*) => {
+        $(impl Told for w::$answer {
+            fn tell(&mut self, notice: String) {
+                self.notice = Some(notice);
+            }
+        })*
+    };
+}
+
+told! { SymbolAt SymbolsAnswer OutlineAnswer WhyAnswer MapAnswer UsagesAnswer CommitsAnswer CommitAnswer FilesAnswer }
+
+impl Told for w::QueryAnswer {
+    fn tell(&mut self, notice: String) {
+        self.notices.push(w::QueryNotice {
+            kind: "deny-list".into(),
+            detail: notice,
+        });
+    }
+}
+
+/// What an answer under LIST says when the user bypasses a problem of the file.
+fn notice(list: &DenyList) -> Option<String> {
+    let (why, _) = list.bypassed()?;
+    Some(format!(
+        "the user bypasses a problem of the deny-list ({why}): this can show a file that the user keeps out"
+    ))
+}
+
+/// ASK's answer under one list, and that list: NOW gives the list in force, before and after each try. A list that moves at
+/// every try is an error, never an answer of the list before.
+async fn steady<T, L, F>(
+    now: impl Fn() -> Result<Arc<L>, Error>,
+    ask: impl Fn() -> F,
+) -> Result<(T, Arc<L>), Error>
+where
+    F: Future<Output = Result<T, Error>>,
+{
+    for _ in 0..ASKS {
+        let list = now()?;
+        // an error is asked again too: a project that the list closed under the question answers one
+        let answer = ask().await;
+        if Arc::ptr_eq(&list, &now()?) {
+            return answer.map(|a| (a, list));
+        }
+    }
+    Err(error(
+        ErrorCode::Internal,
+        "the personal-notes deny-list changed while the search answered: ask again",
+        None,
+    ))
+}
+
+/// The search's one answer while the user's deny file has the problem WHY.
+pub(super) fn stopped(why: &Broken) -> Error {
+    error(
+        ErrorCode::NotAllowed,
+        format!(
+            "the search is stopped: {why}. Nobody knows which files you keep out, so no file is shown or indexed. Repair \
+             the file: the search then works again by itself. Until then, only you can let it go on: `ratatoskr search \
+             bypass-deny`"
+        ),
+        None,
+    )
+}
+
+/// STATE on the wire.
+fn wire_state(state: &DenyState) -> w::DenyListStatus {
+    let (state, of) = match state {
+        DenyState::InForce => (w::DenyListState::InForce, None),
+        DenyState::Stopped(why, holds) => (w::DenyListState::Stopped, Some((why, holds))),
+        DenyState::Bypassed(why, holds) => (w::DenyListState::Bypassed, Some((why, holds))),
+    };
+    w::DenyListStatus {
+        state,
+        problem: of.map(|(why, _)| why.to_string()),
+        mark: of.map(|(why, _)| why.mark().to_owned()),
+        holds: of.map(|(_, holds)| match holds {
+            Holds::GoodEntries => w::DenyListHolds::GoodEntries,
+            Holds::LastWhole => w::DenyListHolds::LastWhole,
+            Holds::BuiltIns => w::DenyListHolds::BuiltIns,
+        }),
+    }
+}
+
+impl Hub {
+    /// The deny-list in force; an error while the user's file has a problem.
+    pub(super) fn deny(&self) -> Result<Arc<DenyList>, Error> {
+        self.dirs()?.deny.search().map_err(|why| stopped(&why))
+    }
+
+    /// ASK's answer, asked again when the deny-list moved meanwhile. Every answer of the search that shows a file goes
+    /// through here, whoever asks.
+    pub(super) async fn steady<T, F>(&self, ask: impl Fn() -> F) -> Result<T, Error>
+    where
+        F: Future<Output = Result<T, Error>>,
+    {
+        Ok(steady(|| self.deny(), ask).await?.0)
+    }
+
+    /// [`Hub::steady`] for an answer that shows files: during a bypass it says so.
+    pub(super) async fn told<T, F>(&self, ask: impl Fn() -> F) -> Result<T, Error>
+    where
+        T: Told,
+        F: Future<Output = Result<T, Error>>,
+    {
+        let (mut answer, list) = steady(|| self.deny(), ask).await?;
+        if let Some(notice) = notice(&list) {
+            answer.tell(notice);
+        }
+        Ok(answer)
+    }
+
+    /// `search/bypass-deny`: starts or ends the user's bypass, and says what is so then. A mark of a problem that the file no
+    /// longer has starts nothing, and the answer is the problem of now.
+    pub(super) fn bypass_deny(&self, p: &w::BypassDenyParams) -> Result<w::DenyListStatus, Error> {
+        let deny = &self.dirs()?.deny;
+        match (&p.accept, p.off == Some(true)) {
+            (Some(_), true) => {
+                return Err(error(
+                    ErrorCode::InvalidParams,
+                    "accept or off, not both",
+                    Some("off"),
+                ));
+            }
+            (Some(mark), false) => {
+                if deny.bypass(mark) {
+                    tracing::warn!("search: the user bypasses a problem of the deny-list");
+                }
+            }
+            (None, true) => deny.end_bypass(),
+            (None, false) => {}
+        }
+        Ok(wire_state(&deny.state()))
+    }
+
+    /// `status.deny_list`: none while the user's file is right (and before the hub has its folders).
+    pub fn deny_status(&self) -> Option<w::DenyListStatus> {
+        let state = self.dirs().ok()?.deny.state();
+        (state != DenyState::InForce).then(|| wire_state(&state))
+    }
+
+    /// An error that names the deny-list when it keeps PATH out: the file is not read for anybody. FIELD is the parameter
+    /// that named it. Else what the answer about the file says of a bypass.
+    pub(crate) async fn refuse_denied(
+        &self,
+        path: PathBuf,
+        field: &str,
+    ) -> Result<Option<String>, Error> {
+        let list = self.deny()?;
+        let notice = notice(&list);
+        let why = crate::clock::blocking(move |b| list.refusal(b, &path))
+            .await
+            .map_err(super::internal)?;
+        match why {
+            None => Ok(notice),
+            Some(why) => Err(error(
+                ErrorCode::NotAllowed,
+                format!("the file is on the deny-list ({why}): its text is not shown"),
+                Some(field),
+            )),
+        }
+    }
+
+    /// The root of each open project, taken in a turn of its slot, so a project that is being opened is in it; with END each
+    /// of them is ended.
+    async fn each_open(&self, end: bool) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        for slot in self.projects.all() {
+            let root = slot
+                .turn(move |open| async move {
+                    let root = open.as_ref().map(|o| o.project.root().to_path_buf());
+                    match open {
+                        Some(o) if end => {
+                            o.project.close().await;
+                            (None, root)
+                        }
+                        open => (open, root),
+                    }
+                })
+                .await;
+            // the owner of the turns has ended: the hub stops
+            roots.extend(root.ok().flatten());
+        }
+        roots
+    }
+
+    /// Starts, once, the task that follows the deny-list (when both the front and the folders are there): each open
+    /// project is asked for, which opens it again when the change touches it. A list with a problem ends them all; they
+    /// open again when it is right. The index of a project whose root the list refuses is deleted, at the start of the hub
+    /// too: no open comes that could take its rows out.
+    pub(super) fn follow_deny(&self) {
+        let (Some(weak), Ok(dirs)) = (self.front.get().cloned(), self.dirs()) else {
+            return;
+        };
+        if self.following_deny.set(()).is_err() {
+            return;
+        }
+        let mut changes = dirs.deny.changes();
+        self.shots.spawn("search:deny-follow", async move {
+            let mut ended: Vec<PathBuf> = Vec::new();
+            if let Some(front) = weak.upgrade() {
+                front.search.delete_refused(&front).await;
+            }
+            while changes.changed().await.is_ok() {
+                let Some(front) = weak.upgrade() else {
+                    break;
+                };
+                let hub = &front.search;
+                let stops = hub.deny().is_err();
+                let mut roots = hub.each_open(stops).await;
+                if stops {
+                    ended.append(&mut roots);
+                    continue;
+                }
+                roots.append(&mut ended);
+                for root in roots {
+                    // a root that the list refuses now is closed, and the error is the next question's
+                    let open = hub.project(&front, &root).await;
+                    if open.is_err() && hub.deny().is_err() {
+                        ended.push(root);
+                    } else {
+                        annall::done(open, "search: a project follows the deny-list");
+                    }
+                }
+                hub.delete_refused(&front).await;
+            }
+        });
+    }
+
+    /// Deletes the index of each project whose root the user's list refuses, open or not. Only the list without a problem says
+    /// it. An index that could not be deleted is tried again at the next change of the list and at the next start.
+    async fn delete_refused(&self, front: &Front) {
+        let (Ok(dirs), Ok(list)) = (self.dirs(), self.deny()) else {
+            return;
+        };
+        if list.bypassed().is_some() {
+            return;
+        }
+        let state = paths::state_dir(&dirs.env);
+        let ids = match dirs.caches.stores_async().await {
+            Ok(ids) => ids,
+            Err(e) => {
+                tracing::warn!("search: the indexes on disk are not known: {e}");
+                return;
+            }
+        };
+        for id in ids {
+            let Some(base) = super::super::manage::base_of(&state, &id).await else {
+                continue;
+            };
+            if !refuses(&list, &base).await {
+                continue;
+            }
+            // the base can be another checkout than the project's root, which is the one that an open asks about
+            if let Ok((root, _)) = project_id(&front.door(), &base).await
+                && !refuses(&list, &root).await
+            {
+                continue;
+            }
+            let gone = self
+                .delete_index(front, &id, &base, false, "the user's deny-list")
+                .await;
+            if let Err(e) = gone {
+                tracing::warn!("search: a denied project's index stays: {}", e.message);
+            }
+        }
+    }
+}
+
+/// Whether LIST refuses ROOT as a project's root. A look that failed says no: nothing is deleted on a guess.
+async fn refuses(list: &Arc<DenyList>, root: &Path) -> bool {
+    let (list, root) = (list.clone(), root.to_path_buf());
+    let verdict = crate::clock::blocking(move |b| list.check_root(b, &root)).await;
+    matches!(verdict, Ok(RootVerdict::Denied { .. }))
+}
+
+/// Whether the change from the list that O was opened under to NOW can touch a file of O: its checkout, the checkout of
+/// its base, or one of its worktrees.
+pub(super) async fn touched(o: &Open, now: &DenyList) -> bool {
+    let mut roots: Vec<PathBuf> = vec![
+        o.project.root().to_path_buf(),
+        o.project.base_root().to_path_buf(),
+    ];
+    match o.project.store().trees().await {
+        Ok(trees) => roots.extend(trees.into_iter().map(|t| PathBuf::from(t.root))),
+        // the worktrees are not known, so the change may touch one
+        Err(_) => return true,
+    }
+    roots.iter().any(|r: &PathBuf| now.moved_under(&o.deny, r))
+}
+
+/// Whether REL under ROOT, canonical, may be named in an answer. Asks the disk only for a path that an entry of LIST is
+/// near, so a list of every file of a project can be asked.
+pub(super) fn may_name(list: &DenyList, b: &saman::Blocking, root: &Path, rel: &str) -> bool {
+    let at = root.join(rel);
+    !list.reaches(&at) || list.refusal(b, &at).is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    /// Asks with a list that MOVES times moves while an answer is on its way: the answer, and how often it was asked.
+    fn asked(moves: usize) -> (Result<usize, Error>, usize) {
+        let list = RefCell::new(Arc::new(0));
+        let asks = Cell::new(0);
+        let answer = saman::block_on_current(steady(
+            || Ok(list.borrow().clone()),
+            || {
+                asks.set(asks.get() + 1);
+                let under = **list.borrow();
+                if asks.get() <= moves {
+                    *list.borrow_mut() = Arc::new(asks.get());
+                }
+                async move { Ok(under) }
+            },
+        ));
+        (answer.map(|(under, _)| under), asks.get())
+    }
+
+    /// Pattern D. An answer that was on its way when the list changed is not given: the question is asked again under the
+    /// list in force. A list that does not come to rest is an error that says so.
+    #[test]
+    fn an_answer_on_its_way_when_the_list_changes_is_asked_again() {
+        assert_eq!(asked(0), (Ok(0), 1));
+        assert_eq!(asked(1), (Ok(1), 2));
+        assert_eq!(asked(2), (Ok(2), 3));
+        let (answer, asks) = asked(9);
+        let e = answer.unwrap_err();
+        assert!(e.message.contains("deny-list changed"), "{}", e.message);
+        assert_eq!(asks, ASKS);
+    }
+}
