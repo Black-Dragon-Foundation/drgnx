@@ -33,6 +33,7 @@ pub const OLDEST: i64 = 1;
 /// Every field of a stage, an artifact, a toolchain or a cache (TOML names): `forseti::artifact::FIELDS`, the list the
 /// key's property row walks, so a field is added in one place.
 pub use forseti::artifact::FIELDS;
+pub use output::{load, load_with_output_keys};
 
 /// The row parsers a stage may name (`sleipnir::linux::parse::PARSERS`; a hub row keeps the two equal). `regex` takes
 /// its pattern after a `:`.
@@ -88,6 +89,7 @@ pub(crate) const STAGE_ONLY: &[&str] = &[
     "outputs-share",
     "tmp",
     "split-select",
+    "keep-going",
     "scope-from",
     "scope-features",
     "units",
@@ -1241,8 +1243,8 @@ fn uses_of(cx: &mut Cx, item: &Item) -> Vec<Use> {
     out
 }
 
-/// Reads TEXT (FILE's content): the pack, or every refusal with its line.
-pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
+/// Reads TEXT (FILE's content): the pack, or every refusal with its line. OUTPUT_KEYS: whether a stage may have them.
+fn read(text: &str, file: &str, output_keys: bool) -> Result<JobPack, Vec<LintError>> {
     let mut cx = Cx {
         file,
         text,
@@ -1413,7 +1415,7 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
     pack.check_refs(&mut cx);
     pack.check_jobs_flags(&mut cx);
     pack.check_trace(&mut cx);
-    pack.check_output(&mut cx);
+    pack.check_output(&mut cx, output_keys);
     if cx.errs.is_empty() {
         pack.add_after_needs();
         Ok(pack)

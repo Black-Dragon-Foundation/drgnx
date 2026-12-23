@@ -53,6 +53,40 @@ pub struct Listed {
     /// Why the whole run records nothing (it ran as it is); none: it may record.
     #[serde(default)]
     pub off: Option<forseti::unitkey::Unkeyed>,
+    /// A run that ran nothing: the job of the record of each unit. Empty: it ran.
+    #[serde(default)]
+    pub hits: HitJobs,
+}
+
+/// The job of the pass record that stands for each unit.
+pub type HitJobs = BTreeMap<String, String>;
+
+/// How many units a line names before it counts the rest.
+const NAMED_UNITS: usize = 8;
+
+/// The line of `jobs why` for a job that ran nothing: whose records HITS stand for its units.
+fn hits_line(hits: &HitJobs) -> Option<String> {
+    let mut by: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (unit, job) in hits {
+        by.entry(job).or_default().push(unit);
+    }
+    let jobs: Vec<String> = by
+        .iter()
+        .map(|(job, units)| {
+            let named = units[..units.len().min(NAMED_UNITS)].join(", ");
+            match units.len().saturating_sub(NAMED_UNITS) {
+                0 => format!("job {job}: {named}"),
+                more => format!("job {job}: {named} and {more} more"),
+            }
+        })
+        .collect();
+    let n = hits.len();
+    (n > 0).then(|| {
+        format!(
+            "nothing ran: each of the {n} units has a pass record ({})",
+            jobs.join("; ")
+        )
+    })
 }
 
 /// One unit of a job's result: its key at the tree, whether it passed, and how many tests it ran.
@@ -627,11 +661,14 @@ pub fn output_why_in(c: &urdr::Connection, job: &str) -> Vec<String> {
         .off
         .iter()
         .map(|why| format!("no pass record for this run: {why}"))
-        .chain(
-            now.no_key
-                .iter()
-                .map(|(u, why)| format!("output key of {u}: none ({why})")),
-        )
+        .chain(now.no_key.iter().map(|(u, why)| match why {
+            // of the whole run, whatever its keys are
+            forseti::unitkey::Unkeyed::NotListed(_) => {
+                format!("no pass record for this run: {why}")
+            }
+            why => format!("output key of {u}: none ({why})"),
+        }))
+        .chain(hits_line(&now.hits))
         .collect();
     if now.parts.is_empty() {
         return lines;

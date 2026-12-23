@@ -260,11 +260,7 @@ fn a_runner_without_key_facts_runs_every_unit_and_the_end_records() {
                 1,
             )
             .await;
-            assert_eq!(
-                plan["argv"],
-                json!(["run", "--package=u1", "--package=u2"]),
-                "{plan:?}"
-            );
+            assert_eq!(plan["argv"], json!(["run"]), "{plan:?}");
             finished_recorded(&q, &r, recording("7.3"));
             assert!(manifest_of(&q, "u1", "7.3", unit_files()));
             assert!(manifest_of(&q, "u2", "7.3", unit_files()));
@@ -389,11 +385,7 @@ fn a_traced_unit_with_a_manifest_that_holds_is_left_out_of_the_argv() {
             let first = Listing { text, err: None };
             let s = traced_job("x1", "t1", unit_files());
             let (r, plan) = listed_plan_on(b, &q, &mut heard, "r1", s, first, 1).await;
-            assert_eq!(
-                plan["argv"],
-                json!(["run", "--package=u1", "--package=u2"]),
-                "the first run"
-            );
+            assert_eq!(plan["argv"], json!(["run"]), "the first run");
             finished_recorded(&q, &r, recording("7.3"));
             // the second tree: u2's file changed
             let files = vec![

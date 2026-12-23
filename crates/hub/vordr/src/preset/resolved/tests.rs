@@ -87,7 +87,6 @@ dialect = "args:{name}"
 [results]
 parser = "junit"
 report = "junit.xml"
-pass-exits = [4]
 "#;
 
 /// What becomes of a preset's key.
@@ -219,7 +218,10 @@ fn rows() -> Vec<(&'static str, &'static str, Use)> {
         (
             "results",
             "pass-exits",
-            Elsewhere("no job reads it: its own change takes it out of the presets"),
+            Refused(
+                "report = \"junit.xml\"",
+                "report = \"junit.xml\"\npass-exits = [4]",
+            ),
         ),
     ]
 }
@@ -233,6 +235,47 @@ fn job_of(preset: Preset) -> ResolvedStage {
         kv.retain(|(k, _)| k != "preset");
     }
     r
+}
+
+// [D] pure: what a stage resolves to has only fields of `forseti::artifact::FIELDS`, the list that the key's property row
+// walks: the stage's own table, its toolchain and its caches (one of the pack, two that only the preset declares). The claim
+// `keep-going` is one of them: another word is another entry
+#[test]
+fn a_resolved_stage_has_only_fields_of_the_key() {
+    let of = |keep_going: bool| {
+        let mut p = pack(
+            "own",
+            "[caches.mine]\nkind = \"other\"\nenv = { MINE = \"{cache:mine}\" }\nbudget-gib = 1\n",
+            "[\"tool\", \"go\"]",
+            &format!(
+                "split = \"units\"\nkeep-going = {keep_going}\ncaches = [\"mine\", \"objects\", \"named\"]"
+            ),
+        );
+        p.presets = vec![parse(FULL, "own.toml", "own").unwrap()];
+        p.resolved("s").unwrap()
+    };
+    let r = of(true);
+    let mut tables = vec![("stage", r.entry.clone())];
+    tables.extend(r.entry.get("toolchain").map(|t| ("toolchain", t.clone())));
+    for c in cache_names(&r) {
+        tables.push(("cache", cache(&r, &c)));
+    }
+    assert_eq!(tables.len(), 5, "{tables:?}");
+    for (what, table) in &tables {
+        let Canon::Plist(kv) = table else {
+            panic!("{what} is no table: {table:?}");
+        };
+        for (k, _) in kv {
+            let k = k.as_str();
+            assert!(
+                forseti::artifact::FIELDS.contains(&k) || jobs::ENTRY_EXTRA.contains(&k),
+                "{what}: `{k}` is not in FIELDS"
+            );
+        }
+    }
+    let stops = of(false);
+    assert_eq!((r.keep_going, stops.keep_going), (true, false));
+    assert_ne!(r.entry, stops.entry);
 }
 
 // [D] pure (six fields of the shipped presets were read, were in the key and reached no job): each key that a preset may

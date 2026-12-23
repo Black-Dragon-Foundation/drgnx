@@ -106,10 +106,13 @@ check` (docs/develop/ci.md, "The real-path row"). The fleet's hub and runners ar
 share its boot id, by which `runner add` refuses the hub's own machine: the row's hub takes `DRGNX_TEST_HUB_BOOT_ID`
 (read by a test-hooks build only) and stands for another machine. Its second row runs a small project with output keys
 (`keys = "output"`) whole, filtered, whole again, and with a filter that names no test: the filtered runs record nothing,
-and the last one is no pass. It does not cover a stage's
+and the last one is no pass. That row does not run while output keys are off (until after v1): the hub refuses its pack,
+and the `fleet` stage lists it as NOT RUN with this reason. It does not cover a stage's
 `prepare`, cargo's listing of programs or nextest. Its third row closes the link with `runner bench` and `runner remove`
 on an sshd with `MaxSessions 3` (it reads the settings that `fleet.sh` gave sshd from `/fleet/sshd.conf`): each step after
-a close finds the sessions free.
+a close finds the sessions free. Another row runs one stage on two presets of a small project that differ in one program:
+with the programs that the image has, the stage runs and finds the preset's cache mounted where its variable says; with one
+more, the job ends before its command, and its log names the program, the image and the line to write.
 
 `test` copies the programs of the runner bundle that it finds beside the test's `deps/` into the share and tells the rows
 where the share is (`DRGNX_FLEET_SHARE`); `put FILE...` copies them from any other place. Each `ratatoskr` row installs the

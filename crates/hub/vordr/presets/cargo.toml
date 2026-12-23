@@ -72,7 +72,8 @@ tool = "sccache"
 
 [units]
 # the workspace members, one unit a line: NAME DIR DEP… (the deps are the members it names by path, of any kind)
-command = ["sh", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r "$0"', '''
+# cargo's own failure is the listing's: in a pipe it would be lost
+command = ["sh", "-c", 'm=$(cargo metadata --no-deps --format-version 1) && printf %s "$m" | jq -r "$0"', '''
 .workspace_root as $r | [.packages[].name] as $n | .packages[] | .name as $me
 | ([.manifest_path | sub("/Cargo.toml$"; "") | ltrimstr($r) | ltrimstr("/")] | map(if . == "" then "." else . end))
   + ([.dependencies[] | select(.path != null) | .name | select(. as $d | $n | index($d)) | select(. != $me)] | unique)
@@ -84,7 +85,6 @@ dialect = "args:--package={name}"
 [results]
 parser = "junit"
 report = "target/nextest/ci/junit.xml"
-pass-exits = [4]
 
 # The crates a stage builds with, offline (`deps = true`): `cargo vendor` writes every locked crate unpacked beside a
 # `vendor-config.toml`; a stage reads them as a `cow` CARGO_HOME, whose `config.toml` (written by `prepare`, with the

@@ -87,11 +87,7 @@ fn resolve(pack: &JobPack, stage: &Entry, entry: Canon) -> villa::Result<Resolve
         // shown by whoever read the file
         notes: _,
     } = preset;
-    let ResultsDecl {
-        parser,
-        report,
-        pass_exits: _,
-    } = results;
+    let ResultsDecl { parser, report } = results;
     let Canon::Plist(mut kv) = entry else {
         return Err(villa::Error::invalid(format!(
             "the stage `{}` is no table",

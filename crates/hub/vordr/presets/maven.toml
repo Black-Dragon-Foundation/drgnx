@@ -15,7 +15,6 @@ env = { MAVEN_OPTS = "-Dmaven.repo.local={cache:m2}" }
 sharing = "locked"
 
 [units]
-command = ["true"]
 reader = "lines"
 dialect = "args:-pl={name}"
 

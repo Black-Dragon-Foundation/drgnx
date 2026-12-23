@@ -22,6 +22,7 @@ use crate::linux::podman::{
     ART_INSIDE, BUILD_CACHE_INSIDE, CacheMount, GATE_CACHE_INSIDE, ImageRef, OUT_INSIDE,
     OutputMount, RunnerArgs, UseMount, WORK,
 };
+use crate::ownvar::OwnVar;
 
 use super::OUTPUTS_DIR;
 /// Where an artifact build sees its build folder (`{build}`).
@@ -346,7 +347,7 @@ pub(super) fn prepare(
         });
     }
     if spec.derived.host {
-        return host_stage(b2, root, dir, src, spec, at);
+        return host_stage(b2, root, dir, src, spec, at, &ra.own);
     }
     let mut image = ImageRef::Name("job".into());
     let mut uses: Vec<UseMount> = vec![];
@@ -371,6 +372,7 @@ pub(super) fn prepare(
             .collect(),
         jobs: at.jobs.max(1),
         keys: spec.keys.iter().cloned().collect::<BTreeSet<_>>(),
+        island: crate::ownvar::island(&ra.own).map(String::from),
         ..Ctx::default()
     };
     let using = Using {
@@ -550,7 +552,7 @@ fn image_name(spec: &JobSpec) -> &str {
 
 /// A `host` stage's command: expanded with the host's own folders (the source, the output folders and caches the
 /// container job would mount), run in the attempt's transient scope with no container. It uses no artifact and holds no
-/// key: neither has a place without a container.
+/// key: neither has a place without a container. OWN: what the runner itself sets, after the job's own variables.
 fn host_stage(
     b: &saman::Blocking,
     root: &Path,
@@ -558,6 +560,7 @@ fn host_stage(
     src: &Path,
     spec: &JobSpec,
     at: &Attempt,
+    own: &[OwnVar],
 ) -> villa::Result<Plan> {
     if !spec.artifacts.is_empty() || !spec.keys.is_empty() {
         return Err(bad("a host stage uses no artifact and no key"));
@@ -583,6 +586,7 @@ fn host_stage(
     let mut ctx = Ctx {
         src: src.display().to_string(),
         jobs: at.jobs.max(1),
+        island: crate::ownvar::island(own).map(String::from),
         ..Ctx::default()
     };
     for (o, m) in spec.derived.outputs.iter().zip(&outputs) {
@@ -614,7 +618,11 @@ fn host_stage(
     // as a container job: each cache whose tool keeps its own size gets its share
     pairs.extend(cache::size_vars(&specs));
     pairs.extend(spec.derived.env.iter().cloned());
-    let env = expand::expand_env(&pairs, &ctx)?.vars;
+    let mut env = expand::expand_env(&pairs, &ctx)?.vars;
+    env.extend(own.iter().map(|v| {
+        let (name, value) = v.pair();
+        (name.to_string(), value.to_string())
+    }));
     let cwd = if spec.cwd == Path::new(".") || spec.cwd.as_os_str().is_empty() {
         src.to_path_buf()
     } else {
@@ -1620,7 +1628,7 @@ mod tests {
                 pooled: &[],
                 jobs: 1,
             };
-            let Plan::Host { env, .. } = host_stage(b, &root, &dir, &src, &spec, &at).unwrap()
+            let Plan::Host { env, .. } = host_stage(b, &root, &dir, &src, &spec, &at, &[]).unwrap()
             else {
                 panic!("a host stage")
             };
@@ -1656,7 +1664,7 @@ mod tests {
                 pooled: &[],
                 jobs: 1,
             };
-            host_stage(b, &root, &dir, &src, &sized_cache_spec(), &at).unwrap();
+            host_stage(b, &root, &dir, &src, &sized_cache_spec(), &at, &[]).unwrap();
             assert!(
                 !cache_items(b, &root).is_empty(),
                 "the cache folder of a host stage is not in the register"
@@ -2083,7 +2091,7 @@ mod tests {
             };
             let src = d.path().join("src");
             let Plan::Host { argv, env, cwd } =
-                host_stage(b, &root, &dir, &src, &spec, &at).unwrap()
+                host_stage(b, &root, &dir, &src, &spec, &at, &[]).unwrap()
             else {
                 panic!("not a host plan");
             };
@@ -2099,7 +2107,48 @@ mod tests {
             assert_eq!(env, [("OUT".to_string(), out)]);
             assert_eq!(cwd, Some(src.clone()));
             spec.keys = vec!["K".into()];
-            assert!(host_stage(b, &root, &dir, &src, &spec, &at).is_err());
+            assert!(host_stage(b, &root, &dir, &src, &spec, &at, &[]).is_err());
+        })
+        .unwrap();
+    }
+
+    /// [D] tmpfs root. A job on the machine's island gets the island's CPUs where its pack writes `{island}`, in a container
+    /// and on the host; a host stage also gets the runner's variable (a container's is the container command's). A job
+    /// that has no island is refused with the placeholder's name.
+    #[test]
+    fn a_job_on_the_island_gets_its_cpus_by_the_placeholder() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, dir) = (d.path().join("r"), d.path().join("r/jobs/j.1"));
+            let src = d.path().join("src");
+            let mut spec = crate::serve::tests_spec();
+            spec.derived.expand = true;
+            spec.command = vec!["measure".into(), "{island}".into()];
+            let at = Attempt {
+                id: "j.1",
+                pooled: &[],
+                jobs: 1,
+            };
+            let on = RunnerArgs {
+                own: vec![OwnVar::Island("0-5".into())],
+                ..RunnerArgs::local("0000aaaa")
+            };
+            let plan = |spec: &JobSpec, ra: &RunnerArgs| {
+                prepare(b, &root, &dir, &src, spec, &at, ra).map_err(|e| e.to_string())
+            };
+            for host in [false, true] {
+                spec.derived.host = host;
+                let (argv, env) = match plan(&spec, &on) {
+                    Ok(Plan::Run(r)) => (r.argv.clone(), r.env.clone()),
+                    Ok(Plan::Host { argv, env, .. }) => (argv, env),
+                    Err(e) => panic!("host {host}: {e}"),
+                };
+                assert_eq!(argv.last().map(String::as_str), Some("0-5"), "host {host}");
+                let named = env.contains(&("DRGNX_PERF_ISLAND".into(), "0-5".into()));
+                assert_eq!(named, host, "{env:?}");
+                let e = plan(&spec, &RunnerArgs::local("0000aaaa")).err();
+                assert!(e.is_some_and(|e| e.contains("{island}")), "host {host}");
+            }
         })
         .unwrap();
     }
@@ -2123,12 +2172,13 @@ mod tests {
             spec.command = ["cargo", "build", "-j", "{jobs}"]
                 .map(String::from)
                 .to_vec();
-            let argv = |spec: &forseti::JobSpec| match host_stage(b, &root, &dir, &src, spec, &at)
-                .unwrap()
-            {
-                Plan::Host { argv, .. } => argv,
-                _ => panic!("not a host plan"),
-            };
+            let argv =
+                |spec: &forseti::JobSpec| match host_stage(b, &root, &dir, &src, spec, &at, &[])
+                    .unwrap()
+                {
+                    Plan::Host { argv, .. } => argv,
+                    _ => panic!("not a host plan"),
+                };
             assert_eq!(argv(&spec), ["cargo", "build", "-j", "3"]);
             spec.derived.jobserver = true;
             assert_eq!(argv(&spec), ["cargo", "build"]);

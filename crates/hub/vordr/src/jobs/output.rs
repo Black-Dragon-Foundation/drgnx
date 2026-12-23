@@ -9,12 +9,23 @@ use super::{Cx, DECLARED_KEYS, JobPack, LintError, str_of_canon};
 /// The keys that only an output-keyed stage uses.
 const OUTPUT_ONLY: &[&str] = &["build", "view-extra", "view-extra-all", "view-git"];
 
+/// Reads TEXT (FILE's content): the pack, or every refusal with its line. A stage with `keys = "output"` is refused: output
+/// keys are off until after v1.
+pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
+    super::read(text, file, false)
+}
+
+/// [`load`] for the tests of output keys alone: a stage may have `keys = "output"`. No product path calls it.
+pub fn load_with_output_keys(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
+    super::read(text, file, true)
+}
+
 impl JobPack {
     /// The rules of the stage keys of unit keys: `keys` is `declared` (the default) or `output`; an output-keyed stage has
     /// a `build`, a preset with a `[unit-keys]` table (a project preset is not read here: the caller sets those after the
     /// load) and none of the declared keys, `trace` or a gate `max-age`; a declared stage has no view key. A split stage with
     /// no preset lists its own units (with a preset, [`JobPack::resolve`] reads what lists them, the project's preset too).
-    pub(super) fn check_output(&self, cx: &mut Cx) {
+    pub(super) fn check_output(&self, cx: &mut Cx, output_keys: bool) {
         for e in &self.stages {
             let Ok(merged) = self.merged(&e.name) else {
                 continue;
@@ -26,6 +37,10 @@ impl JobPack {
                     msg,
                 })
             };
+            // what a red run may record is the pack's claim, so a word that is no claim is refused, not read as `false`
+            if !matches!(merged.get("keep-going"), None | Some(Canon::Bool(_))) {
+                bad(format!("`keep-going` in `{}` is `true` or `false`", e.name));
+            }
             if e.preset.is_none()
                 && str_of_canon(&merged, "split") == Some("units")
                 && let Err(why) = crate::preset::split_units(&e.name, merged.get("units"), None)
@@ -42,9 +57,20 @@ impl JobPack {
                     continue;
                 }
             };
+            if output && !output_keys {
+                bad(format!(
+                    "`{}`: output keys are off until after v1: remove `keys = \"output\"`",
+                    e.name
+                ));
+                continue;
+            }
             if !output {
                 for key in OUTPUT_ONLY {
-                    if merged.get(key).is_some() {
+                    if merged.get(key).is_some() && !output_keys {
+                        bad(format!(
+                            "`{key}` is only for a stage with `keys = \"output\"`, and output keys are off until after v1: remove it"
+                        ));
+                    } else if merged.get(key).is_some() {
                         bad(format!(
                             "`{key}` has no use on a stage with `keys = \"declared\"` (the default): set `keys = \"output\"`"
                         ));

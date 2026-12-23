@@ -62,6 +62,7 @@ fn runner(b: &saman::Blocking, d: &Path) -> (Serve<Out>, Out, Shared<Calls>) {
     {
         let mut c = saman::lock(&calls);
         c.view = true;
+        c.output_keys = true;
         c.units = Some("a crates/a\n".into());
         c.answers = vec![
             ("exes".into(), format!("a\ttest\t{EXE}\n")),
@@ -137,6 +138,7 @@ fn an_output_keyed_stage_with_no_listing_command_is_an_error() {
         for (output, fails) in [(Some(output()), true), (None, false)] {
             let d = tempfile::tempdir().unwrap();
             let (mut s, out, calls, _) = serve(b, d.path());
+            saman::lock(&calls).output_keys = true;
             offered_with_output(b, &mut s, &out, Some(vec![]), output);
             match out.take().as_slice() {
                 [Frame::Units { text, err, .. }] => {

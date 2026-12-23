@@ -7,6 +7,7 @@
 use super::Pins;
 use super::attempts::Meta;
 use super::cleanup;
+use crate::ownvar::OwnVar;
 use crate::proto::{Facts, Missing};
 use crate::serve::pool;
 use forseti::{Limits, MachineRole, MachineState};
@@ -175,7 +176,8 @@ pub struct LaunchReq {
     pub meta: Meta,
     pub src: PathBuf,
     pub image: Option<String>,
-    pub env: Vec<(String, String)>,
+    /// What the runner itself sets for the job ([`crate::ownvar`]): never a name that a frame brought.
+    pub env: Vec<OwnVar>,
     pub net_hosts: Vec<String>,
     pub pins: Pins,
     pub parser: String,
@@ -266,8 +268,8 @@ pub trait Platform: Send + Sync {
     /// under (its unit) and job-exec's pid (0 when unknown).
     fn launch(&self, b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)>;
     /// Runs ARGV (a stage's units command) as the attempt would run its command (REQ's image, source and mounts, with
-    /// no keys and no network) and returns its output, within a time limit. An error means the job runs with no pass
-    /// records.
+    /// no keys and no network) and returns its output, within a time limit. A command that ran and failed is an error with
+    /// the detail [`forseti::classify::LISTING`]: the stage's fault. Any other error is the runner's, which could not run it.
     fn list_units(
         &self,
         b: &saman::Blocking,
@@ -283,6 +285,11 @@ pub trait Platform: Send + Sync {
         req: &LaunchReq,
         argv: &[String],
     ) -> villa::Result<PhaseRun>;
+    /// Whether a stage's output keys work here. They are off until after v1 on every real platform (a start that has them is
+    /// refused); only the fake of their own rows says yes.
+    fn output_keys(&self) -> bool {
+        false
+    }
     /// Whether this runner makes views for its test processes (its facts' `view`).
     fn can_view(&self) -> bool {
         false

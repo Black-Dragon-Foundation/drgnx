@@ -46,7 +46,6 @@ fn a_unit_cache_config_needs_only_its_listing_and_key() {
         &[
             "filtered",
             "list",
-            "ok_exits",
             "reader",
             "select_all",
             "template",

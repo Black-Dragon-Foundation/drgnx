@@ -51,7 +51,6 @@ env = { STORE = "{cache:store}" }
 
 [results]
 parser = "junit"
-pass-exits = [4]
 "#;
 
 fn fake() -> Preset {
@@ -392,6 +391,60 @@ fn only_the_lines_reader_is_left() {
             "{e:?}"
         );
     }
+}
+
+/// [D] pure: a preset lists units with a command that can name one, or it names no command: `true` lists nothing, and a
+/// listing that names no unit is an error of the stage. A stage that asks such a preset for its units is refused by name.
+#[test]
+fn a_preset_that_cannot_list_units_names_no_command() {
+    for n in builtin_names() {
+        let command = builtin(n).unwrap().units.map(|u| u.command);
+        assert!(
+            command
+                .as_ref()
+                .is_none_or(|c| c.first().is_none_or(|w| w != "true")),
+            "{n}: {command:?}"
+        );
+    }
+    for n in ["gradle", "maven", "python"] {
+        let preset = Preset {
+            name: "fake".into(),
+            ..builtin(n).unwrap()
+        };
+        let p = pack_with(Some(preset), "split = \"units\"");
+        let e = p.resolve("s").expect_err(n).to_string();
+        assert!(
+            e.contains("`s`") && e.contains("lists no units"),
+            "{n}: {e}"
+        );
+    }
+}
+
+/// [D] pure: the listing of a Node project with no workspaces names one unit, the project, so it is never an empty listing.
+#[test]
+fn a_node_project_with_no_workspaces_lists_itself() {
+    for n in ["npm", "pnpm", "yarn"] {
+        let command = builtin(n).unwrap().units.expect(n).command;
+        assert!(
+            command
+                .iter()
+                .any(|w| w.contains("if (!pk.length) console.log(")),
+            "{n}: {command:?}"
+        );
+    }
+}
+
+/// [D] pure: an exit code for "no tests" is no pass code: the key that listed them is refused, with the reason.
+#[test]
+fn a_preset_has_no_list_of_exit_codes_that_pass() {
+    let e = parse("[results]\npass-exits = [4]\n", "p.toml", "p")
+        .err()
+        .map(|e| e.iter().map(|e| e.msg.clone()).collect::<String>());
+    assert!(
+        e.as_deref()
+            .is_some_and(|e| e.contains("pass-exits") && e.contains("no tests")),
+        "{e:?}"
+    );
 }
 
 /// (Task B4) The Rust and Node presets list their units with a command that prints `lines`.

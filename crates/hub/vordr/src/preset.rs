@@ -64,8 +64,6 @@ pub struct ResultsDecl {
     pub parser: Option<String>,
     /// The report's path, where the tool writes one.
     pub report: Option<String>,
-    /// Exit codes besides 0 that still mean pass.
-    pub pass_exits: Vec<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -415,12 +413,14 @@ pub fn parse(text: &str, file: &str, name: &str) -> Result<Preset, Vec<LintError
         p.results = ResultsDecl {
             parser: s("parser"),
             report: s("report"),
-            pass_exits: r
-                .get("pass-exits")
-                .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|n| n.as_integer()).collect())
-                .unwrap_or_default(),
         };
+        if let Some(v) = r.get("pass-exits") {
+            cx.err(
+                v.span(),
+                "`pass-exits` is no longer read, remove it: an exit code for \"no tests\" is no pass"
+                    .to_string(),
+            );
+        }
         if let Some(parser) = &p.results.parser
             && !crate::jobs::PARSERS.contains(&parser.split(':').next().unwrap_or(""))
         {
@@ -924,7 +924,6 @@ fn canon(p: &Preset) -> Canon {
                 parser,
                 // where the rows are read, not what is built: a pass with rows stays a pass when the path changes
                 report: _,
-                pass_exits: _,
             },
         unit_from_argv,
         // scheduling, and what the pack reader puts into the stage's own entry

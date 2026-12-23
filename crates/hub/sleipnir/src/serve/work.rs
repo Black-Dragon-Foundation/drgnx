@@ -9,7 +9,7 @@ use super::disk_line::LayerEnd;
 use super::platform::{self, Platform};
 use super::{BASE, CheckedOut, Config, OUTPUTS_MAX, PATCH_MAX, PoolLent, SyncIn, note, now_s};
 use crate::linux::jobexec;
-use crate::linux::result::ResultJson;
+use crate::linux::result::{ResultJson, StepEnd};
 use crate::proto::{JobRef, Sha256};
 use crate::sync::blobs::Store;
 use crate::sync::mirror::Mirror;
@@ -668,13 +668,44 @@ impl Ctx {
         meta: &Meta,
         verdict: Verdict,
     ) {
+        self.write_end(b, dir, meta, verdict, None);
+    }
+
+    /// Ends an attempt red before its command: LINES say why, in its log and as the output of its one step.
+    pub(super) fn red_unrun(
+        &self,
+        b: &saman::Blocking,
+        dir: &Path,
+        meta: &Meta,
+        lines: Vec<String>,
+    ) {
+        annall::eline!("sleipnir serve: {}: {}", meta.r.job, lines.join(": "));
+        super::launch::append_log(b, dir, format!("{}\n", lines.join("\n")).as_bytes());
+        let step = StepEnd {
+            index: 1,
+            of: 1,
+            exit: None,
+            signal: None,
+            tail: lines,
+        };
+        self.write_end(b, dir, meta, Verdict::Red, Some(step));
+    }
+
+    fn write_end(
+        &self,
+        b: &saman::Blocking,
+        dir: &Path,
+        meta: &Meta,
+        verdict: Verdict,
+        step: Option<StepEnd>,
+    ) {
         let infra = match &verdict {
             Verdict::Infra(why) => Some(format!("infra: {why}")),
             _ => None,
         };
         let r = ResultJson {
             verdict,
-            step: None,
+            step,
             infra,
             counts: Default::default(),
             rows: vec![],

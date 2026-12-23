@@ -117,7 +117,7 @@ fn level_one_hits_skip_the_build() {
     let (uc, f) = (cache(), facts(true));
     let all = |_: &str, _: &str| Some(5);
     let a = ask_listed(&uc, &f, &all);
-    assert!(a.skip, "{a:?}");
+    assert!(a.skip.is_some(), "{a:?}");
     assert!(!a.then_build && a.argv.is_none());
 }
 
@@ -126,7 +126,10 @@ fn level_one_hits_skip_the_build() {
 fn a_level_one_miss_asks_for_the_build() {
     let (uc, f) = (cache(), facts(true));
     let a = ask_listed(&uc, &f, &none);
-    assert!(a.then_build && !a.skip && a.argv.is_none(), "{a:?}");
+    assert!(
+        a.then_build && a.skip.is_none() && a.argv.is_none(),
+        "{a:?}"
+    );
     let run = a.run.unwrap();
     assert_eq!(run.tree_keys.len(), 3);
     assert_eq!(run.record.len(), 3, "every unit missed");
@@ -145,7 +148,10 @@ fn a_listing_with_no_unit_is_no_skip() {
         };
         let a = answer_listed(&uc, &id(), "\n", &q);
         let at = format!("fresh {fresh}, view {view}: {a:?}");
-        assert!(!a.skip && !a.then_build && a.argv.is_none(), "{at}");
+        assert!(
+            a.skip.is_none() && !a.then_build && a.argv.is_none(),
+            "{at}"
+        );
         assert!(a.run.is_none(), "{at}");
         assert_eq!(
             a.off.map(|why| why.to_string()).as_deref(),
@@ -210,10 +216,13 @@ fn a_filtered_run_gets_the_views_and_no_record() {
     uc.filtered = true;
     let hit = |_: &str, _: &str| Some(5);
     let a = ask_listed(&uc, &f, &hit);
-    assert!(a.then_build && !a.skip && a.argv.is_none(), "{a:?}");
+    assert!(
+        a.then_build && a.skip.is_none() && a.argv.is_none(),
+        "{a:?}"
+    );
     assert_eq!(a.off, Some(Unkeyed::Filtered));
     let a = built(&uc, &f, &a.run.unwrap(), &hit);
-    assert!(!a.then_build && !a.skip, "{a:?}");
+    assert!(!a.then_build && a.skip.is_none(), "{a:?}");
     assert_eq!(a.argv, None, "the job's own command has the filter");
     let names: Vec<&str> = a.views.iter().map(|v| v.unit.as_str()).collect();
     assert_eq!(names, ["hub-core", "hub-wire", "app"]);
@@ -228,7 +237,10 @@ fn a_filtered_run_with_no_views_runs_as_it_is() {
     let (mut uc, f) = (cache(), facts(false));
     uc.filtered = true;
     let a = ask_listed(&uc, &f, &none);
-    assert!(!a.then_build && !a.skip && a.argv.is_none(), "{a:?}");
+    assert!(
+        !a.then_build && a.skip.is_none() && a.argv.is_none(),
+        "{a:?}"
+    );
     assert_eq!(a.off, Some(Unkeyed::Filtered));
 }
 
@@ -245,7 +257,10 @@ fn a_filtered_declared_stage_runs_as_it_is() {
     let hit = |_: &str, _: &str| Some(5);
     let f = facts(true);
     let a = answer_listed(&uc, &id, METADATA, &ask(&hit, &f));
-    assert!(!a.then_build && !a.skip && a.argv.is_none(), "{a:?}");
+    assert!(
+        !a.then_build && a.skip.is_none() && a.argv.is_none(),
+        "{a:?}"
+    );
     assert!(a.views.is_empty() && a.run.is_none(), "{a:?}");
 }
 
@@ -264,7 +279,10 @@ fn a_run_with_no_key_says_why() {
                     ..ask(&none, &f)
                 },
             );
-            assert!(!a.then_build && !a.skip && a.argv.is_none(), "{a:?}");
+            assert!(
+                !a.then_build && a.skip.is_none() && a.argv.is_none(),
+                "{a:?}"
+            );
             a.off
         };
     assert_eq!(

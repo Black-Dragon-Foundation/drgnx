@@ -21,7 +21,6 @@ env = { GRADLE_USER_HOME = "{cache:gradle-home}" }
 sharing = "locked"
 
 [units]
-command = ["true"]
 reader = "lines"
 dialect = "args::{name}:test"
 

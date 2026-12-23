@@ -1847,15 +1847,10 @@ impl Queue {
         let Some(listed) = kept.filter(|l| l.off.is_none()) else {
             return unrecorded(jb::recorded::NotRecorded::NoPlan);
         };
-        let ok_exits = pack
-            .units
-            .as_ref()
-            .map(|u| u.ok_exits.clone())
-            .unwrap_or_default();
         // a traced stage has one key for every unit (its fixed part), and its pass record is the manifest, not a declared
         // pass; any other has the keys its listing made (on the job store's thread): the owner walks no tree here
         let lookup = listed.fixed.clone();
-        let (tree_keys, tree_only) = (listed.tree_keys.clone(), listed.tree_only.clone());
+        let (tree_keys, mut tree_only) = (listed.tree_keys.clone(), listed.tree_only.clone());
         let keys = if traced {
             let k = lookup.clone().unwrap_or_default();
             listed
@@ -1873,10 +1868,11 @@ impl Queue {
             cached: vec![],
             whole: listed.whole,
             fixed: lookup.clone(),
+            keep_going: pack.units.as_ref().is_some_and(|u| u.keep_going),
             ..Default::default()
         };
         let rows = super::unitcache::rows_of(result);
-        let mut ran = super::unitcache::recordable(&run, &rows, passed, &ok_exits);
+        let mut ran = super::unitcache::recordable(&run, &rows, passed);
         // a unit whose view the runner's wrapper could not make ran with no view: it records nothing, of either key
         let failed = super::unitcache::view_failures(result);
         ran.retain(|(u, _, _)| !failed.contains_key(u));
@@ -1894,6 +1890,24 @@ impl Queue {
             ran.clear();
         }
         let mut no_key: Vec<(String, forseti::unitkey::Unkeyed)> = failed.into_iter().collect();
+        // a report with a suite that no listed unit owns: the listing is short, so the run records nothing and says so
+        // (`recordable` gave none); the job's verdict stays its own
+        let unlisted = super::unitcache::unlisted(&run, &rows);
+        let short = (!unlisted.is_empty()).then(|| {
+            tree_only.clear();
+            let why = forseti::unitkey::Unkeyed::NotListed(unlisted);
+            tracing::warn!("runners: job {job}: no pass record for this run: {why}");
+            let stage = jb::recorded::StageStats {
+                stage: pack.stage_id.stage.clone(),
+                outcome: format!("not recorded ({why})"),
+                ..Default::default()
+            };
+            no_key.push((forseti::passkey::PROJECT.to_string(), why));
+            jb::recorded::RecordedEvidence {
+                stage: Some(stage),
+                ..Default::default()
+            }
+        });
         if late {
             no_key.push(unplanned);
         }
@@ -1998,10 +2012,10 @@ impl Queue {
             cache: None,
             phases: vec![],
             evict: None,
-            recorded: if no_output_key {
-                keyed_none()
-            } else {
-                jb::recorded::RecordedEvidence::default()
+            recorded: match short {
+                Some(said) => said,
+                None if no_output_key => keyed_none(),
+                None => jb::recorded::RecordedEvidence::default(),
             },
             pending,
         }

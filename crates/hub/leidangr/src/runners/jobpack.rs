@@ -119,7 +119,15 @@ pub fn discover(b: &saman::Blocking, role: Role, src: &dyn Source) -> villa::Res
 }
 
 fn load(text: &str, file: &str) -> villa::Result<JobPack> {
-    jobs::load(text, file).map_err(|errs| {
+    // tests and `test-hooks` builds with `DRGNX_TEST_OUTPUT_KEYS` set: the conformance cases of the output keys' frames
+    let read = if cfg!(any(test, feature = "test-hooks", feature = "test-support"))
+        && stig::var_os("DRGNX_TEST_OUTPUT_KEYS").is_some()
+    {
+        jobs::load_with_output_keys
+    } else {
+        jobs::load
+    };
+    read(text, file).map_err(|errs| {
         villa::Error::invalid(
             errs.iter()
                 .map(|e| format!("{}:{}: {}", e.file, e.line, e.msg))
@@ -1148,7 +1156,7 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
              view-extra = { xtask = [\".\"], vordr = [\"data/x\", \"out:target/debug/h\"] }\n\
              view-extra-all = [\"docs\"]\nview-git = [\"vordr\"]",
         );
-        let pack = load(&text, "jobs.toml").unwrap();
+        let pack = jobs::load_with_output_keys(&text, "jobs.toml").unwrap();
         let canon = pack.resolve("s").unwrap();
         let unit_keys = vordr::preset::builtin("cargo").unwrap().unit_keys;
         let cfg = output_cfg(&canon, unit_keys.as_ref())
@@ -1191,7 +1199,10 @@ keep = {{ from = "{{build}}", paths = ["out"] }}
     }
 
     fn pack_of(text: &str) -> Canon {
-        load(text, "jobs.toml").unwrap().resolve("s").unwrap()
+        jobs::load_with_output_keys(text, "jobs.toml")
+            .unwrap()
+            .resolve("s")
+            .unwrap()
     }
 
     // [D] pure: what the runner is told of the build phase: the lists that the preset's command writes, and the fetch's

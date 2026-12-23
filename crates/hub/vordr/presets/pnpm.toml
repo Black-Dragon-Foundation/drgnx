@@ -24,6 +24,8 @@ for (const x of Array.isArray(w) ? w : w.packages || []) {
   } else if (fs.existsSync(`${x}/package.json`)) dirs.push(x);
 }
 const pk = dirs.map((d) => [d, JSON.parse(fs.readFileSync(`${d}/package.json`))]);
+// no workspaces: the project is the one unit
+if (!pk.length) console.log(`${JSON.parse(fs.readFileSync("package.json")).name || "project"} .`);
 const names = pk.map(([, v]) => v.name);
 const tables = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 for (const [d, v] of pk) {

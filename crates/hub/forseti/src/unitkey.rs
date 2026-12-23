@@ -154,6 +154,9 @@ pub enum Unkeyed {
     TreeUnknown,
     /// The stage's dialect makes no selector for the units to run.
     NoSelector,
+    /// The report has rows of these suites, and no unit of the listing owns them: the listing is short, so what the keys of
+    /// the listed units cover is not known.
+    NotListed(Vec<String>),
 }
 
 impl std::fmt::Display for Unkeyed {
@@ -185,6 +188,11 @@ impl std::fmt::Display for Unkeyed {
             ),
             Unkeyed::TreeUnknown => write!(f, "the files of the job's tree are not known"),
             Unkeyed::NoSelector => write!(f, "the stage's dialect cannot select the units"),
+            Unkeyed::NotListed(suites) => write!(
+                f,
+                "the report has tests of {}, which the listing does not name",
+                suites.join(", ")
+            ),
         }
     }
 }

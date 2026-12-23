@@ -52,6 +52,58 @@ fn drgnx_build_is_one_cargo_step_over_every_target() {
     assert_eq!(p.entry("nextest").unwrap().outputs_share, "compiled");
 }
 
+/// [D] pure: a stage's listing that is a pipe (`cargo metadata` into `jq`) ends with the code of the program that failed: a
+/// cargo that fails is a listing that failed, never a listing of no unit.
+#[test]
+fn a_listing_with_a_pipe_fails_when_its_first_program_does() {
+    let p = pack();
+    let mut piped = vec![];
+    for s in &p.stages {
+        let canon = p.resolve(&s.name).unwrap();
+        let Some(forseti::Canon::List(words)) = canon.get("units").and_then(|u| u.get("command"))
+        else {
+            continue;
+        };
+        let script = words
+            .iter()
+            .filter_map(|w| match w {
+                forseti::Canon::Str(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .find(|w| w.contains(" | jq "));
+        if let Some(script) = script {
+            assert!(
+                script.starts_with("set -o pipefail; "),
+                "{}: {script}",
+                s.name
+            );
+            piped.push(s.name.as_str());
+        }
+    }
+    assert_eq!(piped, ["clippy", "build", "nextest"]);
+}
+
+/// [D] pure: a stage that claims `keep-going` (a red run records the units that passed) has a program that runs every test
+/// after a failure: `nextest.sh` gives nextest `--no-fail-fast`. Only the `nextest` stage may claim it.
+#[test]
+fn the_stage_that_keeps_going_does_so() {
+    let p = pack();
+    let claims: Vec<_> = p
+        .stages
+        .iter()
+        .filter(|s| {
+            p.resolve(&s.name).unwrap().get("keep-going") == Some(&forseti::Canon::Bool(true))
+        })
+        .map(|s| s.name.as_str())
+        .collect();
+    assert!(claims.iter().all(|c| *c == "nextest"), "{claims:?}");
+    let run = format!("{:?}", p.resolve("nextest").unwrap().get("run"));
+    assert!(run.contains("test/jobs/nextest.sh"), "{run}");
+    let script = include_str!("../../test/jobs/nextest.sh");
+    assert_eq!(script.matches("cargo nextest run").count(), 1);
+    assert!(script.contains(" --no-fail-fast "));
+}
+
 /// [D] pure (unit keys, batch 7): the build step and the run step of an output-keyed `nextest` stage are two scripts. The
 /// build step only builds the test programs (no test runs, no trace tables); the run step runs nextest from the binary
 /// list and the metadata that the preset's `executables` command writes, and builds nothing; the files it reads are the
@@ -1047,10 +1099,10 @@ fn drgnx_build_and_clippy_write_the_list_of_units_they_used() {
             assert!(run.contains(want), "{name}: no {want} in {run}");
         }
     }
-    // the script is the preset's: the pack's own text names none of it
+    // the script is the preset's: the pack's own text names none of it (its `pipefail` is the listings')
     let raw = include_str!("../../.drgnx/jobs.toml");
     assert!(
-        !raw.contains("json-render-diagnostics") && !raw.contains("pipefail"),
+        !raw.contains("json-render-diagnostics") && !raw.contains("used-units"),
         "the pack carries the report script"
     );
     assert!(
