@@ -602,6 +602,12 @@ pub(super) fn unit_list_in(c: &urdr::Connection, stage: &str, tree: &str) -> Opt
     None
 }
 
+/// [`unit_list_in`] for a stage with a record for each unit and none for the project (output keys, a traced stage): a list
+/// with no unit says nothing about the tree, so it is no list. An older hub kept such a list with no reason.
+fn units_of_each(c: &urdr::Connection, stage: &str, tree: &str) -> Option<Vec<UnitDef>> {
+    unit_list_in(c, stage, tree).filter(|units| !units.is_empty())
+}
+
 /// The lines of `jobs why` for the output keys of job JOB, on C: for each unit that has a key, the part that differs from
 /// the unit's parts in the latest earlier job of the same stage that kept parts (`fixed`, `view`, or the programs by
 /// path); for each unit that has none, its reason. First, for a run of any stage that records nothing, why.
@@ -751,7 +757,7 @@ fn manifest_hits(
     facts: &[BTreeMap<String, String>],
 ) -> Option<BTreeMap<String, Option<(String, u64)>>> {
     let stage = id.digest();
-    let units = unit_list_in(c, &stage, tree)?;
+    let units = units_of_each(c, &stage, tree)?;
     let fixed: Vec<String> = facts.iter().filter_map(|f| id.fixed_part(f)).collect();
     let index = forseti::recorded::TreeIndex::of(files);
     Some(
@@ -777,7 +783,7 @@ fn output_hits(
     facts: &[BTreeMap<String, String>],
 ) -> Option<BTreeMap<String, Option<(String, u64)>>> {
     let stage = id.digest();
-    let units = unit_list_in(c, &stage, tree)?;
+    let units = units_of_each(c, &stage, tree)?;
     let parts: Vec<(String, String)> = facts
         .iter()
         .filter_map(|f| Some((forseti::unitkey::scheme_of(f), id.fixed_part(f)?)))

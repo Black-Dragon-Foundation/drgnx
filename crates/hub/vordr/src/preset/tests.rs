@@ -274,36 +274,30 @@ fn fake_with_units() -> Preset {
 }
 
 // [D] pure (the preset's `[units]` reached no stage: a split stage without its own `units` listed nothing): a stage with
-// `split = "units"` has its preset's units, its own fields win one by one, and a stage that is not split has none
+// `split = "units"` has its preset's units; a `units` table of its own replaces the preset's whole (its listing has its own
+// dialect or none); a stage that is not split has none
 #[test]
 fn a_split_stage_has_its_presets_units() {
     let units = |extra: &str| {
         let p = pack_with(Some(fake_with_units()), extra);
         p.resolve("s").unwrap().get("units").cloned()
     };
-    let table = |command: &str, dialect: &str| {
-        Some(Canon::Plist(vec![
-            ("command".into(), strs(&[command.to_string()])),
-            ("reader".into(), Canon::Str("lines".into())),
-            ("dialect".into(), Canon::Str(dialect.into())),
-            ("name".into(), Canon::Str("x".into())),
-        ]))
-    };
-    let sorted = |c: Option<Canon>| match c {
-        Some(Canon::Plist(mut kv)) => {
-            kv.sort_by(|a, b| a.0.cmp(&b.0));
-            Some(kv)
-        }
-        _ => None,
-    };
+    let s = |v: &str| Some(Canon::Str(v.into()));
+    let of_preset = units("split = \"units\"").expect("the preset's units");
     assert_eq!(
-        sorted(units("split = \"units\"")),
-        sorted(table("list", "args:{name}"))
+        of_preset.get("command").cloned(),
+        Some(strs(&["list".to_string()]))
     );
+    assert_eq!(of_preset.get("reader").cloned(), s("lines"));
+    assert_eq!(of_preset.get("dialect").cloned(), s("args:{name}"));
+    assert_eq!(of_preset.get("name").cloned(), s("x"));
+    let own = units("split = \"units\"\nunits = { command = [\"mine\"], reader = \"lines\" }")
+        .expect("its own units");
     assert_eq!(
-        sorted(units("split = \"units\"\nunits = { command = [\"mine\"] }")),
-        sorted(table("mine", "args:{name}"))
+        own.get("command").cloned(),
+        Some(strs(&["mine".to_string()]))
     );
+    assert_eq!(own.get("dialect"), None);
     assert_eq!(units(""), None, "the stage keeps one record");
 }
 
@@ -314,17 +308,25 @@ fn a_split_stage_with_no_units_is_refused() {
     let p = pack_with(Some(fake()), "split = \"units\"");
     let e = p.resolve("s").unwrap_err().to_string();
     assert!(e.contains("`s`") && e.contains("lists no units"), "{e}");
-    for preset in ["", "preset = \"plain\"\n"] {
+    // a table of the stage's own with no reader lists nothing either
+    let p = pack_with(
+        Some(fake_with_units()),
+        "split = \"units\"\nunits = { command = [\"mine\"] }",
+    );
+    assert!(p.resolve("s").is_err());
+    let alone = |units: &str| {
         let text = format!(
-            "jobs = 1\nproject = \"t\"\n[[stage]]\nname = \"alone\"\n{preset}run = [\"true\"]\nsplit = \"units\"\n"
+            "jobs = 1\nproject = \"t\"\n[[stage]]\nname = \"alone\"\nrun = [\"true\"]\nsplit = \"units\"\n{units}\n"
         );
-        let e = jobs::load(&text, jobs::FILE).expect_err("no units");
-        assert!(
-            e.iter()
-                .any(|e| e.msg.contains("`alone`") && e.msg.contains("lists no units")),
-            "{e:?}"
-        );
-    }
+        jobs::load(&text, jobs::FILE)
+    };
+    let e = alone("").expect_err("no units");
+    assert!(
+        e.iter()
+            .any(|e| e.msg.contains("`alone`") && e.msg.contains("lists no units")),
+        "{e:?}"
+    );
+    assert!(alone("units = { command = [\"l\"], reader = \"lines\" }").is_ok());
 }
 
 #[test]

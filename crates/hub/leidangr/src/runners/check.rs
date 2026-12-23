@@ -696,7 +696,14 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     let template = argv.clone();
     let mut suite = None;
     let dialect = e.select.clone();
-    let parser = e.parser.clone().unwrap_or_else(|| "exit".into());
+    // the preset's build outputs (lent from the runner's pool, mounted where the tool writes them), its report (read where
+    // the stage wrote it) and its parser go to the runner with the job
+    let (preset, caches, report) = preset_and_caches(found, &e, &canon)?;
+    let parser = e
+        .parser
+        .clone()
+        .or_else(|| preset.as_ref()?.results.parser.clone())
+        .unwrap_or_else(|| "exit".into());
     let listed: Vec<String> = match &w.select {
         Some(s) => forseti::dialect::rows_of(s),
         None => vec![],
@@ -741,9 +748,6 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     let timing = str_of(&canon, "lane").as_deref() == Some("timing");
     let class = e.class;
     let toolchain = tc.as_ref().map(|t| t.identity.clone()).unwrap_or_default();
-    // the preset's build outputs (lent from the runner's pool, mounted where the tool writes them) and its report (read
-    // where the stage wrote it) go to the runner with the job
-    let (preset, caches, report) = preset_and_caches(found, &e, &canon)?;
     // a traced stage: the recorder's settings; the facts it names are in the stage's identity
     let trace = trace_spec(&canon, preset.as_ref(), timing);
     // the stage's one identity, built once: the canon is resolved (its tools, `env`, command and dialect are in the
@@ -845,7 +849,12 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     };
     let kind = if timing {
         "timing"
-    } else if e.parser.as_deref().is_some_and(|p| p != "exit") {
+    } else if suite
+        .as_ref()
+        .map(|s| s.parser.as_str())
+        .or(e.parser.as_deref())
+        .is_some_and(|p| p != "exit")
+    {
         "test"
     } else {
         "check"

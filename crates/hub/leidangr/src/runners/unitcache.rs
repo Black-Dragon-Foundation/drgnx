@@ -203,6 +203,11 @@ impl UnitCache {
         })
     }
 
+    /// Whether the stage's command can be limited to some units: it has a dialect, and a `{rows}` for the dialect's words.
+    fn selects(&self) -> bool {
+        self.dialect.is_some() && self.template.iter().any(|a| a == ROWS)
+    }
+
     /// The key of every unit of UNITS at this tree, by the stage's identity ID.
     pub fn keys(&self, id: &StageId, units: &[UnitDef]) -> Option<BTreeMap<String, String>> {
         let files = self.files.as_ref()?;
@@ -406,7 +411,7 @@ fn answer_keyed(
         filtered: false,
         max_age: if traced { None } else { uc.max_age },
         now,
-        has_dialect: uc.dialect.is_some(),
+        has_dialect: uc.selects(),
         select_all: uc.select_all,
         have,
     });
@@ -566,7 +571,7 @@ pub fn answer_listed(uc: &UnitCache, id: &StageId, text: &str, q: &Ask<'_>) -> A
         filtered: false,
         max_age: uc.max_age,
         now: q.now,
-        has_dialect: uc.dialect.is_some(),
+        has_dialect: uc.selects(),
         select_all: uc.select_all,
         have: q.have,
     });
@@ -772,7 +777,7 @@ pub fn answer_built(
             ..Answer::default()
         };
     }
-    let selecting = uc.dialect.is_some() && !uc.select_all;
+    let selecting = uc.selects() && !uc.select_all;
     let chosen = if selecting {
         to_run.clone()
     } else {

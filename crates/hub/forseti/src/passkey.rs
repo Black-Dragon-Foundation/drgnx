@@ -451,6 +451,9 @@ pub fn plan(p: &PlanIn) -> Plan {
             record: vec![],
         };
     }
+    if keys.is_empty() {
+        return Plan::NoUnits;
+    }
     if p.fresh {
         return Plan::Run {
             select: None,

@@ -227,10 +227,15 @@ impl Ctx {
         // a stage that keeps pass records per unit: list its units in the attempt's own container, tell the hub, and
         // wait for its plan (`units-plan`) before the job runs
         if let (Some((argv, output)), Some(req)) = (units, prep.req(self.limits.role)) {
-            let listed = if argv.is_empty() {
-                Ok(String::new())
-            } else {
+            let listed = if !argv.is_empty() {
                 self.platform.list_units(b, &req, &argv)
+            } else if output.is_some() {
+                Err(villa::Error::invalid(
+                    "the stage has output keys and names no command that lists its units",
+                ))
+            } else {
+                // a stage with declared keys and no units has the one unit, the project
+                Ok(String::new())
             };
             let r = prep.meta.r.clone();
             let frame = match listed {

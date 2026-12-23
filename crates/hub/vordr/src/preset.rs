@@ -871,6 +871,17 @@ pub fn resolve(pack: &JobPack, stage: &Entry, entry: Canon) -> villa::Result<Res
             None if !env.is_empty() => kv.push(("env".into(), env_canon)),
             None => {}
         }
+        if kv
+            .iter()
+            .any(|(k, v)| k == "split" && *v == Canon::Str("units".into()))
+        {
+            let own = kv.iter().find(|(k, _)| k == "units").map(|(_, v)| v);
+            if let Some(units) = split_units(&stage.name, own, preset.units.as_ref())
+                .map_err(villa::Error::invalid)?
+            {
+                kv.push(("units".into(), units));
+            }
+        }
     }
     Ok(Resolved {
         preset,
@@ -879,6 +890,39 @@ pub fn resolve(pack: &JobPack, stage: &Entry, entry: Canon) -> villa::Result<Res
         parser,
         entry: Canon::Plist(kv),
     })
+}
+
+/// The units that the stage NAME with `split = "units"` takes from its preset (PRESET), or none when its own table OWN lists
+/// them: a listing, its reader and its dialect belong together, so the stage's table replaces the preset's whole. Neither
+/// lists units: why the stage is refused.
+pub(crate) fn split_units(
+    name: &str,
+    own: Option<&Canon>,
+    preset: Option<&UnitsDecl>,
+) -> Result<Option<Canon>, String> {
+    let lists = |u: &Canon| {
+        matches!(u.get("command"), Some(Canon::List(l)) if !l.is_empty())
+            && matches!(u.get("reader"), Some(Canon::Str(_)))
+    };
+    match (own, preset) {
+        (Some(own), _) if lists(own) => Ok(None),
+        (None, Some(u)) if !u.command.is_empty() => {
+            let mut kv = vec![
+                ("command".to_string(), strs(&u.command)),
+                ("reader".into(), Canon::Str(u.reader.name().into())),
+            ];
+            for (k, v) in [("dialect", &u.dialect), ("name", &u.name)] {
+                if let Some(v) = v {
+                    kv.push((k.into(), Canon::Str(v.clone())));
+                }
+            }
+            Ok(Some(Canon::Plist(kv)))
+        }
+        _ => Err(format!(
+            "`{name}` has `split = \"units\"` and lists no units: give it `units = {{ command, reader }}`, or a preset \
+             whose `[units]` has a `command`"
+        )),
+    }
 }
 
 fn strs(v: &[String]) -> Canon {

@@ -29,8 +29,10 @@ reads it with `toml_edit`, so every refusal carries its file and line (`LintErro
 reads the embedded ones (`presets/*.toml`, listed in `presets/builtin.rs`). `preset::resolve(pack, stage, entry)` picks
 the project's preset by name first (`JobPack::presets`, set by the caller that read `.drgnx/presets/`), then the
 built-in one, lets the stage's `env` and `parser` win over the preset's, and inlines the preset into the stage's
-entry, so `JobPack::resolve` gives a key that sees a preset change. A stage with no `preset` keeps its key.
-`render_point` turns an output's `point` and a lease's folder into env, argv items and a bind mount.
+entry, so `JobPack::resolve` gives a key that sees a preset change. A stage with `split = "units"` and no `units` of its
+own gets the preset's table as its `units` (`split_units`, which refuses a split stage that lists none). A stage with no
+`preset` keeps its key. `render_point` turns an output's `point` and a lease's folder into env, argv items and a bind
+mount; no job uses it yet (a runner gives a folder by `forseti::outputs::contract`, which has no argv items).
 
 The one `[units]` reader is `lines` (`NAME DIR DEP…`, in `units/`): a tool whose own listing is another shape gets a
 `command` in its preset that prints it (the Rust preset pipes `cargo metadata` through `jq`, the Node ones run a

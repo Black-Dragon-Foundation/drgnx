@@ -720,7 +720,8 @@ is what the preset's `unit-from-argv` regex captures from the joined argv (its n
 the first argument that is a path (`unit_of`); nothing in the core names a tool. The biggest 20 go into `result.json`
 as `peaks`, MiB, biggest first. The hub writes them to a `peaks` file in the job's folder when the runner's result
 arrives; `jobs/peaks` reads those files (no migration). The pattern travels as `Derived.unit_from_argv` →
-`JobExec.unit_from_argv`; one that does not compile is warned about and the plain rule used. A Mac job samples nothing.
+`JobExec.unit_from_argv`; one that does not compile is warned about and the plain rule used. The hub looks for the
+pattern in the stage's entry and not in its preset, so no job gets one yet and every peak uses the plain rule. A Mac job samples nothing.
 
 ### `result.json` (`linux::result`)
 

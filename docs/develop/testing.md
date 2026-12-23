@@ -210,13 +210,14 @@ in `forseti::passkey` (pure: keys, plans, which units a run may record) and `rat
 **Listing the units (the runner lists, the hub keys).** The hub plans and submits a stage with the stage's `[units]`
 command in its pack entry (`runners::unitcache::UnitCache`, in `PackJob.units`) and the frozen tree's file listing
 (kept in memory only). Before `start` the hub sends `units-ask` with that command (empty for a stage that lists no
-units: its one unit is the project). The runner runs it in the stage's own container, at the start of the job, and
+units: its one unit is the project; an output-keyed stage with an empty command gets an `err`). The runner runs it in the stage's own container, at the start of the job, and
 answers `units` with its output (or an `err`). The listing is always the generic `lines` format, `NAME DIR DEP…` a
 line: no reader is named after a tool, and a project's file writes its listing as a `lines` command. The hub reads it,
 keys every unit (`forseti::passkey`), looks up the records of `mine` machines in one pass, and answers `units-plan`:
 the command to run in place of the job's own (the units without a record, rendered through the stage's selector
 dialect), or `skip` when every unit has a record (nothing runs and the attempt passes without `min-ran`), or nothing
-when the cache is off for the job (the listing or the keying failed, or the stage was filtered): the runner runs the
+when the cache is off for the job (the listing or the keying failed, the listing gave no key (`passkey::Plan::NoUnits`,
+which no caller can read as `Cached`), or the stage was filtered): the runner runs the
 job whole and nothing is recorded. A requeued attempt's remaining-rows command (`Suite::expand` of the rows still to
 run) is replaced by the unit plan's: the plan, not the row list, says what runs. At the job's end the passed units are
 recorded (`unit_rows`, `recordable`); the unit list is kept with the tree's key (`pass_units`), and `jobs green` keys

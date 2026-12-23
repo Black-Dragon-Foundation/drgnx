@@ -12,7 +12,8 @@ const OUTPUT_ONLY: &[&str] = &["build", "view-extra", "view-extra-all", "view-gi
 impl JobPack {
     /// The rules of the stage keys of unit keys: `keys` is `declared` (the default) or `output`; an output-keyed stage has
     /// a `build`, a preset with a `[unit-keys]` table (a project preset is not read here: the caller sets those after the
-    /// load) and none of the declared keys, `trace` or a gate `max-age`; a declared stage has no view key.
+    /// load) and none of the declared keys, `trace` or a gate `max-age`; a declared stage has no view key. A split stage with
+    /// no preset lists its own units (with a preset, [`JobPack::resolve`] reads what lists them, the project's preset too).
     pub(super) fn check_output(&self, cx: &mut Cx) {
         for e in &self.stages {
             let Ok(merged) = self.merged(&e.name) else {
@@ -25,6 +26,12 @@ impl JobPack {
                     msg,
                 })
             };
+            if e.preset.is_none()
+                && str_of_canon(&merged, "split") == Some("units")
+                && let Err(why) = crate::preset::split_units(&e.name, merged.get("units"), None)
+            {
+                bad(why);
+            }
             let output = match str_of_canon(&merged, "keys") {
                 None | Some("declared") => false,
                 Some("output") => true,
