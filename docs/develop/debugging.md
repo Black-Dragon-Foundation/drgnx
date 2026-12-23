@@ -488,7 +488,7 @@ At each stop the hub sends `debug-inline` (`{session, epoch, path, lines: [{line
 A client draws them at the end of each line, replaces only the lines that changed, and drops them 150 ms after the
 session runs and at once when it ends. A buffer modified since its save gets none (the program runs the saved file).
 
-Tests: `debug::tests_inline` and `tests_registry::a_stop_publishes_its_inline_values` (the hub); the bench
+Tests: `inline_tests` (the hub) and `tests_registry::a_stop_publishes_its_inline_values` (`skyggna`); the bench
 `crates/hub/skyggna/benches/debug_inline.rs` (the hub's, p95 ≤ 8 ms).
 
 ## The session controls (spec §6)
@@ -940,9 +940,11 @@ A partner agent debugs beside the user through six norn tools (`norn/src/tools/d
 configuration, a live session or a recorded run; [coordination.md](coordination.md)), mid-session too;
 each is a thin `CoordTool` whose call reaches the hub as `Hub::debug(sid, op, args)` with the caller's session (an
 outside agent is refused: "the debugger's tools are for agents drgnx runs"). The hub's half is
-`crates/hub/ratatoskr/src/debug/agent.rs`: `tool` finds the session, maps the op to its matrix row (`action_of`), gates it
-with the manager's `gate` (an Ask makes a card and the call answers "X needs the user's yes (card N)"; Never answers
-its reason), then dispatches:
+`crates/hub/skyggna/src/agent.rs`: `tool` maps the op to its matrix row (`action_of`) and asks the hub
+(`Host::gate`; the hub's answer is `ratatoskr/src/debug_hub.rs`: it finds the session and gates the call with the
+manager's gate. An Ask makes a card and the call answers "X needs the user's yes (card N)"; Never answers its reason).
+Only an `Ok` goes on: a session that ended, a question nobody answers and a hub that stops all refuse. Then it
+dispatches:
 
 - `debug op=read` (`debug.read`): the sessions, a session's stop, a recorded run's summary or one stop (`Runs::capture`),
   a fork's view, or (`heap`) a stopped session's heap graph from an expression (`heap::read`, the default limits; not

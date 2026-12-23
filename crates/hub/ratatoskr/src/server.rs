@@ -592,7 +592,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             disks.clone(),
         );
     }
-    front.debug.bind(&front);
+    front.debug.bind(front.clone());
     front
         .core
         .git

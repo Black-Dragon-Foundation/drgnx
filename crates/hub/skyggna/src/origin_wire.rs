@@ -5,8 +5,7 @@
 use super::BoxFut;
 use super::origin::{self, Link, Replay};
 use super::record::Runs;
-use crate::dispatch::Caller;
-use crate::front::Front;
+use crate::host::Host;
 use runstav::methods::Params;
 use runstav::methods::debug_origin::{DebugOrigin, DebugOriginStarted};
 use runstav::wire::{Error, ErrorCode};
@@ -14,6 +13,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
+use stofn::caller::Caller;
 
 /// The hub's trails: the replay they use.
 #[derive(Default)]
@@ -32,7 +32,7 @@ impl Origins {
 /// D2's sealed forks as the trails' replay: the run replayed to the stop in a trace's tree with the tracer in it
 /// (`fork_wire::trace`), its records read back as the project's; the tree goes with the guard.
 pub struct ForkReplay {
-    pub front: Weak<Front>,
+    pub front: Weak<dyn Host>,
 }
 
 impl Replay for ForkReplay {
@@ -48,7 +48,7 @@ impl Replay for ForkReplay {
                 .ok_or("the hub is stopping")
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             let no_run = || villa::Error::invalid(format!("no recorded run {run}"));
-            let rec = front.debug.debug(&front)?.records().ok_or_else(no_run)?;
+            let rec = front.debug().debug()?.records().ok_or_else(no_run)?;
             let at = run.clone();
             let root = crate::clock::blocking(move |b| rec.run(b, &at))
                 .await?
@@ -127,11 +127,11 @@ fn sources(
         .collect()
 }
 
-async fn start(front: &Front, p: DebugOrigin) -> Result<DebugOriginStarted, Error> {
-    let origins = &front.debug.origins;
+async fn start(front: &dyn Host, p: DebugOrigin) -> Result<DebugOriginStarted, Error> {
+    let origins = &front.debug().origins;
     let rec = front
-        .debug
-        .debug(front)
+        .debug()
+        .debug()
         .map_err(|e| err(ErrorCode::Internal, e))?
         .records()
         .ok_or_else(|| err(ErrorCode::Internal, "runs are not recorded"))?;
@@ -150,12 +150,12 @@ async fn start(front: &Front, p: DebugOrigin) -> Result<DebugOriginStarted, Erro
         )
     })?;
     let id = format!("o{}", origins.next.fetch_add(1, Ordering::Relaxed) + 1);
-    let editors = front.editors.clone();
+    let editors = front.sink();
     let base = json!({"origin": id, "run": p.run, "stop": p.stop, "expr": p.expr,
                       "n": n["run"]["n"].as_u64().unwrap_or(0)});
     let send = move |mut v: Value| {
         v["rows"] = serde_json::to_value(origin::rows(&v)).unwrap_or(Value::Null);
-        editors.broadcast("debug-origin", v);
+        editors.broadcast("debug-origin", v, None);
     };
     let (run, stop, expr, depth) = (
         p.run.clone(),
@@ -163,7 +163,7 @@ async fn start(front: &Front, p: DebugOrigin) -> Result<DebugOriginStarted, Erro
         p.expr.clone(),
         p.depth.unwrap_or(origin::DEPTH_MAX),
     );
-    let set = front.search.parsers().current();
+    let set = front.parsers().current();
     crate::clock::spawn("debug:origin", async move {
         let mut links: Vec<Link> = Vec::new();
         let mut level = 1u64;
@@ -220,7 +220,7 @@ async fn start(front: &Front, p: DebugOrigin) -> Result<DebugOriginStarted, Erro
 
 /// P served by `debug/origin`, or handed back.
 pub async fn serve(
-    front: &Front,
+    front: &dyn Host,
     _caller: &Caller,
     p: Params,
 ) -> Result<Result<Value, Error>, Box<Params>> {

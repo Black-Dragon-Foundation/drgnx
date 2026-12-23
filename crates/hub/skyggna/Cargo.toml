@@ -17,7 +17,11 @@ test-support = []
 [dependencies]
 stofn = { path = "../stofn", version = "0.1.0" }
 eykt = { path = "../eykt", version = "0.1.0" }
-kall = { path = "../kall", version = "0.1.0" }  # the editors' feed: Sink, Delivery
+hattr = { path = "../hattr", version = "0.1.0" }  # the hub's `Base` port: settings, bus, broadcast
+vitni = { path = "../vitni", version = "0.1.0" }  # the writer of the runs' records
+urdr = { path = "../urdr", version = "0.1.0" }  # the records' transactions and open tasks
+norn = { path = "../norn", version = "0.1.0" }  # the runs' and hypotheses' records
+kall ={ path = "../kall", version = "0.1.0" }  # the editors' feed: Sink, Delivery
 las = { path = "../las", version = "0.1.0" }  # what a restore into a tree may touch
 kanna = { path = "../kanna", version = "0.1.0" }  # the adapters' downloads (install::fetch)
 dromi = { path = "../dromi", version = "0.1.0" }  # a sealed fork's sandbox
@@ -70,6 +74,7 @@ saman = { workspace = true, features = ["test-util"] }  # block_on_paused
 tokio = { workspace = true, features = ["test-util"] }
 skuld = { path = "../skuld", version = "0.1.0" }
 tempfile.workspace = true
+straumr = { path = "../straumr", version = "0.1.0" }  # the bus of the fake host (tests_host)
 zip.workspace = true  # the adapters' installs' archives
 flate2.workspace = true
 tar.workspace = true

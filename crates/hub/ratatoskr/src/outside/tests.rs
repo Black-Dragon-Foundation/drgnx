@@ -100,7 +100,7 @@ fn world_in(b: &saman::Blocking) -> World {
     let f = Arc::new(front_in(b, &hub));
     f.tool_hub.bind(&f);
     // the debugger is made by its bind, as at the server's start
-    f.debug.bind(&f);
+    f.debug.bind(f.clone());
     let config = dir.path().join("config");
     eitri::fs::create_dir_all(b, &config).unwrap();
     let (store, runtime) = crate::runtime_db::open(b, dir.path()).unwrap();

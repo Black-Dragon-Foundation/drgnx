@@ -1,7 +1,8 @@
 //! The front as the moved crates' host: `stjorn`'s [`Host`] and its ports (the sessions, the timeline, the edit
 //! history, the jobs), `starf`'s host and `einherjar`'s (with its ports: the sessions' MCP sockets, the edit history),
 //! so a `&Front` is a `&dyn Host` of each at every call; and `vaka`'s port to the runners queue. The jobs port is the
-//! hub's runner (`leidangr`): no crate below the hub reaches it but through [`Jobs`].
+//! hub's runner (`leidangr`): no crate below the hub reaches it but through [`Jobs`].  `skyggna`'s host is the
+//! debugger's (its work is in `debug_hub`).
 
 use super::Front;
 use crate::agents::session;
@@ -736,6 +737,135 @@ impl hlid::host::Host for Front {
         if let Ok(s) = self.core.agents.find_process(sid) {
             s.context_input(tokens, trigger);
         }
+    }
+}
+
+/// The debugger's view of the edit history (`skyggna`'s port): the folder's branch, and the agent steps of its trunk.
+/// The service and not the front, so that a bisect's reads on a blocking thread take nothing of the front's.
+pub(crate) struct Steps(pub(crate) Option<Arc<laekr::streams::Service>>);
+
+impl skyggna::host::History for Steps {
+    fn branch(&self, b: &saman::Blocking, root: &Path) -> Option<String> {
+        laekr::streams::sessions::head_branch(b, root)
+    }
+
+    fn steps(
+        &self,
+        b: &saman::Blocking,
+        branch: &str,
+        after: Option<usize>,
+        since: f64,
+    ) -> villa::Result<Vec<skyggna::host::AgentStep>> {
+        let Some(svc) = &self.0 else {
+            return Ok(Vec::new());
+        };
+        let branch = branch.to_owned();
+        svc.call_sync(b, move |b, st| {
+            let s = st.trunk(&branch)?;
+            let events = st.events(b, s, None, &skra::Version::default())?;
+            let mut v = Vec::new();
+            for take in st.takes(b, s)? {
+                let Some(session) = take.cause.session.clone() else {
+                    continue;
+                };
+                if after.is_some_and(|a| take.index <= a) {
+                    continue;
+                }
+                let at = events
+                    .get(take.index)
+                    .map_or(0.0, |e| e.time_ms as f64 / 1000.0);
+                if at <= since {
+                    continue;
+                }
+                let version = st.version_at(b, s, take.index + take.count)?;
+                let mut texts = Vec::new();
+                for (path, doc) in st.paths(b, s)? {
+                    let d = st.doc_at(b, s, doc, &version)?;
+                    if d.exists {
+                        texts.push((
+                            path.to_string_lossy().into_owned(),
+                            d.text.into_iter().collect::<String>(),
+                        ));
+                    }
+                }
+                v.push(skyggna::host::AgentStep {
+                    index: take.index,
+                    at,
+                    session,
+                    step: take.cause.step.clone(),
+                    decision: take.cause.decision.clone(),
+                    texts,
+                });
+            }
+            Ok(v)
+        })?
+    }
+}
+
+impl skyggna::host::Host for Front {
+    fn debug(&self) -> &skyggna::wire::Hub {
+        &self.debug
+    }
+    fn gate<'a>(
+        &'a self,
+        sid: &'a str,
+        op: &'static str,
+        action: runstav::methods::matrix::Action,
+        args: &'a Value,
+    ) -> Boxed<'a, villa::Result<()>> {
+        Box::pin(crate::debug_hub::gate(self, sid, op, action, args))
+    }
+    fn sink(&self) -> Arc<dyn kall::Sink> {
+        self.editors.clone()
+    }
+    fn shell_env(&self) -> &stofn::shell_env::ShellEnv {
+        &self.shell_env
+    }
+    fn tree(&self) -> &saman::tree::Tree {
+        &self.tree
+    }
+    fn parsers(&self) -> Arc<hrafn::chunk::Parsers> {
+        self.search.parsers()
+    }
+    fn writer(&self) -> vitni::coord::Writer {
+        self.writer.clone()
+    }
+    fn store_open(&self) -> bool {
+        self.dirs.get().is_some()
+    }
+    fn task_of(&self, root: &str) -> Option<String> {
+        self.core
+            .agents
+            .snapshots()
+            .into_iter()
+            .find(|s| s.cwd.as_deref() == Some(root))
+            .and_then(|s| s.task)
+    }
+    fn terminals(&self) -> Arc<dyn skyggna::Terminals> {
+        Arc::new(crate::debug_hub::TermDoor {
+            terms: self.core.terms.clone(),
+            base: self.shell_env.vars_os(),
+        })
+    }
+    fn sealed_start<'a>(
+        &'a self,
+        job: skyggna::host::SealedSpec,
+    ) -> Boxed<'a, villa::Result<skyggna::host::SealedJob>> {
+        Box::pin(crate::debug_hub::sealed_start(self, job))
+    }
+    fn job_stop<'a>(&'a self, id: &'a str) -> Boxed<'a, ()> {
+        Box::pin(async move {
+            annall::done(self.core.exec.stop(id).await, "debug_hub");
+        })
+    }
+    fn history(&self) -> Arc<dyn skyggna::host::History> {
+        Arc::new(Steps(laekr::streams::service_of(self)))
+    }
+    fn mirror_lines<'a>(&'a self, path: &'a str) -> Boxed<'a, Option<skyggna::marks::Lines>> {
+        Box::pin(crate::editor::mirror_lines(self, path))
+    }
+    fn debug_seen<'a>(&'a self, roots: Vec<String>) -> Boxed<'a, ()> {
+        Box::pin(self.mcp.debug_seen(roots))
     }
 }
 

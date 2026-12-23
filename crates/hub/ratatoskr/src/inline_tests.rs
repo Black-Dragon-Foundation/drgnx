@@ -1,6 +1,6 @@
 //! Inline values (spec §8): which names, where, how long, changed, the parse cache, and nothing for what has no grammar.
-use super::inline::{At, Inline, Shown, Var};
-use super::session::{ScopeVars, Stop};
+use crate::debug::inline::{At, Inline, Shown, Var};
+use crate::debug::session::{ScopeVars, Stop};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;

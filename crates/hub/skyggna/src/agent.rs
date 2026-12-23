@@ -17,13 +17,14 @@
 
 use super::fork::{RunEnd, Watch};
 use super::fork_wire::forks;
-use crate::front::Front;
+use crate::host::Host;
 use runstav::methods::Params;
 use runstav::methods::debug_fork::{DebugFork, DebugForkAt, DebugForkChange, DebugForkUntil};
 use runstav::methods::debug_runs::{DebugRunGet, DebugRunStop, DebugRunsList};
 use runstav::methods::matrix::Action;
 use serde_json::{Value, json};
 use std::time::Duration;
+use stofn::caller::Caller;
 
 /// The hub's hypotheses so far: a new one's number.
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -167,35 +168,11 @@ fn arg<'a>(args: &'a Value, k: &str) -> villa::Result<&'a str> {
 }
 
 /// The hub's side of session SID's debugger tool OP with ARGS.
-pub async fn tool(f: &Front, sid: &str, op: &'static str, args: Value) -> villa::Result<String> {
-    // a session the hub runs, or a bound outside agent (`ext:…`: its binding is read now, the caps apply)
-    let (who, base) = if crate::outside::is_ext(sid) {
-        let caller = crate::dispatch::Caller {
-            class: runstav::registry::Class::Agent,
-            sid: Some(sid.to_owned()),
-            job: None,
-            conn_id: 0,
-        };
-        crate::outside::who_for(f, &caller)
-            .await
-            .map_err(|e| villa::Error::invalid(e.message))?
-    } else {
-        let me = f
-            .core
-            .agents
-            .find_process(sid)
-            .map_err(|e| e.message)
-            .map_err(|e| villa::Error::invalid(e.to_string()))?;
-        (
-            me.who(),
-            crate::matrix_gate::ActionCtx::of_session(&stjorn::host::Host::runs(f).scopes(), sid),
-        )
-    };
+pub async fn tool(f: &dyn Host, sid: &str, op: &'static str, args: Value) -> villa::Result<String> {
     let a = action_of(op, &args)
         .ok_or_else(|| villa::Error::invalid(format!("no debugger tool {op}")))?;
-    let stages = crate::stages::Stages::new(op, sid);
-    let facts = crate::manager::call_facts(op, &args);
-    crate::manager::gate_in(f, sid, &who, base, a, None, &facts).await?;
+    let stages = eykt::stages::Stages::new(op, sid);
+    f.gate(sid, op, a, &args).await?;
     stages.at("the matrix gate");
     let v = match op {
         "debug_read" => read(f, &args).await?,
@@ -211,8 +188,8 @@ pub async fn tool(f: &Front, sid: &str, op: &'static str, args: Value) -> villa:
 }
 
 /// Params P served by the recorded runs' methods.
-async fn runs(f: &Front, p: Params) -> villa::Result<Value> {
-    let caller = crate::dispatch::Caller {
+async fn runs(f: &dyn Host, p: Params) -> villa::Result<Value> {
+    let caller = Caller {
         class: runstav::registry::Class::Agent,
         sid: None,
         job: None,
@@ -224,8 +201,8 @@ async fn runs(f: &Front, p: Params) -> villa::Result<Value> {
     }
 }
 
-async fn read(f: &Front, args: &Value) -> villa::Result<Value> {
-    let d = f.debug.debug(f)?;
+async fn read(f: &dyn Host, args: &Value) -> villa::Result<Value> {
+    let d = f.debug().debug()?;
     match arg(args, "what")? {
         "sessions" => Ok(json!({"sessions": d.list().into_iter().map(|(id, parent)| {
             let stop = d.stop_of(&id).map(|s| json!({
@@ -296,8 +273,8 @@ async fn read(f: &Front, args: &Value) -> villa::Result<Value> {
     }
 }
 
-async fn probe(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
-    let d = f.debug.debug(f)?;
+async fn probe(f: &dyn Host, sid: &str, args: &Value) -> villa::Result<Value> {
+    let d = f.debug().debug()?;
     let root = arg(args, "root")?;
     let line = || {
         args.get("line")
@@ -400,8 +377,8 @@ async fn on_probes<R: Send + 'static>(
 }
 
 /// ROOT's probes changed by an agent: the editors draw them again (`debug-probes`, `debug/probe/op`'s answer).
-async fn probes_event(f: &Front, root: &str) {
-    let Some(rec) = f.debug.debug(f).ok().and_then(|d| d.records()) else {
+async fn probes_event(f: &dyn Host, root: &str) {
+    let Some(rec) = f.debug().debug().ok().and_then(|d| d.records()) else {
         return;
     };
     let Ok(probes) = on_probes(rec, root, |s| {
@@ -414,11 +391,10 @@ async fn probes_event(f: &Front, root: &str) {
     else {
         return;
     };
-    f.editors
-        .broadcast("debug-probes", json!({"root": root, "probes": probes}));
+    f.broadcast("debug-probes", json!({"root": root, "probes": probes}));
 }
 
-async fn fork(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
+async fn fork(f: &dyn Host, sid: &str, args: &Value) -> villa::Result<Value> {
     let at: DebugForkAt = serde_json::from_value(args.get("at").cloned().unwrap_or(Value::Null))
         .map_err(|e| villa::Error::invalid(format!("at: {e}")))?;
     let change: Option<DebugForkChange> = match args.get("change") {
@@ -469,8 +445,8 @@ async fn fork(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
     ))
 }
 
-async fn live(f: &Front, args: &Value) -> villa::Result<Value> {
-    let d = f.debug.debug(f)?;
+async fn live(f: &dyn Host, args: &Value) -> villa::Result<Value> {
+    let d = f.debug().debug()?;
     let session = arg(args, "debug_session")?;
     let read = args
         .get("epoch")
@@ -509,7 +485,7 @@ async fn live(f: &Front, args: &Value) -> villa::Result<Value> {
     Ok(json!({"done": true}))
 }
 
-async fn hypothesis(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
+async fn hypothesis(f: &dyn Host, sid: &str, args: &Value) -> villa::Result<Value> {
     let root = arg(args, "root")?.to_owned();
     let title = arg(args, "title")?.to_owned();
     let state = arg(args, "state")?.to_owned();
@@ -528,7 +504,7 @@ async fn hypothesis(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> 
         ),
     };
     // an outside agent writes as its own id, class `ext`; a session as `agent:SID`
-    let (actor, class) = if crate::outside::is_ext(sid) {
+    let (actor, class) = if vitni::coord::is_ext(sid) {
         (sid.to_owned(), urdr::graph::Class::Ext)
     } else {
         (format!("agent:{sid}"), urdr::graph::Class::Agent)
@@ -546,14 +522,14 @@ async fn hypothesis(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> 
         evidence.clone(),
     );
     let eid = f
-        .writer
+        .writer()
         .db
         .write(tm, move |tx| {
             norn::write::debug::hypothesis(tx, &i, &s, &r, &t, &st, &ev, None)
         })
         .await
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    f.editors.broadcast(
+    f.broadcast(
         "debug-investigation",
         json!({"root": root, "hypothesis": {"id": id, "record": eid, "title": title, "state": state,
                "evidence": evidence, "agent": sid}}),
@@ -561,7 +537,7 @@ async fn hypothesis(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> 
     Ok(json!({"hypothesis": id}))
 }
 
-async fn fix(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
+async fn fix(f: &dyn Host, sid: &str, args: &Value) -> villa::Result<Value> {
     arg(args, "hypothesis")?;
     let run = arg(args, "run")?.to_owned();
     let p = predicate(args.get("predicate").unwrap_or(&Value::Null))?;
@@ -593,7 +569,7 @@ async fn fix(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
     match offer(&p, &end, args, &info.root, sid) {
         Err(why) => Ok(json!({"passed": false, "why": why.message(), "offered": false})),
         Ok(data) => {
-            f.editors.broadcast("debug-investigation", data);
+            f.broadcast("debug-investigation", data);
             Ok(json!({"passed": true, "offered": true}))
         }
     }

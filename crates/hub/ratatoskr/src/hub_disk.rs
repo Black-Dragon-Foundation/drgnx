@@ -48,7 +48,7 @@ fn sources(front: &Arc<Front>) -> Vec<Arc<dyn DiskSource>> {
         Arc::new(ModelsSource::new(muninn::search::models_root(
             &front.shell_env.paths_env(),
         ))),
-        Arc::new(crate::debug::runs_disk::RunsSource::new(front)),
+        Arc::new(crate::runs_disk::RunsSource::new(front)),
         Arc::new(ShadowReposSource::new(
             state.join("hub").join("checkpoints"),
         )),

@@ -9,6 +9,8 @@
 //!   stopping (children before their parent; every session at the hub's end).
 //! - [`launchers`]: how an adapter is reached (started on stdio or a port, or a server the user runs).
 //! - [`marks`]: what the editor's marks are made of (the breakpoints' gutter among them).
+//! - The method handlers: `wire` (`debug/*`), `agent` (the agents' debugger tools), `bisect_wire`, `fork_wire`,
+//!   `heap_wire`, `origin_wire`, `runs_wire`.  They ask the hub through [`host::Host`] and never name its front.
 //!
 //! **The breakpoint stores have one writer.** The hub's one [`Debug`] (made once, when the hub binds its debug methods)
 //! is the only writer of its store folder (`debug-breakpoints` in the state directory): no other code writes a file
@@ -16,9 +18,6 @@
 //! every root's store is in memory, a root with no file gets an empty one with no read, and each change is saved by
 //! the root's ordered writer, outside the lock. Until the load ends the async calls wait for it and the sync ones are
 //! refused ([`Loading`]); none blocks.
-//!
-//! Skyggna is the debugger without its method handlers: `ratatoskr`'s `debug` module re-exports it and keeps the
-//! handlers (`debug::{wire, agent, *_wire}`), which take the hub's front.
 
 // The hub's old paths, kept inside the crate so the moved files read as before.
 use dromi as sandbox;
@@ -29,8 +28,10 @@ mod timeline {
 }
 
 pub mod adapters;
+pub mod agent;
 pub mod bisect;
 pub mod bisect_card;
+pub mod bisect_wire;
 pub mod blocked;
 pub mod breakpoints;
 pub mod compare;
@@ -39,9 +40,11 @@ pub mod fork;
 pub mod fork_hub;
 pub mod fork_mux;
 pub mod fork_seal;
+pub mod fork_wire;
 pub mod heap;
 pub mod heap_layout;
 pub mod heap_wire;
+pub mod host;
 pub mod hot_reload;
 pub mod inline;
 pub mod install;
@@ -53,11 +56,13 @@ pub mod lsp_command;
 pub mod lsp_mock;
 pub mod marks;
 pub mod origin;
+pub mod origin_wire;
 pub use stofn::ports;
 pub mod probes;
 pub mod record;
 pub mod runfile;
 pub mod runkey;
+pub mod runs_wire;
 pub mod session;
 pub mod strip;
 pub mod tasks;
@@ -66,7 +71,11 @@ mod tests;
 #[cfg(test)]
 mod tests_adapters;
 #[cfg(test)]
+mod tests_agent;
+#[cfg(test)]
 mod tests_bisect;
+#[cfg(test)]
+mod tests_bisect_wire;
 #[cfg(test)]
 mod tests_blocked;
 #[cfg(test)]
@@ -80,6 +89,8 @@ mod tests_console_hub;
 #[cfg(test)]
 mod tests_fork;
 #[cfg(test)]
+mod tests_fork_hub;
+#[cfg(test)]
 mod tests_fork_live;
 #[cfg(test)]
 mod tests_fork_seal;
@@ -87,6 +98,8 @@ mod tests_fork_seal;
 mod tests_heap;
 #[cfg(test)]
 mod tests_heap_layout;
+#[cfg(test)]
+mod tests_host;
 #[cfg(test)]
 mod tests_install;
 #[cfg(all(test, target_os = "macos"))]
@@ -115,6 +128,7 @@ mod tests_registry;
 mod tests_runkey;
 #[cfg(test)]
 mod tests_tasks;
+pub mod wire;
 
 use breakpoints::Store;
 use serde_json::{Value, json};

@@ -1,14 +1,13 @@
 //! The `debug/*` methods (runstav `methods::debug`): the picker's configurations, starting one (inputs and trust first),
 //! the controls, frame selection and trust; the adapters started over stdio or TCP, or reached at `debugServer`; and
-//! `runInTerminal`'s terminals through the hub's [`crate::term::Terms`].
+//! `runInTerminal`'s terminals through the hub's ([`Host::terminals`]).
 
 use super::adapters::{self, Adapter, Table, Transport};
 use super::breakpoints::{Col, InstrOp, Op as BpOp, chars_of, col_of};
 use super::launch::{self, LaunchFile, Need, Os, Vars};
 use super::session::{Op, Request, Start};
-use super::{BoxFut, Debug, Launcher, Opened, Terminals};
-use crate::dispatch::Caller;
-use crate::front::Front;
+use super::{Debug, Launcher};
+use crate::host::Host;
 use runstav::methods::Params;
 use runstav::methods::debug::{
     BreakpointLocation, CompletionTarget, DebugBreakpointLocations, DebugBreakpointLocationsList,
@@ -23,9 +22,9 @@ use runstav::types::JsonObject;
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use stofn::caller::Caller;
 
 /// The largest launch.json read, in bytes.
 pub const LAUNCH_MAX: u64 = 1 << 20;
@@ -49,23 +48,20 @@ pub struct Hub {
 impl Hub {
     /// The hub's debugger: made once, by [`Hub::bind`] at the server's start. A call before the bind is refused
     /// ([`not_bound`]), never a panic.
-    pub(crate) fn debug(&self, _front: &Front) -> villa::Result<&Debug> {
+    pub fn debug(&self) -> villa::Result<&Debug> {
         self.debug.get().ok_or_else(not_bound)
     }
 
     /// The debugger, made from the bound FRONT (its shell env is the hub's by then): the breakpoint stores' load starts
     /// as an owner of the front's stop tree.
-    fn make(front: &Front) -> Debug {
+    fn make(front: &dyn Host) -> Debug {
         let d = Debug::with_store(
-            front.editors.clone(),
-            Arc::new(TermDoor {
-                terms: front.core.terms.clone(),
-                base: front.shell_env.vars_os(),
-            }),
-            runstav::paths::state_dir(&front.shell_env.paths_env()).join("debug-breakpoints"),
-            &front.tree,
+            front.sink(),
+            front.terminals(),
+            runstav::paths::state_dir(&front.shell_env().paths_env()).join("debug-breakpoints"),
+            front.tree(),
         );
-        d.on_parsers(front.search.parsers());
+        d.on_parsers(front.parsers());
         // every session is recorded (spec §19.2), sealed under the keyring's key: read now, never asked for
         let rec = d.record_into(super::runs_wire::opts(front));
         crate::clock::spawn("debug:runs-key", async move {
@@ -78,15 +74,16 @@ impl Hub {
 
     /// The front, once it is in its `Arc`: a bisect's jobs outlive the call that started it. The one place the debugger
     /// is made (a second bind keeps the first one's).
-    pub fn bind(&self, front: &Arc<Front>) {
+    pub fn bind(&self, front: Arc<dyn Host>) {
+        let front = &front;
         self.bisects.bind(front);
-        let debug = self.debug.get_or_init(|| Hub::make(front));
+        let debug = self.debug.get_or_init(|| Hub::make(&**front));
         // a project that starts debugging: its agents get the debugger's tools in their running sessions
         let weak = Arc::downgrade(front);
         debug.on_state(Arc::new(move |roots| {
             if let Some(f) = weak.upgrade() {
                 crate::clock::spawn("sessions:debug-tools", async move {
-                    f.mcp.debug_seen(roots).await;
+                    f.debug_seen(roots).await;
                 });
             }
         }));
@@ -96,7 +93,7 @@ impl Hub {
             let weak = weak.clone();
             Box::pin(async move {
                 let f = weak.upgrade()?;
-                crate::editor::mirror_lines(&f, &path).await
+                f.mirror_lines(&path).await
             })
         }));
         self.origins
@@ -106,8 +103,8 @@ impl Hub {
     }
 
     /// The roots that debug (a live session's or a recorded run's), for the agents' tool lists.
-    pub fn debugged_roots(&self, b: &saman::Blocking, front: &Front) -> Vec<String> {
-        self.debug(front)
+    pub fn debugged_roots(&self, b: &saman::Blocking) -> Vec<String> {
+        self.debug()
             .map(|d| d.debugged_roots(b))
             .unwrap_or_default()
     }
@@ -263,9 +260,9 @@ fn entry(id: String, source: &str, c: &Value, needs_trust: bool) -> DebugConfig 
 }
 
 /// Where adapters are looked for: the shell's `PATH` and drgnx's tools folder.
-fn adapter_env(front: &Front) -> adapters::Env {
+fn adapter_env(front: &dyn Host) -> adapters::Env {
     let path = front
-        .shell_env
+        .shell_env()
         .vars_os()
         .iter()
         .find(|(k, _)| k == "PATH")
@@ -315,8 +312,8 @@ fn missing_of(
     })
 }
 
-async fn configs(front: &Front, p: DebugConfigs) -> Result<DebugConfigList, Error> {
-    let needs_trust = !front.debug.is_trusted(&p.root);
+async fn configs(front: &dyn Host, p: DebugConfigs) -> Result<DebugConfigList, Error> {
+    let needs_trust = !front.debug().is_trusted(&p.root);
     let (file, error) = read_disk(&p.root).await?.launch;
     let mut out = vec![];
     // an adapter not found marks its rows (the picker offers its install); a table that does not read marks none
@@ -372,7 +369,7 @@ async fn configs(front: &Front, p: DebugConfigs) -> Result<DebugConfigList, Erro
             out[i].missing = m;
         }
     }
-    let last = saman::lock(&front.debug.last).get(&p.root).cloned();
+    let last = saman::lock(&front.debug().last).get(&p.root).cloned();
     Ok(DebugConfigList {
         configs: out,
         last,
@@ -443,14 +440,14 @@ pub(super) fn need_json(n: &Need) -> Value {
 }
 
 /// The variables of P's start; TASKS is the text of ROOT's `.vscode/tasks.json` ([`read_disk`]).
-pub(super) fn vars(front: &Front, p: &DebugStart, tasks: Option<&str>) -> Vars {
+pub(super) fn vars(front: &dyn Host, p: &DebugStart, tasks: Option<&str>) -> Vars {
     let root = PathBuf::from(&p.root);
     let name = root
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let env: HashMap<String, String> = front
-        .shell_env
+        .shell_env()
         .vars_os()
         .into_iter()
         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
@@ -463,7 +460,7 @@ pub(super) fn vars(front: &Front, p: &DebugStart, tasks: Option<&str>) -> Vars {
         .iter()
         .filter_map(|(_, d)| {
             front
-                .settings
+                .settings()
                 .effective(d, Some(&p.root))
                 .map(|(v, _)| ((*d).to_owned(), v))
         })
@@ -497,12 +494,12 @@ pub(super) async fn substituted(
 }
 
 /// Where the adapters drgnx installs live: `<data>/debug-adapters` (its Python venv is `venv/`).
-pub(super) fn tools_dir(front: &Front) -> PathBuf {
-    runstav::paths::data_dir(&front.shell_env.paths_env()).join("debug-adapters")
+pub(super) fn tools_dir(front: &dyn Host) -> PathBuf {
+    runstav::paths::data_dir(&front.shell_env().paths_env()).join("debug-adapters")
 }
 
 async fn launcher(
-    front: &Front,
+    front: &dyn Host,
     root: &str,
     file: Option<&str>,
     config: &Value,
@@ -511,7 +508,7 @@ async fn launcher(
     if let Some(addr) = launch::debug_server(config)? {
         return Ok(Arc::new(Server { addr }));
     }
-    let env_os = front.shell_env.vars_os();
+    let env_os = front.shell_env().vars_os();
     let (a, searched) = (adapter.clone(), adapter_env(front));
     let (found, env) =
         crate::clock::blocking(move |b| (adapters::find(b, &a, &searched), searched)).await?;
@@ -524,7 +521,7 @@ async fn launcher(
         })
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     if let Some(lsp) = adapter.start.as_ref().and_then(|s| s.lsp_command.clone()) {
-        let base = runstav::paths::data_dir(&front.shell_env.paths_env()).join("debug-lsp");
+        let base = runstav::paths::data_dir(&front.shell_env().paths_env()).join("debug-lsp");
         return Ok(Arc::new(super::lsp_command::LspLauncher::new(
             lsp,
             tools_dir(front),
@@ -552,8 +549,8 @@ async fn launcher(
     }))
 }
 
-async fn start(front: &Front, caller: &Caller, p: DebugStart) -> Result<DebugStarted, Error> {
-    if !front.debug.is_trusted(&p.root) {
+async fn start(front: &dyn Host, caller: &Caller, p: DebugStart) -> Result<DebugStarted, Error> {
+    if !front.debug().is_trusted(&p.root) {
         return Ok(DebugStarted {
             needs: Some(json!("trust")),
             ..DebugStarted::default()
@@ -620,10 +617,10 @@ async fn start(front: &Front, caller: &Caller, p: DebugStart) -> Result<DebugSta
         config_hash: Some(config_hash),
         start: sent,
         unsaved: p.unsaved.clone(),
-        task: super::runs_wire::task_of(front, &p.root),
+        task: front.task_of(&p.root),
         ..super::record::Launch::default()
     };
-    let debug = front.debug.debug(front).map_err(err)?;
+    let debug = front.debug().debug().map_err(err)?;
     let id = debug
         .start_with(caller.conn_id, &p.root, start, launcher, rec)
         .await
@@ -631,7 +628,7 @@ async fn start(front: &Front, caller: &Caller, p: DebugStart) -> Result<DebugSta
     keep_watches(debug, vec![id.clone()], watches);
     if !after.is_empty() {
         let d = debug.clone();
-        let env = front.shell_env.vars_os();
+        let env = front.shell_env().vars_os();
         let id = id.clone();
         crate::clock::spawn("debug:post-debug-task", async move {
             d.wait_end(&id).await;
@@ -641,7 +638,7 @@ async fn start(front: &Front, caller: &Caller, p: DebugStart) -> Result<DebugSta
             }
         });
     }
-    saman::lock(&front.debug.last).insert(p.root, p.config);
+    saman::lock(&front.debug().last).insert(p.root, p.config);
     Ok(DebugStarted {
         session: Some(id),
         ..DebugStarted::default()
@@ -652,7 +649,7 @@ async fn start(front: &Front, caller: &Caller, p: DebugStart) -> Result<DebugSta
 /// then each member starts as `launch:I` (with its own tasks), in the compound's order. A member that fails stops the
 /// ones started. With `stopAll`, the end of one stops the others.
 async fn start_compound(
-    front: &Front,
+    front: &dyn Host,
     caller: &Caller,
     p: DebugStart,
     n: &str,
@@ -696,7 +693,7 @@ async fn start_compound(
     let watches = run_tasks(front, caller.conn_id, p.terminal, &steps)
         .await
         .map_err(err)?;
-    let d = front.debug.debug(front).map_err(err)?.clone();
+    let d = front.debug().debug().map_err(err)?.clone();
     let mut ids: Vec<String> = vec![];
     for &i in &members {
         let one = DebugStart {
@@ -761,7 +758,7 @@ async fn start_compound(
             }
         });
     }
-    saman::lock(&front.debug.last).insert(p.root.clone(), p.config.clone());
+    saman::lock(&front.debug().last).insert(p.root.clone(), p.config.clone());
     Ok(DebugStarted {
         session: ids.first().cloned(),
         sessions: ids,
@@ -769,8 +766,8 @@ async fn start_compound(
     })
 }
 
-async fn control(front: &Front, p: DebugControl) -> Result<bool, Error> {
-    let d = front.debug.debug(front).map_err(err)?;
+async fn control(front: &dyn Host, p: DebugControl) -> Result<bool, Error> {
+    let d = front.debug().debug().map_err(err)?;
     let t = p.thread;
     let op = match (p.op.as_str(), p.granularity.is_some()) {
         ("next", true) => Op::Instruction {
@@ -810,8 +807,8 @@ fn control_op(op: &str, t: Option<i64>) -> Result<Op, Error> {
     })
 }
 
-async fn select(front: &Front, p: DebugSelect) -> Result<bool, Error> {
-    let d = front.debug.debug(front).map_err(err)?;
+async fn select(front: &dyn Host, p: DebugSelect) -> Result<bool, Error> {
+    let d = front.debug().debug().map_err(err)?;
     d.control(
         &p.session,
         Op::Select {
@@ -824,13 +821,13 @@ async fn select(front: &Front, p: DebugSelect) -> Result<bool, Error> {
     Ok(true)
 }
 
-async fn trust(front: &Front, p: DebugTrust) -> Result<bool, Error> {
+async fn trust(front: &dyn Host, p: DebugTrust) -> Result<bool, Error> {
     if p.trusted {
-        saman::lock(&front.debug.trusted).insert(p.root);
+        saman::lock(&front.debug().trusted).insert(p.root);
         return Ok(true);
     }
-    saman::lock(&front.debug.trusted).remove(&p.root);
-    let d = front.debug.debug(front).map_err(err)?;
+    saman::lock(&front.debug().trusted).remove(&p.root);
+    let d = front.debug().debug().map_err(err)?;
     for id in d.in_root(&p.root) {
         annall::done(
             d.control(
@@ -887,10 +884,10 @@ fn bp_op(o: DebugBreakpointOp) -> Result<BpOp, Error> {
 }
 
 async fn breakpoints(
-    front: &Front,
+    front: &dyn Host,
     mut p: DebugBreakpoints,
 ) -> Result<DebugBreakpointsView, Error> {
-    let d = front.debug.debug(front).map_err(err)?;
+    let d = front.debug().debug().map_err(err)?;
     if p.kind.as_deref() == Some("instruction") {
         return instruction_breakpoints(d, p).await;
     }
@@ -985,8 +982,8 @@ async fn instruction_breakpoints(
 }
 
 /// Hot reload: the saved file's functions into the stopped Python program (`super::hot_reload`).
-async fn hot_reload(front: &Front, p: DebugHotReload) -> Result<DebugHotReloaded, Error> {
-    let d = front.debug.debug(front).map_err(err)?;
+async fn hot_reload(front: &dyn Host, p: DebugHotReload) -> Result<DebugHotReloaded, Error> {
+    let d = front.debug().debug().map_err(err)?;
     let v = super::hot_reload::hot_reload(d, &p.session, &p.path)
         .await
         .map_err(err)?;
@@ -995,8 +992,8 @@ async fn hot_reload(front: &Front, p: DebugHotReload) -> Result<DebugHotReloaded
 
 /// The disassembly view's instructions: the adapter's `disassemble` (symbols resolved), its fields as the view
 /// names them; refused when it has none.
-async fn disassemble(front: &Front, p: DebugDisassemble) -> Result<DebugDisassembly, Error> {
-    let d = front.debug.debug(front).map_err(err)?;
+async fn disassemble(front: &dyn Host, p: DebugDisassemble) -> Result<DebugDisassembly, Error> {
+    let d = front.debug().debug().map_err(err)?;
     let (h, caps) = d.handle_caps(&p.session).map_err(err)?;
     if caps
         .get("supportsDisassembleRequest")
@@ -1061,8 +1058,8 @@ async fn line_text(path: String, line: u32) -> Option<String> {
 
 /// The Debug Console's completions: the column turned into the adapter's UTF-16 one (1-based), the targets' spans
 /// back into 0-based characters.
-async fn completions(front: &Front, p: DebugCompletions) -> Result<DebugCompletionList, Error> {
-    let d = front.debug.debug(front).map_err(err)?;
+async fn completions(front: &dyn Host, p: DebugCompletions) -> Result<DebugCompletionList, Error> {
+    let d = front.debug().debug().map_err(err)?;
     let (h, caps) = d.handle_caps(&p.session).map_err(err)?;
     if caps
         .get("supportsCompletionsRequest")
@@ -1101,8 +1098,8 @@ async fn completions(front: &Front, p: DebugCompletions) -> Result<DebugCompleti
 }
 
 /// The memory view's read: the adapter's `readMemory`, refused when it has none.
-async fn read_memory(front: &Front, p: DebugReadMemory) -> Result<DebugMemory, Error> {
-    let d = front.debug.debug(front).map_err(err)?;
+async fn read_memory(front: &dyn Host, p: DebugReadMemory) -> Result<DebugMemory, Error> {
+    let d = front.debug().debug().map_err(err)?;
     let (h, caps) = d.handle_caps(&p.session).map_err(err)?;
     if caps
         .get("supportsReadMemoryRequest")
@@ -1137,8 +1134,8 @@ async fn read_memory(front: &Front, p: DebugReadMemory) -> Result<DebugMemory, E
 }
 
 /// The memory view's write: the adapter's `writeMemory`, refused when it has none.
-async fn write_memory(front: &Front, p: DebugWriteMemory) -> Result<DebugMemoryWritten, Error> {
-    let d = front.debug.debug(front).map_err(err)?;
+async fn write_memory(front: &dyn Host, p: DebugWriteMemory) -> Result<DebugMemoryWritten, Error> {
+    let d = front.debug().debug().map_err(err)?;
     let (h, caps) = d.handle_caps(&p.session).map_err(err)?;
     if caps
         .get("supportsWriteMemoryRequest")
@@ -1161,10 +1158,10 @@ async fn write_memory(front: &Front, p: DebugWriteMemory) -> Result<DebugMemoryW
 
 /// Inline breakpoints: where on PATH's LINE SESSION's adapter can stop (`breakpointLocations`), in characters.
 async fn breakpoint_locations(
-    front: &Front,
+    front: &dyn Host,
     p: DebugBreakpointLocations,
 ) -> Result<DebugBreakpointLocationsList, Error> {
-    let d = front.debug.debug(front).map_err(err)?;
+    let d = front.debug().debug().map_err(err)?;
     let found = d
         .breakpoint_locations(&p.session, &p.path, p.line)
         .await
@@ -1191,10 +1188,10 @@ async fn breakpoint_locations(
     Ok(DebugBreakpointLocationsList { locations })
 }
 
-async fn run_to_cursor(front: &Front, p: DebugRunToCursor) -> Result<bool, Error> {
+async fn run_to_cursor(front: &dyn Host, p: DebugRunToCursor) -> Result<bool, Error> {
     front
-        .debug
-        .debug(front)
+        .debug()
+        .debug()
         .map_err(err)?
         .run_to_cursor(&p.session, &p.path, p.line)
         .await
@@ -1203,10 +1200,10 @@ async fn run_to_cursor(front: &Front, p: DebugRunToCursor) -> Result<bool, Error
 }
 
 /// A frame's source with no file: its text from the adapter.
-async fn source(front: &Front, p: DebugSource) -> Result<DebugSourceText, Error> {
+async fn source(front: &dyn Host, p: DebugSource) -> Result<DebugSourceText, Error> {
     let v = front
-        .debug
-        .debug(front)
+        .debug()
+        .debug()
         .map_err(err)?
         .source(&p.session, p.reference)
         .await
@@ -1215,7 +1212,7 @@ async fn source(front: &Front, p: DebugSource) -> Result<DebugSourceText, Error>
 }
 
 /// Debug: Install Adapter: P's adapter from its `:install` entry, into the tools folder.
-async fn install_adapter(front: &Front, p: DebugInstall) -> Result<String, Error> {
+async fn install_adapter(front: &dyn Host, p: DebugInstall) -> Result<String, Error> {
     let table = table(&p.adapters)?;
     let a = table
         .by_id(&p.adapter)
@@ -1231,7 +1228,7 @@ async fn install_adapter(front: &Front, p: DebugInstall) -> Result<String, Error
         &plan,
         &tools_dir(front),
         &super::install::Source::Https,
-        &front.shell_env.vars_os(),
+        &front.shell_env().vars_os(),
     )
     .await
     .map_err(err)
@@ -1243,7 +1240,7 @@ fn answer<T: serde::Serialize>(r: Result<T, Error>) -> Result<Value, Error> {
 
 /// P served by the debug methods, or handed back (not one of theirs).
 pub async fn serve(
-    front: &Front,
+    front: &dyn Host,
     caller: &Caller,
     p: Params,
 ) -> Result<Result<Value, Error>, Box<Params>> {
@@ -1267,112 +1264,26 @@ pub async fn serve(
     })
 }
 
-/// `runInTerminal` in a drgnx terminal: the shell's environment with the adapter's ENV over it.
-struct TermDoor {
-    terms: crate::term::Terms,
-    base: Vec<(OsString, OsString)>,
-}
-
-impl Terminals for TermDoor {
-    fn open(
-        &self,
-        conn: u64,
-        cwd: String,
-        args: Vec<String>,
-        env: Vec<(String, String)>,
-    ) -> BoxFut<'_, villa::Result<Opened>> {
-        Box::pin(async move {
-            let mut all: Vec<(String, String)> = self
-                .base
-                .iter()
-                .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v.to_str()?.to_owned())))
-                .filter(|(k, _)| !env.iter().any(|(e, _)| e == k))
-                .collect();
-            all.extend(env);
-            let rec = self
-                .terms
-                .spawn(
-                    conn,
-                    self.terms.session_of(conn),
-                    crate::term::Spawn {
-                        cwd,
-                        command: args,
-                        env: all,
-                        cols: 80,
-                        rows: 24,
-                        cell_px: (8, 16),
-                        window: 10_000,
-                        class: "gui".into(),
-                        limits: glugg::scope::Limits {
-                            memory_max: None,
-                            tasks_max: None,
-                        },
-                        config: vec![],
-                        place: Some("panel".into()),
-                        remote: None,
-                        rows_in_sja: false,
-                    },
-                )
-                .await?;
-            Ok(Opened {
-                term: rec.id,
-                view: rec.view,
-                pid: rec.shell_pid.map_or(0, i64::from),
-                editor: rec.session,
-            })
-        })
-    }
-
-    fn run_task(&self, term: String) -> BoxFut<'_, (Option<i32>, String)> {
-        // waiting before the go: the task cannot end unseen
-        let exit = self.terms.wait_exit(&term);
-        Box::pin(async move {
-            let go = glugg::proto::In::Text { text: "\r".into() };
-            if !self.terms.send(&term, &go) {
-                return (None, String::new());
-            }
-            let code = exit.await;
-            let mut text = String::new();
-            if code.is_some_and(|c| c != 0) {
-                let range = |req| glugg::proto::In::TextRange {
-                    req,
-                    from_key: None,
-                    to_key: None,
-                };
-                if let Ok(glugg::proto::Out::Answer { result, .. }) =
-                    self.terms.ask(&term, range, LISTEN_WITHIN).await
-                {
-                    text = result["text"].as_str().unwrap_or_default().to_owned();
-                }
-            }
-            (code, text)
-        })
-    }
-}
-
 /// A start's task STEPS: with a frame (TAB) each in a terminal tab of connection CONN's editor, shown to it
 /// (`debug-terminal`); else captured.  Either runs with the user's rights and the shell's environment, as before.
 /// Background steps are always captured (the hub reads their output for the end pattern): their watches are the
 /// answer.
 async fn run_tasks(
-    front: &Front,
+    front: &dyn Host,
     conn: u64,
     tab: bool,
     steps: &[super::tasks::Step],
 ) -> villa::Result<Vec<super::tasks::Watch>> {
-    let env = front.shell_env.vars_os();
+    let env = front.shell_env().vars_os();
     let mut watches = vec![];
     for chunk in steps.chunk_by(|a, b| a.background.is_some() == b.background.is_some()) {
         if !tab || chunk[0].background.is_some() {
             watches.extend(super::tasks::run(chunk, &env).await?);
             continue;
         }
-        let door = TermDoor {
-            terms: front.core.terms.clone(),
-            base: env.clone(),
-        };
-        let editors = front.editors.clone();
-        super::tasks::run_in(chunk, &door, conn, &move |s, o| {
+        let door = front.terminals();
+        let editors = front.sink();
+        super::tasks::run_in(chunk, &*door, conn, &move |s, o| {
             super::show_terminal(
                 &*editors,
                 conn,

@@ -4,9 +4,7 @@
 
 use super::probes::{self, Lang, Op as ProbeOp};
 use super::record::{Opts, RunMeta, RunSink};
-use crate::coord::Writer;
-use crate::dispatch::Caller;
-use crate::front::Front;
+use crate::host::Host;
 use runstav::methods::Params;
 use runstav::methods::debug_runs::{
     DebugPastStop, DebugProbeOp, DebugProbes, DebugRunExport, DebugRunExported, DebugRunGet,
@@ -16,7 +14,9 @@ use runstav::methods::debug_runs::{
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use stofn::caller::Caller;
 use tokio::sync::mpsc;
+use vitni::coord::Writer;
 
 fn err(message: impl ToString) -> Error {
     Error::new(ErrorCode::InvalidParams, message.to_string())
@@ -61,28 +61,17 @@ fn graph(writer: Writer) -> Arc<Graph> {
     Arc::new(Graph(tx))
 }
 
-/// The task an agent works on in ROOT, if any (a run there is kept while it is open).
-pub(super) fn task_of(front: &Front, root: &str) -> Option<String> {
-    front
-        .core
-        .agents
-        .snapshots()
-        .into_iter()
-        .find(|s| s.cwd.as_deref() == Some(root))
-        .and_then(|s| s.task)
-}
-
 /// The records' options for the hub behind FRONT.
-pub(super) fn opts(front: &Front) -> Opts {
-    let state = runstav::paths::state_dir(&front.shell_env.paths_env());
+pub(super) fn opts(front: &dyn Host) -> Opts {
+    let state = runstav::paths::state_dir(&front.shell_env().paths_env());
     let mut o = Opts::new(
         state.join("debug").join("runs"),
         state.join("hub").join("checkpoints"),
     );
     o.probes = Some(state.join("debug-probes"));
-    o.store = graph(front.writer.clone());
+    o.store = graph(front.writer());
     o.key = super::runkey::os();
-    let writer = front.writer.clone();
+    let writer = front.writer();
     o.task_open = Arc::new(move |task: String| {
         let w = writer.clone();
         Box::pin(async move {
@@ -125,8 +114,8 @@ fn lang_of(language: Option<&str>, path: &str) -> Lang {
     probes::lang(ty)
 }
 
-async fn probe_op(front: &Front, p: DebugProbeOp) -> Result<DebugProbes, Error> {
-    let d = front.debug.debug(front).map_err(err)?;
+async fn probe_op(front: &dyn Host, p: DebugProbeOp) -> Result<DebugProbes, Error> {
+    let d = front.debug().debug().map_err(err)?;
     let rec = d.records().ok_or_else(|| err("runs are not recorded"))?;
     let mut changed = None;
     let mut added = None;
@@ -185,10 +174,10 @@ async fn probe_op(front: &Front, p: DebugProbeOp) -> Result<DebugProbes, Error> 
     })
 }
 
-fn records(front: &Front) -> Result<Arc<super::record::Records>, Error> {
+fn records(front: &dyn Host) -> Result<Arc<super::record::Records>, Error> {
     front
-        .debug
-        .debug(front)
+        .debug()
+        .debug()
         .map_err(err)?
         .records()
         .ok_or_else(|| err("runs are not recorded"))
@@ -196,7 +185,7 @@ fn records(front: &Front) -> Result<Arc<super::record::Records>, Error> {
 
 /// F with the recorded runs, on a blocking thread (their files are read there).
 async fn on_records<R: Send + 'static>(
-    front: &Front,
+    front: &dyn Host,
     f: impl FnOnce(&saman::Blocking, &super::record::Records) -> Result<R, Error> + Send + 'static,
 ) -> Result<R, Error> {
     let r = records(front)?;
@@ -266,7 +255,7 @@ fn pin(b: &saman::Blocking, rec: &super::record::Records, p: DebugRunPin) -> Res
     Ok(true)
 }
 
-async fn export(front: &Front, p: DebugRunExport) -> Result<DebugRunExported, Error> {
+async fn export(front: &dyn Host, p: DebugRunExport) -> Result<DebugRunExported, Error> {
     let to = std::path::PathBuf::from(&p.path);
     let made = records(front)?.export_run(&p.run, &to).await.map_err(err)?;
     Ok(DebugRunExported {
@@ -276,7 +265,7 @@ async fn export(front: &Front, p: DebugRunExport) -> Result<DebugRunExported, Er
     })
 }
 
-async fn import(front: &Front, p: DebugRunImport) -> Result<DebugRunImported, Error> {
+async fn import(front: &dyn Host, p: DebugRunImport) -> Result<DebugRunImported, Error> {
     let from = std::path::PathBuf::from(&p.path);
     let run = records(front)?
         .import_run(&p.root, &from, &p.code)
@@ -291,7 +280,7 @@ fn answer<T: serde::Serialize>(r: Result<T, Error>) -> Result<Value, Error> {
 
 /// P served by the runs' methods, or handed back.
 pub async fn serve(
-    front: &Front,
+    front: &dyn Host,
     _caller: &Caller,
     p: Params,
 ) -> Result<Result<Value, Error>, Box<Params>> {

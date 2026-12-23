@@ -8,7 +8,7 @@ use super::fork_seal::{DirTrees, Sealed, forks_root, slots_root};
 use super::launch::{self, Os};
 use super::record::RunInfo;
 use super::wire::{config_of, need_json, read_disk, table, tools_dir, vars};
-use crate::front::Front;
+use crate::host::Host;
 use runstav::methods::Params;
 use runstav::methods::debug::{DebugAnswer, DebugStart};
 use runstav::methods::debug_fork::{
@@ -26,27 +26,27 @@ fn err(message: impl ToString) -> Error {
 }
 
 /// The hub's forks, made on first use (refused before the debugger is bound: forks are of its recorded runs).
-pub(super) fn forks(front: &Front) -> villa::Result<&Forks> {
-    if let Some(f) = front.debug.forks.get() {
+pub(super) fn forks(front: &dyn Host) -> villa::Result<&Forks> {
+    if let Some(f) = front.debug().forks.get() {
         return Ok(f);
     }
     // the hub records every session (`Debug::record_into` when the debugger is made): forks are of those runs
     let runs = front
-        .debug
-        .debug(front)?
+        .debug()
+        .debug()?
         .records()
         .ok_or_else(|| villa::Error::internal("the debugger records no sessions"))?;
-    Ok(front.debug.forks.get_or_init(|| {
-        let env = front.shell_env.paths_env();
+    Ok(front.debug().forks.get_or_init(|| {
+        let env = front.shell_env().paths_env();
         let path = front
-            .shell_env
+            .shell_env()
             .vars_os()
             .iter()
             .find(|(k, _)| k == "PATH")
             .map(|(_, v)| std::env::split_paths(v).collect())
             .unwrap_or_default();
         Forks::new(
-            front.editors.clone(),
+            front.sink(),
             runs,
             Arc::new(DirTrees::new(forks_root(&env))),
             Arc::new(Sealed {
@@ -95,7 +95,7 @@ fn until_of(p: &DebugFork) -> Until {
 
 /// RUN's configuration resolved now, with ANSWERS; or what must be asked first.
 async fn resolve(
-    front: &Front,
+    front: &dyn Host,
     run: &RunInfo,
     given: &[DebugAnswer],
 ) -> Result<Result<Value, DebugForked>, Error> {
@@ -104,7 +104,7 @@ async fn resolve(
     if !given.is_empty() {
         start.inputs = given.to_vec();
     }
-    if !front.debug.is_trusted(&start.root) {
+    if !front.debug().is_trusted(&start.root) {
         return Ok(Err(DebugForked {
             fork: None,
             ask: None,
@@ -139,7 +139,7 @@ async fn resolve(
     .map_err(err)
 }
 
-async fn fork(front: &Front, p: DebugFork) -> Result<DebugForked, Error> {
+async fn fork(front: &dyn Host, p: DebugFork) -> Result<DebugForked, Error> {
     let f = forks(front).map_err(err)?;
     let run = f.recorded_on(&p.run).await.map_err(err)?;
     let resolved = match resolve(front, &run, &p.inputs).await? {
@@ -175,7 +175,7 @@ async fn fork(front: &Front, p: DebugFork) -> Result<DebugForked, Error> {
 }
 
 /// RUN's configuration resolved now as `debug/fork` resolves it, for a use without the user (no inputs asked).
-pub(super) async fn resolved_for(front: &Front, run: &RunInfo) -> villa::Result<Value> {
+pub(super) async fn resolved_for(front: &dyn Host, run: &RunInfo) -> villa::Result<Value> {
     match resolve(front, run, &[])
         .await
         .map_err(|e| e.message)
@@ -212,7 +212,7 @@ pub(super) async fn resolved_for(front: &Front, run: &RunInfo) -> villa::Result<
 /// bytes) written into the tree, ENV(the tree's absolute path) added to the environment before the launch, PROBES set
 /// (their hits in [`TraceTree::hits`]). The tree goes when the [`TraceTree`] does.
 pub async fn trace<F>(
-    front: Arc<Front>,
+    front: Arc<dyn Host>,
     run: String,
     stop: u64,
     env: F,
@@ -222,35 +222,35 @@ pub async fn trace<F>(
 where
     F: FnOnce(&Path) -> Vec<(String, String)> + Send + 'static,
 {
-    let f = forks(&front)?;
+    let f = forks(&*front)?;
     let info = f
         .recorded_on(&run)
         .await
         .map_err(|_| villa::Error::invalid(format!("no recorded run {run}")))?;
-    let resolved = resolved_for(&front, &info).await?;
+    let resolved = resolved_for(&*front, &info).await?;
     f.trace(&run, stop, resolved, env, files, probes).await
 }
 
 /// Run RUN's configuration in TREE (one of D5's bisect slots: strictly under [`slots_root`], links resolved) to the
 /// program's end, WATCH watched (paths relative to the project), LIMIT the time box (`timed_out`, not an error).
 pub async fn run_in(
-    front: Arc<Front>,
+    front: Arc<dyn Host>,
     run: String,
     tree: PathBuf,
     watch: Watch,
     limit: Duration,
 ) -> villa::Result<RunEnd> {
-    let slots = slots_root(&front.shell_env.paths_env());
+    let slots = slots_root(&front.shell_env().paths_env());
     let tree = crate::clock::blocking(move |b| in_slots(b, &slots, &tree))
         .await
         .and_then(|r| r)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let f = forks(&front)?;
+    let f = forks(&*front)?;
     let info = f
         .recorded_on(&run)
         .await
         .map_err(|_| villa::Error::invalid(format!("no recorded run {run}")))?;
-    let resolved = resolved_for(&front, &info).await?;
+    let resolved = resolved_for(&*front, &info).await?;
     f.run_in(&run, resolved, tree, watch, limit).await
 }
 
@@ -276,9 +276,9 @@ fn answer<T: serde::Serialize>(r: Result<T, Error>) -> Result<Value, Error> {
 }
 
 /// The fork methods' answers (the front hands only these here).
-pub async fn serve(front: &Front, params: Params) -> Result<Value, Error> {
+pub async fn serve(front: &dyn Host, params: Params) -> Result<Value, Error> {
     // a fork is of the run as recorded so far
-    if let Some(r) = front.debug.debug(front).map_err(err)?.records() {
+    if let Some(r) = front.debug().debug().map_err(err)?.records() {
         r.written().await;
     }
     match params {

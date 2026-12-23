@@ -2,15 +2,13 @@
 //! launch snapshots (their kept trees) and the edit history's saves and agent steps (the branch's base commit with
 //! every document as it was after the record), each written as a tree into a bisect's own shadow repository, which
 //! borrows the objects of the project's repository and of its snapshots (`objects/info/alternates`): nothing is
-//! copied, and no state touches the disk until a slot runs it.  The predicate runs as sealed jobs (`exec::start_sealed`:
-//! an agent's sandbox, the slot its only writable folder), one per state, in the slot's folder.
+//! copied, and no state touches the disk until a slot runs it.  The predicate runs as sealed jobs
+//! ([`Host::sealed_start`]: an agent's sandbox, the slot its only writable folder), one per state, in the slot's folder.
 
 use super::bisect::{self, Bisect, Canceller, Candidate, Ending, Found, Outcome, Prober, Stage};
 use super::fork::{RunEnd, Watch};
-use crate::dispatch::Caller;
-use crate::exec::JobEvent;
-use crate::front::Front;
-use laekr::snapshot::{repo_of, run_git};
+use crate::host::{History, Host, SealedSpec};
+use eykt::snapshot::{repo_of, run_git};
 use runstav::methods::Params;
 use runstav::methods::debug_bisect::{
     DebugBisect, DebugBisectId, DebugBisectStarted, DebugBisectState, DebugBisectStateList,
@@ -21,6 +19,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use stofn::caller::Caller;
 
 fn err(code: ErrorCode, message: impl ToString) -> Error {
     Error::new(code, message.to_string())
@@ -221,72 +220,44 @@ pub fn commits(
     Ok(v)
 }
 
-/// The agent steps (the takes of a session) of the trunk of BRANCH in the streams SVC after the time SINCE (AFTER: after
-/// the take that starts at that list index), each as the base commit BASE with the files as they were after the take.
+/// The agent steps of the trunk of BRANCH after the time SINCE (AFTER: after the take that starts at that list index),
+/// each as the base commit BASE with the files as they were after the take.
 fn records(
     b2: &saman::Blocking,
-    svc: &laekr::streams::Service,
+    history: &dyn History,
     branch: &str,
     base: Option<String>,
     after: Option<usize>,
     since: f64,
 ) -> villa::Result<Vec<Pending>> {
-    let branch = branch.to_owned();
-    svc.call_sync(b2, move |b, st| {
-        let s = st.trunk(&branch)?;
-        let events = st.events(b, s, None, &skra::Version::default())?;
-        let mut v = Vec::new();
-        for take in st.takes(b, s)? {
-            let Some(session) = take.cause.session.clone() else {
-                continue;
-            };
-            if after.is_some_and(|a| take.index <= a) {
-                continue;
-            }
-            let at = events
-                .get(take.index)
-                .map_or(0.0, |e| e.time_ms as f64 / 1000.0);
-            if at <= since {
-                continue;
-            }
-            let version = st.version_at(b, s, take.index + take.count)?;
-            let mut texts = Vec::new();
-            for (path, doc) in st.paths(b, s)? {
-                let d = st.doc_at(b, s, doc, &version)?;
-                if d.exists {
-                    texts.push((
-                        path.to_string_lossy().into_owned(),
-                        d.text.into_iter().collect::<String>(),
-                    ));
-                }
-            }
-            v.push(Pending {
-                cand: Candidate {
-                    id: format!("record-{}", take.index),
-                    kind: "agent_step".to_owned(),
-                    at,
-                    label: "an agent's step".to_owned(),
-                    author: Some(json!({"kind": "agent", "session": session})),
-                    session: Some(session),
-                    step: take.cause.step.clone(),
-                    decision: take.cause.decision.clone(),
-                    record: i64::try_from(take.index).ok(),
-                    tree: String::new(),
-                },
-                make: Make::Texts {
-                    base: base.clone(),
-                    texts,
-                },
-            });
-        }
-        Ok(v)
-    })?
+    Ok(history
+        .steps(b2, branch, after, since)?
+        .into_iter()
+        .map(|s| Pending {
+            cand: Candidate {
+                id: format!("record-{}", s.index),
+                kind: "agent_step".to_owned(),
+                at: s.at,
+                label: "an agent's step".to_owned(),
+                author: Some(json!({"kind": "agent", "session": s.session})),
+                session: Some(s.session),
+                step: s.step,
+                decision: s.decision,
+                record: i64::try_from(s.index).ok(),
+                tree: String::new(),
+            },
+            make: Make::Texts {
+                base: base.clone(),
+                texts: s.texts,
+            },
+        })
+        .collect())
 }
 
 /// The bisects of this hub, by id (the last ones' results kept for narrowing), and the front once it is in its `Arc`.
 #[derive(Default)]
 pub struct Bisects {
-    front: OnceLock<Weak<Front>>,
+    front: OnceLock<Weak<dyn Host>>,
     live: Mutex<HashMap<String, Live>>,
 }
 
@@ -302,11 +273,11 @@ struct Live {
 }
 
 impl Bisects {
-    pub fn bind(&self, front: &Arc<Front>) {
+    pub fn bind(&self, front: &Arc<dyn Host>) {
         annall::done(self.front.set(Arc::downgrade(front)), "bisect_wire");
     }
 
-    fn front(&self) -> Option<Arc<Front>> {
+    fn front(&self) -> Option<Arc<dyn Host>> {
         self.front.get()?.upgrade()
     }
 
@@ -317,58 +288,43 @@ impl Bisects {
 
 /// The predicate as sealed jobs, one per state, in the state's folder.
 #[derive(Clone)]
-struct Jobs {
-    front: Weak<Front>,
+pub(crate) struct Jobs {
+    front: Weak<dyn Host>,
     bisect: String,
     predicate: DebugPredicate,
     running: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl Jobs {
+    pub(crate) fn new(front: Weak<dyn Host>, bisect: String, predicate: DebugPredicate) -> Jobs {
+        Jobs {
+            front,
+            bisect,
+            predicate,
+            running: Arc::default(),
+        }
+    }
+
     async fn job(&self, dir: &Path, argv: &[String]) -> villa::Result<Option<i32>> {
         let front = self
             .front
             .upgrade()
             .ok_or_else(|| villa::Error::invalid("the hub is stopping"))?;
-        let mut events = front.core.exec.subscribe();
         // the project's own command over states an agent may have written: an agent's sandbox, the slot its only
-        // writable folder (`exec::start_sealed`)
-        let params = serde_json::from_value(json!({
-            "argv": argv,
-            "cwd": dir.to_string_lossy(),
-            "timebox_s": self.predicate.timebox_s.unwrap_or(600),
-            "name": format!("bisect {}", self.bisect),
-        }))
-        .map_err(|e| villa::Error::invalid(e.to_string()))?;
-        let sealed = crate::exec::Sealed {
-            label: format!("bisect-{}", self.bisect),
-            tree: dir.to_owned(),
-        };
-        let id = crate::exec::start_sealed(&front, &sealed, params)
-            .await
-            .map_err(|e| e.message)
-            .map_err(|e| villa::Error::invalid(e.to_string()))?
-            .id;
+        // writable folder
+        let job = front
+            .sealed_start(SealedSpec {
+                label: format!("bisect-{}", self.bisect),
+                tree: dir.to_owned(),
+                argv: argv.to_vec(),
+                timebox_s: self.predicate.timebox_s.unwrap_or(600),
+                name: format!("bisect {}", self.bisect),
+            })
+            .await?;
         drop(front);
-        saman::lock(&self.running).insert(id.clone());
-        let r = loop {
-            match events.recv().await {
-                Ok(JobEvent::Done(d)) if d.id == id => break Ok(d.exit),
-                Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    let row = match self.front.upgrade() {
-                        Some(f) => f.core.exec.get(&id).await,
-                        None => None,
-                    };
-                    let ended = row.is_none_or(|r| r.ended.is_some());
-                    if ended {
-                        break Err(villa::Error::invalid("its end was missed"));
-                    }
-                }
-                Err(_) => break Err(villa::Error::invalid("the hub is stopping")),
-            }
-        };
-        saman::lock(&self.running).remove(&id);
+        saman::lock(&self.running).insert(job.id.clone());
+        let r = job.end.await;
+        saman::lock(&self.running).remove(&job.id);
         r
     }
 }
@@ -456,7 +412,7 @@ impl Prober for Jobs {
 
 impl Jobs {
     /// The predicate in DIR (it blocks nowhere, so it needs no token: async code too runs it).
-    fn run_in(&self, dir: &Path) -> super::BoxFut<'static, Outcome> {
+    pub(crate) fn run_in(&self, dir: &Path) -> super::BoxFut<'static, Outcome> {
         let me = self.clone();
         let dir = dir.to_owned();
         Box::pin(async move {
@@ -493,7 +449,7 @@ impl Jobs {
         };
         crate::clock::spawn("debug:bisect-stop", async move {
             for id in ids {
-                annall::done(front.core.exec.stop(&id).await, "bisect_wire");
+                front.job_stop(&id).await;
             }
         });
     }
@@ -501,12 +457,12 @@ impl Jobs {
 
 /// The `debug-bisect` events, to every editor, each with the card (`rows`) of the bisect's state so far.
 struct Events {
-    editors: Arc<crate::settings::agents::Editors>,
+    editors: Arc<dyn kall::Sink>,
     card: Mutex<Value>,
 }
 
 impl Events {
-    fn new(editors: Arc<crate::settings::agents::Editors>) -> Events {
+    fn new(editors: Arc<dyn kall::Sink>) -> Events {
         Events {
             editors,
             card: Mutex::new(Value::Null),
@@ -522,18 +478,18 @@ impl bisect::Sink for Events {
             super::bisect_card::rows(&card)
         };
         v["rows"] = serde_json::to_value(rows).unwrap_or(Value::Null);
-        self.editors.broadcast("debug-bisect", v);
+        self.editors.broadcast("debug-bisect", v, None);
     }
 }
 
 /// Where a hub's bisects keep their folders: the forks' slots root (`<runs>/debug-forks/slots`), the one place in the
 /// state folder a sealed job's tree may be, and the only trees `fork_wire::run_in` takes.  The hub's start sweeps it.
-fn bisect_dir(front: &Front) -> PathBuf {
-    super::fork_seal::slots_root(&front.shell_env.paths_env())
+fn bisect_dir(front: &dyn Host) -> PathBuf {
+    super::fork_seal::slots_root(&front.shell_env().paths_env())
 }
 
-fn checkpoints(front: &Front) -> PathBuf {
-    runstav::paths::state_dir(&front.shell_env.paths_env())
+fn checkpoints(front: &dyn Host) -> PathBuf {
+    runstav::paths::state_dir(&front.shell_env().paths_env())
         .join("hub")
         .join("checkpoints")
 }
@@ -548,22 +504,23 @@ struct Gathered {
 }
 
 async fn gather(
-    front: &Front,
+    front: &dyn Host,
     root: &str,
     good: Option<&DebugBisectState>,
     now: Option<&str>,
 ) -> Result<Gathered, Error> {
-    front
-        .dirs
-        .get()
-        .ok_or_else(|| err(ErrorCode::Internal, "the store is not open yet"))?;
+    if !front.store_open() {
+        return Err(err(ErrorCode::Internal, "the store is not open yet"));
+    }
     let rootp = PathBuf::from(root);
     // the folder's git directories, and the base the records are written over: the commit the folder's branch is on,
     // and the branch's trunk (read from disk and git, on a blocking thread)
     let at = rootp.clone();
+    let history = front.history();
+    let on = history.clone();
     let (git_dir, common, branch, base) = crate::clock::blocking(move |b| {
         let (git_dir, common) = stofn::gitdirs::git_dirs(b, &at)?;
-        let branch = laekr::streams::sessions::head_branch(b, &at);
+        let branch = on.branch(b, &at);
         let base = run_git(
             b,
             &git_dir,
@@ -577,8 +534,7 @@ async fn gather(
     .await
     .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
     .ok_or_else(|| invalid(format!("{root} is not a git worktree")))?;
-    let svc = laekr::streams::service_of(front);
-    let rec = front.debug.debug(front).ok().and_then(|d| d.records());
+    let rec = front.debug().debug().ok().and_then(|d| d.records());
     if let Some(r) = &rec {
         r.written().await;
     }
@@ -591,11 +547,11 @@ async fn gather(
         let mut objects = vec![common.join("objects"), repo_of(&cp, &rootp).join("objects")];
         // the agent steps of the branch's trunk after a record (its take's list index), a state each
         let records_of = |after: Option<i64>, since: f64| -> villa::Result<Vec<Pending>> {
-            let (Some(svc), Some(branch)) = (&svc, &branch) else {
+            let Some(branch) = &branch else {
                 return Ok(Vec::new());
             };
             let after = after.and_then(|a| usize::try_from(a).ok());
-            records(b, svc, branch, base.clone(), after, since)
+            records(b, &*history, branch, base.clone(), after, since)
         };
         // the good state, and what comes after it
         let (first, since, good_commit, good_record) = match &good {
@@ -673,7 +629,7 @@ async fn gather(
         let mut now_ref = None;
         if let Some(bid) = now {
             let name = format!("refs/drgnx/bisect/{bid}");
-            let t = laekr::snapshot::take_kept(b, &cp, &rootp, "bisect-now", &name)
+            let t = eykt::snapshot::take_kept(b, &cp, &rootp, "bisect-now", &name)
                 .map_err(|e| err(ErrorCode::Internal, e))?;
             now_ref = Some(name);
             states.push(Pending {
@@ -726,7 +682,7 @@ fn run_state(m: &super::record::RunMeta) -> Option<Pending> {
     })
 }
 
-async fn states(front: &Front, p: DebugBisectStates) -> Result<DebugBisectStateList, Error> {
+async fn states(front: &dyn Host, p: DebugBisectStates) -> Result<DebugBisectStateList, Error> {
     let g = gather(front, &p.root, p.good.as_ref(), None).await?;
     Ok(DebugBisectStateList {
         states: g
@@ -747,8 +703,8 @@ fn new_id() -> String {
     )
 }
 
-async fn start(front: &Front, p: DebugBisect) -> Result<DebugBisectStarted, Error> {
-    let bisects = &front.debug.bisects;
+async fn start(front: &dyn Host, p: DebugBisect) -> Result<DebugBisectStarted, Error> {
+    let bisects = &front.debug().bisects;
     let me = bisects
         .front()
         .ok_or_else(|| err(ErrorCode::Internal, "the hub is not ready for a bisect"))?;
@@ -779,8 +735,8 @@ async fn start(front: &Front, p: DebugBisect) -> Result<DebugBisectStarted, Erro
             crate::clock::blocking(move |b| {
                 if let Some(r) = l.now_ref {
                     annall::done(
-                        laekr::snapshot::drop_kept(b, &cp, &root, &r),
-                        "laekr::snapshot::drop_kept",
+                        eykt::snapshot::drop_kept(b, &cp, &root, &r),
+                        "eykt::snapshot::drop_kept",
                     );
                 }
                 eitri::fs::remove_dir_all(b, work)
@@ -806,14 +762,9 @@ async fn start(front: &Front, p: DebugBisect) -> Result<DebugBisectStarted, Erro
         return Err(invalid("nothing changed after the good state"));
     }
     let stage = Stage::new(work.clone(), source, work);
-    let jobs = Jobs {
-        front: Arc::downgrade(&me),
-        bisect: id.clone(),
-        predicate: p.predicate.clone(),
-        running: Arc::default(),
-    };
+    let jobs = Jobs::new(Arc::downgrade(&me), id.clone(), p.predicate.clone());
     let slots = p.parallel.map_or(bisect::SLOTS, |n| n as usize);
-    let events = Arc::new(Events::new(front.editors.clone()));
+    let events = Arc::new(Events::new(front.sink()));
     let b = Bisect::new(
         id.clone(),
         states.clone(),
@@ -843,7 +794,7 @@ async fn start(front: &Front, p: DebugBisect) -> Result<DebugBisectStarted, Erro
             _ => None,
         };
         let stage = {
-            let mut live = me.debug.bisects.live();
+            let mut live = me.debug().bisects.live();
             let Some(l) = live.get_mut(&bid) else { return };
             l.cancel = None;
             l.found = found;
@@ -865,8 +816,8 @@ async fn start(front: &Front, p: DebugBisect) -> Result<DebugBisectStarted, Erro
     })
 }
 
-fn cancel(front: &Front, p: &DebugBisectId) -> bool {
-    let live = front.debug.bisects.live();
+fn cancel(front: &dyn Host, p: &DebugBisectId) -> bool {
+    let live = front.debug().bisects.live();
     let Some(l) = live.get(&p.bisect) else {
         return false;
     };
@@ -880,9 +831,9 @@ fn cancel(front: &Front, p: &DebugBisectId) -> bool {
     }
 }
 
-async fn narrow(front: &Front, p: DebugBisectId) -> Result<bool, Error> {
+async fn narrow(front: &dyn Host, p: DebugBisectId) -> Result<bool, Error> {
     let (stage, jobs, found, sink) = {
-        let live = front.debug.bisects.live();
+        let live = front.debug().bisects.live();
         let l = live
             .get(&p.bisect)
             .ok_or_else(|| invalid(format!("no bisect {}", p.bisect)))?;
@@ -936,7 +887,7 @@ fn answer<T: serde::Serialize>(r: Result<T, Error>) -> Result<Value, Error> {
 
 /// P served by the bisect's methods, or handed back.
 pub async fn serve(
-    front: &Front,
+    front: &dyn Host,
     _caller: &Caller,
     p: Params,
 ) -> Result<Result<Value, Error>, Box<Params>> {

@@ -687,7 +687,7 @@ fn debug_wanted_at(b: &saman::Blocking, front: Option<&crate::front::Front>, cwd
     };
     front
         .debug
-        .debugged_roots(b, front)
+        .debugged_roots(b)
         .iter()
         .any(|r| related(cwd, Path::new(r)))
 }

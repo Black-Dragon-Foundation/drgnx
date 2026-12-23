@@ -37,9 +37,9 @@ impl RunsSource {
     }
 
     /// The recorder, once the hub's debugger is bound.
-    fn records(&self) -> Option<Arc<super::record::Records>> {
+    fn records(&self) -> Option<Arc<crate::debug::record::Records>> {
         let front = self.front.upgrade()?;
-        front.debug.debug(&front).ok()?.records()
+        front.debug.debug().ok()?.records()
     }
 }
 
