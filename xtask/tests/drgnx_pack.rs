@@ -817,6 +817,7 @@ fn drgnx_gate_lists_drgnx_greens_stages_and_workspaces() {
         [
             "build",
             "clippy",
+            "clippy-macos",
             "conformance-1",
             "conformance-2",
             "conformance-3",
@@ -1753,7 +1754,7 @@ fn every_stage_has_the_inputs_and_arguments_its_command_needs() {
 #[test]
 fn a_preset_adds_only_the_look_for_its_programs_to_drgnxs_stages() {
     let p = pack();
-    assert_eq!(p.stages.len(), 31);
+    assert_eq!(p.stages.len(), 32);
     let without_preset = |c: forseti::Canon| match c {
         forseti::Canon::Plist(mut kv) => {
             kv.retain(|(k, _)| k != "preset");
