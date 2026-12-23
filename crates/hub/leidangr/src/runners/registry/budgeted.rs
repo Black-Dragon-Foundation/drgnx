@@ -1,7 +1,7 @@
 //! The registry's test transport: one runner whose sessions take places in a budget, and a `serve` played in the test.
 
 use super::super::link::tests::Held;
-use super::super::transport::{Channel, Reader, Writer};
+use super::super::transport::{Channel, Reader};
 use super::*;
 use mimir::BoxFuture;
 
@@ -132,13 +132,8 @@ impl Transport for Budgeted {
                 let (tx, rx) = tokio::io::duplex(1 << 16);
                 Channel::new(Box::new(Pipe(tx)), Box::new(Held::new(rx, p)))
             };
-            let hub_tx: Writer = if shell {
-                Box::new(hub_tx)
-            } else {
-                Box::new(Pipe(hub_tx))
-            };
             Ok(Channels {
-                control: Channel::new(hub_tx, Box::new(Held::new(hub_rx, p1))),
+                control: Channel::new(Box::new(Pipe(hub_tx)), Box::new(Held::new(hub_rx, p1))),
                 bulk_in: bulk(p2),
                 bulk_out: bulk(p),
             })
