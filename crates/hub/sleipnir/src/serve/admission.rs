@@ -416,12 +416,14 @@ impl<W: Write + 'static> Serve<W> {
                     self.mark(&r.job, "waited", &no.why);
                 }
                 // a job refused for memory or a pressure holds the controller until it fits (every look is judged for it),
-                // and the look that finds the room grown sends the state that ends the hub's hold
+                // and the look that finds the room grown sends the state that ends the hub's hold; a read-only disk arms
+                // the free-space check: an idle runner has no other event that reports the disk as writable again
                 let disk = matches!(
                     &no.reason,
                     Some(
                         forseti::WaitReason::DiskNeed { .. }
                             | forseti::WaitReason::DiskFloorStop { .. }
+                            | forseti::WaitReason::DiskReadOnly
                     )
                 );
                 if matches!(
