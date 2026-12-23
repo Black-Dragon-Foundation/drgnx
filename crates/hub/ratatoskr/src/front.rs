@@ -536,6 +536,7 @@ impl Front {
             disk_pressure: self.disk_pressure_status(),
             held_readers: self.held_readers_status(),
             degraded: self.degraded_status(),
+            deny_list: self.search.deny_status(),
             embedder: None,
         }
     }
@@ -1481,6 +1482,7 @@ impl Front {
             | Params::SearchList(_)
             | Params::SearchPause(_)
             | Params::SearchExtraGpus(_)
+            | Params::SearchBypassDeny(_)
             | Params::SearchResume(_)
             | Params::SearchStop(_)
             | Params::SearchDelete(_)
