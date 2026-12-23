@@ -208,6 +208,10 @@ migrated). Since `runtime.db` step 12 the lists live in `jobs.db`: when `--back`
 that step, the update reads the lists from `jobs.db` and writes them into the restored `runtime.db`, where the older
 build keeps them. A list in both files comes from the current file; a list only in the backup stays.
 
+`--back` stops the hub first and then takes its lock. When something still holds the lock after 60 s, `--back` ends there
+with exit code 1. No file and no version has changed, but the hub is stopped: `ratatoskr ensure` starts it again when the
+lock is free.
+
 ## What is kept
 
 After an update, the clean step keeps `current`, `previous` and the three newest other builds, and the three newest

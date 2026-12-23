@@ -1209,7 +1209,13 @@ fn back(
         return refused(Step::Stop, 1, format!("the hub did not stop: {e}"));
     }
     if let Err(e) = take_lock(b, host) {
-        return refused(Step::Stop, 1, e.to_string());
+        // the hub was stopped and is not started here: who holds the lock may still write the store files
+        let next = if was_running {
+            "; the hub is stopped and nothing has changed: `ratatoskr ensure` starts it again when the lock can be taken"
+        } else {
+            "; nothing has changed"
+        };
+        return refused(Step::Stop, 1, format!("{e}{next}"));
     }
     match restore_all(b, &plan, layout, &cur_m.commit) {
         Ok(lines) => lines.iter().for_each(|l| host.say(l)),
