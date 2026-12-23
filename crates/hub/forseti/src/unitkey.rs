@@ -126,7 +126,7 @@ pub struct UnitView {
     pub exes: Vec<(String, String)>,
 }
 
-/// The reason a unit gets no record.
+/// The reason a unit, or a whole stage, gets no record.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "reason", content = "detail", rename_all = "kebab-case")]
 pub enum Unkeyed {
@@ -146,6 +146,55 @@ pub enum Unkeyed {
     PlanTimeout,
     /// A filtered run never records.
     Filtered,
+    /// The stage's listing of its units failed, or it does not read.
+    UnitsUnknown(String),
+    /// The key facts of the runner that the stage names and the hub does not have (empty: it has none of that runner).
+    FactsUnknown(Vec<String>),
+    /// The hub does not have the files of the job's tree.
+    TreeUnknown,
+    /// The stage's dialect makes no selector for the units to run.
+    NoSelector,
+    /// The report has rows of these suites, and no unit of the listing owns them: the listing is short, so what the keys of
+    /// the listed units cover is not known.
+    NotListed(Vec<String>),
+}
+
+impl std::fmt::Display for Unkeyed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unkeyed::BuildFailed => write!(f, "the build failed"),
+            Unkeyed::ProgramsUnknown(e) => {
+                write!(f, "the programs of the build could not be listed: {e}")
+            }
+            Unkeyed::ProgramUnknown(p) => write!(f, "a program of the build has no digest: {p}"),
+            Unkeyed::ViewFailed(e) => write!(f, "the view could not be made: {e}"),
+            Unkeyed::ViewUnavailable => write!(f, "the runner makes no view for this stage"),
+            Unkeyed::FactsChanged => {
+                write!(
+                    f,
+                    "the runner's facts changed between the lookup and the end"
+                )
+            }
+            Unkeyed::PlanTimeout => write!(f, "the job ran without the hub's plan"),
+            Unkeyed::Filtered => write!(f, "a filtered run records nothing"),
+            Unkeyed::UnitsUnknown(e) => write!(f, "the units could not be listed: {e}"),
+            Unkeyed::FactsUnknown(names) if names.is_empty() => {
+                write!(f, "the facts of the runner are not known")
+            }
+            Unkeyed::FactsUnknown(names) => write!(
+                f,
+                "the runner does not say these facts of its machine: {}",
+                names.join(", ")
+            ),
+            Unkeyed::TreeUnknown => write!(f, "the files of the job's tree are not known"),
+            Unkeyed::NoSelector => write!(f, "the stage's dialect cannot select the units"),
+            Unkeyed::NotListed(suites) => write!(
+                f,
+                "the report has tests of {}, which the listing does not name",
+                suites.join(", ")
+            ),
+        }
+    }
 }
 
 /// The parts of an output key, kept with the record so that `jobs why` can name the part that differs.

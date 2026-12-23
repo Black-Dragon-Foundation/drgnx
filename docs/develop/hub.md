@@ -688,7 +688,10 @@ not seen: a barrier there answers as if the task were parked.
 
 **In-process tests** (a crate test that runs the hub's tasks itself, as `tests/search_index.rs` does with a project's
 tier 2) call `clock::install_virtual()`, `clock::advance(d)` and `clock::barrier()`, the barrier's steps 2 and 3, which
-answers the origins still waiting or busy (none when it held). Both wait for the runtime's workers to park, which only
+answers the origins still waiting or busy (none when it held). No gate with a deadline asks for this barrier, so after
+20 s of real time it panics and names each real wait that did not end. A test of the runners' queue that feeds its links
+from a task uses `Queue::feed_links`, which also takes the owner's output: an output that nobody takes keeps the wait
+marks of its messages. Advances and barriers wait for the runtime's workers to park, which only
 a runtime built with `clock::worker_parks` and `clock::worker_unparks` as its park hooks reports: on a plain
 `#[tokio::test]` runtime every advance runs out its 5 s of real time instead. The clock is the process's, so these
 tests share one such runtime and run one at a time. The hub's own unit tests never install it (it panics there): they
@@ -5813,6 +5816,13 @@ is refused with all of it, each with its fix. Then `podman pull --policy=missing
 home or a top-level folder. `remove` refuses while a job is on the runner (`Queue::remove_runner`), stops our containers
 (label `drgnx.runner=<hub>` and our prefix), units (`<prefix>*`) and slices (`drgnx-runner*`), then deletes the root.
 
+**The close of a link** (`Session::close`). sshd counts a session until its command has ended, and the next `serve` needs
+the runner folder's lock. So a close drops the input of the three sessions (only a drop ends the input over ssh) and
+returns when each command has ended, at most 10 s later (`SERVE_END`); from its begin the link tells nothing more. After
+a loss it waits for nothing. A step whose close reached the bound goes on with a warning that names the runner and what
+did not end, and an open that is refused after that says so too, until one works (`Registry::opened`). The hub's own
+stop waits for no runner (`Session::cut`): the next hub's `serve` waits there for the old one.
+
 `check` links a runner whose link is gone again (`Registry::connect`: the old session ended with `Session::close`, so the
 transport's three sessions are free) and makes its health check due; `set` changes trust and accept at once, a new
 profile starts `serve` again; `unbench` is `Queue::unbench`; `bench` ends the link, runs the bench, links again.
@@ -6960,7 +6970,8 @@ hand; `ratatoskr job` (plan jobs) is another thing than `ratatoskr jobs` (runner
     the stamp). The file in the build folder is never changed.
   - Unstamped: commit `unknown`, no stamped build id (the compile-time one stands).
 - **`summary.txt`** (`jobs check --wait`): one `STAGE rc=N` line per stage, `rc=no-result` for a stage that never
-  reported (infra or stopped), never a red code; exit 0 passed, 1 a red, 75 no result. After them come the **phase
+  reported (infra or stopped), never a red code; exit 0 passed, 1 a red, 75 no result. After them come the `warnings` of
+  each `StageState` (`job::check::said_in`: a failed listing, a filter that matched no test, no pass record), then the **phase
   rows** (`phase WHO NAME start=EPOCH secs=S.S`, `kvedja::jobs_cli::phase_lines`).
   - One row type, `forseti::phase_row::PhaseRow`; the writers' names are `phase_row::name`, a closed list for writers
     only. On every wire the name is an open string, so an older client reads a newer runner's row and shows it.

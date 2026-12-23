@@ -235,6 +235,31 @@ fn a_grant_takes_the_whole_core_range() {
     assert_eq!((grant.cores, jobs), (4, 4));
 }
 
+/// [D] a count that a job names in a variable (a preset's `jobs-env`) or in a step of a build is the grant's cores as it is
+/// in the command: with 1 there, a `go build` of a 24-core grant ran at one core. A job that names no count keeps 1.
+#[test]
+fn a_count_outside_the_command_is_the_grants_cores() {
+    let jobs = |spec: &forseti::JobSpec| forseti::grant::grant_for(spec, 2048, 4096, 24).1;
+    let mut spec = forseti_spec();
+    spec.command = vec!["go".into(), "build".into()];
+    assert_eq!(jobs(&spec), 1);
+    spec.derived.env = vec![("GOMAXPROCS".into(), "{jobs}".into())];
+    assert_eq!(jobs(&spec), 4, "in a variable");
+    spec.derived.env.clear();
+    spec.derived.build = Some(forseti::ArtifactBuild {
+        kind: "command".into(),
+        key: forseti::ArtifactKey("0a1b".into()),
+        name: "lib".into(),
+        steps: vec![
+            vec!["./configure".into()],
+            vec!["make".into(), "-j{jobs}".into()],
+        ],
+        keep: None,
+        image: None,
+    });
+    assert_eq!(jobs(&spec), 4, "in a later step");
+}
+
 /// [D] (M4 and L7 of the 2026-12-21 audit) a stage with no `cores` (the range up to 1024) gets the machine's cores as its
 /// grant and its `{jobs}`, never 1024 processes.
 #[test]

@@ -42,6 +42,7 @@ cannot_run() {
     fleet::fleet_fixtures::*) echo "it builds images: it needs a hub with podman and a network" ;;
     fleet_cloud | fleet_cloud::*) echo "it needs the mock cloud and a name server: the offline fleet has none" ;;
     fleet::fleet_runners::watchdog::a_spot_notice_*) echo "it needs the mock cloud: the offline fleet has none" ;;
+    fleet::fleet_real_path::a_filtered_run_of_an_output_keyed_*) echo "output keys are off until after v1 (docs/guide/job-packs.md)" ;;
     fleet_drills::*::a_set_spreads_*) echo "a timing test: it needs a quiet machine (drills.sh --timing)" ;;
   esac
 }
@@ -190,8 +191,8 @@ if [ $need_fleet = 1 ] || [ $need_up = 1 ]; then
   # (r-fleet1, 2026-12-21: "mount overlay ... lowerdir=/art/fleet-runner-image ... invalid argument"; the artifact's
   # folder is a view of the runner's own, so one more overlay passes the kernel's stacking depth)
   mkdir -p /tmp/fleet-rootfs && cp -a --reflink=auto "$rootfs/." /tmp/fleet-rootfs/
-  # the drills hold the link to 3 sessions on one connection (drills.sh)
-  sessions=(); case " $*" in *" fleet_drills"*) sessions=(--max-sessions 3) ;; esac
+  # the drills hold the link to 3 sessions on one connection (drills.sh), and so does the real path's row for a closed link
+  sessions=(); case " $*" in *" fleet_drills"* | *"::fleet_real_path::"*) sessions=(--max-sessions 3) ;; esac
   if ! $F up --runners 2 ${sessions[@]+"${sessions[@]}"} --base-tar "$base/base.tar" --runner-rootfs /tmp/fleet-rootfs --hub-rootfs /; then
     fail "fleet-up"
   else

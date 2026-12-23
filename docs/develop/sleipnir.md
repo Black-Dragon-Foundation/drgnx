@@ -720,7 +720,8 @@ is what the preset's `unit-from-argv` regex captures from the joined argv (its n
 the first argument that is a path (`unit_of`); nothing in the core names a tool. The biggest 20 go into `result.json`
 as `peaks`, MiB, biggest first. The hub writes them to a `peaks` file in the job's folder when the runner's result
 arrives; `jobs/peaks` reads those files (no migration). The pattern travels as `Derived.unit_from_argv` →
-`JobExec.unit_from_argv`; one that does not compile is warned about and the plain rule used. A Mac job samples nothing.
+`JobExec.unit_from_argv`; one that does not compile is warned about and the plain rule used. The hub looks for the
+pattern in the stage's entry and not in its preset, so no job gets one yet and every peak uses the plain rule. A Mac job samples nothing.
 
 ### `result.json` (`linux::result`)
 
@@ -1920,7 +1921,8 @@ Free space comes from `statvfs` (`guard::df`), never from adding up sizes.
   removal of an item whose claim is live is refused. A folder that holds a part also sweeps the blobs when it goes, and a
   job folder that built an image names it (`Change::Image`, from the iidfile) before it moves, so `drop_image` (the
   `image:<id>` item first, then `podman image rm`) never leaves an image with no owner. `serve` takes an exclusive lock
-  `<root>/serve-<hub>.lock` for its life: a second serve of one hub on one runner folder is refused (`unavailable`).
+  `<root>/serve-<hub>.lock` for its life: a second serve of one hub on one runner folder waits for it ("The start of
+  `serve`").
 - **Slices.** A tree removal and an empty of the trash go in slices of `DiskPolicy.slice_bytes` (256 MiB;
   `eitri::remove_tree_slice` returns `Slice {bytes, done}` and stops after the entry that passes the budget). Between
   two slices `carry_out` runs the IO pace (`pace(look, policy)`), so a large tree does not hold the disk. The
@@ -2000,6 +2002,7 @@ does not parse.
 | Frame | Direction | Fields |
 |---|---|---|
 | `hello` / `hello-ok` | hub → runner / back | the version, the hub id; the bundle version, the runner id, the boot id, linger, the attempts in the runner's folder (`{r, state, log_offset}`, state `running`, `finished` or `lost`), what the contract finds missing (re-probed at every hello) |
+| `starting` | runner → hub | `step`, in words: where the start of its `serve` is, before the `hello-ok` ("The start of `serve`"). The hub logs the first one and names the last one when it stops waiting for the `hello-ok` |
 | `named` | hub → runner | after each `hello-ok`: the attempts the hub holds on this runner, whole references (the nonce included). A launched attempt of the runner that the list does not name is held for its grace (its time box, at least 60 s: the record's phase `Held { until }`) and then reaped (its unit stopped, its record closed as `HubDropped`); one the list names is taken back from a hold. A kept result (record `Kept`: it is no longer in `serve`'s memory) that the list does not name is closed as `HubDropped` in its folder, and the cleanup takes the folder; one the list names waits for its `done`. A list never touches an attempt that has not launched. The hub sends no `done` or `cancel` for an attempt it does not hold: it may only have lost its record. A hold is in the attempt's record (`attempt.json`, below), so a restart of `serve` keeps it with its deadline |
 | `logged` | hub → runner | `{r, upto}`: the hub's copy of the attempt's log now ends at `upto` (the runner's offsets). The ack of the log's flow control: the runner sends an attempt's log only while the bytes sent past the last ack are under 4 MiB (`outbox::CREDIT_WINDOW`), and an `attach` (at the length of the hub's own copy) sets sent and acked to that length, so a restarted hub or `serve` starts with a whole window. The outbox queues events in order and keeps only the newest `ready`, and one `ping` stamped when it is written (`outbox::Slots`) |
 | `probe` / `probe-result` | hub → runner / back | the facts (`linux::probe::Facts`; `key_facts` are the machine facts a traced stage may name, empty where none are read), what is missing, why container caps don't hold (`check_limits`), the features, the memory available now |
@@ -2038,30 +2041,58 @@ while the codec writes a frame (a thread-local flag the writer sets); anywhere e
 reach a log or a file by way of `serde_json`. The writer's and the reader's line buffers are zeroed after a key frame,
 and the value is zeroed when the frame drops.
 
+### The runner's own variables
+
+The runner itself sets some variables of an attempt. They are one typed list, `ownvar::OwnVar`, in `LaunchReq.env`:
+- `Island`: `DRGNX_PERF_ISLAND`, the CPUs of the timing island, for a timing job on a runner that has one. The
+  placeholder `{island}` has the same value; on a runner with no island the placeholder is refused by name.
+- `ViewHook`: the preset's `view-hook` variable. `ownvar::carried` refuses it, because output keys are off until after v1.
+
+`podman::argv` writes the list after the job's own variables, and a host stage gets it in its environment. The variables of
+the pack are in the job's spec, and there a name that starts with `DRGNX_` is refused. The hub cannot add a name: an
+attempt whose `start` frame has an `env` ends as `infra: setup`, and its log has the name but not the value. The fake
+platform asks `ownvar::carried` too, so a unit test finds what the real platform refuses.
+
 ### The units round trip
+
+**A listing that fails.** `serve::listing` reads how the units command ended. Its own exit code, or a list that names no
+unit, ends the attempt red: `listing failed: WHY` and the end of its error output are the tail of the attempt's step.
+Exit 125 (podman could not start the container), a signal, or a failure in an empty source folder ends it as
+`infra: setup`. The job's command does not run in these cases, and the runner sends no `units`.
 
 The three `units` frames, for a stage that keeps pass records per unit, have two phases when the stage has output keys
 (`keys = "output"`, protocol 19; the guide is `docs/guide/job-packs.md`, "Output keys"):
 
 1. **Listed.** `units-ask` carries `argv` (the units command) and `output` (an `OutputSpec`: the stage's `build` argv, the
-   preset's `executables` command, the name of the environment variable that puts the view program in front of each test
-   process, and the arguments of a test listing). The runner answers `units` with `phase: listed` and the text, as
-   before. The hub keys every unit by its tree (the tree key) and answers `units-plan`: `skip` when every unit has a
-   record, `then: build` when one has none, or the command to run.
+   preset's `executables` command, the folder `lists` that this command writes for the run step, the name of the
+   environment variable that puts the view program in front of each test process, and the arguments of a test listing).
+   The runner answers `units` with `phase: listed` and the text, as before. The hub keys every unit by its tree (the tree
+   key) and answers `units-plan`: `skip` when every unit has a record, `then: build` when one has none, or nothing with
+   the reason `why` (the stage has no key here).
 2. **Built.** On `then: build` the runner runs the `build` argv as the first phase of the attempt, runs the `executables`
    command, hashes each listed file and answers `units` again with `phase: built`, `programs` (a `ProgramDigest` each:
    unit, kind, path relative to its output folder and sha256) and `no_key` (a typed reason for each unit that has no
    key). The hub keys every unit by its programs (the output key) and answers `units-plan` with the command to run and
    `views` (the resolved `forseti::unitkey::UnitView` of each unit that runs, which the runner binds as they are), or
-   `skip`.
+   `skip`. A filtered run gets the view of every unit and no command: it runs the job's own command, which has the
+   filter, and records nothing.
+
+**An output-keyed stage builds and lists before every run.** The run step starts the programs that the `executables`
+command listed, so a run with no build phase would start the programs of an earlier job of the same folder. The runner
+removes the `lists` folder first (a removal that fails ends the job as infra, and nothing runs), then runs the build and
+the listing. This holds also when the job has no key: the plan says `why`, no plan came, or the runner makes no views. The job then runs whole, with no view, and records nothing. The reason is a line of the
+job's log, of the hub's log and of `jobs why`. A plan that does not come in time has its own line (`no plan from the hub
+in N s`). The result says with `views` that the attempt had a view table: a plan that came after the deadline gives no
+record, because the tests of that attempt had no view.
 
 The runner keeps one state for each waiting attempt (`serve::phase::Phase`, one `transition`, no I/O in it): `ParkedListed`
 (waits for the plan after the listing), `Building` (the build runs on the attempt's class), `Hashing` (the container lists
 and hashes the programs: the folders are overlay layers, so the container's merged view is the source) and `ParkedBuilt`
 (waits for the plan after the digests). The events are the plan, the build's end, the hashes, the deadline and the stop;
 each state has a reason (`reason()`), and every state ends at a pass, a red, a run or a cancel. The states are in memory:
-a restarted runner has none, and the hub's attempt ends as for any lost attempt. A runner that makes no views, and a stage
-with no output keys, never build first: a plan with `then: build` runs the job whole. A red build ends the attempt red
+a restarted runner has none, and the hub's attempt ends as for any lost attempt. A stage with no output keys has
+no build phase: a plan with `then: build` runs its job whole. The build and the listing are inside the job's time limit;
+past it the attempt ends as a timeout. A red build ends the attempt red
 (its log is the attempt's log, appended at the build's end) and sends no second `units`. A cancelled build is not killed:
 it runs to its end and its answer finds no state.
 
@@ -2174,6 +2205,28 @@ says; its stderr (the hub's ssh session) gets only warnings, through the log's o
 machine was read for it (`sampled_ms`, the runner's clock); the hub keeps it on its own clock (less the skew), and
 `runner list` shows the age of a `ready` older than 2 s. (Since protocol 11 a `state` frame has no read time: the hub's
 arrival time stands for it.)
+
+### The start of `serve` (`serve::starting`)
+
+One `serve` of a hub works on a runner folder: it holds the exclusive lock `<root>/serve-<hub>.lock` for its life, and the
+kernel ends the lock with the process. The link's reader runs from the first moment, so a start sees its link's end.
+
+- **The lock is waited for.** A new `serve` that finds the lock held waits for the first of three events: the lock (a
+  blocking `flock` on a thread of its own, `eitri::claim::hold`), the end of its own input, and a one-shot deadline of
+  30 s (`LOCK_WAIT`). At the deadline it is refused (`unavailable`: "another serve of hub H holds the runner folder").
+  The holder is the one writer of `<root>/serve-<hub>.json` (its process and `starting`, `serving` or `ending`), which
+  means something only while the lock is held: the wait's log line and the refusal name both.
+- **Two that wait.** The kernel does not say which one gets the lock. One that gets it looks at its link before anything
+  else, and lets it go when its input has ended.
+- **A start whose link ended stops** at its next step: between two folders or items of the register's restart pass, two
+  sweeps, two images. One step is not cut. What it leaves is what a crash there leaves, and the next start goes on. A
+  pass that stopped does not write the machine's boot id (`guard::restart_while`), so the next pass sees the same reboot
+  for the folders that are left.
+- **The hub hears each step** as a `starting` frame before the `hello-ok`, so a long start is no silent link. The frame
+  has the level lane of the link's writer: only the last one counts.
+- **The log** has the length of the start and its longest step; at the end of a `serve`, why it ended and how long after
+  the link's last word. A frame counts for the link from the moment its reader has it (`Serve::last_heard`), so a loop that stood
+  still does not say "no frame" with one in its queue.
 
 ### The controller in serve (`serve::control_link`)
 

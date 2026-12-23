@@ -877,17 +877,35 @@ pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
 /// goes, and a layer that no sync covered leaves its folder, docs/develop/sleipnir.md "Known durable"), free folders too.
 /// The register keeps BOOT after the pass.
 pub fn restart_on_boot(b: &saman::Blocking, reg: &mut Register, boot: &str) -> usize {
+    restart_while(b, reg, boot, &mut |_| true).unwrap_or(0)
+}
+
+/// [`restart_on_boot`], as long as STEP, which hears each item before the pass comes to it, says that it goes on. None: the
+/// pass stopped between two items. The register then keeps the boot id it had, so the next pass sees the same reboot for
+/// the items that are left; what this one did stands, and the next one finds nothing to do there.
+pub fn restart_while(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    boot: &str,
+    step: &mut dyn FnMut(&str) -> bool,
+) -> Option<usize> {
     let rebooted = !reg.boot().is_empty() && reg.boot() != boot;
-    let acted = restart_pass(b, reg, rebooted);
+    let acted = restart_pass(b, reg, rebooted, step)?;
     if reg.boot() != boot
         && let Err(e) = reg.set_boot(b, boot)
     {
         tracing::warn!(error = %e, "the disk guard: the boot id was not kept");
     }
-    acted
+    Some(acted)
 }
 
-fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usize {
+/// The pass of [`restart_while`] over the register's folders and items, then the sweeps of the runner folder.
+fn restart_pass(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    rebooted: bool,
+    step: &mut dyn FnMut(&str) -> bool,
+) -> Option<usize> {
     let mut acted = 0;
     let now = epoch_s();
     // a pool folder's record first (output-folder review 6.6): a lent folder that no `job-exec` holds crashed, a change
@@ -902,6 +920,9 @@ fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usiz
         // after a reboot a free folder takes the restart too: what it holds may not be on the disk
         if folder.phase == Phase::Free && !(rebooted && folder.lost_to_reboot()) {
             continue;
+        }
+        if !step(&format!("the disk register: {id}")) {
+            return None;
         }
         let hold_live = claim_live(b, reg, &id);
         // a layer is live while its lock is held: the record closes the others (10.3)
@@ -927,7 +948,11 @@ fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usiz
         }
     }
     for (id, state) in reg.states() {
-        let r = match on_restart(&state) {
+        let todo = on_restart(&state);
+        if !matches!(todo, RestartStep::Stay) && !step(&format!("the disk register: {id}")) {
+            return None;
+        }
+        let r = match todo {
             RestartStep::Stay => continue,
             // its files go after the start, by the guard's class ([`empty_aside`])
             RestartStep::CheckMaker if is_aside(b, reg, &id) => continue,
@@ -954,11 +979,24 @@ fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usiz
             tracing::warn!(id, error = %e, "the disk guard: an item's restart step failed");
         }
     }
+    if !step("the folders that a reboot lost") {
+        return None;
+    }
     set_lost_aside(b, reg);
     // a crash between a commit's link and its record leaves blobs that no copy holds
+    if !step("the blobs that no copy holds") {
+        return None;
+    }
     sweep_blobs(b, reg.root());
+    if !step("the temporary files") {
+        return None;
+    }
     sweep_temporaries(b, reg.root());
-    acted + super::outputs::trash_unfinished(b, reg) // a merge or a scratch that did not end: trashed whole
+    // a merge or a scratch that did not end: trashed whole
+    if !step("the scratches that did not end") {
+        return None;
+    }
+    Some(acted + super::outputs::trash_unfinished(b, reg))
 }
 
 /// What a process that was ended in a write or in a probe left in the runner folder ROOT, removed: each temporary file and
@@ -1231,8 +1269,13 @@ fn podman(b: &saman::Blocking, args: &[&str], limit: Duration) -> io::Result<cra
 
 /// At the start of `serve` (design decision 4): each podman image with the label of an artifact (`artifact::LABEL`) that
 /// no register entry names, and no job folder's iidfile (a build that ended while `serve` was down is committed by its
-/// end), is removed. Returns how many went. A failure of podman is a warning; the next start tries again.
-pub fn sweep_unowned_images(b: &saman::Blocking, reg: &Register) -> usize {
+/// end), is removed. Returns how many went. A failure of podman is a warning; the next start tries again. STEP hears each
+/// image before its removal and says whether the sweep goes on.
+pub fn sweep_unowned_images(
+    b: &saman::Blocking,
+    reg: &Register,
+    step: &mut dyn FnMut(&str) -> bool,
+) -> usize {
     let filter = format!("label={}", crate::artifact::LABEL);
     let out = match podman(
         b,
@@ -1265,6 +1308,9 @@ pub fn sweep_unowned_images(b: &saman::Blocking, reg: &Register) -> usize {
         let id = bare_id(line);
         if id.is_empty() || built.contains(id) || reg.image_owned_besides(id, "") {
             continue;
+        }
+        if !step(&format!("the image {id}, which no entry names")) {
+            break;
         }
         match remove_image(b, id) {
             Ok(()) => n += 1,

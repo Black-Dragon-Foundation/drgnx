@@ -1,7 +1,7 @@
 //! The registry's test transport: one runner whose sessions take places in a budget, and a `serve` played in the test.
 
 use super::super::link::tests::Held;
-use super::super::transport::{Channel, Reader, Writer};
+use super::super::transport::{Channel, Reader};
 use super::*;
 use mimir::BoxFuture;
 
@@ -28,6 +28,8 @@ pub(super) struct Budgeted {
     pub(super) keys: Arc<Mutex<Option<super::super::hostkey::HostKeys>>>,
     /// What the next `serve` whose input ends does before it ends too (none: it ends at once).
     pub(super) serve_end: Arc<Mutex<Option<ServeEnd>>>,
+    /// The words with which the runner refuses every open now (none: it takes them).
+    pub(super) refuse: Arc<Mutex<Option<String>>>,
 }
 
 /// A `serve` that takes its time to end: it says that its input ended, and ends once it is let go.
@@ -81,6 +83,9 @@ impl Transport for Budgeted {
 
     fn open<'a>(&'a self, r: &'a RunnerCfg) -> BoxFuture<'a, Result<Channels, LinkError>> {
         Box::pin(async move {
+            if let Some(why) = saman::lock(&self.refuse).clone() {
+                return Err(LinkError::Refused(why));
+            }
             let mut p = self.budget.clone().try_acquire_many_owned(3).map_err(|_| {
                 LinkError::Refused(format!("{}'s sessions are open already", r.name))
             })?;
@@ -132,13 +137,8 @@ impl Transport for Budgeted {
                 let (tx, rx) = tokio::io::duplex(1 << 16);
                 Channel::new(Box::new(Pipe(tx)), Box::new(Held::new(rx, p)))
             };
-            let hub_tx: Writer = if shell {
-                Box::new(hub_tx)
-            } else {
-                Box::new(Pipe(hub_tx))
-            };
             Ok(Channels {
-                control: Channel::new(hub_tx, Box::new(Held::new(hub_rx, p1))),
+                control: Channel::new(Box::new(Pipe(hub_tx)), Box::new(Held::new(hub_rx, p1))),
                 bulk_in: bulk(p2),
                 bulk_out: bulk(p),
             })

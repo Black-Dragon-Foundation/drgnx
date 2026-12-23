@@ -264,17 +264,17 @@ pub fn apply(job: &PackJob, spec: &mut JobSpec) {
 }
 
 /// The recorder's settings of a stage that names `trace = true` (recorded keys): the facts it names and the tables of
-/// its PRESET. None: the stage is not traced, or its preset has no `[trace]` table (the pack reader refuses that).
+/// its preset (TABLES). None: the stage is not traced, or its preset has no `[trace]` table (the pack reader refuses that).
 /// A timing stage is never traced.
 pub(super) fn trace_spec(
     canon: &Canon,
-    preset: Option<&vordr::preset::Preset>,
+    tables: Option<&forseti::recorded::TraceTables>,
     timing: bool,
 ) -> Option<forseti::recorded::TraceSpec> {
     if timing || !matches!(canon.get("trace"), Some(Canon::Bool(true))) {
         return None;
     }
-    let tables = preset?.trace.clone()?;
+    let tables = tables?.clone();
     let mut facts: Vec<forseti::recorded::Fact> = strs(canon, "facts")
         .iter()
         .filter_map(|w| forseti::recorded::Fact::from_word(w))

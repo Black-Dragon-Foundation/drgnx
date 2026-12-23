@@ -146,8 +146,15 @@ pub(super) struct DiskState {
 }
 
 impl DiskState {
-    /// The state at `serve`'s start in ROOT: the pins the hub sent last, read back.
-    pub fn load(b: &saman::Blocking, root: &Path, boot: &str, now: Instant) -> DiskState {
+    /// The state at `serve`'s start in ROOT: the pins the hub sent last, read back. STEP hears each step and says whether
+    /// the start goes on: after a no, what is left is the next start's.
+    pub fn load(
+        b: &saman::Blocking,
+        root: &Path,
+        boot: &str,
+        now: Instant,
+        step: &mut dyn FnMut(&str) -> bool,
+    ) -> DiskState {
         let pins: Pins =
             eitri::read_string(b, std::path::Path::new(&root.join(PINS)), eitri::SMALL_FILE)
                 .ok()
@@ -168,22 +175,27 @@ impl DiskState {
                     first_check = Duration::from_secs(p.first_check_s);
                 }
                 // a boot id other than the register's last is a reboot: the reboot rule runs in the same pass
-                let n = sg::restart_on_boot(b, &mut reg, boot);
+                let restarted = sg::restart_while(b, &mut reg, boot, step);
                 // an idle runner has no free-space timer: what the register holds for a folder that is not there (a moved
                 // or emptied runner folder) is read now, so the first pass never counts it
-                let gone = reg.forget_gone(b);
-                if !gone.is_empty() {
-                    annall::eline!(
-                        "sleipnir serve: {} register item(s) whose folders are gone dropped",
-                        gone.len()
-                    );
+                if restarted.is_some() && step("the disk register: the folders that are gone") {
+                    let gone = reg.forget_gone(b);
+                    if !gone.is_empty() {
+                        annall::eline!(
+                            "sleipnir serve: {} register item(s) whose folders are gone dropped",
+                            gone.len()
+                        );
+                    }
                 }
                 // an image of an artifact build that no entry names (a crash between its build and its owner) goes
-                let dropped = sg::sweep_unowned_images(b, &reg);
-                if dropped > 0 {
-                    annall::eline!("sleipnir serve: {dropped} image(s) no entry names removed");
+                if restarted.is_some() && step("the disk register: the images that no entry names")
+                {
+                    let dropped = sg::sweep_unowned_images(b, &reg, step);
+                    if dropped > 0 {
+                        annall::eline!("sleipnir serve: {dropped} image(s) no entry names removed");
+                    }
                 }
-                if n > 0 {
+                if let Some(n) = restarted.filter(|n| *n > 0) {
                     annall::eline!(
                         "sleipnir serve: the disk register: {n} item(s) finished after a restart"
                     );

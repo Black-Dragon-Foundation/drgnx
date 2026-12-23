@@ -52,6 +52,58 @@ fn drgnx_build_is_one_cargo_step_over_every_target() {
     assert_eq!(p.entry("nextest").unwrap().outputs_share, "compiled");
 }
 
+/// [D] pure: a stage's listing that is a pipe (`cargo metadata` into `jq`) ends with the code of the program that failed: a
+/// cargo that fails is a listing that failed, never a listing of no unit.
+#[test]
+fn a_listing_with_a_pipe_fails_when_its_first_program_does() {
+    let p = pack();
+    let mut piped = vec![];
+    for s in &p.stages {
+        let canon = p.resolve(&s.name).unwrap();
+        let Some(forseti::Canon::List(words)) = canon.get("units").and_then(|u| u.get("command"))
+        else {
+            continue;
+        };
+        let script = words
+            .iter()
+            .filter_map(|w| match w {
+                forseti::Canon::Str(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .find(|w| w.contains(" | jq "));
+        if let Some(script) = script {
+            assert!(
+                script.starts_with("set -o pipefail; "),
+                "{}: {script}",
+                s.name
+            );
+            piped.push(s.name.as_str());
+        }
+    }
+    assert_eq!(piped, ["clippy", "build", "nextest"]);
+}
+
+/// [D] pure: a stage that claims `keep-going` (a red run records the units that passed) has a program that runs every test
+/// after a failure: `nextest.sh` gives nextest `--no-fail-fast`. Only the `nextest` stage may claim it.
+#[test]
+fn the_stage_that_keeps_going_does_so() {
+    let p = pack();
+    let claims: Vec<_> = p
+        .stages
+        .iter()
+        .filter(|s| {
+            p.resolve(&s.name).unwrap().get("keep-going") == Some(&forseti::Canon::Bool(true))
+        })
+        .map(|s| s.name.as_str())
+        .collect();
+    assert!(claims.iter().all(|c| *c == "nextest"), "{claims:?}");
+    let run = format!("{:?}", p.resolve("nextest").unwrap().get("run"));
+    assert!(run.contains("test/jobs/nextest.sh"), "{run}");
+    let script = include_str!("../../test/jobs/nextest.sh");
+    assert_eq!(script.matches("cargo nextest run").count(), 1);
+    assert!(script.contains(" --no-fail-fast "));
+}
+
 /// [D] pure (unit keys, batch 7): the build step and the run step of an output-keyed `nextest` stage are two scripts. The
 /// build step only builds the test programs (no test runs, no trace tables); the run step runs nextest from the binary
 /// list and the metadata that the preset's `executables` command writes, and builds nothing; the files it reads are the
@@ -67,6 +119,12 @@ fn the_nextest_stage_has_a_build_step() {
     );
     assert!(run.contains("--binaries-metadata"), "{run}");
     assert!(run.contains("--cargo-metadata"), "{run}");
+    // nextest refuses `--workspace` with a binary list
+    assert!(
+        !run.lines()
+            .any(|l| !l.starts_with('#') && l.contains("--workspace")),
+        "{run}"
+    );
     assert!(
         !run.contains("--no-run") && !run.contains("cargo test"),
         "the run step builds nothing: {run}"
@@ -1041,10 +1099,10 @@ fn drgnx_build_and_clippy_write_the_list_of_units_they_used() {
             assert!(run.contains(want), "{name}: no {want} in {run}");
         }
     }
-    // the script is the preset's: the pack's own text names none of it
+    // the script is the preset's: the pack's own text names none of it (its `pipefail` is the listings')
     let raw = include_str!("../../.drgnx/jobs.toml");
     assert!(
-        !raw.contains("json-render-diagnostics") && !raw.contains("pipefail"),
+        !raw.contains("json-render-diagnostics") && !raw.contains("used-units"),
         "the pack carries the report script"
     );
     assert!(
@@ -1662,15 +1720,7 @@ fn every_stage_has_the_inputs_and_arguments_its_command_needs() {
     );
     assert!(!deny.contains("--disable-fetch"), "{deny}");
     // a stage keeps its preset's report unless its parser is `exit`
-    let report = |n: &str| {
-        let canon = p.resolve(n).unwrap();
-        let r = vordr::preset::resolve(&p, stage(n), canon).unwrap();
-        r.parser
-            .as_deref()
-            .is_some_and(|x| x != "exit")
-            .then(|| r.preset.results.report.clone())
-            .flatten()
-    };
+    let report = |n: &str| p.resolved(n).unwrap().report;
     assert_eq!(report("deny"), None, "the deny stage reads no report");
     assert_eq!(
         report("nextest").as_deref(),
@@ -1686,6 +1736,69 @@ fn every_stage_has_the_inputs_and_arguments_its_command_needs() {
     assert!(uses.contains(&"ghostty-vt-tarballs"), "{uses:?}");
     let canon = p.resolve("hub-grammars").unwrap();
     assert!(format!("{:?}", canon.get("caches")).contains("sccache"));
+}
+
+/// [D] pure: what the `cargo` preset adds to a stage of drgnx is the look for its programs in the image and nothing else: no
+/// word of the command, no variable, no cache and no jobs count that the pack does not write itself (cargo follows the
+/// machine's jobserver). Each program that a stage asks for is one that the recipe of its image installs.
+#[test]
+fn a_preset_adds_only_the_look_for_its_programs_to_drgnxs_stages() {
+    let p = pack();
+    assert_eq!(p.stages.len(), 30);
+    let without_preset = |c: forseti::Canon| match c {
+        forseti::Canon::Plist(mut kv) => {
+            kv.retain(|(k, _)| k != "preset");
+            forseti::Canon::Plist(kv)
+        }
+        other => other,
+    };
+    let recipe = |t: &str| {
+        t.split_whitespace()
+            .any(|w| RUST_PACKAGES.split_whitespace().any(|x| x == w))
+    };
+    for s in &p.stages {
+        let r = p.resolved(&s.name).unwrap();
+        assert_eq!(
+            without_preset(r.entry.clone()),
+            without_preset(p.merged(&s.name).unwrap()),
+            "`{}`",
+            s.name
+        );
+        assert!(
+            !r.env.iter().any(|(k, _)| k == "CARGO_BUILD_JOBS"),
+            "`{}` has a count of its own beside the jobserver",
+            s.name
+        );
+        let caches = s.caches.iter().any(|c| c == "sccache");
+        let mut want = vec!["sh"];
+        if s.preset.as_deref() == Some("cargo") {
+            want.push(if s.name.starts_with("conformance-") {
+                "bash"
+            } else {
+                "cargo"
+            });
+            if caches {
+                want.push("sccache");
+            }
+        }
+        want.sort();
+        assert_eq!(r.tools, want, "`{}`", s.name);
+        // both toolchains' images are made from the same package list and the same tools
+        assert!(
+            matches!(s.toolchain.as_deref(), Some("ci-rust" | "ci-fleet")),
+            "`{}` runs in an image that this row does not know",
+            s.name
+        );
+        for t in &r.tools {
+            let made = match t.as_str() {
+                "cargo" | "sccache" => MISE_TOOLS.contains(t.as_str()),
+                // Fedora's base image
+                "sh" | "bash" => true,
+                other => recipe(other),
+            };
+            assert!(made, "`{}`: its image has no `{t}`", s.name);
+        }
+    }
 }
 
 /// [D] (the switch proof run of 2026-12-12: `deny` copied the advisory database with `cp -a`, which keeps the artifact

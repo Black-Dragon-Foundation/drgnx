@@ -96,21 +96,35 @@ struct Finished {
 }
 
 /// Puts the views that the wrapper could not make in the attempt in DIR into RESULT, as `view_failures` (a list of
-/// `{unit, step, error}`, by unit): the hub writes no pass for those units. The wrapper's records are small files in one
-/// folder, at most one for each unit; what is not a record is left out. An attempt that had no view has no folder.
+/// `{unit, step, error}`, by unit), with the units that the wrapper never started: the hub writes no pass for those units.
+/// The wrapper's records are small files in one folder, at most one for each unit; what is not a record is left out. An
+/// attempt with a view table also says `views`: true; one without has no folder of it and says nothing.
 pub(super) fn add_view_failures(b: &saman::Blocking, dir: &Path, result: &mut serde_json::Value) {
-    use crate::viewtable::{FAILURE_BYTES, FAILURES_FOLDER, MOST_FAILURES, ViewFailure};
-    let Ok(entries) = eitri::fs::read_dir(b, dir.join(FAILURES_FOLDER)) else {
-        return;
+    use crate::viewtable::{
+        FAILURE_BYTES, FAILURES_FOLDER, MOST_FAILURES, TABLE_FOLDER, ViewFailure,
     };
-    let mut found: Vec<ViewFailure> = entries
-        .flatten()
-        .take(MOST_FAILURES)
-        .filter_map(|e| {
-            let text = eitri::read_string(b, &e.path(), FAILURE_BYTES).ok()?;
-            serde_json::from_str::<ViewFailure>(&text).ok()
-        })
-        .collect();
+    // the hub keeps a record at an output key only for a run that had its views
+    if eitri::fs::present(b, dir.join(TABLE_FOLDER))
+        && let Some(o) = result.as_object_mut()
+    {
+        o.insert("views".into(), true.into());
+    }
+    let mut found: Vec<ViewFailure> = match eitri::fs::read_dir(b, dir.join(FAILURES_FOLDER)) {
+        Ok(entries) => entries
+            .flatten()
+            .take(MOST_FAILURES)
+            .filter_map(|e| {
+                let text = eitri::read_string(b, &e.path(), FAILURE_BYTES).ok()?;
+                serde_json::from_str::<ViewFailure>(&text).ok()
+            })
+            .collect(),
+        Err(_) => vec![],
+    };
+    for f in crate::viewtable::never_seen(b, dir) {
+        if !found.iter().any(|x| x.unit == f.unit) {
+            found.push(f);
+        }
+    }
     if found.is_empty() {
         return;
     }

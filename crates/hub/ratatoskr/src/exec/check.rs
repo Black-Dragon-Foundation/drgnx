@@ -184,8 +184,9 @@ pub(crate) async fn green(
                 .map_err(villa_err)?;
             by_tree_units.extend(by_tree.into_iter().map(|u| (stage.clone(), u)));
         }
-        // a traced stage is judged by manifests under the key facts of the user's runners: with none known, say so
-        if pl.job.stage_id.recorded.is_some()
+        // a traced and an output-keyed stage are judged under the key facts of the user's runners: with none known (no
+        // runner is connected), say so
+        if (pl.job.stage_id.recorded.is_some() || pl.job.stage_id.output.is_some())
             && q.key_facts(&pl.job.stage_id.arch)
                 .await
                 .map_err(villa_err)?

@@ -770,8 +770,23 @@ fn a_real_wait_that_never_ends_holds_the_barrier_until_the_callers_deadline() {
             real(std::future::pending::<()>()).await;
         });
         advance(Duration::ZERO).await;
-        let r = stund::real::timeout(BUSY_AFTER + Duration::from_secs(2), barrier()).await;
+        let r =
+            stund::real::timeout(BUSY_AFTER + Duration::from_secs(2), settle_barrier(&[])).await;
         assert!(r.is_err(), "the barrier answered {r:?}");
+    });
+}
+
+#[test]
+#[should_panic(expected = "hung at ")]
+fn a_test_s_own_barrier_ends_and_names_the_real_wait_that_never_ends() {
+    // a unit test has no gate with a deadline of its own: its barrier ends the test and says who waits, and where
+    on_virtual(async {
+        spawn("hung", async move {
+            real(std::future::pending::<()>()).await;
+        });
+        advance(Duration::ZERO).await;
+        let left = stund::real::timeout(Duration::from_secs(5), barrier_within(ms(200))).await;
+        assert!(left.is_ok(), "the barrier did not end");
     });
 }
 

@@ -1,5 +1,5 @@
 # The Rust toolchain: one reused `target` folder, cargo's registry as a packages cache, sccache as the compiler cache.
-tools = ["cargo", "rustc", "jq"]
+tools = ["cargo"]
 # the memory peaks name a rustc by its crate and kind: `hrafn:lib`
 unit-from-argv = '--crate-name (\S+)(?:.* --crate-type (\S+))?'
 jobs-env = "CARGO_BUILD_JOBS"
@@ -67,10 +67,13 @@ kind = "compiler"
 env = { RUSTC_WRAPPER = "sccache", SCCACHE_DIR = "{cache:sccache}" }
 # sccache keeps itself at the cache's share (the runner sets it, `<MiB>M`) and trims at write time
 size-env = "SCCACHE_CACHE_SIZE"
+# the variable above makes sccache the compiler's wrapper: with none in the image every build fails
+tool = "sccache"
 
 [units]
 # the workspace members, one unit a line: NAME DIR DEP… (the deps are the members it names by path, of any kind)
-command = ["sh", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r "$0"', '''
+# cargo's own failure is the listing's: in a pipe it would be lost
+command = ["sh", "-c", 'm=$(cargo metadata --no-deps --format-version 1) && printf %s "$m" | jq -r "$0"', '''
 .workspace_root as $r | [.packages[].name] as $n | .packages[] | .name as $me
 | ([.manifest_path | sub("/Cargo.toml$"; "") | ltrimstr($r) | ltrimstr("/")] | map(if . == "" then "." else . end))
   + ([.dependencies[] | select(.path != null) | .name | select(. as $d | $n | index($d)) | select(. != $me)] | unique)
@@ -78,13 +81,10 @@ command = ["sh", "-c", 'cargo metadata --no-deps --format-version 1 | jq -r "$0"
 ''']
 reader = "lines"
 dialect = "args:--package={name}"
-name = "the suite name before ::"
 
 [results]
 parser = "junit"
 report = "target/nextest/ci/junit.xml"
-pass-exits = [4]
-unit = "suite"
 
 # The crates a stage builds with, offline (`deps = true`): `cargo vendor` writes every locked crate unpacked beside a
 # `vendor-config.toml`; a stage reads them as a `cow` CARGO_HOME, whose `config.toml` (written by `prepare`, with the
@@ -200,13 +200,16 @@ build-step = 'cargo test .*--no-run'
 # that is no test; `out`: a build script's output folder), from nextest's binary list. It keeps that list and cargo's
 # metadata in `$CARGO_TARGET_DIR/drgnx-view/` (`binaries.json`, `cargo-metadata.json`), which the stage's run step reads in
 # place of a build (`cargo nextest run --binaries-metadata ... --cargo-metadata ...`). A path is as the tool prints it: the
-# runner makes it relative to its output folder. `unit` is the package name that the `[units]` listing uses.
+# runner makes it relative to its output folder. `unit` is the package name that the `[units]` listing uses. The listing
+# must take the cargo flags of the stage's `build`, else it builds, and lists, other programs: the stage gives them as
+# `env = { UNIT_KEYS_CARGO_FLAGS = "--locked --features X" }`.
 [unit-keys]
+lists = "{out:target}/drgnx-view"
 executables = ["sh", "-c", '''
 set -eu
 d="${CARGO_TARGET_DIR:-target}/drgnx-view"
 mkdir -p "$d"
-cargo nextest list --workspace --all-targets --list-type binaries-only --message-format json > "$d/binaries.json"
+cargo nextest list --workspace ${UNIT_KEYS_CARGO_FLAGS:-} --list-type binaries-only --message-format json > "$d/binaries.json"
 cargo metadata --format-version 1 > "$d/cargo-metadata.json"
 jq -r "$0" "$d/binaries.json"
 ''', '''
@@ -217,9 +220,8 @@ def pkg: . as $id
     else ($id | split(" ")[0]) end;
 .["rust-build-meta"] as $m
 | $m["target-directory"] as $t
-| ($m["base-output-directories"][0] // "debug") as $b
 | (.["rust-binaries"] | to_entries[] | .value | "\(.["package-id"] | pkg)\ttest\t\(.["binary-path"])"),
-  ($m["non-test-binaries"] | to_entries[] | (.key | pkg) as $u | .value[] | "\($u)\tbin\t\($t)/\($b)/\(.path)"),
+  ($m["non-test-binaries"] | to_entries[] | (.key | pkg) as $u | .value[] | "\($u)\tbin\t\($t)/\(.path)"),
   ($m["build-script-out-dirs"] | to_entries[] | "\(.key | pkg)\tout\t\($t)/\(.value)")
 ''']
 # the tree files that steer every test of the stage; `.cargo/config.toml` is here because its `[env]` table sets the

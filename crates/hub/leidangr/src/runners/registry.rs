@@ -247,6 +247,8 @@ pub struct Registry {
     /// Where each runner's bundle copy stands while one runs (by name): written only by [`Registry::copy_bundle`],
     /// through [`CopyEnds`], which removes the entry however the copy ends (done, failed, or the call dropped).
     copying: Mutex<BTreeMap<String, Copying>>,
+    /// The last close of a runner's link that did not see its sessions end, until an open works ([`Registry::opened`]).
+    unclosed: Mutex<BTreeMap<String, step::Unclosed>>,
     /// Where a change of a machine's reserve goes: its `jobs.sizing` keys, the reserve's one owner. None: the registry
     /// refuses a change of it (a hub without settings).
     reserve_writer: Option<ReserveWriter>,
@@ -528,6 +530,7 @@ impl Registry {
             tree: std::sync::OnceLock::new(),
             stale: Mutex::default(),
             copying: Mutex::default(),
+            unclosed: Mutex::default(),
             reserve_writer: None,
         }
     }
@@ -644,7 +647,8 @@ impl Registry {
         let run = async {
             let write = async {
                 annall::done(tx.write_all(stdin).await, "registry");
-                annall::done(tx.shutdown().await, "registry");
+                // the drop ends the command's input: over ssh it is a pipe, whose `shutdown` closes nothing
+                drop(tx);
             };
             let read = async {
                 let mut out = Vec::new();
@@ -1443,7 +1447,7 @@ impl Registry {
             name: &rec.name,
         };
         if let Some(old) = self.cfg.queue.session(&rec.name).await.map_err(owner)? {
-            old.close().await;
+            self.close_link(&rec.name, &old).await;
         }
         let rec = match self.upgrade_bundle(rec).await {
             Ok(up) => {
@@ -1479,10 +1483,9 @@ impl Registry {
         let rec = &rec;
         let cfg = self.serve_cfg(rec).await?;
         // the record's opt-ins ride with the link in one message: no first hello is judged without them
-        self.cfg
-            .queue
-            .dial(&*self.cfg.transport, &cfg, remote_of(rec))
-            .await?;
+        let (q, t) = (&self.cfg.queue, &*self.cfg.transport);
+        let dialled = q.dial(t, &cfg, remote_of(rec)).await;
+        self.opened(&rec.name, dialled.map_err(RegError::from))?;
         // the caller's list shows the link's state, not the `unreachable` of a dial not yet answered
         self.cfg
             .queue
@@ -1622,7 +1625,7 @@ impl Registry {
         let tools = rec.os.starts_with("macos") && !(self.cfg.toolchains)().is_empty();
         if tools {
             if let Some(old) = self.cfg.queue.session(name).await.map_err(owner)? {
-                old.close().await;
+                self.close_link(name, &old).await;
             }
             let cfg = self.record_cfg(&rec);
             self.mac_toolchains(&cfg, &rec.root, &rec.bundle).await;
@@ -1665,7 +1668,7 @@ impl Registry {
         })?;
         // the sessions are free for one command only while serve isn't running on them
         if let Some(old) = self.cfg.queue.session(name).await.map_err(owner)? {
-            old.close().await;
+            self.close_link(name, &old).await;
         }
         let speed = self.bench_run(&rec, &img).await;
         let again = self.connect(&rec).await;
@@ -1807,7 +1810,7 @@ impl Registry {
             .await
             .map_err(|e| refused(e.message()))?;
         if let Some(s) = session {
-            s.close().await;
+            self.close_link(name, &s).await;
         }
         let cfg = self.base_cfg(&rec.name, &rec.host);
         let script = format!(
@@ -2268,6 +2271,7 @@ mod tests {
         /// The transport's [`Budgeted::keys`].
         keys: Arc<Mutex<Option<super::super::hostkey::HostKeys>>>,
         serve_end: Arc<Mutex<Option<super::budgeted::ServeEnd>>>,
+        refuse: Arc<Mutex<Option<String>>>,
         _pump: crate::clock::Spawned<()>,
         _dir: tempfile::TempDir,
         /// The stop tree of the registry's owners; strict, and the last field: the registry's drop asks its owners first.
@@ -2304,7 +2308,7 @@ mod tests {
             .await
             .unwrap();
         let opened = Arc::new(Mutex::new(vec![]));
-        let (q, mut links) = Queue::for_test(
+        let (q, links) = Queue::for_test(
             b2,
             QueueCfg {
                 hub_id: "h".into(),
@@ -2318,12 +2322,7 @@ mod tests {
         q.restore_owned(crate::runners::queue::Kept::default(), Default::default())
             .await
             .unwrap();
-        let fed = q.clone();
-        let pump = crate::clock::spawn("test:links", async move {
-            while let Some(ev) = links.recv().await {
-                fed.on_link(ev, NOW);
-            }
-        });
+        let pump = q.feed_links(links, NOW);
         let rec: Record = serde_json::from_value(serde_json::json!({
             "name": "r1", "host": "h", "trust": "mine", "role": "dedicated", "accept": "all", "root": "/r",
             "prefix": "drgnx-", "bundle": "b", "arch": "x86_64", "os": "fedora 45", "cores": 8, "mem_mib": 16384,
@@ -2338,7 +2337,7 @@ mod tests {
         let part = Arc::new(Mutex::new(None));
         let inputs = Arc::new(Mutex::new(vec![]));
         let keys = Arc::new(Mutex::new(None));
-        let serve_end = Arc::new(Mutex::new(None));
+        let (serve_end, refuse) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(None)));
         let reg = Registry::new(Cfg {
             transport: Arc::new(Budgeted {
                 budget: Arc::new(tokio::sync::Semaphore::new(3)),
@@ -2349,6 +2348,7 @@ mod tests {
                 inputs: inputs.clone(),
                 keys: keys.clone(),
                 serve_end: serve_end.clone(),
+                refuse: refuse.clone(),
             }),
             store: store.clone(),
             queue: q.clone(),
@@ -2378,6 +2378,7 @@ mod tests {
             inputs,
             keys,
             serve_end,
+            refuse,
             _pump: pump,
             _dir: dir,
         }
@@ -2976,6 +2977,7 @@ mod tests {
     mod bundle_files;
     mod finish_add;
     mod hostkey;
+    mod link_close;
     mod pause;
     mod probe_end;
     mod reserve_moves;

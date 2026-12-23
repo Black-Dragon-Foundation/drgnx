@@ -36,6 +36,7 @@ mod model;
 mod net_view;
 mod never_hold;
 mod old_protocol;
+mod output_keys;
 mod owner_end;
 mod owner_tests;
 mod parallel_history;
@@ -54,6 +55,7 @@ mod room_fit;
 mod sandbox_feature;
 mod says;
 use says::*;
+mod short_listing;
 mod sizing;
 mod state_hold;
 mod unread_job;
@@ -1797,11 +1799,7 @@ fn a_local_gate_run_turns_green() {
                 1,
             )
             .await;
-            assert_eq!(
-                plan["argv"],
-                json!(["run", "--package=u1", "--package=u2"]),
-                "{plan:?}"
-            );
+            assert_eq!(plan["argv"], json!(["run"]), "{plan:?}");
             assert_eq!(
                 missing(&q, forseti::Role::Gate, 105),
                 Some(vec!["u1".to_string(), "u2".to_string()]),
@@ -1918,13 +1916,9 @@ fn a_listing_is_planned_from_the_records_and_a_pass_records_its_units() {
             hello(&q, "r1", true, 100);
             ready(&q, "r1", 8000, &[], &[], 100);
             let text = "u1 u1\nu2 u2\n";
-            // no record yet: both units run, selected by name
+            // no record yet: nothing to leave out, so the run is whole and records both units
             let (r, plan) = listed_plan(b, &q, &mut heard, "x1", text, None, 1).await;
-            assert_eq!(
-                plan["argv"],
-                json!(["run", "--package=u1", "--package=u2"]),
-                "{plan}"
-            );
+            assert_eq!(plan["argv"], json!(["run"]), "{plan}");
             assert_eq!(plan["skip"], false, "{plan}");
             assert_eq!(q.core(|st| st.store.pass_count()), 0);
             passed(&q, &r, &["u1::t", "u2::t"]);
@@ -2008,11 +2002,7 @@ fn a_pass_on_another_arch_never_skips_a_unit() {
             arm.place.pack.as_mut().unwrap().stage_id.arch = "aarch64".into();
             let (_r, plan) = listed_plan_of(b, &q, &mut heard, arm, text, None, 3).await;
             assert_eq!(plan["skip"], false, "{plan}");
-            assert_eq!(
-                plan["argv"],
-                json!(["run", "--package=u1", "--package=u2"]),
-                "{plan}"
-            );
+            assert_eq!(plan["argv"], json!(["run"]), "{plan}");
         })
     })
     .unwrap();

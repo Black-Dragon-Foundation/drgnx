@@ -26,6 +26,7 @@ impl LinuxPlatform {
         m.spec.command = argv.to_vec();
         m.spec.keys = vec![];
         let mut ra = RunnerArgs::runner(&self.prefix, &self.hub_id, "job.slice");
+        ra.own = req.env.clone();
         ra.allowed = podman::allowed_for(
             meta.spec.project.as_str(),
             &self.features,

@@ -199,6 +199,57 @@ fn a_cancelled_attempt_is_kept_for_the_hub_and_closed_by_its_done() {
     .unwrap();
 }
 
+/// [D] (the hub's stop cuts its links and waits for no runner) A result that went out just before the link's end, and that no
+/// `done` answered, goes again: the next `serve` lists the attempt as finished, and its attach sends the same `finished`.
+/// The hub's `done` then closes it. The hub's half is
+/// `a_build_that_ends_while_the_hub_restarts_is_ended_once_and_a_queued_job_stays_queued`.
+#[test]
+fn a_result_that_no_done_answered_goes_again_after_the_next_hello() {
+    let finished = |out: &Out| {
+        out.take().into_iter().find_map(|f| match f {
+            Frame::Finished { r, result } => Some((r, result)),
+            _ => None,
+        })
+    };
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, up) = running_j1(b, d.path());
+        s.handle(b, Frame::Cancel { r: jr() });
+        saman::lock(&up).clear();
+        assert!(s.pump(b, true) == Next::Go);
+        let first = finished(&out).expect("the first `finished`");
+        drop(s);
+
+        let (mut s2, out2, _, _) = again(b, d.path(), up);
+        hello(b, &mut s2);
+        let listed = out2.take().into_iter().find_map(|f| match f {
+            Frame::HelloOk { attempts, .. } => attempts.into_iter().find(|a| a.r == jr()),
+            _ => None,
+        });
+        assert_eq!(
+            listed.map(|a| a.state),
+            Some(crate::proto::AttemptState::Finished)
+        );
+        s2.handle(
+            b,
+            Frame::Attach {
+                r: jr(),
+                log_offset: 0,
+            },
+        );
+        assert!(s2.pump(b, true) == Next::Go);
+        assert_eq!(finished(&out2), Some(first), "the same end, once more");
+        s2.handle(b, Frame::Done { r: jr() });
+        assert_eq!(
+            on_disk(b, d.path()),
+            Phase::Closed {
+                why: Release::Collected
+            }
+        );
+    })
+    .unwrap();
+}
+
 /// [D] (proof run ipf7, 2026-12-15T19:49:38Z: after a redial the hub logged "a listed attempt ... which the hub never gave
 /// it: ignored" for 25 old folders) The hello's inventory lists what the hub may still want: an attempt whose result the
 /// hub has not taken is listed (kept), and one the hub took (`done`, the record closed) is not: its folder waits for its

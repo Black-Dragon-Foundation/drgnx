@@ -28,6 +28,10 @@ struct Wanted {
     resolve: bool,
 }
 
+/// The key of an output-keyed stage's entry that holds the words the pack reader puts before its commands (the fetch's
+/// `prepare`). The stage's `run` has them already; the hub puts them before the commands of the build phase. No pack sets it.
+pub const PREPARE: &str = "prepare";
+
 /// The name of the fetch artifact of PRESET.
 pub(crate) fn artifact_name(preset: &str) -> String {
     // a plain word: a mount's name has no `:`
@@ -241,6 +245,7 @@ fn artifact(w: &Wanted) -> Entry {
         refresh,
         pinned: none.then(|| "none".to_string()),
         closure: vec![],
+        wrapped: 0,
         raw: Canon::Plist(raw),
         line: w.line,
     }
@@ -398,9 +403,7 @@ pub(crate) fn expand(cx: &mut Cx, stages: &mut [Entry], artifacts: &mut Vec<Entr
             if !decl.use_env.is_empty() {
                 set(kv, "env", Canon::Plist(env));
             }
-            if !decl.prepare.is_empty()
-                && let Some((_, Canon::List(run))) = kv.iter_mut().find(|(k, _)| k == "run")
-            {
+            if !decl.prepare.is_empty() {
                 let script = decl
                     .prepare
                     .iter()
@@ -413,14 +416,21 @@ pub(crate) fn expand(cx: &mut Cx, stages: &mut [Entry], artifacts: &mut Vec<Entr
                     .chain(["exec \"$@\"".to_string()])
                     .collect::<Vec<_>>()
                     .join(" && ");
-                let mut wrapped = vec![
+                let before = vec![
                     Canon::Str("sh".into()),
                     Canon::Str("-c".into()),
                     Canon::Str(script),
                     Canon::Str("sh".into()),
                 ];
-                wrapped.append(run);
-                *run = wrapped;
+                // the hub puts it before the commands of the build phase
+                if matches!(kv.iter().find(|(k, _)| k == "keys"), Some((_, Canon::Str(k))) if k == "output")
+                {
+                    set(kv, PREPARE, Canon::List(before.clone()));
+                }
+                if let Some((_, Canon::List(run))) = kv.iter_mut().find(|(k, _)| k == "run") {
+                    s.wrapped += before.len();
+                    run.splice(0..0, before);
+                }
             }
         }
     }

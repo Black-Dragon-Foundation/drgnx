@@ -98,6 +98,43 @@ fn job_end_in(c: &urdr::Connection, id: &str) -> Option<JobEnd> {
     })
 }
 
+/// The lines that `jobs check` prints and writes for stage STAGE of job JOB, on C: why its units have no pass record
+/// ([`super::recorded::warnings_in`]), that the listing of its units failed (so nobody looks for a failed test), and that
+/// no test matched FILTER, the selector that the check asked for.
+pub fn said_in(c: &urdr::Connection, job: &str, stage: &str, filter: Option<&str>) -> Vec<String> {
+    let mut lines: Vec<String> = no_evidence_in(c, job, filter)
+        .map(|why| format!("{stage}: {why}"))
+        .into_iter()
+        .collect();
+    lines.extend(super::recorded::warnings_in(c, job, stage));
+    lines
+}
+
+/// Why job JOB is red with no evidence at all, on C: its listing failed (the runner's words), or no test matched FILTER.
+fn no_evidence_in(c: &urdr::Connection, job: &str, filter: Option<&str>) -> Option<String> {
+    use forseti::Verdict as V;
+    let body: String = c
+        .query_row("select body from job where id = ?1", [job], |r| r.get(0))
+        .ok()?;
+    let row: Job = super::blobs::decode_job(c, &body, &mut Default::default()).ok()?;
+    let end = row.phase.ended()?;
+    if let Some(super::phase::Failure::Step { tail, .. }) = &end.failure
+        && tail
+            .first()
+            .is_some_and(|l| l.starts_with(forseti::classify::LISTING))
+    {
+        return Some(tail.join(": "));
+    }
+    let filter = filter?;
+    if row.spec.expect.min_ran.is_none() || !matches!(end.verdict, V::Red | V::Suspect(_)) {
+        return None;
+    }
+    let ran = c.query_row("select ran from job_tests where job = ?1", [job], |r| {
+        r.get::<_, i64>(0)
+    });
+    (ran.unwrap_or(0) == 0).then(|| format!("no test ran with the filter `{filter}`"))
+}
+
 /// The state of check H as C reads it: its end when every stage ended, else the stages still going on.
 fn state_in(c: &urdr::Connection, h: &Held) -> CheckState {
     // a refused check made no job: it ends where it opens, with its reason
@@ -443,7 +480,7 @@ impl Store {
                 .map(|s| {
                     (
                         s.job.clone(),
-                        super::recorded::warnings_in(c, &s.job, &s.stage),
+                        said_in(c, &s.job, &s.stage, s.filter.as_deref()),
                     )
                 })
                 .filter(|(_, w)| !w.is_empty())

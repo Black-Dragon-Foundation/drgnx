@@ -41,7 +41,9 @@ snapshot, whatever you edit meanwhile.
   never reported) and one log per stage into `--out` (default `.claude/tmp/check/TAG/`). A stage's log is there as soon
   as the stage ends, so a red stage's log can be read while the others still run, or after you stop the check. It
   exits 0 when every stage passed, 1 when one failed and 75 when one had no result. `--detach` starts and returns.
-  After the `rc=` lines, `summary.txt` has the phase times of the check, one row for each line, as `phase WHO NAME
+  After the `rc=` lines, `summary.txt` has what the hub says of a stage, as `STAGE: WORDS`: its listing of units failed,
+  no test ran with its filter, or its run made no pass record. A check with no stage has no result (exit 75), and the
+  summary says that nothing ran; a pipeline with no stage is refused. Then it has the phase times of the check, one row for each line, as `phase WHO NAME
   start=EPOCH secs=S.S` (`start` is the time of day in seconds since the epoch, `secs` the length). `phase check check`
   is the whole check, `phase STAGE stage` one stage, and `phase STAGE NAME` each phase of that stage's job: the hub's
   (`queued`, `held-inputs`, `held`, `starting`, `running`, `stopping`) and its runner's (`checkout`, `outputs-borrow`,
