@@ -33,13 +33,16 @@ struct World {
 
 fn make(dir: &Path) -> World {
     let home = dir.join("work/alpha");
-    saman::entry(|b| eitri::fs::create_dir_all(b, &home))
-        .unwrap()
-        .unwrap();
     let file = dir.join("work.db");
+    // the blocking part, before the runtime owns this thread
+    let (db, deny) = saman::entry(|b| {
+        eitri::fs::create_dir_all(b, &home).unwrap();
+        let deny = DenyList::load(b, &dir.join("home"), &dir.join("config"));
+        (CoordDb::spawn(b, &file), deny)
+    })
+    .unwrap();
     let rt = saman::Executor::new(1).unwrap();
     let coord = rt.block_on(async {
-        let db = CoordDb::spawn(&file);
         // the writer makes the file at its first request
         db.write(TxMeta::new("hub", Class::System, "fuzz"), |_| Ok(()))
             .await
@@ -47,10 +50,7 @@ fn make(dir: &Path) -> World {
         let graph = GraphStore {
             writer: db.graph_writer().unwrap().clone(),
             pool: ReadPool::open(&file, 2),
-            deny: Arc::new(RwLock::new(Arc::new(DenyList::load(
-                &dir.join("home"),
-                &dir.join("config"),
-            )))),
+            deny: Arc::new(RwLock::new(Arc::new(deny))),
         };
         Arc::new(Coord::new(db, Arc::new(NoHub)).with_graph(graph))
     });
