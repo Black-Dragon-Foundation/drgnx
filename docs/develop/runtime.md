@@ -2169,6 +2169,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   [vector-protocol.md](vector-protocol.md)) is a `RemoteVectors` source: `Lookup` (source 2: keys only) unless its
   entry says `trusted`, then `Embed` (source 3: its `embed` asks `/v1/lookup` for the batch first and sends only the
   misses as texts). Its identity is the first fingerprint of its `/v1/info`; its certificate is pinned on first use.
+  A server that repeats the token in its answer has it taken out of the error, the source's reason and the log.
   Entity vectors build no chain (MP-17).
   **The user's state (§11A, `search/manage.rs`).** `Project::pause` writes `index_state = paused` to the store's meta
   and wakes tier 2, which finishes the batch in flight and then holds in its gates (`Waiting(User)`) until `resume`;
