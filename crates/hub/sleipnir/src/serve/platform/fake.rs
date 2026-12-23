@@ -217,6 +217,36 @@ impl Fake {
         }
     }
 
+    /// Makes the podman arguments of REQ's container, the job's or that of the command BESIDE it, and keeps them: refused
+    /// where the machine's own platform refuses. The rows of output keys (off until after v1) make none, and a Mac has no
+    /// containers.
+    #[cfg(target_os = "linux")]
+    fn contained(
+        &self,
+        b: &saman::Blocking,
+        req: &LaunchReq,
+        beside: Option<&[String]>,
+    ) -> villa::Result<()> {
+        let output_keys = saman::lock(&self.calls).output_keys;
+        if output_keys {
+            return Ok(());
+        }
+        if let Some(words) = super::container::dry(b, req, beside)? {
+            saman::lock(&self.calls).containers.push(words);
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn contained(
+        &self,
+        _b: &saman::Blocking,
+        _req: &LaunchReq,
+        _beside: Option<&[String]>,
+    ) -> villa::Result<()> {
+        Ok(())
+    }
+
     /// A fake that meets the runner contract: what the hub's tests of the in-process runner run `serve` on, so the
     /// runner's health check passes.
     pub fn healthy(runtime: PathBuf) -> Fake {
@@ -368,10 +398,11 @@ impl Platform for Fake {
     }
     fn list_units(
         &self,
-        _b: &saman::Blocking,
-        _req: &LaunchReq,
+        b: &saman::Blocking,
+        req: &LaunchReq,
         argv: &[String],
     ) -> villa::Result<String> {
+        self.contained(b, req, Some(argv))?;
         let mut c = saman::lock(&self.calls);
         c.listed.push(argv.to_vec());
         let words = argv.join(" ");
@@ -427,6 +458,7 @@ impl Platform for Fake {
         if !saman::lock(&self.calls).output_keys {
             crate::ownvar::carried(&req.env)?;
         }
+        self.contained(b, req, None)?;
         let unit = format!("fake-{}", req.meta.r.job);
         {
             let mut c = saman::lock(&self.calls);
