@@ -519,7 +519,8 @@ preset = "cargo"
 deps = true
 lane = "timing"
 # (a job's own variable never starts with DRGNX_, so the script exports the island's name from its argument)
-run = ["sh", "-c", 'export DRGNX_PERF_ISLAND="$0"; exec "$@"', "{island}", "cargo", "xtask", "measure", "records_org_scale"]
+# the job's tree is read-only, so the report goes under target/; its numbers are in the stage's log too
+run = ["sh", "-c", 'export DRGNX_PERF_ISLAND="$0"; exec "$@"', "{island}", "cargo", "xtask", "measure", "records_org_scale", "--out", "target/records_org_scale.report.json"]
 parser = "exit"
 caches = ["sccache"]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never" }
