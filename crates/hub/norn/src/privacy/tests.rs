@@ -387,7 +387,7 @@ fn a_change_by_anything_raises_a_notice() {
     saman::entry(|b| {
         saman::block_on_current(async {
             let f = fx(b).await;
-            let deny: SharedDeny = Arc::new(std::sync::RwLock::new(f.list(b)));
+            let deny = SharedDeny::new(f.list(b));
             let mut watch = Watch::default();
             // the first tick: nothing to apply, nothing said
             assert_eq!(
@@ -405,7 +405,7 @@ fn a_change_by_anything_raises_a_notice() {
                 Some("personal-file opt-ins changed: +1 / −0")
             );
             assert_eq!(
-                deny.read().unwrap().check(b, &f.reading(b)),
+                deny.now().check(b, &f.reading(b)),
                 Verdict::OptedIn,
                 "the new list is in force"
             );
@@ -456,7 +456,7 @@ fn a_change_while_the_hub_was_down_is_applied_at_start() {
             opted_in(b, &f).await;
             // the hub is down: the file changes, nobody sees it
             f.allow(b, &[]);
-            let deny: SharedDeny = Arc::new(std::sync::RwLock::new(f.list(b)));
+            let deny = SharedDeny::new(f.list(b));
             let mut watch = Watch::default();
             let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
                 .await
@@ -545,7 +545,7 @@ fn a_tick_driven_change_deletes_nothing() {
             let (backup, export) = f.plant_copies(b);
             // anything (an agent too) edits the file: the hub excises and lists, and deletes no copy
             f.allow(b, &[]);
-            let deny: SharedDeny = Arc::new(std::sync::RwLock::new(f.list(b)));
+            let deny = SharedDeny::new(f.list(b));
             let r = tick(&mut Watch::default(), &f.writer, &deny, &f.home, &f.config)
                 .await
                 .expect("a notice");

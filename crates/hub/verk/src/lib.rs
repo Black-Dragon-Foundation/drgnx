@@ -479,9 +479,7 @@ impl Coord {
 
     /// The deny-list in force now (a snapshot: a reload replaces the list, never edits it).
     pub fn deny(&self) -> Option<Arc<DenyList>> {
-        self.graph
-            .as_ref()
-            .map(|g| g.deny.read().unwrap_or_else(|e| e.into_inner()).clone())
+        self.graph.as_ref().map(|g| g.deny.now())
     }
 
     /// The store the tools write through.

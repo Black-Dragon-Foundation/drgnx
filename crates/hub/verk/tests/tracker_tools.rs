@@ -3,11 +3,11 @@
 
 mod tools {
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
-    use std::sync::{Arc, RwLock};
 
     use mimir::{BoxFuture, ToolResult};
-    use norn::deny::DenyList;
+    use norn::deny::{DenyList, SharedDeny};
     use norn::grants::{self, Access, What, Who};
     use norn::identity::Identity;
     use norn::project::ProjectRef;
@@ -68,11 +68,11 @@ mod tools {
             let graph = GraphStore {
                 writer: db.graph_writer().unwrap().clone(),
                 pool: ReadPool::open(&file, 2),
-                deny: Arc::new(RwLock::new(Arc::new(DenyList::load(
+                deny: SharedDeny::new(DenyList::load(
                     b,
                     &dir.path().join("home"),
                     &dir.path().join("config"),
-                )))),
+                )),
             };
             let hub = Arc::new(QuietHub::default());
             let coord = Coord::new(db.clone(), hub.clone()).with_graph(graph);

@@ -10,12 +10,49 @@ use std::borrow::Cow;
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use serde_json::Value;
+use tokio::sync::watch;
 
-/// The hub's current list, replaced whole by a reload (Task 9b) and read as a snapshot (`Coord::deny`).
-pub type SharedDeny = Arc<RwLock<Arc<DenyList>>>;
+/// The hub's current list, the one that every door of the hub reads: replaced whole by a reload (Task 9b), read as a
+/// snapshot ([`SharedDeny::now`]), and a change of it is an event ([`SharedDeny::changes`]). Whoever keeps a snapshot
+/// works by an old list from the next [`SharedDeny::set`] on.
+#[derive(Clone, Debug)]
+pub struct SharedDeny(Arc<watch::Sender<Arc<DenyList>>>);
+
+impl SharedDeny {
+    pub fn new(list: impl Into<Arc<DenyList>>) -> SharedDeny {
+        SharedDeny(Arc::new(watch::Sender::new(list.into())))
+    }
+
+    /// The list of HOME and CONFIG_DIR as it is now ([`DenyList::load`]), shared from here on.
+    pub fn load(b: &saman::Blocking, home: &Path, config_dir: &Path) -> SharedDeny {
+        SharedDeny::new(DenyList::load(b, home, config_dir))
+    }
+
+    /// The list in force. Two reads give the same `Arc` when no list came between them.
+    pub fn now(&self) -> Arc<DenyList> {
+        self.0.borrow().clone()
+    }
+
+    /// LIST is in force from now on, and every follower hears of it; a list that says the same as the one in force
+    /// changes nothing.
+    pub fn set(&self, list: Arc<DenyList>) {
+        self.0.send_if_modified(|now| {
+            let other = !now.same(&list);
+            if other {
+                *now = list;
+            }
+            other
+        });
+    }
+
+    /// Changes each time another list comes in force.
+    pub fn changes(&self) -> watch::Receiver<Arc<DenyList>> {
+        self.0.subscribe()
+    }
+}
 
 /// Call 19's hard tier besides `HOME/org/notes.org`: under `HOME/org/` at any depth, a file whose name (case folded)
 /// starts with one of these, or a file under a directory so named. Data: an answer to question 5 changes only this.
@@ -119,6 +156,22 @@ pub enum EntryKind {
 pub struct UserEntry {
     pub kind: EntryKind,
     pub path: PathBuf,
+}
+
+impl UserEntry {
+    /// The folder or file outside which the entry denies nothing: a glob's folder, else its path.
+    fn zone(&self) -> &Path {
+        match self.kind {
+            EntryKind::File | EntryKind::Folder => &self.path,
+            EntryKind::Glob => self.path.parent().unwrap_or(&self.path),
+        }
+    }
+}
+
+/// Whether one of A and B holds the other (or they are the same).
+fn overlap(a: &Path, b: &Path) -> bool {
+    let (a, b) = (fold(a), fold(b));
+    a.starts_with(&*b) || b.starts_with(&*a)
 }
 
 /// The deny-list as loaded; no setter.
@@ -281,6 +334,45 @@ impl DenyList {
         } else {
             RootVerdict::Contains { denied }
         }
+    }
+
+    /// Whether OTHER gives every path the verdict that this list gives, and has the same warnings.
+    fn same(&self, other: &DenyList) -> bool {
+        self.org == other.org
+            && self.opt_ins == other.opt_ins
+            && self.user == other.user
+            && self.sessions == other.sessions
+            && self.warnings == other.warnings
+    }
+
+    /// Why PATH is denied; none when it is not (allowed, the board, or opted in).
+    pub fn refusal(&self, b: &saman::Blocking, path: &Path) -> Option<String> {
+        match self.check(b, path) {
+            Verdict::Denied { why, .. } => Some(why),
+            Verdict::Allowed | Verdict::Board | Verdict::OptedIn => None,
+        }
+    }
+
+    /// Whether this list may deny a path under ROOT, canonical: false only when none can be. Links are not followed: for a
+    /// reader that never reads through one.
+    pub fn reaches(&self, root: &Path) -> bool {
+        overlap(&self.org, root)
+            || self.sessions.iter().any(|s| overlap(s, root))
+            || self.user.iter().any(|e| overlap(e.zone(), root))
+    }
+
+    /// Whether OLD and this list may differ about being [`Verdict::Allowed`] for a path under ROOT, canonical. The opt-ins
+    /// do not count: a file that needs one is not `Allowed` with it either.
+    pub fn moved_under(&self, old: &DenyList, root: &Path) -> bool {
+        let only_in = |a: &DenyList, b: &DenyList| {
+            a.user
+                .iter()
+                .any(|e| !b.user.contains(e) && overlap(e.zone(), root))
+        };
+        only_in(self, old)
+            || only_in(old, self)
+            || (self.org != old.org && (overlap(&self.org, root) || overlap(&old.org, root)))
+            || self.sessions != old.sessions
     }
 
     /// The opt-ins kept, canonical (a kept hard-tier entry opens nothing; its warning says so).
@@ -1305,6 +1397,60 @@ mod tests {
         ] {
             assert_eq!(wildcard(pattern, name), want, "{pattern} {name}");
         }
+    }
+
+    /// Whether a list can deny something under a root, and whether two lists can differ there: by the user's entries, a
+    /// glob by its folder; an opt-in moves nothing, and an entry elsewhere does not touch the root.
+    #[test]
+    fn a_list_says_which_roots_it_and_a_change_of_it_touch() {
+        saman::entry(|b| {
+            let h = Home::new(b);
+            for rel in ["org/reading.org", "a/den/x.md", "b/y.md"] {
+                h.file(b, rel);
+            }
+            let (a, other) = (h.path("$HOME/a"), h.path("$HOME/b"));
+            let none = h.load(b);
+            assert!(!none.reaches(&a) && none.reaches(&h.path("$HOME")));
+            for entry in [
+                json!([{"kind": "file", "path": "~/a/den/x.md"}]),
+                json!([{"kind": "folder", "path": "~/a/den"}]),
+                json!([{"kind": "folder", "path": "~/a"}]),
+                json!([{"kind": "glob", "path": "~/a/den/x*"}]),
+            ] {
+                h.deny(b, entry.clone());
+                let list = h.load(b);
+                assert!(list.reaches(&a), "{entry}");
+                assert!(!list.reaches(&other), "{entry}");
+                assert!(list.moved_under(&none, &a), "added: {entry}");
+                assert!(none.moved_under(&list, &a), "taken away: {entry}");
+                assert!(!list.moved_under(&none, &other), "{entry}");
+                assert!(!list.moved_under(&h.load(b), &a), "the same: {entry}");
+            }
+            h.deny(b, json!([]));
+            h.allow(b, &["$HOME/org/reading.org"]);
+            assert!(!h.load(b).moved_under(&none, &h.path("$HOME")));
+        })
+        .unwrap();
+    }
+
+    /// The hub's list tells its followers of a list that says something else, and not of the same list read again.
+    #[test]
+    fn a_follower_hears_of_another_list_and_not_of_the_same_one() {
+        saman::entry(|b| {
+            let h = Home::new(b);
+            h.file(b, "a/x.md");
+            let shared = SharedDeny::new(h.load(b));
+            let (first, changes) = (shared.now(), shared.changes());
+            shared.set(Arc::new(h.load(b)));
+            assert!(!changes.has_changed().unwrap());
+            assert!(Arc::ptr_eq(&first, &shared.now()));
+
+            h.deny(b, json!([{"kind": "file", "path": "~/a/x.md"}]));
+            shared.set(Arc::new(h.load(b)));
+            assert!(changes.has_changed().unwrap());
+            assert!(shared.now().refusal(b, &h.path("$HOME/a/x.md")).is_some());
+        })
+        .unwrap();
     }
 
     /// `load` is the only constructor and nothing changes a list: no public field, no `&mut self` method, no other

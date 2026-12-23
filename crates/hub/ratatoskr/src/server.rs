@@ -1501,7 +1501,7 @@ async fn open_store(
     let list = crate::clock::blocking(move |b| norn::deny::DenyList::load(b, &at_home, &config))
         .await
         .map_err(|e| e.to_string())?;
-    let deny: norn::deny::SharedDeny = Arc::new(std::sync::RwLock::new(Arc::new(list)));
+    let deny = norn::deny::SharedDeny::new(list);
     let graph = verk::GraphStore {
         writer: handle.clone(),
         pool: urdr::graph::ReadPool::on(Arc::clone(lane)),
@@ -1699,13 +1699,7 @@ fn embed_idle(front: &Arc<Front>, shots: &crate::clock::Shots) {
     shared
         .retry
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    let (front, deny) = (
-        front.clone(),
-        g.deny
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone(),
-    );
+    let (front, deny) = (front.clone(), g.deny.now());
     shots.spawn("server:embed", async move {
         let entries = embed_entries(&front).await;
         let mut held = held;

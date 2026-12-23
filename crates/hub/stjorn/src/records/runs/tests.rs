@@ -3,13 +3,13 @@
 use super::*;
 use crate::records::process_gates;
 use mimir::{BoxFuture, ToolResult};
-use norn::deny::DenyList;
+use norn::deny::{DenyList, SharedDeny};
 use norn::identity::Identity;
 use norn::project::ProjectRef;
 use runstav::methods::runners::{CheckRole, TestRow, TestVerdict, Verdict};
 use serde_json::json;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::schema::SENTINEL;
 use urdr::graph::{Class, ReadPool, TxMeta};
@@ -45,11 +45,11 @@ impl W {
         let graph = GraphStore {
             writer: db.graph_writer().unwrap().clone(),
             pool: ReadPool::open(&file, 2),
-            deny: Arc::new(RwLock::new(Arc::new(DenyList::load(
+            deny: SharedDeny::new(DenyList::load(
                 b2,
                 &dir.path().join("home"),
                 &dir.path().join("config"),
-            )))),
+            )),
         };
         let coord = Arc::new(Coord::new(db.clone(), Arc::new(QuietHub)).with_graph(graph));
         W { dir, db, coord }

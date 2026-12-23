@@ -523,7 +523,7 @@ pub async fn tick(
             .await
             .ok()?,
     );
-    *deny.write().unwrap_or_else(|e| e.into_inner()) = Arc::clone(&list);
+    deny.set(Arc::clone(&list));
     match apply(writer, list).await {
         Ok(r) => {
             (watch.seen, watch.deny_seen) = now;
