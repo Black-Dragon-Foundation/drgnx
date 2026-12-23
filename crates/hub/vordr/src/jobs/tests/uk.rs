@@ -38,7 +38,7 @@ fn output_keys_are_off() {
 fn keep_going_is_true_or_false() {
     let of = |v: &str| super::super::load(&pack(&format!("keep-going = {v}"), ""), "jobs.toml");
     assert!(of("true").is_ok() && of("false").is_ok());
-    let e = of("\"yes\"").unwrap_err();
+    let e = of("\"yes\"").err().unwrap_or_default();
     assert!(
         e.iter()
             .any(|e| e.msg == "`keep-going` in `s` is `true` or `false`"),

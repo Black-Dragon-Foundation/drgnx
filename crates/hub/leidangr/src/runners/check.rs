@@ -1892,10 +1892,10 @@ run = ["true"]
             for p in f.pack.pipelines.iter_mut().filter(|p| p.name == "quick") {
                 p.stages.clear();
             }
-            let e = expand(&f.pack, &words(&["lint", "quick"])).map_err(|e| e.to_string());
+            let e = expand(&f.pack, &words(&["lint", "quick"])).err();
             assert_eq!(
-                e.unwrap_err(),
-                "the pipeline `quick` has no stage: nothing would run"
+                e.map(|e| e.to_string()).as_deref(),
+                Some("the pipeline `quick` has no stage: nothing would run")
             );
         })
         .unwrap();
