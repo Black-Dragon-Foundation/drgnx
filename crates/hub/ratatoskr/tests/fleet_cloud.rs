@@ -15,10 +15,13 @@
 //! the row waits on the announcement. The credentials are fake ones built in pieces; nothing leaves the fleet's
 //! network.
 //!
-//! The drills (`mod cloud`) also install the shared `sleipnir` (a `test-hooks` build, from the share the mock mounts
+//! The drills (`mod cloud`) also install the shared runner bundle (a `test-hooks` build, from the share the mock mounts
 //! into its machines) and run the machine's watchdog with a clock file, so its limits come due when a row writes the
 //! time, and a power-off command that tells the mock the machine powered itself off (it ends, as it was started to).
 #![cfg(target_os = "linux")]
+
+#[path = "support/fleet_root.rs"]
+mod fleet_root;
 
 use ratatoskr::runners::cloud::aws::{Aws, AwsCfg};
 use ratatoskr::runners::cloud::ca::{Agent, Ca, UserKey, pin};

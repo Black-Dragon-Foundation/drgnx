@@ -10,7 +10,8 @@
 //!
 //! ```text
 //! cargo test -p ratatoskr --features fleet,test-hooks --test fleet_drills --no-run
-//! cargo build -p sleipnir --features test-hooks --bin sleipnir --bin drgnx-key   # fleet.sh test shares these
+//! cargo build -p sleipnir --features test-hooks --bins                        # fleet.sh test shares these
+//!                                                                  # (the programs of tests/support/fleet_root.rs)
 //! cargo build -p ferja --target x86_64-unknown-linux-musl                     # the job's relay sidecar, copied to
 //!                                                                  # target/debug/drgnx-px-x86_64-linux-musl
 //! fleet.sh up --runners 2 --max-sessions 3
@@ -23,6 +24,9 @@
 //! `infra` verdict from the link, the attempt reattached by its nonce with the job's own verdict, the hub's log equal
 //! to the runner's byte for byte, and at most 3 sessions on any one connection to the runner.
 #![cfg(target_os = "linux")]
+
+#[path = "support/fleet_root.rs"]
+mod fleet_root;
 
 use forseti::{
     Expect, JobSpec, JobTrust, Kind, Lane, Priority, Range, RunnerTrust, WaitReason, Weight,

@@ -7,6 +7,7 @@
 #   fleet.sh exec I -- CMD...        as `runner` in runner I (1-based)
 #   fleet.sh check I                 runner I's podman has the controllers the caps need (`up` checks every runner)
 #   fleet.sh test FILTER             the test binary $DRGNX_FLEET_TEST_BIN in the harness, with --ignored FILTER
+#                                    (DRGNX_FLEET_ROW_LIMIT: its time limit in seconds; its end is exit 124)
 #   fleet.sh host BIN [FILTER...]    a runner-host test binary in every runner, with --ignored
 #   fleet.sh down                    removes this run's containers, network and state
 #   fleet.sh status                  prints this run's containers
@@ -123,7 +124,10 @@ up() {
     if [ "$storage" = 1 ]; then
       # `runner` (1000 there and in the job's namespace, where this script is root) owns its storage folder
       mkdir -p "$STATE/r$i-storage"; chown 1000:1000 "$STATE/r$i-storage"
-      vols=(-v "$STATE/r$i-storage:/fleet/storage" -v "$STATE/storage-native.conf:/fleet/storage.conf:ro")
+      # `podman build` puts an overlay over its context in /var/tmp, with the same limit: that folder is a volume too
+      mkdir -p "$STATE/r$i-var-tmp"; chmod 1777 "$STATE/r$i-var-tmp"
+      vols=(-v "$STATE/r$i-storage:/fleet/storage" -v "$STATE/storage-native.conf:/fleet/storage.conf:ro"
+        -v "$STATE/r$i-var-tmp:/var/tmp")
     fi
     # the sysctl of the runner's own network namespace: sshd binds port 22 with no NET_BIND_SERVICE, which a job does not have
     run_ip=(); [ -z "$rootfs" ] || run_ip=(--ip "$OFFLINE_NET.$((10 + i))")
@@ -269,7 +273,10 @@ case "${1:-}" in
           [ ! -x "$(dirname "$bin")/../$b" ] || cp "$(dirname "$bin")/../$b" "$STATE/share/$b"
         done
         cenv=(); [ ! -f "$STATE/cloud.env" ] || cenv=(-e "$(cat "$STATE/cloud.env")")
-        podman exec -e HOME="$STATE/home" -e DRGNX_FLEET_SHARE="$STATE/share" ${cenv[@]+"${cenv[@]}"} "$(name hub)" "$bin" --ignored "$@" ;;
+        # the limit is in the container: the end of `podman exec` here does not end the test there. 124: the time was up
+        limit=(); [ -z "${DRGNX_FLEET_ROW_LIMIT:-}" ] || limit=(timeout -k 10 "$DRGNX_FLEET_ROW_LIMIT")
+        podman exec -e HOME="$STATE/home" -e DRGNX_FLEET_SHARE="$STATE/share" ${cenv[@]+"${cenv[@]}"} "$(name hub)" \
+          ${limit[@]+"${limit[@]}"} "$bin" --ignored "$@" ;;
   put) shift; for f in "$@"; do cp "$f" "$STATE/share/"; done ;;   # files appear in every runner at /fleet/share
   check-linger)   # log in over ssh, start a unit, log out, log in again: the unit is still active
         h=$(name hub)

@@ -5,12 +5,12 @@
 //!
 //! ```text
 //! cargo test -p ratatoskr --features fleet --test fleet --no-run
-//! cargo build -p sleipnir --features test-hooks        # the bundle each row installs (fleet.sh test shares it)
+//! # the bundle each row installs, in the fleet's share (`fleet.sh put`): the programs of tests/support/fleet_root.rs
 //! fleet.sh up --runners 1
 //! DRGNX_FLEET_TEST_BIN=<the test binary> fleet.sh test --test-threads=1 fleet_sync::
 //! ```
 //!
-//! Each row installs the shared `sleipnir` (a `test-hooks` build, which alone fetches from a plain `http://` origin)
+//! Each row installs the shared bundle (a `test-hooks` build, which alone fetches from a plain `http://` origin)
 //! into a runner root of its own and writes the quiet machine's figures there. The origin is git's own `http-backend`
 //! served by the row from the harness. Every row is [C]: a real `serve` announces its state in frames, the queue's
 //! rows say where each job is and why, and the row waits on that.

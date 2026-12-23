@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! cargo test -p ratatoskr --features fleet --test fleet --no-run
-//! cargo build -p sleipnir --features test-hooks --bin sleipnir --bin drgnx-key   # fleet.sh test shares both
+//! # the bundle each row installs, in the fleet's share (`fleet.sh put`): the programs of tests/support/fleet_root.rs
 //! fleet.sh up --runners 1
 //! DRGNX_FLEET_TEST_BIN=<the test binary> fleet.sh test --test-threads=1 fleet_keys::
 //! ```

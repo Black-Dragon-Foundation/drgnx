@@ -3,12 +3,12 @@
 //!
 //! ```text
 //! cargo test -p ratatoskr --features fleet --test fleet --no-run
-//! cargo build -p sleipnir --features test-hooks        # the bundle each row installs (fleet.sh test shares it)
+//! # the bundle each row installs, in the fleet's share (`fleet.sh put`): the programs of tests/support/fleet_root.rs
 //! fleet.sh up --runners 1
 //! DRGNX_FLEET_TEST_BIN=<the test binary> fleet.sh test --test-threads=1 fleet_runners::
 //! ```
 //!
-//! Each row installs the shared `sleipnir` (a `test-hooks` build) into a runner root of its own and writes the quiet
+//! Each row installs the shared bundle (a `test-hooks` build) into a runner root of its own and writes the quiet
 //! machine's figures there (`test-machine.json`), so admission reads the fake runner, not the desktop's load and
 //! disk. Every row is [C]: a real `serve`, and the jobs it starts, announce their state in frames or files, and the
 //! row waits on that state; a job that must stay running parks on a FIFO in its container until the row writes to it.
