@@ -524,7 +524,7 @@ mod openssh_impl {
 
         /// The `openssh` crate's error as a link error: a failed connect is classified from ssh's output; a broken mux
         /// connection is a lost link.
-        pub(super) fn from_ssh(&self, e: openssh::Error) -> LinkError {
+        pub(super) fn ssh_error(&self, e: openssh::Error) -> LinkError {
             let kind = match &e {
                 openssh::Error::Connect(io) => {
                     let text = io.to_string();
@@ -679,7 +679,7 @@ mod openssh_impl {
                     (l, handle)
                 })
                 .await?;
-            handle.check().await.map_err(|e| link.said.from_ssh(e))
+            handle.check().await.map_err(|e| link.said.ssh_error(e))
         }
 
         fn link(&self, name: &str) -> Option<Arc<Slot>> {
@@ -894,7 +894,7 @@ mod openssh_impl {
         };
         let raced = async {
             tokio::select! {
-                r = connect => r.map_err(|e| said.from_ssh(e)),
+                r = connect => r.map_err(|e| said.ssh_error(e)),
                 e = login => Err(e),
             }
         };
@@ -921,7 +921,7 @@ mod openssh_impl {
         let out = clock::timeout(ROUND_TRIP_DEADLINE, cmd.output())
             .await
             .map_err(|_| said.lost("Deadline", "`true` had no answer in time"))?
-            .map_err(|e| said.from_ssh(e))?;
+            .map_err(|e| said.ssh_error(e))?;
         if out.status.success() {
             return Ok(start.elapsed());
         }
@@ -948,7 +948,7 @@ mod openssh_impl {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = cmd.spawn().await.map_err(|e| said.from_ssh(e))?;
+        let mut child = cmd.spawn().await.map_err(|e| said.ssh_error(e))?;
         let lost = || LinkError::Refused("a session came without its pipes".into());
         let tx = child.stdin().take().ok_or_else(lost)?;
         let rx = child.stdout().take().ok_or_else(lost)?;
@@ -1664,16 +1664,16 @@ mod tests {
         let io = |s: &str| std::io::Error::other(s.to_string());
         let said = super::openssh_impl::Said::new("r1");
         assert_eq!(said.words(), None);
-        let e = said.from_ssh(openssh::Error::Connect(io(
+        let e = said.ssh_error(openssh::Error::Connect(io(
             "Permission denied (publickey).",
         )));
         assert!(matches!(e, LinkError::Refused(_)), "{e:?}");
         assert_eq!(said.words(), None);
-        let e = said.from_ssh(openssh::Error::ChildIo(io("the pipe has gone")));
+        let e = said.ssh_error(openssh::Error::ChildIo(io("the pipe has gone")));
         assert_eq!(e, LinkError::Lost);
         let words = said.words().unwrap();
         assert!(words.ends_with(": the pipe has gone"), "{words}");
-        let e = said.from_ssh(openssh::Error::Connect(io(
+        let e = said.ssh_error(openssh::Error::Connect(io(
             "Load key \"/keys/id\": invalid format\r\nConnection closed by 10.0.0.7 port 22\r\n",
         )));
         assert_eq!(e, LinkError::Lost);
