@@ -37,6 +37,11 @@ const FILES: &[(&str, &str)] = &[
         "src/den_open.rs",
         "/// Stays.\npub fn heron_stay() -> u32 {\n    1\n}\n\npub fn heron_twice() -> u32 {\n    heron_stay() * quokka_dig() * wombat_rest()\n}\n",
     ),
+    // a use outside `den/`, so the file before it stays in the map when that folder is denied
+    (
+        "src/stay_long.rs",
+        "pub fn heron_long() -> u32 {\n    heron_stay() * 3\n}\n",
+    ),
 ];
 
 /// A project at `<home>/proj` of FILES, and a linked worktree of it with a file of its own under `den/` and one that uses

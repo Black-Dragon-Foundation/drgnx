@@ -652,6 +652,7 @@ mod tests {
             }
             // everything reaches an end: with every hold lifted tier 2 may run, with no clock
             f.user = on();
+            f.deny_bypassed = false;
             f.typing_until = None;
             f.host = Host::default();
             f.readings = Vec::new();

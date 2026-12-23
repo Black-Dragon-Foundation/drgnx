@@ -789,7 +789,9 @@ fn a_notice_for_the_user_is_in_the_text_of_every_tool_that_shows_files() {
         );
     }
     let q: w::QueryAnswer = serde_json::from_value(json!({
-        "hits": [], "lag": {}, "lag_line": "", "view": view(), "epoch": 0, "complete": true, "exact": [], "moved": [],
+        "hits": [],
+        "lag": {"chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0, "built_from": ""},
+        "lag_line": "", "view": view(), "epoch": 0, "complete": true, "exact": [], "moved": [],
         "notices": [{"kind": "deny-list", "detail": "the list has a problem"}],
     }))
     .unwrap();
