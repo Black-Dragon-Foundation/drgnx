@@ -6,7 +6,6 @@ use super::super::hostkey::HostKeys;
 use super::super::transport::{Channel, Channels, LinkError, Reader, Writer};
 use super::{RegError, Registry, failed};
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
 
 /// The longest name of a step in a message, in characters.
 const STEP_CHARS: usize = 60;
@@ -56,14 +55,13 @@ pub(super) async fn ended(
     let [a, b] = bulk;
     // what keeps the bulk sessions open stays here until they have ended
     let ((a_tx, a_rx, _a_err, _a), (b_tx, b_rx, _b_err, _b)) = (a.split(), b.split());
+    let (tx, rx) = control;
     let end = async {
-        let mut sessions = [control, (a_tx, a_rx), (b_tx, b_rx)];
-        for (tx, _) in &mut sessions {
-            annall::done(tx.shutdown().await, "a probe's input");
-        }
-        for (_, rx) in &mut sessions {
+        // the drop, not `shutdown`: the input over ssh is a pipe, whose `shutdown` closes nothing
+        drop((tx, a_tx, b_tx));
+        for mut rx in [rx, a_rx, b_rx] {
             // what `serve` still says after its answer is for a link, and this is none
-            let said = tokio::io::copy(rx, &mut tokio::io::sink()).await;
+            let said = tokio::io::copy(&mut rx, &mut tokio::io::sink()).await;
             annall::done(said, "a probe's end");
         }
     };
