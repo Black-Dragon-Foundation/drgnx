@@ -2133,6 +2133,25 @@ mod tests {
         .unwrap();
     }
 
+    /// [D] pure: each reduced part has its line in the text, as the guide says of `ratatoskr status`; none has none
+    #[test]
+    fn the_summary_says_each_reduced_part_with_why() {
+        let base = json!({"pid": 5, "socket": "/s", "runtime": {"commit": "c1"}, "job_agents": ""});
+        let mut v = base.clone();
+        v["degraded"] = json!([
+            {"part": "runners", "kind": "store-missing", "why": "jobs.db was missing"},
+            {"part": "runners/local", "kind": "jobs-off", "why": "paused by user"},
+        ]);
+        let s = summary(&v);
+        for line in [
+            "runners: jobs.db was missing",
+            "runners/local: paused by user",
+        ] {
+            assert!(s.lines().any(|l| l == line), "{line}: {s}");
+        }
+        assert!(!summary(&base).contains("runners"), "{}", summary(&base));
+    }
+
     #[test]
     fn the_summary_names_pid_commit_and_job_agents() {
         // an older hub's `backend` is not shown: no hub runs one any more
