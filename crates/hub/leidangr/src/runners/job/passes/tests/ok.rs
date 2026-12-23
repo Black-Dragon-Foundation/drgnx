@@ -145,6 +145,16 @@ fn why_names_the_part_that_differs_and_the_reason_for_no_key() {
             lines[1].contains("view shows of the tree differs"),
             "{lines:?}"
         );
+        // a run that records nothing says so once, for the run
+        let off = Listed {
+            off: Some(Unkeyed::Filtered),
+            ..Listed::default()
+        };
+        s.put_plan("xj1", &off).unwrap();
+        assert_eq!(
+            s.output_why("xj1"),
+            ["no pass record for this run: a filtered run records nothing"]
+        );
     })
     .unwrap();
 }

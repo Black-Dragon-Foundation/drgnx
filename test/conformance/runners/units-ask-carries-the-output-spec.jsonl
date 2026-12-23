@@ -34,4 +34,4 @@
 {"do": "send", "conn": "r1", "json": {"t": "admit", "r": {"job": "$job", "attempt": "$attempt", "nonce": "$nonce"}, "grant": {"cores": 1, "mem_cap_mib": 1024, "reserve_mib": 512}}}
 {"do": "expect", "conn": "r1", "json": {"t": "sync-have", "r": {"job": "$job"}}, "within_ms": 30000}
 {"do": "send", "conn": "r1", "json": {"t": "sync-need", "r": {"job": "$job", "attempt": "$attempt", "nonce": "$nonce"}, "blobs": [], "commit": false, "refs": []}}
-{"do": "expect", "conn": "r1", "json": {"t": "units-ask", "r": {"job": "$job"}, "argv": ["true"], "output": {"build": ["true"]}}, "within_ms": 30000}
+{"do": "expect", "conn": "r1", "json": {"t": "units-ask", "r": {"job": "$job"}, "argv": ["true"], "output": {"build": ["true"], "lists": "{out:target}/drgnx-view"}}, "within_ms": 30000}
