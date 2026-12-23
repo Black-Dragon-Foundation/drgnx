@@ -650,7 +650,10 @@ fn a_kept_warm_engine_is_started_before_its_first_request() {
             let e = LocalEngine::new(spec);
             assert_eq!(e.pid(), None, "nothing runs before the warm-up");
             e.warm();
-            skuld::wait_until("the warmed engine is up", 30, || e.pid());
+            // its pid is there before it is up
+            skuld::wait_until("the warmed engine is up", 30, || {
+                (e.warmth() == "kept warm").then_some(())
+            });
             assert_eq!(r.starts(b).len(), 1);
             e.embed_docs(&texts(&["a"])).await.unwrap();
             assert_eq!(r.starts(b).len(), 1, "the first request adds no start");
@@ -740,7 +743,10 @@ fn the_pools_label_follows_the_engines_own_state() {
             eitri::fs::write_async(r.dir.path().join("go"), "")
                 .await
                 .unwrap();
-            skuld::wait_until("the engine is up", 30, || e.pid());
+            // its pid is there before it is up
+            skuld::wait_until("the engine is up", 30, || {
+                (e.warmth() == "kept warm").then_some(())
+            });
             assert_eq!(pool.identity().label, "the engine (m on gpu, kept warm)");
             e.close().await;
         })
