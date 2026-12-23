@@ -57,7 +57,7 @@ pub fn run_on<R: Read + Send + 'static, W: Write + Send + 'static>(
 }
 
 /// The link's reader: each frame of INPUT to TX, in its order, and then its end. ARRIVED takes the moment of each one.
-pub(super) fn read_link<R: Read>(input: R, tx: &mpsc::Sender<Event>, _arrived: &Arrived) {
+pub(super) fn read_link<R: Read>(input: R, tx: &mpsc::Sender<Event>, arrived: &Arrived) {
     let mut r = FrameReader::new(BufReader::new(input));
     loop {
         let ev = match r.read() {
@@ -65,6 +65,8 @@ pub(super) fn read_link<R: Read>(input: R, tx: &mpsc::Sender<Event>, _arrived: &
             Ok(None) => Event::End,
             Err(e) => Event::Broken(e.to_string()),
         };
+        // before it is queued: the loop never finds an event whose moment it cannot see
+        *saman::lock(arrived) = Instant::now();
         let last = !matches!(ev, Event::Frame(_));
         if tx.send(ev).is_err() || last {
             break;
@@ -162,7 +164,7 @@ fn run_with<R: Read + Send + 'static>(
     // the loop answers the hub: no call that waits runs on it (prevention B; the waits go to the call classes)
     let plane = saman::plane::enter("serve-loop");
     // the loop's every exit is a return of the closure: the serve then ends, and the jobs it paused go on
-    let rc = (|| loop {
+    let (rc, why) = (|| loop {
         beat.idle();
         // what came during the start goes first, in its order; then the loop wakes on an event, or at the nearest deadline
         // no event can replace ([`Serve::next_wait`])
@@ -181,12 +183,12 @@ fn run_with<R: Read + Send + 'static>(
                 s.last_frame = Instant::now();
                 s.heard(&f);
                 if s.handle(b2, f) == Next::Stop {
-                    return 0;
+                    return (0, "the hub said bye, or did not read an answer");
                 }
             }
             Ok(Event::Done(id, done)) => {
                 if s.call_done(b2, id, done) == Next::Stop {
-                    return 0;
+                    return (0, "the hub did not read a call's answer");
                 }
             }
             Ok(Event::Telemetry(f)) => {
@@ -195,7 +197,7 @@ fn run_with<R: Read + Send + 'static>(
                     s.item_waits.remove(item);
                 }
                 if s.send(&f) == Next::Stop {
-                    return 0;
+                    return (0, "the hub did not read a frame");
                 }
             }
             // the OS says attempts' folders changed: the next pump pass reads exactly them
@@ -214,16 +216,18 @@ fn run_with<R: Read + Send + 'static>(
             // only a start waits for the lock; a claim that comes here goes with the event
             Ok(Event::RootLock(_)) => {}
             // an end without `bye` is the hub's link-lost; the attempts run on in their units
-            Ok(Event::End) | Err(mpsc::RecvTimeoutError::Disconnected) => return 0,
+            Ok(Event::End) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return (0, "its input ended");
+            }
             Ok(Event::Broken(e)) => {
                 annall::eline!("sleipnir serve: the channel: {e}");
-                return 1;
+                return (1, "its input broke");
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         beat.busy(2);
         if s.tick(b2) == Next::Stop {
-            return 0;
+            return (0, "the link is silent, or the hub does not read");
         }
     })();
     // the end may wait (the attempts it paused, the writer): it comes after the last answer
@@ -231,7 +235,7 @@ fn run_with<R: Read + Send + 'static>(
     s.end(b2);
     // how long the folder stayed held after the hub's last word: what the next `serve` had to wait
     annall::eline!(
-        "sleipnir serve: ended (exit {rc}) {} ms after the link's last word",
+        "sleipnir serve: ended: {why}, {} ms after the link's last word",
         saman::lock(&arrived).elapsed().as_millis()
     );
     rc

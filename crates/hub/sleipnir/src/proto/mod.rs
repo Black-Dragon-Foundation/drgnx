@@ -72,7 +72,8 @@ pub use testprogress::{RunningTest, TestProgress};
 /// 25: `outputs-free` names its folders and is sent when they can be used (after the walk), and a `refuse` may come after
 /// the attempt's `admit`, until its `started`: a job that must wait for a folder waits in the hub.
 /// 26: `units-plan` says `why` the job makes no pass record, and the output spec of `units-ask` names the folder of the
-/// program `lists` that the runner removes before the build.
+/// program `lists` that the runner removes before the build. `starting` says, before the `hello-ok`, the step that the
+/// start of the runner's `serve` came to.
 pub const PROTO_VERSION: u32 = 26;
 
 #[cfg(test)]

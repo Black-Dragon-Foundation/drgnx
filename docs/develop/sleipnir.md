@@ -1920,7 +1920,8 @@ Free space comes from `statvfs` (`guard::df`), never from adding up sizes.
   removal of an item whose claim is live is refused. A folder that holds a part also sweeps the blobs when it goes, and a
   job folder that built an image names it (`Change::Image`, from the iidfile) before it moves, so `drop_image` (the
   `image:<id>` item first, then `podman image rm`) never leaves an image with no owner. `serve` takes an exclusive lock
-  `<root>/serve-<hub>.lock` for its life: a second serve of one hub on one runner folder is refused (`unavailable`).
+  `<root>/serve-<hub>.lock` for its life: a second serve of one hub on one runner folder waits for it ("The start of
+  `serve`").
 - **Slices.** A tree removal and an empty of the trash go in slices of `DiskPolicy.slice_bytes` (256 MiB;
   `eitri::remove_tree_slice` returns `Slice {bytes, done}` and stops after the entry that passes the budget). Between
   two slices `carry_out` runs the IO pace (`pace(look, policy)`), so a large tree does not hold the disk. The
@@ -2000,6 +2001,7 @@ does not parse.
 | Frame | Direction | Fields |
 |---|---|---|
 | `hello` / `hello-ok` | hub → runner / back | the version, the hub id; the bundle version, the runner id, the boot id, linger, the attempts in the runner's folder (`{r, state, log_offset}`, state `running`, `finished` or `lost`), what the contract finds missing (re-probed at every hello) |
+| `starting` | runner → hub | `step`, in words: where the start of its `serve` is, before the `hello-ok` ("The start of `serve`"). The hub logs the first one and names the last one when it stops waiting for the `hello-ok` |
 | `named` | hub → runner | after each `hello-ok`: the attempts the hub holds on this runner, whole references (the nonce included). A launched attempt of the runner that the list does not name is held for its grace (its time box, at least 60 s: the record's phase `Held { until }`) and then reaped (its unit stopped, its record closed as `HubDropped`); one the list names is taken back from a hold. A kept result (record `Kept`: it is no longer in `serve`'s memory) that the list does not name is closed as `HubDropped` in its folder, and the cleanup takes the folder; one the list names waits for its `done`. A list never touches an attempt that has not launched. The hub sends no `done` or `cancel` for an attempt it does not hold: it may only have lost its record. A hold is in the attempt's record (`attempt.json`, below), so a restart of `serve` keeps it with its deadline |
 | `logged` | hub → runner | `{r, upto}`: the hub's copy of the attempt's log now ends at `upto` (the runner's offsets). The ack of the log's flow control: the runner sends an attempt's log only while the bytes sent past the last ack are under 4 MiB (`outbox::CREDIT_WINDOW`), and an `attach` (at the length of the hub's own copy) sets sent and acked to that length, so a restarted hub or `serve` starts with a whole window. The outbox queues events in order and keeps only the newest `ready`, and one `ping` stamped when it is written (`outbox::Slots`) |
 | `probe` / `probe-result` | hub → runner / back | the facts (`linux::probe::Facts`; `key_facts` are the machine facts a traced stage may name, empty where none are read), what is missing, why container caps don't hold (`check_limits`), the features, the memory available now |
@@ -2186,6 +2188,28 @@ says; its stderr (the hub's ssh session) gets only warnings, through the log's o
 machine was read for it (`sampled_ms`, the runner's clock); the hub keeps it on its own clock (less the skew), and
 `runner list` shows the age of a `ready` older than 2 s. (Since protocol 11 a `state` frame has no read time: the hub's
 arrival time stands for it.)
+
+### The start of `serve` (`serve::starting`)
+
+One `serve` of a hub works on a runner folder: it holds the exclusive lock `<root>/serve-<hub>.lock` for its life, and the
+kernel ends the lock with the process. The link's reader runs from the first moment, so a start sees its link's end.
+
+- **The lock is waited for.** A new `serve` that finds the lock held waits for the first of three events: the lock (a
+  blocking `flock` on a thread of its own, `eitri::claim::hold`), the end of its own input, and a one-shot deadline of
+  30 s (`LOCK_WAIT`). At the deadline it is refused (`unavailable`: "another serve of hub H holds the runner folder").
+  The holder is the one writer of `<root>/serve-<hub>.json` (its process and `starting`, `serving` or `ending`), which
+  means something only while the lock is held: the wait's log line and the refusal name both.
+- **Two that wait.** The kernel does not say which one gets the lock. One that gets it looks at its link before anything
+  else, and lets it go when its input has ended.
+- **A start whose link ended stops** at its next step: between two folders or items of the register's restart pass, two
+  sweeps, two images. One step is not cut. What it leaves is what a crash there leaves, and the next start goes on. A
+  pass that stopped does not write the machine's boot id (`guard::restart_while`), so the next pass sees the same reboot
+  for the folders that are left.
+- **The hub hears each step** as a `starting` frame before the `hello-ok`, so a long start is no silent link. The frame
+  has the level lane of the link's writer: only the last one counts.
+- **The log** has the length of the start and its longest step; at the end of a `serve`, why it ended and how long after
+  the link's last word. A frame counts for the link from the moment its reader has it (`Serve::last_heard`), so a loop that stood
+  still does not say "no frame" with one in its queue.
 
 ### The controller in serve (`serve::control_link`)
 

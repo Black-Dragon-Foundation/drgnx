@@ -156,8 +156,95 @@ impl<'a> Linked<'a> {
     }
 
     /// The start is over: its line for the log, and what came meanwhile.
-    pub(super) fn done(self) -> (Option<String>, VecDeque<Event>) {
-        (None, self.early)
+    pub(super) fn done(mut self) -> (Option<String>, VecDeque<Event>) {
+        self.step_ended();
+        let line = self.longest.map(|(step, long)| {
+            format!(
+                "the start took {} ms, the longest step {} ms ({step})",
+                self.began.elapsed().as_millis(),
+                long.as_millis()
+            )
+        });
+        (line, self.early)
+    }
+
+    /// EV came during the start: an end of the link ends the start, and all else waits for the loop.
+    fn came(&mut self, ev: Event) {
+        match ev {
+            Event::End => self.gone = true,
+            Event::Broken(e) => {
+                annall::eline!("sleipnir serve: the channel: {e}");
+                self.gone = true;
+            }
+            ev => self.early.push_back(ev),
+        }
+    }
+
+    /// Takes what has come; whether the link lives.
+    fn link_lives(&mut self) -> bool {
+        while let Ok(ev) = self.rx.try_recv() {
+            self.came(ev);
+        }
+        !self.gone
+    }
+
+    /// The hub hears that the start comes to STEP.
+    fn say(&mut self, step: &str) {
+        let said = self.out.write(&Frame::Starting { step: step.into() });
+        // the link's writer ended: no hub hears this `serve` any more
+        if said.is_err() {
+            self.gone = true;
+        }
+    }
+
+    /// The step the start was in is over: its length counts.
+    fn step_ended(&mut self) {
+        if let Some((step, since)) = self.now.take() {
+            let long = since.elapsed();
+            if self.longest.as_ref().is_none_or(|(_, l)| long > *l) {
+                self.longest = Some((step, long));
+            }
+        }
+    }
+
+    /// The start comes to STEP: the one before it is over, and the hub hears it.
+    fn begins(&mut self, step: &str) {
+        self.step_ended();
+        self.now = Some((step.into(), Instant::now()));
+        self.say(step);
+    }
+
+    /// The lock at LOCK, which another `serve` holds now, waited for: the first of the lock, the link's end and the
+    /// deadline. None: the holder stayed past the deadline.
+    fn wait_for(&mut self, b: &saman::Blocking, lock: &Path) -> villa::Result<Option<Claim>> {
+        let who = holder(b, lock);
+        annall::eline!("sleipnir serve: waits for the old serve ({who})");
+        self.begins(&format!("waits for the old serve ({who})"));
+        // the kernel says when the lock is free, to a thread that waits in `flock`. It outlives a start that ends first: its
+        // claim then meets a closed queue and goes, and at the end of the process so does the thread
+        let (tx, path) = (self.tx.clone(), lock.to_path_buf());
+        saman::spawn_thread("serve-lock", move |b| {
+            // a start that has ended needs no lock: the claim that comes back in the error drops here
+            drop(tx.send(Event::RootLock(claim::hold(b, &path))));
+        })?;
+        let began = Instant::now();
+        loop {
+            // timer: deadline — LOCK_WAIT: a holder that hangs sends no event
+            let left = self.wait.saturating_sub(began.elapsed());
+            match saman::recv_timeout(b, self.rx, left) {
+                // the link is looked at first: it may have ended before the lock came, and then this start needs none
+                Ok(Event::RootLock(got)) if self.link_lives() => {
+                    return got.map(Some).map_err(|e| not_taken(lock, &e));
+                }
+                Ok(Event::RootLock(_)) => {}
+                Ok(ev) => self.came(ev),
+                Err(mpsc::RecvTimeoutError::Timeout) => return Ok(None),
+                Err(mpsc::RecvTimeoutError::Disconnected) => self.gone = true,
+            }
+            if self.gone {
+                return Err(super::link_gone());
+            }
+        }
     }
 }
 
@@ -168,11 +255,24 @@ impl Starting for Linked<'_> {
         lock: &Path,
         held: &dyn Fn(&str) -> String,
     ) -> villa::Result<RootLock> {
-        Unlinked.lock(b, lock, held)
+        match claim::take_alone(b, lock) {
+            Err(ClaimError::Busy) => {}
+            got => {
+                return got
+                    .map(|c| RootLock::new(c, lock))
+                    .map_err(|e| not_taken(lock, &e));
+            }
+        }
+        match self.wait_for(b, lock)? {
+            Some(c) => Ok(RootLock::new(c, lock)),
+            // its word now: it may have come to its end since
+            None => Err(villa::Error::unavailable(held(&holder(b, lock)))),
+        }
     }
 
-    fn step(&mut self, _: &str) -> bool {
-        true
+    fn step(&mut self, step: &str) -> bool {
+        self.begins(step);
+        self.link_lives()
     }
 }
 

@@ -5,7 +5,7 @@ use super::super::RunnerCfg;
 use super::super::hostkey::HostKeys;
 use super::super::transport::{Channel, Channels, LinkError, Reader, Writer};
 use super::{RegError, Registry, failed};
-use crate::runners::link::{SERVE_END, Session};
+use crate::runners::link::{Closed, SERVE_END, Session, sessions_ended};
 
 /// The longest name of a step in a message, in characters.
 const STEP_CHARS: usize = 60;
@@ -14,12 +14,38 @@ impl Registry {
     /// CFG's sessions opened for STEP: its script, or words.
     pub(super) async fn open_for(&self, cfg: &RunnerCfg, step: &str) -> Result<Channels, RegError> {
         let opened = self.cfg.transport.open(cfg).await;
-        opened.map_err(|e| self.at_step(cfg, step, e))
+        self.opened(&cfg.name, opened.map_err(|e| self.at_step(cfg, step, e)))
     }
 
-    /// SESSION, the link of runner NAME, closed before a step that needs its sessions.
-    pub(super) async fn close_link(&self, _name: &str, session: &Session) {
-        session.close().await;
+    /// OPENED, the answer to an open of runner NAME's sessions: one that worked ends what an earlier close left, and a
+    /// refused one names it.
+    pub(super) fn opened<T>(&self, name: &str, opened: Result<T, RegError>) -> Result<T, RegError> {
+        let mut unclosed = saman::lock(&self.unclosed);
+        match opened {
+            Ok(t) => {
+                unclosed.remove(name);
+                Ok(t)
+            }
+            Err(e) => Err(match unclosed.get(name) {
+                Some(u) => with_words(e, &u.say(crate::clock::wall_secs() as u64)),
+                None => e,
+            }),
+        }
+    }
+
+    /// SESSION, the link of runner NAME, closed before a step that needs its sessions. A session that does not end is a
+    /// warning and no failure of the step; the next open that is refused names it ([`Registry::opened`]).
+    pub(super) async fn close_link(&self, name: &str, session: &Session) {
+        let Closed::StillOpen(what) = session.close().await else {
+            return;
+        };
+        tracing::warn!(
+            "runners: {name}: its link was closed, and {} did not end within {} s; the step goes on",
+            what.join(" and "),
+            SERVE_END.as_secs()
+        );
+        let at = crate::clock::wall_secs() as u64;
+        saman::lock(&self.unclosed).insert(name.into(), Unclosed { at, what });
     }
 
     /// The host keys of CFG's runner ([`super::super::transport::Transport::host_keys`]).
@@ -44,34 +70,46 @@ impl Registry {
     }
 }
 
-/// The sessions of a probe of runner NAME brought to their end: the input of its CONTROL and of each of BULK ends, and
-/// each command is waited for, within [`SERVE_END`]. sshd counts a session until its command has ended, whoever has let
-/// it go, so the next step's three sessions are refused ("no more sessions") where `MaxSessions` has no room for both.
+/// A close of a runner's link that did not see each of its sessions end ([`Registry::close_link`]).
+pub(super) struct Unclosed {
+    /// When (wall seconds).
+    at: u64,
+    what: Vec<&'static str>,
+}
+
+impl Unclosed {
+    /// What an open that is refused at NOW says of it.
+    fn say(&self, now: u64) -> String {
+        format!(
+            "{} s ago the link was closed and {} did not end within {} s; it may still hold its place there",
+            now.saturating_sub(self.at),
+            self.what.join(" and "),
+            SERVE_END.as_secs()
+        )
+    }
+}
+
+/// E with the words MORE; its kind stays.
+fn with_words(e: RegError, more: &str) -> RegError {
+    match e {
+        RegError::Refused(s) => RegError::Refused(format!("{s} ({more})")),
+        RegError::Failed(s) => RegError::Failed(format!("{s} ({more})")),
+    }
+}
+
+/// The sessions of a probe of runner NAME, CONTROL and BULK, brought to their end ([`sessions_ended`]).
 pub(super) async fn ended(
     name: &str,
     control: (Writer, Reader),
     bulk: [Channel; 2],
 ) -> Result<(), RegError> {
-    let [a, b] = bulk;
-    // what keeps the bulk sessions open stays here until they have ended
-    let ((a_tx, a_rx, _a_err, _a), (b_tx, b_rx, _b_err, _b)) = (a.split(), b.split());
-    let (tx, rx) = control;
-    let end = async {
-        // the drop, not `shutdown`: the input over ssh is a pipe, whose `shutdown` closes nothing
-        drop((tx, a_tx, b_tx));
-        for mut rx in [rx, a_rx, b_rx] {
-            // what `serve` still says after its answer is for a link, and this is none
-            let said = tokio::io::copy(&mut rx, &mut tokio::io::sink()).await;
-            annall::done(said, "a probe's end");
-        }
-    };
-    // timer: deadline — SERVE_END: a command that hangs on the runner sends no event
-    crate::clock::timeout(SERVE_END, end).await.map_err(|_| {
-        failed(format!(
+    match sessions_ended(control, bulk).await {
+        Closed::Ended => Ok(()),
+        Closed::StillOpen(_) => Err(failed(format!(
             "{name}: `sleipnir serve` answered its probe but did not end within {} s, so its ssh sessions are not free; run the command again, and if this comes back, read serve's log in the `log` folder of the runner's folder",
             SERVE_END.as_secs()
-        ))
-    })
+        ))),
+    }
 }
 
 /// E of runner NAME at STEP (its first line): a lost link names the step and WHY, ssh's words; every other error is as

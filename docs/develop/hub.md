@@ -5790,6 +5790,13 @@ is refused with all of it, each with its fix. Then `podman pull --policy=missing
 home or a top-level folder. `remove` refuses while a job is on the runner (`Queue::remove_runner`), stops our containers
 (label `drgnx.runner=<hub>` and our prefix), units (`<prefix>*`) and slices (`drgnx-runner*`), then deletes the root.
 
+**The close of a link** (`Session::close`). sshd counts a session until its command has ended, and the next `serve` needs
+the runner folder's lock. So a close drops the input of the three sessions (only a drop ends the input over ssh) and
+returns when each command has ended, at most 10 s later (`SERVE_END`); from its begin the link tells nothing more. After
+a loss it waits for nothing. A step whose close reached the bound goes on with a warning that names the runner and what
+did not end, and an open that is refused after that says so too, until one works (`Registry::opened`). The hub's own
+stop waits for no runner (`Session::cut`): the next hub's `serve` waits there for the old one.
+
 `check` links a runner whose link is gone again (`Registry::connect`: the old session ended with `Session::close`, so the
 transport's three sessions are free) and makes its health check due; `set` changes trust and accept at once, a new
 profile starts `serve` again; `unbench` is `Queue::unbench`; `bench` ends the link, runs the bench, links again.

@@ -418,7 +418,20 @@ impl Queue {
             Ok(()) => {}
             // the runner's state is the owner's; we only stopped waiting for it to settle
             Err(stund::Elapsed) => {
-                tracing::info!("runners: {name}: no hello-ok within {within:?}; stopped waiting");
+                let who = name.to_string();
+                let step = self
+                    .setup_ask(move |_, _, st| {
+                        let r = st.runners.get(&who)?;
+                        r.link.start_step().map(String::from)
+                    })
+                    .await;
+                let step = step
+                    .ok()
+                    .flatten()
+                    .map_or(String::new(), |s| format!(" (its serve starts: {s})"));
+                tracing::info!(
+                    "runners: {name}: no hello-ok within {within:?}{step}; stopped waiting"
+                );
             }
         }
     }
@@ -1261,6 +1274,17 @@ impl Queue {
                     no_key: &no_key,
                 };
                 self.units_listed(st, runner, &r, &said, now);
+                return;
+            }
+            // the start of its `serve`, before its `hello-ok`: the first step is said (it waits for the old one, most
+            // often), the last one is kept for the line of a link that does not settle
+            Frame::Starting { step } => {
+                if let Some(r) = st.runners.get_mut(runner) {
+                    if r.link.start_step().is_none() && !r.link.up() {
+                        tracing::info!("runners: {runner}: its serve starts: {step}");
+                    }
+                    r.link.starting(step);
+                }
                 return;
             }
             Frame::Preempting { .. } => {

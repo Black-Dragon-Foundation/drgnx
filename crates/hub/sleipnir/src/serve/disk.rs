@@ -190,7 +190,7 @@ impl DiskState {
                 // an image of an artifact build that no entry names (a crash between its build and its owner) goes
                 if restarted.is_some() && step("the disk register: the images that no entry names")
                 {
-                    let dropped = sg::sweep_unowned_images(b, &reg);
+                    let dropped = sg::sweep_unowned_images(b, &reg, step);
                     if dropped > 0 {
                         annall::eline!("sleipnir serve: {dropped} image(s) no entry names removed");
                     }

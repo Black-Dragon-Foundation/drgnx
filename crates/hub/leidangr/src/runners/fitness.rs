@@ -274,6 +274,8 @@ pub struct LinkFacts {
     old_protocol: Option<(u32, u32)>,
     /// Its machine is being taken back (a cloud preemption), until its link ends.
     preempting: bool,
+    /// The step its `serve` came to last in its start, until its `hello-ok` or its link's end.
+    starting: Option<String>,
 }
 
 impl LinkFacts {
@@ -284,6 +286,7 @@ impl LinkFacts {
             needs_login: None,
             old_protocol: None,
             preempting: false,
+            starting: None,
         }
     }
 
@@ -296,12 +299,17 @@ impl LinkFacts {
         };
     }
 
-    /// Its `serve` starts and came to STEP (its `starting` frame, before its `hello-ok`).
-    pub fn starting(&mut self, _step: String) {}
+    /// Its `serve` starts and came to STEP (its `starting` frame, before its `hello-ok`). One that comes after the
+    /// `hello-ok` is old news: the frame has a lane of its own on the runner, where only the last one counts.
+    pub fn starting(&mut self, step: String) {
+        if !self.up() {
+            self.starting = Some(step);
+        }
+    }
 
     /// The step its `serve` came to last, while the link waits for its `hello-ok`.
     pub fn start_step(&self) -> Option<&str> {
-        None
+        self.starting.as_deref()
     }
 
     /// Its link lost at NOW: asleep (ASLEEP) or down. A login the user must do stays the reason.
@@ -313,6 +321,7 @@ impl LinkFacts {
         };
         self.old_protocol = None;
         self.preempting = false;
+        self.starting = None;
     }
 
     /// Its dial needs the user: COMMAND is what to run.

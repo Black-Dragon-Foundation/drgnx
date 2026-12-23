@@ -247,6 +247,8 @@ pub struct Registry {
     /// Where each runner's bundle copy stands while one runs (by name): written only by [`Registry::copy_bundle`],
     /// through [`CopyEnds`], which removes the entry however the copy ends (done, failed, or the call dropped).
     copying: Mutex<BTreeMap<String, Copying>>,
+    /// The last close of a runner's link that did not see its sessions end, until an open works ([`Registry::opened`]).
+    unclosed: Mutex<BTreeMap<String, step::Unclosed>>,
     /// Where a change of a machine's reserve goes: its `jobs.sizing` keys, the reserve's one owner. None: the registry
     /// refuses a change of it (a hub without settings).
     reserve_writer: Option<ReserveWriter>,
@@ -528,6 +530,7 @@ impl Registry {
             tree: std::sync::OnceLock::new(),
             stale: Mutex::default(),
             copying: Mutex::default(),
+            unclosed: Mutex::default(),
             reserve_writer: None,
         }
     }
@@ -1480,10 +1483,9 @@ impl Registry {
         let rec = &rec;
         let cfg = self.serve_cfg(rec).await?;
         // the record's opt-ins ride with the link in one message: no first hello is judged without them
-        self.cfg
-            .queue
-            .dial(&*self.cfg.transport, &cfg, remote_of(rec))
-            .await?;
+        let (q, t) = (&self.cfg.queue, &*self.cfg.transport);
+        let dialled = q.dial(t, &cfg, remote_of(rec)).await;
+        self.opened(&rec.name, dialled.map_err(RegError::from))?;
         // the caller's list shows the link's state, not the `unreachable` of a dial not yet answered
         self.cfg
             .queue
