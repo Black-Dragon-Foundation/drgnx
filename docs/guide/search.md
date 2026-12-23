@@ -153,13 +153,17 @@ and its vectors are deleted from the disk, also when the project is not open. Th
 **When the deny-list has a problem, the search stops.** If the file cannot be read, is not valid JSON or has an entry
 that is not valid, nobody knows all that you keep out. Each search, in every project, then answers with an error that
 names the file and the problem (a bad entry by its place in the list, never by its path). No file is indexed and
-nothing leaves an index in that time. Repair the file: the search works again by itself, with no restart. A file that
-is not there is no problem: you keep nothing out.
+nothing leaves an index in that time. Repair the file: the search works again by itself, with no restart.
+
+If there was never a file, there is no problem: you keep nothing out. **A file that goes away while the hub runs** is a
+problem when it had entries, because an editor may be writing it again. The error says how many entries it had. If you
+deleted the file on purpose, write an empty list, `{"version": 1, "entries": []}`, or start the hub again. A hub that
+starts while the file is away knows of no list, so then you keep nothing out until the file is there.
 
 **To search before you repair the deny-list**, run `ratatoskr search bypass-deny` in a terminal. It shows the problem, what
 still holds and what can show, and asks you. There is no `--yes`, and no agent can do it.
 
-- The built-in entries always hold. If only some entries are bad, all the good ones hold. If no entry can be read, your last
+- The built-in entries always hold. If only some entries are bad, all the good ones hold. If no entry can be read, or the file is gone, your last
   list that had no problem holds; a hub that started with the problem has no such list, so then only the built-in entries
   hold. Files that you opted in are not opened.
 - Other files that you keep out can show in answers, also to agents. What an agent reads now cannot be taken back.

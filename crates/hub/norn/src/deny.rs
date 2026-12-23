@@ -34,8 +34,8 @@ pub struct InForce {
     bypass: Option<Arc<DenyList>>,
 }
 
-/// `personal-notes-deny.json` has a problem, so nobody knows all that the user keeps out. WHY names no path (an entry by its
-/// place in the file), so it may be shown to an agent.
+/// `personal-notes-deny.json` has a problem, or it went away, so nobody knows all that the user keeps out. WHY names no path
+/// (an entry by its place in the file), so it may be shown to an agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Broken {
     why: String,
@@ -103,6 +103,27 @@ impl InForce {
             (Some(_), Some(list)) => Ok(list.clone()),
             (Some(broken), None) => Err(broken.clone()),
         }
+    }
+
+    /// The problem of a list whose file is not there, when a file was there: an editor may be writing it again, and nobody
+    /// knows what it keeps out then. None when there was no file, or an empty list. A file that stays away has one problem.
+    fn gone(&self) -> Option<Broken> {
+        if self.now.missing && self.now.broken.is_some() {
+            return self.now.broken.clone();
+        }
+        let had = match (&self.now.broken, self.now.user.len()) {
+            (None, 0) => return None,
+            (Some(_), _) => "had a problem before".to_string(),
+            (None, 1) => "had 1 entry".to_string(),
+            (None, n) => format!("had {n} entries"),
+        };
+        let why = format!(
+            "the file is gone, and it {had} (to keep nothing out, write an empty list, {{\"version\": 1, \"entries\": []}}, \
+             or start the hub again)"
+        );
+        // another list that goes is another problem
+        let was = format!("{:?}{:?}", self.now.user, self.now.broken);
+        Some(Broken::new(why, was.as_bytes(), false))
     }
 
     /// What a bypass of BROKEN, the problem of `now`, holds to.
@@ -191,9 +212,14 @@ impl SharedDeny {
     }
 
     /// LIST is in force from now on, and every follower hears of it; a list that says the same as the one in force
-    /// changes nothing.
-    pub fn set(&self, list: Arc<DenyList>) {
+    /// changes nothing. A list whose file went away since the last one is [`Broken`] ([`InForce::gone`]).
+    pub fn set(&self, mut list: Arc<DenyList>) {
         self.0.send_if_modified(|held| {
+            if list.missing
+                && let Some(broken) = held.gone()
+            {
+                list = Arc::new(list.with(broken));
+            }
             let other = !held.now.same(&list);
             if other {
                 if list.broken.is_none() {
@@ -351,6 +377,8 @@ pub struct DenyList {
     /// The other agent CLIs' session folders ([`cli_session_dirs`]): hard tier, never indexed or carried.
     sessions: Vec<PathBuf>,
     warnings: Vec<String>,
+    /// There is no deny file.
+    missing: bool,
     /// The deny file's problem: the entries of the user that this list has are not all of them.
     broken: Option<Broken>,
     /// The user lets the search go on past `broken`, with this much of the list ([`SharedDeny::bypass`]).
@@ -386,7 +414,8 @@ pub fn cli_session_dirs(
 impl DenyList {
     /// The list for HOME, with the user's hard entries from `CONFIG_DIR/personal-notes-deny.json` and the opt-ins of
     /// `CONFIG_DIR/personal-notes-allow.json`.
-    /// - Missing files mean none.
+    /// - Missing files mean none; a deny file that went away while the hub runs is a problem for the search
+    ///   ([`SharedDeny::set`]).
     /// - The opt-in file: unreadable, malformed or group/other-writable means none, with a warning; an entry that is
     ///   not an existing regular file under the denied root is ignored, with a warning; an entry in the hard tier is
     ///   kept (it opens nothing) with a warning.
@@ -405,6 +434,7 @@ impl DenyList {
             user: Vec::new(),
             sessions: cli_session_dirs(b, home, stig::var),
             warnings: Vec::new(),
+            missing: false,
             broken: None,
             bypassed: None,
         };
@@ -524,18 +554,28 @@ impl DenyList {
         self.broken.as_ref().zip(self.bypassed)
     }
 
-    /// This list for a search that goes on past BROKEN, with HOLDS of the user's entries. The opt-ins stay dropped.
-    fn past(&self, broken: &Broken, holds: Holds) -> DenyList {
+    /// This list with the problem BROKEN.
+    fn with(&self, broken: Broken) -> DenyList {
         DenyList {
             org: self.org.clone(),
             board: self.board.clone(),
             notes: self.notes.clone(),
-            opt_ins: Vec::new(),
+            opt_ins: self.opt_ins.clone(),
             user: self.user.clone(),
             sessions: self.sessions.clone(),
             warnings: self.warnings.clone(),
-            broken: Some(broken.clone()),
+            missing: self.missing,
+            broken: Some(broken),
+            bypassed: None,
+        }
+    }
+
+    /// This list for a search that goes on past BROKEN, with HOLDS of the user's entries. The opt-ins stay dropped.
+    fn past(&self, broken: &Broken, holds: Holds) -> DenyList {
+        DenyList {
+            opt_ins: Vec::new(),
             bypassed: Some(holds),
+            ..self.with(broken.clone())
         }
     }
 
@@ -633,7 +673,10 @@ impl DenyList {
     /// Reads DENY_FILE; true when it has a problem (opt-ins are then dropped).
     fn load_user_entries(&mut self, b: &saman::Blocking, home: &Path, config_dir: &Path) -> bool {
         let (json, as_read, loose) = match read_json(b, &config_dir.join(DENY_FILE)) {
-            Config::Missing => return false,
+            Config::Missing => {
+                self.missing = true;
+                return false;
+            }
             Config::Bad { why, as_read } => {
                 self.warnings.push(format!(
                     "{DENY_FILE}: {why}; only the built-in list applies"
@@ -1721,6 +1764,65 @@ mod tests {
             h.config_file(b, DENY_FILE, &text, 0o666);
             shared.set(Arc::new(h.load(b)));
             assert!(shared.search().unwrap().refusal(b, &named).is_some());
+        })
+        .unwrap();
+    }
+
+    /// A deny file that goes away while the hub runs had entries that nobody knows any more (an editor may be writing it
+    /// again), so it is a problem until a file is there again, an empty list too. The error says how many entries, no path. A
+    /// file that was never there, or that kept nothing out, is none.
+    #[test]
+    fn a_deny_file_that_goes_away_is_an_error_for_the_search_until_a_file_is_there() {
+        saman::entry(|b| {
+            let h = Home::new(b);
+            h.file(b, "a/x.md");
+            let named = h.path("$HOME/a/x.md");
+            let away = |shared: &SharedDeny| {
+                eitri::fs::remove_file(b, h.config.join(DENY_FILE)).unwrap();
+                shared.set(Arc::new(h.load(b)));
+            };
+            let shared = SharedDeny::new(h.load(b));
+            h.deny(b, json!([]));
+            shared.set(Arc::new(h.load(b)));
+            away(&shared);
+            assert!(shared.search().is_ok(), "it kept nothing out");
+
+            h.deny(b, json!([{"kind": "file", "path": "~/a/x.md"}]));
+            shared.set(Arc::new(h.load(b)));
+            away(&shared);
+            let gone = shared.search().unwrap_err();
+            let e = gone.to_string();
+            assert!(
+                e.contains("is gone, and it had 1 entry") && !e.contains("x.md"),
+                "{e}"
+            );
+            assert!(
+                e.contains("empty list") && e.contains("start the hub again"),
+                "{e}"
+            );
+            // looked at again while it is away: the same problem, and nobody is told
+            let changes = shared.changes();
+            shared.set(Arc::new(h.load(b)));
+            assert!(!changes.has_changed().unwrap());
+            assert_eq!(shared.search().unwrap_err(), gone);
+
+            // the bypass holds to the list that went
+            assert!(shared.bypass(gone.mark()));
+            let list = shared.search().unwrap();
+            assert_eq!(list.bypassed().unwrap().1, Holds::LastWhole);
+            assert!(list.refusal(b, &named).is_some());
+
+            h.deny(b, json!([]));
+            shared.set(Arc::new(h.load(b)));
+            assert_eq!(shared.state(), DenyState::InForce);
+            assert!(shared.search().unwrap().refusal(b, &named).is_none());
+
+            // a file with a problem goes: what it kept out is not known either
+            h.config_file(b, DENY_FILE, "{", 0o600);
+            shared.set(Arc::new(h.load(b)));
+            away(&shared);
+            let e = shared.search().unwrap_err().to_string();
+            assert!(e.contains("is gone, and it had a problem before"), "{e}");
         })
         .unwrap();
     }

@@ -131,7 +131,9 @@ of each worktree, the hunks of the history, then the vectors that no other holde
 While the user's deny file has a problem, `SharedDeny::search` is an error, so the door answers nothing and no project
 opens. The task that follows the list ends each open project, keeps their roots in memory, and opens them again when the
 file is right. A pass that still runs before that end holds to the last list that had no problem
-(`SharedDeny::last_whole`).
+(`SharedDeny::last_whole`). A file that is gone is a problem too when the list before it had entries or a problem
+(`SharedDeny::set`): an editor that removes the file and writes it new gives a moment with no file, and the hub can look in
+that moment. There is no wait for the new file: its write is an event, and it ends the stop.
 
 **The user's bypass of a problem** (`search/bypass-deny`). A problem has a mark: a hash of the file's bytes, or of what the
 system said when it could not be read, and of the reason. `SharedDeny::bypass(mark)` holds for that problem only, so the user
