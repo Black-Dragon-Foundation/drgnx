@@ -476,7 +476,7 @@ fn a_route_made_with_no_record_says_that_the_log_may_hold_keys() {
 }
 
 /// A chunk of late attempt R's log from r1 is not taken into the hub's copy.
-fn no_late_log(b: &saman::Blocking, q: &Queue, r: &JobRef) {
+fn no_late_log(b: &saman::Blocking, q: &Arc<Queue>, r: &JobRef) {
     let wrote = q.route().write_log(b, "r1", r, 0, 0, b"a key in the log\n");
     assert!(wrote.is_none(), "{wrote:?}");
     assert!(
