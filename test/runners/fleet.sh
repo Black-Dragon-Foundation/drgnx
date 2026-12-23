@@ -124,7 +124,10 @@ up() {
     if [ "$storage" = 1 ]; then
       # `runner` (1000 there and in the job's namespace, where this script is root) owns its storage folder
       mkdir -p "$STATE/r$i-storage"; chown 1000:1000 "$STATE/r$i-storage"
-      vols=(-v "$STATE/r$i-storage:/fleet/storage" -v "$STATE/storage-native.conf:/fleet/storage.conf:ro")
+      # `podman build` puts an overlay over its context in /var/tmp, with the same limit: that folder is a volume too
+      mkdir -p "$STATE/r$i-var-tmp"; chmod 1777 "$STATE/r$i-var-tmp"
+      vols=(-v "$STATE/r$i-storage:/fleet/storage" -v "$STATE/storage-native.conf:/fleet/storage.conf:ro"
+        -v "$STATE/r$i-var-tmp:/var/tmp")
     fi
     # the sysctl of the runner's own network namespace: sshd binds port 22 with no NET_BIND_SERVICE, which a job does not have
     run_ip=(); [ -z "$rootfs" ] || run_ip=(--ip "$OFFLINE_NET.$((10 + i))")

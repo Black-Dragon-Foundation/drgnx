@@ -226,7 +226,8 @@ fleet.sh up --runners N --base-tar FILE --runner-rootfs DIR --hub-rootfs DIR
   hub `.2`, runner N `.(10+N)`) and every fleet name in its
   `/etc/hosts` (`--add-host`). `--cloud` needs a name server, so it is refused in this mode.
 - `/dev/fuse` and `/dev/net/tun` are given to a runner only where they exist. A job has neither: the runners then keep
-  their podman storage on a volume of the fleet's own folder with the kernel's overlay (no fuse-overlayfs).
+  their podman storage on a volume of the fleet's own folder with the kernel's overlay (no fuse-overlayfs). Their
+  `/var/tmp` is such a volume too: `podman build` puts an overlay over its context there.
 
 **`runner`'s rootless podman under `no_new_privs`.** A job keeps `no-new-privileges` on, and it passes to every
 child, so in a fake runner inside a job the setuid `newuidmap` gains nothing and `runner` could not map its ids. So

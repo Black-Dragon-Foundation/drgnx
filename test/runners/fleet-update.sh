@@ -322,6 +322,18 @@ row_update() {
   echo "update: the hub and two runners are this tree's; arm64: the files' hashes only"
 }
 
+# why each job in $state/check.txt is as it is, and the end of the log of each input that failed
+kinds_why() {
+  local j why
+  grep -o '\bx[0-9a-f]\{10,\}\b' "$state/check.txt" | sort -u | while read -r j; do
+    why=$(drgnx 30 jobs why "$j" 2>&1) || true
+    printf '%s: %s\n' "$j" "$why"
+    for j in $(grep -o 'failed (job [a-z0-9]*' <<< "$why" | cut -d' ' -f3 | sort -u); do
+      printf 'the log of %s:\n%s\n' "$j" "$(drgnx 30 jobs log "$j" 2>&1 | tail -30)"
+    done
+  done
+}
+
 # One job of each kind, in a project of its own: a stage, a `command`, an `image`, a `fetch` and a `files` artifact.
 # kinds_run WHEN: WHEN is in the project's files, so no earlier job answers for this one.
 kinds_run() {
@@ -335,7 +347,10 @@ kinds_run() {
   echo "$1" > "$p/when"
   echo "$fetched" > "$p/fetched.pin"
   echo "$url/listed-$1.bin $listed listed.bin" > "$p/listed.files"
-  printf 'FROM %s\nRUN echo %s > /built\n' "$image" "$1" > "$p/.drgnx/Containerfile"
+  echo "$1" > "$p/.drgnx/built"
+  # by the tag that each runner has: a base named by its digest is pulled from its registry, which this network has not.
+  # No RUN step: podman gives one a network by /dev/net/tun, which a runner inside a job has not
+  printf 'FROM registry.fedoraproject.org/fedora:45\nCOPY built /built\n' > "$p/.drgnx/Containerfile"
   cat > "$p/.drgnx/jobs.toml" <<EOF
 jobs = 1
 project = "kinds"
@@ -352,7 +367,7 @@ name = "built-image"
 kind = "image"
 dir = ".drgnx"
 path = ".drgnx/Containerfile"
-inputs = [".drgnx/Containerfile"]
+inputs = [".drgnx/Containerfile", ".drgnx/built"]
 
 [[artifact]]
 name = "made"
@@ -362,13 +377,14 @@ inputs = ["when"]
 steps = [["sh", "-c", 'cat when > "\$0/made"', "{build}"]]
 keep = { from = ".", paths = ["made"] }
 
+# a job's proxy takes CONNECT only, and the file host speaks plain HTTP: so the request goes through a tunnel
 [[artifact]]
 name = "fetched"
 kind = "fetch"
 toolchain = "base"
 hosts = ["$FILES_NAME:$FILES_PORT"]
 pins = ["fetched.pin"]
-steps = [["sh", "-c", 'curl -sSf --max-time 30 -o "\$0/fetched.bin" $url/fetched-$1.bin', "{out}"]]
+steps = [["sh", "-c", 'curl -sSf --proxytunnel --max-time 30 -o "\$0/fetched.bin" $url/fetched-$1.bin', "{out}"]]
 
 [[artifact]]
 name = "listed"
@@ -418,10 +434,11 @@ EOF
     id=$(drgnx 30 jobs project list | awk '$2 == "kinds" { print $1 }')
     [ -n "$id" ] || no "the project is not listed" || return 1
   fi
-  # the grants of this fleet's own hub, which ends with the job: the base image, the image build, and the two fetches, whose
-  # commands the hub names itself when a check waits for them
+  # the grants of this fleet's own hub, which ends with the job: the base image, the image build, the file host, and
+  # the two fetches, whose commands the hub names itself when a check waits for them
   must 30 jobs allow "$id" image "$digest" || return 1
   must 30 jobs allow "$id" build-net mine || return 1
+  must 30 jobs allow "$id" net "$FILES_NAME:$FILES_PORT" || return 1
   drgnx 300 jobs check "$p" tag="ask-$1" --wait --out "$state/ask-$1" > "$state/check.txt" 2>&1 || rc=$?
   if [ "$rc" != 0 ]; then
     while read -r line; do
@@ -433,7 +450,7 @@ EOF
   else
     out=$state/ask-$1/summary.txt
   fi
-  [ "$rc" = 0 ] || no "the check of the five kinds ended with $rc: $(cat "$state/check.txt")" || return 1
+  [ "$rc" = 0 ] || no "the check of the five kinds ended with $rc: $(cat "$state/check.txt") $(kinds_why)" || return 1
   for line in plain command image fetch files; do
     grep -q "^$line rc=0" "$out" || no "$line did not pass: $(cat "$out")" || return 1
   done
