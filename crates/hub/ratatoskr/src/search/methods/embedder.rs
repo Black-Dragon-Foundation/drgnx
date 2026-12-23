@@ -1,7 +1,7 @@
 //! `status.embedder`: the embedder with no project open, from the worker's facts or from the plan.
 
 use super::Hub;
-use crate::front::Front;
+use muninn::host::Host;
 use runstav::methods::hub::{EmbedderState, EmbedderStatus};
 use runstav::methods::search as w;
 use serde_json::Value;
@@ -11,7 +11,7 @@ impl Hub {
     /// the plan from what decides it (`embedder_plan`: the machine's GPU, `search.no-gpu`, the engine's consent and
     /// install row), `running` once the engine's pool is up. None only before the machine's GPUs are read. The reads
     /// are async (the install row), so only the async `status` fills it.
-    pub async fn embedder(&self, front: &Front) -> Option<EmbedderStatus> {
+    pub async fn embedder(&self, host: &dyn Host) -> Option<EmbedderStatus> {
         let s = self.search.get()?;
         if let Some(e) = s.worker_facts().and_then(|f| embedder_of(&f)) {
             return Some(e);
@@ -20,7 +20,7 @@ impl Hub {
             return None;
         }
         let no_gpu = super::super::engine_setup::EngineSettings::from_values(
-            &front.settings.current().loaded.values,
+            &host.settings().current().loaded.values,
         )
         .cfg
         .no_gpu;

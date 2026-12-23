@@ -17,6 +17,7 @@ use runstav::methods::agents::{HookSessionAnswer, HookSessionParams, HookSource}
 use runstav::methods::search::{NameMatch, ReadAnswer, ReadParams, SymbolHit, SymbolsParams};
 use runstav::wire::{Error, ErrorCode};
 
+use muninn::host::Host;
 use stjorn::host::Host as _;
 use stjorn::records::mirror::{self, ClaimEnd};
 
@@ -81,25 +82,25 @@ pub async fn hook_session(
 
 /// `search/read`: lines, a symbol or a handle, as the agent's seen ledger says they are to be told. A file on the
 /// deny-list is refused, for every caller.
-pub async fn read(f: &Front, p: ReadParams) -> Result<ReadAnswer, Error> {
+pub async fn read(
+    host: &dyn Host,
+    index: &crate::search::Hub,
+    p: ReadParams,
+) -> Result<ReadAnswer, Error> {
     let root = PathBuf::from(p.root.as_str());
     let fresh = p.fresh.unwrap_or(false);
-    let (target, limit) = target_of(f, &p).await?;
+    let (target, limit) = target_of(host, index, &p).await?;
     let file = file_text(&root, &target.path)
         .await
         .map_err(|e| invalid("path", e));
     // after the read, so the list that decides is the one in force when the text is there
-    let notice = f
-        .search
-        .refuse_denied(root.join(&target.path), "path")
-        .await?;
+    let notice = index.refuse_denied(root.join(&target.path), "path").await?;
     let file = file?;
-    let max_calls = f.settings.workbench_seen_max_calls();
+    let max_calls = host.settings().workbench_seen_max_calls();
     let text = match p.session {
         // an agent with a ledger: judged, answered and recorded in one transaction
         Some(key) => {
-            let db = f
-                .mcp
+            let db = host
                 .runtime_db()
                 .ok_or_else(|| internal("runtime.db is not open"))?;
             let done = db
@@ -127,7 +128,8 @@ pub async fn read(f: &Front, p: ReadParams) -> Result<ReadAnswer, Error> {
 
 /// The lines a read of P is about, and the most it answers when P names no lines and no symbol.
 async fn target_of(
-    f: &Front,
+    host: &dyn Host,
+    index: &crate::search::Hub,
     p: &ReadParams,
 ) -> Result<(hefill::read::Target, Option<u32>), Error> {
     use hefill::read::Target;
@@ -145,10 +147,9 @@ async fn target_of(
         ));
     }
     if let Some(name) = &p.symbol {
-        let found = f
-            .search
+        let found = index
             .definitions(
-                f,
+                host,
                 SymbolsParams {
                     root: p.root.clone(),
                     name: Some(name.clone()),

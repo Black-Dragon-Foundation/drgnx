@@ -7,7 +7,7 @@ use hrafn_embed::cache::model_dir;
 use hrafn_embed::download_bytes;
 
 impl Hub {
-    pub(super) async fn embedders(&self, front: &Front) -> Result<w::EmbeddersAnswer, Error> {
+    pub(super) async fn embedders(&self, host: &dyn Host) -> Result<w::EmbeddersAnswer, Error> {
         let spec = default_model();
         let search = self.search.get().ok_or_else(|| internal("search"))?;
         // the install row's state: its files only checked for an installed one
@@ -30,8 +30,8 @@ impl Hub {
         let builtin = self.builtin().await;
         let mut servers = Vec::new();
         let mut preferred = None;
-        for s in self.servers(front) {
-            let url = front.gate.base_of(s.provider()).unwrap_or_default();
+        for s in self.servers(host) {
+            let url = host.provider_base(s.provider()).unwrap_or_default();
             let family = crate::embed::answered_family(&url).await;
             let id = if family.is_some() {
                 self.probed(&s).await
@@ -55,7 +55,7 @@ impl Hub {
             });
         }
         let builtin_id = super::super::builtin_identity(spec);
-        if preferred.is_none() && Self::builtin_on(front) && builtin.is_some() {
+        if preferred.is_none() && Self::builtin_on(host) && builtin.is_some() {
             preferred = Some(builtin_id.fp.hex());
         }
         let facts = worker_status(builtin.as_deref());
@@ -106,12 +106,12 @@ impl Hub {
 
     pub(super) async fn model_download(
         &self,
-        front: &Front,
+        host: &dyn Host,
         p: w::DownloadParams,
     ) -> Result<w::Started, Error> {
         let dirs = self.dirs()?;
         if p.model.as_str() == hrafn_embed::default_gguf().id {
-            return self.engine_download(front, p).await;
+            return self.engine_download(host, p).await;
         }
         let spec = super::super::model(p.model.as_str()).ok_or_else(|| {
             error(
@@ -136,8 +136,7 @@ impl Hub {
             return Err(error(ErrorCode::InvalidParams, text, Some("consent.bytes")));
         }
         let base = super::super::model_base(
-            front
-                .settings
+            host.settings()
                 .current()
                 .loaded
                 .values
@@ -163,7 +162,7 @@ impl Hub {
         let total = download_bytes(spec);
         saman::lock(&self.download).insert(spec.id.to_owned(), Progress { have: 0, total });
         let (progress_state, projects) = (self.download.clone(), self.projects.clone());
-        let front_weak = self.front.get().cloned();
+        let me = self.this.clone();
         let root = super::super::models_root(&dirs.env);
         clock::spawn("search:download", async move {
             let progress = {
@@ -182,7 +181,7 @@ impl Hub {
                 "search: install",
             );
             if result.is_ok() {
-                reopen(&projects, front_weak).await;
+                reopen(&projects, me).await;
             }
         });
         Ok(w::Started { started: true })
@@ -193,14 +192,14 @@ impl Hub {
     /// GGUF from the model host (or the mirror), the asset from its pinned URL.
     async fn engine_download(
         &self,
-        front: &Front,
+        host: &dyn Host,
         p: w::DownloadParams,
     ) -> Result<w::Started, Error> {
         let dirs = self.dirs()?;
         let gguf = hrafn_embed::default_gguf();
         // the assets the settings and this machine's GPUs name: the vendor's build per GPU (CUDA, ROCm, Metal, else Vulkan)
         let settings = super::super::engine_setup::EngineSettings::from_values(
-            &front.settings.current().loaded.values,
+            &host.settings().current().loaded.values,
         );
         let search = self.search.get().ok_or_else(|| internal("search"))?;
         let machine = search.machine().await;
@@ -255,8 +254,7 @@ impl Hub {
             return Err(error(ErrorCode::InvalidParams, text, Some("consent.bytes")));
         }
         let base = super::super::model_base(
-            front
-                .settings
+            host.settings()
                 .current()
                 .loaded
                 .values
@@ -280,7 +278,7 @@ impl Hub {
         };
         super::super::store_engine_consent(&dirs.kept, &consent).await;
         let (state, projects) = (self.download.clone(), self.projects.clone());
-        let front_weak = self.front.get().cloned();
+        let me = self.this.clone();
         let models = super::super::models_root(&dirs.env);
         let engine_dirs: Vec<PathBuf> = assets
             .iter()
@@ -330,7 +328,7 @@ impl Hub {
                 "search: install",
             );
             if result.is_ok() {
-                reopen(&projects, front_weak).await;
+                reopen(&projects, me).await;
             }
         });
         Ok(w::Started { started: true })
@@ -343,7 +341,7 @@ impl Hub {
     /// the model runs is refused.
     pub(super) async fn model_import(
         &self,
-        front: &Front,
+        host: &dyn Host,
         p: w::ModelImportParams,
     ) -> Result<w::ModelImportAnswer, Error> {
         let dirs = self.dirs()?;
@@ -363,7 +361,7 @@ impl Hub {
         let engine = model == gguf.id;
         let (spec, assets) = if engine {
             let settings = super::super::engine_setup::EngineSettings::from_values(
-                &front.settings.current().loaded.values,
+                &host.settings().current().loaded.values,
             );
             let machine = search.machine().await;
             let c = cache.clone();
@@ -482,7 +480,7 @@ impl Hub {
             )
             .await
             .map_err(|r| internal(format!("{model}: {r}")))?;
-        reopen(&self.projects, self.front.get().cloned()).await;
+        reopen(&self.projects, self.this.clone()).await;
         Ok(w::ModelImportAnswer {
             model,
             sha,

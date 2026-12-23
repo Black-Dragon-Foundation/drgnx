@@ -1,0 +1,158 @@
+//! The hub's side of the search service, for the tests of the service: real settings, a real project table and a real
+//! runtime database. What the service broadcasts is kept, and there is no gateway: no server, no vector provider.
+
+use super::Hub;
+use hattr::host::{Base, Boxed};
+use muninn::host::{Host, VectorsProvider};
+use runstav::paths::{self, Env};
+use runstav::wire::Error;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+pub(super) struct FakeHost {
+    pub settings: Arc<hattr::Settings>,
+    bus: straumr::Bus,
+    door: norn::project::Door,
+    runtime: urdr::Handle,
+    /// Each broadcast, in order: its event and its data.
+    pub said: Mutex<Vec<(String, Value)>>,
+    /// The owner of the settings' turns.
+    tree: saman::tree::Tree,
+}
+
+impl FakeHost {
+    /// Ends what the host owns.
+    pub async fn end(&self) {
+        self.tree.stop(&saman::Cancel::new()).await;
+    }
+}
+
+impl Base for FakeHost {
+    fn settings(&self) -> &Arc<hattr::Settings> {
+        &self.settings
+    }
+    fn bus(&self) -> &straumr::Bus {
+        &self.bus
+    }
+    fn broadcast(&self, event: &str, data: Value) {
+        saman::lock(&self.said).push((event.to_owned(), data));
+    }
+}
+
+/// Nothing is spent here.
+struct NoLedger;
+
+impl bifrost::engine::Ledger for NoLedger {
+    fn spent(&self, _job: &str) -> bifrost::engine::BoxFuture<'_, Result<f64, String>> {
+        Box::pin(async { Ok(0.0) })
+    }
+    fn record(&self, _row: bifrost::engine::SpendRow) -> bifrost::engine::BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+impl Host for FakeHost {
+    fn door(&self) -> norn::project::Door {
+        self.door.clone()
+    }
+    fn project_names<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
+        Box::pin(async move {
+            let who = self.door.identify(at).await?;
+            let slug = who
+                .root
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned());
+            Ok(std::iter::once(who.id).chain(slug).collect())
+        })
+    }
+    fn is_touched<'a>(&'a self, _root: &'a Path) -> Boxed<'a, bool> {
+        Box::pin(async { false })
+    }
+    fn commit_links(
+        &self,
+        _shas: Vec<String>,
+    ) -> Boxed<'_, HashMap<String, crate::search::history::graph::CommitLinks>> {
+        Box::pin(async { HashMap::new() })
+    }
+    fn embedders(
+        &self,
+        _chain: &[hattr::providers::ChainStep],
+    ) -> Result<Vec<crate::embed::ProviderEmbedder>, Error> {
+        Ok(Vec::new())
+    }
+    fn vectors(&self) -> Vec<VectorsProvider> {
+        Vec::new()
+    }
+    fn vectors_stamp(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn provider_base(&self, _id: &str) -> Option<String> {
+        None
+    }
+    fn ledger(&self) -> Arc<dyn bifrost::engine::Ledger> {
+        Arc::new(NoLedger)
+    }
+    fn runtime_db(&self) -> Option<urdr::Handle> {
+        Some(self.runtime.clone())
+    }
+}
+
+/// The real search hub with its folders under DIR, bound to a host with its settings. The stores stay open as long as
+/// the caller holds them.
+pub(super) async fn rig(dir: &Path) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, urdr::Store) {
+    let at = dir.to_owned();
+    let (runtime_store, db, coord) = crate::clock::blocking(move |b| {
+        let (store, db) = vitni::runtime_db::open(b, &at).unwrap();
+        (
+            store,
+            db,
+            norn::store::CoordDb::spawn(b, at.join("work.db")),
+        )
+    })
+    .await
+    .unwrap();
+    let tree = saman::tree::Tree::strict("test-search-host", saman::tree::Mode::InOrder);
+    let settings = Arc::new(hattr::Settings::new());
+    let door = norn::project::Door::new(coord.clone());
+    let bus = straumr::Bus::new(straumr::Limits::default());
+    settings.bind_projects(door.clone());
+    settings.publish_to(bus.clone());
+    settings.start_turns(&tree);
+    settings.open(dir.to_path_buf(), db.clone());
+    settings.refresh().await;
+    let (kept_store, kept) = crate::search::kept::open(dir, &db, &urdr::disk::Disks::default())
+        .await
+        .unwrap();
+    let home = dir.join("home");
+    let env = Env::new(
+        &[(stig::HOME_VAR, home.to_str().unwrap())],
+        rustix::process::geteuid().as_raw(),
+    );
+    let (at, config) = (home.clone(), paths::config_dir(&env));
+    let deny = crate::clock::blocking(move |b| {
+        eitri::fs::create_dir_all(b, &at).unwrap();
+        norn::deny::SharedDeny::load(b, &at, &config)
+    })
+    .await
+    .unwrap();
+    let host = Arc::new(FakeHost {
+        settings,
+        bus,
+        door,
+        runtime: db,
+        said: Mutex::default(),
+        tree: tree.clone(),
+    });
+    let hub = Hub::new(&tree);
+    hub.bind(Arc::<FakeHost>::downgrade(&host));
+    hub.configure(
+        &env,
+        deny,
+        kept,
+        Arc::new(hrafn::chunk::Parsers::text_only()),
+        urdr::disk::Disks::default(),
+    );
+    (hub, host, runtime_store, kept_store)
+}

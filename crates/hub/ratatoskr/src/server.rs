@@ -568,7 +568,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         "server",
     );
     front.extensions.configure(&env);
-    front.search.bind(&front);
+    front.search.bind(Arc::<Front>::downgrade(&front));
     // before the debug sessions are made: they take the hub's parser set holder from here
     if let Some(g) = front.tools.graph() {
         // the hub's one parser set: the lock's grammars and the fetched packs' workers, loaded now (from disk)

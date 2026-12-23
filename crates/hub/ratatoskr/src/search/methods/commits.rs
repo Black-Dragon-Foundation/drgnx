@@ -2,13 +2,12 @@
 //! reads the hub's state as the other methods do.
 
 use super::{Hub, check_rel, error, internal, project_error};
-use crate::front::Front;
 use crate::search::DocEmbedder;
 use crate::search::project::Project;
 use hrafn::VectorCache;
+use muninn::host::Host;
 use runstav::methods::search as w;
 use runstav::wire::{Error, ErrorCode};
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -26,10 +25,10 @@ impl Hub {
     /// `search/commit` answer from.
     async fn history_of(
         &self,
-        front: &Front,
+        host: &dyn Host,
         root: &Path,
     ) -> Result<(Arc<Project>, Arc<crate::search::history::History>), Error> {
-        let p = self.project(front, root).await?;
+        let p = self.project(host, root).await?;
         p.history_sync().await.map_err(project_error)?;
         let h = p.history().await.map_err(project_error)?;
         Ok((p, h))
@@ -39,23 +38,23 @@ impl Hub {
     /// built-in model when it is on), with its cache; none: the keyword and path routes answer alone.
     async fn history_qvec(
         &self,
-        front: &Front,
+        host: &dyn Host,
         p: &Project,
         text: &str,
     ) -> Option<(Arc<VectorCache>, Vec<f32>)> {
-        if let Some((_, e)) = self.engine(front).await
+        if let Some((_, e)) = self.engine(host).await
             && let Ok(v) = e.embed_query(text, None).await
         {
             return Some((p.cache(&e.identity()).await.ok()?, v));
         }
-        for s in self.servers(front) {
+        for s in self.servers(host) {
             if let Some(id) = self.probed(&s).await
                 && let Ok(v) = s.embed_query(text, None).await
             {
                 return Some((p.cache(&id).await.ok()?, v));
             }
         }
-        if Self::builtin_on(front)
+        if Self::builtin_on(host)
             && let Some(b) = self.builtin().await
             && let Some(id) = DocEmbedder::identity(b.as_ref())
             && let Ok(v) = b.embed_query(text, None).await
@@ -65,26 +64,10 @@ impl Hub {
         None
     }
 
-    /// The work graph's task, plan and session of SHAS (none when work.db has no graph or the read fails: a hit
-    /// stands without them).
-    async fn commit_links(
-        front: &Front,
-        shas: Vec<String>,
-    ) -> HashMap<String, crate::search::history::graph::CommitLinks> {
-        front
-            .work_db
-            .read(move |c| match c {
-                Some(c) => crate::search::history::graph::links(c, &shas),
-                None => Ok(HashMap::new()),
-            })
-            .await
-            .unwrap_or_default()
-    }
-
     /// `search/commits`.
     pub(super) async fn commits(
         &self,
-        front: &Front,
+        host: &dyn Host,
         a: w::CommitsParams,
     ) -> Result<w::CommitsAnswer, Error> {
         if a.k.is_some_and(|k| !(1..=100).contains(&k)) {
@@ -102,7 +85,7 @@ impl Hub {
             ));
         }
         let root = Path::new(a.root.as_str());
-        let (p, h) = self.history_of(front, root).await?;
+        let (p, h) = self.history_of(host, root).await?;
         let unread = |e: villa::Error| internal(format!("search: {e}"));
         let mut only: Option<std::collections::HashSet<String>> = match &a.git_ref {
             Some(r) => Some(h.reachable_from(r).await.map_err(unread)?),
@@ -141,15 +124,16 @@ impl Hub {
             k: a.k.unwrap_or(10) as usize,
         };
         let qvec = match &q.query {
-            Some(text) => self.history_qvec(front, &p, text).await,
+            Some(text) => self.history_qvec(host, &p, text).await,
             None => None,
         };
         let hits = h
             .commits(&q, qvec.as_ref().map(|(c, v)| (c.as_ref(), v.as_slice())))
             .await
             .map_err(|e| internal(format!("search: {e}")))?;
-        let mut links =
-            Self::commit_links(front, hits.iter().map(|c| c.sha.clone()).collect()).await;
+        let mut links = host
+            .commit_links(hits.iter().map(|c| c.sha.clone()).collect())
+            .await;
         let st = p.history_status().await.map_err(project_error)?;
         Ok(w::CommitsAnswer {
             commits: hits
@@ -184,10 +168,10 @@ impl Hub {
     /// `search/commit`.
     pub(super) async fn commit(
         &self,
-        front: &Front,
+        host: &dyn Host,
         a: w::CommitParams,
     ) -> Result<w::CommitAnswer, Error> {
-        let (_, h) = self.history_of(front, Path::new(a.root.as_str())).await?;
+        let (_, h) = self.history_of(host, Path::new(a.root.as_str())).await?;
         let Some(c) = h
             .commit(&a.sha, a.query.as_deref())
             .await

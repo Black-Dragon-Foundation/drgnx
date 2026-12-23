@@ -15,9 +15,9 @@
 //!   same slot ([`Hub::project`], [`Hub::manage`]): it would wait for ever.
 
 use super::{Hub, Open, error, internal, project_error, project_id};
-use crate::front::Front;
 use crate::search::manage::{self, UserState};
 use crate::search::project::{META_BASE_ROOT, Project};
+use muninn::host::Host;
 use runstav::methods::search as w;
 use runstav::paths;
 use runstav::wire::{Error, ErrorCode};
@@ -41,7 +41,7 @@ impl Hub {
     /// no other root. One that cannot be changed is an error that names it, after every other root was changed.
     pub(super) async fn manage(
         &self,
-        front: &Front,
+        host: &dyn Host,
         verb: &'static str,
         p: w::ManageParams,
     ) -> Result<w::ManageAnswer, Error> {
@@ -61,11 +61,11 @@ impl Hub {
         let state = paths::state_dir(&dirs.env);
         if let Some(root) = &p.root {
             let root = Path::new(root.as_str());
-            let id = self.indexed(front, root).await?;
-            let open = match self.change(front, verb, &id, Some(root), user).await? {
+            let id = self.indexed(host, root).await?;
+            let open = match self.change(host, verb, &id, Some(root), user).await? {
                 Changed::Open(project) => Some(project),
                 // a resume goes on now, so it opens its root
-                Changed::Closed if user == UserState::On => Some(self.project(front, root).await?),
+                Changed::Closed if user == UserState::On => Some(self.project(host, root).await?),
                 Changed::Closed => None,
                 Changed::Gone => {
                     return Err(error(
@@ -80,16 +80,20 @@ impl Hub {
                 roots: info.into_iter().collect(),
             });
         }
-        let Some(bound) = self.front() else {
-            return Err(internal("search: the hub is not bound to its front"));
+        let Some(bound) = self.host() else {
+            return Err(internal("search: the hub is not bound to its host"));
         };
         let ids = dirs.caches.stores_async().await.map_err(internal)?;
         let asked: Vec<_> = ids
             .into_iter()
             .map(|id| {
-                let (front, named) = (bound.clone(), id.clone());
+                let (host, named) = (bound.clone(), id.clone());
+                let me = self.this.upgrade();
                 let change = crate::clock::spawn("search:user-state", async move {
-                    front.search.change(&front, verb, &named, None, user).await
+                    let Some(hub) = me else {
+                        return Err(internal("search: the hub has ended"));
+                    };
+                    hub.change(&*host, verb, &named, None, user).await
                 });
                 (id, change)
             })
@@ -120,8 +124,8 @@ impl Hub {
     }
 
     /// The id of ROOT's project, whose store exists: a root that was never indexed is opened, as every other call does.
-    async fn indexed(&self, front: &Front, root: &Path) -> Result<String, Error> {
-        let (_, id) = project_id(&front.door(), root).await.map_err(|e| {
+    async fn indexed(&self, host: &dyn Host, root: &Path) -> Result<String, Error> {
+        let (_, id) = project_id(&host.door(), root).await.map_err(|e| {
             error(
                 ErrorCode::InvalidParams,
                 format!("{}: {e}", root.display()),
@@ -130,7 +134,7 @@ impl Hub {
         })?;
         let state = paths::state_dir(&self.dirs()?.env);
         if !eitri::fs::present_async(&hrafn::CodeStore::path_of(&state, &id)).await {
-            self.project(front, root).await?;
+            self.project(host, root).await?;
         }
         Ok(id)
     }
@@ -140,7 +144,7 @@ impl Hub {
     /// waits, and for what.
     async fn change(
         &self,
-        front: &Front,
+        host: &dyn Host,
         verb: &'static str,
         id: &str,
         root: Option<&Path>,
@@ -174,7 +178,7 @@ impl Hub {
                 Some(root) => root.display().to_string(),
                 None => root_of(store).await.unwrap_or_else(|| id.to_owned()),
             };
-            front.broadcast(
+            host.broadcast(
                 "notice",
                 json!({
                     "source": "hub", "level": "info", "key": format!("index-wait:{id}"), "life": "event",
@@ -201,20 +205,17 @@ async fn root_of(file: PathBuf) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    //! A real front and the real search, with real projects and stores.
+    //! The real search, with real projects and stores.
     //!
     //! test-pattern: handshake (C): the turn of a project waits on a channel that the test holds; each wait is bounded.
 
-    use super::super::engine::tests::{repo, rig};
+    use super::super::engine::tests::repo;
+    use super::super::kit_tests::{FakeHost, rig};
     use super::super::slots::Slot;
-    use super::super::{Open, close_all};
-    use crate::conn::Outbox;
-    use crate::front::Front;
-    use crate::hello::{Session, Socket};
+    use super::super::{Hub, Open, close_all};
     use crate::search::manage::{META_STATE, PauseWhy, RootState};
     use crate::search::project::Project;
     use runstav::methods::search as w;
-    use runstav::registry::Class;
     use runstav::types::AbsPath;
     use runstav::wire::Error;
     use std::path::{Path, PathBuf};
@@ -224,26 +225,26 @@ mod tests {
 
     const BOUND: Duration = Duration::from_secs(20);
 
-    /// F with a front and N roots, each a git repository with one commit. No root is open.
-    fn with_roots(n: usize, f: impl AsyncFnOnce(&Arc<Front>, &[PathBuf])) {
+    /// F with the hub, its host and N roots, each a git repository with one commit. No root is open.
+    fn with_roots(n: usize, f: impl AsyncFnOnce(&Arc<Hub>, &Arc<FakeHost>, &[PathBuf])) {
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
                 let dir = tempfile::tempdir().unwrap();
-                let (front, _runtime, _kept) = rig(dir.path()).await;
+                let (hub, host, _runtime, _kept) = rig(dir.path()).await;
                 let roots: Vec<PathBuf> = (0..n)
                     .map(|i| repo(b, &dir.path().join(format!("r{i}"))))
                     .collect();
-                f(&front, &roots).await;
-                front.search.close_projects().await;
-                front.end_now().await;
+                f(&hub, &host, &roots).await;
+                hub.close_projects().await;
+                host.end().await;
             })
         })
         .unwrap();
     }
 
     /// The project of ROOT, open and indexed: a later pass finds no change, so it ends no stop.
-    async fn opened(front: &Front, root: &Path) -> Arc<Project> {
-        let p = front.search.project(front, root).await.unwrap();
+    async fn opened(hub: &Hub, host: &Arc<FakeHost>, root: &Path) -> Arc<Project> {
+        let p = hub.project(&**host, root).await.unwrap();
         p.refresh_now().await.unwrap();
         p
     }
@@ -308,41 +309,28 @@ mod tests {
         }
     }
 
-    /// A connection of the user that hears the hub's events.
-    async fn listener(front: &Arc<Front>) -> Arc<Outbox> {
-        let mut s = Session::new(front.next_conn(), Socket::Main);
-        s.class = Class::User;
-        let out = Arc::new(Outbox::new(s.conn));
-        front
-            .line(&mut s, &out, r#"{"id":1,"method":"subscribe"}"#)
-            .await;
-        out.take_lines();
-        out
-    }
-
-    /// The texts of the notices about a wait for an index that OUT got since the last look.
-    fn waits(out: &Outbox) -> Vec<String> {
-        out.take_lines()
-            .iter()
-            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
-            .filter(|l| l["event"] == "notice")
-            .filter(|l| {
-                l["data"]["key"]
-                    .as_str()
-                    .is_some_and(|k| k.starts_with("index-wait:"))
+    /// The texts of the notices about a wait for an index that the hub broadcast to HOST since the last look.
+    fn waits(host: &FakeHost) -> Vec<String> {
+        std::mem::take(&mut *saman::lock(&host.said))
+            .into_iter()
+            .filter(|(event, data)| {
+                event == "notice"
+                    && data["key"]
+                        .as_str()
+                        .is_some_and(|k| k.starts_with("index-wait:"))
             })
-            .map(|l| l["data"]["text"].as_str().unwrap().to_owned())
+            .map(|(_, data)| data["text"].as_str().unwrap().to_owned())
             .collect()
     }
 
     /// The texts of the notices of CALL, which waits for a turn that the test holds, as soon as there is one.
     async fn said_during(
-        out: &Outbox,
+        host: &FakeHost,
         call: &mut (impl Future<Output = Result<w::ManageAnswer, Error>> + Unpin),
     ) -> Vec<String> {
         let said = async {
             loop {
-                let said = waits(out);
+                let said = waits(host);
                 if !said.is_empty() {
                     return said;
                 }
@@ -363,13 +351,12 @@ mod tests {
     /// that need not wait says nothing.
     #[test]
     fn a_stop_that_waits_says_for_what_once() {
-        with_roots(1, async |front, roots| {
-            let p = opened(front, &roots[0]).await;
-            let out = listener(front).await;
-            let slot = front.search.projects.slot(p.id());
+        with_roots(1, async |hub, host, roots| {
+            let p = opened(hub, host, &roots[0]).await;
+            let slot = hub.projects.slot(p.id());
             let held = HeldTurn::doing(&slot, Some("the project opens")).await;
-            let mut stop = Box::pin(front.search.manage(front, "stop", one_root(&roots[0])));
-            let said = said_during(&out, &mut stop).await;
+            let mut stop = Box::pin(hub.manage(&**host, "stop", one_root(&roots[0])));
+            let said = said_during(host, &mut stop).await;
             held.release().await;
             stund::timeout(BOUND, stop)
                 .await
@@ -380,32 +367,29 @@ mod tests {
             assert!(said[0].contains(&root), "{root} is not named: {said:?}");
             assert!(said[0].contains("stop"), "the call: {said:?}");
             assert!(said[0].contains("the project opens"), "why: {said:?}");
-            assert_eq!(waits(&out), [""; 0], "said again");
-            front
-                .search
-                .manage(front, "resume", one_root(&roots[0]))
+            assert_eq!(waits(host), [""; 0], "said again");
+            hub.manage(&**host, "resume", one_root(&roots[0]))
                 .await
                 .unwrap();
-            assert_eq!(waits(&out), [""; 0], "a call that need not wait");
+            assert_eq!(waits(host), [""; 0], "a call that need not wait");
         });
     }
 
     /// Of every root, only the one whose turn runs is named; a turn that did not say what it does is a call on the project.
     #[test]
     fn a_stop_of_every_root_names_only_the_root_it_waits_for() {
-        with_roots(2, async |front, roots| {
-            let busy = opened(front, &roots[0]).await;
-            let free = opened(front, &roots[1]).await;
-            let out = listener(front).await;
-            let held = HeldTurn::of(&front.search.projects.slot(busy.id())).await;
-            let mut stop = Box::pin(front.search.manage(front, "stop", every_root()));
-            let mut said = said_during(&out, &mut stop).await;
+        with_roots(2, async |hub, host, roots| {
+            let busy = opened(hub, host, &roots[0]).await;
+            let free = opened(hub, host, &roots[1]).await;
+            let held = HeldTurn::of(&hub.projects.slot(busy.id())).await;
+            let mut stop = Box::pin(hub.manage(&**host, "stop", every_root()));
+            let mut said = said_during(host, &mut stop).await;
             held.release().await;
             stund::timeout(BOUND, stop)
                 .await
                 .expect("the stop ends")
                 .unwrap();
-            said.extend(waits(&out));
+            said.extend(waits(host));
             assert_eq!(said.len(), 1, "{said:?}");
             let root = busy.root().display().to_string();
             assert!(said[0].contains(&root), "{root} is not named: {said:?}");
@@ -418,17 +402,17 @@ mod tests {
     /// The two long turns say what they do: the open, and the delete. A call on an open project says nothing.
     #[test]
     fn an_open_and_a_delete_say_what_they_do() {
-        with_roots(1, async |front, roots| {
-            let p = opened(front, &roots[0]).await;
-            let slot = front.search.projects.slot(p.id());
-            front.search.project(front, &roots[0]).await.unwrap();
+        with_roots(1, async |hub, host, roots| {
+            let p = opened(hub, host, &roots[0]).await;
+            let slot = hub.projects.slot(p.id());
+            hub.project(&**host, &roots[0]).await.unwrap();
             assert_eq!(*saman::lock(&slot.said), ["the project opens"]);
             drop(p);
             let delete = w::DeleteParams {
                 root: AbsPath::new(roots[0].to_string_lossy().into_owned()).unwrap(),
                 confirm: true,
             };
-            front.search.delete(front, delete).await.unwrap();
+            hub.delete(&**host, delete).await.unwrap();
             assert_eq!(
                 *saman::lock(&slot.said),
                 ["the project opens", "the index is deleted"]
@@ -441,12 +425,12 @@ mod tests {
     /// which went on and wrote over the row at its next change.)
     #[test]
     fn a_stop_of_every_root_during_a_turn_of_an_open_project_holds() {
-        with_roots(1, async |front, roots| {
-            let p = opened(front, &roots[0]).await;
-            let slot = front.search.projects.slot(p.id());
+        with_roots(1, async |hub, host, roots| {
+            let p = opened(hub, host, &roots[0]).await;
+            let slot = hub.projects.slot(p.id());
             let held = HeldTurn::of(&slot).await;
             let mut asked = slot.asked.subscribe();
-            let mut stop = Box::pin(front.search.manage(front, "stop", every_root()));
+            let mut stop = Box::pin(hub.manage(&**host, "stop", every_root()));
             // the stop waits for the turn, or it has ended without it
             let early = stund::timeout(BOUND, async {
                 tokio::select! {
@@ -477,20 +461,16 @@ mod tests {
     /// the first of the list.
     #[test]
     fn a_root_whose_turn_runs_does_not_delay_the_stop_of_another() {
-        with_roots(2, async |front, roots| {
+        with_roots(2, async |hub, host, roots| {
             let (a, b) = (
-                opened(front, &roots[0]).await,
-                opened(front, &roots[1]).await,
+                opened(hub, host, &roots[0]).await,
+                opened(hub, host, &roots[1]).await,
             );
             for (busy, free) in [(&a, &b), (&b, &a)] {
-                front
-                    .search
-                    .manage(front, "resume", every_root())
-                    .await
-                    .unwrap();
-                let held = HeldTurn::of(&front.search.projects.slot(busy.id())).await;
-                let slot = front.search.projects.slot(free.id());
-                let mut stop = Box::pin(front.search.manage(front, "stop", every_root()));
+                hub.manage(&**host, "resume", every_root()).await.unwrap();
+                let held = HeldTurn::of(&hub.projects.slot(busy.id())).await;
+                let slot = hub.projects.slot(free.id());
+                let mut stop = Box::pin(hub.manage(&**host, "stop", every_root()));
                 let stopped = async {
                     while free.state() != RootState::Stopped {
                         slot.turn(|open| async move { (open, ()) }).await.unwrap();
@@ -517,18 +497,17 @@ mod tests {
     /// The change of a closed index is written to its store and opens no project; the next open has it.
     #[test]
     fn a_pause_of_a_closed_index_is_kept_and_opens_nothing() {
-        with_roots(1, async |front, roots| {
-            let id = opened(front, &roots[0]).await.id().to_owned();
-            close_all(&front.search.projects).await;
-            let answer = front
-                .search
-                .manage(front, "pause", one_root(&roots[0]))
+        with_roots(1, async |hub, host, roots| {
+            let id = opened(hub, host, &roots[0]).await.id().to_owned();
+            close_all(&hub.projects).await;
+            let answer = hub
+                .manage(&**host, "pause", one_root(&roots[0]))
                 .await
                 .unwrap();
             assert_eq!(answer.roots.len(), 1);
             assert!(!answer.roots[0].open, "the pause opened the project");
-            assert!(front.search.opened(&id).is_none());
-            let p = front.search.project(front, &roots[0]).await.unwrap();
+            assert!(hub.opened(&id).is_none());
+            let p = hub.project(&**host, &roots[0]).await.unwrap();
             assert_eq!(p.state(), RootState::Paused(PauseWhy::User));
         });
     }
@@ -536,10 +515,10 @@ mod tests {
     /// One root that cannot be changed is an error that names it, and the other root is changed all the same.
     #[test]
     fn a_root_that_cannot_be_stopped_is_named_and_the_other_is_stopped() {
-        with_roots(2, async |front, roots| {
+        with_roots(2, async |hub, host, roots| {
             let (a, b) = (
-                opened(front, &roots[0]).await,
-                opened(front, &roots[1]).await,
+                opened(hub, host, &roots[0]).await,
+                opened(hub, host, &roots[1]).await,
             );
             // the bad one is the first of the list, which is sorted by id
             let (bad, good) = if a.id() < b.id() { (a, b) } else { (b, a) };
@@ -547,9 +526,8 @@ mod tests {
             crate::clock::blocking(move |_b| closer.close())
                 .await
                 .unwrap();
-            let e = front
-                .search
-                .manage(front, "stop", every_root())
+            let e = hub
+                .manage(&**host, "stop", every_root())
                 .await
                 .expect_err("a root whose store is closed cannot be stopped");
             assert_eq!(good.state(), RootState::Stopped, "the other root");

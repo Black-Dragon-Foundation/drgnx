@@ -3,9 +3,9 @@
 //! child of [`super`] so it reads the hub's state as the other methods do.
 
 use super::Hub;
-use crate::front::Front;
 use crate::search::engine_owner::{Access, EngineView, Purpose};
 use crate::search::engine_pool::EnginePool;
+use muninn::host::Host;
 use runstav::methods::gateway::ProviderKind;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,17 +23,18 @@ impl Hub {
             .collect()
     }
 
-    /// Starts, once, the task that follows the engine owner's snapshots (when both the front and the search are there):
+    /// Starts, once, the task that follows the engine owner's snapshots (when both the host and the search are there):
     /// the engine came, went or changed devices, so each open project gets its sources again, with no new open and tier
     /// 2 kept. A project's reason for waiting follows the same snapshots by itself ([`Project::set_engine_view`]); this
-    /// is the one place that builds sources, which needs the front and the settings.
+    /// is the one place that builds sources, which needs the host and the settings.
     pub(super) fn follow_engine(&self) {
-        let (Some(weak), Some(search)) = (self.front.get().cloned(), self.search.get()) else {
+        let (Some(weak), Some(search)) = (self.host.get().cloned(), self.search.get()) else {
             return;
         };
         if self.following.set(()).is_err() {
             return;
         }
+        let hub = self.this.clone();
         let mut view = search.engine_owner().view();
         self.shots.spawn("search:engine-follow", async move {
             let sig = |v: &mut EngineView| v.borrow_and_update().access(Purpose::Bulk).sig();
@@ -45,17 +46,17 @@ impl Hub {
                     continue;
                 }
                 last = now;
-                let Some(front) = weak.upgrade() else {
+                let (Some(host), Some(hub)) = (weak.upgrade(), hub.upgrade()) else {
                     break;
                 };
                 // the hub's stop: nothing is opened for an engine that ended with it
                 if last == "stopped" {
                     break;
                 }
-                front.search.embed.moved();
-                for root in front.search.open_roots() {
+                hub.embed.moved();
+                for root in hub.open_roots() {
                     annall::done(
-                        front.search.project(&front, &root).await,
+                        hub.project(&*host, &root).await,
                         "search: a project follows the engine",
                     );
                 }
@@ -66,15 +67,15 @@ impl Hub {
     /// The local engine and the provider id its step goes by, when the `embed` role names a provider of kind `llama`
     /// and the engine may run: its download was consented and its files are in the cache. None otherwise, so a chain
     /// that names it falls through.
-    pub async fn engine(&self, front: &Front) -> Option<(String, Arc<EnginePool>)> {
-        let (id, access) = self.engine_access(front, Purpose::Question).await?;
+    pub async fn engine(&self, host: &dyn Host) -> Option<(String, Arc<EnginePool>)> {
+        let (id, access) = self.engine_access(host, Purpose::Question).await?;
         access.pool().cloned().map(|pool| (id, pool))
     }
 
     /// The local engine for bulk work (the index's embeds, the entity embedder): none while the host is on battery in
     /// `search.battery-gpu = pause`, where only a question uses the engine.
-    pub async fn engine_bulk(&self, front: &Front) -> Option<(String, Arc<EnginePool>)> {
-        let (id, access) = self.engine_access(front, Purpose::Bulk).await?;
+    pub async fn engine_bulk(&self, host: &dyn Host) -> Option<(String, Arc<EnginePool>)> {
+        let (id, access) = self.engine_access(host, Purpose::Bulk).await?;
         access.pool().cloned().map(|pool| (id, pool))
     }
 
@@ -83,17 +84,15 @@ impl Hub {
     /// None when the `embed` chain does not name the engine or the hub has no search.
     pub async fn engine_access(
         &self,
-        front: &Front,
+        host: &dyn Host,
         purpose: Purpose,
     ) -> Option<(String, Access<Arc<EnginePool>>)> {
         let id = {
-            let current = front.settings.current();
+            let current = host.settings().current();
             let values = &current.loaded.values;
-            let defaults = crate::settings::defaults();
-            let steps =
-                crate::settings::providers::role_chain(&values.ai_roles, &defaults.roles, "embed");
-            let providers =
-                crate::settings::providers::effective(&defaults.presets, &values.ai_providers);
+            let defaults = hattr::defaults();
+            let steps = hattr::providers::role_chain(&values.ai_roles, &defaults.roles, "embed");
+            let providers = hattr::providers::effective(&defaults.presets, &values.ai_providers);
             steps.into_iter().find_map(|s| {
                 providers
                     .iter()
@@ -107,7 +106,7 @@ impl Hub {
             .await
             .is_some_and(|c| c.model == gguf.id);
         let settings = crate::search::engine_setup::EngineSettings::from_values(
-            &front.settings.current().loaded.values,
+            &host.settings().current().loaded.values,
         );
         let on_battery = crate::clock::blocking(|b| {
             crate::search::power::on_battery(b, &crate::search::power::root())
@@ -120,26 +119,26 @@ impl Hub {
             .access(consented, &settings, on_battery, purpose)
             .await;
         match access.reason() {
-            None => self.offer_extra_gpus(front),
+            None => self.offer_extra_gpus(host),
             Some(why) => tracing::debug!("search: no local engine: {}", why.text()),
         }
         Some((id, access))
     }
 
     /// The one-time notice for GPUs beyond the chosen one: sent once per set, never when it was answered.
-    fn offer_extra_gpus(&self, front: &Front) {
+    fn offer_extra_gpus(&self, host: &dyn Host) {
         let Some(search) = self.search.get() else {
             return;
         };
-        let answered = front
-            .settings
+        let answered = host
+            .settings()
             .effective(crate::search::engine_notice::NOTICED, None)
             .and_then(|(v, _)| v.as_str().map(str::to_owned));
         if let Some(n) = search
             .offer()
             .notice(&search.extra_gpus(), answered.as_deref())
         {
-            front.broadcast("notice", n);
+            host.broadcast("notice", n);
         }
     }
 }

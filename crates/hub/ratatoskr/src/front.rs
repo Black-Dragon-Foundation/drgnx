@@ -255,7 +255,7 @@ impl Front {
             editors,
             pair,
             follows,
-            search: Arc::new(crate::search::Hub::new(&tree)),
+            search: crate::search::Hub::new(&tree),
             extensions: crate::extensions::Hub::default(),
             orch: crate::orch::gates::Runs::default(),
             queue: crate::orch::queue::Queue::default(),
@@ -1494,7 +1494,7 @@ impl Front {
             | Params::EmbedServeStop(_)
             | Params::EmbedServeToken(_)
             | Params::SearchTyping(_)) => arm!(
-                crate::search::methods::serve(self, &caller, p)
+                crate::search::methods::serve(&self.search, self, &caller, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))
             ),

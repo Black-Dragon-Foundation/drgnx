@@ -12,8 +12,8 @@
 //!   written. The bypass ends with the problem, and then each project opens again, so what the right list names goes out.
 
 use super::{Hub, Open, error};
-use crate::front::Front;
 use crate::search::project::project_id;
+use muninn::host::Host;
 use norn::deny::{Broken, DenyList, DenyState, Holds, RootVerdict};
 use runstav::methods::search as w;
 use runstav::paths;
@@ -216,28 +216,28 @@ impl Hub {
         roots
     }
 
-    /// Starts, once, the task that follows the deny-list (when both the front and the folders are there): each open
+    /// Starts, once, the task that follows the deny-list (when both the host and the folders are there): each open
     /// project is asked for, which opens it again when the change touches it. A list with a problem ends them all; they
     /// open again when it is right. The index of a project whose root the list refuses is deleted, at the start of the hub
     /// too: no open comes that could take its rows out.
     pub(super) fn follow_deny(&self) {
-        let (Some(weak), Ok(dirs)) = (self.front.get().cloned(), self.dirs()) else {
+        let (Some(weak), Ok(dirs)) = (self.host.get().cloned(), self.dirs()) else {
             return;
         };
         if self.following_deny.set(()).is_err() {
             return;
         }
         let mut changes = dirs.deny.changes();
+        let me = self.this.clone();
         self.shots.spawn("search:deny-follow", async move {
             let mut ended: Vec<PathBuf> = Vec::new();
-            if let Some(front) = weak.upgrade() {
-                front.search.delete_refused(&front).await;
+            if let (Some(host), Some(hub)) = (weak.upgrade(), me.upgrade()) {
+                hub.delete_refused(&*host).await;
             }
             while changes.changed().await.is_ok() {
-                let Some(front) = weak.upgrade() else {
+                let (Some(host), Some(hub)) = (weak.upgrade(), me.upgrade()) else {
                     break;
                 };
-                let hub = &front.search;
                 let stops = hub.deny().is_err();
                 let mut roots = hub.each_open(stops).await;
                 if stops {
@@ -247,21 +247,21 @@ impl Hub {
                 roots.append(&mut ended);
                 for root in roots {
                     // a root that the list refuses now is closed, and the error is the next question's
-                    let open = hub.project(&front, &root).await;
+                    let open = hub.project(&*host, &root).await;
                     if open.is_err() && hub.deny().is_err() {
                         ended.push(root);
                     } else {
                         annall::done(open, "search: a project follows the deny-list");
                     }
                 }
-                hub.delete_refused(&front).await;
+                hub.delete_refused(&*host).await;
             }
         });
     }
 
     /// Deletes the index of each project whose root the user's list refuses, open or not. Only the list without a problem says
     /// it. An index that could not be deleted is tried again at the next change of the list and at the next start.
-    async fn delete_refused(&self, front: &Front) {
+    async fn delete_refused(&self, host: &dyn Host) {
         let (Ok(dirs), Ok(list)) = (self.dirs(), self.deny()) else {
             return;
         };
@@ -284,13 +284,13 @@ impl Hub {
                 continue;
             }
             // the base can be another checkout than the project's root, which is the one that an open asks about
-            if let Ok((root, _)) = project_id(&front.door(), &base).await
+            if let Ok((root, _)) = project_id(&host.door(), &base).await
                 && !refuses(&list, &root).await
             {
                 continue;
             }
             let gone = self
-                .delete_index(front, &id, &base, false, "the user's deny-list")
+                .delete_index(host, &id, &base, false, "the user's deny-list")
                 .await;
             if let Err(e) = gone {
                 tracing::warn!("search: a denied project's index stays: {}", e.message);
