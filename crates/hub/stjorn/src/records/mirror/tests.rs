@@ -1505,6 +1505,32 @@ fn a_stored_save_older_than_the_denied_files_text_goes_into_the_swap_file() {
     .unwrap();
 }
 
+/// Pattern D. The user forgot the mirror while such a save waited, so nothing says any more what the file held before it:
+/// the file stays as it is, and the save goes from the store into the swap file beside it.
+#[test]
+fn a_stored_save_of_a_forgotten_mirror_goes_beside_the_denied_file() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let p = adopted(&f, REL, SMALL).await;
+            set_status(&f, &p, "1", "parked").await;
+            save_before_the_swap(&f, &p, "- [ ] x", "- [ ] x, my own words");
+            let s = records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
+            assert_eq!(s.reason(), Some("piece-conflict"), "{s:?}");
+            let mine = edits(&f.db, &p).await.unwrap().remove(0).text;
+            let render = text(&p).await;
+            forget(f.mirrors.lane(), &f.db, &p, DetachWhy::Forgot)
+                .await
+                .unwrap();
+            privacy(b, &f, &[], &[&p]).await;
+            assert_eq!(text(&swap_of(&p)).await, mine);
+            assert_eq!(edits(&f.db, &p).await.unwrap(), []);
+            ended_with(&f, &p, &render).await;
+        })
+    })
+    .unwrap();
+}
+
 /// Pattern D. A save that cannot be put back into the denied file (the disk refuses it) stays in the store, and the mirror
 /// does not end: the next time that the list is applied it goes back.
 #[test]
@@ -1650,7 +1676,10 @@ fn a_mirror_whose_opted_in_file_is_away_waits_for_it() {
             let away = f._dir.path().join("away.md");
             eitri::fs::rename(b, &p, &away).unwrap();
             let r = applied(b, &f, &[&p], json!([])).await;
-            assert_eq!((r.excised, r.notice), (0, None));
+            assert_eq!(r.excised, 0);
+            // the notice names the entry that opens nothing now, and no mirror that ended
+            let said = r.notice.unwrap();
+            assert!(!said.contains("no longer keeps"), "{said}");
             moved(&f, &p).await;
             assert!(is_clean(&now(&f, &p).await), "{:?}", now(&f, &p).await);
             assert!(!eitri::fs::present_async(&p).await);

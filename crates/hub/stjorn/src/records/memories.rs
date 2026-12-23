@@ -461,7 +461,8 @@ pub async fn render_all(lane: &MirrorLane, db: &CoordDb) -> villa::Result<usize>
     Ok(attached)
 }
 
-/// The file PATH a mirror of the record HEAD: rendered again when it is one, made one when it is not (true).
+/// The file PATH a mirror of the record HEAD: rendered again when it is one, made one when it is not (true).  A file that
+/// the user keeps out, or that waits ([`super::mirror::Lane::refusal`]), is not made one.
 async fn mirror_one(
     lane: &MirrorLane,
     db: &CoordDb,
@@ -473,6 +474,8 @@ async fn mirror_one(
 ) -> villa::Result<bool> {
     if live.contains(&path) {
         super::mirror::records_changed(lane, db, &path).await?;
+        Ok(false)
+    } else if lane.refusal(&path).await?.is_some() {
         Ok(false)
     } else {
         super::mirror::attach(lane, db, &path, head, kind, Some(root)).await?;

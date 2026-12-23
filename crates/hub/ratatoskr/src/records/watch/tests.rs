@@ -262,6 +262,7 @@ fn another_deny_list_in_force_looks_at_every_mirror() {
                 assert_eq!(s.word(), "clean", "{s:?}");
             }
             assert!(eitri::fs::present_async(&decision).await);
+            front.end_now().await;
         })
     })
     .unwrap();

@@ -167,7 +167,11 @@ and notes. They go when you take its entry out, or when you add the file to the 
 
 **An adopted file keeps its text.** When you put a plan, spec or decision that you adopted on the deny-list, or take its
 opt-in out, the hub deletes its records and does not change the file. From then on the hub does not keep the file up to
-date, and the notice says so.
+date, and the notice says so. If the hub still held a save of yours, it puts that save back into the file first, or beside
+it when you saved a newer text since. If it cannot write there, the notice says that a save waits, and the hub tries again.
+
+While the deny-list has a problem, an adopted file waits. You can edit it: the hub reads your edit, and writes the changes
+of its records into the file, when the deny-list is right again.
 
 If there was never a file, there is no problem: you keep nothing out. **A file that goes away while the hub runs** is a
 problem when it had entries, because an editor may be writing it again. The error says how many entries it had. If you

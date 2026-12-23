@@ -2487,9 +2487,10 @@ pub async fn adopt_files(
         dry,
         p.ledgers.unwrap_or(false),
     )
-    .await
-    .map_err(structure::wire_of)?;
+    .await;
+    // also after an adoption that failed: it may have stored the records of a file before the list was another one
     if_moved(f.records().lane(), &f.writer().db, &shared, &was).await?;
+    let r = r.map_err(structure::wire_of)?;
     if !dry && !r.adopted.is_empty() {
         // new mirrors: the mirrors' task watches their folders from its next pass
         f.writer().signals.records.notify_one();

@@ -16,6 +16,8 @@
 //!   digests the row names); twice is once.
 //! - **The confirm card is the hold's view.** [`put`] makes the `mirror-confirm` card as a mirror enters a
 //!   `needs-confirm` hold and withdraws it as the mirror leaves it; [`resolve`] (the card's answer too) settles it first.
+//! - **The user's deny list comes first.** Every move asks it before it touches the file ([`Lane::refusal`]).  A mirror
+//!   whose file the user keeps out ends in [`apply_privacy`] and nowhere else; while the list has a problem, it waits.
 //! - **A git-ignored file is no mirror.** Every render but the adoption's asks git's rules first: a file that became
 //!   ignored is detached in that move, never rewritten.
 //!
@@ -691,7 +693,7 @@ pub struct Lane {
     /// runs to its end when its caller is dropped. It starts with the records side ([`MirrorLane::start`]); before that,
     /// a move is refused.
     queue: saman::ordered::Ordered,
-    /// The hub's one deny list ([`Lane::door`]), bound as the queue starts: no move runs without it.
+    /// The hub's one deny list ([`Lane::refusal`]), bound as the queue starts: no move runs without it.
     deny: std::sync::OnceLock<SharedDeny>,
     #[cfg(any(test, feature = "test-support"))]
     hooks: std::sync::Mutex<Vec<(PathBuf, Step, HookFn)>>,
@@ -727,16 +729,25 @@ impl Lane {
         self.queue.start(tree);
     }
 
-    /// What a move may do with the file at PATH: the one question of every move, before it reads or writes the file.
+    /// The list that a move asks ([`SharedDeny::door`]), as it is now.
+    pub(super) fn list(&self) -> villa::Result<Arc<DenyList>> {
+        let shared = self.deny.get();
+        shared
+            .map(SharedDeny::door)
+            .ok_or_else(|| villa::Error::internal("the record mirrors have not started"))
+    }
+
+    /// Why no move may read or write the file at PATH now, in words that do not name it; none when a move may.  The one
+    /// question of every move, before it touches the file.  A move that is refused leaves the mirror's row as it is, for
+    /// either reason:
     ///
-    /// - `Open`: the move goes on.
-    /// - `Denied`: the user keeps the file out.  The move does nothing: [`apply_privacy`] ends the mirror, and it runs
-    ///   after each change of the list.
-    /// - `Waits`: the file is kept out by a problem of the user's files, or its opt-in names a file that is not there now.
-    ///   The move does nothing, and the row stays as it is.  When another list is in force, the mirrors' task looks at
-    ///   every mirror again (`ratatoskr::records::watch`).
-    pub async fn door(&self, _path: &Path) -> villa::Result<FileDoor> {
-        Ok(FileDoor::Open)
+    /// - The user keeps the file out.  Only [`apply_privacy`] ends the mirror, because it also puts a save back into the
+    ///   file and tells the user.  It runs after each change of the list.
+    /// - The file waits ([`FileDoor::Waits`]).  When another list is in force, the mirrors' task looks at every mirror
+    ///   again (`ratatoskr::records::watch`).
+    pub async fn refusal(&self, path: &Path) -> villa::Result<Option<String>> {
+        let (list, path) = (self.list()?, path.to_path_buf());
+        crate::clock::blocking(move |b| list.refusal(b, &path)).await
     }
 
     /// F as one move: after every move queued before it, before the next. The owner's end is an error of the move.
@@ -1571,6 +1582,9 @@ async fn file_seen_in(
             path.display()
         )));
     };
+    if lane.refusal(path).await?.is_some() {
+        return Ok(());
+    }
     if matches!(r.state, State::Rendering { .. } | State::Applying { .. }) {
         // what a crash left is finished first
         Box::pin(settle(lane, db, path)).await?;
@@ -1635,6 +1649,9 @@ async fn records_changed_in(lane: &MirrorLane, db: &CoordDb, path: &Path) -> vil
     let Some(r) = row(db, path).await? else {
         return Ok(());
     };
+    if lane.refusal(path).await?.is_some() {
+        return Ok(());
+    }
     match &r.state {
         State::Rendering { .. } | State::Applying { .. } => Box::pin(settle(lane, db, path)).await,
         State::Clean { rendered, .. } => {
@@ -1685,6 +1702,10 @@ async fn resolved(
     let State::Held { edit, base, .. } = row.state.clone() else {
         return Ok(row.state);
     };
+    // the hold and its card stay, so the user can answer again when the file is open
+    if let Some(why) = lane.refusal(path).await? {
+        return Err(villa::Error::refused(why));
+    }
     // the user's answer is the confirm card's: settled with it, in the move that leaves the hold
     let card = confirm_card(&row.state);
     let answer = move |tx: &mut WTx<'_>| -> Result<(), CoordError> {
@@ -1780,90 +1801,150 @@ pub async fn forget(
 }
 
 /// DENY, the list in force, applied to the graph ([`norn::privacy::apply`]), after each mirror whose file it keeps out
-/// ended with the file as the user left it ([`give_back`]).  A list with a fault ends none.  The turn is over before the
-/// records go, so no other mirror waits for that; a mirror made in between ends at its next render ([`begin_render`]).
+/// ended with the file as the user left it ([`give_back`]).  A list with a fault ends none, and a file whose opt-in names
+/// it but that is not there now keeps its mirror.  The turn is over before the records go, so no other mirror waits for
+/// that; a mirror made in between ends at its next render ([`begin_render`]).  The notice says how many mirrors ended, and
+/// how many files have a save that waits.
 pub async fn apply_privacy(
     lane: &MirrorLane,
     db: &CoordDb,
     writer: &WriterHandle,
     deny: Arc<DenyList>,
 ) -> villa::Result<PrivacyReport> {
-    let mut ended = 0;
+    let mut end = Ended::default();
     if deny.waits().is_none() {
         let (db, deny) = (db.clone(), Arc::clone(&deny));
-        ended = lane
+        end = lane
             .turn(async move { end_denied(&db, deny).await })
             .await?;
     }
     let mut report = norn::privacy::apply(writer, deny).await?;
-    if ended > 0 {
-        let first = report.notice.map_or(String::new(), |n| n + "; ");
-        report.notice = Some(format!(
-            "{first}the hub no longer keeps {ended} of your adopted files up to date, because your deny list or your \
-             opt-ins keep them out"
+    let mut said: Vec<String> = report.notice.take().into_iter().collect();
+    if end.mirrors > 0 {
+        said.push(format!(
+            "the hub no longer keeps {} of your adopted files up to date, because your deny list or your opt-ins keep \
+             them out",
+            end.mirrors
         ));
+    }
+    if end.saves_that_wait > 0 {
+        said.push(format!(
+            "a save of {} of your files waits, because the hub cannot put it back into the file (the log names the file); \
+             the hub tries again when your deny list changes or when the hub starts",
+            end.saves_that_wait
+        ));
+    }
+    if !said.is_empty() {
+        report.notice = Some(said.join("; "));
     }
     Ok(report)
 }
 
-/// The live mirrors whose files DENY keeps out, ended: how many.
-async fn end_denied(db: &CoordDb, deny: Arc<DenyList>) -> villa::Result<usize> {
+/// What [`end_denied`] did.
+#[derive(Clone, Copy, Debug, Default)]
+struct Ended {
+    /// The mirrors that ended.
+    mirrors: usize,
+    /// The files with a save that could not go back into the file: it stays where it is, and so does the mirror's row.
+    saves_that_wait: usize,
+}
+
+/// The mirrors whose files DENY keeps out, ended, and every stored edit of such a file gone: the hub keeps no text of a
+/// file that the user keeps out.  That is so for a mirror that ended before too.  No save goes before it is back in the
+/// file or beside it: when that fails, the mirror and its edits stay for the next time.
+async fn end_denied(db: &CoordDb, deny: Arc<DenyList>) -> villa::Result<Ended> {
     let mut denied = all(db).await?;
-    denied.retain(|(_, s)| !matches!(s, State::Detached { .. }));
     let denied = crate::clock::blocking(move |b| {
-        denied.retain(|(p, _)| deny.refusal(b, p).is_some());
+        denied.retain(|(p, _)| deny.file(b, p) == FileDoor::Denied);
         denied
     })
     .await?;
-    let ended = denied.len();
+    let mut done = Ended::default();
     for (path, state) in denied {
-        let edit = match state {
-            State::Applying { edit, .. } | State::Held { edit, .. } => edits(db, &path)
-                .await?
-                .into_iter()
-                .find_map(|e| (e.id == edit).then_some(e.text)),
-            _ => None,
-        };
-        let p = path.clone();
-        let back = crate::clock::blocking(move |b| give_back(b, &p, &state, edit)).await?;
+        let is_live = !matches!(state, State::Detached { .. });
+        let stored = edits(db, &path).await?;
+        if !is_live && stored.is_empty() {
+            continue;
+        }
+        let (p, save) = (path.clone(), waiting_save(&state, stored));
+        let back = crate::clock::blocking(move |b| give_back(b, &p, &state, save)).await?;
         if let Err(e) = back {
-            // the text stays where it is, in the store or in the swap file
             tracing::warn!("a save was not put back into {}: {e}", path.display());
+            done.saves_that_wait += 1;
+            continue;
         }
         db.write(hub_meta(), move |tx| {
-            let why = DetachWhy::Forgot;
-            put(tx, &path, "forget", &State::Detached { why })
+            tx.sql()
+                .execute("delete from mirror_edit where path = ?1", [shown(&path)])?;
+            if is_live {
+                let why = DetachWhy::Forgot;
+                put(tx, &path, "forget", &State::Detached { why })?;
+            }
+            Ok(())
         })
         .await
         .map_err(coord)?;
+        done.mirrors += usize::from(is_live);
     }
-    Ok(ended)
+    Ok(done)
+}
+
+/// The text among the STORED edits that waits in STATE.  The row of a mirror that ended does not name it any more: it is
+/// the newest edit that is not discarded.
+fn waiting_save(state: &State, stored: Vec<Edit>) -> Option<String> {
+    let waits = |e: &Edit| match state {
+        State::Applying { edit, .. } | State::Held { edit, .. } => e.id == *edit,
+        State::Detached { .. } => e.kind != "discarded",
+        State::Rendering { .. } | State::Clean { .. } => false,
+    };
+    stored.into_iter().rev().find(waits).map(|e| e.text)
 }
 
 /// The save that a render took out of the file at PATH, and that is only in the swap file (a crash in STATE) or in the
-/// store (EDIT), put back when the file is exactly that render; a newer text in the file stays, and the swap file too.
+/// store (EDIT), put back when the file is exactly that render.  A newer text in the file stays, and the save stays
+/// beside it in the swap file.
 fn give_back(
     b: &saman::Blocking,
     path: &Path,
     state: &State,
     edit: Option<String>,
 ) -> villa::Result<()> {
+    let swap = swap_of(path);
+    let holds = |p: &Path| disk(b, p).map(|t| view::digest(&t));
+    // EDIT goes into the swap file, unless the file holds it
+    let set_beside = |edit: Option<String>| -> villa::Result<bool> {
+        let Some(t) = edit.filter(|t| holds(path) != Some(view::digest(t))) else {
+            return Ok(false);
+        };
+        eitri::fs::write(b, &swap, t).map_err(|e| io(&swap, e))?;
+        Ok(true)
+    };
+    let stays_beside = || {
+        tracing::warn!(
+            "{} has another text; a save of it stays in {}",
+            path.display(),
+            swap.display()
+        );
+    };
     let (render, base) = match state {
         State::Rendering { target, base, .. } => (Some(target), base),
         State::Applying { base, .. } | State::Held { base, .. } => (base.renders.first(), base),
-        State::Clean { .. } | State::Detached { .. } => return Ok(()),
+        State::Clean { .. } => return Ok(()),
+        // the row does not say any more what the file held as the edit was stored
+        State::Detached { .. } => {
+            if set_beside(edit)? {
+                stays_beside();
+            }
+            return Ok(());
+        }
     };
     // the user's own save over the last render is in the file: no render took it out
     let before = base.on_disk.as_ref();
     let Some(render) = render.filter(|r| Some(*r) != before) else {
         return Ok(());
     };
-    let swap = swap_of(path);
-    let holds = |p: &Path| disk(b, p).map(|t| view::digest(&t));
     let is_render = |p: &Path| holds(p).as_ref() == Some(render);
-    if let Some(t) = edit.filter(|_| is_render(path)) {
-        eitri::fs::write(b, &swap, t).map_err(|e| io(&swap, e))?;
-    }
+    set_beside(edit)?;
     let Some(swapped) = holds(&swap) else {
         return Ok(());
     };
@@ -1876,11 +1957,7 @@ fn give_back(
             // the user saved in that moment
             eitri::exchange(b, &swap, path)?;
         }
-        tracing::warn!(
-            "{} has a newer text; an older save of it stays in {}",
-            path.display(),
-            swap.display()
-        );
+        stays_beside();
         return Ok(());
     }
     remove_swap(b, path)
@@ -1917,6 +1994,9 @@ async fn attach_in(
     kind: &str,
     root: Option<&Path>,
 ) -> villa::Result<()> {
+    if let Some(why) = lane.refusal(path).await? {
+        return Err(villa::Error::refused(why));
+    }
     let now_disk = disk_now(path).await?.map(|t| view::digest(&t));
     let (p, head, kind, root) = (
         path.to_path_buf(),
@@ -1987,6 +2067,9 @@ fn attach_row(
 /// IMPORT puts the file's records in the graph and answers their head and T; the mirror's row and first render (the
 /// pieces' mark) are written in that same tx, so a revert of it takes the records and the mark together.  The file is
 /// written after, as every render is.
+///
+/// This move does not ask the deny list: its caller did, for the one who writes, and refused a file that the user keeps
+/// out.  The text is the caller's own, so a problem of the list does not stop it.
 pub async fn create<T: Send + 'static>(
     lane: &MirrorLane,
     db: &CoordDb,
@@ -2042,6 +2125,9 @@ async fn settle(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<(
     let Some(r) = row(db, path).await? else {
         return Ok(());
     };
+    if matches!(r.state, State::Detached { .. }) || lane.refusal(path).await?.is_some() {
+        return Ok(());
+    }
     let now = disk_now(path).await?;
     let d = now.as_deref().map(view::digest);
     match r.state.clone() {
@@ -2173,15 +2259,22 @@ pub async fn claim_open(
     agent: &str,
     paths: &[PathBuf],
 ) -> villa::Result<u64> {
-    let (db, agent, paths) = (db.clone(), agent.to_owned(), paths.to_vec());
-    lane.turn(async move { claimed(&db, &agent, &paths).await })
+    let (l, db, agent, paths) = (lane.clone(), db.clone(), agent.to_owned(), paths.to_vec());
+    lane.turn(async move { claimed(&l, &db, &agent, &paths).await })
         .await
 }
 
-async fn claimed(db: &CoordDb, agent: &str, paths: &[PathBuf]) -> villa::Result<u64> {
-    let ps = paths.to_vec();
+async fn claimed(
+    lane: &MirrorLane,
+    db: &CoordDb,
+    agent: &str,
+    paths: &[PathBuf],
+) -> villa::Result<u64> {
+    let (list, ps) = (lane.list()?, paths.to_vec());
     let got: Vec<(PathBuf, Option<Digest>)> = crate::clock::blocking(move |b| {
         ps.into_iter()
+            // a claim compares the file before and after the command: no claim on a file that is not read
+            .filter(|p| list.refusal(b, p).is_none())
             .map(|p| {
                 let d = disk(b, &p).map(|t| view::digest(&t));
                 (p, d)
@@ -2249,20 +2342,32 @@ async fn released(
         .map_err(coord)?;
     let n = ended.len() as u64;
     for (p, claim, before) in ended {
-        if disk_now(&p).await?.map(|t| view::digest(&t)) != before {
-            file_seen_in(
-                lane,
-                db,
-                &p,
-                Author::Agent {
-                    agent: agent.to_owned(),
-                    claim,
-                },
-            )
-            .await?;
-        }
+        let author = Author::Agent {
+            agent: agent.to_owned(),
+            claim,
+        };
+        changed_under_claim(lane, db, &p, before, author).await?;
     }
     Ok(n)
+}
+
+/// The claim of AUTHOR on PATH ended, and the file held BEFORE as the claim began: a change since then is seen as
+/// AUTHOR's.  While the file is kept out nothing reads it, and the claim is gone.  A change found later is then nobody's,
+/// so it still asks the user for each field that only the user may set.
+async fn changed_under_claim(
+    lane: &MirrorLane,
+    db: &CoordDb,
+    path: &Path,
+    before: Option<Digest>,
+    author: Author,
+) -> villa::Result<()> {
+    if lane.refusal(path).await?.is_some() {
+        return Ok(());
+    }
+    if disk_now(path).await?.map(|t| view::digest(&t)) != before {
+        file_seen_in(lane, db, path, author).await?;
+    }
+    Ok(())
 }
 
 /// How a claim ended: the agent's command released it, the agent's session ended, or the agent's process ended with no
@@ -2312,13 +2417,11 @@ async fn ended_for_key(
     let mut out = Vec::new();
     for (claim, path, before) in ended {
         let p = PathBuf::from(path);
-        if disk_now(&p).await?.map(|t| view::digest(&t)) != before {
-            let author = Author::Agent {
-                agent: key.to_owned(),
-                claim,
-            };
-            file_seen_in(lane, db, &p, author).await?;
-        }
+        let author = Author::Agent {
+            agent: key.to_owned(),
+            claim,
+        };
+        changed_under_claim(lane, db, &p, before, author).await?;
         out.push((p, why));
     }
     Ok(out)
