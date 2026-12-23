@@ -14,7 +14,8 @@
 //!   the **same batch** goes to the next one that answers.  An entity whose source, id or `data.path` the
 //!   personal-notes deny-list denies (an unknown source form too) is never sent, even when the scan's door let it in
 //!   (door 4), and is recorded as skipped for the model at its version (`entity_vec_skip`, F6): no round lists it
-//!   again until it changes. An entity gone between the reads is neither sent nor counted as denied.
+//!   again until it changes. An entity gone between the reads is neither sent nor counted as denied. While the user's
+//!   deny file has a problem, bypassed or not, no entity is sent ([`SharedDeny::vectors`]): the round stays owed.
 //! - **The write checks again.** The provider is awaited outside the writer, so the write stores a vector only for an
 //!   entity that, in the writer's tx, is live at the version and with the text that was read: one excised, revoked,
 //!   retired or changed meanwhile keeps no vector of the old text, and the next batch sends its text of now.
@@ -27,7 +28,7 @@
 //!   not count: housekeeping (leases, the prune) writes every minute, and would keep every round away.
 
 use hrafn_embed::fingerprint::{FingerprintRecord, Identity, Pooling};
-use norn::deny::{DenyList, Source, Verdict};
+use norn::deny::{DenyList, SharedDeny, Source, Verdict};
 use norn::store::{CoordDb, CoordError};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -616,6 +617,11 @@ fn allowed(b: &saman::Blocking, deny: &DenyList, r: &Row) -> bool {
     })
 }
 
+/// Whether LIST is still the one that a text may get a vector under ([`SharedDeny::vectors`]).
+fn still(deny: &SharedDeny, list: &Arc<DenyList>) -> bool {
+    deny.vectors().is_some_and(|now| Arc::ptr_eq(&now, list))
+}
+
 /// The `tx` row of the embedder's writes.
 pub fn meta() -> TxMeta {
     TxMeta::new("hub", Class::System, "embedder")
@@ -653,11 +659,13 @@ pub use crate::chain::{BACKOFF, Chain, Change, Health, backoff};
 /// user's order) that answers: the batch is read for it, and when it fails the same batch goes to the next one that
 /// answers (each model's vectors are its own, so a fallback fills its own and the preferred one takes over when it
 /// answers again).  CHAIN says which answer; a failure marks one down at NOW and is told in CHANGES.  READS counts the
-/// store reads, the record work.  While no embedder answers, nothing is read.
+/// store reads, the record work.  While no embedder answers, nothing is read.  Each batch is judged by the list that DENY
+/// has for vectors then ([`SharedDeny::vectors`]), and judged again when another one comes before it is sent; without one the
+/// round ends.
 pub async fn fill_chain(
     db: &CoordDb,
     embedders: &[&dyn Embedder],
-    deny: &Arc<DenyList>,
+    deny: &SharedDeny,
     chain: &mut Chain,
     now: Instant,
     changes: &mut Vec<Change>,
@@ -671,7 +679,7 @@ pub async fn fill_chain(
 pub async fn fill_kind(
     db: &CoordDb,
     embedders: &[&dyn Embedder],
-    deny: &Arc<DenyList>,
+    deny: &SharedDeny,
     kind: &str,
     max: usize,
 ) -> Outcome {
@@ -695,7 +703,7 @@ pub async fn fill_kind(
 async fn fill_scoped(
     db: &CoordDb,
     embedders: &[&dyn Embedder],
-    deny: &Arc<DenyList>,
+    deny: &SharedDeny,
     chain: &mut Chain,
     now: Instant,
     out: (&mut Vec<Change>, &mut u64),
@@ -708,11 +716,18 @@ async fn fill_scoped(
     let mut stops: Vec<String> = Vec::new();
     let cap = scope.map_or(ROUND_MAX, |(_, max)| max);
     let kind = scope.map(|(k, _)| k.to_owned());
-    loop {
+    'batch: loop {
         // a bounded round: the rest of a backlog is the next round's, after the next quiet minute
         if embedded >= cap {
             return Outcome::Filled { embedded, denied };
         }
+        // the list of this batch
+        let Some(list) = deny.vectors() else {
+            return Outcome::Stopped {
+                embedded,
+                why: "the user's deny-list has a problem".to_owned(),
+            };
+        };
         let Some(first) = embedders.iter().position(|e| chain.answering(&e.model())) else {
             return Outcome::Stopped {
                 embedded,
@@ -801,7 +816,7 @@ async fn fill_scoped(
         // for the model at its version (F6), so no round lists it again until it changes
         let mut send = Vec::new();
         let mut refused = Vec::new();
-        let kept = Arc::clone(deny);
+        let kept = Arc::clone(&list);
         let judged = saman::blocking::FS
             .run("muninn-embed-deny", move |b| {
                 loaded
@@ -836,8 +851,13 @@ async fn fill_scoped(
         }
         if !refused.is_empty() {
             let (m, rows) = (embedders[first].model(), refused.clone());
+            let (lists, judge) = (deny.clone(), Arc::clone(&list));
             let wrote = db
                 .write(meta(), move |tx| {
+                    // under another list by now: `privacy::apply` took the old list's skips away, and none comes after
+                    if !still(&lists, &judge) {
+                        return Ok(());
+                    }
                     for (n, ver) in &rows {
                         vec_skip(tx, *n, &m, *ver, SKIP_DENIED).map_err(CoordError::from)?;
                     }
@@ -862,6 +882,10 @@ async fn fill_scoped(
             let model = e.model();
             if !chain.answering(&model) {
                 continue;
+            }
+            // another list came since the batch was judged: it is read and judged again
+            if !still(deny, &list) {
+                continue 'batch;
             }
             let why = match e.embed(&texts).await {
                 Ok(v) if v.len() == send.len() => {
@@ -928,7 +952,7 @@ async fn fill_scoped(
 
 /// Give the stale entities of E's model their vectors, BATCH at a time, until none is left that may be sent; a failure
 /// stops it.
-pub async fn fill(db: &CoordDb, e: &dyn Embedder, deny: &Arc<DenyList>) -> Outcome {
+pub async fn fill(db: &CoordDb, e: &dyn Embedder, deny: &SharedDeny) -> Outcome {
     let mut chain = Chain::default();
     chain.sync(&[e.model()]);
     fill_chain(
@@ -1003,7 +1027,7 @@ impl Timer {
 pub async fn run(
     db: &CoordDb,
     embedders: &[&dyn Embedder],
-    deny: &Arc<DenyList>,
+    deny: &SharedDeny,
     chain: &mut Chain,
     now: Instant,
     changes: &mut Vec<Change>,
@@ -1081,12 +1105,14 @@ impl Driver {
 
     /// How long from NOW until a step has something to do by time alone: none before the first step, the end of the quiet
     /// minute of a round that is owed while an embedder answers, or a down embedder's wait. None: only an event (a text, a
-    /// change of the chain, Retry now) gives it work.
-    pub fn next_in(&self, now: Instant) -> Option<Duration> {
+    /// change of the chain, Retry now, another list in DENY) gives it work: while DENY has no list for vectors, a round stays
+    /// owed.
+    pub fn next_in(&self, now: Instant, deny: &SharedDeny) -> Option<Duration> {
         if !self.stepped {
             return Some(Duration::ZERO);
         }
-        let round = (self.owed && self.chain.any_answering()).then(|| self.timer.left(now));
+        let may = self.owed && self.chain.any_answering() && deny.vectors().is_some();
+        let round = may.then(|| self.timer.left(now));
         round.into_iter().chain(self.chain.next_probe(now)).min()
     }
 
@@ -1109,7 +1135,7 @@ impl Driver {
         &mut self,
         db: &CoordDb,
         embedders: &[&dyn Embedder],
-        deny: &Arc<DenyList>,
+        deny: &SharedDeny,
         texts: u64,
         now: Instant,
     ) -> Step {
@@ -1130,7 +1156,10 @@ impl Driver {
             }
         }
         self.owed |= step.changes.iter().any(|c| matches!(c, Change::Up { .. }));
-        if !self.owed || !self.chain.any_answering() || !self.timer.due(texts, now) {
+        if !self.owed || !self.chain.any_answering() || deny.vectors().is_none() {
+            return step;
+        }
+        if !self.timer.due(texts, now) {
             return step;
         }
         let out = fill_chain(
@@ -1355,8 +1384,8 @@ pub(crate) mod tests {
             .unwrap()
     }
 
-    fn allow_all(b: &saman::Blocking, dir: &Path) -> Arc<DenyList> {
-        Arc::new(DenyList::load(b, &dir.join("home"), &dir.join("config")))
+    fn allow_all(b: &saman::Blocking, dir: &Path) -> SharedDeny {
+        SharedDeny::load(b, &dir.join("home"), &dir.join("config"))
     }
 
     /// An embedder without a provider: each text's vector is made from its bytes (64 signs of an FNV-1a hash), so a
@@ -1555,7 +1584,7 @@ pub(crate) mod tests {
                 .unwrap();
                 let list = allow_all(b, dir.path());
                 let writer = db.graph_writer().unwrap().clone();
-                norn::privacy::apply(&writer, list.clone()).await.unwrap();
+                norn::privacy::apply(&writer, list.now()).await.unwrap();
                 assert!(counts(&db).1 > texts, "the embedder is told");
                 fill(&db, &e, &list).await;
                 assert!(bits_of(&db, "task:reading.org").await.is_some());
@@ -2158,7 +2187,7 @@ pub(crate) mod tests {
         d: &mut Driver,
         db: &CoordDb,
         chain: &[&Toy],
-        deny: &Arc<DenyList>,
+        deny: &SharedDeny,
         texts: u64,
         from: Instant,
         until: Instant,
@@ -2168,7 +2197,7 @@ pub(crate) mod tests {
         let mut now = from;
         while now <= until {
             d.heard(texts, now);
-            if d.next_in(now) == Some(Duration::ZERO) {
+            if d.next_in(now, deny) == Some(Duration::ZERO) {
                 for t in chain {
                     *saman::lock(&t.at) = now;
                 }
@@ -2495,9 +2524,9 @@ pub(crate) mod tests {
                 assert_eq!(tei.times().len(), 2); // the round at +1, the probe at +2
                 // 10 s later the next wait is 5 minutes away; Retry now asks at the next tick
                 let at = t0 + MIN * 2 + Duration::from_secs(10);
-                assert!(d.next_in(at).is_some_and(|left| left > MIN * 4));
+                assert!(d.next_in(at, &deny).is_some_and(|left| left > MIN * 4));
                 d.retry_now(at);
-                assert_eq!(d.next_in(at), Some(Duration::ZERO));
+                assert_eq!(d.next_in(at, &deny), Some(Duration::ZERO));
                 *saman::lock(&tei.at) = at;
                 d.step(&db, &[&tei], &deny, 0, at).await;
                 assert_eq!(tei.times().last(), Some(&at));
@@ -2519,21 +2548,21 @@ pub(crate) mod tests {
                 let t0 = Instant::ORIGIN;
                 let mut d = Driver::new(t0);
                 let deny = allow_all(b, dir.path());
-                assert_eq!(d.next_in(t0), Some(Duration::ZERO), "the first step");
+                assert_eq!(d.next_in(t0, &deny), Some(Duration::ZERO), "the first step");
                 ticks(&mut d, &db, &[&one], &deny, 0, t0, t0 + MIN).await;
                 assert_eq!(models_of_vectors(&db).await, [("tei:one".to_owned(), 1)]);
                 let read = d.reads();
-                assert_eq!(d.next_in(t0 + MIN), None, "nothing is owed");
+                assert_eq!(d.next_in(t0 + MIN, &deny), None, "nothing is owed");
                 ticks(&mut d, &db, &[&one], &deny, 0, t0 + MIN, t0 + MIN * 60).await;
                 assert_eq!(d.reads(), read, "an idle hour reads no record");
                 // a text: its quiet minute, then one round
                 put(&db, "task:b", None, "two", json!({})).await;
                 let at = t0 + MIN * 60;
                 d.heard(1, at);
-                assert_eq!(d.next_in(at), Some(MIN));
+                assert_eq!(d.next_in(at, &deny), Some(MIN));
                 ticks(&mut d, &db, &[&one], &deny, 1, at, at + MIN).await;
                 assert_eq!(models_of_vectors(&db).await, [("tei:one".to_owned(), 2)]);
-                assert_eq!(d.next_in(at + MIN), None);
+                assert_eq!(d.next_in(at + MIN, &deny), None);
                 // another model in the chain: the wake's step owes it a round
                 let at = at + MIN * 2;
                 d.step(&db, &[&two], &deny, 1, at).await;
@@ -2570,6 +2599,177 @@ pub(crate) mod tests {
                 assert_eq!(d.notice(&labels("unprobed:tei")), None, "said once");
                 d.step(&db, &[&up], &deny, 0, t0 + MIN * 2).await;
                 assert_eq!(d.notice(&labels("tei:real")), Some(None));
+            })
+        })
+        .unwrap();
+    }
+
+    /// What happens to the user's deny file, which was right.
+    #[derive(Clone, Copy, Debug)]
+    enum Trouble {
+        Breaks,
+        Goes,
+        /// It breaks, and the user lets the search go on past it.
+        Bypassed,
+    }
+
+    /// An entity of a file that the user keeps out is stored (a door let it in) and passed over. Then TROUBLE comes, an entity
+    /// that is allowed is written, and the quiet minute passes: the embedder gets no text, and no deadline is set. When the
+    /// file is right again the allowed one gets its vector, and the kept one was never sent.
+    fn nothing_is_sent_in(trouble: Trouble) {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let dir = tempfile::tempdir().unwrap();
+                let db = coord_db(b, dir.path());
+                let (home, config) = (dir.path().join("home"), dir.path().join("config"));
+                for d in [&home, &config] {
+                    eitri::fs::create_dir_all(b, d).unwrap();
+                }
+                let home = eitri::fs::canonicalize(b, &home).unwrap();
+                let file = config.join(norn::deny::DENY_FILE);
+                let right = json!({"version": 1, "entries": [{"kind": "folder", "path": home.join("den")}]})
+                    .to_string();
+                eitri::replace_file(b, &file, right.as_bytes()).unwrap();
+                let deny = SharedDeny::load(b, &home, &config);
+                let writer = db.graph_writer().unwrap().clone();
+                let mut watch = norn::privacy::Watch::default();
+                norn::privacy::tick(&mut watch, &writer, &deny, &home, &config).await;
+
+                put(&db, "task:open", None, "in the open", json!({})).await;
+                let source = format!("spec {}", home.join("den/burrow.md").display());
+                put(&db, "task:den", Some(&source), "in the den", json!({})).await;
+                let toy = Toy::new("tei:tei", true);
+                let t0 = Instant::ORIGIN;
+                let mut d = Driver::new(t0);
+                ticks(&mut d, &db, &[&toy], &deny, counts(&db).1, t0, t0 + MIN * 2).await;
+                assert_eq!(toy.texts(), [["in the open".to_owned()]], "{trouble:?}");
+
+                match trouble {
+                    Trouble::Breaks | Trouble::Bypassed => {
+                        eitri::replace_file(b, &file, b"{not json").unwrap();
+                    }
+                    Trouble::Goes => eitri::fs::remove_file(b, &file).unwrap(),
+                }
+                norn::privacy::tick(&mut watch, &writer, &deny, &home, &config).await;
+                let norn::deny::DenyState::Stopped(broken, _) = deny.state() else {
+                    panic!("{trouble:?}: the list has no problem: {:?}", deny.state());
+                };
+                if matches!(trouble, Trouble::Bypassed) {
+                    assert!(deny.bypass(broken.mark()));
+                }
+                put(&db, "task:late", None, "a late one", json!({})).await;
+                let at = t0 + MIN * 2;
+                let until = at + MIN * 10;
+                ticks(&mut d, &db, &[&toy], &deny, counts(&db).1, at, until).await;
+                assert_eq!(
+                    toy.texts(),
+                    [["in the open".to_owned()]],
+                    "{trouble:?}: sent while nobody knows what the user keeps out"
+                );
+                assert_eq!(d.next_in(until, &deny), None, "it waits for the list");
+
+                eitri::replace_file(b, &file, right.as_bytes()).unwrap();
+                norn::privacy::tick(&mut watch, &writer, &deny, &home, &config).await;
+                ticks(&mut d, &db, &[&toy], &deny, counts(&db).1, until, until + MIN * 2).await;
+                assert_eq!(
+                    toy.texts(),
+                    [["in the open".to_owned()], ["a late one".to_owned()]],
+                    "{trouble:?}: the file is right again"
+                );
+                assert!(bits_of(&db, "task:late").await.is_some());
+            })
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_broken_deny_file_stops_the_entity_vectors() {
+        nothing_is_sent_in(Trouble::Breaks);
+    }
+
+    #[test]
+    fn a_deny_file_that_goes_away_stops_the_entity_vectors() {
+        nothing_is_sent_in(Trouble::Goes);
+    }
+
+    #[test]
+    fn a_bypass_of_the_deny_file_makes_no_entity_vector() {
+        nothing_is_sent_in(Trouble::Bypassed);
+    }
+
+    /// An embedder during whose first answer (its vectors, or a failure) the user's deny file breaks.
+    struct Breaks {
+        deny: SharedDeny,
+        bad: Arc<DenyList>,
+        answers: bool,
+        sent: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Embedder for Breaks {
+        fn embed<'a>(
+            &'a self,
+            texts: &'a [String],
+        ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+            Box::pin(async move {
+                self.sent
+                    .fetch_add(texts.len(), std::sync::atomic::Ordering::SeqCst);
+                self.deny.set(self.bad.clone());
+                if self.answers {
+                    Ok(texts.iter().map(|t| Fake::vector(t)).collect())
+                } else {
+                    Err(EmbedError("it went away".to_owned()))
+                }
+            })
+        }
+
+        fn model(&self) -> String {
+            "breaks".to_owned()
+        }
+    }
+
+    /// The deny file breaks while a round runs: the next batch is not sent, and a batch that failed does not go to the next
+    /// embedder of the chain.
+    #[test]
+    fn a_round_ends_when_the_deny_file_breaks_in_it() {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                for answers in [true, false] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let db = coord_db(b, dir.path());
+                    let deny = allow_all(b, dir.path());
+                    let config = dir.path().join("config");
+                    eitri::fs::create_dir_all(b, &config).unwrap();
+                    let file = config.join(norn::deny::DENY_FILE);
+                    eitri::replace_file(b, &file, b"{not json").unwrap();
+                    for n in 0..=BATCH {
+                        put(&db, &format!("task:{n}"), None, "one of many", json!({})).await;
+                    }
+                    let first = Breaks {
+                        deny: deny.clone(),
+                        bad: allow_all(b, dir.path()).now(),
+                        answers,
+                        sent: Default::default(),
+                    };
+                    let next = Toy::new("next", true);
+                    let mut chain = Chain::default();
+                    chain.sync(&["breaks".to_owned(), "next".to_owned()]);
+                    let out = fill_chain(
+                        &db,
+                        &[&first, &next],
+                        &deny,
+                        &mut chain,
+                        Instant::ORIGIN,
+                        &mut Vec::new(),
+                        &mut 0,
+                    )
+                    .await;
+                    assert!(
+                        matches!(&out, Outcome::Stopped { why, .. } if why.contains("deny-list")),
+                        "{out:?}"
+                    );
+                    assert_eq!(first.sent.load(std::sync::atomic::Ordering::SeqCst), BATCH);
+                    assert_eq!(next.texts(), Vec::<Vec<String>>::new());
+                }
             })
         })
         .unwrap();

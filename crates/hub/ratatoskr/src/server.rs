@@ -1617,11 +1617,16 @@ async fn until(secs: Option<u64>) {
 /// deadline ([`crate::embed::Driver::next_in`]), and runs one step at a time. A text only starts the quiet minute over; a
 /// step is for a chain that may have moved, Retry now, a round that is due or a down embedder whose wait is over.
 async fn embed_step(front: Arc<Front>) {
-    let Some(writer) = front.tools.graph().map(|g| g.writer.clone()) else {
+    let Some((writer, deny)) = front
+        .tools
+        .graph()
+        .map(|g| (g.writer.clone(), g.deny.clone()))
+    else {
         return;
     };
     let shared = front.search.embed.clone();
     let (mut state, mut texts) = (writer.state_watch(), writer.texts_watch());
+    let mut lists = deny.changes();
     let mut driver = crate::embed::Driver::new(crate::clock::now());
     match shared.idle_ms.load(std::sync::atomic::Ordering::SeqCst) {
         0 => {}
@@ -1638,7 +1643,9 @@ async fn embed_step(front: Arc<Front>) {
         }
         let now = crate::clock::now();
         driver.heard(*texts.borrow_and_update(), now);
-        let next = driver.next_in(now);
+        // seen before the driver reads the list: one that comes after it wakes the wait below
+        lists.mark_unchanged();
+        let next = driver.next_in(now, &deny);
         tokio::select! {
             changed = state.changed() => match changed {
                 Ok(()) => continue,
@@ -1648,11 +1655,16 @@ async fn embed_step(front: Arc<Front>) {
                 Ok(()) => continue,
                 Err(_) => return,
             },
+            // no round runs while the user's deny file has a problem: the list that comes after it is the event
+            changed = lists.changed() => match changed {
+                Ok(()) => continue,
+                Err(_) => return,
+            },
             () = shared.told() => {}
             () = embed_due(next) => {}
         }
         let count = *texts.borrow();
-        embed_round(&front, &shared, &mut driver, count).await;
+        embed_round(&front, &shared, &mut driver, &deny, count).await;
     }
 }
 
@@ -1717,11 +1729,9 @@ async fn embed_round(
     front: &Arc<Front>,
     shared: &crate::embed::Shared,
     driver: &mut crate::embed::Driver,
+    deny: &norn::deny::SharedDeny,
     texts: u64,
 ) {
-    let Some(deny) = front.tools.deny() else {
-        return;
-    };
     let retry = shared.take_retry();
     let entries = embed_entries(front).await;
     let now = crate::clock::now();
@@ -1734,7 +1744,7 @@ async fn embed_round(
     // the engine counts what this round asks under the entities' name
     let step = crate::search::engine::as_caller(
         "entities",
-        driver.step(&front.writer.db, &each, &deny, texts, now),
+        driver.step(&front.writer.db, &each, deny, texts, now),
     )
     .await;
     for c in &step.changes {

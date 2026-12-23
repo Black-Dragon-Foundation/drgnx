@@ -153,7 +153,8 @@ and its vectors are deleted from the disk, also when the project is not open. Th
 **When the deny-list has a problem, the search stops.** If the file cannot be read, is not valid JSON or has an entry
 that is not valid, nobody knows all that you keep out. Each search, in every project, then answers with an error that
 names the file and the problem (a bad entry by its place in the list, never by its path). No file is indexed and
-nothing leaves an index in that time. Repair the file: the search works again by itself, with no restart.
+nothing leaves an index in that time. No text gets a new vector either, also no task, note or memory. Repair the file: the
+search works again by itself, with no restart.
 
 If there was never a file, there is no problem: you keep nothing out. **A file that goes away while the hub runs** is a
 problem when it had entries, because an editor may be writing it again. The error says how many entries it had. If you

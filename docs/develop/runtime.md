@@ -2374,7 +2374,9 @@ hub's clock) without one, and started again, once, when it dies inside a request
   (`Shared::moved`, `retry_now`: the settings, a model's install row, the engine's snapshots). Its one clock is the
   driver's deadline (`Driver::next_in`): the end of the quiet minute of a round that is owed, or a down embedder's wait.
   A round is owed at the start, after a text, when the chain has another model or one answers again, and after a round
-  that stopped or reached `ROUND_MAX`; with nothing owed an idle hub runs none. A change of state is one log line, and
+  that stopped or reached `ROUND_MAX`; with nothing owed an idle hub runs none. While the user's deny file has a problem,
+  bypassed or not, no entity is sent (`SharedDeny::vectors` has no list): the round stays owed, a running one ends before
+  its next batch, and the next list wakes the owner (`SharedDeny::changes`). A change of state is one log line, and
   the Notices row `embed-chain` follows the chain (`embed::notice_text`: which embedder is not answering and what takes
   its place, or that search falls back to text). It is cleared when everything answers. `search/embed-retry` (Retry now)
   probes every backing-off embedder at once (`Chain::retry_now`), and `search/embedders` lists the chain

@@ -182,6 +182,13 @@ impl SharedDeny {
         self.0.borrow().search()
     }
 
+    /// The list that a text may get a vector under: the one in force, when it says all that the user keeps out. None while
+    /// the user's file has a problem, bypassed or not: a text that is sent to a provider cannot be taken back.
+    pub fn vectors(&self) -> Option<Arc<DenyList>> {
+        let held = self.0.borrow();
+        held.now.broken.is_none().then(|| held.now.clone())
+    }
+
     /// The list for work that runs on while the user's file has a problem, until it is stopped: the last whole one.
     pub fn last_whole(&self) -> Arc<DenyList> {
         let held = self.0.borrow();
