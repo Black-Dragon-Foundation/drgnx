@@ -33,7 +33,7 @@ use forseti::disk::plan as fplan;
 use forseti::share::Method;
 use rustix::fs::{FlockOperation, flock};
 
-use super::{Borrow, Lease, Pick, Picked, Pool, Register, epoch_s, io_err, make_writable};
+use super::{Borrow, Lease, Left, Pick, Picked, Pool, Register, epoch_s, io_err, make_writable};
 use crate::sync::sources::Source;
 use forseti::disk::folder::{Event, Owner};
 
@@ -180,7 +180,7 @@ pub(super) fn make(b: &saman::Blocking, f: &Path) -> villa::Result<Layer> {
 
 /// The lock of the partition of pool folder DIR, held exclusive (it waits for a holder: each holds it for record steps
 /// only). None when it can not be taken.
-fn partition_lock(b: &saman::Blocking, dir: &Path) -> Option<fs::File> {
+pub(super) fn partition_lock(b: &saman::Blocking, dir: &Path) -> Option<fs::File> {
     let gate = eitri::open_lock(b, &dir.parent()?.join("lock"), 0o600).ok()?;
     flock(&gate, FlockOperation::LockExclusive).ok()?;
     Some(gate)
@@ -829,8 +829,8 @@ impl Pool {
     /// before the layer is on record ([`Pool::layered`]), under the same partition lock, so a layer that is opening is
     /// never read as gone. Returns the layers that stay open: the locks whose process still runs (its end closes the
     /// layer), and the ends that could not be recorded.
-    fn close_gone_layers(&self, b: &saman::Blocking, reg: &mut Register, id: &str) -> super::Left {
-        let mut left = super::Left::default();
+    fn close_gone_layers(&self, b: &saman::Blocking, reg: &mut Register, id: &str) -> Vec<Left> {
+        let mut left = vec![];
         let Some(rec) = reg.folder(id) else {
             return left;
         };
@@ -861,13 +861,12 @@ impl Pool {
                 Err(e) => {
                     annall::eline!("the output pool: {id}: layer {lid}: not closed: {e}");
                     let words = format!("the end of its layer {lid} could not be recorded: {e}");
-                    left.failed.push((id.to_string(), words));
+                    left.push(Left::Failed(words));
                 }
             }
         }
         let layers = self.dir_of(id).join(LAYERS);
-        left.held
-            .extend(live.iter().map(|l| layers.join(l).join("lock")));
+        left.extend(live.iter().map(|l| Left::Held(layers.join(l).join("lock"))));
         left
     }
 
@@ -977,8 +976,12 @@ impl Pool {
     ) -> Vec<forseti::settle::FolderFact> {
         use forseti::disk::folder::{Op, Phase};
         use forseti::settle::{FolderFact, Kind};
-        let Ok(mut reg) = Register::open(b, &self.root) else {
-            return vec![];
+        let mut reg = match Register::open(b, &self.root) {
+            Ok(reg) => reg,
+            Err(e) => {
+                self.left.push((super::NO_RECORD.into(), Left::unread(&e)));
+                return vec![];
+            }
         };
         let ids: Vec<String> = reg
             .states()
@@ -1000,13 +1003,11 @@ impl Pool {
                                 Some(gate) => {
                                     let left = self.close_gone_layers(b, &mut reg, &id);
                                     drop(gate);
-                                    self.left.held.extend(left.held);
-                                    self.left.failed.extend(left.failed);
+                                    self.left.extend(left.into_iter().map(|l| (id.clone(), l)));
                                 }
-                                None => self.left.failed.push((
-                                    id.clone(),
-                                    "the lock of its partition could not be taken".to_string(),
-                                )),
+                                None => self
+                                    .left
+                                    .push((id.clone(), Left::Failed(NO_LOCK.to_string()))),
                             }
                         }
                         match reg.folder(&id) {
@@ -1359,7 +1360,7 @@ pub enum Finish {
 }
 
 /// Why a merge's step waits when the partition's lock file cannot be opened or locked.
-const NO_LOCK: &str = "the lock of its partition could not be taken";
+pub(super) const NO_LOCK: &str = "the lock of its partition could not be taken";
 
 impl Finish {
     /// How file error E ends a merge: the folder is trashed, unless E says that the whole disk is full, over its quota or

@@ -287,20 +287,37 @@ pub struct Pool {
     stack_probe: Option<u32>,
     /// The settle's settings (`jobs.sizing.merge`): the stack bound and the drain mark.
     merge: forseti::settle::Settings,
-    /// What the acts of a look left as it was ([`Left`]); the look takes it.
-    left: Left,
+    /// What the acts of a look left as it was, each with its folder id; the look takes it.
+    left: Vec<(String, Left)>,
 }
 
-/// What the acts of one look ([`Pool::settle_writable`], [`Pool::settle_facts`]) left as it was, by the event that starts the
-/// next look for it.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Left {
-    /// The lock files that a process holds: the end of that process.
-    pub held: Vec<PathBuf>,
-    /// The folder ids whose act met a file error, each with the words of what could not be done. No event says that a disk
-    /// works again.
-    pub failed: Vec<(String, String)>,
+/// Why a look ([`Pool::settle_writable`], [`Pool::settle_facts`], [`Pool::comes_soon`]) left a folder as it was: each answer
+/// names the event that starts the next look for it, so no folder is left with none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Left {
+    /// A process holds this lock file: the kernel says its end.
+    Held(PathBuf),
+    /// The folder's merge, prune or walk is not ended: this runner's own call, whose end owes a look.
+    Change,
+    /// A file error, with the words of what could not be done. No event says that a disk works again: the one deadline.
+    Failed(String),
 }
+
+impl Left {
+    /// The register cannot be read (E): nothing is known of the folder.
+    fn unread(e: &villa::Error) -> Left {
+        Left::Failed(format!("the record of the folders cannot be read: {e}"))
+    }
+}
+
+/// Whether the folder with record F waits for a walk of the look: one owed, or one after a prune whose end is not on record.
+fn owes_walk(f: &forseti::disk::folder::Folder) -> bool {
+    use forseti::disk::folder::{Op, Phase};
+    matches!(f.phase, Phase::Settling | Phase::Changing(Op::Prune))
+}
+
+/// What stands for every folder in [`Left`] when the register itself cannot be read.
+const NO_RECORD: &str = "register.json";
 
 /// A test's seam in [`Pool`]: called with the new folder before its clone starts.
 #[cfg(test)]
@@ -349,7 +366,6 @@ mod writers;
 #[cfg(test)]
 mod writers_tests;
 
-pub use choose::Soon;
 pub use folders::*;
 pub use layer::{End, Ended, Finish, Layer, Pooled, Why, live_layers, sweep_layers, trash_whole};
 #[cfg(test)]
@@ -401,7 +417,7 @@ impl Pool {
             #[cfg(test)]
             stack_probe: Some(0),
             merge: forseti::settle::Settings::default(),
-            left: Left::default(),
+            left: vec![],
         })
     }
 
@@ -698,63 +714,77 @@ impl Pool {
     }
 
     /// The walks owed by released folders (the folders in `Settling`), one after the other: each makes its files writable
-    /// by their owner and ends as free, its content as it was. A folder some job holds is left, and its lock said
-    /// ([`Pool::take_left`]). Returns the folder ids and the seconds each walk took (the phase row `outputs-writable`).
+    /// by their owner and ends as free, its content as it was. A folder in `Changing(Prune)` that no process holds has a prune
+    /// that ended with no record of it (a prune holds the folder): it is recorded as interrupted, and walked too. A folder
+    /// some job holds is left, and its lock said ([`Pool::take_left`]). Returns the folder ids and the seconds each walk took
+    /// (the phase row `outputs-writable`).
     pub fn settle_writable(&mut self, b: &saman::Blocking) -> Vec<(String, f64)> {
-        let Ok(mut reg) = Register::open(b, &self.root) else {
-            return vec![];
+        let owed = match Register::open(b, &self.root) {
+            Ok(reg) => reg
+                .states()
+                .into_iter()
+                .map(|(id, _)| id)
+                .filter(|id| id.starts_with(ID_PREFIX))
+                .filter(|id| reg.folder(id).is_some_and(|f| owes_walk(&f)))
+                .collect::<Vec<_>>(),
+            Err(e) => {
+                self.left.push((NO_RECORD.into(), Left::unread(&e)));
+                return vec![];
+            }
         };
-        let owed: Vec<String> = reg
-            .states()
-            .into_iter()
-            .map(|(id, _)| id)
-            .filter(|id| id.starts_with(ID_PREFIX))
-            .filter(|id| {
-                reg.folder(id)
-                    .is_some_and(|f| f.phase == forseti::disk::folder::Phase::Settling)
-            })
-            .collect();
         let mut done = vec![];
         for id in owed {
-            let dir = self
-                .root
-                .join(POOL)
-                .join(id.strip_prefix(ID_PREFIX).unwrap_or(&id));
-            // the folder's lock keeps a job off it while its files change
-            let lock = dir.join("hold");
-            let taken = eitri::open_lock(b, &lock, 0o600).and_then(|f| {
-                Ok(try_lock(b, &f, FlockOperation::NonBlockingLockExclusive)?.then_some(f))
-            });
-            let _hold = match taken {
-                Ok(Some(f)) => f,
-                Ok(None) => {
-                    // a `job-exec` that outlives its job by a moment: its end starts the look that walks the folder
-                    self.left.held.push(lock);
-                    continue;
-                }
-                Err(e) => {
-                    tracing::warn!(id, error = %e, "the output pool: a folder's walk could not start");
-                    let words = format!("its walk could not start: {e}");
-                    self.left.failed.push((id, words));
-                    continue;
-                }
-            };
-            let lap = stund::Lap::start();
-            make_writable(b, &dir.join("data"));
-            match reg.folder_event(b, &id, None, |_| Event::SettleEnd) {
-                Ok(()) => done.push((id, lap.secs())),
-                Err(e) => {
-                    tracing::warn!(id, error = %e, "the output pool: a folder's walk could not end");
-                    let words = format!("its walk could not end: {e}");
-                    self.left.failed.push((id, words));
+            match self.walk_owed(b, &id) {
+                Ok(Some(secs)) => done.push((id, secs)),
+                Ok(None) => {}
+                Err(left) => {
+                    if let Left::Failed(words) = &left {
+                        tracing::warn!(id, words, "the output pool: a folder's walk did not end");
+                    }
+                    self.left.push((id, left));
                 }
             }
         }
         done
     }
 
+    /// The walk that folder ID owes: the seconds it took. None: it owes none any more (its prune ended since the look read the
+    /// register).
+    fn walk_owed(&self, b: &saman::Blocking, id: &str) -> Result<Option<f64>, Left> {
+        use forseti::disk::folder::{Op, Phase};
+        let fail = |what: &str, e: &dyn std::fmt::Display| Left::Failed(format!("{what}: {e}"));
+        let dir = self.dir_of(id);
+        // the folder's lock keeps a job off it while its files change
+        let hold = dir.join("hold");
+        let lock =
+            eitri::open_lock(b, &hold, 0o600).map_err(|e| fail("its walk could not start", &e))?;
+        if !try_lock(b, &lock, FlockOperation::NonBlockingLockExclusive)
+            .map_err(|e| fail("its walk could not start", &e))?
+        {
+            // a `job-exec` that outlives its job by a moment, or a prune: its end starts the look that walks the folder
+            return Err(Left::Held(hold));
+        }
+        // read under the lock: a prune that ended meanwhile is on record now
+        let mut reg = Register::open(b, &self.root).map_err(|e| Left::unread(&e))?;
+        let Some(rec) = reg.folder(id).filter(owes_walk) else {
+            return Ok(None);
+        };
+        if rec.phase == Phase::Changing(Op::Prune) {
+            for e in [Event::PruneFailed, Event::SettleBegin] {
+                reg.folder_event(b, id, None, |_| e)
+                    .map_err(|e| fail("the end of its prune could not be recorded", &e))?;
+            }
+            annall::eline!("the output pool: {id}: its prune has no end on record: interrupted");
+        }
+        let lap = stund::Lap::start();
+        make_writable(b, &dir.join("data"));
+        reg.folder_event(b, id, None, |_| Event::SettleEnd)
+            .map_err(|e| fail("its walk could not end", &e))?;
+        Ok(Some(lap.secs()))
+    }
+
     /// What this look's acts left as it was since the last call.
-    pub fn take_left(&mut self) -> Left {
+    pub fn take_left(&mut self) -> Vec<(String, Left)> {
         std::mem::take(&mut self.left)
     }
 

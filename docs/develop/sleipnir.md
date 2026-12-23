@@ -269,7 +269,7 @@ Dirty from 1.1 GB to 8 kB for one plain unmount; 3.2 ms and Dirty unchanged with
 - A mount option's value has at most 255 bytes in the kernel, and its error names no option: a longer path is refused
   with the path (`ownmount::options`).
 - Durability is not the mount's: a layer that a merge keeps is made durable by the quiet-band sync, and one that no sync
-  covered goes at a reboot with its folder ("Known durable"). A work folder is mounted once: the kernel
+  covered goes at a reboot ("Known durable"). A work folder is mounted once: the kernel
   refuses one that a `volatile` mount used and a crash left (`work/incompat/volatile`), and `ownmount::mount` refuses a
   work folder that is not empty before any process runs.
 - Unmounts by record, when job-exec died before its own: a layer of a job that did not end well, at its release
@@ -1331,7 +1331,13 @@ attempt ends.
   that a refusal named, after its walks, and says `outputs-free` with the names of those that a job can use now or that are
   gone: one time each, and also for a folder that came free before the refusal went. A folder that is free on record, or
   owes its walk, but is still held by its last job's `job-exec` has one waiter on that lock file (`Serve::wait_output`), and
-  the end of that process owes the look. A look whose act on a folder met a file error (the folder's lock, the end of its
+  the end of that process owes the look. This holds also for a folder with nothing known in it: the job waits for that
+  process and does not start empty beside it. A folder whose prune has no end on record and that no process holds is
+  recorded as interrupted and walked by the look, so its next job does not take it for a whole build.
+  **A look leaves no folder without an event.** Each folder that it leaves as it was has one `outputs::Left`, and one
+  `match` with no wildcard (`Serve::settled`) starts the event of each: `Held` (a process holds the lock file: the waiter),
+  `Change` (this runner's own merge, prune or walk: its end owes the look) or `Failed` (a file error: the deadline). A new
+  reason does not compile until it has its event. A look whose act on a folder met a file error (the folder's lock, the end of its
   walk or of a layer that cannot be recorded, or a merge that is owed, below) sets the runner's one deadline (`Serve::look_again`, 60 s, one-shot), because
   no event says that a disk works again; the first look with no such error ends it, so an idle runner has no such timer. A
   waiter whose thread cannot start sets the same deadline, because no event would come for its lock. The
@@ -1665,13 +1671,34 @@ attempt ends.
       no sync covered stays, pending the next quiet-band sync; a sync at the stop held the runner folder for minutes
       while the next `serve` waited (2026-12-22).
     - **After a reboot** (the register's boot id, `Register::boot`, differs from the machine's at the restart pass,
-      `guard::restart_on_boot`), each folder that is not known durable, a free one too, goes: its content becomes
-      `Unknown { why: Reboot }`, its layers leave the record (their folders go with `sweep_layers`) and it is `Free`.
-      A folder that is known durable stays as it was. A restart of the runner alone, with the same boot id, changes
-      nothing of it.
+      `guard::restart_on_boot`), a free folder takes the restart too:
+      - **A folder whose own files no sync covered goes** (`Folder::lost_to_reboot`: a change came since the last sync, a
+        job wrote in it in place, or a merge moved files in from a layer that no sync covered), whatever its content
+        says. Its content becomes `Unknown { why: Reboot }`, and the restart sets the folder aside: one rename to
+        `trash/<n>` (`guard::set_aside`), so the start waits for no removal; the guard's class removes the files after
+        the first look (`guard::empty_aside`). No job takes a folder with that content (`Folder::is_lost`, also when the
+        rename cannot be made: each look tries it again). A second power loss in between finds the same record and ends
+        the same way.
+      - **A closed layer that no sync covered leaves its folder**, with the layers over it. The covered files under it stay
+        a build: the folder is a warm source, and only the last build is made again.
+      - A folder that is known durable stays as it was. A restart of the runner alone, with the same boot id, drops
+        nothing for this rule.
+    - The log says it: `the restart: <folder>: <what it dropped>` for each folder that the restart changed
+      (`Folder::dropped`: its content with the reason, each layer with the reason), and `<folder> goes (<size>): <why>`
+      for one that a reboot lost.
+    - A pass record made before the power loss stays: its job read the files from the page cache, which was whole.
 
-    Tests: `a_reboot_keeps_a_folder_only_when_a_sync_covered_all_of_it`, `a_quiet_sync_marks_only_what_closed_before_it`,
-    `an_orderly_stop_marks_every_closed_layer`, `a_stop_runs_no_sync_and_a_restart_in_the_same_boot_keeps_what_no_sync_covered`.
+    Tests: `a_reboot_drops_the_layers_that_no_sync_covered_and_keeps_the_covered_folder`,
+    `a_reboot_loses_each_folder_whose_own_files_no_sync_covered`, `no_job_meets_the_files_that_no_sync_covered_at_a_power_loss`,
+    `a_folder_that_a_sync_covered_is_a_source_after_a_power_loss`,
+    `a_folder_lost_to_a_power_loss_goes_by_a_rename_whatever_stops_the_restart`, `a_restart_says_what_it_dropped_from_a_folder`,
+    `a_quiet_sync_marks_only_what_closed_before_it`, `an_orderly_stop_marks_every_closed_layer`,
+    `a_stop_runs_no_sync_and_a_restart_in_the_same_boot_keeps_what_no_sync_covered`.
+  - *What ended processes leave.* A process that is killed in a write or in the file system's probe leaves its temporary
+    entry in the runner folder: `.eitri-<16 hex>` (`eitri::replace_file`) or `.share-probe-<pid>-<n>` (`sync::share`). Each
+    has a lock that its process holds to its end. The restart pass removes those whose lock nobody holds
+    (`eitri::sweep_temps`, `share::sweep_probes`) and says how many. Test:
+    `a_restart_removes_the_temporary_entries_that_no_process_owns`.
   - A scratch view over a folder is a layer on record that always closes as not good: it blocks a merge while it reads the
     folder and is removed at its end (`release_scratch`).
   - Where the merged view differs from what the job saw: a job that wrote through a hard link into the lower file in

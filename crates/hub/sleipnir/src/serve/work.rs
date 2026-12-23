@@ -569,9 +569,12 @@ impl Ctx {
         use forseti::phase_row::name;
         self.pool(b).map_or_else(
             || super::merges::Look {
-                failed: named
+                left: named
                     .iter()
-                    .map(|id| (id.clone(), "the output pool could not be read".to_string()))
+                    .map(|id| {
+                        let words = "the output pool could not be read".to_string();
+                        (id.clone(), outputs::Left::Failed(words))
+                    })
                     .collect(),
                 ..Default::default()
             },
@@ -582,21 +585,17 @@ impl Ctx {
                     .map(|(id, secs)| (name::OUTPUTS_WRITABLE, id, secs))
                     .collect();
                 let (folders, stack_probe, undurable) = pool.settle_facts(b, running);
-                let (mut free, mut held) = (vec![], vec![]);
+                let (mut free, mut left) = (vec![], pool.take_left());
                 for id in &named {
                     match pool.comes_soon(b, id) {
-                        outputs::Soon::Not => free.push(id.clone()),
-                        outputs::Soon::Held => held.push(outputs::hold_of(&self.cfg.root, id)),
-                        outputs::Soon::Change => {}
+                        None => free.push(id.clone()),
+                        Some(why) => left.push((id.clone(), why)),
                     }
                 }
-                let left = pool.take_left();
-                held.extend(left.held);
                 super::merges::Look {
                     walks,
                     free,
-                    held,
-                    failed: left.failed,
+                    left,
                     folders,
                     stack_probe,
                     undurable,

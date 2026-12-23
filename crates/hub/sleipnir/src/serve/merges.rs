@@ -16,7 +16,7 @@ use forseti::settle::{self as fs, Action, Event};
 
 use super::{Next, Serve, calls};
 use crate::proto::Frame;
-use crate::sync::outputs::Finish;
+use crate::sync::outputs::{Finish, Left};
 
 /// What one look of the pool folders found: the walks that ran, and the scheduler's facts of the folders.
 #[derive(Debug, Default)]
@@ -24,10 +24,8 @@ pub(super) struct Look {
     pub walks: Vec<(&'static str, String, f64)>,
     /// The folders that refusals named and that a job can use now, or that are gone.
     pub free: Vec<String>,
-    /// The lock files that kept the look from a folder: the `job-exec` of an ended job still holds each.
-    pub held: Vec<std::path::PathBuf>,
-    /// The folders whose act met a file error, each with its words ([`crate::sync::outputs::Left`]).
-    pub failed: Vec<(String, String)>,
+    /// The folders that the look left as they were, each with why: the event that starts the next look for it.
+    pub left: Vec<(String, Left)>,
     pub folders: Vec<fs::FolderFact>,
     pub stack_probe: Option<u32>,
     /// The pool folders no job holds that keep what no sync covered (the reboot rule).
@@ -95,8 +93,9 @@ impl Merges {
             })
         });
         look.folders.retain(|f| !self.errors.contains_key(&f.id));
-        look.failed
-            .extend(self.errors.iter().map(|(id, w)| (id.clone(), w.clone())));
+        let errors = self.errors.iter();
+        look.left
+            .extend(errors.map(|(id, w)| (id.clone(), Left::Failed(w.clone()))));
     }
 
     /// The merge calls in flight, each with whether a job waited for it at its start (the look's facts).
@@ -181,7 +180,10 @@ impl<W: std::io::Write + 'static> Serve<W> {
         // the hub hears the view when it changed, whole (its copy is replaced, never patched)
         let mut view = fs::view(&self.merges.view, &decisions, &facts, &self.merges.state);
         // a folder whose act met a file error waits for the next look, whatever the budget says: the error is the reason
-        for (folder, words) in look.failed {
+        for (folder, left) in look.left {
+            let Left::Failed(words) = left else {
+                continue;
+            };
             view.retain(|w| w.folder != folder);
             view.push(fs::Why {
                 folder,
