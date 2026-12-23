@@ -432,6 +432,13 @@ impl Inner {
                 let due = settled.due.map(|d| now + d);
                 let due = [due, ask_again].into_iter().flatten().min();
                 self.publish(settled.state);
+                #[cfg(feature = "test-hooks")]
+                {
+                    let hold = saman::lock(&self.round_hold).clone();
+                    if let Some(hold) = hold {
+                        hold.pass().await;
+                    }
+                }
                 self.until_missing(due).await;
                 // the retry: running again until the pass says otherwise
                 if matches!(*saman::lock(&self.pass), Tier2::Failed { .. }) {
