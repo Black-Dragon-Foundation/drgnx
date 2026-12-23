@@ -1738,3 +1738,134 @@ fn a_stopped_check_leaves_a_shared_look_ahead_build_to_the_other() {
     })
     .unwrap();
 }
+
+// ---- A red build is the answer for the tree it ran on. A build may read files of the tree that its artifact's key does not
+// hold (the script that builds the grammars compiles the hub), so another tree with the same key may pass
+
+/// Consumer ID of the command artifact `c` on r1, from the tree whose inputs have the key TREE.
+fn from_tree(id: &str, tree: &str) -> Submit {
+    let mut s = consumer(id, 'c', "command", Machine::Runner("r1".into()));
+    s.inputs = Some(frozen(tree, 0));
+    s
+}
+
+/// The build that makes `c` for consumers of [`from_tree`].
+fn build_of_c() -> String {
+    let v = variant_of(&from_tree("x", "T"), "command");
+    crate::runners::queue::inputs::build_id(P, &key('c'), v, "r1")
+}
+
+/// The attempt of `c`'s build that r1 has ends red at NOW, ERR the last line of its output.
+fn build_is_red(q: &Queue, err: &str, now: u64) {
+    let r = current(q, &build_of_c());
+    admitted(q, "r1", &r, 256, now);
+    sync_done(q, "r1", &r, now);
+    started(q, "r1", &r, now);
+    let result = json!({
+        "verdict": "Red",
+        "step": { "index": 1, "of": 1, "exit": 101, "signal": null, "tail": [err] },
+    });
+    frame(q, "r1", Frame::Finished { r, result }, now);
+    q.tick(now + 1);
+}
+
+/// Consumer ID from TREE comes at NOW: whether `c`'s build goes on after it.
+fn builds_for(q: &Queue, id: &str, tree: &str, now: u64) -> bool {
+    q.submit_on_owner(from_tree(id, tree), now);
+    q.tick(now);
+    q.tick(now + 1);
+    phase(q, &build_of_c()).ended().is_none()
+}
+
+/// The words that consumer ID is told: why it waits, or its end.
+fn told(q: &Queue, id: &str) -> String {
+    if let Some(end) = phase(q, id).ended() {
+        return format!("{:?}", end.verdict);
+    }
+    let id = id.to_string();
+    q.core(move |st| Queue::wait_words(st, &st.job(&id).expect("a live job")))
+}
+
+// [D] pure: the build ended red on tree A. A consumer from tree B builds it, one from tree A does not (b).
+#[test]
+fn a_red_build_of_one_tree_is_built_again_by_another() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            assert!(builds_for(&q, "x1", "A", 100));
+            build_is_red(&q, "error: A", 110);
+            assert!(builds_for(&q, "x2", "B", 120), "{}", told(&q, "x2"));
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: new consumers from the tree the build was red on do not start it again, and are told the build, its last error
+// and that it is this tree's.
+#[test]
+fn a_red_build_is_not_built_again_by_its_own_tree() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            assert!(builds_for(&q, "x1", "A", 100));
+            build_is_red(&q, "error: A", 110);
+            for (id, now) in [("x2", 120), ("x3", 130)] {
+                assert!(!builds_for(&q, id, "A", now), "{id} started it again");
+                let words = told(&q, id);
+                for word in [build_of_c().as_str(), "error: A", "for this tree"] {
+                    assert!(words.contains(word), "{word}: {words}");
+                }
+            }
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: each tree's red end is kept, not only the last one: after A and B, neither builds it a second time, and each
+// is told its own error.
+#[test]
+fn a_build_keeps_the_red_end_of_each_tree() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            assert!(builds_for(&q, "x1", "A", 100));
+            build_is_red(&q, "error: A", 110);
+            assert!(builds_for(&q, "x2", "B", 120), "{}", told(&q, "x2"));
+            build_is_red(&q, "error: B", 130);
+            for (id, tree, now) in [("x3", "A", 140), ("x4", "B", 150)] {
+                assert!(!builds_for(&q, id, tree, now), "{tree} built it again");
+                let words = told(&q, id);
+                assert!(words.contains(&format!("error: {tree}")), "{words}");
+            }
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: consumers from two trees wait on one build, which runs on the first one's tree. Its red ends the consumers of
+// that tree only: the other one builds it on its own.
+#[test]
+fn a_red_build_ends_the_waiting_consumers_of_its_tree_only() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            assert!(builds_for(&q, "x1", "A", 100));
+            assert!(builds_for(&q, "x2", "B", 102));
+            build_is_red(&q, "error: A", 110);
+            q.tick(112);
+            assert!(phase(&q, "x1").ended().is_some(), "the build was its own");
+            let other = phase(&q, "x2");
+            assert!(other.ended().is_none(), "{other:?}");
+            assert!(phase(&q, &build_of_c()).ended().is_none(), "no new build");
+        })
+    })
+    .unwrap();
+}

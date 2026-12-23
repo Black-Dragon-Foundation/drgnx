@@ -580,9 +580,24 @@ pub struct Job {
     /// shows. Kept with the job, in the transaction of the attempt's end, so it outlives the attempt's own record.
     #[serde(default)]
     pub lends: Vec<(u32, serde_json::Value)>,
+    /// The red ends of a [`Kind::Build`] before its last start, one for each tree, oldest first ([`Job::red_ends`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reds: Vec<RedEnd>,
     pub attempt: u32,
     pub phase: Phase,
 }
+
+/// A build that ended red: the tree it ran on, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedEnd {
+    /// The key of the inputs it ran on ([`Job::input`]).
+    pub input: Option<String>,
+    /// The last line of its output, as [`End::last_line`] gives it.
+    pub error: String,
+}
+
+/// How many trees' red ends a build keeps: one more drops the oldest, and that tree may build it one more time.
+pub const RED_ENDS: usize = 32;
 
 /// A process that runs on this machine, in place: its pid and start time (a reused pid is never taken for it), its
 /// process group and the boot it started in, its transient unit, its relay's sidecar and whether its keys are the hub's,
@@ -687,5 +702,11 @@ impl Job {
             .iter()
             .map(|a| a.key.0.clone())
             .collect()
+    }
+
+    /// The red ends of this build, the one it is at now with those before it: at most [`RED_ENDS`], one for each tree,
+    /// oldest first.
+    pub fn red_ends(&self) -> Vec<RedEnd> {
+        self.reds.clone()
     }
 }

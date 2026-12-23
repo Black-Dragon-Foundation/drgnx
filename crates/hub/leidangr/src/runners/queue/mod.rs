@@ -648,6 +648,7 @@ fn new_job(b2: &saman::Blocking, s: &Submit, now: u64) -> QJob {
         frozen_attempt: None,
         freeze_reruns: 0,
         lends: vec![],
+        reds: vec![],
         attempt: 0,
         phase: Phase::Held(Held::Needs(vec![])),
     }
