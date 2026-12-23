@@ -22,6 +22,8 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 }
 
 /// The files of the project. `den/burrow.rs` is the one that the user's list names later; `den/nest.rs` is beside it.
+/// Each one has a definition that another file uses: only such a file is in the map. `quokka_twice` is in the first
+/// file alone.
 const FILES: &[(&str, &str)] = &[
     (
         "den/burrow.rs",
@@ -29,15 +31,16 @@ const FILES: &[(&str, &str)] = &[
     ),
     (
         "den/nest.rs",
-        "/// Rests.\npub fn wombat_rest() -> u32 {\n    3\n}\n\npub fn wombat_twice() -> u32 {\n    wombat_rest() * 2\n}\n",
+        "/// Rests.\npub fn wombat_rest() -> u32 {\n    3\n}\n\npub fn wombat_twice() -> u32 {\n    wombat_rest() * heron_stay()\n}\n",
     ),
     (
         "src/den_open.rs",
-        "/// Stays.\npub fn heron_stay() -> u32 {\n    1\n}\n\npub fn heron_twice() -> u32 {\n    heron_stay() * 2\n}\n",
+        "/// Stays.\npub fn heron_stay() -> u32 {\n    1\n}\n\npub fn heron_twice() -> u32 {\n    heron_stay() * quokka_dig() * wombat_rest()\n}\n",
     ),
 ];
 
-/// A project at `<home>/proj` of FILES, and a linked worktree of it with a file of its own under `den/`.
+/// A project at `<home>/proj` of FILES, and a linked worktree of it with a file of its own under `den/` and one that uses
+/// it.
 fn project(b: &saman::Blocking, root: &Root) -> (PathBuf, PathBuf) {
     let dir = root.dir.path().join("h/proj");
     eitri::fs::create_dir_all(b, &dir).unwrap();
@@ -55,12 +58,18 @@ fn project(b: &saman::Blocking, root: &Root) -> (PathBuf, PathBuf) {
         &dir,
         &["worktree", "add", "-q", "-b", "topic", wt.to_str().unwrap()],
     );
-    eitri::fs::write(
-        b,
-        wt.join("den/tunnel.rs"),
-        "pub fn numbat_run() -> u32 {\n    5\n}\n\npub fn numbat_twice() -> u32 {\n    numbat_run() * 2\n}\n",
-    )
-    .unwrap();
+    for (p, text) in [
+        (
+            "den/tunnel.rs",
+            "pub fn numbat_run() -> u32 {\n    5\n}\n\npub fn numbat_twice() -> u32 {\n    numbat_run() * 2\n}\n",
+        ),
+        (
+            "src/way.rs",
+            "pub fn way_out() -> u32 {\n    numbat_run() + 1\n}\n",
+        ),
+    ] {
+        eitri::fs::write(b, wt.join(p), text).unwrap();
+    }
     (dir, wt)
 }
 
@@ -240,12 +249,12 @@ fn a_file_denied_while_its_project_is_open_is_in_no_answer() {
         let mut asks = Asks::new(c);
         asks.indexed(&proj, "quokka_dig");
         assert_eq!(asks.shown_by(&proj, "den/burrow.rs", "quokka_dig"), EVERY);
-        assert!(asks.line_in_history(&proj, &sha, "quokka_dig"));
+        assert!(asks.line_in_history(&proj, &sha, "quokka_twice"));
 
         deny(b, &root, "file", &proj.join("den/burrow.rs"));
         asks.reload();
         assert_eq!(asks.shown_by(&proj, "den/burrow.rs", "quokka_dig"), NONE);
-        assert!(!asks.line_in_history(&proj, &sha, "quokka_dig"));
+        assert!(!asks.line_in_history(&proj, &sha, "quokka_twice"));
         assert_eq!(asks.shown_by(&proj, "den/nest.rs", "wombat_rest"), EVERY);
 
         eitri::fs::write(
@@ -280,6 +289,41 @@ fn a_folder_of_a_worktree_denied_while_it_is_open_is_in_no_answer_of_it() {
         assert_eq!(asks.shown_by(&wt, "den/burrow.rs", "quokka_dig"), NONE);
         assert_eq!(asks.shown_by(&wt, "src/den_open.rs", "heron_stay"), EVERY);
         assert_eq!(asks.shown_by(&proj, "den/burrow.rs", "quokka_dig"), EVERY);
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// Pattern C. A change of the list opens again only a project that it touches: an entry elsewhere ends none, and an entry in
+/// the project ends it once, with no question asked.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_change_of_the_list_opens_again_only_the_projects_that_it_touches() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root);
+        let (hub, c) = ready(b, &root);
+        let mut asks = Asks::new(c);
+        asks.indexed(&proj, "quokka_dig");
+        let ended = |asks: &mut Asks| {
+            asks.call("__test_projects_ended", json!({}))["result"]["ended"]
+                .as_u64()
+                .unwrap()
+        };
+        let before = ended(&mut asks);
+
+        deny(b, &root, "folder", &root.dir.path().join("h/elsewhere"));
+        asks.reload();
+        assert_eq!(asks.shown_by(&proj, "den/burrow.rs", "quokka_dig"), EVERY);
+        assert_eq!(ended(&mut asks), before);
+
+        deny(b, &root, "file", &proj.join("den/burrow.rs"));
+        asks.reload();
+        skuld::wait_until("the project opens again", FAILED_AFTER.as_secs(), || {
+            (ended(&mut asks) == before + 1).then_some(())
+        });
+        assert_eq!(asks.shown_by(&proj, "den/burrow.rs", "quokka_dig"), NONE);
+        assert_eq!(ended(&mut asks), before + 1);
         hub.end(b);
     })
     .unwrap();

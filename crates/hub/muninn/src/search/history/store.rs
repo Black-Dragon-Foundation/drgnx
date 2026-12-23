@@ -276,6 +276,32 @@ pub(super) fn drop_gone(c: &Connection, cutoff: i64) -> urdr::sql::Result<(usize
     Ok((due.len(), removed))
 }
 
+/// The paths the history keeps something of besides their names: hunks or definitions.
+pub(super) fn kept_paths(c: &Connection) -> urdr::sql::Result<Vec<String>> {
+    c.prepare("select path from hunks union select path from syms")?
+        .query_map([], |r| r.get(0))?
+        .collect()
+}
+
+/// Of PATHS only the names stay, as for a file whose treatment is [`super::Treat::Names`] from the start.
+pub(super) fn names_only(c: &Connection, paths: &[String]) -> urdr::sql::Result<()> {
+    // one list for one scan of each table: `fts` has no index of its hunks
+    let paths = serde_json::json!(paths).to_string();
+    for sql in [
+        "delete from fts where hunk in
+           (select id from hunks where path in (select value from json_each(?1)))",
+        "delete from hunks where path in (select value from json_each(?1))",
+        "delete from syms where path in (select value from json_each(?1))",
+    ] {
+        c.execute(sql, [&paths])?;
+    }
+    c.execute(
+        "update files set treat = ?2 where path in (select value from json_each(?1))",
+        params![paths, super::Treat::Names.code()],
+    )?;
+    Ok(())
+}
+
 /// The embed texts of the history, newest commit first: each commit's message, then its hunk rows that embed; a key
 /// once. OFFSET and LIMIT count commits.
 pub(super) fn embed_items(

@@ -12,6 +12,7 @@
 
 use hrafn::{KeyKind, QuantRow, Query, Scope, WatchEvent};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
+use norn::deny::SharedDeny;
 use ratatoskr::clock;
 use ratatoskr::search::project::{Fault, FreshWhy, Project, ProjectSpec, Status, Tier2, Wait};
 use ratatoskr::search::sources::{Item, Source, SourceKind};
@@ -293,8 +294,7 @@ async fn open_at(
         root: home.join("src/p"),
         caches: ratatoskr::search::caches::Caches::new(state),
         state: state.to_path_buf(),
-        home: home.to_path_buf(),
-        config_dir: home.join(".config/drgnx"),
+        deny: SharedDeny::load(b, home, &home.join(".config/drgnx")),
         parsers: ratatoskr::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),

@@ -9,6 +9,7 @@
 
 use crate::search_prefer::{Server, gate, ollama, tei, tei_chain};
 use hrafn_embed::fingerprint::{Fingerprint, Pooling};
+use norn::deny::SharedDeny;
 use ratatoskr::embed::{record_from_ollama, record_from_tei};
 use ratatoskr::search::DocEmbedder;
 use ratatoskr::search::project::{Project, ProjectSpec, Tier2};
@@ -166,8 +167,7 @@ async fn project_judged(
             root: root.clone(),
             caches: ratatoskr::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
-            home: home.path().to_path_buf(),
-            config_dir: home.path().join(".config/drgnx"),
+            deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
             parsers: ratatoskr::parse_worker::test_parsers(b),
             config: hrafn::Config::default(),
             embedders,

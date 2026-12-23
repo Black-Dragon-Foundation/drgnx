@@ -574,7 +574,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     front.extensions.configure(&env);
     front.search.bind(&front);
     // before the debug sessions are made: they take the hub's parser set holder from here
-    if let Some(d) = front.dirs.get() {
+    if let Some(g) = front.tools.graph() {
         // the hub's one parser set: the lock's grammars and the fetched packs' workers, loaded now (from disk)
         let parsers = {
             let at = env.clone();
@@ -587,8 +587,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         };
         front.search.configure(
             &env,
-            d.home.clone(),
-            d.config.clone(),
+            // the hub's one deny-list: the graph's, which the watch of the config folder keeps
+            g.deny.clone(),
             kept.clone(),
             Arc::new(hrafn::chunk::Parsers::new(parsers)),
             disks.clone(),

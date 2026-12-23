@@ -141,6 +141,14 @@ a generated file that large (the wire's `methods.json`) is found through its sou
 a file that is a secret is never in an agent's answer (see "What the index holds" below), and a file on your
 deny-list (`personal-notes-deny.json`) is never in any answer.
 
+**A file that you add to the deny-list later** goes from the answers at once, with no restart, also when its project is
+open. The hub closes each open project that the change touches and opens it again: the file's rows leave the index, its
+changed lines leave the change history, and its vectors are deleted, unless a file that is allowed has the same text. A
+question that comes meanwhile waits for the project. Reading such a file through `code op=read` is refused. A commit that
+changed the file still names it in its list of files, as it does for a file that was on the list from the start. Two
+things stay: a vector pack that you exported earlier, and the index of a project that is not open (the next open cleans
+it before the first answer).
+
 The text and regex modes read only the files that can hold a match: an index of short byte sequences (sparse n-grams)
 names them, and a file the index does not hold yet (one you just saved) is always read. The index only narrows, so the
 answer is the one a search of every file gives; it is built with the rest of the index and rebuilt with it.

@@ -10,6 +10,7 @@
 
 use hrafn::{KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
+use norn::deny::SharedDeny;
 use ratatoskr::clock;
 use ratatoskr::search::caches::Caches;
 /// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
@@ -251,8 +252,7 @@ async fn open_judged(
         root: root.to_path_buf(),
         caches: Caches::shared(state),
         state: state.to_path_buf(),
-        home: home.to_path_buf(),
-        config_dir: home.join(".config/drgnx"),
+        deny: SharedDeny::load(b, home, &home.join(".config/drgnx")),
         parsers: ratatoskr::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
@@ -778,6 +778,108 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
                 .contains(&a_id)
         );
     })).unwrap()
+}
+
+/// Pattern C. A project that opens with a list that names files of it takes their rows out of its index and their vectors
+/// out of the cache; a vector that another project's allowed file has stays, as do the project's other files.
+#[test]
+fn an_open_takes_the_denied_files_and_only_their_vectors_out() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let (ra, rb) = (
+                repo(b, home.path(), "a", 3, true),
+                repo(b, home.path(), "b", 3, true),
+            );
+            let id = ident("main");
+            let permits = Arc::new(Semaphore::new(1000));
+            let e = Gated::new(SourceKind::Embed, &id, None);
+            let open_a = || {
+                open(
+                    b,
+                    home.path(),
+                    state.path(),
+                    &ra,
+                    vec![e.clone()],
+                    &no_power(),
+                    &permits,
+                )
+            };
+            let a = open_a().await;
+            let other = open(
+                b,
+                home.path(),
+                state.path(),
+                &rb,
+                vec![e.clone()],
+                &no_power(),
+                &permits,
+            )
+            .await;
+            for p in [&a, &other] {
+                p.start_tier2();
+                until(p, "done", |t| *t == Tier2::Idle).await;
+            }
+            /// The paths of P's files, each with its one chunk key.
+            async fn files(p: &Project) -> std::collections::BTreeMap<String, [u8; 32]> {
+                let rows: Vec<(String, Vec<u8>)> = p
+                    .store()
+                    .handle()
+                    .read(|c| {
+                        let mut st = c.prepare(
+                            "select f.path, c.key from file f join chunk c on c.parse = f.parse",
+                        )?;
+                        let rows = st
+                            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                            .collect::<Result<_, _>>()?;
+                        Ok(rows)
+                    })
+                    .await
+                    .unwrap();
+                rows.into_iter()
+                    .map(|(path, key)| (path, key.try_into().unwrap()))
+                    .collect()
+            }
+            let before = files(&a).await;
+            let keys = ["core/a0.el", "core/shared.el", "core/a1.el"].map(|p| before[p]);
+            let paths = ["core/a0.el", "core/shared.el", "core/a1.el"].map(hrafn::path_key);
+            let cache: Arc<VectorCache> = other.cache(&id).await.unwrap();
+            assert_eq!(
+                cache.has(KeyKind::Chunk, &keys).await.unwrap(),
+                [true, true, true]
+            );
+            assert_eq!(
+                cache.has(KeyKind::Path, &paths).await.unwrap(),
+                [true, true, true]
+            );
+            a.close().await;
+
+            let config = home.path().join(".config/drgnx");
+            eitri::fs::create_dir_all(b, &config).unwrap();
+            let list = serde_json::json!({"version": 1, "entries": [
+                {"kind": "file", "path": ra.join("core/a0.el")},
+                {"kind": "file", "path": ra.join("core/shared.el")},
+            ]});
+            eitri::fs::write(b, config.join(norn::deny::DENY_FILE), list.to_string()).unwrap();
+            let a = open_a().await;
+            assert_eq!(
+                files(&a).await.into_keys().collect::<Vec<_>>(),
+                ["core/a1.el", "core/a2.el"]
+            );
+            assert_eq!(
+                cache.has(KeyKind::Chunk, &keys).await.unwrap(),
+                [false, true, true],
+                "the other project's file has the shared text"
+            );
+            assert_eq!(
+                cache.has(KeyKind::Path, &paths).await.unwrap(),
+                [false, true, true]
+            );
+            assert_eq!(missing(&other, &id).await, 0, "the other lost nothing");
+            a.close().await;
+        })
+    })
+    .unwrap()
 }
 
 /// A stand-in sysfs: one mains supply, ONLINE or not.

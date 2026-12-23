@@ -544,6 +544,30 @@ impl History {
             .map_err(io)
     }
 
+    /// The paths it keeps hunks or definitions of.
+    pub(crate) async fn kept_paths(&self) -> villa::Result<Vec<String>> {
+        self.read(store::kept_paths).await
+    }
+
+    /// Of PATHS only the names stay (the deny-list names them now): their hunks and definitions go, in one transaction.
+    /// Their vectors go with [`History::forget`].
+    pub(crate) async fn names_only(&self, paths: Vec<String>) -> villa::Result<()> {
+        self.write(move |c| store::names_only(c, &paths)).await
+    }
+
+    /// The keys CACHE has the history as a holder of and that nothing of it has any more, forgotten with their vectors
+    /// ([`VectorCache::forget`]). How many vectors went.
+    pub(crate) async fn forget(&self, cache: &VectorCache) -> villa::Result<u32> {
+        let live = self.read(store::all_keys).await?;
+        let io = |e: hrafn::StoreError| villa::Error::io(format!("history: {e}"));
+        let held = cache.held(&self.holder, store::KIND).await.map_err(io)?;
+        let gone: Vec<[u8; 32]> = held.difference(&live).copied().collect();
+        cache
+            .forget(&self.holder, store::KIND, &gone)
+            .await
+            .map_err(io)
+    }
+
     /// The commits the question asks for, best first (newest first with no `query`; a symbol's life oldest first).
     /// QVEC: the query's vector and the cache of its fingerprint, for the vector route.
     pub async fn commits(

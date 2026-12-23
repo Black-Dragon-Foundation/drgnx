@@ -115,6 +115,19 @@ answer, and the answer's `owed` lag names it (an owed file that was read is no l
 read under the worktree's root. `Project::live_of` is the hub's one door (it holds the deny-list); the map and the
 text searches are not closed this way (the map is the index's ranking; text is searched in the newer bytes already).
 
+**The deny-list and an open project.** The hub has one deny-list, `norn::deny::SharedDeny`: the work graph, the memory and
+the search read the same value, and a change of it is an event. The search has one door for its answers
+(`Hub::steady`): a question is asked under the list in force, and its answer goes out only when the same list is in force
+at its end; else it is asked again, three times at most, then it is an error. `search/read` looks at the list after it has
+the text, because a read is noted in the agent's ledger and must not run twice. A new method that shows a file goes
+through the door in `search::methods::answer`.
+
+A project holds the list that it was opened under. When the list in force differs about a path under its checkout, its
+base or one of its worktrees (`DenyList::moved_under`), the project ends and opens again, in one turn of its slot, so
+other questions wait. `Project::open` first takes out what the list names (`project/denied.rs`): the rows of the base and
+of each worktree, the hunks of the history, then the vectors that no other holder has. A mark in the store
+(`deny.forget-vectors`), set in the same transaction as the rows, lets an open that was cut end the work the next time.
+
 **A store under pressure and the answer.** Tier 1 never pauses for the pressure of its disk: an answer is exact or says
 that it lags. When the code store's reading is `saturated` (fresh) and tier 1 is behind (files owed, or a git or base
 pass that waits), the answer's lag carries `store-busy` (`LagWhy::StoreBusy`) with the owed files. The pressure of each
