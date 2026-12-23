@@ -153,6 +153,8 @@ impl PartialEq for Inputs {
 pub trait Pool: Clone + Send + Sync + 'static {
     /// Whether OTHER is this very pool.
     fn same(&self, other: &Self) -> bool;
+    /// Its engines that are kept warm start now; one that is up stays as it is.
+    fn warm(&self);
     /// The pool's processes end.
     fn stop(self) -> BoxFuture<'static, ()>;
 }
@@ -160,6 +162,10 @@ pub trait Pool: Clone + Send + Sync + 'static {
 impl Pool for Arc<EnginePool> {
     fn same(&self, other: &Self) -> bool {
         Arc::ptr_eq(self, other)
+    }
+
+    fn warm(&self) {
+        EnginePool::warm(self);
     }
 
     fn stop(self) -> BoxFuture<'static, ()> {
@@ -430,6 +436,8 @@ pub enum Effect<P> {
         serving: Option<(String, P)>,
     },
     StopPool(P),
+    /// The pool's kept-warm engines start before the first question.
+    Warm(P),
     ArmDeadline {
         after: Duration,
         generation: u64,
@@ -509,6 +517,29 @@ impl<P: Pool> Core<P> {
         }
     }
 
+    /// The power is ON_BATTERY now, where it moves at most the bulk hold and never the plan. The charger that ends the hold
+    /// warms the pool.
+    fn power(&mut self, on_battery: bool) -> Vec<Effect<P>> {
+        let held = self.bulk_hold().is_some();
+        match self.inputs.as_mut() {
+            Some(inputs) if inputs.on_battery != on_battery => inputs.on_battery = on_battery,
+            _ => return Vec::new(),
+        }
+        self.version += 1;
+        if held { self.warm() } else { Vec::new() }
+    }
+
+    /// The pool that is ready is warmed, except where bulk work waits for AC: on battery in `pause` mode only a question
+    /// wakes the GPU.
+    fn warm(&self) -> Vec<Effect<P>> {
+        match &self.state {
+            EngineState::Ready { pool, .. } if self.bulk_hold().is_none() => {
+                vec![Effect::Warm(pool.clone())]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     fn serving(&self) -> Option<(String, P)> {
         match &self.state {
             EngineState::Ready { pool, devices } => Some((devices.clone(), pool.clone())),
@@ -533,13 +564,7 @@ impl<P: Pool> Core<P> {
             Event::Inputs(inputs) => {
                 if self.inputs.as_ref() == Some(&inputs) {
                     // equal for the plan: the power may still have moved, and that is the snapshot's
-                    if let Some(held) = self.inputs.as_mut()
-                        && held.on_battery != inputs.on_battery
-                    {
-                        held.on_battery = inputs.on_battery;
-                        self.version += 1;
-                    }
-                    return Vec::new();
+                    return self.power(inputs.on_battery);
                 }
                 self.inputs = Some(inputs);
                 self.failures = 0;
@@ -553,12 +578,10 @@ impl<P: Pool> Core<P> {
                 if inputs.on_battery == on_battery {
                     return Vec::new();
                 }
-                inputs.on_battery = on_battery;
                 if !power_moves_plan(&inputs.settings.cfg) {
-                    // the power moves at most the bulk hold, never the plan
-                    self.version += 1;
-                    return Vec::new();
+                    return self.power(on_battery);
                 }
+                inputs.on_battery = on_battery;
                 self.failures = 0;
                 self.evaluate()
             }
@@ -715,7 +738,9 @@ impl<P: Pool> Core<P> {
             Outcome::Ready { pool, devices } => {
                 self.failures = 0;
                 self.set(EngineState::Ready { pool, devices });
-                vec![Effect::DisarmDeadline]
+                let mut effects = vec![Effect::DisarmDeadline];
+                effects.extend(self.warm());
+                effects
             }
             Outcome::Off(why) => {
                 self.set(EngineState::Off { why });
@@ -866,6 +891,7 @@ impl<R: Resolver> EngineOwner<R> {
                         });
                     }
                     Effect::StopPool(pool) => pool.stop().await,
+                    Effect::Warm(pool) => pool.warm(),
                     Effect::ArmDeadline { after, generation } => self.arm(after, generation),
                     Effect::DisarmDeadline => self.disarm(),
                 }
@@ -953,6 +979,8 @@ mod tests {
         fn same(&self, other: &Self) -> bool {
             self.0 == other.0
         }
+
+        fn warm(&self) {}
 
         fn stop(self) -> BoxFuture<'static, ()> {
             Box::pin(async move {
@@ -1077,6 +1105,13 @@ mod tests {
                         });
                     }
                     Effect::StopPool(p) => self.stops.push(p),
+                    Effect::Warm(p) => {
+                        let served = self.core.serving();
+                        assert!(
+                            served.is_some_and(|(_, s)| s.same(&p)),
+                            "only the pool that serves is warmed"
+                        );
+                    }
                     Effect::ArmDeadline { after, generation } => {
                         assert!(self.deadline.is_none(), "two deadlines pending");
                         self.deadline = Some((self.now + after, generation));
@@ -1529,12 +1564,45 @@ mod tests {
         }
         // the same fact by the host watch's event
         let effects = core.transition(now, Event::Power(false));
-        assert!(effects.is_empty());
+        assert!(
+            matches!(effects.as_slice(), [Effect::Warm(_)]),
+            "the charger only warms the pool: {effects:?}"
+        );
         assert!(core.snapshot().access(Purpose::Bulk).pool().is_some());
         let effects = core.transition(now, Event::Power(true));
         assert!(effects.is_empty());
         assert!(core.snapshot().access(Purpose::Bulk).pool().is_none());
         assert!(core.snapshot().access(Purpose::Question).pool().is_some());
+    }
+
+    /// The pool is warmed when it is ready, but not on battery in `pause` mode, where nothing but a question wakes the
+    /// GPU: there the charger warms it.
+    #[test]
+    fn a_ready_pool_is_warmed_but_on_battery_in_pause_mode_only_when_the_charger_comes() {
+        let now = crate::clock::now();
+        for battery in [false, true] {
+            let mut i = inputs(true, true, battery);
+            i.settings.cfg.battery = BatteryGpu::Pause;
+            let mut core: Core<Fake> = Core::new();
+            core.transition(now, Event::Inputs(i));
+            core.transition(now, Event::MachineRead(machine(1)));
+            let effects = core.transition(
+                now,
+                Event::ResolveDone {
+                    generation: core.generation,
+                    outcome: Outcome::Ready {
+                        pool: Fake(1, Arc::new(AtomicU64::new(0))),
+                        devices: "d".into(),
+                    },
+                    extra: Vec::new(),
+                },
+            );
+            let warmed = |e: &[Effect<Fake>]| e.iter().any(|e| matches!(e, Effect::Warm(_)));
+            assert_eq!(warmed(&effects), !battery, "on battery: {battery}");
+            if battery {
+                assert!(warmed(&core.transition(now, Event::Power(false))));
+            }
+        }
     }
 
     /// In `dgpu` mode the plan on battery is the plan on AC: a power move resolves nothing, and bulk work keeps the engine.

@@ -329,8 +329,9 @@ With no project open, the hub's `status` names the embedder as `embedder` from t
 
 `embedder` is absent only in the first moments of the hub, before the machine's GPUs are read.
 
-The engine stays up between requests (`search.engine.keep-warm`, `"always"` by default), so a question costs
-milliseconds, not a start: a start measured 0.5 s on an RX 7900 XTX and 1.7 s on an RTX 2060. With the default model
+The engine starts when the hub chooses it and stays up between requests (`search.engine.keep-warm`, `"always"` by
+default), so even the first question costs milliseconds, not a start: a start measured 0.5 s on an RX 7900 XTX and 1.7 s
+on an RTX 2060. On battery with `search.battery-gpu = "pause"` only a question or the charger starts it. With the default model
 at its whole context (8,192 tokens) it holds about 1.9 GB of video memory while it's up, or less where less is free
 (it then starts at a smaller context). `"on-demand"` stops it after five idle minutes. `ratatoskr doctor` and `search status`
 say which one runs.

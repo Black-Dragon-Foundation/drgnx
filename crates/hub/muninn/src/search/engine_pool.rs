@@ -28,6 +28,8 @@ pub trait Lane: Send + Sync + 'static {
     fn count<'a>(&'a self, _text: &'a str) -> BoxFuture<'a, Result<usize, EmbedError>> {
         Box::pin(async { Err(EmbedError("this engine has no tokenizer to ask".into())) })
     }
+    /// Its process starts now when it is kept warm. A lane with none has nothing to start.
+    fn warm(&self) {}
     /// The lane ends for good (the hub's stop): a process it runs ends, and so does its owner. A lane with none has
     /// nothing to end.
     fn stop(&self) -> BoxFuture<'_, ()> {
@@ -184,6 +186,13 @@ impl EnginePool {
     /// The reranking lane, when the reranker is installed.
     pub fn reranker(&self) -> Option<Arc<super::engine::RerankEngine>> {
         self.reranker.clone()
+    }
+
+    /// Every member that is kept warm starts now ([`Lane::warm`]).
+    pub fn warm(&self) {
+        for m in &self.members {
+            m.lane.warm();
+        }
     }
 
     /// Every member's engine and the reranking lane end for good (the hub's stop): their processes end, and each owner.

@@ -636,6 +636,42 @@ fn keep_warm_always_keeps_the_engine_past_idle() {
     .unwrap();
 }
 
+/// A kept-warm engine is started by `warm` with no request, so that the first question finds it up (a start is slower
+/// than a question may wait: the first search of a hub went without vectors); the first question then adds no start. An
+/// engine that is not kept warm starts only with its first request.
+#[test]
+fn a_kept_warm_engine_is_started_before_its_first_request() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let r = Rig::new(b, &[]);
+            let mut spec = r.spec();
+            spec.keep_warm = KeepWarm::Always;
+            let e = LocalEngine::new(spec);
+            assert_eq!(e.pid(), None, "nothing runs before the warm-up");
+            e.warm();
+            skuld::wait_until("the warmed engine is up", 30, || e.pid());
+            assert_eq!(r.starts(b).len(), 1);
+            e.embed_docs(&texts(&["a"])).await.unwrap();
+            assert_eq!(r.starts(b).len(), 1, "the first request adds no start");
+            e.close().await;
+
+            let on_demand = Rig::new(b, &[]);
+            let mut spec = on_demand.spec();
+            spec.keep_warm = KeepWarm::OnDemand;
+            let e = LocalEngine::new(spec);
+            e.warm();
+            e.embed_docs(&texts(&["a"])).await.unwrap();
+            assert_eq!(
+                on_demand.starts(b).len(),
+                1,
+                "one start, made by the request"
+            );
+            e.close().await;
+        })
+    })
+    .unwrap();
+}
+
 /// Hrafn Task 36: `search.engine.keep-warm = on-demand` ends the engine after its idle time, as before.
 #[test]
 fn keep_warm_on_demand_stops_the_engine_when_idle() {
