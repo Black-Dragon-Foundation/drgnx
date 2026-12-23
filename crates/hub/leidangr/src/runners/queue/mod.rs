@@ -873,10 +873,12 @@ impl Check {
 }
 
 /// A health check's canary job id on RUNNER: letters and digits, as a runner takes a job id, and never a job of the
-/// job layer's (theirs start with `x`).
-fn canary_id(runner: &str, now: u64) -> String {
+/// job layer's (theirs start with `x`). The end is random, from the attempt's NONCE: two checks in one second have two
+/// ids, because a runner refuses an id that another placement holds, and that refusal is a strike.
+fn canary_id(runner: &str, now: u64, nonce: &Nonce) -> String {
     let name: String = runner.chars().filter(char::is_ascii_alphanumeric).collect();
-    format!("health{name}{now}")
+    let hex = nonce.hex();
+    format!("health{name}{now}{}", hex.get(..8).unwrap_or(&hex))
 }
 
 fn is_canary(job: &str) -> bool {

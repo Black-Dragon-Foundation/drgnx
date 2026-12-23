@@ -45,13 +45,14 @@ impl Queue {
         let done =
             c.facts.complete() || (!c.facts.parked() && now >= c.started + health::CHECK_WAIT_S);
         if offer && !done {
-            let id = canary_id(name, now);
+            let nonce = nonce(b);
+            let id = canary_id(name, now, &nonce);
             c.canary = Some(id.clone());
             c.last_offer = now;
             let r = JobRef {
                 job: id.clone(),
                 attempt: 1,
-                nonce: nonce(b),
+                nonce,
             };
             let mut spec = blank_spec("health check");
             spec.kind = forseti::Kind::Canary;
