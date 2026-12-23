@@ -90,7 +90,6 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> Merge3 {
             push_lines_plain(&mut result, &bl[at..start]);
             oc += start - at;
             tc += start - at;
-            at = start;
         }
         // the cluster: every hunk that starts inside it or touches its end
         let mut end = start;
