@@ -138,9 +138,6 @@ pub(crate) struct Core {
     pub(super) keyed: BTreeMap<(String, u32), Vec<String>>,
     /// Each job's rows so far, by attempt (`rq_rows`).
     pub(super) rows: BTreeMap<String, Rows>,
-    /// Requeued attempts whose rows the next attempt reruns: cancelled when their runner lists them again, so a row
-    /// never runs to its end twice.
-    pub(super) cancel_late: BTreeSet<(String, u32)>,
     /// The last runs of each history key on each machine (`rq_history`), and what placement learned from all of them.
     pub(super) history: BTreeMap<String, BTreeMap<String, Vec<HistRow>>>,
     pub(super) learned: Learned,
@@ -301,7 +298,6 @@ impl Core {
             syncs: Default::default(),
             keyed: Default::default(),
             rows: Default::default(),
-            cancel_late: Default::default(),
             history: Default::default(),
             learned: Default::default(),
             on: Default::default(),
