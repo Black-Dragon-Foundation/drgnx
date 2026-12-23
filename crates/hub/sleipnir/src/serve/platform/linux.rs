@@ -1377,6 +1377,7 @@ mod tests {
                 image.as_str(),
                 "r1",
                 &format!("podman pull {image}"),
+                "start the job again",
                 "image artifact",
             ] {
                 assert!(e.contains(word), "{word}: {e}");

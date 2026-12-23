@@ -356,7 +356,7 @@ fn a_failed_commit_ends_the_owner_and_the_restart_reads_the_old_state() {
 }
 
 /// Every file of the job store at NAME in DIR moved to the name TO: `NAME`, `NAME-wal`, `NAME-shm`.
-fn move_store(b: &saman::Blocking, dir: &std::path::Path, name: &str, to: &str) {
+pub(super) fn move_store(b: &saman::Blocking, dir: &std::path::Path, name: &str, to: &str) {
     for suffix in ["", "-wal", "-shm"] {
         let from = dir.join(format!("{name}{suffix}"));
         if eitri::fs::present(b, &from) {

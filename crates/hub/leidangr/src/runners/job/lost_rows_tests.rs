@@ -123,6 +123,28 @@ fn a_start_that_fails_on_the_store_thread_ends_the_open_with_its_reason() {
     .unwrap();
 }
 
+// [D] pure: an open that is refused ends its store itself: the log has no line of a thread that nobody ended, and the file
+// can be opened again at once
+#[test]
+fn a_refused_start_ends_its_store_thread() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        harm(
+            &mut store(b, dir.path()),
+            "update meta set value = 'x7' where key = 'epoch'",
+        );
+        let path = dir.path().join("jobs.db");
+        let log = annall::daily::capture();
+        for _ in 0..2 {
+            let e = Store::open_writer(b, &path).err().expect("refused");
+            assert!(e.message().contains("epoch"), "{e:?}");
+        }
+        let text = String::from_utf8_lossy(&saman::lock(&log)).to_string();
+        assert!(!text.contains("dropped without its end"), "{text}");
+    })
+    .unwrap();
+}
+
 // [D] pure: a kept answer that cannot be read: the command was made, so its repeat is refused with the reason and never
 // carried out a second time; another command goes through
 #[test]
