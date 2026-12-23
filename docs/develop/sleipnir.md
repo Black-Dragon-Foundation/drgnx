@@ -157,6 +157,12 @@ addition"); a per-user folder that can't be resolved refuses the launch. The tim
 awake while the job runs, and the verdict comes from `forseti::classify` like Linux's. A Mac has no pause, live
 resize, CPU weights or keys: those methods answer none or refuse.
 
+**Lent output folders.** A Mac has no mounts, so each folder the output pool lends an attempt is a symbolic link at the
+output's path under the source (`darwin::sandbox::link_pooled`), with the folder writable in the profile and the
+variable of an `env` output naming the link. A real folder at that path moves into the attempt folder (the link hides it,
+as a mount does). The links go when the attempt ends (`attempt_ended`), and a launch removes any that an earlier attempt
+left, so no job writes into a folder that was not lent to it. A folder under a layer is refused: a Mac has no overlay.
+
 **A Mac job's network** (`darwin::proxy`). A job the hub grants hosts (its `net_hosts`) gets Gleipnir's CONNECT proxy
 with that allow-list (`crate::net`, shared with Linux's job helper: no metadata service, no address that isn't public,
 connections only to public addresses), served by its own job-exec on a loopback port for the job's life; a Mac has no
@@ -2295,6 +2301,13 @@ cgroups and PSI); `DarwinPlatform` is a Mac's ("A Mac runner", above). What a pl
 | caps | `current_mib`, `pause`, `unpause`, `weight_unit`, `set_properties` | the job slice's cgroup (`set_properties` takes the pool's `Order`s, the one writer), `linux::resize` |
 | cleanup | `cleanup` | containers, units, attempt folders, bundles (`serve::cleanup`) |
 | disk | `df`, `btrfs_unallocated`, `disk_quota_gb` | `statvfs` of the root (with `test-hooks`, the facts file's disk); `/sys/fs/btrfs`; `runner.conf`'s `[disk] quota_gb` |
+
+**No method has a default body**, so each platform states its own answer for each. A platform that lacks a feature says
+so with a type, never with a success that did nothing: an action answers an error that names why (`reclaim`,
+`set_properties`, `arm_pressure`, `arm_presence`, `island` on, `artifact_done`, `pause`), and a question answers none or
+false (`weight_unit`, `cgroups`, `job_procs`, `job_cgroup`, `telemetry_source`, `pressure_read`, `can_view`,
+`view_classes`, `btrfs_unallocated`, `podman_df`). A Mac reads its `runner.conf` as Linux does (`OwnerConf`), says that
+it has no IO pressure information, and has no cgroups, so the pool writes no runner weight there.
 
 A platform that has no pause or CPU weights says so (`weight_unit` answers none), and the
 loop skips them. The rows in `serve/platform_tests.rs` run the loop on a fake platform: hello and probe answer from

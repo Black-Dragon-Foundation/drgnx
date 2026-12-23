@@ -9,18 +9,23 @@
 mod support;
 
 #[cfg(feature = "linux")]
+#[path = "linux/bundle_host.rs"]
 mod bundle_host;
 mod capture_home;
 mod dep_info;
+#[path = "linux/jobserver_cargo.rs"]
 mod jobserver_cargo;
 #[cfg(feature = "std-owners")]
 mod key_bin;
 #[cfg(feature = "std-owners")]
 mod one_writer;
 #[cfg(feature = "linux")]
+#[path = "linux/rk.rs"]
 mod rk;
 mod slot_locks;
 mod sync_git;
+#[path = "linux/trace_tables.rs"]
 mod trace_tables;
 #[cfg(feature = "linux")]
+#[path = "linux/view.rs"]
 mod view;

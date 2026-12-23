@@ -474,6 +474,9 @@ fn a_merge_that_fails_trashes_the_folder() {
 // only what it wrote, the rest of the folder stays. Made with a real overlay mount in a user namespace.
 #[test]
 fn the_merge_follows_whiteouts_and_opaque_directories_of_a_real_overlay() {
+    if !crate::platform::HAS_OVERLAY {
+        return;
+    }
     saman::entry(|b| {
         // The kernel refuses an upper folder on a file system that is itself an overlay (the old check container's `/tmp`
         // is one). The folders go where the mount works: the temp folder, else the folder of the test binary (the target
@@ -515,7 +518,7 @@ fn the_merge_follows_whiteouts_and_opaque_directories_of_a_real_overlay() {
             panic!("an overlay mounts in a user namespace on none of these file systems: {refused:?}");
         };
         let t = d.path();
-        crate::sync::share::open_work(b, &t.join("work/work"));
+        crate::platform::open_work(b, &t.join("work/work"));
         let mut old = layer::SetAside::in_folder(b, t.join("old"));
         let mut calls = layer::MergeCalls::default();
         let moved = layer::merge_into(b, &t.join("lower"), &t.join("upper"), &mut old, &mut calls, &|| false)

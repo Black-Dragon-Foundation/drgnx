@@ -192,6 +192,7 @@ pub fn clear_stale_report(
 /// layer's upper folder when it has a layer (what an earlier job wrote is only in the lower folder, which is not read);
 /// else the output's own folder, from which the tables of an earlier job are removed first (same rule as
 /// [`clear_stale_report`]: the tables are only ever read where THIS attempt wrote them).
+#[cfg(target_os = "linux")]
 pub fn tables_folder(b: &saman::Blocking, first: &OutputMount) -> villa::Result<PathBuf> {
     let base = first.layer.as_ref().map_or(&first.host, |l| &l.upper);
     let dir = base.join(crate::helper::tables::DIR);
@@ -451,6 +452,7 @@ mod tests {
 
     /// [D] the recording's tables are read where this attempt's script wrote them: under a layer, from its upper folder;
     /// under an output written directly, from the folder, with the tables of an earlier job removed first
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_recordings_tables_are_the_attempts_own() {
         saman::entry(|b| {

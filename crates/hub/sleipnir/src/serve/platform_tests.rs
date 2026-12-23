@@ -203,6 +203,7 @@ mod admission;
 mod backlog;
 mod cleanup_pass;
 mod copies;
+#[cfg(target_os = "linux")]
 mod disk_owners;
 mod disk_pass;
 mod gone_entries;
@@ -2522,47 +2523,6 @@ fn an_order_from_the_hub_is_rechecked_and_answered() {
     .unwrap();
 }
 
-/// [D] btrfs's unallocated bytes from sysfs: the devices' sizes (512-byte sectors) less each class's `disk_total`, for
-/// the file system the runner folder's mount names (the longest mount point that holds it).
-#[cfg(target_os = "linux")]
-#[test]
-fn btrfs_unallocated_is_read_from_sysfs() {
-    saman::entry(|b| {
-        use super::platform::{mount_of, unallocated};
-        let mountinfo = "22 1 0:21 / / rw - ext4 /dev/sda1 rw\n\
-                     40 22 0:35 / /srv rw,relatime shared:1 - btrfs /dev/mapper/luks-1 rw\n";
-        assert_eq!(
-            mount_of(mountinfo, Path::new("/srv/runner")),
-            Some(("btrfs".into(), "/dev/mapper/luks-1".into()))
-        );
-        assert_eq!(
-            mount_of(mountinfo, Path::new("/var/x")),
-            Some(("ext4".into(), "/dev/sda1".into()))
-        );
-        let t = tempfile::tempdir().unwrap();
-        let fsd = t.path().join("0f1e-uuid");
-        eitri::fs::create_dir_all(b, fsd.join("devices/dm-0")).unwrap();
-        eitri::replace_file(
-            b,
-            std::path::Path::new(&fsd.join("devices/dm-0/size")),
-            "2000\n".as_bytes(),
-        )
-        .unwrap();
-        for (class, n) in [("data", 500_000), ("metadata", 20_000), ("system", 4000)] {
-            eitri::fs::create_dir_all(b, fsd.join("allocation").join(class)).unwrap();
-            eitri::replace_file(
-                b,
-                std::path::Path::new(&fsd.join("allocation").join(class).join("disk_total")),
-                format!("{n}\n").as_bytes(),
-            )
-            .unwrap();
-        }
-        assert_eq!(unallocated(b, t.path(), "dm-0"), Some(2000 * 512 - 524_000));
-        assert_eq!(unallocated(b, t.path(), "sdb"), None);
-    })
-    .unwrap();
-}
-
 /// [D] pure (runner disk spec §7): the disk policy sets the output pool, not `runner.conf`: `max-folders` folders a
 /// partition (6 by default) and `share-copy-cap` a plain copy.
 #[test]
@@ -2730,7 +2690,6 @@ fn the_runner_conf_sets_the_storage_kind() {
 /// [D] (placement spec, decision 2): `build-net = "off"` under `[features]` of `runner.conf` keeps image builds here off
 /// the network: the grant the hub sends for every project (`*`, a `mine` runner's) and one for the project are both
 /// dropped; another value or another table counts for nothing.
-#[cfg(target_os = "linux")]
 #[test]
 fn build_net_off_in_runner_conf_drops_the_grant() {
     use super::platform::build_net_off;

@@ -490,7 +490,8 @@ impl<W: Write + 'static> Serve<W> {
             let Some(events) = self.events.clone() else {
                 return;
             };
-            match super::watch::Watch::new(&self.cfg.root, events) {
+            let (folder, unit) = (super::Event::Changed, super::Event::UnitChanged);
+            match super::watch::Watch::new(&self.cfg.root, events, folder, unit) {
                 Ok(w) => self.watch = Some(w),
                 Err(e) => {
                     // no OS word of a change here: the pump falls back to a pass a `TICK`, taking every attempt. Not

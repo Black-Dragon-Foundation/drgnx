@@ -108,7 +108,7 @@ impl Ctx {
     /// runner that runs from a bundle (its binary is `sleipnir`, next to the helpers) is held to the list: a Mac bundle is
     /// `sleipnir` alone, and a binary of another name (a test's) is no bundle.
     fn bundle_lacks(&self, b: &saman::Blocking) -> Option<String> {
-        if !cfg!(target_os = "linux") {
+        if !crate::platform::CHECKS_BUNDLE {
             return None;
         }
         let exe = self.cfg.exe_path().ok()?;

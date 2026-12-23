@@ -34,7 +34,7 @@ const DENY: [&str; 10] = [
 /// a tool's output, selection and unit listing are turned into them by its preset.
 const PLUGINS: [(&str, &str); 10] = [
     (
-        "sleipnir/src/linux/testrun.rs",
+        "sleipnir/src/jobs/testrun.rs",
         "names the test-output readers a stage's `progress` picks, one per tool (owner: the jobs panel, J3; the next \
          reader goes in a file of its own beside it)",
     ),
@@ -55,7 +55,7 @@ const PLUGINS: [(&str, &str); 10] = [
         "refuses the removed tool-named dialects, naming the `args` template (owner: runners B4)",
     ),
     (
-        "sleipnir/src/linux/parse/mod.rs",
+        "sleipnir/src/jobs/parse/mod.rs",
         "refuses the removed tool-named parsers, naming `junit` and `regex` (owner: runners B4)",
     ),
     (

@@ -22,6 +22,9 @@ right instead of being migrated later.
 that the `clippy-lean` check stage builds with its features off (`cargo clippy -p P --all-targets --no-default-features`).
 The `clippy` stage runs `--all-features`, so code behind `cfg(not(feature = ..))` is built by no other stage: the rule
 `standards/feature-off-built` refuses such code (in `cfg`, `cfg_attr` and `cfg!`) in a crate that is not marked `lean`.
+`platform` marks a crate whose conditions on the operating system are all in its platform modules (a `linux`, `darwin` or
+`platform` folder or file): the rule `platform/platform-boundary` refuses them anywhere else in such a crate
+([platform.md](platform.md)).
 `[[layer]]` rows say
 what a crate may not depend on, directly or through other workspace crates. A row with `dev = true` also counts the
 crate's own dev-dependencies (a test back-edge); the dev-dependencies of its dependencies never count. A row whose

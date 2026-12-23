@@ -14,6 +14,7 @@ use draugr::StdChild as Child;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[path = "../support/mod.rs"]
 mod support;
 
 /// Starts this test binary as child ENTRY with ENV.

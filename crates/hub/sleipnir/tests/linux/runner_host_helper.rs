@@ -27,6 +27,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+#[path = "../support/mod.rs"]
 mod support;
 
 /// The fake runner's base image, preloaded in its store.

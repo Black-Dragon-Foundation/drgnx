@@ -126,7 +126,7 @@ pub type Changes = Option<tokio::sync::mpsc::UnboundedReceiver<()>>;
 
 /// Not Linux: no announcements, the addresses are read on a schedule.
 #[cfg(not(target_os = "linux"))]
-fn address_changes(_tree: &saman::tree::Tree) -> Changes {
+fn address_changes(_b: &saman::Blocking, _tree: &saman::tree::Tree) -> Changes {
     None
 }
 
@@ -309,7 +309,7 @@ async fn read_machine_ports() -> Result<Vec<u16>, String> {
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()),
         None => None,
     };
-    machine_ports(m, config.as_ref())
+    machine_ports(m, config.as_ref()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

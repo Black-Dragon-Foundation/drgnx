@@ -445,16 +445,43 @@ impl Platform for Fake {
         self.at(b, "artifact-commit");
         let root = saman::lock(&self.calls).commit_root.clone();
         match root {
+            #[cfg(target_os = "linux")]
             Some(root) => super::artifacts::done(b, &root, dir, spec, passed),
+            #[cfg(not(target_os = "linux"))]
+            Some(_) => {
+                let _unused = (dir, spec, passed);
+                Err(villa::Error::unavailable(
+                    "image artifacts are committed only on Linux",
+                ))
+            }
             None => Ok(super::ArtifactEnd::Committed),
         }
     }
-    fn job_procs(&self, _b: &saman::Blocking, _id: &str, comm: &str) -> u32 {
-        if comm == "rustc" {
+    fn job_procs(&self, _b: &saman::Blocking, _id: &str, comm: &str) -> Option<u32> {
+        Some(if comm == "rustc" {
             saman::lock(&self.calls).rustc
         } else {
             0
-        }
+        })
+    }
+    fn cgroups(&self) -> bool {
+        true
+    }
+    fn max_slots(&self) -> u32 {
+        crate::sync::slot::DEFAULT_MAX_SLOTS
+    }
+    /// The fake has no machine files: no series.
+    fn telemetry_source(
+        &self,
+        _b: &saman::Blocking,
+    ) -> Option<(
+        crate::serve::telemetry::Roots,
+        Option<Box<dyn crate::serve::telemetry::GpuReader>>,
+    )> {
+        None
+    }
+    fn job_cgroup(&self, _b: &saman::Blocking, _id: &str) -> Option<PathBuf> {
+        None
     }
     fn active(&self, _b: &saman::Blocking, unit: &str) -> bool {
         saman::lock(&self.up).contains(unit)
@@ -587,13 +614,13 @@ impl Platform for Fake {
         _b: &saman::Blocking,
         watches: &[crate::linux::probe::Watch],
         wake: Box<dyn Fn() -> bool + Send>,
-    ) -> bool {
+    ) -> villa::Result<()> {
         if !saman::lock(&self.calls).psi_trigger {
-            return false;
+            return Err(villa::Error::unavailable("the fake has no PSI trigger"));
         }
         saman::lock(&self.calls).armed.extend_from_slice(watches);
         *saman::lock(&self.pressure_wake) = Some(wake);
-        true
+        Ok(())
     }
     fn pressure_read(
         &self,
@@ -628,9 +655,9 @@ impl Platform for Fake {
         &self,
         _b: &saman::Blocking,
         wake: Box<dyn Fn(crate::serve::presence::Seen) -> bool + Send>,
-    ) -> bool {
+    ) -> villa::Result<()> {
         *saman::lock(&self.presence_wake) = Some(wake);
-        true
+        Ok(())
     }
     fn io_pressure_missing(&self, _b: &saman::Blocking) -> bool {
         saman::lock(&self.calls).no_psi

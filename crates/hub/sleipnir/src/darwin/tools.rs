@@ -407,11 +407,11 @@ mod tests {
         let pin = stig::var("SLEIPNIR_TOOLS_PIN").unwrap_or_else(|| "rust@1.95".into());
         let ver = parse_pin(&pin).expect("a pin").1.to_string();
         let t = tempfile::tempdir().unwrap();
-        let root = t.path().canonicalize().unwrap();
-        let mise = find_mise().expect("mise: brew install mise");
+        let root = eitri::fs::canonicalize(b, t.path()).unwrap();
+        let mise = find_mise(b).expect("mise: brew install mise");
         let out = install(b, &mise, &root, sandbox::PATH, std::slice::from_ref(&pin));
         assert_eq!(out[0].failed, None, "{out:?}");
-        let records = records_for(&root, &[format!("tool:{pin}")]).unwrap();
+        let records = records_for(b, &root, &[format!("tool:{pin}")]).unwrap();
         let (dir, src) = (root.join("jobs/j1.1"), root.join("slots/s1"));
         let (home, tmp) = sandbox::home_tmp(&dir);
         for d in [&src, &home, &tmp] {
@@ -422,7 +422,7 @@ mod tests {
         let exe = PathBuf::from(stig::var("SLEIPNIR_BIN").expect("SLEIPNIR_BIN: a built sleipnir"));
         let staged = root.join("bin/b1/sleipnir");
         eitri::fs::create_dir_all(b, staged.parent().unwrap()).unwrap();
-        hlaup::copy(&exe, &staged).unwrap();
+        hlaup::copy(b, &exe, &staged).unwrap();
         let shim = crate::darwin::brew::ensure_shim(b, &root, &staged).unwrap();
         let spec = sandbox::spec(&sandbox::Job {
             dir: &dir,
@@ -455,7 +455,7 @@ mod tests {
                 .collect(),
             env_deny: vec![],
         };
-        let valid = gleipnir::validate(spec, &ctx, gleipnir::spec::Target::Macos).unwrap();
+        let valid = gleipnir::validate(b, spec, &ctx, gleipnir::spec::Target::Macos).unwrap();
         let tool = |program: &str, args: &[&str]| {
             crate::linux::run::limited(
                 b,
@@ -469,11 +469,12 @@ mod tests {
         let dev =
             String::from_utf8_lossy(&tool("/usr/bin/xcode-select", &["-p"]).stdout).to_string();
         let user = tool("/usr/bin/getconf", &["DARWIN_USER_DIR"]);
-        let mac = super::super::sandbox::mac_context(&dev, &String::from_utf8_lossy(&user.stdout))
-            .unwrap();
+        let mac =
+            super::super::sandbox::mac_context(b, &dev, &String::from_utf8_lossy(&user.stdout))
+                .unwrap();
         let profile = gleipnir::sbpl::profile(&valid, &mac).unwrap();
         let sb = dir.join("job.sb");
-        eitri::replace_file(std::path::Path::new(&sb), AsRef::<[u8]>::as_ref(&profile)).unwrap();
+        eitri::replace_file(b, &sb, AsRef::<[u8]>::as_ref(&profile)).unwrap();
         // a command inside the job's profile, with exactly the job's environment, in its working directory
         let in_job = |args: &[&str]| {
             let mut a: Vec<std::ffi::OsString> = vec!["-f".into(), sb.clone().into()];
@@ -571,7 +572,7 @@ mod tests {
                 !ok && said.contains("Operation not permitted"),
                 "{path}: {said}"
             );
-            assert!(!Path::new(&path).exists(), "{path}");
+            assert!(!eitri::fs::present(b, &path), "{path}");
         }
         // the folder may never have been made (the job could not): nothing to clean up then
         drop(eitri::fs::remove_dir(

@@ -274,17 +274,17 @@ const TOOL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// The machine read now: one call to each tool, in the runner account. ROOT is the runner folder (its volume's free
 /// space).
 #[cfg(all(target_os = "macos", feature = "runner"))]
-pub fn read(_b: &saman::Blocking, root: &std::path::Path) -> Raw {
+pub fn read(b: &saman::Blocking, root: &std::path::Path) -> Raw {
     use crate::linux::run::limited;
     let out = |prog: &str, args: &[&str]| -> String {
-        limited(std::path::Path::new(prog), args, &[], TOOL_LIMIT)
+        limited(b, std::path::Path::new(prog), args, &[], TOOL_LIMIT)
             .ok()
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default()
     };
     let both = |prog: &str, args: &[&str]| -> String {
-        limited(std::path::Path::new(prog), args, &[], TOOL_LIMIT)
+        limited(b, std::path::Path::new(prog), args, &[], TOOL_LIMIT)
             .map(|o| {
                 format!(
                     "{}{}",
@@ -300,7 +300,7 @@ pub fn read(_b: &saman::Blocking, root: &std::path::Path) -> Raw {
         .unwrap_or(0);
     let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
         .into_iter()
-        .find(|b| std::path::Path::new(b).is_file());
+        .find(|p| eitri::fs::is_file(b, p));
     let user = out("/usr/bin/id", &["-un"]);
     Raw {
         product_version: out("/usr/bin/sw_vers", &["-productVersion"]),
@@ -317,7 +317,7 @@ pub fn read(_b: &saman::Blocking, root: &std::path::Path) -> Raw {
             "/usr/sbin/dseditgroup",
             &["-o", "checkmember", "-m", &user, "admin"],
         ),
-        sandbox_exec: gleipnir::backend::macos::find().err().map(|r| r.message),
+        sandbox_exec: gleipnir::backend::macos::find(b).err().map(|r| r.message),
         developer_dir: out("/usr/bin/xcode-select", &["-p"]),
         darwin_user_dir: out("/usr/bin/getconf", &["DARWIN_USER_DIR"]),
         clang: both("/usr/bin/clang", &["--version"]),
@@ -325,10 +325,10 @@ pub fn read(_b: &saman::Blocking, root: &std::path::Path) -> Raw {
         brew_versions: brew
             .map(|b| out(b, &["list", "--versions"]))
             .unwrap_or_default(),
-        mise: super::tools::find_mise()
+        mise: super::tools::find_mise(b)
             .map(|m| m.display().to_string())
             .unwrap_or_default(),
-        tools: super::tools::installed(root),
+        tools: super::tools::installed(b, root),
     }
 }
 
@@ -555,7 +555,7 @@ mod tests {
     #[cfg(all(target_os = "macos", feature = "runner"))]
     #[test]
     fn the_live_read_is_whole() {
-        let raw = read(std::path::Path::new("/"));
+        let raw = saman::entry(|b| read(b, std::path::Path::new("/"))).unwrap();
         assert!(parse_version(&raw.product_version).is_some(), "{raw:?}");
         assert_eq!(raw.arm64, "1");
         assert!(num(&raw.ncpu) > 0 && num(&raw.memsize) > 0 && raw.disk_free > 0);

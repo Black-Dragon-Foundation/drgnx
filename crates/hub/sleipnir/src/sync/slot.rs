@@ -618,11 +618,11 @@ fn copy_tree(
             let mut r = eitri::fs::open(b, &from)?;
             let meta = r.metadata()?;
             // a Mac clones by name (APFS `fclonefileat` makes the file), elsewhere into an open file (FICLONE)
-            let w = if clone_new(&r, &to) {
+            let w = if crate::platform::clone_new(&r, &to) {
                 eitri::open_existing(b, std::path::Path::new(&to))?
             } else {
                 let mut w = eitri::create_exclusive(b, &to, 0o600)?;
-                if !clone(b, &w, &r) {
+                if !crate::platform::clone_file(b, &w, &r) {
                     if reflink_only {
                         return Err(refused(
                             from.as_os_str().as_bytes(),
@@ -657,11 +657,11 @@ pub fn can_clone(b: &saman::Blocking, dir: &Path) -> bool {
         let mut w = eitri::create_exclusive(b, &from, 0o600)?;
         io::Write::write_all(&mut w, &[1u8; 4096])?;
         let r = eitri::fs::open(b, &from)?;
-        if clone_new(&r, &to) {
+        if crate::platform::clone_new(&r, &to) {
             return Ok(true);
         }
         let w = eitri::create_exclusive(b, &to, 0o600)?;
-        Ok(clone(b, &w, &r))
+        Ok(crate::platform::clone_file(b, &w, &r))
     })()
     .unwrap_or(false);
     for f in [&from, &to] {
@@ -672,40 +672,6 @@ pub fn can_clone(b: &saman::Blocking, dir: &Path) -> bool {
         }
     }
     ok
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn clone(_b: &saman::Blocking, to: &fs::File, from: &fs::File) -> bool {
-    rustix::fs::ioctl_ficlone(to, from).is_ok()
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn clone(_: &fs::File, _: &fs::File) -> bool {
-    false
-}
-
-/// Makes TO a clone of FROM (APFS): false where the file system can't, and TO isn't made.
-#[cfg(target_os = "macos")]
-fn clone_new(from: &fs::File, to: &Path) -> bool {
-    use std::os::fd::AsRawFd;
-    unsafe extern "C" {
-        fn fclonefileat(
-            srcfd: libc::c_int,
-            dst_dirfd: libc::c_int,
-            dst: *const libc::c_char,
-            flags: u32,
-        ) -> libc::c_int;
-    }
-    let Ok(name) = std::ffi::CString::new(to.as_os_str().as_bytes()) else {
-        return false;
-    };
-    // SAFETY: an open file, the current directory and a NUL-terminated path; no flags
-    unsafe { fclonefileat(from.as_raw_fd(), libc::AT_FDCWD, name.as_ptr(), 0) == 0 }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn clone_new(_: &fs::File, _: &Path) -> bool {
-    false
 }
 
 /// The slot's locks: `flock`s on files in its git dir, so they hold across processes and go with a process that dies.
@@ -1133,10 +1099,13 @@ mod tests {
         .unwrap();
     }
 
-    // [D] a Mac's private copy is an APFS clone (the CI host's volume): every file shares its blocks
-    #[cfg(target_os = "macos")]
+    // [D] where the platform clones by making the copy (a Mac: an APFS clone on the CI host's volume) a private copy is a
+    // clone: every file shares its blocks; a platform that does not says so, and the test has nothing to ask
     #[test]
-    fn darwin_private_copies_are_clones() {
+    fn a_private_copy_is_a_clone_where_the_platform_clones() {
+        if !crate::platform::CLONES_BY_COPY {
+            return;
+        }
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let (repo, _) = testutil::repo(b, t.path(), &[(b"a", b"a\n")]);
@@ -1148,7 +1117,7 @@ mod tests {
                 private_copy(b, &p, &dest).unwrap(),
                 CopyKind::Reflink
             ));
-            assert_eq!(testutil::tree(&dest), testutil::tree(&p.slot));
+            assert_eq!(testutil::tree(b, &dest), testutil::tree(b, &p.slot));
         })
         .unwrap();
     }

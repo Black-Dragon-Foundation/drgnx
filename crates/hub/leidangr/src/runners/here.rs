@@ -18,7 +18,7 @@
 
 use super::bundle;
 use super::link::Session;
-use super::queue::{LOCAL, Queue, RemoteRunner, SizingRead};
+use super::queue::{LOCAL, Queue, RemoteRunner};
 use super::transport::{Channel, Channels};
 use forseti::{Accept, MachineRole, Os, RunnerTrust};
 use sleipnir::serve::Config;
@@ -210,7 +210,8 @@ pub fn start(b: &saman::Blocking, queue: &Arc<Queue>, spec: Spec) -> villa::Resu
 }
 
 /// The reserve for the user (MiB, threads) of the machine [`LOCAL`] in the `jobs.sizing` table SIZING reads now.
-pub(super) fn reserve_of(sizing: Option<&SizingRead>) -> (Option<u64>, Option<u32>) {
+#[cfg(any(test, target_os = "linux"))]
+pub(super) fn reserve_of(sizing: Option<&super::queue::SizingRead>) -> (Option<u64>, Option<u32>) {
     let user = sizing.map_or(serde_json::Value::Null, |read| read());
     match super::sizing_table::resolve(&user, None, LOCAL) {
         Ok((s, _)) => (s.reserve_mib, s.reserve_threads),
@@ -282,6 +283,7 @@ mod install_tests;
 
 #[cfg(test)]
 mod tests {
+    use super::super::queue::SizingRead;
     use super::*;
 
     // [D] (placement spec decision 2): this machine's runner serves with `*:build-net`, so an image build the hub sends

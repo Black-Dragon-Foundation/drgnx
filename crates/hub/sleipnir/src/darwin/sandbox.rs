@@ -65,6 +65,92 @@ pub fn home_tmp(dir: &Path) -> (PathBuf, PathBuf) {
     (dir.join("home"), dir.join("tmp"))
 }
 
+/// The output folders of one attempt as a Mac job sees them ([`link_pooled`]).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PooledLinks {
+    /// The folders the pool lent, which the job writes through its links.
+    pub write: Vec<PathBuf>,
+    /// The variables of the outputs that name their folder by one: the link's path.
+    pub env: Vec<(String, String)>,
+}
+
+/// The file in an attempt's folder that names the links [`link_pooled`] made, one path per line ([`unlink_pooled`]).
+const POOLED_LINKS: &str = "pooled.links";
+
+/// A Mac has no mounts, so each folder the pool lent is a link at its output's path under SRC (where a container's mount
+/// would be). A link that an earlier attempt left there is removed, also for an output with no lent folder: the job would
+/// else write into a folder that was not lent to it. A real folder there is moved into the attempt's folder DIR: the link
+/// hides it, as a mount does. A folder under a layer is refused: a Mac has no overlays.
+pub fn link_pooled(
+    b: &saman::Blocking,
+    dir: &Path,
+    src: &Path,
+    cwd: &Path,
+    decls: &[forseti::OutputDecl],
+    pooled: &[crate::sync::outputs::Pooled],
+) -> villa::Result<PooledLinks> {
+    let failed = |at: &Path, e: std::io::Error| villa::Error::io(format!("{}: {e}", at.display()));
+    let mut out = PooledLinks::default();
+    let mut made = String::new();
+    for d in decls {
+        let contract = forseti::outputs::contract(cwd, d);
+        let link = src.join(contract.inside.trim_start_matches("/work/"));
+        let there = eitri::fs::symlink_metadata(b, &link).ok();
+        if there.as_ref().is_some_and(|m| m.file_type().is_symlink()) {
+            eitri::fs::remove_file(b, &link).map_err(|e| failed(&link, e))?;
+        }
+        let Some(lent) = pooled.iter().find(|p| p.name == d.name) else {
+            continue;
+        };
+        if lent.layer.is_some() {
+            return Err(villa::Error::unavailable(format!(
+                "output {}: a Mac has no overlay, so it cannot use a folder under a layer",
+                d.name
+            )));
+        }
+        if there.is_some_and(|m| !m.file_type().is_symlink()) {
+            let aside = dir.join("aside");
+            eitri::fs::create_dir_all(b, &aside).map_err(|e| failed(&aside, e))?;
+            eitri::fs::rename(b, &link, aside.join(&d.name)).map_err(|e| failed(&link, e))?;
+        }
+        if let Some(parent) = link.parent() {
+            eitri::fs::create_dir_all(b, parent).map_err(|e| failed(parent, e))?;
+        }
+        eitri::fs::symlink(b, &lent.path, &link).map_err(|e| failed(&link, e))?;
+        out.write.push(lent.path.clone());
+        out.env.extend(
+            contract
+                .env
+                .into_iter()
+                .map(|(name, _)| (name, link.display().to_string())),
+        );
+        made.push_str(&format!("{}\n", link.display()));
+    }
+    if !made.is_empty() {
+        let list = dir.join(POOLED_LINKS);
+        eitri::replace_file(b, &list, made.as_bytes())
+            .map_err(|e| villa::Error::io(format!("{}: {e}", list.display())))?;
+    }
+    Ok(out)
+}
+
+/// Removes the links [`link_pooled`] made for the attempt in DIR (its job ended: the folders are no longer lent to it).
+pub fn unlink_pooled(b: &saman::Blocking, dir: &Path) -> villa::Result<()> {
+    let list = dir.join(POOLED_LINKS);
+    let text = match eitri::read_string(b, &list, eitri::SMALL_FILE) {
+        Ok(text) => text,
+        Err(_) if !eitri::fs::present(b, &list) => return Ok(()),
+        Err(e) => return Err(villa::Error::io(format!("{}: {e}", list.display()))),
+    };
+    for link in text.lines().map(Path::new) {
+        if eitri::fs::symlink_metadata(b, link).is_ok_and(|m| m.file_type().is_symlink()) {
+            eitri::fs::remove_file(b, link)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", link.display())))?;
+        }
+    }
+    Ok(())
+}
+
 /// The spec of JOB, for [`Target::Macos`].
 pub fn spec(job: &Job) -> Spec {
     let (home, tmp) = home_tmp(job.dir);
@@ -333,6 +419,88 @@ mod tests {
             assert!(mac_context(b, "", "").is_err());
             assert!(mac_context(b, "", "var/folders/x/0/").is_err());
             assert!(mac_context(b, "", "/nowhere/at/all/0/").is_err());
+        })
+        .unwrap();
+    }
+
+    fn decl(name: &str, path: &str, point: forseti::outputs::Point) -> forseti::OutputDecl {
+        forseti::OutputDecl {
+            name: name.into(),
+            path: path.into(),
+            point,
+            mtime: false,
+            reuse: forseti::outputs::Reuse::Always,
+            trim: Default::default(),
+        }
+    }
+
+    fn lent(name: &str, path: PathBuf) -> crate::sync::outputs::Pooled {
+        crate::sync::outputs::Pooled {
+            name: name.into(),
+            path,
+            layer: None,
+        }
+    }
+
+    /// [D] A Mac job sees each lent pool folder at its output's path: a link under its source, the variable of an env
+    /// output naming the link, the folder itself writable. A real folder there moves into the attempt's folder; the links
+    /// go when the attempt ends; a folder under a layer is refused.
+    #[test]
+    fn a_mac_job_reaches_its_lent_folders_at_their_output_paths() {
+        use forseti::outputs::Point;
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (dir, src) = (d.path().join("jobs/j1.1"), d.path().join("slot"));
+            let (one, two) = (d.path().join("pool/1"), d.path().join("pool/2"));
+            for made in [&dir, &src.join("sub/target"), &one, &two] {
+                eitri::fs::create_dir_all(b, made).unwrap();
+            }
+            eitri::replace_file(b, &src.join("sub/target/old"), b"x").unwrap();
+            let decls = [
+                decl("cargo", "target", Point::Mount),
+                decl("zig", "./cache", Point::Env("ZIG_DIR".into())),
+            ];
+            let pooled = [lent("cargo", one.clone()), lent("zig", two.clone())];
+            let links = link_pooled(b, &dir, &src, Path::new("sub"), &decls, &pooled).unwrap();
+            let cache = src.join("sub/cache");
+            assert_eq!(links.write, vec![one.clone(), two.clone()]);
+            assert_eq!(
+                links.env,
+                vec![("ZIG_DIR".to_string(), cache.display().to_string())]
+            );
+            assert_eq!(
+                eitri::fs::read_link(b, src.join("sub/target")).unwrap(),
+                one
+            );
+            assert_eq!(eitri::fs::read_link(b, &cache).unwrap(), two);
+            assert!(eitri::fs::present(b, dir.join("aside/cargo/old")));
+            unlink_pooled(b, &dir).unwrap();
+            assert!(!eitri::fs::present(b, &cache));
+            assert!(eitri::fs::present(b, &two));
+            let layered = [crate::sync::outputs::Pooled {
+                layer: Some(crate::sync::outputs::Layer::at_for_test("/layer")),
+                ..lent("cargo", one.clone())
+            }];
+            assert!(link_pooled(b, &dir, &src, Path::new("sub"), &decls, &layered).is_err());
+        })
+        .unwrap();
+    }
+
+    /// [D] A link that an earlier attempt left at an output's path is removed for a job with no lent folder.
+    #[test]
+    fn a_mac_job_without_a_lent_folder_follows_no_earlier_link() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (dir, src) = (d.path().join("jobs/j1.2"), d.path().join("slot"));
+            let other = d.path().join("pool/1");
+            for made in [&dir, &src, &other] {
+                eitri::fs::create_dir_all(b, made).unwrap();
+            }
+            eitri::fs::symlink(b, &other, src.join("target")).unwrap();
+            let decls = [decl("cargo", "target", forseti::outputs::Point::Mount)];
+            let links = link_pooled(b, &dir, &src, Path::new("."), &decls, &[]).unwrap();
+            assert_eq!(links, PooledLinks::default());
+            assert!(eitri::fs::symlink_metadata(b, src.join("target")).is_err());
         })
         .unwrap();
     }

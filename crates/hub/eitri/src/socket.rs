@@ -64,13 +64,10 @@ impl RefusedPort {
 
 /// A [`RefusedPort`]: a free loopback port, held.
 pub fn refused_port() -> io::Result<RefusedPort> {
-    use rustix::net::{AddressFamily, SocketFlags, SocketType};
-    let held = rustix::net::socket_with(
-        AddressFamily::INET,
-        SocketType::STREAM,
-        SocketFlags::CLOEXEC,
-        None,
-    )?;
+    use rustix::net::{AddressFamily, SocketType};
+    let held = rustix::net::socket(AddressFamily::INET, SocketType::STREAM, None)?;
+    // a second call, not `SOCK_CLOEXEC`: macOS has no such socket flag
+    rustix::io::fcntl_setfd(&held, rustix::io::FdFlags::CLOEXEC)?;
     rustix::net::bind(&held, &SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
     let at = SocketAddrV4::try_from(rustix::net::getsockname(&held)?)?;
     Ok(RefusedPort {
