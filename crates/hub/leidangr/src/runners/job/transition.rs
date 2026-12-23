@@ -159,6 +159,8 @@ pub enum Event {
     /// the verdict, so a ran job's end always has it).
     Verdict {
         verdict: Verdict,
+        /// The runner of the attempt that ran, when it is not the phase's ([`super::passes::Evidence::ran_on`]).
+        ran_on: Option<String>,
         failure: Option<Failure>,
         /// What its compiler cache did for it, as its runner read it; kept in the end.
         cache: Option<CacheStats>,
@@ -230,6 +232,7 @@ impl Event {
     pub fn verdict(verdict: Verdict) -> Event {
         Event::Verdict {
             verdict,
+            ran_on: None,
             failure: None,
             cache: None,
             phases: vec![],
@@ -991,6 +994,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 failure,
                 cache,
                 phases,
+                ..
             },
         ) => Ok(end_with(
             verdict.clone(),
@@ -1003,13 +1007,15 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             Phase::Offered { runner, .. } | Phase::Detached { runner, .. },
             Event::Verdict {
                 verdict,
+                ran_on,
                 failure,
                 cache,
                 phases,
             },
         ) => Ok(end_with(
             verdict.clone(),
-            How::Ran(Site::Runner(runner.clone())),
+            // the rows may be done while another runner has the offer: the end names the one that ran
+            How::Ran(Site::Runner(ran_on.as_ref().unwrap_or(runner).clone())),
             failure.clone(),
             *cache,
             phases.clone(),

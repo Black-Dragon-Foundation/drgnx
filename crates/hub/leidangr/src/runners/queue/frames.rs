@@ -1596,13 +1596,14 @@ impl Queue {
                 let rows = st.rows.remove(job).unwrap_or_default();
                 let ran = json!({"verdict": "Pass"});
                 let mut result = merged(&ran, &rows, &j.spec, Some(suite));
-                let runner = st.attempts.attempt(job, n).map(|a| a.runner.clone());
-                let shared = runner.clone().filter(|r| {
-                    st.runners
-                        .get(r)
-                        .is_some_and(|x| x.r.trust == RunnerTrust::Shared)
-                });
-                let evidence = Self::evidence_of(st, job, &mut result, runner.as_deref());
+                // the attempt that ran is the latest one that gave a row: attempt N may be an offer that was refused
+                let (n, runner) = match rows.latest() {
+                    Some((ran, machine)) => (ran, Some(machine)),
+                    None => (n, st.attempts.attempt(job, n).map(|a| a.runner.clone())),
+                };
+                let shared = Self::shared_of(st, runner.as_deref(), &result);
+                let mut evidence = Self::evidence_of(st, job, &mut result, runner.as_deref());
+                evidence.ran_on = runner.clone();
                 if let (true, Some(r)) = (evidence.facts_changed(), runner.as_deref()) {
                     Self::reprobe(st, r);
                 }
@@ -1627,6 +1628,26 @@ impl Queue {
         // the requeued job is placed again at the next tick
         self.tick_soon();
         out
+    }
+
+    /// The shared runner that a job's result is labelled with (the label keeps the result out of a gate): RUNNER, the last
+    /// one, or the machine of any row of RESULT that counts. A runner that was removed counts as shared, because its trust
+    /// cannot be told.
+    fn shared_of(st: &Core, runner: Option<&str>, result: &Value) -> Option<String> {
+        let shared = |name: &str, gone: bool| {
+            st.runners
+                .get(name)
+                .map_or(gone, |x| x.r.trust == RunnerTrust::Shared)
+        };
+        let of_rows = result["rows"].as_array().into_iter().flatten();
+        runner
+            .filter(|r| shared(r, false))
+            .or_else(|| {
+                of_rows
+                    .filter_map(|r| r["machine"].as_str())
+                    .find(|m| *m != LOCAL && shared(m, true))
+            })
+            .map(str::to_string)
     }
 
     /// Attempt R on RUNNER sent its result: its log's redactor gives back what it held, and the heuristic's notices
@@ -2051,6 +2072,7 @@ impl Queue {
         };
         jb::Evidence {
             units,
+            ran_on: None,
             failure: None,
             cache: None,
             phases: vec![],
@@ -2613,11 +2635,6 @@ impl Queue {
                 } => {
                     let mut steps = super::kinds::Steps::begin("verdict");
                     let runner = st.attempts.attempt(&job, attempt).map(|a| a.runner.clone());
-                    let shared = runner.clone().filter(|r| {
-                        st.runners
-                            .get(r)
-                            .is_some_and(|x| x.r.trust == RunnerTrust::Shared)
-                    });
                     let verdict = verdict_of(&result)
                         .unwrap_or_else(|| forseti::Verdict::Infra("no verdict".into()));
                     // a fetch that the network failed is infra, not red (a red fetch is final for its key): its preset's
@@ -2671,6 +2688,7 @@ impl Queue {
                         result = merged(&result, &rows, &spec, suite.as_ref());
                         steps.step("rows merged");
                     }
+                    let shared = Self::shared_of(st, runner.as_deref(), &result);
                     // the units it ran that passed go with its end, in the store's one transaction
                     let mut evidence = Self::evidence_of(st, &job, &mut result, runner.as_deref());
                     if let (true, Some(r)) = (evidence.facts_changed(), runner.as_deref()) {

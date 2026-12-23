@@ -957,6 +957,14 @@ impl Rows {
             .collect()
     }
 
+    /// The latest attempt that gave a row that counts, and its machine; none with no rows.
+    pub fn latest(&self) -> Option<(u32, String)> {
+        self.union()
+            .into_values()
+            .map(|r| (r.attempt, r.machine))
+            .max_by_key(|(attempt, _)| *attempt)
+    }
+
     /// Whether an attempt before ATTEMPT gave a row.
     pub fn before(&self, attempt: u32) -> bool {
         self.by

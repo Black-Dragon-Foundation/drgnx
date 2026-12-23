@@ -414,6 +414,7 @@ impl Queue {
             id,
             jb::Event::Verdict {
                 verdict,
+                ran_on: None,
                 failure,
                 cache: None,
                 phases: vec![],
