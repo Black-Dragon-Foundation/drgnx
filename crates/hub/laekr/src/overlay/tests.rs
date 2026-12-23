@@ -246,6 +246,50 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
     });
 }
 
+/// A git commit that fails after the write: the files are on the disk, the answer names them and says that they are not
+/// committed (a typed reason, not a free text), and the overlay is over. The folder is no git repository, so git refuses.
+#[test]
+fn a_git_commit_that_fails_after_the_write_names_the_files_as_not_committed() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", "fn a() {}\n").await;
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        svc.overlay_edit(&s, vec![line("a.rs", 1, "fn a2() {}\n")])
+            .await
+            .unwrap();
+        let v = svc
+            .overlay_check(&s, set().await, Commands::default())
+            .await
+            .unwrap();
+        let refused = svc
+            .overlay_commit(&s, v.token, Some("message".to_owned()))
+            .await
+            .unwrap()
+            .unwrap_err();
+        match &refused {
+            Refusal::GitFailed { files, why } => {
+                assert_eq!(files, &["a.rs".to_owned()]);
+                assert!(!why.is_empty());
+            }
+            other => panic!("not a git failure: {other:?}"),
+        }
+        assert!(
+            refused.to_string().contains("not committed (a.rs)"),
+            "{refused}"
+        );
+        assert_eq!(
+            on_disk(&root, "a.rs").await.as_deref(),
+            Some("fn a2() {}\n")
+        );
+        assert!(matches!(
+            svc.overlay_state(&s).await.unwrap(),
+            OverlayState::Ended { .. }
+        ));
+    });
+}
+
 /// A session that ends with an open overlay is named with its files, and the overlay stays as it was; a session with no
 /// overlay is named nowhere.
 #[test]

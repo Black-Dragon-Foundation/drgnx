@@ -27,6 +27,8 @@ pub trait Host: einherjar::host::Host {
         &'a self,
         root: &'a Path,
     ) -> Boxed<'a, Result<Arc<muninn::search::project::Project>, Error>>;
+    /// The grammars the index parses with now, for an overlay's `check`.
+    fn parser_set(&self) -> Arc<hrafn::chunk::ParserSet>;
 }
 
 impl<H: Host + ?Sized> Host for Arc<H> {
@@ -56,5 +58,8 @@ impl<H: Host + ?Sized> Host for Arc<H> {
         root: &'a Path,
     ) -> Boxed<'a, Result<Arc<muninn::search::project::Project>, Error>> {
         (**self).index_project(root)
+    }
+    fn parser_set(&self) -> Arc<hrafn::chunk::ParserSet> {
+        (**self).parser_set()
     }
 }

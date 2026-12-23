@@ -6,7 +6,7 @@ use crate::cli::Command;
 use crate::{
     agents_cli, bridge, door_cli, embed_serve, graph_cli, job_cli, jobs_cli, machines_cli,
     outside_cli, packs_cli, plugins_cli, recording_cli, runner_cli, search_cli, settings_cli,
-    setups_cli, stacks_cli, store_cli, supervise, trust_cli, update, version,
+    setups_cli, stacks_cli, store_cli, supervise, trust_cli, update, version, workbench_cli,
 };
 use runstav::paths::Env;
 use std::process::ExitCode;
@@ -65,6 +65,8 @@ pub fn run_client(
         Command::Graph(g) => code(graph_cli::run(b2, &env(), g)),
         // The same: one call to the running hub.
         Command::Outside(o) => code(outside_cli::run(b2, &env(), o)),
+        // The same: one call to the running hub.
+        Command::Workbench(w) => code(workbench_cli::run(b2, &env(), w)),
         // A blocking client too; the hook never starts a hub.
         Command::Agents(a) => code(agents_cli::run(b2, &env(), a)),
         Command::Setups(s) => code(setups_cli::run(b2, &env(), s)),

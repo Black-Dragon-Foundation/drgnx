@@ -44,3 +44,52 @@ call that sent it and the text). It answers a read with it:
 
 A `clear` or a compaction of the agent's context empties its ledger, and so does the end of the agent process. A hub restart
 keeps the ledger; a power loss may drop the last rows, and the text is then sent in full again.
+
+## The overlay: change, check, commit
+
+An agent does not write to the disk. Its changes go into its **overlay**: one fork of the editing model for each agent
+session and worktree. The files on the disk stay as they are until a commit.
+
+- **`change`** puts changes into the overlay. Op `edit` takes `changes`: each one names a range by `handle`, or by `path`
+  and `lines` (`"3-3"`), or `after` a line, or `create` for a new file, and gives the `new` text. Op `patch` takes a
+  patch with context lines and no line numbers. Each change has its own outcome line (`1. in H:…` or `1. refused (…)`).
+  A handle that a `code` answer gave for a file of the overlay is a handle of the overlay's text, so it is accepted by
+  an edit in that overlay.
+- **`code` reads the overlay.** `read`, `symbols`, `outline`, `usages`, exact `search` and structural `pattern` search
+  of the agent answer from the overlay text of a changed file (parsed at read time), and from the disk for every other
+  file. Vectors lag by nature: the answer says how many overlay files have none (their text is found by exact and symbol
+  search). A ranked answer cannot rank the overlay text: its lag line says `N overlay files not ranked (ranks are of the
+  disk's text): …` and names them (at most ten).
+- **`tx check`** answers the problems on the changed lines (the parser's errors, the unresolved names, and the
+  problems of the format and rules commands below) and a `token`. The token binds a commit to exactly these texts.
+- **`tx commit`** takes the `token`, and an optional `message`. It writes the files only when the token is the one
+  `check` gave for the overlay as it is now, and each file on the disk is as it was when the overlay first touched it.
+  The write is read back; a write that does not read back is an error. When the overlay is in a git worktree, the files
+  are committed in one git commit. A refusal writes nothing and keeps the overlay. When git does not take the commit after
+  the write, the answer names the files, says that they are written to the disk and NOT committed, and gives git's
+  words; the overlay is over then.
+- **`tx rebase`** applies the overlay again on the disk's text now (a three-way merge by lines). A file that meets a change
+  of the disk on the same lines keeps the overlay text, and the overlay is `diverged` until the agent changes it.
+- **`tx discard`** ends the overlay and drops its texts. **`tx status`** names its state and its files.
+
+After a commit, the files are reported as the agent's edit, as `report_edit` does, so the Work cockpit shows them.
+
+The same ops are open to you from a terminal: `ratatoskr change edit|patch --session KEY FILE` and
+`ratatoskr tx check|commit|discard|rebase|status --session KEY` (the methods `change/edit`, `change/patch`, `tx/check`,
+`tx/commit`, `tx/discard`, `tx/rebase`, `tx/status`, user class).
+
+### The format and rules commands
+
+`tx check` runs two commands that you set, each for each changed file, with the file's text on stdin and its path as the
+argument: `workbench.format-command` (its output must equal the text, or the differing line is a problem) and
+`workbench.file-rules-command` (a non-zero exit puts each line of its stderr into the verdict). A command that fails is
+in the verdict; it is never skipped without a word. A repository never sets these commands (a project file cannot choose
+what the hub runs).
+
+### The 24 hours
+
+An overlay that has had no call for 24 hours is `idle` and its texts are dropped. The hub arms one deadline for each
+overlay at the last call plus 24 hours (no event can say that an agent has gone away, so this is a deadline and not a
+tick); after a restart of the hub, it is armed again from the time kept in the overlay's row. A commit or a discard
+cancels it. The time of the last call moves only with a call that changes the overlay (`change`, `tx check`, `tx rebase`);
+a read does not move it.

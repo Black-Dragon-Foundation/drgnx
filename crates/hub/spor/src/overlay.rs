@@ -130,14 +130,140 @@ impl OverlayEvent {
 }
 
 /// The state `ev` moves `s` to. A state that does not take the event is a refusal that changes nothing.
-pub fn step(s: &OverlayState, _ev: &OverlayEvent) -> Result<OverlayState, Refused> {
-    Ok(s.clone())
+pub fn step(s: &OverlayState, ev: &OverlayEvent) -> Result<OverlayState, Refused> {
+    let refused = || Refused {
+        state: s.word(),
+        event: ev.word(),
+    };
+    // a restart changes nothing, whatever the state
+    if matches!(ev, OverlayEvent::Restart) {
+        return Ok(s.clone());
+    }
+    match s {
+        OverlayState::Ended { .. } => Err(refused()),
+        OverlayState::Empty => match ev {
+            OverlayEvent::Changed { paths } if !paths.is_empty() => Ok(OverlayState::Open {
+                changes: 1,
+                base: paths.iter().cloned().collect(),
+            }),
+            OverlayEvent::SessionGone => Ok(OverlayState::Empty),
+            OverlayEvent::Discarded => Ok(OverlayState::Ended {
+                why: EndWhy::Discarded,
+            }),
+            _ => Err(refused()),
+        },
+        OverlayState::Open { changes, base } => match ev {
+            OverlayEvent::Changed { paths } if !paths.is_empty() => Ok(OverlayState::Open {
+                changes: changes + 1,
+                base: first_touch(base, paths),
+            }),
+            OverlayEvent::Checked { token, at } => Ok(OverlayState::Checked {
+                token: token.clone(),
+                at: *at,
+                base: base.clone(),
+            }),
+            OverlayEvent::DiskDiffers { files } if !files.is_empty() => {
+                Ok(OverlayState::Diverged {
+                    files: files.clone(),
+                    base: base.clone(),
+                })
+            }
+            OverlayEvent::Rebased { base } => Ok(OverlayState::Open {
+                changes: *changes,
+                base: base.clone(),
+            }),
+            _ => common(s, ev, refused),
+        },
+        OverlayState::Checked { base, .. } => match ev {
+            OverlayEvent::Changed { paths } if !paths.is_empty() => Ok(OverlayState::Open {
+                changes: base.len().max(1) as u32 + 1,
+                base: first_touch(base, paths),
+            }),
+            OverlayEvent::Checked { token, at } => Ok(OverlayState::Checked {
+                token: token.clone(),
+                at: *at,
+                base: base.clone(),
+            }),
+            OverlayEvent::DiskDiffers { files } if !files.is_empty() => {
+                Ok(OverlayState::Diverged {
+                    files: files.clone(),
+                    base: base.clone(),
+                })
+            }
+            OverlayEvent::Rebased { base } => Ok(OverlayState::Open {
+                changes: base.len().max(1) as u32,
+                base: base.clone(),
+            }),
+            OverlayEvent::Committed { commit } => Ok(OverlayState::Ended {
+                why: EndWhy::Committed {
+                    commit: commit.clone(),
+                },
+            }),
+            _ => common(s, ev, refused),
+        },
+        OverlayState::Diverged { files: held, base } => match ev {
+            OverlayEvent::Changed { paths } if !paths.is_empty() => Ok(OverlayState::Diverged {
+                files: held.clone(),
+                base: first_touch(base, paths),
+            }),
+            OverlayEvent::DiskDiffers { files } if !files.is_empty() => {
+                Ok(OverlayState::Diverged {
+                    files: files.clone(),
+                    base: base.clone(),
+                })
+            }
+            OverlayEvent::Rebased { base } => Ok(OverlayState::Open {
+                changes: base.len().max(1) as u32,
+                base: base.clone(),
+            }),
+            _ => common(s, ev, refused),
+        },
+    }
+}
+
+/// The events of every state that is not over: the end of its session changes nothing, a discard ends it.
+fn common(
+    s: &OverlayState,
+    ev: &OverlayEvent,
+    refused: impl Fn() -> Refused,
+) -> Result<OverlayState, Refused> {
+    match ev {
+        OverlayEvent::SessionGone => Ok(s.clone()),
+        OverlayEvent::Discarded => Ok(OverlayState::Ended {
+            why: EndWhy::Discarded,
+        }),
+        _ => Err(refused()),
+    }
+}
+
+/// BASE with the paths of PATHS that it has not: the hash of the disk's text is the one of the first touch.
+fn first_touch(
+    base: &BTreeMap<String, String>,
+    paths: &[(String, String)],
+) -> BTreeMap<String, String> {
+    let mut out = base.clone();
+    for (p, h) in paths {
+        out.entry(p.clone()).or_insert_with(|| h.clone());
+    }
+    out
 }
 
 /// The token's input: the overlay's texts (a path with no text is a file the overlay deletes), as one hash of each path and
 /// the hash of its text, in path order.
-pub fn overlay_hash(_texts: &BTreeMap<String, Option<String>>) -> String {
-    hash_text("")
+pub fn overlay_hash(texts: &BTreeMap<String, Option<String>>) -> String {
+    let mut h = Sha256::new();
+    for (path, text) in texts {
+        h.update((path.len() as u64).to_le_bytes());
+        h.update(path.as_bytes());
+        match text {
+            Some(t) => {
+                h.update([1u8]);
+                h.update(Sha256::digest(t.as_bytes()));
+            }
+            None => h.update([0u8]),
+        }
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The hash that `base` and the token keep of a text: the disk's text when the overlay first touched a path, and each text of
@@ -256,19 +382,51 @@ pub(crate) fn read_state(c: &Connection, s: StreamId) -> villa::Result<Option<Ov
 
 impl Store {
     /// The overlay of KEY in WORKTREE that is not over: its stream, none when the key has none.
-    pub fn overlay_of(&self, _key: &str, _worktree: &str) -> villa::Result<Option<StreamId>> {
-        Ok(None)
+    pub fn overlay_of(&self, key: &str, worktree: &str) -> villa::Result<Option<StreamId>> {
+        let found = self
+            .owned
+            .conn()
+            .query_row(
+                "select stream from overlay where key = ?1 and worktree = ?2 and state != 'ended' \
+                 order by stream desc limit 1",
+                (key, worktree),
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|id| Some(StreamId(id as u64)));
+        match found {
+            Ok(id) => Ok(id),
+            Err(urdr::SqliteError::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(db(e)),
+        }
     }
 
     /// The overlay of KEY in WORKTREE: made as a fork of BRANCH's trunk when it has none that is not over.
     pub fn overlay_open(
         &mut self,
-        _b: &saman::Blocking,
-        _key: &str,
-        _worktree: &str,
-        _branch: &str,
+        b: &saman::Blocking,
+        key: &str,
+        worktree: &str,
+        branch: &str,
     ) -> villa::Result<StreamId> {
-        Err(villa::Error::refused("an overlay is not made yet"))
+        if let Some(s) = self.overlay_of(key, worktree)? {
+            return Ok(s);
+        }
+        let parent = self.trunk(branch)?;
+        let base = self.stream_version(b, parent)?;
+        let id = self.next_stream_id()?;
+        let open = OverlayCmd::Open {
+            key: key.to_owned(),
+            worktree: worktree.to_owned(),
+            parent,
+            base,
+        };
+        self.run(
+            id,
+            &StreamEvent::Overlay(open),
+            &[id, parent],
+            BTreeSet::new(),
+        )?;
+        Ok(id)
     }
 
     /// The state of overlay stream S (`Empty` for a stream that is no overlay).
@@ -290,7 +448,29 @@ impl Store {
 
     /// Every overlay that is not over: its stream, key, worktree and state.
     pub fn overlays(&self) -> villa::Result<Vec<(StreamId, String, String, OverlayState)>> {
-        Ok(Vec::new())
+        let mut st = self
+            .owned
+            .conn()
+            .prepare(
+                "select stream, key, worktree, data from overlay where state != 'ended' order by stream",
+            )
+            .map_err(db)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(db)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, key, worktree, data) = row.map_err(db)?;
+            out.push((StreamId(id as u64), key, worktree, from_json(&data)?));
+        }
+        Ok(out)
     }
 }
 

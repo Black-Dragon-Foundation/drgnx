@@ -9,7 +9,7 @@
 //!
 //! The report, the index rows, the optional git commit and the end of the overlay are the caller's (`streams::overlay`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
@@ -31,23 +31,39 @@ pub trait Files {
 /// The disk, through `eitri`.
 pub struct Disk;
 
+/// The most bytes of a file that a commit reads back or compares.
+const FILE_MAX: u64 = 64 << 20;
+
 impl Files for Disk {
-    fn read(
-        &self,
-        _b: &saman::Blocking,
-        _root: &Path,
-        _path: &str,
-    ) -> villa::Result<Option<Vec<u8>>> {
-        Ok(None)
+    fn read(&self, b: &saman::Blocking, root: &Path, path: &str) -> villa::Result<Option<Vec<u8>>> {
+        match eitri::read_file(b, &root.join(path), FILE_MAX) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
     }
 
     fn write(
         &self,
-        _b: &saman::Blocking,
-        _root: &Path,
-        _path: &str,
-        _bytes: Option<&[u8]>,
+        b: &saman::Blocking,
+        root: &Path,
+        path: &str,
+        bytes: Option<&[u8]>,
     ) -> villa::Result<()> {
+        let abs = root.join(path);
+        match bytes {
+            Some(bytes) => {
+                if let Some(dir) = abs.parent() {
+                    eitri::fs::create_dir_all(b, dir)?;
+                }
+                eitri::replace_file(b, &abs, bytes)?;
+            }
+            None => match eitri::fs::remove_file(b, &abs) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            },
+        }
         Ok(())
     }
 }
@@ -72,6 +88,9 @@ pub enum Refusal {
     DiskDiffers { files: Vec<String> },
     /// These files were written and do not read back as the overlay's text.
     NotWritten { files: Vec<String> },
+    /// These files are written and read back, and git did not take the commit: they are on the disk, not committed, and the
+    /// overlay is over.
+    GitFailed { files: Vec<String>, why: String },
 }
 
 impl fmt::Display for Refusal {
@@ -80,6 +99,11 @@ impl fmt::Display for Refusal {
             Refusal::StaleToken => f.write_str("stale token"),
             Refusal::DiskDiffers { files } => write!(f, "the disk changed: {}", files.join(", ")),
             Refusal::NotWritten { files } => write!(f, "not written: {}", files.join(", ")),
+            Refusal::GitFailed { files, why } => write!(
+                f,
+                "written to the disk and not committed ({}): git did not make the commit: {why}",
+                files.join(", ")
+            ),
         }
     }
 }
@@ -92,22 +116,98 @@ pub struct Written {
 
 /// The steps 1 to 4 of the module's order, over FILES.
 pub fn write_all(
-    _b: &saman::Blocking,
-    _files: &dyn Files,
-    _req: &Request<'_>,
+    b: &saman::Blocking,
+    files: &dyn Files,
+    req: &Request<'_>,
 ) -> Result<Written, Refusal> {
-    Ok(Written { files: Vec::new() })
+    // 1) the token is the hash of the texts as they are now
+    if spor::overlay::overlay_hash(req.texts) != req.token {
+        return Err(Refusal::StaleToken);
+    }
+    // 2) the disk's text of each file is the text the overlay was made on: a text that cannot be read is no proof
+    let differs: Vec<String> = req
+        .texts
+        .keys()
+        .filter(|path| {
+            let now = match files.read(b, req.root, path) {
+                Ok(Some(bytes)) => Some(spor::overlay::text_hash(&String::from_utf8_lossy(&bytes))),
+                Ok(None) => Some(spor::overlay::ABSENT.to_owned()),
+                Err(_) => None,
+            };
+            now.is_none() || now.as_ref() != req.base.get(*path)
+        })
+        .cloned()
+        .collect();
+    if !differs.is_empty() {
+        return Err(Refusal::DiskDiffers { files: differs });
+    }
+    // 3) every file is written, a failure is kept and the others go on (the answer names the files)
+    let mut failed: BTreeSet<String> = BTreeSet::new();
+    for (path, text) in req.texts {
+        if files
+            .write(b, req.root, path, text.as_deref().map(str::as_bytes))
+            .is_err()
+        {
+            failed.insert(path.clone());
+        }
+    }
+    // 4) every file is read back: success is what the disk holds, never what the write said
+    for (path, text) in req.texts {
+        let held = files.read(b, req.root, path);
+        let same = match (&held, text) {
+            (Ok(Some(bytes)), Some(text)) => bytes == text.as_bytes(),
+            (Ok(None), None) => true,
+            _ => false,
+        };
+        if !same {
+            failed.insert(path.clone());
+        }
+    }
+    if !failed.is_empty() {
+        return Err(Refusal::NotWritten {
+            files: failed.into_iter().collect(),
+        });
+    }
+    Ok(Written {
+        files: req.texts.keys().cloned().collect(),
+    })
 }
 
 /// One git commit of exactly PATHS (under ROOT) with MESSAGE, the repository's hooks running; the commit's id. Never
-/// `--no-verify`.
+/// `--no-verify`. The paths are staged first (a new file, a deletion) and committed with `--only`, so that the user's other
+/// staged changes stay staged and out of the commit.
 pub fn git_commit(
-    _b: &saman::Blocking,
-    _root: &Path,
-    _paths: &[String],
-    _message: &str,
+    b: &saman::Blocking,
+    root: &Path,
+    paths: &[String],
+    message: &str,
 ) -> villa::Result<String> {
-    Ok(String::new())
+    use stofn::git::{As, COMMIT, LOCAL, git};
+    let with_paths = |head: &[&str]| -> Vec<String> {
+        head.iter()
+            .map(|s| (*s).to_owned())
+            .chain(std::iter::once("--".to_owned()))
+            .chain(paths.iter().cloned())
+            .collect()
+    };
+    let run = |args: Vec<String>, stdin: Option<&[u8]>, who: As, deadline| {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        git(b, root, who, &args, stdin, Some(deadline), None)
+    };
+    run(with_paths(&["add", "-A"]), None, As::User, LOCAL)?;
+    run(
+        with_paths(&["commit", "-q", "-F", "-", "--only"]),
+        Some(message.as_bytes()),
+        As::User,
+        COMMIT,
+    )?;
+    let id = run(
+        vec!["rev-parse".to_owned(), "HEAD".to_owned()],
+        None,
+        As::Reader,
+        LOCAL,
+    )?;
+    Ok(String::from_utf8_lossy(&id).trim().to_owned())
 }
 
 #[cfg(test)]

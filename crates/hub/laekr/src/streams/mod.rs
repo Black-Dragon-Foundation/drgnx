@@ -11,7 +11,7 @@
 
 pub mod branches;
 mod disk;
-mod edit;
+pub(crate) mod edit;
 mod intake;
 pub mod merged;
 pub mod methods;

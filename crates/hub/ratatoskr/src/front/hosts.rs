@@ -623,6 +623,9 @@ impl laekr::host::Host for Front {
     fn taps(&self) -> &laekr::streams::tap::Taps {
         &self.core.taps
     }
+    fn parser_set(&self) -> Arc<hrafn::chunk::ParserSet> {
+        self.search.parsers().current()
+    }
     fn remotes(&self) -> &laekr::git_actions::Remotes {
         &self.core.git
     }

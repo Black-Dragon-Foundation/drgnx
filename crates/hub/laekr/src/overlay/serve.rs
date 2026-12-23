@@ -1,0 +1,233 @@
+//! The workbench tools `change` and `tx` as the hub answers them (plan Tasks 10 to 12): one function, for the overlay of the
+//! caller's session in the folder it works in. The tools (`verk::change`, `verk::tx`) check the call's shape and ask the hub
+//! ([`verk::Hub::workbench`]); the hub's CLI and its methods call the same function.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use hefill::apply::Change;
+use runstav::methods::workbench::{WorkbenchAnswer, WorkbenchParams};
+use runstav::wire::{Error, ErrorCode};
+use serde_json::Value;
+use spor::overlay::OverlayState;
+use stofn::caller::Caller;
+
+use super::Seat;
+use super::check::Commands;
+use super::commit::Refusal;
+use crate::host::Host;
+use crate::streams::Service;
+
+fn ok(text: String) -> WorkbenchAnswer {
+    WorkbenchAnswer {
+        text,
+        refused: false,
+    }
+}
+
+fn refused(text: impl Into<String>) -> WorkbenchAnswer {
+    WorkbenchAnswer {
+        text: text.into(),
+        refused: true,
+    }
+}
+
+/// The op OP of the tool TOOL for the overlay of SESSION in the project at ROOT, with ARGS.
+pub async fn serve(
+    f: &dyn Host,
+    root: PathBuf,
+    session: Option<String>,
+    tool: &str,
+    op: &str,
+    args: Value,
+) -> WorkbenchAnswer {
+    let Some(key) = session else {
+        return refused("a change belongs to a session, and this call has none");
+    };
+    let Some(svc) = crate::streams::service_of(f) else {
+        return refused("the hub is starting");
+    };
+    // the overlay is of the worktree: the git top level of the folder the caller works in
+    let root = match f.tools().git().get(&root).await.top {
+        Some(top) => PathBuf::from(top),
+        None => root,
+    };
+    let Some(branch) = svc.branch_at(&root).await else {
+        return refused(format!("{} is on no branch the hub knows", root.display()));
+    };
+    let seat = Seat { key, root, branch };
+    let done = match (tool, op) {
+        ("change", "edit") => edit(&svc, &seat, &args).await,
+        ("change", "patch") => patch(&svc, &seat, &args).await,
+        ("tx", "check") => {
+            let commands = Commands {
+                format: f.settings().workbench_format_command(),
+                rules: f.settings().workbench_file_rules_command(),
+                dir: Some(seat.root.clone()),
+            };
+            svc.overlay_check(&seat, f.parser_set(), commands)
+                .await
+                .map(|v| ok(v.text()))
+        }
+        ("tx", "commit") => commit(f, &svc, &seat, &args).await,
+        ("tx", "discard") => svc
+            .overlay_discard(&seat)
+            .await
+            .map(|()| ok("overlay discarded".to_owned())),
+        ("tx", "rebase") => svc.overlay_rebase(&seat).await.map(|r| {
+            if r.conflicts.is_empty() {
+                ok("rebased: every file is on the disk's text now".to_owned())
+            } else {
+                ok(format!(
+                    "rebased; these files meet a change of the disk on the same lines, and keep your text: {}",
+                    r.conflicts.join(", ")
+                ))
+            }
+        }),
+        ("tx", "status") => status(&svc, &seat).await,
+        _ => return refused(format!("{tool} has no op {op}")),
+    };
+    done.unwrap_or_else(|e| refused(e.to_string()))
+}
+
+/// `change/*` and `tx/*`: the op of TOOL as the user's call of P (the wire's door to the same answer the tools give).
+pub async fn wire(
+    f: &dyn Host,
+    tool: &str,
+    op: &str,
+    p: WorkbenchParams,
+) -> Result<WorkbenchAnswer, Error> {
+    let args = p.args.unwrap_or_else(|| serde_json::json!({}));
+    let root = PathBuf::from(&p.root);
+    if !root.is_absolute() {
+        return Err(
+            Error::new(ErrorCode::InvalidParams, "root: an absolute folder").with_path("root"),
+        );
+    }
+    Ok(serve(f, root, Some(p.session), tool, op, args).await)
+}
+
+async fn edit(svc: &Service, seat: &Seat, args: &Value) -> villa::Result<WorkbenchAnswer> {
+    let changes = hefill::apply::changes_from_args(args)?;
+    outcomes(svc, seat, changes).await
+}
+
+async fn patch(svc: &Service, seat: &Seat, args: &Value) -> villa::Result<WorkbenchAnswer> {
+    let Some(text) = args.get("patch").and_then(Value::as_str) else {
+        return Err(villa::Error::invalid("patch: the text of a patch"));
+    };
+    // the texts the patch's context is found in: the overlay's, else the disk's
+    let mut texts: BTreeMap<String, String> = BTreeMap::new();
+    for c in svc.overlay_files(seat).await? {
+        if let Some(t) = c.after {
+            texts.insert(c.path, t);
+        }
+    }
+    for path in hefill::apply::patch_paths(text) {
+        if !texts.contains_key(&path)
+            && let Ok(t) = muninn::workbench::file_text(&seat.root, &path).await
+        {
+            texts.insert(path, t);
+        }
+    }
+    let changes = hefill::apply::patch_to_changes(&texts, text)?;
+    outcomes(svc, seat, changes).await
+}
+
+async fn outcomes(
+    svc: &Service,
+    seat: &Seat,
+    changes: Vec<Change>,
+) -> villa::Result<WorkbenchAnswer> {
+    let out = svc.overlay_edit(seat, changes).await?;
+    let lines: Vec<String> = out
+        .iter()
+        .enumerate()
+        .map(|(i, o)| format!("{}. {}", i + 1, o.line()))
+        .collect();
+    Ok(ok(lines.join("\n")))
+}
+
+/// The files of a commit as an edit of the session's agent: the Work cockpit shows them and their lane gets its `touched`
+/// links, as for `report_edit` (plan Task 12). A refusal of the records is logged: the files are on the disk already.
+async fn report_edit(f: &dyn Host, seat: &Seat, files: &[String]) {
+    let paths: Vec<String> = files
+        .iter()
+        .map(|f| seat.root.join(f).to_string_lossy().into_owned())
+        .collect();
+    let p = match serde_json::from_value(serde_json::json!({
+        "paths": paths, "tool": "write", "agent": seat.key,
+    })) {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!(error = %e, "a commit's files were not reported");
+            return;
+        }
+    };
+    let caller = Caller {
+        class: runstav::registry::Class::User,
+        sid: None,
+        job: None,
+        conn_id: 0,
+    };
+    if let Err(e) = stjorn::records::edited(f, &caller, p).await {
+        tracing::warn!(error = %e.message, "a commit's files were not reported");
+    }
+}
+
+async fn commit(
+    f: &dyn Host,
+    svc: &Service,
+    seat: &Seat,
+    args: &Value,
+) -> villa::Result<WorkbenchAnswer> {
+    let Some(token) = args.get("token").and_then(Value::as_str) else {
+        return Err(villa::Error::invalid(
+            "token: the token that `tx check` gave",
+        ));
+    };
+    let message = args
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok(
+        match svc.overlay_commit(seat, token.to_owned(), message).await? {
+            Ok(done) => {
+                report_edit(f, seat, &done.files).await;
+                let git = done
+                    .commit
+                    .map(|c| format!("; git commit {c}"))
+                    .unwrap_or_default();
+                ok(format!(
+                    "committed {} files: {}{git}",
+                    done.files.len(),
+                    done.files.join(", ")
+                ))
+            }
+            // the files are on the disk: they are reported as an edit, and the answer says that they are not committed
+            Err(Refusal::GitFailed { files, why }) => {
+                report_edit(f, seat, &files).await;
+                refused(format!(
+                    "these files are written to the disk and are NOT committed: {}. The overlay is over. git said: {why}",
+                    files.join(", ")
+                ))
+            }
+            Err(why) => refused(format!(
+                "nothing is committed: {why}. Your overlay is kept; use tx rebase (disk changed) or tx check (changed since the check)."
+            )),
+        },
+    )
+}
+
+async fn status(svc: &Service, seat: &Seat) -> villa::Result<WorkbenchAnswer> {
+    let state = svc.overlay_state(seat).await?;
+    let files = svc.overlay_files(seat).await?;
+    let mut out = format!("overlay: {}\n", state.word());
+    if let OverlayState::Diverged { files, .. } = &state {
+        out.push_str(&format!("the disk changed: {}\n", files.join(", ")));
+    }
+    for c in &files {
+        out.push_str(&format!("- {}\n", c.path));
+    }
+    Ok(ok(out))
+}

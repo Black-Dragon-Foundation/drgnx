@@ -6133,6 +6133,14 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   an `ext:` session, `agent` otherwise, machine `hub`) with the task of the stream, taken as `TakeFrom::Tool`. A path that
   the task's `files` do not name is refused (`not-allowed`) and writes no event. `OUTSIDE_STREAM_METHODS` is the streams'
   slice of the outside methods.
+- **The overlay (`change/*`, `tx/*`).** An agent session's overlay is a fork of the worktree's trunk, one for each
+  `(session key, worktree)`. Its state is one enum (`spor::overlay::OverlayState`: empty, open, checked, diverged, idle,
+  ended), changed only by `spor::overlay::step` through the stream store's one writer (`StreamEvent::Overlay`). The service is
+  `ratatoskr::streams::overlay`; `ratatoskr::workbench::serve` answers the tools `change` and `tx` (through
+  `norn::tools::Hub::workbench`) and the user's methods alike. A commit writes the files from the overlay texts after the
+  token and the per-file disk hash match, reads each back, then makes one git commit. The 24 hours are one one-shot `stund`
+  deadline for each overlay, armed again at start from the last call time kept in the overlay's row. Reads of a session
+  close over the overlay at read time (`hrafn::live::read_overlaid`).
 - **Worktrees and the disk.** See [Streams](streams.md#worktrees-and-the-disk).
 
 ## Extensions
