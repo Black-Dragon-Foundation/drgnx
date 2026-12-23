@@ -315,19 +315,20 @@ fn queue_with_r1(
     UnboundedReceiver<LinkEvent>,
     ratatoskr::proc::Piped,
 ) {
+    // this machine takes light jobs only, but while its heavy mode is on: the rows may place a heavy job here
+    let local = LocalRunner::new(b, Admission::Fixed(1), dir);
+    local.set_heavy_until(Some(now() + 3600));
     let (q, events) = Queue::for_test(
         b,
         QueueCfg {
             hub_id: hub.into(),
             exec_root: dir.to_path_buf(),
-            local: LocalRunner::new(b, Admission::Fixed(1), dir),
+            local,
             store: dir.join("runtime.db"),
             disks: urdr::disk::Disks::default(),
         },
     );
     q.adopt_on_owner("xbusy", Priority::P1, now());
-    // this machine takes light jobs only, but while its heavy mode is on: the rows may place a heavy job here
-    q.local.set_heavy_until(Some(now() + 3600));
     let (channels, child) = serve(b, "r1", root, prefix, hub);
     let session = Session::start(
         "r1",
