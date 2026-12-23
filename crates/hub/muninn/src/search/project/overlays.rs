@@ -301,8 +301,8 @@ impl Inner {
     /// and re-diffed (events were lost). Keys of trees not registered are not this project's overlays (yet).
     pub(super) async fn hints(
         self: &Arc<Self>,
-        paths: HashMap<String, BTreeSet<String>>,
-        gits: HashSet<String>,
+        paths: &HashMap<String, BTreeSet<String>>,
+        gits: &HashSet<String>,
         stale: bool,
     ) -> Result<(), ProjectError> {
         if paths.is_empty() && gits.is_empty() && !stale {
@@ -535,7 +535,7 @@ impl Project {
                 let Some(inner) = weak.upgrade() else { return };
                 // an edited file is embedded before the rest (MP-14)
                 inner.note_recent(hints.values().flatten());
-                if let Err(e) = inner.hints(hints, HashSet::new(), lagged).await {
+                if let Err(e) = inner.hints(&hints, &HashSet::new(), lagged).await {
                     tracing::warn!("search: the history feed of {}: {e}", inner.root.display());
                 }
                 if closed {
