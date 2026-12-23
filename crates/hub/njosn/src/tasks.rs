@@ -455,12 +455,17 @@ impl Tasks {
         Some(fd)
     }
 
-    /// A notified call may have changed the view of the task.
-    pub(crate) fn watch_view(&self, id: TaskId) {
-        if let Some(e) = saman::lock(&self.inner).by_tid.get_mut(&id.tid) {
-            e.watch_view = true;
-            e.root = None;
-        }
+    /// A notified call may change the view of the task: check it from its next notification on. `false`: the task is no
+    /// more in the table (another thread of its group exits), so nothing was noted.
+    #[must_use]
+    pub(crate) fn watch_view(&self, id: TaskId) -> bool {
+        let mut g = saman::lock(&self.inner);
+        let Some(e) = g.by_tid.get_mut(&id.tid).filter(|e| e.id == id) else {
+            return false;
+        };
+        e.watch_view = true;
+        e.root = None;
+        true
     }
 
     /// Check a watched task's view against the baseline; a change makes the task foreign (once, with its loss).
@@ -492,6 +497,13 @@ impl Tasks {
         if let Some(e) = saman::lock(&self.inner).by_tid.get_mut(&id.tid) {
             let before = e.exe.clone();
             e.pending = Some(PendingExec { exe, argv, before });
+        }
+    }
+
+    /// The call of `id` went away before its answer: an `execve` that it noted did not run.
+    pub(crate) fn exec_aborted(&self, id: TaskId) {
+        if let Some(e) = saman::lock(&self.inner).by_tid.get_mut(&id.tid) {
+            e.pending = None;
         }
     }
 

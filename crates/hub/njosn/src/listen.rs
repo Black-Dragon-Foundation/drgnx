@@ -651,6 +651,8 @@ impl Shared {
         got.seq0 = self
             .seq
             .fetch_add(got.items.len().max(1) as u64, Ordering::Relaxed);
+        // the notes of the call, too: the task's next call may come on another answering thread as soon as this one goes on
+        losses.extend(self.note(row, task, &got));
         if !self.cont(n.id) {
             self.aborted(task, forks);
             return;
@@ -667,10 +669,12 @@ impl Shared {
         self.after(row, &call, got, nr);
     }
 
-    /// A call of `task` went away before its answer. When it was to make a task (`forks`), it made none: its note goes. The
-    /// children that an `exit_group` read stay learned: they are the task's own, whether it exits or not.
+    /// A call of `task` went away before its answer. When it was to make a task (`forks`), it made none: its note goes, as
+    /// the note of an `execve` does. The children that an `exit_group` read stay learned: they are the task's own, whether
+    /// it exits or not. A view that is watched stays watched: the check compares the real view.
     fn aborted(&self, task: TaskId, forks: bool) {
         self.counts.aborted.fetch_add(1, Ordering::Relaxed);
+        self.tasks.exec_aborted(task);
         if forks {
             self.carry(self.tasks.fork_aborted(task));
         }
@@ -687,17 +691,15 @@ impl Shared {
         Some(s.task)
     }
 
-    /// What the next notification of `task` must know of this call: that its view may change, and the program that it is
-    /// to run.
+    /// What the next notification of `task` must know of this call, noted before the answer: that its view may change, and
+    /// the program that it is to run. A change of the view that cannot be noted is a loss.
     fn note(&self, row: &Row, task: TaskId, got: &Got) -> Option<Loss> {
         let mut watch = row.kind == CallKind::View;
         if row.name == "clone" || row.name == "unshare" {
             // CLONE_NEWNS | CLONE_NEWUSER
             watch |= got.flags & 0x1002_0000 != 0;
         }
-        if watch {
-            self.tasks.watch_view(task);
-        }
+        let noted = !watch || self.tasks.watch_view(task);
         if row.kind == CallKind::Exec
             && let Some(first) = got.items.first()
         {
@@ -709,20 +711,17 @@ impl Shared {
             self.tasks
                 .set_exec(task, exe, got.argv.clone().unwrap_or_default());
         }
-        None
+        (!noted).then_some(Loss {
+            reason: LossReason::ForeignView,
+            path: None,
+        })
     }
 
-    /// What follows a call that was answered (`flight`, which counted it in its stream): its events, and what the table
-    /// must know of it.
+    /// What follows a call that was answered (`flight`, which counted it in its stream): its events, and the end of a task
+    /// that exits. The task runs again, so nothing that its next call needs may be noted here ([`Shared::note`]).
     fn after(&self, row: &'static Row, flight: &InFlight<'_>, got: Got, nr: u32) {
         let task = flight.task;
         let flags = got.flags;
-        if let Some(loss) = self.note(row, task, &got) {
-            flight.emit(Event::Loss {
-                task: Some(task),
-                loss,
-            });
-        }
         let creates_first = matches!(
             row.name,
             "mkdir" | "mkdirat" | "mknod" | "mknodat" | "symlink" | "symlinkat"
