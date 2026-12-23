@@ -103,10 +103,11 @@ fn a_report_with_an_unlisted_unit_records_nothing_and_says_so() {
     .unwrap();
 }
 
-// [D] a listing of one unit, and a report with a suite of another name: every row is that unit's. A red one leaves no
-// record, so the next check of the same tree runs again; a green run has its record, and the next check runs nothing
+// [D] a listing of one unit is keyed as the project (`forseti::passkey::PROJECT`), and no row has that name: a red run,
+// also one of a stage that keeps going, never records it, whatever the suite of the red row is called, so the next check
+// of the same tree runs again. A green run records it, and the next check runs nothing
 #[test]
-fn a_listing_of_one_unit_owns_the_rows_of_every_suite() {
+fn a_listing_of_one_unit_has_a_record_only_from_a_green_run() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             for (verdict, foreign, kept) in [("Red", "fail", 0), ("Pass", "pass", 1)] {

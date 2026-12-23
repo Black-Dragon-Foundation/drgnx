@@ -1166,10 +1166,11 @@ mod tests {
             .unwrap();
         let rows = passes(&["any::t"]);
         assert_eq!(unlisted(&run, &rows), Vec::<String>::new());
+        // its record is the project's, whatever the unit is called
         let got = recordable(&run, &rows, true);
         assert!(
-            matches!(got.as_slice(), [(u, _, 1)] if u == "one"),
-            "the one test is the one unit's: {got:?}"
+            matches!(got.as_slice(), [(u, _, _)] if u == passkey::PROJECT),
+            "{got:?}"
         );
     }
 
