@@ -1,7 +1,7 @@
 //! A job's end as the wire says it ([`runstav::methods::runners::EndReason`]): the one map from the store's [`End`], its
 //! [`How`] and its [`Failure`]. Text is rendered from it by the readers, never stored.
 
-use super::phase::{End, Failure, How};
+use super::phase::{End, Failure, How, Site};
 use super::transition::passed;
 use forseti::Verdict;
 use runstav::methods::runners::{CacheHits, EndReason};
@@ -41,6 +41,13 @@ pub fn cache_hits(e: &End) -> Option<CacheHits> {
 /// The reason END gives.
 pub fn end_reason(e: &End) -> EndReason {
     match &e.how {
+        // it ran and was cancelled, and the store holds no stop (that end is `How::Cancelled`): never a failed step
+        How::Ran(site) if e.verdict == Verdict::Cancelled => EndReason::Stopped {
+            by: match site {
+                Site::Runner(r) => format!("runner {r} (the hub has no record of a stop)"),
+                Site::Local => "the hub".into(),
+            },
+        },
         How::Ran(_) => match &e.failure {
             Some(Failure::Step {
                 step,

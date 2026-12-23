@@ -1589,3 +1589,68 @@ fn a_protected_oom_needs_more_than_the_machine() {
     })
     .unwrap();
 }
+
+/// The end of a job that ran at SITE and ended with VERDICT, as the store's transition writes it.
+fn ended_at(b: &saman::Blocking, site: Site, verdict: Verdict) -> End {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(b, t.path());
+    s.submit(job("x1", &[]), &ctx(100)).unwrap();
+    match site {
+        Site::Runner(r) => running_on(&mut s, "x1", &r, 101),
+        Site::Local => placed(&mut s, "x1", Site::Local, 101),
+    }
+    s.apply("x1", Event::verdict(verdict), &ctx(103)).unwrap();
+    match phase(&s, "x1") {
+        Phase::Ended(e) => e,
+        p => panic!("no end: {p:?}"),
+    }
+}
+
+// [D] (a run of 2026-12-23 that a cancel ended read as a failed step): a job that ran and ended cancelled with no stop in
+// the store reads as stopped, by whom the store knows; a red end stays a failed step
+#[test]
+fn an_end_that_a_cancel_made_reads_as_stopped() {
+    use super::reason::end_reason;
+    use runstav::methods::runners::EndReason;
+    saman::entry(|b| {
+        let stopped = |by: &str| EndReason::Stopped { by: by.into() };
+        assert_eq!(
+            end_reason(&ended_at(b, Site::Runner("r1".into()), Verdict::Cancelled)),
+            stopped("runner r1 (the hub has no record of a stop)")
+        );
+        assert_eq!(
+            end_reason(&ended_at(b, Site::Local, Verdict::Cancelled)),
+            stopped("the hub")
+        );
+        assert!(matches!(
+            end_reason(&ended_at(b, Site::Runner("r1".into()), Verdict::Red)),
+            EndReason::StepFailed { .. }
+        ));
+    })
+    .unwrap();
+}
+
+// [D] a stop of the user stays the user's, also when the runner's `cancelled` verdict makes the end
+#[test]
+fn a_stop_of_the_user_reads_as_the_users() {
+    use super::reason::end_reason;
+    use runstav::methods::runners::EndReason;
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("x1", &[]), &ctx(100)).unwrap();
+        running_on(&mut s, "x1", "r1", 101);
+        let stop = Stop {
+            by: "you".into(),
+            at: 102,
+        };
+        s.apply("x1", Event::Stop(stop), &ctx(102)).unwrap();
+        s.apply("x1", Event::verdict(Verdict::Cancelled), &ctx(103))
+            .unwrap();
+        let Phase::Ended(e) = phase(&s, "x1") else {
+            panic!("no end");
+        };
+        assert_eq!(end_reason(&e), EndReason::Stopped { by: "you".into() });
+    })
+    .unwrap();
+}

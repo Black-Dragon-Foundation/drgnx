@@ -664,7 +664,10 @@ skuld::every_order(&p, skuld::Bound::default(), Conn::new, |conn, order| conn.ch
   events the test did not declare, or about the shell beyond its edges.
 
 `skuld::wait_until(what, secs, f)` is the one real-time wait Rust tests may use: it polls `f` every 10 ms and panics
-naming `what` after `secs`. The deadline only bounds a failure, so a test never widens it to pass.
+naming `what` after `secs`. The deadline only bounds a failure, so a test never widens it to pass. `wait_until_async` is
+the same for a look that awaits. Both count by `stund::Budget`: a look that takes longer than two steps (a command on
+another machine, a stalled host) counts as one step, and the wall clock ends the wait at six times `secs`. A test whose
+look is slow and that needs a shorter bound measures the time itself, inside the look.
 
 `skuld::while_running(what, &mut task, fut)` is how a test waits beside a spawned call: a panic in a spawned task only
 ends the task, so a test waiting for what the call would have done (a card, a watch, a channel whose sender it also

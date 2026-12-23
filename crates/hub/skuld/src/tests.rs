@@ -2,6 +2,7 @@
 //! that shares no code with the helper.
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Duration;
 
 use crate::{Bound, Core, Events, Mode, Partial, count, every_order, random_orders, wait_until};
 
@@ -678,6 +679,25 @@ fn wait_until_names_what_it_waited_for() {
         wait_until::<()>("the socket", 0, || None);
     });
     assert!(msg.contains("the socket"), "{msg}");
+}
+
+/// [D] A look that takes longer than the wait's own step (a command on another machine) spends the window too: the wait
+/// ends by elapsed time, at six windows at most (`stund::Budget::OUTER`), not after as many looks as steps fit in it.
+#[test]
+fn a_slow_look_of_an_async_wait_spends_its_window() {
+    let ms = Duration::from_millis;
+    let mut looks = 0;
+    let end = saman::entry(|_| {
+        saman::block_on_current(crate::wait::looked_within(ms(50), || {
+            looks += 1;
+            crate::window(ms(100), "a look that is slow");
+            std::future::ready(None::<()>)
+        }))
+    })
+    .unwrap();
+    assert!(end.is_err());
+    // 300 ms are three looks of 100 ms; the window has five steps
+    assert!(looks <= 3, "{looks} looks of 100 ms in a window of 50 ms");
 }
 
 /// The shape helper: a field with a default or an `Option` is not in the list, at any depth, and the list names the ones

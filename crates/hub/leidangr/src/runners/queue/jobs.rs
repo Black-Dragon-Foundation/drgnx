@@ -207,12 +207,6 @@ impl Queue {
             for (job, n, a) in st.store.attempt_rows() {
                 let Some(j) = st.job(&job) else { continue };
                 let current = j.attempt == n;
-                // a requeued attempt whose rows the next one reruns still stops when its runner lists it
-                if a.state == attempts::AttemptState::Requeued
-                    && selects_rows(&j.spec, j.place.suite.as_ref())
-                {
-                    st.cancel_late.insert((job.clone(), n));
-                }
                 let stopping = matches!(j.phase, Phase::Stopping { .. });
                 st.attempts
                     .restore(&job, n, a, current, j.spec.restartable, stopping);

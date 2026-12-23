@@ -4748,6 +4748,10 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   (`serve::pump`, read from the attempt's control record), never `killed`.
 - **Late results** (L8): an attempt whose job was requeued that still finishes is `KeepLate`: its log, patch, outputs
   and rows are kept as that attempt's, never applied, and never replace the current attempt's verdict.
+  A late attempt whose rows the next attempt reruns gets a `cancel` after each `hello-ok` that lists it. Only the state
+  `requeued` in the attempt's own record says that it is late: a refused offer was no start, so the next offer has the same
+  attempt number, and a mark by number would stop the attempt that runs. An end by a `cancelled` verdict with no stop in
+  the store reads as `stopped` by the runner that said it, never as a failed step.
 - `restore` puts the database's attempts back after a restart, before `HubRestarted` detaches the open ones; `forget`
   drops a job once its verdict is recorded and no late attempt is open.
 

@@ -1591,8 +1591,6 @@ impl Queue {
         let mut out = vec![];
         self.rows_from_log(st, job, n, &suite.parser, log);
         if selects_rows(&j.spec, Some(suite)) {
-            // this attempt stops once its runner is heard from again
-            st.cancel_late.insert((job.to_string(), n));
             let done = st.rows.get(job).map(Rows::done).unwrap_or_default();
             if forseti::split::remaining_rows(&suite.listed, &done).is_empty() {
                 let rows = st.rows.remove(job).unwrap_or_default();
@@ -2824,6 +2822,13 @@ impl Queue {
                         nonce: a.nonce,
                     };
                     let runner = a.runner.clone();
+                    // a late attempt whose rows the next attempt reruns is stopped, its log and result kept: no row runs to
+                    // its end twice. The attempt's own record says it is late: its number alone does not, as the offer after
+                    // a refused one has the same number
+                    let stop = a.state == super::super::attempts::AttemptState::Requeued
+                        && st
+                            .job(&job)
+                            .is_some_and(|j| selects_rows(&j.spec, j.place.suite.as_ref()));
                     // a keyed job's log is taken in again only through a redactor of all its keys, from where the
                     // hub's copy ends; with a key not back yet it waits for `runners/keys`
                     let keys = st.job(&job).map(|j| j.place.keys).unwrap_or_default();
@@ -2843,9 +2848,6 @@ impl Queue {
                         self.keys.ask(&self.keys.missing(&keys));
                         continue;
                     };
-                    // a late attempt whose rows the next attempt reruns is stopped, its log and result kept: no row
-                    // runs to its end twice
-                    let stop = st.cancel_late.remove(&(job.clone(), attempt));
                     if let Some(rr) = st.runners.get(&runner) {
                         rr.session.send(Frame::Attach {
                             r: r.clone(),
