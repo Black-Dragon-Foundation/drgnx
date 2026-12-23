@@ -1,6 +1,8 @@
 //! Trace points: one log event each, with the time on the installed clock (`stund`), for `xtask measure` and the
 //! tests to read from the log (`<state>/log/drgnx.log`).
 
+use std::collections::{BTreeMap, VecDeque};
+
 /// A point in the editor's start and its frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trace {
@@ -73,31 +75,71 @@ pub struct Ranked {
 #[derive(Clone, Debug)]
 pub struct Stalls {
     cap: usize,
+    ring: VecDeque<Stall>,
+    dropped: u64,
+    version: u64,
 }
 
 impl Stalls {
     pub fn new(cap: usize) -> Stalls {
-        Stalls { cap }
+        Stalls {
+            cap,
+            ring: VecDeque::new(),
+            dropped: 0,
+            version: 0,
+        }
     }
 
-    /// Record a handler or a frame that took TOOK_US: the new version, or `None` under [`STALL_MS`] (stub).
-    pub fn record(&mut self, _owner: Owner, _took_us: u64, _at_ns: u64) -> Option<u64> {
-        Some(0)
+    /// Record a handler or a frame that took TOOK_US: the new version, or `None` under [`STALL_MS`].
+    pub fn record(&mut self, owner: Owner, took_us: u64, at_ns: u64) -> Option<u64> {
+        if took_us < u64::from(STALL_MS) * 1000 {
+            return None;
+        }
+        self.version += 1;
+        if self.ring.len() >= self.cap {
+            self.ring.pop_front();
+            self.dropped += 1;
+        }
+        if self.cap > 0 {
+            self.ring.push_back(Stall {
+                at_ns,
+                took_us,
+                owner,
+            });
+        }
+        Some(self.version)
     }
 
-    /// The owners in the ring, the one with the most total time first (stub).
+    /// The owners in the ring, the one with the most total time first, then the most stalls, then by name.
     pub fn ranked(&self) -> Vec<Ranked> {
-        Vec::new()
+        let mut by: BTreeMap<&Owner, (u32, u64, u64)> = BTreeMap::new();
+        for s in &self.ring {
+            let e = by.entry(&s.owner).or_default();
+            e.0 += 1;
+            e.1 = e.1.max(s.took_us);
+            e.2 += s.took_us;
+        }
+        let mut out: Vec<Ranked> = by
+            .into_iter()
+            .map(|(owner, (count, worst_us, total_us))| Ranked {
+                owner: owner.clone(),
+                count,
+                worst_us,
+                total_us,
+            })
+            .collect();
+        out.sort_by(|a, b| (b.total_us, b.count, &a.owner).cmp(&(a.total_us, a.count, &b.owner)));
+        out
     }
 
-    /// How many stalls the ring dropped for its cap (stub).
+    /// How many stalls the ring dropped for its cap.
     pub fn dropped(&self) -> u64 {
-        self.cap as u64
+        self.dropped
     }
 
-    /// The count of stalls recorded since the start (stub).
+    /// The count of stalls recorded since the start: one version for each stall.
     pub fn version(&self) -> u64 {
-        u64::MAX
+        self.version
     }
 }
 

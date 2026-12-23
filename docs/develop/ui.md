@@ -248,3 +248,12 @@ form for each node, lanes, ports and bands. Sizes are in the caller's grid (unit
 
 The layout is a pure function. A page keys it by the version of the store the graph comes from and lays out once for
 each version, on the work pool when the graph is large; it never runs on each frame.
+
+## The editor's stalls
+
+`app/src/trace.rs` has `Stalls`, a ring of the newest stalls of the editor itself: a command handler, a frame or an
+extension call that took `STALL_MS` (100 ms, the control-plane bound) or longer. `record(owner, took_us, at_ns)` adds one
+and gives the new version, or `None` for a call under the bound. The ring keeps the newest `cap` stalls and counts the
+`dropped`. `ranked()` gives each owner (a command, the frame, an extension) with its count, worst and total time, most
+total time first. The UI thread is the one writer; the Freezes page reads it with the hub's stalls and shows both in one
+list.
