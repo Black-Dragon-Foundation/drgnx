@@ -1818,7 +1818,7 @@ attempt ends.
   (`make_writable`, no link followed) and records `settle-end`; its content is as it was. The serve's log names the time
   as `outputs-writable`. A restart leaves a settling folder as it is (the hello runs the walk again), because a walk
   changes modes only. The folder of a job that died with its runner had no release, so the restart (`guard::restart`)
-  records `settle-begin` for it. A layer that merged brings its files with the modes the job's tool gave them, so the merged folder owes the walk too (`Pool::finish_layers` records `settle-begin` after the merge); a dropped layer changed nothing and owes none.
+  records `settle-begin` for it. A layer that merged brings its files with the modes they have in the layer (one that an earlier runner closed can hold read-only copies), so the merged folder owes the walk too (`Pool::finish_layers` records `settle-begin` after the merge); a dropped layer changed nothing and owes none.
   A job can stack on a closed layer before that merge and its walk, so the release of a good layer makes the layer's own
   files writable first (`Pool::release_layer`): a layer holds only what its job wrote, no link of a file outside it. The
   walk changes files and folders only, never the overlay's record of a removed file.
