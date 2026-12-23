@@ -106,6 +106,99 @@ impl cleanup::Host for NoUnits<'_> {
     }
 }
 
+/// What an attempt's command runs under: its environment, its folder and its Seatbelt profile.
+struct Boxed {
+    env: Vec<(String, String)>,
+    chdir: PathBuf,
+    profile: PathBuf,
+}
+
+impl DarwinPlatform {
+    /// The box of the attempt of REQ, its lent folders linked and its profile written: one for the job and for the
+    /// listing of its units, so no command of the project runs outside it. PROXY_PORT is the job's one way out.
+    fn boxed(
+        &self,
+        b: &saman::Blocking,
+        req: &LaunchReq,
+        proxy_port: Option<u16>,
+    ) -> villa::Result<Boxed> {
+        let (dir, meta) = (req.dir.as_path(), &req.meta);
+        let id = &meta.r.job;
+        let (home, tmp) = sandbox::home_tmp(dir);
+        for d in [&home, &tmp] {
+            eitri::fs::create_dir_all(b, d)
+                .map_err(|e| villa::Error::unavailable(format!("{}: {e}", d.display())))?;
+        }
+        let pooled = sandbox::link_pooled(
+            b,
+            dir,
+            &req.src,
+            &meta.spec.cwd,
+            &meta.spec.derived.outputs,
+            &req.pooled,
+        )?;
+        let marker = format!("{}/{id}/{}", self.hub_id, meta.r.attempt);
+        let records = tools::records_for(b, &self.root, &meta.spec.features)?;
+        let tools_dir = self.root.join("tools");
+        let bin = self.root.join("bin");
+        let shim = crate::darwin::brew::ensure_shim(b, &self.root, &self.exe)
+            .map_err(|e| villa::Error::unavailable(format!("the brew shim: {e}")))?;
+        let mut spec = sandbox::spec(&sandbox::Job {
+            dir,
+            src: &req.src,
+            cwd: &meta.spec.cwd,
+            writes_tree: meta.spec.writes_tree,
+            marker: &marker,
+            tools_dir: &tools_dir,
+            tools: &records,
+            bin: &bin,
+            proxy_port,
+        });
+        spec.write.extend(pooled.write);
+        spec.env.extend(pooled.env);
+        let env = spec.env.clone();
+        let ctx = gleipnir::Context {
+            home: stig::var_os(stig::HOME_VAR)
+                .map(PathBuf::from)
+                .unwrap_or_default(),
+            closed: vec![],
+            open_inside_closed: vec![],
+            user_sockets: vec![],
+            run_parents: vec![],
+            program_dirs: sandbox::PATH
+                .split(':')
+                .map(PathBuf::from)
+                .chain([shim])
+                .chain(
+                    records
+                        .iter()
+                        .flat_map(|r| r.path.iter().map(PathBuf::from)),
+                )
+                .collect(),
+            env_deny: vec![],
+        };
+        let valid = gleipnir::validate(b, spec, &ctx, gleipnir::spec::Target::Macos)
+            .map_err(|r| villa::Error::unavailable(format!("the job's sandbox: {}", r.message)))?;
+        // out of the probe's lock: `mac_context` reads the disk, and every reader of the facts takes that lock
+        let (developer_dir, darwin_user_dir) = {
+            let raw = saman::lock(&self.raw);
+            (raw.developer_dir.clone(), raw.darwin_user_dir.clone())
+        };
+        let mac = sandbox::mac_context(b, &developer_dir, &darwin_user_dir)
+            .map_err(|e| villa::Error::unavailable(format!("the job's profile: {e}")))?;
+        let profile = gleipnir::sbpl::profile(&valid, &mac)
+            .map_err(|r| villa::Error::unavailable(format!("the job's profile: {}", r.message)))?;
+        let sb = dir.join("job.sb");
+        eitri::replace_file(b, &sb, AsRef::<[u8]>::as_ref(&profile))
+            .map_err(|e| villa::Error::unavailable(format!("job.sb: {e}")))?;
+        Ok(Boxed {
+            env,
+            chdir: valid.spec().chdir.clone(),
+            profile: sb,
+        })
+    }
+}
+
 impl Platform for DarwinPlatform {
     fn machine(&self, b: &saman::Blocking, now: u64, limits: &Limits) -> io::Result<MachineState> {
         let (total, boot_id) = {
@@ -235,73 +328,11 @@ impl Platform for DarwinPlatform {
         };
         let parser =
             Parser::from_name(&req.parser).map_err(|e| villa::Error::unavailable(e.message()))?;
-        let (home, tmp) = sandbox::home_tmp(dir);
-        for d in [&home, &tmp] {
-            eitri::fs::create_dir_all(b, d)
-                .map_err(|e| villa::Error::unavailable(format!("{}: {e}", d.display())))?;
-        }
-        let pooled = sandbox::link_pooled(
-            b,
-            dir,
-            &req.src,
-            &meta.spec.cwd,
-            &meta.spec.derived.outputs,
-            &req.pooled,
-        )?;
-        let marker = format!("{}/{id}/{}", self.hub_id, meta.r.attempt);
-        let records = tools::records_for(b, &self.root, &meta.spec.features)?;
-        let tools_dir = self.root.join("tools");
-        let bin = self.root.join("bin");
-        let shim = crate::darwin::brew::ensure_shim(b, &self.root, &self.exe)
-            .map_err(|e| villa::Error::unavailable(format!("the brew shim: {e}")))?;
-        let mut spec = sandbox::spec(&sandbox::Job {
-            dir,
-            src: &req.src,
-            cwd: &meta.spec.cwd,
-            writes_tree: meta.spec.writes_tree,
-            marker: &marker,
-            tools_dir: &tools_dir,
-            tools: &records,
-            bin: &bin,
-            proxy_port: net.as_ref().map(|n| n.port),
-        });
-        spec.write.extend(pooled.write);
-        spec.env.extend(pooled.env);
-        let env = spec.env.clone();
-        let ctx = gleipnir::Context {
-            home: stig::var_os(stig::HOME_VAR)
-                .map(PathBuf::from)
-                .unwrap_or_default(),
-            closed: vec![],
-            open_inside_closed: vec![],
-            user_sockets: vec![],
-            run_parents: vec![],
-            program_dirs: sandbox::PATH
-                .split(':')
-                .map(PathBuf::from)
-                .chain([shim])
-                .chain(
-                    records
-                        .iter()
-                        .flat_map(|r| r.path.iter().map(PathBuf::from)),
-                )
-                .collect(),
-            env_deny: vec![],
-        };
-        let valid = gleipnir::validate(b, spec, &ctx, gleipnir::spec::Target::Macos)
-            .map_err(|r| villa::Error::unavailable(format!("the job's sandbox: {}", r.message)))?;
-        // out of the probe's lock: `mac_context` reads the disk, and every reader of the facts takes that lock
-        let (developer_dir, darwin_user_dir) = {
-            let raw = saman::lock(&self.raw);
-            (raw.developer_dir.clone(), raw.darwin_user_dir.clone())
-        };
-        let mac = sandbox::mac_context(b, &developer_dir, &darwin_user_dir)
-            .map_err(|e| villa::Error::unavailable(format!("the job's profile: {e}")))?;
-        let profile = gleipnir::sbpl::profile(&valid, &mac)
-            .map_err(|r| villa::Error::unavailable(format!("the job's profile: {}", r.message)))?;
-        let sb = dir.join("job.sb");
-        eitri::replace_file(b, &sb, AsRef::<[u8]>::as_ref(&profile))
-            .map_err(|e| villa::Error::unavailable(format!("job.sb: {e}")))?;
+        let Boxed {
+            env,
+            chdir,
+            profile: sb,
+        } = self.boxed(b, req, net.as_ref().map(|n| n.port))?;
         let mut argv = vec![
             jobexec::SANDBOX_EXEC.to_string(),
             "-f".into(),
@@ -315,7 +346,7 @@ impl Platform for DarwinPlatform {
             slice: String::new(),
             argv,
             env,
-            cwd: Some(valid.spec().chdir.clone()),
+            cwd: Some(chdir),
             log: dir.join(LOG),
             state_logs: vec![],
             overlay: None,
@@ -375,29 +406,22 @@ impl Platform for DarwinPlatform {
         ))
     }
 
-    /// ARGV in the attempt's source, as a host command (a Mac runs no container), within two minutes.
+    /// ARGV in the job's box (a Mac runs no container), with no network, within two minutes of no progress.
     fn list_units(
         &self,
         b: &saman::Blocking,
         req: &LaunchReq,
         argv: &[String],
     ) -> villa::Result<String> {
-        let Some(program) = argv.first() else {
-            return Err(villa::Error::invalid("the units command is empty"));
-        };
-        let mut args = vec![
-            "-c".to_string(),
-            "cd \"$1\" && shift && exec \"$@\"".to_string(),
-            "sh".to_string(),
-            req.src.display().to_string(),
-            program.clone(),
-        ];
-        args.extend(argv[1..].iter().cloned());
-        let out = crate::tool::limited(
+        // no proxy: the listing has no network
+        let boxed = self.boxed(b, req, None)?;
+        let out = sandbox::listing(
             b,
-            Path::new("sh"),
-            &args,
-            &[],
+            Path::new(jobexec::SANDBOX_EXEC),
+            &boxed.profile,
+            &boxed.env,
+            &boxed.chdir,
+            argv,
             std::time::Duration::from_secs(120),
         )?;
         super::super::listing::listed(out.status.code(), &out.stdout, &out.stderr)

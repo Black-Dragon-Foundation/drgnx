@@ -151,6 +151,36 @@ pub fn unlink_pooled(b: &saman::Blocking, dir: &Path) -> villa::Result<()> {
     Ok(())
 }
 
+/// Runs ARGV, a stage's listing of its units, as the job's own command runs: under SANDBOX_EXEC with the job's PROFILE,
+/// in CHDIR, with the job's environment ENV and no other. The project's code never runs outside the profile.
+pub fn listing(
+    b: &saman::Blocking,
+    sandbox_exec: &Path,
+    profile: &Path,
+    env: &[(String, String)],
+    chdir: &Path,
+    argv: &[String],
+    limit: std::time::Duration,
+) -> villa::Result<draugr::Output> {
+    if argv.is_empty() {
+        return Err(villa::Error::invalid("the units command is empty"));
+    }
+    let spec = draugr::Spec {
+        program: sandbox_exec.to_path_buf(),
+        args: ["-f".into(), profile.into()]
+            .into_iter()
+            .chain(argv.iter().map(Into::into))
+            .collect(),
+        env: env.iter().map(|(k, v)| (k.into(), v.into())).collect(),
+        cwd: Some(chdir.to_path_buf()),
+        stdin_null: true,
+        pass_fds: vec![],
+        new_session: false,
+    };
+    draugr::run::run_supervised(b, spec, limit)
+        .map_err(|e| villa::Error::unavailable(format!("the units command: {e}")))
+}
+
 /// The spec of JOB, for [`Target::Macos`].
 pub fn spec(job: &Job) -> Spec {
     let (home, tmp) = home_tmp(job.dir);
@@ -538,5 +568,43 @@ mod tests {
                 s.env
             );
         }
+    }
+
+    /// [D] A stage's listing is the project's own code: it runs under the job's profile, in the job's folder, with the
+    /// job's environment and no variable of the runner's. (A shell stands in for `sandbox-exec -f PROFILE`.)
+    #[test]
+    fn a_mac_listing_runs_under_the_jobs_profile_with_the_jobs_environment_only() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let profile = d.path().join("job.sb");
+            eitri::replace_file(b, &profile, b"echo \"$@\"; pwd -P; /usr/bin/env\n").unwrap();
+            let chdir = eitri::fs::canonicalize(b, d.path()).unwrap();
+            let env = [
+                ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+                ("JOB_ONLY".to_string(), "1".to_string()),
+            ];
+            let out = listing(
+                b,
+                Path::new("/bin/sh"),
+                &profile,
+                &env,
+                &chdir,
+                &["/bin/echo".to_string(), "units".to_string()],
+                std::time::Duration::from_secs(30),
+            )
+            .unwrap();
+            let said = String::from_utf8(out.stdout).unwrap();
+            let lines: Vec<&str> = said.lines().collect();
+            assert_eq!(lines.first(), Some(&"/bin/echo units"), "{said}");
+            assert_eq!(lines.get(1).copied(), chdir.to_str(), "{said}");
+            assert!(lines.contains(&"JOB_ONLY=1"), "{said}");
+            assert!(
+                !lines
+                    .iter()
+                    .any(|l| l.starts_with("HOME=") || l.starts_with("USER=")),
+                "{said}"
+            );
+        })
+        .unwrap();
     }
 }
