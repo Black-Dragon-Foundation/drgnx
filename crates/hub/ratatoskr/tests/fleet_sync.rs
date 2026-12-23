@@ -5,12 +5,12 @@
 //!
 //! ```text
 //! cargo test -p ratatoskr --features fleet --test fleet --no-run
-//! cargo build -p sleipnir --features test-hooks        # the bundle each row installs (fleet.sh test shares it)
+//! # the bundle each row installs, in the fleet's share (`fleet.sh put`): the programs of tests/support/fleet_root.rs
 //! fleet.sh up --runners 1
 //! DRGNX_FLEET_TEST_BIN=<the test binary> fleet.sh test --test-threads=1 fleet_sync::
 //! ```
 //!
-//! Each row installs the shared `sleipnir` (a `test-hooks` build, which alone fetches from a plain `http://` origin)
+//! Each row installs the shared bundle (a `test-hooks` build, which alone fetches from a plain `http://` origin)
 //! into a runner root of its own and writes the quiet machine's figures there. The origin is git's own `http-backend`
 //! served by the row from the harness. Every row is [C]: a real `serve` announces its state in frames, the queue's
 //! rows say where each job is and why, and the row waits on that.
@@ -63,38 +63,9 @@ fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// The programs of a runner's bundle: a `serve` whose bundle lacks one refuses the health check's canary, so its runner is
-/// never ready.
-const BUNDLE: [&str; 4] = ["sleipnir", "drgnx-key", "drgnx-njosn", "drgnx-view"];
-
-/// A fresh runner root NAME on RUNNER: the shared programs as bundle `test`, and the quiet machine. It is on the runner's
-/// storage volume when there is one, else in its home: an overlay's upper folder can't be on the fake runner's own overlay,
-/// and without an overlay the pool has no layers.
+/// A fresh runner root NAME on RUNNER, with the quiet machine.
 fn root(b: &saman::Blocking, runner: &str, name: &str) -> String {
-    let share =
-        stig::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
-    for p in BUNDLE {
-        assert!(
-            eitri::fs::present(b, PathBuf::from(&share).join(p)),
-            "fleet.sh test puts {p} in the share"
-        );
-    }
-    let base = sh(
-        b,
-        runner,
-        "test -w /fleet/storage && echo /fleet/storage || echo $HOME",
-    );
-    let root = format!("{base}/{name}");
-    let from = BUNDLE.map(|p| format!("/fleet/share/{p}")).join(" ");
-    sh(
-        b,
-        runner,
-        &format!(
-            "rm -rf {root} && mkdir -p {root}/bin/test && cp {from} {root}/bin/test/ \
-             && printf %s '{QUIET_MACHINE}' > {root}/test-machine.json"
-        ),
-    );
-    root
+    crate::fleet_root::install(b, name, QUIET_MACHINE, |script| sh(b, runner, script))
 }
 
 /// The fake runner's base image, by digest.
@@ -744,7 +715,8 @@ mod pool_rows {
     use super::*;
     use forseti::{Derived, OutputDecl, Point, Reuse, TrimDecl};
 
-    /// A job like [`job`] on worktree TREE whose stage declares the output `target` (REUSE) at `$OUT`.
+    /// A job like [`job`] on worktree TREE whose stage declares the output `target` (REUSE) at `$OUT`. Every such job is
+    /// of one stage, as two checks of one project are: the pool gives a job a filled folder of its own stage only.
     fn pooled(
         id: &str,
         script: &str,
@@ -754,6 +726,7 @@ mod pool_rows {
         reuse: Reuse,
     ) -> Submit {
         let mut s = job(id, script, frozen, image);
+        s.spec.name = "pooled".into();
         s.spec.tree = PathBuf::from(tree);
         s.spec.derived = Derived {
             outputs: vec![OutputDecl {
