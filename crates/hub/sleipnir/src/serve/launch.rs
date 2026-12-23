@@ -283,7 +283,8 @@ impl Ctx {
                             Some(lines) => self.red_unrun(b, dir, meta, lines),
                             None => {
                                 let why = format!("the listing of its units: {e}");
-                                self.setup_failed(b, dir, meta, &why, infra::SETUP);
+                                let reason = forseti::classify::cant_start(&e);
+                                self.setup_failed(b, dir, meta, &why, reason);
                             }
                         }
                         return Started::Launched(Launched::Failed);

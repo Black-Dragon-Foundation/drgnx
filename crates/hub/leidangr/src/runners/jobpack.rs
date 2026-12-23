@@ -101,14 +101,8 @@ pub fn discover(b: &saman::Blocking, role: Role, src: &dyn Source) -> villa::Res
     }
     for (name, text) in src.presets(role)? {
         let file = format!(".drgnx/presets/{name}.toml");
-        let preset = vordr::preset::parse(&text, &file, &name).map_err(|errs| {
-            villa::Error::invalid(
-                errs.iter()
-                    .map(|e| format!("{}:{}: {}", e.file, e.line, e.msg))
-                    .collect::<Vec<_>>()
-                    .join("; "),
-            )
-        })?;
+        let preset =
+            vordr::preset::parse(&text, &file, &name).map_err(|errs| invalid(errs.iter()))?;
         found.pack.notes.extend(preset.notes.iter().cloned());
         found.pack.presets.push(preset);
     }
@@ -127,14 +121,21 @@ fn load(text: &str, file: &str) -> villa::Result<JobPack> {
     } else {
         jobs::load
     };
-    read(text, file).map_err(|errs| {
-        villa::Error::invalid(
-            errs.iter()
-                .map(|e| format!("{}:{}: {}", e.file, e.line, e.msg))
-                .collect::<Vec<_>>()
-                .join("; "),
-        )
-    })
+    read(text, file).map_err(|errs| invalid(errs.iter()))
+}
+
+/// The refusal that names each of ERRS with its file and line.
+fn invalid<'a>(errs: impl Iterator<Item = &'a jobs::LintError>) -> villa::Error {
+    villa::Error::invalid(errs.map(ToString::to_string).collect::<Vec<_>>().join("; "))
+}
+
+/// Refuses a check that uses the entry NAME (resolved: CANON) when no job can run it ([`JobPack::refused`]).
+pub fn usable(pack: &JobPack, name: &str, canon: &Canon) -> villa::Result<()> {
+    let errs = pack.refused(name, canon);
+    if errs.is_empty() {
+        return Ok(());
+    }
+    Err(invalid(errs.into_iter()))
 }
 
 /// Whether the entry NAME reads overlay files: it came from the overlay, or it uses an artifact that did.

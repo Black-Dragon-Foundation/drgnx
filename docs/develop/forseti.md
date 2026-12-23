@@ -678,6 +678,13 @@ A dialect turns a set of row names into the argv items that select them: `args:T
 one (resolved by `dialect::by_name`; the old tool-named dialects are refused with that advice). There is no default: a job without a dialect cannot select rows, and a
 requeue runs it whole. `{rows}` must be a whole argv item; it is replaced by the selector's items.
 
+## Placeholders (`placeholder`)
+
+`placeholder::parts` is the one rule for what `{NAME}` is in a command or a variable: a lower-case word in braces, also after
+a `$`; `{{` and `}}` are literal braces; any other brace is text. The runner expands with it (`sleipnir::artifact::expand`),
+and `vordr` refuses an unknown name with it at the line of the pack or the preset, so the reader passes no text that the
+runner reads as an unknown placeholder. `placeholder::literal_way` is the hint that both errors give.
+
 ## Schema `artifact/4`
 
 `artifact/4` adds the keys `hosts`, `pins`, `config`, `tree`, `refresh` and `pinned`. `period_of` parses a `refresh`

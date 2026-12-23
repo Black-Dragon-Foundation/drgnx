@@ -2068,7 +2068,8 @@ and podman's own failure would read as the job's.
 **A listing that fails.** `serve::listing` reads how the units command ended. Its own exit code, or a list that names no
 unit, ends the attempt red: `listing failed: WHY` and the end of its error output are the tail of the attempt's step.
 Exit 125 (podman could not start the container), a signal, or a failure in an empty source folder ends it as
-`infra: setup`. The job's command does not run in these cases, and the runner sends no `units`.
+`infra: setup`; a units command that the runner cannot expand (an unknown placeholder) is the pack's fault, `infra: pack`,
+as it is for the job's own command. The job's command does not run in these cases, and the runner sends no `units`.
 
 The three `units` frames, for a stage that keeps pass records per unit, have two phases when the stage has output keys
 (`keys = "output"`, protocol 19; the guide is `docs/guide/job-packs.md`, "Output keys"):
