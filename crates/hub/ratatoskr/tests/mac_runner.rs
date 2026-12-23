@@ -718,7 +718,9 @@ mod rows {
             // each step is said: a row that the harness ends as hung says where it stood
             let at = |step: &str| annall::cli_err(&format!("row {} {step}", now())).unwrap();
             at(&format!("submitted {id}"));
-            let running = |b: &saman::Blocking| sh(b, "pgrep -fl 'sleep 6571' || true");
+            // the brackets keep the pattern off the `ssh` that asks, which runs on the same Mac: its command line matched,
+            // the row stopped the job before it started and waited for its own question to end
+            let running = |b: &saman::Blocking| sh(b, "pgrep -fl '[s]leep 6571' || true");
             let found = skuld::wait_until("the job runs on the Mac", WAIT, || {
                 Some(running(b)).filter(|found| !found.is_empty())
             });
