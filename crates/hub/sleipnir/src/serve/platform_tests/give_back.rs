@@ -262,3 +262,96 @@ fn a_scratch_folder_that_the_job_still_holds_at_its_end_goes_when_it_lets_go() {
     })
     .unwrap();
 }
+
+/// [D] The start call of an attempt that is given back does not remove its files (a checkout is thousands of them, and the
+/// call holds a thread of the starts): one rename frees the name, and the files go later, on the guard's class or at the
+/// runner's next start. An attempt that took the name again loses nothing.
+#[test]
+fn the_folder_of_a_given_back_attempt_moves_at_once_and_its_files_go_later() {
+    saman::entry(|b| {
+        for restarts in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut s, out, _calls, _) = serve(b, d.path());
+            let root = d.path().join("root");
+            let (_, suite) = stages(forseti::OutputsMode::Keep);
+            hello(b, &mut s);
+            out.take();
+            offer(b, &mut s, &suite);
+            let dir = attempts::dir(&root, "j1", 1);
+            let meta = s.live[&("j1".to_string(), 1)].meta.clone();
+            eitri::fs::create_dir_all(b, dir.join("tree")).unwrap();
+            eitri::fs::write(b, dir.join("tree/source.rs"), b"1").unwrap();
+            // the attempts' files that are in the trash
+            let trashed = || {
+                eitri::fs::read_dir(b, root.join("trash")).map_or(0, |all| {
+                    all.flatten()
+                        .filter(|t| eitri::fs::present(b, t.path().join("tree/source.rs")))
+                        .count()
+                })
+            };
+            let ctx = s.ctx();
+            ctx.drop_given_back(b, &dir, &meta);
+            assert!(!eitri::fs::present(b, &dir), "the name is free");
+            assert_eq!(trashed(), 1, "the start call removed no file");
+            // the job is offered again with the same attempt number
+            ctx.register_job(b, &dir, &suite).unwrap();
+            eitri::fs::create_dir_all(b, &dir).unwrap();
+            eitri::fs::write(b, dir.join("again"), b"1").unwrap();
+            if restarts {
+                crate::sync::guard::restart(b, &mut Register::open(b, &root).unwrap());
+            } else {
+                ctx.remove_gone(b);
+            }
+            assert_eq!(trashed(), 0, "the files went (a restart: {restarts})");
+            assert!(eitri::fs::present(b, dir.join("again")));
+            let jobs: Vec<String> = Register::open(b, &root)
+                .unwrap()
+                .items()
+                .into_iter()
+                .filter(|i| i.kind == ItemKind::JobFolder)
+                .map(|i| i.id)
+                .collect();
+            assert_eq!(
+                jobs,
+                ["jobs/j1.1"],
+                "the register holds the new folder only"
+            );
+        }
+    })
+    .unwrap();
+}
+
+/// [D] A job waits for the build of its own tree, whose folder is free on record but still held by the build's `job-exec`.
+/// Nothing else happens on the runner: the end of that process alone says that the folder is free.
+#[test]
+fn a_folder_that_a_job_still_holds_is_said_free_when_it_lets_go() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _calls, _) = serve(b, d.path());
+        let root = d.path().join("root");
+        let (build, suite) = stages(forseti::OutputsMode::Keep);
+        let id = built(b, &root, d.path(), &build);
+        let folder = root.join("pool").join(id.strip_prefix("output:").unwrap());
+        let job = eitri::open_lock(b, &folder.join("hold"), 0o600).unwrap();
+        rustix::fs::flock(&job, rustix::fs::FlockOperation::LockShared).unwrap();
+        hello(b, &mut s);
+        out.take();
+        offer(b, &mut s, &suite);
+        out.take();
+        start(b, &mut s);
+        assert_eq!(refused_for(&out.take()), std::slice::from_ref(&id));
+        let (tx, rx) = mpsc::channel();
+        s.events = Some(tx);
+        s.settle_due = true;
+        assert!(s.settle_folders(b) == Next::Go);
+        drive(b, &mut s, &rx, "the look", |s| {
+            !s.settle_due && !s.running("settle")
+        });
+        assert!(free_in(&out.take()).is_empty(), "the job holds the folder");
+        drop(job);
+        drive(b, &mut s, &rx, "no word that the folder is free", |_| {
+            free_in(&out.take()) == std::slice::from_ref(&id)
+        });
+    })
+    .unwrap();
+}

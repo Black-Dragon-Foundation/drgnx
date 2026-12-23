@@ -1890,7 +1890,7 @@ mod tests {
                 (named("target"), target()),
                 (named("deps"), decl("deps", true, TrimDecl::default())),
             ];
-            match p.borrow_all(b, &wants, src.path(), ("w1", "", ""), &tree) {
+            match p.borrow_all(b, &wants, src.path(), ("w1", "one", ""), &tree) {
                 Err(BorrowError::Busy(WaitReason::OutputBusy { output })) => {
                     assert_eq!(output, "target");
                 }

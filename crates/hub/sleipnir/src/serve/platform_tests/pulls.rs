@@ -285,6 +285,7 @@ fn a_follower_waits_with_merge_waiting_while_a_writer_waits_for_its_shares_merge
             .unwrap()
             .remove(0);
         let id = l.id.clone();
+        eitri::fs::write(b, l.path.join("built"), b"1").unwrap();
         pool.release_with(b, l, "w", &[], None).unwrap();
         pool.settle_writable(b);
         // the layer's events after the hello: the hello settles what a restart left (it would merge an owed layer) and
@@ -368,6 +369,7 @@ fn a_job_waits_for_its_shares_folder_that_settles_and_the_settles_end_says_so() 
             .unwrap()
             .remove(0);
         let id = l.id.clone();
+        eitri::fs::write(b, l.path.join("built"), b"1").unwrap();
         pool.release_with(b, l, "w", &[], None).unwrap();
         hello(b, &mut s);
         pool.owe_writable(b, &id).unwrap();
