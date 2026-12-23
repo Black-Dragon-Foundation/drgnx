@@ -78,11 +78,28 @@ fn started_as(
         parser: String::new(),
     };
     s.handle(b, start);
+    let mut frames = out.take();
+    // a listing that named units waits for the hub's plan: every unit, the job's own command
+    if frames
+        .iter()
+        .any(|f| matches!(f, Frame::Units { text, err: None, .. } if !text.is_empty()))
+    {
+        let plan = Frame::UnitsPlan {
+            r: jr(),
+            why: None,
+            argv: None,
+            skip: false,
+            then: None,
+            views: vec![],
+        };
+        s.handle(b, plan);
+        frames.extend(out.take());
+    }
     let launched = saman::lock(&calls).launched.len();
     let containers = saman::lock(&calls).containers.clone();
     Ended {
         containers,
-        frames: out.take(),
+        frames,
         result: ResultJson::read(b, &dir).ok(),
         log: eitri::read_string(b, &dir.join(attempts::LOG), eitri::SMALL_FILE).unwrap_or_default(),
         launched,
