@@ -939,25 +939,7 @@ fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usiz
                     .map(|_| ())
                     .map_err(io::Error::other)
             }
-            RestartStep::CheckMaker => reg
-                .next_trash(b)
-                .and_then(|trash| {
-                    let evict = fplan::Evict {
-                        id: id.clone(),
-                        step: 0,
-                        why: fplan::Why::Ordered("unfinished at a restart".into()),
-                        score: None,
-                        rule: "restart".into(),
-                    };
-                    reg.transition(
-                        b,
-                        &id,
-                        Change::State(Event::MakeFailed { evict, trash }),
-                        now,
-                    )
-                })
-                .map_err(io::Error::other)
-                .and_then(|_| finish(b, reg, &id)),
+            RestartStep::CheckMaker => drop_made(b, reg, &id, "unfinished at a restart", "restart"),
             RestartStep::FinishRemoval(_) => finish(b, reg, &id),
         };
         acted += 1;
@@ -968,6 +950,80 @@ fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usiz
     // a crash between a commit's link and its record leaves blobs that no copy holds
     sweep_blobs(b, reg.root());
     acted + super::outputs::trash_unfinished(b, reg) // a merge or a scratch that did not end: trashed whole
+}
+
+/// Item ID, `Making` with no live maker, goes with its files, for WHY by RULE.
+fn drop_made(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    id: &str,
+    why: &str,
+    rule: &str,
+) -> io::Result<()> {
+    let evict = fplan::Evict {
+        id: id.to_string(),
+        step: 0,
+        why: fplan::Why::Ordered(why.into()),
+        score: None,
+        rule: rule.into(),
+    };
+    let trash = reg.next_trash(b).map_err(io::Error::other)?;
+    reg.transition(
+        b,
+        id,
+        Change::State(Event::MakeFailed { evict, trash }),
+        epoch_s(),
+    )
+    .map_err(io::Error::other)?;
+    finish(b, reg, id)
+}
+
+/// The folder of item ID set aside: one rename to a trash folder of its own frees its name at once, and its files go later
+/// ([`empty_aside`]), so a thread that starts jobs never removes a tree. The trash folder is an item of its own, `Making`
+/// from before the rename: a crash at any point leaves an item that the restart removes.
+pub fn set_aside(b: &saman::Blocking, reg: &mut Register, id: &str) -> io::Result<()> {
+    let Some((item, rel)) = reg.get(id) else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{id} is not in the disk register"),
+        ));
+    };
+    movable(b, reg.root(), std::slice::from_ref(&rel))?;
+    let aside = reg.next_trash(b).map_err(io::Error::other)?;
+    eitri::fs::create_dir_all(b, reg.root().join(super::register::TRASH))?;
+    let add = Change::Add {
+        item: DiskItem {
+            id: aside.clone(),
+            ..item
+        },
+        rel: PathBuf::from(&aside),
+        making: true,
+    };
+    reg.transition(b, &aside, add, epoch_s())
+        .map_err(io::Error::other)?;
+    if let Err(e) = eitri::rename_dir(b, &reg.root().join(&rel), &reg.root().join(&aside)) {
+        reg.remove(b, &aside).map_err(io::Error::other)?;
+        return Err(io::Error::from(e));
+    }
+    reg.remove(b, id).map_err(io::Error::other)
+}
+
+/// The files of the folders that [`set_aside`] moved, removed; how many folders. One whose rename did not come yet stays.
+pub fn empty_aside(b: &saman::Blocking, reg: &mut Register) -> usize {
+    let mut gone = 0;
+    for (id, state) in reg.states() {
+        if state != ItemState::Making
+            || !Path::new(&id).starts_with(super::register::TRASH)
+            || !eitri::fs::present(b, reg.root().join(&id))
+        {
+            continue;
+        }
+        match drop_made(b, reg, &id, "a folder set aside", "aside") {
+            Ok(()) => gone += 1,
+            Err(e) => tracing::warn!(id, error = %e, "the disk guard: a folder set aside stays"),
+        }
+    }
+    gone
 }
 
 /// The rest of item ID's removal from `Trashed`: its paths renamed again (one already moved is skipped), the trash

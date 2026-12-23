@@ -96,6 +96,7 @@ pub(super) const OWNER_LABELS: &[&str] = &[
     "drained queue",
     "pressure event",
     "presence event",
+    "output folder let go",
 ];
 
 /// What a call holds: an attempt, by job and attempt number (from 1); or an artifact copy ([`copy_key`]).

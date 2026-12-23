@@ -1076,24 +1076,23 @@ impl Pool {
         crate::sync::share::way(b, facts, &seed.join("data"), self.copy_cap)
     }
 
-    /// The job's layer over the folder at index I of FREE (a `Free` or a `Shared` folder, no job writes in it in place): the
-    /// folder's exclusive `hold` is let go, the layer's own `lock` is taken shared for the lease's life (the job's
-    /// `job-exec` takes it too), and the layer is opened in the folder's record, under the partition's lock the caller
-    /// holds, so no release merges the folder before this layer is on record. The folder keeps its owner and content.
+    /// The job's layer over the folder DIR (number N, META of its record; a `Free` or a `Shared` folder, no job writes in it
+    /// in place): the layer's own `lock` is taken shared for the lease's life (the job's `job-exec` takes it too), and the
+    /// layer is opened in the folder's record, under the partition's lock the caller holds, so no release merges the folder
+    /// before this layer is on record. The folder keeps its owner and content.
     pub(super) fn layered(
         &self,
         b: &saman::Blocking,
         reg: &mut Register,
         owner: Owner,
-        mut free: Vec<Picked>,
-        (i, pick): (usize, Pick),
+        (dir, n, meta): (std::path::PathBuf, u32, super::Meta),
+        pick: Pick,
     ) -> Result<Picked, super::BorrowError> {
-        let mut f = free.swap_remove(i);
-        let layer = make(b, &f.dir)?;
+        let layer = make(b, &dir)?;
         let lock = eitri::open_lock(b, &layer.lock_path(), 0o600)
             .map_err(|e| io_err("a layer's lock", e))?;
         flock(&lock, FlockOperation::LockShared).map_err(|e| io_err("a layer's lock", e))?;
-        let id = self.id_of(&f.dir);
+        let id = self.id_of(&dir);
         let name = layer.name();
         if let Err(e) = reg.folder_event(b, &id, None, |_| Event::LayerOpen {
             id: name,
@@ -1103,18 +1102,24 @@ impl Pool {
             self.remove_layer(b, &layer);
             return Err(e.into());
         }
-        f.hold = lock;
-        f.layer = Some(layer);
-        f.pick = pick;
-        Ok(f)
+        Ok(Picked {
+            n,
+            dir,
+            hold: lock,
+            meta,
+            pick,
+            seed: None,
+            layer: Some(layer),
+            plain: false,
+        })
     }
 
     /// L's job ended (FINISHED: it ended well) at TREE: its layer is closed in the folder's record, with the record of its
     /// source when the layer holds what the job wrote (the evidence rule), under the partition's lock. Nothing is merged
     /// here, so the job's result goes to the hub with no merge in its time (P6 step A): the settle after the result
     /// ([`Pool::settle_layers`]) merges the newest good closed layer when no layer is open, or drops the layers when none is
-    /// good. Meanwhile the folder takes no new layer (`merge-waiting`), and a follower of its share waits
-    /// ([`Pool::view_waits`]). Returns how L's own layer ended.
+    /// good. Meanwhile the folder takes no new layer over its files (`merge-waiting`): a job stacks on the closed layer or
+    /// waits. Returns how L's own layer ended.
     pub fn release_layer(
         &mut self,
         b: &saman::Blocking,

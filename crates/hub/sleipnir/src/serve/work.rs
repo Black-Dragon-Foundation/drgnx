@@ -14,6 +14,7 @@ use crate::proto::{JobRef, Sha256};
 use crate::sync::blobs::Store;
 use crate::sync::mirror::Mirror;
 use crate::sync::outputs;
+use crate::sync::register::Register;
 use crate::sync::slot::{self, Overlay, SlotFamily};
 use forseti::{JobId, Kind, Limits, RunningJob, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
@@ -100,10 +101,6 @@ pub(super) struct Sample {
     /// What the work disk has for jobs: its free space and the stop floor of the policy (none: `statvfs` failed).
     pub disk: Option<forseti::attempt::DiskRoom>,
 }
-
-/// A start's pool folder waits for its merge or its walk ([`Ctx::lend`]): the start waits for the settle's end. It names
-/// the folders it waits for (the settle scheduler's demand).
-pub(super) struct MergeWaits(pub Vec<String>);
 
 /// The machine's one ceiling, MiB, for a machine of MEM_TOTAL_MIB under LIMITS (their role among them) and SIZING: the
 /// one place that builds the inputs of [`forseti::ceiling::machine`].
@@ -368,10 +365,10 @@ impl Ctx {
 
     /// The attempt's output folders: a mountpoint in SRC for each output the tool reaches through a mount, and, for
     /// pooled outputs, a folder borrowed from the pool for each (all or none), named in DIR for its job-exec to hold.
-    /// None when nothing is pooled, or when every folder of one is held: the job then builds in folders of its own
-    /// (the hub's wait for a busy pool is the offer's, [`Ctx::outputs_busy`]). [`MergeWaits`] when a folder it would
-    /// take waits for its merge or its walk: nothing is lent and no fact is recorded, and the start waits for the
-    /// settle's end (it never builds in a folder of its own for a folder that is free in seconds).
+    /// None when nothing is pooled, or when the pool can not be read or written: the job then builds in folders of its own.
+    /// An error when the job waits for a folder ([`crate::sync::choice`]): nothing is lent and no fact is recorded, and
+    /// the job goes back to the hub's queue. WAITS_SINCE: when it was given back the first time (its fact says how long it
+    /// waited).
     pub(super) fn lend(
         &self,
         b: &saman::Blocking,
@@ -379,7 +376,8 @@ impl Ctx {
         meta: &Meta,
         src: &Path,
         tree: Vec<(String, String)>,
-    ) -> Result<Option<PoolLent>, MergeWaits> {
+        waits_since: Option<u64>,
+    ) -> Result<Option<PoolLent>, forseti::WaitReason> {
         // a stage in its own layer gets its mountpoints there (the runtime makes them in the layer); only a private
         // copy, mounted as it is, needs them in the source
         for d in &meta.spec.derived.outputs {
@@ -402,7 +400,6 @@ impl Ctx {
             self.record_lend(b, dir, meta, &fact);
             return Ok(None);
         };
-        // the keys the admission asked ([`outputs::keys_of`]): the same folders, never a key of the checkout's own read
         let wants = outputs::keys_of(&meta.spec);
         let worktree = meta.spec.tree.display().to_string();
         let share = &meta.spec.derived.outputs_share;
@@ -417,7 +414,8 @@ impl Ctx {
         ) {
             Ok(leases) => {
                 note("the pool's hold file", outputs::write_hold(b, dir, &leases));
-                self.record_lend(b, dir, meta, &outputs::Lend::of(&leases));
+                let waited_s = waits_since.map(|at| now_s().saturating_sub(at));
+                self.record_lend(b, dir, meta, &outputs::Lend::of(&leases).waited(waited_s));
                 let lent = PoolLent {
                     leases,
                     worktree,
@@ -429,22 +427,13 @@ impl Ctx {
                 );
                 Ok(Some(lent))
             }
-            Err(outputs::BorrowError::Busy(forseti::WaitReason::MergeWaiting {
-                output,
-                folders,
-            })) => {
+            Err(outputs::BorrowError::Busy(reason)) => Err(reason),
+            Err(outputs::BorrowError::Io(e)) => {
                 annall::eline!(
-                    "sleipnir serve: {}: the folder of its `{output}` output waits for its settle: the start waits",
+                    "sleipnir serve: {}: no pool folder ({e}): its outputs are folders of its own",
                     meta.r.job
                 );
-                Err(MergeWaits(folders))
-            }
-            Err(e) => {
-                let reason = outputs::Private::of(&e);
-                annall::eline!(
-                    "sleipnir serve: {}: no pool folder ({reason:?}: {e:?}): its outputs are folders of its own",
-                    meta.r.job
-                );
+                let reason = outputs::Private::Io;
                 self.record_lend(b, dir, meta, &outputs::Lend::Private { reason });
                 Ok(None)
             }
@@ -569,11 +558,13 @@ impl Ctx {
 
     /// One look of the settle (docs/develop/sleipnir.md, "The settle scheduler"): the walks the released folders owe
     /// ([`outputs::Pool::settle_writable`]: each gives its files their write bits, `outputs-writable` with its seconds),
-    /// then the scheduler's facts of the folders ([`outputs::Pool::settle_facts`]; RUNNING: the merge calls in flight).
+    /// then the scheduler's facts of the folders ([`outputs::Pool::settle_facts`]; RUNNING: the merge calls in flight), and
+    /// which of the folders NAMED in refusals a job can use now.
     pub(super) fn settle_look(
         &self,
         b: &saman::Blocking,
         running: &BTreeMap<String, bool>,
+        named: Vec<String>,
     ) -> super::merges::Look {
         use forseti::phase_row::name;
         self.pool(b)
@@ -584,8 +575,18 @@ impl Ctx {
                     .map(|(id, secs)| (name::OUTPUTS_WRITABLE, id, secs))
                     .collect();
                 let (folders, stack_probe, undurable) = pool.settle_facts(b, running);
+                let (mut free, mut held) = (vec![], vec![]);
+                for id in named {
+                    match pool.comes_soon(b, &id) {
+                        outputs::Soon::Not => free.push(id),
+                        outputs::Soon::Held => held.push(id),
+                        outputs::Soon::Change => {}
+                    }
+                }
                 super::merges::Look {
                     walks,
+                    free,
+                    held,
                     folders,
                     stack_probe,
                     undurable,
@@ -611,74 +612,22 @@ impl Ctx {
         outputs::durable::sync_durable(b, &self.cfg.root)
     }
 
-    /// The files of the output pool's finished layers removed ([`outputs::Pool::remove_gone`]); how many layers.
-    pub(super) fn remove_gone(&self, b: &saman::Blocking) -> usize {
-        self.pool(b).map_or(0, |mut pool| pool.remove_gone(b))
-    }
-
-    /// The output a pooled job of SPEC would wait on: every folder of its partition is held and no new one may be
-    /// made. Every output is asked by the key its launch borrows ([`outputs::keys_of`]: an output tied to lock files by
-    /// the blob ids that come with the job).
-    pub(super) fn outputs_busy(
-        &self,
-        b: &saman::Blocking,
-        spec: &forseti::JobSpec,
-    ) -> Option<forseti::WaitReason> {
-        if !outputs::pooled(&spec.derived, spec.trust) {
-            return None;
-        }
-        // a pool or a record it can not read is said so, never read as free (the borrow would meet the fault later)
-        let unreadable = || {
-            spec.derived
-                .outputs
-                .first()
-                .map(|d| forseti::WaitReason::OutputsUnreadable {
-                    output: d.name.clone(),
-                })
-        };
-        let Some(pool) = self.pool(b) else {
-            return unreadable();
-        };
-        // a scratch view takes no folder of its own: it waits only while a folder of its share waits for its merge or its
-        // walk, which would leave it without the build it follows (the settle's end reads the offers again)
-        if spec.derived.outputs_mode == forseti::OutputsMode::Scratch {
-            let share = &spec.derived.outputs_share;
-            return outputs::keys_of(spec)
-                .into_iter()
-                .map(|(k, d)| (pool.view_waits_on(b, &k, share), d))
-                .find(|(folders, _)| !folders.is_empty())
-                .map(|(folders, d)| forseti::WaitReason::MergeWaiting {
-                    output: d.name,
-                    folders,
-                });
-        }
-        // a stage that names no share is its own share, as at the borrow
-        let share = match spec.derived.outputs_share.as_str() {
-            "" => spec.name.as_str(),
-            s => s,
-        };
-        let mut found = None;
-        for (key, d) in outputs::keys_of(spec) {
-            match pool.busy(b, &key, &spec.name, share) {
-                Ok(false) => {}
-                Ok(true) => {
-                    found = Some((d, key));
-                    break;
-                }
-                Err(e) => {
-                    annall::eline!("sleipnir serve: the output pool's record: {e}");
-                    return Some(forseti::WaitReason::OutputsUnreadable { output: d.name });
-                }
+    /// The files of what ended removed: the output pool's finished layers ([`outputs::Pool::remove_gone`]), the folders of
+    /// given-back attempts ([`crate::sync::guard::empty_aside`]) and the scratch folders that no job holds
+    /// ([`outputs::end_scratches`]). How many folders, and the ids of the scratch folders that a job still holds.
+    pub(super) fn remove_gone(&self, b: &saman::Blocking) -> (usize, Vec<String>) {
+        let layers = self.pool(b).map_or(0, |mut pool| pool.remove_gone(b));
+        match Register::open(b, &self.cfg.root) {
+            Ok(mut reg) => {
+                let aside = crate::sync::guard::empty_aside(b, &mut reg);
+                let (scratches, held) = outputs::end_scratches(b, &mut reg);
+                (layers + aside + scratches, held)
+            }
+            Err(e) => {
+                annall::eline!("sleipnir serve: the ended folders stay: {e}");
+                (layers, vec![])
             }
         }
-        let (d, key) = found?;
-        let output = d.name;
-        let folders = pool.merge_waits_on(b, &key, share);
-        Some(if folders.is_empty() {
-            forseti::WaitReason::OutputBusy { output }
-        } else {
-            forseti::WaitReason::MergeWaiting { output, folders }
-        })
     }
 
     /// Ends an attempt that couldn't start: `infra: REASON` (setup, or the pack's refusal), WHY in its log.

@@ -117,6 +117,8 @@ fn lease(b: &saman::Blocking, root: &Path, l: LeaseRec) -> villa::Result<Lease> 
         id: l.id,
         output: l.output,
         borrow: if l.warm { Borrow::Warm } else { Borrow::Cold },
+        // the lend fact has it already
+        distance: None,
         seeded_from: l.seeded_from,
         layer: l.layer,
         kind: l.kind,

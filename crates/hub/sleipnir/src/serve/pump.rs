@@ -937,8 +937,8 @@ impl<W: Write + 'static> Serve<W> {
     /// (the write bits of their files) and the scheduler's facts of the folders, one call on the settle class, never in a
     /// job's release time (P6 step A: the result goes first). Its end runs the scheduler, whose merges are calls of their
     /// own ([`Serve::merges_looked`]). A look asked while one runs is owed (`settle_due`): the one in flight took its facts
-    /// before, and its end starts the owed one. A walk that ended makes its folder lendable: it says `outputs-free` to the
-    /// hub, which gives back the jobs refused for an output folder, and the offers are read again (an event, no timer).
+    /// before, and its end starts the owed one. After its walks it reads the folders that refusals named: each that a job can
+    /// use now is said to the hub by `outputs-free` ([`Serve::folders_free`]).
     pub(super) fn settle_folders(&mut self, _b: &saman::Blocking) -> Next {
         if self.running("settle") {
             self.settle_due = true;
@@ -947,11 +947,12 @@ impl<W: Write + 'static> Serve<W> {
         self.settle_due = false;
         let ctx = self.ctx();
         let running = self.merges.running();
+        let named = self.folder_waits.named();
         self.call(
             &calls::SETTLE,
             "settle",
             None,
-            move |b| ctx.settle_look(b, &running),
+            move |b| ctx.settle_look(b, &running, named),
             |s, b, done| s.settled(b, done),
         )
     }
@@ -973,28 +974,20 @@ impl<W: Write + 'static> Serve<W> {
                 return Next::Go;
             }
         };
-        let walks = std::mem::take(&mut look.walks);
-        for (phase, id, secs) in &walks {
+        let free = std::mem::take(&mut look.free);
+        for id in std::mem::take(&mut look.held) {
+            self.wait_output(id);
+        }
+        for (phase, id, secs) in &look.walks {
             annall::eline!("sleipnir serve: {phase}: {id} took {secs:.1} s");
         }
         // the scheduler's step on this look's facts: its merges start as calls of their own
         if self.merges_looked(look) == Next::Stop {
             return Next::Stop;
         }
-        if !walks.is_empty() {
-            // the hub gives back the jobs refused for an output folder: a job that waits for its share's folder
-            // starts now, with no timer and no other job's end
-            let folders = u32::try_from(walks.len()).unwrap_or(u32::MAX);
-            if self.send(&Frame::OutputsFree { folders }) == Next::Stop {
-                return Next::Stop;
-            }
-            if self.ready(b) == Next::Stop {
-                return Next::Stop;
-            }
-            // a start that waits for a folder that settled borrows it now
-            if self.settled_starts() == Next::Stop {
-                return Next::Stop;
-            }
+        // the hub gives back the jobs refused for one of these folders: they are offered again now
+        if self.folders_free(b, free) == Next::Stop {
+            return Next::Stop;
         }
         // the private folders whose removal the guard's class refused are given to it again
         if self.private_owed_go() == Next::Stop {
@@ -1003,26 +996,51 @@ impl<W: Write + 'static> Serve<W> {
         self.remove_gone()
     }
 
-    /// The files of the output pool's finished layers removed, on the guard's class (the disk's one remover, at the idle
-    /// I/O class). One at a time; a refused or skipped one loses nothing: the files stay, and the next settle's end
-    /// removes them.
+    /// The files of what ended removed ([`Ctx::remove_gone`]), on the guard's class (the disk's one remover, at the idle I/O
+    /// class). One at a time: one asked while it runs starts at its end. One that the class refused owes a look again, after
+    /// a call's end, and that look asks for it. A scratch folder whose job ended and that its `job-exec` still holds gets a
+    /// waiter: the end of that process owes the next look.
     fn remove_gone(&mut self) -> Next {
         if self.running("gone") {
+            self.gone_again = true;
             return Next::Go;
         }
+        self.gone_again = false;
         let ctx = self.ctx();
         self.call(
             &calls::GUARD,
             "gone",
             None,
             move |b| ctx.remove_gone(b),
-            |_, _, done| {
+            |s, _, done| {
                 match done {
-                    Ok(0) => {}
-                    Ok(n) => {
-                        annall::eline!("sleipnir serve: outputs-gone: {n} finished layers removed")
+                    Ok((gone, held)) => {
+                        if gone > 0 {
+                            annall::eline!(
+                                "sleipnir serve: outputs-gone: {gone} finished folders removed"
+                            );
+                        }
+                        // the scratch of a job that runs is held by its lease, whose end owes a look by itself
+                        let leased = |id: &str| {
+                            s.live
+                                .values()
+                                .filter_map(|l| l.pool.as_ref())
+                                .any(|p| p.leases.iter().any(|l| l.id == id))
+                        };
+                        let ended: Vec<String> =
+                            held.into_iter().filter(|id| !leased(id)).collect();
+                        for id in ended {
+                            s.wait_output(id);
+                        }
                     }
-                    Err(e) => annall::eline!("sleipnir serve: the finished layers wait: {e}"),
+                    Err(e) => {
+                        annall::eline!("sleipnir serve: the finished folders wait: {e}");
+                        s.settle_due = true;
+                        s.settle_refused = true;
+                    }
+                }
+                if s.gone_again {
+                    return s.remove_gone();
                 }
                 Next::Go
             },
@@ -1078,6 +1096,7 @@ impl<W: Write + 'static> Serve<W> {
     ) -> Next {
         self.forget(key);
         self.end_tries.remove(key);
+        self.ends += 1;
         if self.send(&Frame::Finished {
             r,
             result: std::mem::take(&mut result),

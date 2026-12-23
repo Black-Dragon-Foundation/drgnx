@@ -48,10 +48,11 @@ snapshot, whatever you edit meanwhile.
   `launch`, `setup`, `command`, `results-write`, then `outputs-release`). A job's result goes to the hub before the
   merge of its output folder's layer: the runner merges it after the result. A job that runs what that stage built (a
   follower) does not wait for that merge: it reads the build's layer over the folder. It waits ("the folder of its output
-  waits for a merge") only while the merge runs, or while the stage's next build waits for the merge. A job whose
-  stage shares that folder (`outputs-share`) and finds no other free folder of the share waits the same way while the
+  waits for a merge") only while the merge runs, or while another job waits for the merge. A job whose
+  stage shares that folder (`outputs-share`) and finds no other build of the share waits the same way while the
   folder merges or gets its write bits back, and starts from it when that ends: it does not build everything again in
-  an empty folder. A newer runner may write a name that this client does not know; it is
+  an empty folder. A job that waits for a folder is in the queue: it holds nothing on the machine, and another runner
+  may take it. A newer runner may write a name that this client does not know; it is
   shown as it is. `jobs why` shows the rows of one job as `phase NAME start=… secs=…` lines. The container's start is
   part of `command` until the container reports ready, and the release of the output folders comes after `result.json`,
   so it has no row. `ratatoskr update` prints its steps the same way (`bundle-check`, `store-keep`, `hub-stop`,

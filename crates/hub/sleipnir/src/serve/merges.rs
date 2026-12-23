@@ -3,8 +3,8 @@
 //! the end of each look of the pool folders (`settle`, on its own class). The step's decisions are acted here, each with
 //! its reason in the log: a merge is one call on the `serve-merge` class, a yield sets that call's stop flag, a drop is a
 //! merge call that finds no good layer, a drain and a new budget are said. The facts come from their owners at each look:
-//! the folders from the register, the merges in flight from this executor, the demand from the hub's `demand` frame and
-//! the runner's own starts that wait, the IO pressure from the controller's last look (the one reader of the signal).
+//! the folders from the register, the merges in flight from this executor, the demand from the hub's `demand` frame, the
+//! IO pressure from the controller's last look (the one reader of the signal).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -22,6 +22,10 @@ use crate::sync::outputs::Finish;
 #[derive(Debug, Default)]
 pub(super) struct Look {
     pub walks: Vec<(&'static str, String, f64)>,
+    /// The folders that refusals named and that a job can use now, or that are gone.
+    pub free: Vec<String>,
+    /// The folders that refusals named and that the `job-exec` of an ended job still holds.
+    pub held: Vec<String>,
     pub folders: Vec<fs::FolderFact>,
     pub stack_probe: Option<u32>,
     /// The pool folders no job holds that keep what no sync covered (the reboot rule).
@@ -80,23 +84,6 @@ impl Merges {
     }
 }
 
-/// DEMAND with ADD put in: per folder, the highest priority, the most dependents and the jobs of both.
-fn joined(mut demand: Vec<fs::Demand>, add: Vec<fs::Demand>) -> Vec<fs::Demand> {
-    for d in add {
-        match demand.iter_mut().find(|x| x.folder == d.folder) {
-            Some(x) => {
-                if d.priority.number() < x.priority.number() {
-                    x.priority = d.priority;
-                }
-                x.dependents = x.dependents.max(d.dependents);
-                x.waiting = x.waiting.saturating_add(d.waiting);
-            }
-            None => demand.push(d),
-        }
-    }
-    demand
-}
-
 impl<W: std::io::Write + 'static> Serve<W> {
     /// The hub's `demand` frame: the demand for this runner's pool folders changed, an event for the scheduler.
     pub(super) fn demand_told(&mut self, b: &saman::Blocking, folders: Vec<fs::Demand>) -> Next {
@@ -135,14 +122,9 @@ impl<W: std::io::Write + 'static> Serve<W> {
     /// A look ended with LOOK's facts: the events since the last look are stepped in order, then the look itself, and
     /// the last step's decisions are acted.
     pub(super) fn merges_looked(&mut self, look: Look) -> Next {
-        let local: Vec<fs::Demand> = self
-            .waiting_starts
-            .values()
-            .flat_map(|(c, _)| c.demand())
-            .collect();
         let facts = fs::Facts {
             folders: look.folders,
-            demand: joined(self.merges.demand.clone(), local),
+            demand: self.merges.demand.clone(),
             io_pct: self.io_pct(),
             stack_probe: look.stack_probe,
             undurable: look.undurable,
@@ -283,8 +265,7 @@ impl<W: std::io::Write + 'static> Serve<W> {
         )
     }
 
-    /// FOLDER's merge call ended (DONE): its event is owed to the next look, which starts now; a merge or a drop makes
-    /// the folder lendable, so the hub hears `outputs-free` and the starts that wait try again.
+    /// FOLDER's merge call ended (DONE): its event is owed to the next look, which starts now.
     fn merge_ended(
         &mut self,
         b: &saman::Blocking,
@@ -332,46 +313,9 @@ impl<W: std::io::Write + 'static> Serve<W> {
                 self.io_pct()
                     .map_or_else(|| "unknown".to_string(), |p| format!("{p:.1} %"))
             );
-            // the hub gives back the jobs refused for an output folder: a job that waits for its share's folder starts
-            // now, with no timer and no other job's end
-            if self.send(&Frame::OutputsFree { folders: 1 }) == Next::Stop {
-                return Next::Stop;
-            }
-            if self.ready(b) == Next::Stop {
-                return Next::Stop;
-            }
-            if self.settled_starts() == Next::Stop {
-                return Next::Stop;
-            }
         }
-        // the merged folder owes its walk, and the step owes its event: the next look runs now
+        // the merged folder owes its walk, and the step owes its event: the next look runs now, and says `outputs-free`
+        // when a job can use the folder
         self.settle_folders(b)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use forseti::Priority;
-
-    fn d(folder: &str, priority: Priority, dependents: u32, waiting: u32) -> fs::Demand {
-        fs::Demand {
-            folder: folder.into(),
-            priority,
-            dependents,
-            waiting,
-        }
-    }
-
-    // [D] pure: the runner's own waiting starts join the hub's demand per folder: the highest priority, the most
-    // dependents, the jobs of both
-    #[test]
-    fn the_local_starts_join_the_hubs_demand() {
-        let hub = vec![d("a", Priority::P3, 1, 2)];
-        let local = vec![d("a", Priority::P1, 0, 1), d("b", Priority::P4, 5, 1)];
-        assert_eq!(
-            joined(hub, local),
-            vec![d("a", Priority::P1, 1, 3), d("b", Priority::P4, 5, 1)]
-        );
     }
 }
