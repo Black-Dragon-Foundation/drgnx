@@ -741,12 +741,12 @@ impl<W: Write + 'static> Serve<W> {
         output: W,
         platform: Box<dyn Platform>,
     ) -> villa::Result<Serve<W>> {
-        Serve::start(b, cfg, output, platform, &mut starting::Unlinked)
+        Serve::begin(b, cfg, output, platform, &mut starting::Unlinked)
     }
 
     /// `serve` on PLATFORM, its start run by START: the lock of the runner folder, and at each step whether it goes on. A
     /// start that stops leaves what a crash there leaves: every record is written whole, and the next start goes on.
-    fn start(
+    fn begin(
         b: &saman::Blocking,
         cfg: Config,
         output: W,

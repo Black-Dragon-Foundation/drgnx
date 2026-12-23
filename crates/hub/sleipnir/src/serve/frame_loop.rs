@@ -120,7 +120,7 @@ fn run_with<R: Read + Send + 'static>(
         return 2;
     }
     let mut start = Linked::new(&rx, ended.clone(), output.clone(), starting::LOCK_WAIT);
-    let made = make(&cfg).and_then(|p| Serve::start(b2, cfg, output, p, &mut start));
+    let made = make(&cfg).and_then(|p| Serve::begin(b2, cfg, output, p, &mut start));
     let mut s = match made {
         Ok(s) => s,
         // no fault: the hub let the link go before the start was over

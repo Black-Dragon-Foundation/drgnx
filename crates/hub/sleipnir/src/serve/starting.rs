@@ -6,7 +6,6 @@ use super::{Event, outbox};
 use crate::proto::{Frame, FrameWriter};
 use eitri::claim::{self, Claim, ClaimError};
 use std::collections::VecDeque;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -282,6 +281,7 @@ mod tests {
     use super::*;
     use crate::proto::FrameReader;
     use saman::Blocking;
+    use std::io::Write;
     use std::sync::{Arc, Mutex};
 
     /// A failure's bound, never what makes a test pass.
@@ -493,7 +493,7 @@ mod tests {
                     light: false,
                 };
                 let fake = || Box::new(Fake::new(d.path().join("run")));
-                let stopped = Serve::start(b, cfg(), Vec::new(), fake(), &mut StopAt(step));
+                let stopped = Serve::begin(b, cfg(), Vec::new(), fake(), &mut StopAt(step));
                 assert!(
                     stopped.is_err_and(|e| e.kind() == villa::Kind::Cancelled),
                     "{step}"
