@@ -23,8 +23,11 @@ fn why_says_that_a_jobs_row_cannot_be_read() {
                 .unwrap();
             }
             let (q, _rx) = test_queue_unrestored(b, dir.path(), None, false);
-            q.restore_owned(Kept::default(), Default::default())
+            // bounded: a load that fails leaves the queue with no store, and the restore waits for it
+            let restored = q.restore_owned(Kept::default(), Default::default());
+            stund::real::timeout(std::time::Duration::from_secs(20), restored)
                 .await
+                .expect("the store loads with one bad row")
                 .unwrap();
             let bad = q.why("xbad").await.unwrap();
             assert_eq!(bad.len(), 1, "{bad:?}");
