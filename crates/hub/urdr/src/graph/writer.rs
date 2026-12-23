@@ -248,6 +248,8 @@ struct Shared {
     opened: AtomicU64,
     /// What the last look at the file's version saw ([`WriterHandle::moved`]).
     seen: Mutex<Option<Version>>,
+    /// The writes that may have put a text, as an event ([`WriterHandle::texts_watch`]).
+    texts: tokio::sync::watch::Sender<u64>,
 }
 
 /// The version of the file as this store sees it; two that differ have a commit (or another file) between them.
@@ -335,6 +337,7 @@ fn spawn(
         started: AtomicBool::new(false),
         opened: AtomicU64::new(0),
         seen: Mutex::new(None),
+        texts: tokio::sync::watch::channel(0).0,
     });
     let writes = Writes {
         on_fail: OnFail::Isolate,
@@ -494,6 +497,10 @@ fn publisher(bus: Option<straumr::Bus>, shared: Arc<Shared>, after: Option<Threa
             if let Some(took) = took {
                 s.batches += 1;
                 s.last_commit_ms = Some(took.as_secs_f64() * 1000.0);
+            }
+            drop(s);
+            if texts > 0 {
+                shared.texts.send_modify(|n| *n += texts);
             }
         },
     )
@@ -665,6 +672,18 @@ impl WriterHandle {
         self.store.state()
     }
 
+    /// The store's state as an event: it changes when the store opens, refuses its file or ends.
+    pub fn state_watch(&self) -> tokio::sync::watch::Receiver<crate::StoreState> {
+        self.store.state_watch()
+    }
+
+    /// An event for each write that may have put an entity's text: this store's own ([`WriterStatus::texts`]), told after
+    /// the commit, and a commit of another process or another file at the path, told by the look that found it
+    /// ([`moved`](Self::moved)). The number only grows.
+    pub fn texts_watch(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.shared.texts.subscribe()
+    }
+
     /// The pressure of work.db's disk, shared by every store on it: a producer of background writes (records import)
     /// waits on [`crate::pressure::calm`] with it before each step.
     pub fn pressure_watch(&self) -> crate::pressure::Watch {
@@ -718,7 +737,14 @@ impl WriterHandle {
                     })
                 });
             match self.store.write_body(at, look).await {
-                Ok(now) => return saman::lock(&self.shared.seen).replace(now) != Some(now),
+                Ok(now) => {
+                    let before = saman::lock(&self.shared.seen).replace(now);
+                    if before.is_some_and(|b| (b.opened, b.others) != (now.opened, now.others)) {
+                        // what the other side wrote is not known: it may have put a text
+                        self.shared.texts.send_modify(|n| *n += 1);
+                    }
+                    return before != Some(now);
+                }
                 // another process holds the lock longer than the store waits for it: its commit is not seen yet. SQLite
                 // tells nobody that the lock is free, so the store's own wait for it is asked again
                 Err(e) if crate::is_busy(&e) => {
@@ -2219,12 +2245,15 @@ pub(crate) mod tests {
                 h.store.acks().wait_for(|a| *a == 6).await.unwrap();
                 assert!(h.moved().await, "a post of this store");
                 assert!(!h.moved().await);
+                let texts = h.texts_watch();
+                assert_eq!(*texts.borrow(), 0, "this store put no text");
 
                 let c = other(&path);
                 c.execute("insert into t (v, tx) values (3, 0)", [])
                     .unwrap();
                 assert!(h.moved().await, "another connection's commit");
                 assert!(!h.moved().await);
+                assert_eq!(*texts.borrow(), 1, "it may have put a text, said once");
 
                 // one of each, in either order
                 h.write(meta(), put(4)).await.unwrap();

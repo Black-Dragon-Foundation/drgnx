@@ -14,6 +14,7 @@ test-hooks = ["muninn/test-hooks", "urdr/test-hooks"]
 [dependencies]
 einherjar = { path = "../einherjar", version = "0.1.0" }  # the sessions an undo stops, prompts and rewinds
 stjorn = { path = "../stjorn", version = "0.1.0" }
+hattr = { path = "../hattr", version = "0.1.0" }  # the future of a port (`host::Boxed`)
 muninn = { path = "../muninn", version = "0.1.0" }  # the open index project of a folder, for its watch events
 urdr = { path = "../urdr", version = "0.1.0" }
 straumr = { path = "../straumr", version = "0.1.0" }

@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use urdr::graph::excise::{self, Target};
 use urdr::graph::guard::{self, Guard};
 use urdr::graph::schema::SENTINEL;
-use urdr::graph::{Class, TxMeta, WriteError, WriterHandle, entity, link};
+use urdr::graph::{Class, TxMeta, WriteError, WriterHandle, entity, link, search};
 
 use crate::deny::{self, ALLOW_FILE, DENY_FILE, DenyList, EntryKind, SharedDeny, Source, Verdict};
 use crate::store::CoordError;
@@ -383,6 +383,8 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
         .write(meta(), move |tx| {
             guard::check_key(tx.guard(), tx.meta(), APPLIED_KEY)?;
             crate::write::meta::upsert(tx, APPLIED_KEY, &state)?;
+            // an entity that the old list kept from the embedder may be allowed now
+            search::vec_unskip(tx, search::SKIP_DENIED)?;
             event::event(
                 tx,
                 Event {

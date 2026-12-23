@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use forseti::disk::policy::OwnerCaps;
+use hattr::host::Base as _;
 use leidangr::runners::disk::DiskSource;
 use leidangr::runners::disk_policy::policy_for;
 use stjorn::host::Host;

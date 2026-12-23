@@ -6,11 +6,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use hattr::host::Boxed;
 use serde_json::{Value, json};
 use stjorn::host::Host as _;
-use stjorn::recall::{
-    Boxed, BriefQuery, RecallQuery, Search, Tier, brief, recall, research_recall,
-};
+use stjorn::recall::{BriefQuery, RecallQuery, Search, Tier, brief, recall, research_recall};
 use stjorn::records::memories::{memory_root, mirror_kind_of};
 
 use crate::front::Front;
@@ -56,7 +55,7 @@ impl Search for HrafnSearch {
                 entries.iter().map(|(_, e)| e.as_ref()).collect();
             // close the lag at read time: the memories with no vector yet (at most 16) go through the entity round
             if let Some(g) = self.front.tools.graph() {
-                crate::embed::fill_kind(&db, &each, &g.deny.now(), "memory", MEANING_FILL).await;
+                crate::embed::fill_kind(&db, &each, &g.deny, "memory", MEANING_FILL).await;
             }
             stjorn::recall::meaning_over(&db, &each, query, k).await
         })

@@ -4422,6 +4422,7 @@ name = "laekr"
 version = "0.1.0"
 dependencies = [
  "einherjar",
+ "hattr",
  "muninn",
  "runstav",
  "stjorn",

@@ -24,6 +24,7 @@ mod locks;
 mod loops;
 mod one_caller;
 mod plane;
+mod ports;
 mod reopen;
 mod scan;
 mod schema;
@@ -190,6 +191,19 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         let mut read = |f: &str| eitri::fs::read_to_string(b, a.root.join(f)).ok();
         findings.extend(state_types::check(&table.state_type, &mut read));
         findings.extend(plane::check(&table.control_plane, &mut read));
+    }
+    // the hub's connections: when the table changes, or a file that holds one
+    let port_changed = a.changed.as_deref().is_some_and(|c| {
+        c.iter()
+            .any(|p| p.ends_with("host.rs") || p.ends_with("hosts.rs"))
+    });
+    if scope.tables || port_changed {
+        let src = |name: &str| {
+            let m = members.iter().find(|m| m.name == name)?;
+            Some(table::rel(&a.root, &m.dir.join("src")))
+        };
+        let mut read = |f: &str| eitri::fs::read_to_string(b, a.root.join(f)).ok();
+        findings.extend(ports::check(&table.ports, &src, &mut read));
     }
     // no Lisp data file in the tree: a walk of every file, so the gate's full run only
     if a.changed.is_none() {

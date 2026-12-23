@@ -1,35 +1,29 @@
-//! What this crate's code reads of the hub it runs in (`docs/develop/hub.md`, "Crates of the hub"): [`Host`], the
-//! hub's parts at or below this crate, and the ports for the calls that go up the layer order ([`Agents`] and
+//! What this crate's code reads of the hub it runs in (`docs/develop/hub.md`, "Crates of the hub"): [`Host`] (which
+//! extends [`Base`]), the hub's parts at or below this crate, and the ports for the calls that go up the layer order ([`Agents`] and
 //! [`AgentSession`] for the sessions, [`Timeline`], [`History`], and [`Jobs`] for the hub's jobs, so that this crate
 //! and the crates above it reach the job runner through no type of its own).  `ratatoskr::Front` implements them all
 //! (`front/hosts.rs`), so a `&Front` is a `&dyn Host` at every call.
 //!
 //! Each port method returns owned values or `Arc`s, never a guard: no lock is held across a call into the hub.
 
+use hattr::host::{Base, Boxed};
 use runstav::methods::agents::{
     ById, DoParams, Entry, MoveParams, SessionStatus, Snapshot, Started, Transcript,
 };
 use runstav::methods::exec::{ExecDone, ExecRow};
 use runstav::methods::matrix::Role;
 use runstav::wire::Error;
-use serde_json::Value;
 use std::collections::HashSet;
-use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use stofn::caller::Caller;
 use stofn::origin::{HoldSource, Origin};
 use vordr::evidence::Evidence;
 
-/// A port's future: owned, sent across threads.
-pub type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
 /// The hub's parts this crate reads.
-pub trait Host: Send + Sync + 'static {
+pub trait Host: Base + 'static {
     // the hub's own
     fn writer(&self) -> &vitni::coord::Writer;
-    fn settings(&self) -> &Arc<hattr::Settings>;
     fn editors(&self) -> &Arc<kall::editors::Editors>;
     fn dirs(&self) -> &OnceLock<crate::graph::StoreDirs>;
     fn browser_nevers(&self) -> &kanna::nevers::Nevers;
@@ -51,8 +45,6 @@ pub trait Host: Send + Sync + 'static {
     fn say(&self) -> &crate::say::Say;
     fn outside(&self) -> &crate::outside::Bound;
 
-    /// EVENT with DATA to every editor.
-    fn broadcast(&self, event: &str, data: Value);
     /// The settings read again; their notices go out.
     fn refresh_settings(&self) -> Boxed<'_, ()>;
     /// The gateway follows the budgets of JOB.
@@ -84,9 +76,6 @@ pub trait Host: Send + Sync + 'static {
 impl<H: Host + ?Sized> Host for Arc<H> {
     fn writer(&self) -> &vitni::coord::Writer {
         (**self).writer()
-    }
-    fn settings(&self) -> &Arc<hattr::Settings> {
-        (**self).settings()
     }
     fn editors(&self) -> &Arc<kall::editors::Editors> {
         (**self).editors()
@@ -144,9 +133,6 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn outside(&self) -> &crate::outside::Bound {
         (**self).outside()
-    }
-    fn broadcast(&self, event: &str, data: Value) {
-        (**self).broadcast(event, data);
     }
     fn refresh_settings(&self) -> Boxed<'_, ()> {
         (**self).refresh_settings()
@@ -252,7 +238,13 @@ pub trait Agents: Send + Sync {
     /// Session SID's rows leave the store.
     fn delete_row<'a>(&'a self, sid: &'a str) -> Boxed<'a, ()>;
     /// The sessions the store records, each with its worktree.
-    fn recorded(&self) -> Boxed<'_, Vec<(String, PathBuf)>>;
+    fn recorded(&self) -> Boxed<'_, Vec<Recorded>>;
+}
+
+/// A transcript entry with its number in the transcript.
+pub struct NumberedEntry {
+    pub number: u64,
+    pub entry: Entry,
 }
 
 /// One session (`agents::session::Session`).
@@ -269,7 +261,7 @@ pub trait AgentSession: Send + Sync {
     fn current_step(&self) -> Option<i64>;
     fn observe(&self) -> crate::supervisor::Obs;
     fn snapshot(&self) -> Snapshot;
-    fn entries_for(&self, mids: &HashSet<String>, cap: usize) -> Vec<(u64, Entry)>;
+    fn entries_for(&self, mids: &HashSet<String>, cap: usize) -> Vec<NumberedEntry>;
     fn prompt(&self, text: String, origin: Origin) -> Result<(), Error>;
     fn prompt_keyed(&self, text: String, origin: Origin, key: Option<String>) -> Result<(), Error>;
     fn steer_in(&self, text: String);
@@ -304,6 +296,18 @@ pub trait Timeline: Send + Sync {
     fn wire_for(&self, s: norn::read::steps::Step) -> Boxed<'_, runstav::methods::timeline::Step>;
 }
 
+/// A session the store records, with its worktree.
+pub struct Recorded {
+    pub sid: String,
+    pub worktree: PathBuf,
+}
+
+/// The commit a tree's history started from.
+pub struct BaseCommit {
+    pub tree: String,
+    pub commit: String,
+}
+
 /// The edit history (`history`, compiled until B1a Task 15b re-implements these calls).
 pub trait History: Send + Sync {
     /// A merge of SOURCE into TARGET (whose head was OLD) is recorded in TARGET's history, under the state folder.
@@ -316,11 +320,7 @@ pub trait History: Send + Sync {
     ) -> Boxed<'a, ()>;
     /// The commit each of TREES' histories started from (those that have one), by the tree's path, under the state
     /// folder STATE (read off the async threads).
-    fn base_commits(
-        &self,
-        state: PathBuf,
-        trees: Vec<PathBuf>,
-    ) -> Boxed<'static, Vec<(String, String)>>;
+    fn base_commits(&self, state: PathBuf, trees: Vec<PathBuf>) -> Boxed<'static, Vec<BaseCommit>>;
     /// The newest history record session SID made of the text of REL in the tree at TREE (the comments' writer),
     /// asked of the history's own thread.
     fn newest_write<'a>(
@@ -377,6 +377,24 @@ pub trait JobEnds: Send {
     fn next(&mut self) -> Boxed<'_, Result<ExecDone, EndsGap>>;
 }
 
+/// The local pool's slots.
+pub struct SlotCounts {
+    pub total: usize,
+    pub free: usize,
+}
+
+/// A job's tree that moved while it ran: the files that changed, and its facts at submit.
+pub struct MovedTree {
+    pub files: Vec<String>,
+    pub facts: vordr::facts::Facts,
+}
+
+/// Where a job a session started is now: `queued`, `on RUNNER` or `here`.
+pub struct JobPlace {
+    pub id: String,
+    pub at: String,
+}
+
 /// The hub's jobs, as the plan runner, the sessions and the work views read them (`leidangr` behind it, in the hub).
 /// Every answer is a view of the job store at the call: nothing here is kept.
 pub trait Jobs: Send + Sync {
@@ -403,11 +421,11 @@ pub trait Jobs: Send + Sync {
     /// Every end was taken (after a reader fell behind).
     fn settled_all(&self);
     /// The local pool's slots: (all, free); none when the runner is not open.
-    fn slot_counts(&self) -> Boxed<'_, Option<(usize, usize)>>;
+    fn slot_counts(&self) -> Boxed<'_, Option<SlotCounts>>;
     /// The first 3 lines of job ID's log, joined with ` / `.
     fn log_head<'a>(&'a self, id: &'a str) -> Boxed<'a, String>;
     /// Job ID's tree moved while it ran: the files that changed and its facts at submit.
-    fn moved<'a>(&'a self, id: &'a str) -> Boxed<'a, Option<(Vec<String>, vordr::facts::Facts)>>;
+    fn moved<'a>(&'a self, id: &'a str) -> Boxed<'a, Option<MovedTree>>;
     /// Job ID's evidence for TASK, from its end.
     fn evidence_of<'a>(&'a self, id: &'a str, task: &'a str) -> Boxed<'a, Option<Evidence>>;
     /// Why job ID left no evidence.
@@ -433,7 +451,7 @@ pub trait Jobs: Send + Sync {
     /// The jobs SESSION started that wait or run.
     fn running(&self, session: &str) -> Vec<RunningJob>;
     /// The jobs SESSION started that wait or run, each with where it is: `queued`, `on RUNNER` or `here`.
-    fn places(&self, session: &str) -> Vec<(String, String)>;
+    fn places(&self, session: &str) -> Vec<JobPlace>;
     /// What the woken agent reads of job D's end.
     fn wake_text(&self, d: &ExecDone) -> String;
     /// The note of a run whose tree moved: the FILES that changed.

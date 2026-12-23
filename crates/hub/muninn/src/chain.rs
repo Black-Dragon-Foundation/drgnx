@@ -134,6 +134,17 @@ impl Chain {
             .collect()
     }
 
+    /// How long from NOW until the first down embedder's wait is over; none while none is down.
+    pub fn next_probe(&self, now: Instant) -> Option<std::time::Duration> {
+        self.entries
+            .iter()
+            .filter_map(|(_, h)| match h {
+                Health::Down { until, .. } => Some(until.remaining(now)),
+                Health::Answering => None,
+            })
+            .min()
+    }
+
     /// Retry now: every down embedder is asked at the next step.
     pub fn retry_now(&mut self, now: Instant) {
         for (_, h) in &mut self.entries {

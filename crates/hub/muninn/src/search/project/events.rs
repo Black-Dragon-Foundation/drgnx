@@ -28,6 +28,8 @@ pub(super) fn push_event(held: &mut Vec<WatchEvent>, ev: WatchEvent) {
 pub(super) struct Taken {
     /// The main checkout's saved files.
     pub saves: BTreeSet<String>,
+    /// The folders that went away, by tree key: the write names the files that the rows have below them.
+    pub folders: BTreeSet<(String, String)>,
     /// Git moved in the main checkout.
     pub git: bool,
     /// The worktrees' saved files, by tree key.
@@ -44,12 +46,9 @@ impl Taken {
     /// EV, of the queue.
     pub fn add(&mut self, ev: WatchEvent) {
         match ev {
-            WatchEvent::File { tree, rel } if tree == hrafn::MAIN_TREE => {
-                self.saves.insert(rel);
-            }
-            // a save in a worktree wakes nothing here: it is its overlay's
-            WatchEvent::File { tree, rel } => {
-                self.hints.entry(tree).or_default().insert(rel);
+            WatchEvent::File { tree, rel } => self.file(tree, rel),
+            WatchEvent::FolderGone { tree, rel } => {
+                self.folders.insert((tree, rel));
             }
             WatchEvent::Git { tree } if tree == hrafn::MAIN_TREE => self.git = true,
             WatchEvent::Git { tree } => {
@@ -64,6 +63,15 @@ impl Taken {
         }
     }
 
+    /// The file REL of the tree KEY changed. A save in a worktree wakes nothing here: it is its overlay's.
+    pub fn file(&mut self, key: String, rel: String) {
+        if key == hrafn::MAIN_TREE {
+            self.saves.insert(rel);
+        } else {
+            self.hints.entry(key).or_default().insert(rel);
+        }
+    }
+
     /// The tree KEY, lost by the watcher. The main checkout's loss is a loss of events.
     pub fn lose(&mut self, key: String) {
         if key == hrafn::MAIN_TREE {
@@ -75,9 +83,12 @@ impl Taken {
 
     /// Past the queue's cap (steps that fail keep what they took) the files are one overflow, as in the queue.
     pub fn bound(&mut self) {
-        let files = self.saves.len() + self.hints.values().map(BTreeSet::len).sum::<usize>();
+        let files = self.saves.len()
+            + self.folders.len()
+            + self.hints.values().map(BTreeSet::len).sum::<usize>();
         if files > EVENT_CAP {
             self.saves.clear();
+            self.folders.clear();
             self.hints.clear();
             self.overflow = true;
         }

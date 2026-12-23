@@ -83,7 +83,7 @@ las = { clean = true, state = true }
 kanna = { clean = true, state = true, lean = true }
 dromi = { clean = true, state = true }
 bok = { clean = true, state = true }
-muninn = { clean = true, state = true, state_later = ["no-poll"] }
+muninn = { clean = true, state = true }
 skynja = { clean = true, state = true }
 skyggna = { clean = true, state = true }
 leidangr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
@@ -1074,6 +1074,12 @@ backoff_later = [
     "crates/std/saman/src/supervise.rs",
     "crates/ui/tafl/src/wire.rs",
 ]
+
+# The hub's connections to its crates (rule `host-port`, docs/develop/hub.md "Crates of the hub"): the traits that
+# `impls` implements keep the shape of a `Host` or a port; `base` holds the trait `Base`.
+[ports]
+impls = ["crates/hub/ratatoskr/src/front/hosts.rs", "crates/hub/einherjar/src/port.rs"]
+base = "crates/hub/hattr/src/host.rs"
 
 # The control plane (rule `no-blocking-on-plane`, docs/develop/standards/concurrency.md "The control plane"): the files of
 # the threads that answer the runners and the user call none of `apis` but in a closure given to one of `classes`. The

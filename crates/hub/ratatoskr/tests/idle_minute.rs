@@ -65,16 +65,10 @@ const ALLOWED: &[(&str, &str, &str)] = &[
 ];
 
 /// A woken origin that is a tick an event can replace: (origin, the plan file that owns the fix and what replaces it).
-const DEBT: &[(&str, &str)] = &[
-    (
-        "runner:tick",
-        "2026-12-15-runners-repair.md: the step of each running job wakes on the job's event",
-    ),
-    (
-        "server:embed-step",
-        "2026-12-15-timer-rule.md: the embedder's driver keeps a quiet-minute clock and polls the store; it wakes on the store's change (a Hrafn design batch)",
-    ),
-];
+const DEBT: &[(&str, &str)] = &[(
+    "runner:tick",
+    "2026-12-15-runners-repair.md: the step of each running job wakes on the job's event",
+)];
 
 /// A file that changes in the idle minute: (its path from the root, the plan file that owns the fix and why). None now.
 const WRITES: &[(&str, &str)] = &[];

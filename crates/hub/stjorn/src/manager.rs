@@ -225,6 +225,7 @@ async fn slice_of(f: &dyn Host, id: &str, from: u64, n: Option<u64>) -> Result<S
     steps.truncate(n as usize);
     let mids: HashSet<String> = steps.iter().filter_map(|s| s.message_id.clone()).collect();
     let entries = s.entries_for(&mids, SLICE_ENTRIES);
+    let entries = entries.into_iter().map(|e| (e.number, e.entry)).collect();
     let next = if more {
         steps.last().map(|s| s.seq + 1)
     } else {

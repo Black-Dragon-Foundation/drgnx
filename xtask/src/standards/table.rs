@@ -92,6 +92,9 @@ pub struct Table {
     /// The APIs that one function only may call (`one_caller.rs`, rule `one-caller`).
     #[serde(default)]
     pub one_caller: Vec<super::one_caller::OneCaller>,
+    /// The hub's connections to its crates (`ports.rs`, rule `host-port`).
+    #[serde(default)]
+    pub ports: super::ports::Ports,
     /// The concurrency standard's tables.
     #[serde(default)]
     pub concurrency: Concurrency,

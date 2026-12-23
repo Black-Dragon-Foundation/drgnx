@@ -6,6 +6,7 @@
 use super::Front;
 use crate::agents::session;
 use einherjar::port::held;
+use hattr::host::{Base, Boxed};
 use leidangr::runners::queue::{Machine, Moved};
 use runstav::methods::agents::{ById, DoParams, MoveParams, Snapshot, Started, Transcript};
 use runstav::methods::exec::{ExecDone, ExecRow};
@@ -14,19 +15,28 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 use stjorn::host::{
-    AgentSession, Agents, Boxed, EndsGap, History, Host, JobEnds, JobMeta, JobMoved, Jobs,
-    RunningJob, Timeline,
+    AgentSession, Agents, BaseCommit, EndsGap, History, Host, JobEnds, JobMeta, JobMoved, JobPlace,
+    Jobs, MovedTree, Recorded, RunningJob, SlotCounts, Timeline,
 };
 use stofn::caller::Caller;
 use stofn::origin::{HoldSource, Origin};
 use vordr::evidence::Evidence;
 
+impl Base for Front {
+    fn settings(&self) -> &Arc<hattr::Settings> {
+        &self.settings
+    }
+    fn bus(&self) -> &straumr::Bus {
+        self.bus.bus()
+    }
+    fn broadcast(&self, event: &str, data: Value) {
+        Front::broadcast(self, event, data);
+    }
+}
+
 impl Host for Front {
     fn writer(&self) -> &vitni::coord::Writer {
         &self.writer
-    }
-    fn settings(&self) -> &Arc<hattr::Settings> {
-        &self.settings
     }
     fn editors(&self) -> &Arc<kall::editors::Editors> {
         &self.editors
@@ -86,9 +96,6 @@ impl Host for Front {
         &self.core.outside
     }
 
-    fn broadcast(&self, event: &str, data: Value) {
-        Front::broadcast(self, event, data);
-    }
     fn refresh_settings(&self) -> Boxed<'_, ()> {
         Box::pin(Front::refresh_settings(self))
     }
@@ -368,8 +375,13 @@ impl Agents for Front {
             }
         })
     }
-    fn recorded(&self) -> Boxed<'_, Vec<(String, PathBuf)>> {
-        Box::pin(session::recorded(&self.core.agents))
+    fn recorded(&self) -> Boxed<'_, Vec<Recorded>> {
+        Box::pin(async move {
+            let rows = session::recorded(&self.core.agents).await;
+            rows.into_iter()
+                .map(|(sid, worktree)| Recorded { sid, worktree })
+                .collect()
+        })
     }
 }
 
@@ -397,14 +409,17 @@ impl History for Front {
         &self,
         _state: PathBuf,
         trees: Vec<PathBuf>,
-    ) -> Boxed<'static, Vec<(String, String)>> {
+    ) -> Boxed<'static, Vec<BaseCommit>> {
         Box::pin(async move {
             crate::clock::blocking(move |b| {
                 trees
                     .into_iter()
                     .filter_map(|t| {
-                        let base = crate::timeline::snapshot::head_of(b, &t)?;
-                        Some((t.to_string_lossy().into_owned(), base))
+                        let commit = crate::timeline::snapshot::head_of(b, &t)?;
+                        Some(BaseCommit {
+                            tree: t.to_string_lossy().into_owned(),
+                            commit,
+                        })
                     })
                     .collect::<Vec<_>>()
             })
@@ -471,8 +486,11 @@ impl Jobs for crate::agent_core::Core {
     fn settled_all(&self) {
         self.exec.settled_all();
     }
-    fn slot_counts(&self) -> Boxed<'_, Option<(usize, usize)>> {
-        Box::pin(self.exec.slot_counts())
+    fn slot_counts(&self) -> Boxed<'_, Option<SlotCounts>> {
+        Box::pin(async move {
+            let counts = self.exec.slot_counts().await;
+            counts.map(|(total, free)| SlotCounts { total, free })
+        })
     }
     fn log_head<'a>(&'a self, id: &'a str) -> Boxed<'a, String> {
         Box::pin(async move {
@@ -486,8 +504,11 @@ impl Jobs for crate::agent_core::Core {
                 .join(" / ")
         })
     }
-    fn moved<'a>(&'a self, id: &'a str) -> Boxed<'a, Option<(Vec<String>, vordr::facts::Facts)>> {
-        Box::pin(self.exec.moved(id))
+    fn moved<'a>(&'a self, id: &'a str) -> Boxed<'a, Option<MovedTree>> {
+        Box::pin(async move {
+            let moved = self.exec.moved(id).await;
+            moved.map(|(files, facts)| MovedTree { files, facts })
+        })
     }
     fn evidence_of<'a>(&'a self, id: &'a str, task: &'a str) -> Boxed<'a, Option<Evidence>> {
         Box::pin(leidangr::exec::ends::of_job(&self.exec, id, task))
@@ -544,8 +565,12 @@ impl Jobs for crate::agent_core::Core {
             .map(|(id, label, started)| RunningJob { id, label, started })
             .collect()
     }
-    fn places(&self, session: &str) -> Vec<(String, String)> {
-        self.exec.live().places(session)
+    fn places(&self, session: &str) -> Vec<JobPlace> {
+        let places = self.exec.live().places(session);
+        places
+            .into_iter()
+            .map(|(id, at)| JobPlace { id, at })
+            .collect()
     }
     fn wake_text(&self, d: &ExecDone) -> String {
         leidangr::exec::ends::wake_text(d)
@@ -586,9 +611,6 @@ impl JobEnds for RunnerEnds {
 
 /// The edit history's port ([`laekr::host::Host`]).
 impl laekr::host::Host for Front {
-    fn bus(&self) -> &straumr::Bus {
-        self.bus.bus()
-    }
     fn ref_watches(&self) -> &stjorn::refs::RefWatches {
         &self.ref_watches
     }
