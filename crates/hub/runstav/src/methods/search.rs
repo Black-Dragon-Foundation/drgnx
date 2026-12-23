@@ -123,6 +123,19 @@ pub struct ExactHit {
     pub end: u64,
     /// Its first line, without the line end.
     pub text: String,
+    /// As [`SymbolHit::source`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TextSource>,
+}
+
+/// Where a text that is not the disk's comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TextSource {
+    /// The overlay of the session that asks.
+    Overlay,
+    /// Unsaved in the editor.
+    Unsaved,
 }
 
 /// Which view answered: the base, or a linked worktree's rows over it.
@@ -1597,6 +1610,9 @@ pub struct SymbolHit {
     pub container: Option<String>,
     /// `code`, `test` or `docs`.
     pub class: String,
+    /// The text that answered is not the disk's (none: it is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TextSource>,
 }
 
 /// How current a structural answer is: the files tier 1 has still to index, and the view that answered.
@@ -1684,6 +1700,9 @@ pub struct OutlineAnswer {
     /// As [`SymbolAt::notice`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    /// As [`SymbolHit::source`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TextSource>,
 }
 
 /// `search/why`: which layer and rule decide whether a file is indexed.
@@ -1843,6 +1862,9 @@ pub struct Usage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enclosing: Option<String>,
     pub rank: f64,
+    /// As [`SymbolHit::source`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TextSource>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

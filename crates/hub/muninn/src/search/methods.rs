@@ -342,13 +342,19 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
 
 /// EX, the exact group, put into OUT: its hits, its epoch, and whether it is complete (never while OF's view lags: a
 /// seeding worktree's base answered, a check that did not end, a pass that waits).
-fn put_exact(out: &mut w::QueryAnswer, ex: hrafn::exact::ExactAnswer, of: &ViewOf) {
+fn put_exact(
+    out: &mut w::QueryAnswer,
+    ex: hrafn::exact::ExactAnswer,
+    of: &ViewOf,
+    asides: &hrafn::aside::Asides,
+) {
     out.epoch = ex.epoch;
     out.complete = ex.complete && of.fresh.exact();
     out.exact = ex
         .hits
         .into_iter()
         .map(|h| w::ExactHit {
+            source: asides.get(&h.path).map(|a| overlay::wire_source(a.source)),
             path: h.path,
             line: h.line,
             start: h.range.start as u64,
@@ -423,6 +429,7 @@ fn wire_hit(h: hrafn::symbols::SymbolHit) -> w::SymbolHit {
         doc1: h.doc1,
         container: h.container,
         class: h.class,
+        source: None,
     }
 }
 
@@ -1277,15 +1284,18 @@ impl Hub {
                 notices: vec![hrafn::VectorsWhy::NotAsked],
             };
             let mut out = wire_answer(&a, wire_view(&of, &a));
-            put_exact(&mut out, ex, &of);
+            put_exact(&mut out, ex, &of, &asides);
             return Ok(out);
         }
-        let mut out = if !narrow.is_empty() {
+        let mut out = if !narrow.is_empty() || !asides.is_empty() {
             // the top 100 of the fused list, then the files in scope, then the k asked for
             let mut wide = q.clone();
             wide.k = Some(100);
             let mut o = self.ranked(host, &wide, &p, &of).await?;
-            o.hits.retain(|h| narrow.allows(&h.path));
+            // the index holds the old text of a file whose text is not the disk's: none of its hits is an answer
+            o.hits.retain(|h| {
+                asides.get(&h.path).is_none() && (narrow.is_empty() || narrow.allows(&h.path))
+            });
             o.hits.truncate(q.k.unwrap_or(10).clamp(1, 100) as usize);
             o
         } else {
@@ -1296,7 +1306,7 @@ impl Hub {
         } else {
             let mut ex = self.exact_group(host, &p, &of, q, mode, &narrow).await?;
             self.overlay_exact(&asides, q, mode, &narrow, &mut ex)?;
-            put_exact(&mut out, ex, &of);
+            put_exact(&mut out, ex, &of, &asides);
         }
         // vectors and the keyword index lag behind these texts by nature: the line names the files they did not rank
         if mode != w::QueryMode::Text
@@ -1775,7 +1785,11 @@ impl Hub {
             groups.push(w::SymbolsOfName {
                 name,
                 matched: matched(found.matched),
-                symbols: found.hits.into_iter().map(wire_hit).collect(),
+                symbols: found
+                    .hits
+                    .into_iter()
+                    .map(|h| overlay::sourced(wire_hit(h), &live))
+                    .collect(),
             });
         }
         let fresh = self.fresh(&p, &of, &live).await?;
@@ -1814,6 +1828,7 @@ impl Hub {
             .map_err(symbols_error)?;
         let docs = a.docs != Some(false);
         Ok(w::OutlineAnswer {
+            source: overlay::source_of(&live, &o.path),
             path: o.path,
             lang: o.lang,
             entries: o
@@ -2013,11 +2028,16 @@ impl Hub {
             }
             groups.push(w::UsagesOfName {
                 name,
-                defined: u.defined.into_iter().map(wire_hit).collect(),
+                defined: u
+                    .defined
+                    .into_iter()
+                    .map(|h| overlay::sourced(wire_hit(h), &live))
+                    .collect(),
                 usages: u
                     .usages
                     .into_iter()
                     .map(|x| w::Usage {
+                        source: overlay::source_of(&live, &x.path),
                         path: x.path,
                         line: x.line,
                         lines: x.lines,

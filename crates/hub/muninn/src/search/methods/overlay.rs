@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use hrafn::aside::Asides;
+use hrafn::aside::{Asides, Source};
 use hrafn::exact::{Case, ExactAnswer, ExactError, ExactQuery};
 use runstav::methods::search as w;
 use runstav::wire::{Error, ErrorCode};
@@ -48,7 +48,7 @@ pub(super) fn lag_line(asides: &Asides) -> String {
     let names: Vec<&str> = asides.iter().take(10).map(|a| a.path.as_str()).collect();
     let more = n - names.len();
     format!(
-        "; {n} changed file{} not ranked (ranks are of the disk's text): {}{}",
+        "; {n} changed file{} not ranked (the index has their old text; search exact or symbols): {}{}",
         if n == 1 { "" } else { "s" },
         names.join(", "),
         if more > 0 {
@@ -57,6 +57,27 @@ pub(super) fn lag_line(asides: &Asides) -> String {
             String::new()
         }
     )
+}
+
+/// The wire's name of SOURCE.
+pub(super) fn wire_source(source: Source) -> w::TextSource {
+    match source {
+        Source::Overlay => w::TextSource::Overlay,
+        Source::Unsaved => w::TextSource::Unsaved,
+    }
+}
+
+/// Where the text of PATH that LIVE parsed is from, when it is not the disk's.
+pub(super) fn source_of(live: &hrafn::live::Live, path: &str) -> Option<w::TextSource> {
+    live.file(path).and_then(|f| f.source).map(wire_source)
+}
+
+/// HIT with the source of its file.
+pub(super) fn sourced(hit: w::SymbolHit, live: &hrafn::live::Live) -> w::SymbolHit {
+    w::SymbolHit {
+        source: source_of(live, &hit.path),
+        ..hit
+    }
 }
 
 impl Hub {

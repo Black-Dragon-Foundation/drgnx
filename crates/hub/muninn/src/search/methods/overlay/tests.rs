@@ -29,7 +29,7 @@ fn the_lag_line_names_the_files_that_a_ranked_answer_did_not_rank() {
     assert_eq!(lag_line(&Asides::default()), "");
     assert_eq!(
         lag_line(&asides(&["src/a.rs".to_owned()])),
-        "; 1 changed file not ranked (ranks are of the disk's text): src/a.rs"
+        "; 1 changed file not ranked (the index has their old text; search exact or symbols): src/a.rs"
     );
     let many: Vec<String> = (10..22).map(|i| format!("f{i}.rs")).collect();
     let line = lag_line(&asides(&many));

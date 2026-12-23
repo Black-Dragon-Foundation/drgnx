@@ -1253,3 +1253,76 @@ fn a_git_scope_narrows_a_worktree_query() {
     hub.end(b);
 }).unwrap();
 }
+
+/// What a session's searches say of a file that its overlay changed: the exact hit and the definition are the overlay's and
+/// say so, and no ranked hit gives the old text; the lag line names the file.
+#[test]
+fn a_session_search_names_the_overlay_and_never_ranks_a_changed_files_old_text() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root, "proj");
+        eitri::fs::create_dir_all(b, proj.join("src")).unwrap();
+        eitri::replace_file(
+            b,
+            &proj.join("src/brand.rs"),
+            b"pub fn brand_old_marker() -> u32 {\n    1\n}\n",
+        )
+        .unwrap();
+        let (hub, mut c) = ready(b, &root);
+        saman::Executor::new(2)
+            .unwrap()
+            .block_on(base_pass_done(b, &root, &proj));
+        let session = "ext:claude:1-ab";
+        let a = call(
+            &mut c,
+            1,
+            "change/edit",
+            json!({"root": proj, "session": session, "changes": [
+                {"path": "src/brand.rs", "lines": "1-1", "new": "pub fn brand_new_marker() -> u32 {\n"}
+            ]}),
+        );
+        assert_eq!(a["result"]["refused"], false, "{a}");
+        let a = call(
+            &mut c,
+            2,
+            "search/query",
+            json!({"root": proj, "session": session, "text": "brand_old_marker", "mode": "auto"}),
+        );
+        let r = &a["result"];
+        let paths = |v: &Value| -> Vec<String> {
+            v.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|h| h["path"].as_str().map(str::to_owned))
+                .collect()
+        };
+        assert!(!paths(&r["hits"]).iter().any(|p| p == "src/brand.rs"), "{a}");
+        assert!(
+            r["lag_line"].as_str().unwrap_or_default().contains("src/brand.rs"),
+            "{a}"
+        );
+        let a = call(
+            &mut c,
+            3,
+            "search/query",
+            json!({"root": proj, "session": session, "text": "brand_new_marker", "mode": "text"}),
+        );
+        assert_eq!(a["result"]["exact"][0]["source"], "overlay", "{a}");
+        let a = call(
+            &mut c,
+            4,
+            "search/symbols",
+            json!({"root": proj, "session": session, "name": "brand_new_marker"}),
+        );
+        assert_eq!(a["result"]["symbols"][0]["source"], "overlay", "{a}");
+        let a = call(
+            &mut c,
+            5,
+            "search/outline",
+            json!({"root": proj, "session": session, "path": "src/brand.rs"}),
+        );
+        assert_eq!(a["result"]["source"], "overlay", "{a}");
+        hub.end(b);
+    })
+    .unwrap();
+}

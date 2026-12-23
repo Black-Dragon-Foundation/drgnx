@@ -57,8 +57,8 @@ pub async fn serve(
     };
     let seat = Seat { key, root, branch };
     let done = match (tool, op) {
-        ("change", "edit") => edit(&svc, &seat, &args).await,
-        ("change", "patch") => patch(&svc, &seat, &args).await,
+        ("change", "edit") => edit(f, &svc, &seat, &args).await,
+        ("change", "patch") => patch(f, &svc, &seat, &args).await,
         ("tx", "check") => {
             let commands = Commands {
                 format: f.settings().workbench_format_command(),
@@ -123,12 +123,22 @@ pub async fn wire(
     Ok(serve(f, root, Some(p.session), tool, op, args).await)
 }
 
-async fn edit(svc: &Service, seat: &Seat, args: &Value) -> villa::Result<WorkbenchAnswer> {
+async fn edit(
+    f: &dyn Host,
+    svc: &Service,
+    seat: &Seat,
+    args: &Value,
+) -> villa::Result<WorkbenchAnswer> {
     let changes = hefill::apply::changes_from_args(args)?;
-    outcomes(svc, seat, changes).await
+    outcomes(f, svc, seat, changes).await
 }
 
-async fn patch(svc: &Service, seat: &Seat, args: &Value) -> villa::Result<WorkbenchAnswer> {
+async fn patch(
+    f: &dyn Host,
+    svc: &Service,
+    seat: &Seat,
+    args: &Value,
+) -> villa::Result<WorkbenchAnswer> {
     let Some(text) = args.get("patch").and_then(Value::as_str) else {
         return Err(villa::Error::invalid("patch: the text of a patch"));
     };
@@ -147,15 +157,18 @@ async fn patch(svc: &Service, seat: &Seat, args: &Value) -> villa::Result<Workbe
         }
     }
     let changes = hefill::apply::patch_to_changes(&texts, text)?;
-    outcomes(svc, seat, changes).await
+    outcomes(f, svc, seat, changes).await
 }
 
 async fn outcomes(
+    f: &dyn Host,
     svc: &Service,
     seat: &Seat,
     changes: Vec<Change>,
 ) -> villa::Result<WorkbenchAnswer> {
-    let out = svc.overlay_edit(seat, changes).await?;
+    let unsaved = f.editor_unsaved(&seat.root).await?;
+    let mut out = svc.overlay_edit(seat, changes.clone()).await?;
+    hefill::apply::name_unsaved(&changes, &mut out, &unsaved);
     let lines: Vec<String> = out
         .iter()
         .enumerate()

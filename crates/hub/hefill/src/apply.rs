@@ -9,6 +9,7 @@
 //! The request has no field for the old text: the hash of a handle is the proof that the agent saw the lines.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::handle::{Handle, hash_of};
 use crate::ledger::diff;
@@ -48,6 +49,36 @@ pub enum RefuseWhy {
     FileExists,
     /// The lines are past the end of the file.
     PastEnd,
+    /// The handle is of text that the user's editor holds and has not saved.
+    Unsaved,
+}
+
+/// Names the refusal of a handle that is of UNSAVED text: of the outcomes of CHANGES that say the hash differs, those whose
+/// handle is of the editor's lines of the file.
+pub fn name_unsaved(changes: &[Change], out: &mut [Outcome], unsaved: &[(String, Arc<[u8]>)]) {
+    for (ch, o) in changes.iter().zip(out) {
+        let Target::Handle(h) = &ch.at else {
+            continue;
+        };
+        let Outcome::Refused {
+            why: why @ RefuseWhy::HashDiffers,
+            ..
+        } = o
+        else {
+            continue;
+        };
+        let typed = unsaved.iter().find(|(path, _)| *path == h.path);
+        let Some((_, typed)) = typed else {
+            continue;
+        };
+        let lines = split(&String::from_utf8_lossy(typed));
+        let range = (h.start as usize).checked_sub(1).map(|s| s..h.end as usize);
+        if let Some(these) = range.and_then(|r| lines.get(r))
+            && hash_of(&these.concat()) == h.hash
+        {
+            *why = RefuseWhy::Unsaved;
+        }
+    }
 }
 
 /// What became of one change.
@@ -73,6 +104,7 @@ impl RefuseWhy {
             RefuseWhy::PathOutsideWorktree => "path outside the worktree".to_owned(),
             RefuseWhy::NoSuchFile => "no such file".to_owned(),
             RefuseWhy::FileExists => "file exists".to_owned(),
+            RefuseWhy::Unsaved => "the handle is of unsaved editor text: save it first".to_owned(),
             RefuseWhy::PastEnd => "past the end of the file".to_owned(),
         }
     }

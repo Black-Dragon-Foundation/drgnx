@@ -350,6 +350,7 @@ mod tests {
             doc1: None,
             container: None,
             class: "code".into(),
+            source: None,
         }
     }
 
@@ -360,6 +361,7 @@ mod tests {
             lines: lines.to_vec(),
             n: lines.len() as u32,
             enclosing: None,
+            source: None,
             rank: 1.0,
         }
     }

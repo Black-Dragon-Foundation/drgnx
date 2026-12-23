@@ -54,12 +54,15 @@ session and worktree. The files on the disk stay as they are until a commit.
   and `lines` (`"3-3"`), or `after` a line, or `create` for a new file, and gives the `new` text. Op `patch` takes a
   patch with context lines and no line numbers. Each change has its own outcome line (`1. in H:…` or `1. refused (…)`).
   A handle that a `code` answer gave for a file of the overlay is a handle of the overlay's text, so it is accepted by
-  an edit in that overlay.
+  an edit in that overlay. A handle of text that your editor holds and has not saved is refused by that name: save the
+  file first.
 - **`code` reads the overlay.** `read`, `symbols`, `outline`, `usages`, exact `search` and structural `pattern` search
   of the agent answer from the overlay text of a changed file (parsed at read time), and from the disk for every other
   file. Another agent and you do not see the overlay. A structural answer says how many overlay files have no vectors.
-  A ranked search ranks the disk's text: its lag line says `N changed files not ranked (ranks are of the disk's
-  text): …` and names them (at most ten).
+  An exact hit, a definition, a use and an outline of a file whose text is not the disk's say so: `source` is
+  `overlay`, or `unsaved` for text that your editor holds. A ranked search never gives the old text of such a file: its
+  hits are left out, and the lag line says `N changed files not ranked (the index has their old text; search exact or
+  symbols): …` and names them (at most ten).
 - **`tx check`** answers the problems on the changed lines (the parser's errors, the unresolved names, and the
   problems of the format and rules commands below) and a `token`. The token binds a commit to exactly these texts.
 - **`tx commit`** takes the `token`, and an optional `message`. It writes the files only when the token is the one

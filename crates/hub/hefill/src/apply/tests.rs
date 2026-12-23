@@ -290,6 +290,37 @@ fn an_outcome_is_one_line_and_a_refusal_names_the_current_handle() {
     assert_eq!(gone.line(), "refused (range removed by change 1)");
 }
 
+/// A stale handle that is of the editor's unsaved lines is named as that; a handle that is of no text is stale.
+#[test]
+fn a_handle_of_unsaved_text_is_refused_by_that_name() {
+    let f = file(3);
+    let typed = "line 1\nTYPED\nline 3\n";
+    let changes = [
+        Change {
+            at: Target::Handle(h(typed, 2, 2)),
+            new: "x\n".to_owned(),
+        },
+        Change {
+            at: Target::Handle(h("a\nb\nc\n", 3, 3)),
+            new: "y\n".to_owned(),
+        },
+    ];
+    let mut t = texts(&f);
+    let mut out = apply(&mut t, &changes, &no_old);
+    name_unsaved(
+        &changes,
+        &mut out,
+        &[("a.rs".to_owned(), std::sync::Arc::from(typed.as_bytes()))],
+    );
+    let why = |o: &Outcome| match o {
+        Outcome::Refused { why, .. } => Some(why.clone()),
+        Outcome::In { .. } => None,
+    };
+    assert_eq!(why(&out[0]), Some(RefuseWhy::Unsaved), "{out:?}");
+    assert_eq!(why(&out[1]), Some(RefuseWhy::HashDiffers), "{out:?}");
+    assert_eq!(t["a.rs"], f, "neither change went in");
+}
+
 /// The keys that the schema of `change op=edit` names, at every depth.
 fn keys_of(v: &serde_json::Value, out: &mut Vec<String>) {
     match v {
