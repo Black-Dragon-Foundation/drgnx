@@ -115,7 +115,15 @@ pub fn discover(b: &saman::Blocking, role: Role, src: &dyn Source) -> villa::Res
 }
 
 fn load(text: &str, file: &str) -> villa::Result<JobPack> {
-    jobs::load(text, file).map_err(|errs| {
+    // tests and `test-hooks` builds with `DRGNX_TEST_OUTPUT_KEYS` set: the conformance cases of the output keys' frames
+    let read = if cfg!(any(test, feature = "test-hooks", feature = "test-support"))
+        && stig::var_os("DRGNX_TEST_OUTPUT_KEYS").is_some()
+    {
+        jobs::load_with_output_keys
+    } else {
+        jobs::load
+    };
+    read(text, file).map_err(|errs| {
         villa::Error::invalid(
             errs.iter()
                 .map(|e| format!("{}:{}: {}", e.file, e.line, e.msg))

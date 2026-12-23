@@ -106,7 +106,8 @@ check` (docs/develop/ci.md, "The real-path row"). The fleet's hub and runners ar
 share its boot id, by which `runner add` refuses the hub's own machine: the row's hub takes `DRGNX_TEST_HUB_BOOT_ID`
 (read by a test-hooks build only) and stands for another machine. Its second row runs a small project with output keys
 (`keys = "output"`) whole, filtered, whole again, and with a filter that names no test: the filtered runs record nothing,
-and the last one is no pass. It does not cover a stage's
+and the last one is no pass. That row does not run while output keys are off (until after v1): the hub refuses its pack,
+and the `fleet` stage lists it as NOT RUN with this reason. It does not cover a stage's
 `prepare`, cargo's listing of programs or nextest. Its third row closes the link with `runner bench` and `runner remove`
 on an sshd with `MaxSessions 3` (it reads the settings that `fleet.sh` gave sshd from `/fleet/sshd.conf`): each step after
 a close finds the sessions free.
