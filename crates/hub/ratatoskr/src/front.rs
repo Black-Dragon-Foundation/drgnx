@@ -9,7 +9,6 @@
 //! [`Front::line`] is one line of one connection: [`dispatch::prelude`], the refusal noted, the handler, the answer
 //! queued.
 
-use crate::Exit;
 use crate::conn::Outbox;
 use crate::coord::{self, Signals, ToolHub, Writer};
 use crate::dispatch::{self, Call, ErrorAnswerOrDrop, Refusals};
@@ -35,10 +34,16 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use stofn::arm;
+use stofn::exit::Exit;
 
+#[cfg(test)]
+mod gateway_host_tests;
 mod hosts;
+pub(crate) use hosts::DumpedQueue;
 #[cfg(test)]
 mod index_host_tests;
+#[cfg(test)]
+mod streams_host_tests;
 
 /// What `status` and the doctor say of agents: every session starts in the job sandbox (`agents::launch`), and a host
 /// that cannot give one refuses to start the session.
@@ -111,8 +116,8 @@ pub struct Front {
     pub core: crate::agent_core::Core,
     /// The change bus and the connections' subscriptions to it ([`crate::bus`]).
     pub bus: crate::bus::Hub,
-    /// The streams' service, once the hub has started it ([`crate::streams`]).
-    pub streams: crate::streams::Hub,
+    /// The streams' service, once the hub has started it ([`laekr::streams`]).
+    pub streams: laekr::streams::Hub,
     /// What every browser session's web proxy treats as the host itself: the host's addresses and the hub's own
     /// loopback ports ([`crate::browser::nevers`]), kept live once the hub starts its watches.
     pub browser_nevers: crate::browser::nevers::Nevers,
@@ -127,7 +132,7 @@ pub struct Front {
     /// work.db's `meta.instance` and `meta.reset` at the last look (`status.store`).
     store_marks: Mutex<(Option<String>, Option<String>)>,
     /// The hub's one stop request, shared with the control thread (`control::Stop`).
-    stop: Arc<crate::control::Stop>,
+    stop: Arc<vaka::control::Stop>,
     next_conn: AtomicU64,
     /// Every connection served now, on any socket: what [`Front::end_connections`] closes.
     conns: Mutex<HashMap<u64, Arc<Outbox>>>,
@@ -285,7 +290,7 @@ impl Front {
                 ..Default::default()
             },
             bus,
-            streams: crate::streams::Hub::default(),
+            streams: laekr::streams::Hub::default(),
             browser_nevers: crate::browser::nevers::Nevers::default(),
             tools,
             tool_hub,
@@ -295,7 +300,7 @@ impl Front {
             refusals: Mutex::new(Refusals::default()),
             schema: AtomicU32::new(0),
             store_marks: Mutex::new((None, None)),
-            stop: Arc::new(crate::control::Stop::new()),
+            stop: Arc::new(vaka::control::Stop::new()),
             next_conn: AtomicU64::new(1),
             conns: Mutex::new(HashMap::new()),
             stalls: Arc::default(),
@@ -397,7 +402,7 @@ impl Front {
     }
 
     /// The hub's one stop request (what asks for the forced end holds it).
-    pub fn stop_request(&self) -> Arc<crate::control::Stop> {
+    pub fn stop_request(&self) -> Arc<vaka::control::Stop> {
         self.stop.clone()
     }
 
@@ -431,7 +436,7 @@ impl Front {
     }
 
     /// The front's stop request is STOP, the one the control thread watches (the server's start, before any connection).
-    pub fn with_stop(mut self, stop: Arc<crate::control::Stop>) -> Front {
+    pub fn with_stop(mut self, stop: Arc<vaka::control::Stop>) -> Front {
         self.stop = stop;
         self
     }
@@ -1060,12 +1065,7 @@ impl Front {
             Params::GatewayRegister(p) => {
                 let before = self.gate.keys_held();
                 let peer = s.peer_pid;
-                let r = arm!(
-                    self.gate
-                        .register(p, peer, &self.mcp)
-                        .await
-                        .map(|r| json!(r))
-                );
+                let r = arm!(self.gate.register(p, peer, self).await.map(|r| json!(r)));
                 self.keys_changed(&before);
                 r
             }
@@ -1225,26 +1225,26 @@ impl Front {
                 )
             }
             // the git commands of source control (git_actions)
-            Params::GitStage(p) => arm!(crate::git_actions::stage(p).await.map(|b| json!(b))),
-            Params::GitUnstage(p) => arm!(crate::git_actions::unstage(p).await.map(|b| json!(b))),
-            Params::GitDiscard(p) => arm!(crate::git_actions::discard(p).await.map(|b| json!(b))),
-            Params::GitCommit(p) => arm!(crate::git_actions::commit(p).await.map(|r| json!(r))),
+            Params::GitStage(p) => arm!(laekr::git_actions::stage(p).await.map(|b| json!(b))),
+            Params::GitUnstage(p) => arm!(laekr::git_actions::unstage(p).await.map(|b| json!(b))),
+            Params::GitDiscard(p) => arm!(laekr::git_actions::discard(p).await.map(|b| json!(b))),
+            Params::GitCommit(p) => arm!(laekr::git_actions::commit(p).await.map(|r| json!(r))),
             Params::GitUndoCommit(p) => {
-                arm!(crate::git_actions::undo_commit(p).await.map(|b| json!(b)))
+                arm!(laekr::git_actions::undo_commit(p).await.map(|b| json!(b)))
             }
             Params::GitRemote(p) => {
                 arm!(
-                    crate::git_actions::remote(self, &caller, p)
+                    laekr::git_actions::remote(self, &caller, p)
                         .await
                         .map(|r| json!(r))
                 )
             }
-            Params::GitRemoteStop(p) => crate::git_actions::remote_stop(self, p).map(|b| json!(b)),
-            Params::GitBranches(p) => arm!(crate::git_actions::branches(p).await.map(|r| json!(r))),
-            Params::GitCheckout(p) => arm!(crate::git_actions::checkout(p).await.map(|b| json!(b))),
-            Params::GitStash(p) => arm!(crate::git_actions::stash(p).await.map(|b| json!(b))),
+            Params::GitRemoteStop(p) => laekr::git_actions::remote_stop(self, p).map(|b| json!(b)),
+            Params::GitBranches(p) => arm!(laekr::git_actions::branches(p).await.map(|r| json!(r))),
+            Params::GitCheckout(p) => arm!(laekr::git_actions::checkout(p).await.map(|b| json!(b))),
+            Params::GitStash(p) => arm!(laekr::git_actions::stash(p).await.map(|b| json!(b))),
             Params::GitDeleteBranch(p) => {
-                arm!(crate::git_actions::delete_branch(p).await.map(|b| json!(b)))
+                arm!(laekr::git_actions::delete_branch(p).await.map(|b| json!(b)))
             }
             // the agent core's (`agents/*`, `job/*`, `exec/*`, …)
             p @ (Params::AgentsList(_)

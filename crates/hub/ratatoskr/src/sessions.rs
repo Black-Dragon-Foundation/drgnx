@@ -564,19 +564,11 @@ fn now() -> f64 {
     crate::clock::wall_secs()
 }
 
-/// PID's start time while it runs (a zombie has ended), else `None`.
-pub fn owner_start(b: &saman::Blocking, pid: i32) -> Option<u64> {
-    if pid <= 0 || !draugr::alive(pid) || peer::zombie(pid) {
-        return None;
-    }
-    draugr::start_time(b, pid).ok()
-}
-
 /// Whether ROW's owner still runs: its pid, with the start time the row recorded (a reused pid is another process).
 pub fn owner_alive(b: &saman::Blocking, row: &Row) -> bool {
     i32::try_from(row.owner)
         .ok()
-        .and_then(|pid| owner_start(b, pid))
+        .and_then(|pid| peer::owner_start(b, pid))
         .is_some_and(|start| start == row.owner_start)
 }
 
@@ -1071,7 +1063,7 @@ impl Sessions {
             .ok_or_else(|| invalid("owner", "not a process id"))?;
         let mut stages = Stages::new(Some(store.db.clone()));
         let owner_start = saman::blocking::FS
-            .run("owner-start", move |b| owner_start(b, owner))
+            .run("owner-start", move |b| peer::owner_start(b, owner))
             .await
             .map_err(|e| internal(format!("the owner's start time: {e}")))?
             .ok_or_else(|| invalid("owner", format!("process {owner} is not running")))?;
@@ -2386,7 +2378,7 @@ mod tests {
                     .open(params(json!({"agent": "s-1", "owner": me()})))
                     .await
                     .unwrap();
-                let published = crate::control::Published::new("test");
+                let published = vaka::control::Published::new("test");
                 let mut sessions = 0;
                 crate::server::publish_once(&h.front, &published, &mut sessions);
                 assert_eq!(

@@ -3,14 +3,15 @@
 //! **What stays here** after the split (docs/develop/hub.md, "Crates of the hub"): the server and its connections
 //! (`server`, `conn`, `hello`, `dispatch`, `sequencer`, `stall`), the front (`front`, with `front/hosts.rs`: the
 //! `Host` of `stjorn`, `starf` and `einherjar` and their ports) and every method handler that takes it, the command
-//! lines that still need the hub (`doctor`, `idle`'s watch, and in `main` `serve`, `status`, `restart`), the gateway, the sessions' MCP sockets
+//! lines that still need the hub (`doctor`, `idle`'s watch, and in `main` `serve`, `status`, `restart`), the sessions' MCP sockets
 //! (`sessions`) and `mcp-bridge`, the streams the edit history is (`streams`), the work facts that read them
 //! (`work::{edits, changes, target}`), the hubs of search, extensions, debug and notebooks, the
 //! settings the hub serves, and the tests that build a front. Every other module lives in a split crate (`stofn`,
 //! `eykt`, `vitni`, `hattr`, `kall`, `spegill`, `las`, `kanna`, `dromi`, `bok`, `muninn`, `skyggna`, `leidangr`,
 //! `stjorn`, `starf`, `fylgja`, `einherjar`, and `kvedja`: the hub lock, the blocking client, the control socket's
 //! client, `supervise`, `update`, `version`'s numbers and the command files) and is re-exported here under its old path; a
-//! `pub use` below, or the re-export at the top of a module, names where its code is.
+//! `pub use` below, or the re-export at the top of a module, names where its code is. The control plane and the dump of
+//! the hub's state are `vaka`'s, under that name.
 //!
 //! - [`cli`]: the command line (`serve`, `ensure`, `stop`, `status`, `doctor`, `restart`, `version`, `methods`,
 //!   `mcp-bridge`, `store`) and
@@ -53,7 +54,7 @@
 //!   agents' bridges (`mcp/session`, `mcp/session-close`, `mcp/attach`), kept in `runtime.db`.
 //! - [`peer`]: the process behind a connection: its parent and start time, for an outside agent's identity; the
 //!   process listening on a socket, `stop`'s only target.
-//! - [`gateway`]: the gateway in the hub: registrations (hashes only) in `runtime.db`, keys in memory, the provider
+//! - [`gateway`] (`hlid`): the gateway in the hub: registrations (hashes only) in `runtime.db`, keys in memory, the provider
 //!   table, spend from `work.db`, the engine's events.
 //! - [`bridge`]: `mcp-bridge`, an agent's stdio MCP server copied to a session's socket or, for an outside agent, to
 //!   the main socket as `service`; it redials after a hub restart.
@@ -103,7 +104,6 @@ pub use kvedja::client;
 pub use muninn::chain;
 pub mod clock;
 pub mod conn;
-pub mod control;
 pub mod coord;
 pub mod debug;
 pub mod dispatch;
@@ -118,11 +118,10 @@ pub mod exec;
 pub mod extensions;
 pub mod forecast;
 pub mod front;
-pub use stofn::{proc, shell_env};
-pub mod gateway;
-pub mod git_actions;
+pub use hlid::gateway;
 pub use kvedja::graph_cli;
 pub use stjorn::graph;
+pub use stofn::{proc, shell_env};
 pub mod hello;
 pub mod hub_disk;
 pub mod reported_disk;
@@ -172,35 +171,19 @@ pub mod sessions;
 pub mod settings;
 pub use kvedja::settings_cli;
 pub use kvedja::setups_cli;
-pub use stofn::shape;
-pub mod stacks;
 pub use kvedja::stacks_cli;
+pub use stofn::shape;
 pub mod stages;
 pub mod stall;
 pub mod stalls;
-pub use stjorn::store;
-pub mod streams;
 pub use kvedja::supervise;
+pub use stjorn::store;
 pub use stjorn::supervisor;
+#[cfg(test)]
+mod laekr_tests;
 pub mod term;
-pub mod timeline;
-pub mod undo;
 pub use kvedja::update;
+pub use starf::timeline;
 pub mod version;
 pub mod work;
 pub mod workbench;
-
-/// How the process ends (design 3.2): supervisors restart on 75 and never on 1, 2 or 3.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Exit {
-    /// Asked to stop (SIGTERM, SIGINT, `shutdown`, the parent gone).
-    Stopped = 0,
-    /// Cannot start (SQLite too old, a directory that is not private, a socket that does not bind, ...).
-    CannotStart = 1,
-    /// A command line that does not parse.
-    Usage = 2,
-    /// Another hub serves this data dir (a Ratatoskr holding the lock).
-    AnotherHub = 3,
-    /// A restart was asked for (an update, restart-when-idle).
-    Restart = 75,
-}

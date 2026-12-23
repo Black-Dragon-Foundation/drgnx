@@ -171,7 +171,7 @@ effects (the outbox) and keeps the request key. The change goes on the bus after
 A crash between the file fold and the database commit leaves seals that do not match; `verify` fails, no event is lost.
 `streams.retention-days` (90) is the age of a merged or closed stream's log before its compaction.
 
-## Views of a stream (`ratatoskr::streams::views`)
+## Views of a stream (`laekr::streams::views`)
 
 The history's methods read the streams; the old per-file history is not read by them. A **record** is a take, named by the list
 index of its first event, and its cause is the take's cause. The stream a request reads is the trunk of the branch the checkout

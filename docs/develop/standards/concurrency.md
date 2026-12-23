@@ -79,7 +79,7 @@ async task has none:
 - The helpers that take it: every function of `eitri::fs`; `eitri::{open_path, read_regular, remove_beneath,
   exchange}`; `eitri::socket`'s binds and connects (and `stofn::socket::bind_socket`); `saman::join`, `saman::recv` and `saman::recv_timeout`;
   `draugr::run` and `run_with_input`; `stofn::proc::Command::output` and `status`;
-  `ratatoskr::streams::Service::call_sync`; `norn::project::run_blocking`; and norn's `Door::*_blocking`.
+  `laekr::streams::Service::call_sync`; `norn::project::run_blocking`; and norn's `Door::*_blocking`.
 - Each helper has an async form for a task: the same name with `_async` (`eitri::fs::write_async`,
   `draugr::run_async`, `Command::output_async`), or the async method the `_blocking` or `_sync` one wraps
   (`Door::identify`, `Service::call`). The `eitri` forms run on the `FS` class; `draugr` and `stofn` await the child on
@@ -142,7 +142,7 @@ async task has none:
 - The thread calls `inbox.batch(max)`: one blocking take, then only what is already queued. There is no timed wait, so a
   test fills the mailbox first and the batch is the same each run.
 - A job the owner runs gets the OWNER thread's token, never the caller's: the job type takes `&saman::Blocking` first
-  (`ratatoskr::streams`' `Job = Box<dyn FnOnce(&saman::Blocking, &mut Store) + Send>`, so `Service::call(|b, st| …)`;
+  (`laekr::streams`' `Job = Box<dyn FnOnce(&saman::Blocking, &mut Store) + Send>`, so `Service::call(|b, st| …)`;
   the hang record thread's sink `FnMut(&saman::Blocking, Out)`). The same holds for a callback that runs on a blocking
   thread (einherjar's pair-write `Record`: `FnOnce(&saman::Blocking, &Path, &[u8])`).
 - Each message carries the wait hook's guard from its send (`saman::wait`); `Batch::holds` gives them back, and the
@@ -161,7 +161,10 @@ async task has none:
   reports ("dropped without its end") and asks; it never joins. `Tree::blocking` (a closure that asks and joins, for an
   owner that cannot give a `ThreadEnd`) runs on a thread of its own, so a stop that does not return holds no runtime's
   drop (a runtime's drop waits for every task on its blocking pool). `ThreadEnd::detach` lets a test's helper thread go,
-  and `wait_blocking` waits for a thread that ends by itself. The scanner rule `concurrency/join-in-drop` refuses a
+  and `wait_blocking` waits for a thread that ends by itself. `ThreadEnd::stopper()` gives what the forced end of the
+  process needs, with no handle: `ask()`, and `wait_ended(b, bound)`, which waits for the same signal at most `bound`. The
+  signal's lock is held only to set or read the flag, so a stuck thread cannot hold the wait past its bound
+  (`Spec::forced` puts a stopper in the stop tree). The scanner rule `concurrency/join-in-drop` refuses a
   zero-argument `.join()` or a `.blocking_send(..)` in the body of an `impl Drop`: a type with a thread gives an explicit
   `end` and a `Drop` that only reports.
 - **No token made in a drop** (`concurrency/no-token-in-drop`, enforced outside saman). The body of an `impl Drop`

@@ -3,7 +3,7 @@
 //! `sandbox check`, `sandbox-inner …`, `relay …` and `browser-host …` (the sandbox's inner helper, its relay and its
 //! browser host, their arguments taken raw), `mcp-bridge --socket PATH | --outside --kind KIND [--cwd DIR]` (an agent's
 //! coordination tools over stdio), `embed-worker …` (Hrafn's embed worker), and with the `test-hooks` feature
-//! `sandbox run …`.  A line that does not parse exits 2 (`ratatoskr::Exit::Usage`).
+//! `sandbox run …`.  A line that does not parse exits 2 (`stofn::exit::Exit::Usage`).
 
 use std::ffi::OsString;
 use std::path::PathBuf;

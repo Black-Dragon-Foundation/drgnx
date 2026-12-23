@@ -74,7 +74,7 @@ fn an_applied_patch_is_one_history_version() {
         git(&["init", "-q", "-b", "main"]);
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "base"]);
-        let svc = crate::streams::Service::open(
+        let svc = laekr::streams::Service::open(
             b,
             &t.path().join("streams"),
             straumr::Bus::new(straumr::Limits::default()),
@@ -88,7 +88,7 @@ fn an_applied_patch_is_one_history_version() {
         let record = |at: &Path, w: &Writes| {
             let (root, w) = (at.to_path_buf(), w.to_vec());
             svc.call_sync(b, move |b, st| {
-                crate::streams::returned::record_returned(
+                laekr::streams::returned::record_returned(
                     b,
                     st,
                     "main",

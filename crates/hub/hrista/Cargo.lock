@@ -3203,6 +3203,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "hlid"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "bifrost",
+ "draugr",
+ "eykt",
+ "hattr",
+ "hulda",
+ "muninn",
+ "norn",
+ "runstav",
+ "saman",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "spegill",
+ "stjorn",
+ "stofn",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "urdr",
+ "verk",
+ "villa",
+ "vitni",
+]
+
+[[package]]
 name = "hmac"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3933,6 +3962,51 @@ dependencies = [
  "villa",
  "vitni",
  "vordr",
+]
+
+[[package]]
+name = "laekr"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "bru",
+ "draugr",
+ "dromi",
+ "einherjar",
+ "eitri",
+ "eykt",
+ "forseti",
+ "fylgja",
+ "getrandom 0.4.3",
+ "gleipnir",
+ "hattr",
+ "hrafn",
+ "hulda",
+ "las",
+ "leidangr",
+ "muninn",
+ "norn",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "similar",
+ "skra",
+ "skyggna",
+ "spor",
+ "starf",
+ "stig",
+ "stjorn",
+ "stofn",
+ "straumr",
+ "stund",
+ "tokio",
+ "tracing",
+ "urdr",
+ "villa",
+ "vitni",
 ]
 
 [[package]]
@@ -5214,6 +5288,7 @@ dependencies = [
  "heimdall",
  "hermod",
  "hlaup",
+ "hlid",
  "hrafn",
  "hrafn-embed",
  "http",
@@ -5224,6 +5299,7 @@ dependencies = [
  "kall",
  "kanna",
  "kvedja",
+ "laekr",
  "las",
  "leidangr",
  "lexopt",
@@ -5272,6 +5348,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "urdr",
+ "vaka",
  "vegvisir",
  "verk",
  "villa",
@@ -7216,6 +7293,28 @@ dependencies = [
  "js-sys",
  "serde_core",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "vaka"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "draugr",
+ "eitri",
+ "eykt",
+ "libc",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde_json",
+ "stig",
+ "stofn",
+ "stund",
+ "tokio",
+ "tracing",
+ "urdr",
+ "villa",
 ]
 
 [[package]]
