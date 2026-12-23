@@ -126,10 +126,23 @@ pub(crate) struct OnR1 {
     runner_root: String,
 }
 
+/// What `serve` of the runner folder ROOT on r1 said last, for a failure's words: a remote runner's log is only there.
+fn serve_log(b: &saman::Blocking, root: &str) -> String {
+    let said = on_r1(
+        b,
+        &format!("tail -n 60 {root}/log/serve-*.jsonl 2>&1 || true"),
+    );
+    format!("serve's log on r1:\n{said}")
+}
+
 /// Starts the hub on a root of its own and adds `r1` through the CLI.
-pub(crate) fn on_a_runner(b: &saman::Blocking) -> OnR1 {
+fn on_a_runner(b: &saman::Blocking) -> OnR1 {
+    on_a_runner_in(b, Root::new(b))
+}
+
+/// [`on_a_runner`] on ROOT.
+pub(crate) fn on_a_runner_in(b: &saman::Blocking, mut root: Root) -> OnR1 {
     let share = crate::fleet_root::share(b);
-    let mut root = Root::new(b);
     // the fleet's hub and r1 are containers on one kernel (one boot id): the hub stands for another machine, or it
     // refuses r1 as its own
     root.extra
@@ -200,9 +213,10 @@ pub(crate) fn on_a_runner(b: &saman::Blocking) -> OnR1 {
     assert_eq!(
         rc,
         0,
-        "runner add: {text}\n{}\n{}",
+        "runner add: {text}\n{}\n{}\n{}",
         hub.stderr_text(b),
-        hub_log(b, &root)
+        hub_log(b, &root),
+        serve_log(b, &runner_root)
     );
     OnR1 {
         root,

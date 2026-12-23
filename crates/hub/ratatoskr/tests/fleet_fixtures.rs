@@ -12,8 +12,14 @@
 //! Not covered here: the reused-output-folder check (rust `target`, node `node_modules`, ...), which is the fake fleet's
 //! `fleet_sync::pool_rows` over a real folder.
 
-use crate::fleet_real_path::{OnR1, cli, git, hub_log, on_a_runner, on_r1};
+use crate::fleet_real_path::{OnR1, cli, git, hub_log, on_a_runner_in, on_r1};
+use crate::support::Root;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// A row builds and tests a real project twice, so it holds its hub longer than another test: just less than the stage's
+/// time for one row (`ROW_LIMIT` of `test/runners/fleet-stage.sh`, 300 s), so a hung row still shows its evidence.
+const HUNG_AFTER: Duration = Duration::from_secs(280);
 
 /// Fixture NAME in the tree: where the build left the tree, else under the current folder. A binary built in a
 /// container (at `/work`) runs where that path isn't; the fleet's harness and the checks start in the tree's root.
@@ -63,7 +69,9 @@ struct Project {
 /// The hub with `r1`, and a clone of fixture NAME registered with it as `fixture-NAME`, whose toolchain is the image that
 /// the stage loaded into `r1`.
 fn project(b: &saman::Blocking, name: &str) -> Project {
-    let on = on_a_runner(b);
+    let mut root = Root::new(b);
+    root.hung_after = HUNG_AFTER;
+    let on = on_a_runner_in(b, root);
     let stable = raun::fixture::stable(b, name, &fixture(b, name))
         .unwrap_or_else(|e| panic!("{name}: its stable repository: {e}"));
     let wt = on.root.dir.path().join(format!("fixture-{name}"));
