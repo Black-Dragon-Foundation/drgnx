@@ -136,10 +136,33 @@ impl Inner {
         taken
     }
 
+    /// TAKEN with each folder that went away as a change of the files that the rows have below it (past the queue's cap, one
+    /// overflow). A folder of that name that is there again changes nothing: each file is read as it is now.
+    async fn unfolded(&self, taken: &events::Taken) -> Result<events::Taken, ProjectError> {
+        let mut out = taken.clone();
+        if out.folders.is_empty() {
+            return Ok(out);
+        }
+        let trees = self.store.trees().await?;
+        for (key, dir) in std::mem::take(&mut out.folders) {
+            let tree = trees.iter().find(|r| r.key == key).map(|r| r.id);
+            // a worktree that is not registered has no rows
+            if tree.is_none() && key != hrafn::MAIN_TREE {
+                continue;
+            }
+            for path in hrafn::save::below(&self.store, tree, &dir).await? {
+                out.file(key.clone(), path);
+            }
+        }
+        out.bound();
+        Ok(out)
+    }
+
     /// TAKEN into the store.
     async fn write_events(self: &Arc<Self>, taken: &events::Taken) -> Result<(), ProjectError> {
         #[cfg(feature = "test-hooks")]
         self.events_hook().await?;
+        let taken = &self.unfolded(taken).await?;
         let now = now_ms();
         if !taken.saves.is_empty() {
             // each save is one small commit with its row, grams and snapshot; what the fast path cannot vouch for is

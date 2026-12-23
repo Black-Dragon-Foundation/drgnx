@@ -161,6 +161,10 @@ a file over 256 KiB or with over 16 Ki grams, a file the rules list unparsed, a 
 and a burst's overflow (256 saves). A change of `.gitattributes`, `.gitignore`, `.drgnx/search.toml` or git's own config
 makes a pass over everything due.
 
+**A folder that goes away.** The kernel tells of a folder that moved by one event and names none of its files. The
+watcher sends `FolderGone`, and the step that writes the events makes of it a change of each file that the rows have below
+that folder, in the main checkout and in a worktree; each is read as it is now, so its row goes.
+
 **Taken means written.** The step that takes the watcher's events out of the project's queue and writes them to the
 store (`Inner::take_events`) is one job of its own ordered owner: one step at a time, each to its end, also when its
 caller stops waiting (a query's gate at its limit). A query that comes meanwhile waits for the step within the gate's
