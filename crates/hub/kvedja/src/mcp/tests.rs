@@ -636,6 +636,53 @@ fn an_outline_entry_a_usage_and_a_ranked_hit_end_with_their_handles() {
     assert_eq!(render_at(&answer, &Hashes::new()), render(&answer));
 }
 
+/// A line of an answer whose text is not the disk's says which text it is: the agent's own overlay, or text that the
+/// user's editor holds and has not saved.
+#[test]
+fn an_answer_marks_the_lines_of_a_text_that_is_not_the_disk() {
+    let none = Hashes::new();
+    let query: w::QueryAnswer = serde_json::from_value(json!({
+        "hits": [],
+        "exact": [
+            {"path": "a.rs", "line": 1, "start": 0, "end": 4, "text": "one", "source": "overlay"},
+            {"path": "b.rs", "line": 2, "start": 0, "end": 4, "text": "two", "source": "unsaved"},
+            {"path": "c.rs", "line": 3, "start": 0, "end": 4, "text": "three"}
+        ],
+        "lag": {"chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0, "built_from": "x"},
+        "lag_line": "vectors: none", "view": view(), "epoch": 1, "complete": true
+    }))
+    .unwrap();
+    let t = render_at(&query, &none);
+    assert!(
+        t.starts_with("a.rs:1: one  [overlay]\nb.rs:2: two  [not saved]\nc.rs:3: three\n"),
+        "{t}"
+    );
+    let symbols: w::SymbolsAnswer = serde_json::from_value(json!({
+        "matched": "exact",
+        "symbols": [{"path": "a.rs", "name": "f", "kind": "function", "line_start": 1, "line_end": 2, "sig": "fn f()",
+                     "class": "code", "source": "overlay"}],
+        "fresh": {"files_pending": 0, "view": view()}
+    }))
+    .unwrap();
+    let t = render_symbols_at(&symbols, &none);
+    assert!(t.contains("a.rs:1-2  function  f  [overlay]\n"), "{t}");
+    let outline: w::OutlineAnswer = serde_json::from_value(json!({
+        "path": "b.rs", "lang": "rust", "entries": [], "source": "unsaved",
+        "fresh": {"files_pending": 0, "view": view()}
+    }))
+    .unwrap();
+    let t = render_outline_at(&outline, &none);
+    assert!(t.starts_with("b.rs (rust)  [not saved]\n"), "{t}");
+    let usages: w::UsagesAnswer = serde_json::from_value(json!({
+        "defined": [],
+        "usages": [{"path": "a.rs", "line": 2, "lines": [2], "n": 1, "rank": 1.0, "source": "overlay"}],
+        "fresh": {"files_pending": 0, "view": view()}
+    }))
+    .unwrap();
+    let t = render_usages_at("f", &usages, &none);
+    assert!(t.contains("[lines 2]  [overlay]\n"), "{t}");
+}
+
 /// B1. `index_status` and `why` take `worktree` as every question tool does (its shape is checked here; whether the
 /// project has that worktree is `view_root`'s question, asked of git).
 #[test]

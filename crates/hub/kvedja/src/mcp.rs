@@ -511,6 +511,15 @@ fn handle_tail(hashes: &Hashes, path: &str, symbol: Option<&str>, start: u32, en
         })
 }
 
+/// What a line of an answer says when its text is not the disk's.
+fn source_mark(source: Option<w::TextSource>) -> &'static str {
+    match source {
+        Some(w::TextSource::Overlay) => "  [overlay]",
+        Some(w::TextSource::Unsaved) => "  [not saved]",
+        None => "",
+    }
+}
+
 /// The last line of an answer that has a NOTICE for the user (a bypass of the deny-list); nothing without one.
 pub fn notice_line(notice: Option<&str>) -> String {
     notice.map_or_else(String::new, |n| format!("notice for the user: {n}\n"))
@@ -523,7 +532,13 @@ pub fn render_at(a: &w::QueryAnswer, hashes: &Hashes) -> String {
         out.push_str("no results\n");
     }
     for e in a.exact.iter().take(EXACT_SHOWN) {
-        out.push_str(&format!("{}:{}: {}\n", e.path, e.line, e.text));
+        out.push_str(&format!(
+            "{}:{}: {}{}\n",
+            e.path,
+            e.line,
+            e.text,
+            source_mark(e.source)
+        ));
     }
     if a.exact.len() > EXACT_SHOWN {
         out.push_str(&format!(
@@ -743,7 +758,7 @@ pub fn render_symbols_at(a: &w::SymbolsAnswer, hashes: &Hashes) -> String {
 fn symbol_lines(out: &mut String, symbols: &[w::SymbolHit], hashes: &Hashes) {
     for s in symbols {
         out.push_str(&format!(
-            "{}:{}-{}  {}  {}{}{}{}\n",
+            "{}:{}-{}  {}  {}{}{}{}{}\n",
             s.path,
             s.line_start,
             s.line_end,
@@ -755,6 +770,7 @@ fn symbol_lines(out: &mut String, symbols: &[w::SymbolHit], hashes: &Hashes) {
             s.doc1
                 .as_ref()
                 .map_or(String::new(), |d| format!("  — {d}")),
+            source_mark(s.source),
             handle_tail(hashes, &s.path, Some(&s.name), s.line_start, s.line_end)
         ));
         if !s.sig.is_empty() {
@@ -770,7 +786,7 @@ pub fn render_outline(a: &w::OutlineAnswer) -> String {
 
 /// [`render_outline`] with each definition's line ending in its handle.
 pub fn render_outline_at(a: &w::OutlineAnswer, hashes: &Hashes) -> String {
-    let mut out = format!("{} ({})\n", a.path, a.lang);
+    let mut out = format!("{} ({}){}\n", a.path, a.lang, source_mark(a.source));
     if a.entries.is_empty() {
         out.push_str("no definitions\n");
     }
@@ -1129,12 +1145,13 @@ fn usage_lines(
     for u in usages {
         let lines: Vec<String> = u.lines.iter().map(u32::to_string).collect();
         out.push_str(&format!(
-            "{}:{}  in {}  ×{}  [lines {}]{}\n",
+            "{}:{}  in {}  ×{}  [lines {}]{}{}\n",
             u.path,
             u.line,
             u.enclosing.as_deref().unwrap_or("(top level)"),
             u.n,
             lines.join(", "),
+            source_mark(u.source),
             handle_tail(hashes, &u.path, None, u.line, u.line)
         ));
     }
