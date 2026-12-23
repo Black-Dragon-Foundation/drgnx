@@ -1573,7 +1573,8 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
                 added = r.added.len(),
                 removed = r.removed.len(),
                 excised = r.excised,
-                "the personal-notes opt-ins changed and were applied"
+                "the personal-notes files changed: {}",
+                r.notice.as_deref().unwrap_or_default()
             );
             // said to every editor, whoever changed the files (any process of the user's can: M9b2-11)
             if let Some(text) = r.notice {

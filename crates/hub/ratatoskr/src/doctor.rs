@@ -606,6 +606,7 @@ fn store_files(b2: &saman::Blocking, env: &Env, v: &mut Value, now: u64) {
             "warnings": deny.warnings(),
         });
         warnings.extend(deny.warnings().iter().cloned());
+        warnings.extend(deny.waits());
     }
     v["store"]["warnings"] = json!(warnings);
 }
@@ -1535,6 +1536,7 @@ mod tests {
                 w.contains("writable") || w.contains("personal-notes-allow"),
                 "{w}"
             );
+            assert!(w.contains("nothing is removed from the work graph"), "{w}");
             assert!(s.get("copies").is_none());
             assert_eq!(s["deny_list"]["opted_in"], 0);
             assert!(s["backup_age_s"].as_u64().unwrap() > BACKUP_STALE);

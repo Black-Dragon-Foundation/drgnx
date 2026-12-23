@@ -258,6 +258,51 @@ fn backups_held_after_a_no_are_offered_again() {
     .unwrap();
 }
 
+/// `graph/privacy {reload}` with a deny file that has a mistake, or that went away: nothing is deleted, and the answer names
+/// the problem. The file that is right again, with an entry for the record, deletes it.
+#[test]
+fn a_reload_of_a_broken_deny_file_deletes_nothing() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let race = Race::new(b).await;
+            let r = race.reading(b).to_string_lossy().into_owned();
+            let p: api::PutParsedParams = serde_json::from_value(json!({"sources": [
+                {"source": {"kind": "spec", "path": r}, "mtime": 1.0,
+                 "entities": [{"id": format!("spec:{r}"), "kind": "spec", "title": CANARY,
+                               "data": {"path": r, "line": 1}}]}
+            ]}))
+            .unwrap();
+            put_parsed(&race.w, &race.coord, p).await.unwrap();
+            let dirs = StoreDirs {
+                home: race.home.clone(),
+                config: race.config.clone(),
+                hub: race.dir.path().join("hub"),
+            };
+            let reload = || async {
+                let p = serde_json::from_value(json!({"reload": true})).unwrap();
+                privacy(&race.w, &race.coord, Some(&dirs), p).await.unwrap()
+            };
+            let file = race.config.join(norn::deny::DENY_FILE);
+            eitri::fs::write_async(&file, "{not json").await.unwrap();
+            let a = reload().await;
+            assert_eq!(a["excised"], 0, "{a}");
+            assert!(
+                a["ignored"][0].as_str().unwrap().contains("not JSON"),
+                "{a}"
+            );
+            assert_eq!(race.canaries().await, 1);
+            let entry = json!({"version": 1, "entries": [{"kind": "file", "path": r}]});
+            eitri::fs::write_async(&file, entry.to_string())
+                .await
+                .unwrap();
+            let a = reload().await;
+            assert_eq!(a["excised"], 1, "{a}");
+            assert_eq!(race.canaries().await, 0);
+        })
+    })
+    .unwrap();
+}
+
 /// F12: the copies a revoke found are the store's (`held_copy`), not the process's: a restart offers them again.
 #[test]
 fn held_copies_survive_a_restart() {

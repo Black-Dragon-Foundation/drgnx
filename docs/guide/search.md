@@ -156,6 +156,10 @@ names the file and the problem (a bad entry by its place in the list, never by i
 nothing leaves an index in that time. No text gets a new vector either, also no task, note or memory. Repair the file: the
 search works again by itself, with no restart.
 
+A problem of the file also deletes nothing. When you add an entry, the hub deletes the tasks and notes that it read from
+that file, and they do not come back. It waits with this until the file is right. A notice names the
+problem and says that nothing is removed until then.
+
 If there was never a file, there is no problem: you keep nothing out. **A file that goes away while the hub runs** is a
 problem when it had entries, because an editor may be writing it again. The error says how many entries it had. If you
 deleted the file on purpose, write an empty list, `{"version": 1, "entries": []}`, or start the hub again. A hub that
