@@ -65,6 +65,15 @@ fn sh_lossy(b: &saman::Blocking, script: &str) -> String {
     }
 }
 
+/// Ends what an earlier or a failed row left in the runner's account, which is the rows' own: its `serve`, its boxes
+/// and its jobs' programs outlive a link and a hub by design. The brackets keep the patterns off this command's shell.
+fn clean_runner(b: &saman::Blocking) {
+    sh_lossy(
+        b,
+        "pkill -9 -f '[s]leipnir|[s]andbox-exec|q\\(a\\) x|[s]leep 6571'; true",
+    );
+}
+
 /// What a failing wait prints: the queue's rows and runner, what the links and the queue said, the hub's logs of the
 /// jobs, and on the runner its attempt folders (their logs, results and job files), its other logs and its processes.
 struct Report {
@@ -116,6 +125,10 @@ impl Report {
             ));
         }
         annall::err_line("==== end of the report");
+        // a failed row ends its job and its runner: the next one meets a clean Mac
+        if self.root.is_some() {
+            clean_runner(b);
+        }
     }
 }
 
@@ -411,6 +424,7 @@ fn log(b: &saman::Blocking, dir: &Path, id: &str) -> String {
 
 /// The account's home, and a root of the row's own under it.
 fn root(b: &saman::Blocking, name: &str) -> String {
+    clean_runner(b);
     let home = sh(b, "printf %s \"$HOME\"");
     let root = format!("{home}/.drgnx-mr-{name}.noindex");
     sh(b, &format!("rm -rf '{root}'"));
@@ -480,6 +494,8 @@ impl OnMac {
         // read, and a link is never followed to a lock.
         let data = root.dir.path().join("d");
         eitri::fs::symlink(b, data.join("no-lock"), data.join("update.lock")).unwrap();
+        // a row that the harness ended as hung ran no cleanup of its own
+        clean_runner(b);
         let mac = OnMac { root, hub };
         let top = mac.root.dir.path().to_path_buf();
         let runner = host();
@@ -721,17 +737,25 @@ mod rows {
                 let dir = real_tempdir(b);
                 let root = root(b, "oom");
                 let mut hub = Hub::new(b, dir.path(), &lane_bundle()).await;
+                // a job's cap is the machine's ceiling less the runaway margin (256 MiB), never the job's own maximum: the
+                // Mac's own key sets a ceiling of 1,024 MiB, so the watchdog kills past 768 less its headroom, 576 MiB
+                hub.q.read_sizing(Arc::new(
+                    || json!({"machine": {"mac": {"max-job-mib": 1024}}}),
+                ));
                 hub.add("mac", &root).await;
                 let (work, blobs) = project(b, dir.path());
+                // 350 MiB each, under the limit alone and over it together: the watchdog must count the one that left
+                // the job's session. The count is a variable, or perl makes the text twice as it compiles
                 let hog = |pre: &str| {
                     format!(
-                        "/usr/bin/perl -MPOSIX -e '{pre}$x = q(a) x (400*1024*1024); sleep 300'"
+                        "/usr/bin/perl -MPOSIX -e '{pre}$n = 350; $x = q(a) x ($n*1024*1024); sleep 300'"
                     )
                 };
                 let script = format!("( {} & ) ; {}", hog("POSIX::setsid(); "), hog(""));
                 hub.submit(job("xhog", &script, freeze(b, &work, &blobs), 512));
                 let r = hub.result("xhog").await;
                 assert_eq!(r["verdict"], "Oom", "{r} {}", log(b, dir.path(), "xhog"));
+                assert_eq!(r["grant"]["mem_cap_mib"], 768, "{r}");
                 assert_eq!(sh(b, "pgrep -fl 'q\\(a\\) x' || true"), "");
                 hub.reg.remove("mac").await.expect("removed");
             })
