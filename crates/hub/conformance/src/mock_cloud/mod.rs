@@ -2,8 +2,8 @@
 //! the knobs that inject every failure the cloud code drills.
 //!
 //! `cloud --listen ADDR --podman-remote SOCK|none --prefix P --run R [--hub ID] [--image IMG] [--network NET]
-//! [--podman PATH] [--metadata-url URL] [--run-opt OPT]... [--log FILE] [--parent PID]` prints `MOCK-CLOUD-PORT N`
-//! and serves:
+//! [--rootfs DIR] [--ip ADDR] [--podman PATH] [--metadata-url URL] [--run-opt OPT]... [--log FILE] [--parent PID]`
+//! prints `MOCK-CLOUD-PORT N` and serves:
 //!
 //! - EC2 `POST /` (form body, `Action=`), STS `GetCallerIdentity` and the Pricing `GetProducts` on the same path;
 //! - GCE `/compute/v1/projects/…`, Resource Manager `/v1/projects/P:testIamPermissions`, Billing `/v1/services/…/skus`;
@@ -19,7 +19,9 @@
 //! console that container's `/run/fleet-console` and its `dnsName` the container's name; with `--metadata-url URL` (the mock as the
 //! containers reach it) each gets `DRGNX_FAKE_CLOUD_METADATA=URL/__metadata/<id>`, where the fake runner's stand-in for
 //! cloud-init reads its user-data, and each `--run-opt` added to its `podman run` (one argument each, `--volume=…` with
-//! a source on the podman host), so it has what the fleet's runners have. `none` keeps instances in memory only, with a console made up as cloud-init's. It
+//! a source on the podman host), so it has what the fleet's runners have. The machines have the numbers 101, 102, …, and
+//! `{n}` in a `--run-opt` is the machine's. `--ip ADDR` (`10.91.0.{n}`) gives each its address, which is its `ipAddress`,
+//! for a network with no name server; `--rootfs DIR` makes it an overlay over DIR, not of an image. `none` keeps instances in memory only, with a console made up as cloud-init's. It
 //! never touches a container whose name lacks that prefix.
 
 mod ec2;
@@ -861,6 +863,8 @@ pub fn run(b: &saman::Blocking, args: &[String]) {
         sock: (sock != "none").then_some(sock),
         bin: one("--podman").unwrap_or_else(|| "podman".into()),
         image: one("--image").unwrap_or_else(|| "localhost/drgnx-fake-runner".into()),
+        rootfs: one("--rootfs"),
+        ip: one("--ip"),
         network: one("--network").unwrap_or_else(|| format!("fleet-{run_id}")),
         prefix: prefix.clone(),
         run: run_id.clone(),
