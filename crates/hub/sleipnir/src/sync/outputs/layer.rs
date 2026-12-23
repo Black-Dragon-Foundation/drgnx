@@ -902,7 +902,7 @@ impl Pool {
             match self.merge_folder(b, &id, &|| false) {
                 Some((Finish::Merged, _)) => done.merged.push((id, lap.secs())),
                 Some((Finish::Dropped, _)) => done.dropped.push(id),
-                Some((Finish::Failed | Finish::Yielded, _)) | None => {}
+                Some((Finish::Failed | Finish::Yielded | Finish::Owed(_), _)) | None => {}
             }
         }
         done
@@ -1339,6 +1339,10 @@ pub enum Finish {
     /// The merge stopped between two entries when asked (a yield): the folder stays `Changing(Merge)`, and the next
     /// merge of it goes on where this one stopped.
     Yielded,
+    /// A step could not be made for an error that is the machine's and not the folder's: its record or a lock could not be
+    /// written or taken, or the disk is full or read-only. The folder is as its record says (a half merged one stays
+    /// `Changing(Merge)`), and the same call later goes on from there. The words say what could not be done.
+    Owed(String),
 }
 
 /// Whether the job replaced or removed the folder D in its layer UPPER: a whiteout, a file in its place, or a directory

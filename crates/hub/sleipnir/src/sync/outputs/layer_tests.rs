@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 /// A pool whose build folder (stage `compile`, share `objects`) and lint folder are released at tree X, then set to start
 /// every new folder as a layer over an idle one.
-fn layered(b: &saman::Blocking, root: &Path) -> (Pool, u32) {
+pub(super) fn layered(b: &saman::Blocking, root: &Path) -> (Pool, u32) {
     let mut p = pool(b, root, 6);
     p.plain_seed = true;
     let k = key(Role::Author, None);
@@ -43,7 +43,7 @@ fn at(b: &saman::Blocking, p: &mut Pool, files: &[(&str, &str)]) -> (Lease, Vec<
     (l, tree)
 }
 
-fn put(b: &saman::Blocking, dir: &Path, rel: &str, body: &str) {
+pub(super) fn put(b: &saman::Blocking, dir: &Path, rel: &str, body: &str) {
     let p = dir.join(rel);
     eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
     eitri::replace_file(b, &p, AsRef::<[u8]>::as_ref(&body)).unwrap();
@@ -53,7 +53,7 @@ fn text(b: &saman::Blocking, p: &Path) -> String {
     eitri::read_string(b, p, eitri::SMALL_FILE).unwrap()
 }
 
-fn folder_of(p: &Pool, l: &Lease) -> std::path::PathBuf {
+pub(super) fn folder_of(p: &Pool, l: &Lease) -> std::path::PathBuf {
     p.root
         .join("pool")
         .join(l.id.trim_start_matches(super::ID_PREFIX))
@@ -159,7 +159,7 @@ fn a_release_closes_the_layer_and_the_settle_after_the_result_merges_it() {
     .unwrap();
 }
 
-fn phase_of(b: &saman::Blocking, root: &Path, id: &str) -> forseti::disk::folder::Phase {
+pub(super) fn phase_of(b: &saman::Blocking, root: &Path, id: &str) -> forseti::disk::folder::Phase {
     Register::open(b, root)
         .unwrap()
         .folder(id)
@@ -214,7 +214,7 @@ fn a_merged_layer_owes_the_walk_and_a_dropped_one_does_not() {
 }
 
 /// A borrow of STAGE (share `objects`) at the tree of FILES.
-fn at_stage(
+pub(super) fn at_stage(
     b: &saman::Blocking,
     p: &mut Pool,
     files: &[(&str, &str)],

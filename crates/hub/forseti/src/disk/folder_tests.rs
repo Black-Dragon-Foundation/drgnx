@@ -439,7 +439,7 @@ fn a_merge_starts_only_for_the_newest_good_closed_layer_when_none_is_open() {
             rates: None,
         },
     );
-    assert_eq!(end.phase, Phase::Free);
+    assert_eq!(end.phase, Phase::Settling, "the end owes the walk");
     assert!(end.layers.is_empty());
     assert_eq!(
         end.content,
@@ -635,7 +635,8 @@ fn a_merge_moves_its_chain_from_the_bottom_and_resumes() {
             rates: Some(rates.clone()),
         },
     );
-    assert_eq!(end.phase, Phase::Free);
+    // one record for both: a crash or an error between two records would lend a folder with read-only files
+    assert_eq!(end.phase, Phase::Settling, "the end owes the walk");
     assert_eq!(end.merge, None);
     assert_eq!(end.rates, Some(rates));
 }

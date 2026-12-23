@@ -321,7 +321,7 @@ impl<W: std::io::Write + 'static> Serve<W> {
                 });
                 true
             }
-            None => false,
+            Some((Finish::Owed(_), _)) | None => false,
         };
         if freed {
             annall::eline!(

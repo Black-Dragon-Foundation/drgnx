@@ -649,3 +649,180 @@ fn a_walk_that_met_a_file_error_is_tried_again_at_one_deadline() {
     })
     .unwrap();
 }
+
+/// A good layer of a job of BUILD closed over folder ID: its merge is owed. BEGUN: the merge has begun on record.
+fn layer_closed(b: &saman::Blocking, root: &Path, id: &str, build: &forseti::JobSpec, begun: bool) {
+    let upper = root
+        .join("pool")
+        .join(id.strip_prefix("output:").unwrap())
+        .join("layers/l1/upper");
+    eitri::fs::create_dir_all(b, &upper).unwrap();
+    eitri::fs::write(b, upper.join("new"), b"2").unwrap();
+    let owner = Owner {
+        stage: build.name.clone(),
+        share: "compiled".into(),
+        worktree: "w".into(),
+    };
+    let mut reg = Register::open(b, root).unwrap();
+    let source = reg
+        .folder(id)
+        .and_then(|f| f.content.source().map(str::to_string));
+    let begin = begun.then(|| Ev::MergeBegin { id: "l1".into() });
+    for e in [
+        Ev::LayerOpen {
+            id: "l1".into(),
+            owner,
+            over: None,
+        },
+        Ev::LayerClose {
+            id: "l1".into(),
+            source,
+            good: true,
+            entries: 1,
+        },
+    ]
+    .into_iter()
+    .chain(begin)
+    {
+        reg.folder_event(b, id, None, |_| e).unwrap();
+    }
+}
+
+/// The deferred calls that wait run, oldest first, with the calls that their ends make: their labels. It stops at 40.
+fn run_calls(b: &saman::Blocking, s: &mut Serve<Out>) -> Vec<&'static str> {
+    let mut ran = vec![];
+    while ran.len() < 40
+        && let Some((id, label, _)) = s.calls.pending().into_iter().next()
+    {
+        let (_, work) = s.calls.take_deferred(id, true).unwrap();
+        let done = work(b);
+        assert!(s.call_done(b, id, Ok(done)) == Next::Go);
+        ran.push(label);
+    }
+    ran
+}
+
+fn merges(ran: &[&str]) -> usize {
+    ran.iter().filter(|l| **l == "merge").count()
+}
+
+/// [D] (the look design, D) A merge whose begin or end cannot be recorded was tried again at once, for as long as the error
+/// lasted. It waits for the runner's one deadline, whatever happens in between; the hub hears the error, and a job that needs
+/// the folder waits for it. The try after the deadline ends the merge, and the folder is said free.
+#[test]
+fn a_merge_that_cannot_be_recorded_is_tried_again_at_one_deadline() {
+    saman::entry(|b| {
+        for begun in [false, true] {
+            let clock = stund::Manual::default();
+            clock.advance(Duration::from_secs(3600));
+            let _clock = clock.on_this_thread();
+            let d = tempfile::tempdir().unwrap();
+            let (mut s, out, _calls, _) = serve(b, d.path());
+            let root = d.path().join("root");
+            let (build, suite) = stages(forseti::OutputsMode::Keep);
+            let id = built(b, &root, d.path(), &build);
+            hello(b, &mut s);
+            layer_closed(b, &root, &id, &build, begun);
+            // a folder in the place of the register's lock file: nothing can be recorded
+            let lock = root.join("register.lock");
+            eitri::fs::remove_file(b, &lock).unwrap();
+            eitri::fs::create_dir(b, &lock).unwrap();
+            out.take();
+            s.calls.defer();
+            assert!(s.settle_folders(b) == Next::Go);
+            let ran = run_calls(b, &mut s);
+            assert_eq!(merges(&ran), 1, "begun {begun}: one try: {ran:?}");
+            let first = s.look_again;
+            assert!(
+                first.is_some(),
+                "begun {begun}: nothing starts the next try"
+            );
+            assert!(s.next_wait() <= Duration::from_secs(60));
+            let said = out.take().into_iter().rev().find_map(|f| match f {
+                Frame::Settle { folders } => folders.into_iter().find(|w| w.folder == id),
+                _ => None,
+            });
+            assert_eq!(
+                said.map(|w| (w.action, w.reason)),
+                Some(("wait".to_string(), "file-error".to_string())),
+                "begun {begun}: the hub hears why a job waits"
+            );
+            // the error ends and other looks come: the folder still waits for the deadline, and a job for the folder
+            clock.advance(Duration::from_secs(20));
+            eitri::fs::remove_dir(b, &lock).unwrap();
+            offer(b, &mut s, &suite);
+            start(b, &mut s);
+            let mut ran = run_calls(b, &mut s);
+            assert!(s.settle_folders(b) == Next::Go);
+            ran.extend(run_calls(b, &mut s));
+            assert_eq!(merges(&ran), 0, "begun {begun}: {ran:?}");
+            assert_eq!(s.look_again, first, "begun {begun}: still the one deadline");
+            assert_eq!(
+                refused_for(&out.take()),
+                std::slice::from_ref(&id),
+                "begun {begun}: the job waits for the folder"
+            );
+            clock.advance(Duration::from_secs(40));
+            s.last_frame = stund::Instant::now();
+            assert!(s.tick(b) == Next::Go);
+            let ran = run_calls(b, &mut s);
+            assert_eq!(merges(&ran), 1, "begun {begun}: the try: {ran:?}");
+            assert_eq!(free_in(&out.take()), std::slice::from_ref(&id));
+            assert!(
+                s.look_again.is_none(),
+                "begun {begun}: no error, no deadline"
+            );
+            let data = root
+                .join("pool")
+                .join(id.strip_prefix("output:").unwrap())
+                .join("data");
+            for (file, text) in [("built", "1"), ("new", "2")] {
+                let got = eitri::fs::read_to_string(b, data.join(file)).unwrap();
+                assert_eq!(got, text, "begun {begun}: {file}");
+            }
+        }
+    })
+    .unwrap();
+}
+
+/// [D] (the look design, D) A merge call that its class refuses never ran: the next look waits for a call's end, or for the
+/// deadline when no call runs. A look at once would ask the full class again and again.
+#[test]
+fn a_merge_that_its_class_refused_waits_for_an_event() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _calls, _) = serve(b, d.path());
+        let root = d.path().join("root");
+        let (build, _) = stages(forseti::OutputsMode::Keep);
+        let id = built(b, &root, d.path(), &build);
+        hello(b, &mut s);
+        layer_closed(b, &root, &id, &build, false);
+        out.take();
+        s.calls.defer();
+        assert!(s.settle_folders(b) == Next::Go);
+        let mut refused = 0;
+        while refused < 40
+            && let Some((call, label, _)) = s.calls.pending().into_iter().next()
+        {
+            let run = label != "merge";
+            let (_, work) = s.calls.take_deferred(call, run).unwrap();
+            let done = if run {
+                Ok(work(b))
+            } else {
+                refused += 1;
+                Err(villa::Error::unavailable("the class is full"))
+            };
+            assert!(s.call_done(b, call, done) == Next::Go);
+        }
+        assert_eq!(refused, 1, "the refused merge is not asked again at once");
+        clock.advance(Duration::from_secs(60));
+        s.last_frame = stund::Instant::now();
+        assert!(s.tick(b) == Next::Go);
+        let ran = run_calls(b, &mut s);
+        assert_eq!(merges(&ran), 1, "{ran:?}");
+    })
+    .unwrap();
+}
