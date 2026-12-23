@@ -272,17 +272,10 @@ fn attrs_of(i: &syn::Item) -> &[syn::Attribute] {
     }
 }
 
-/// Whether ATTRS hold `#[test]`, `#[cfg(test)]` or `#[cfg(any(test, feature = "test-support"))]`: code that no release
-/// build holds (a crate's `test-support` feature is for its tests and its dependents' tests only).
+/// Whether ATTRS mark test code, code that no release build holds: the scanner's one definition
+/// ([`super::state::is_test`]; a crate's test features are for its tests and its dependents' tests only).
 fn is_test(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|a| {
-        a.path().is_ident("test")
-            || (a.path().is_ident("cfg")
-                && a.meta.require_list().is_ok_and(|l| {
-                    let cfg: String = l.tokens.to_string().split_whitespace().collect();
-                    cfg == "test" || cfg == "any(test,feature=\"test-support\")"
-                }))
-    })
+    super::state::is_test(attrs)
 }
 
 fn line_of(node: &impl Spanned) -> usize {

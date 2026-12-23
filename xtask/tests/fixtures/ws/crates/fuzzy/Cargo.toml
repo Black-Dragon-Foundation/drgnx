@@ -5,6 +5,8 @@ edition.workspace = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+# fuzzy is a dev-dependency only (stately's), so its dependencies are test code: a test feature here is no finding
+owner = { path = "../owner", features = ["test-hooks"] }
 
 [lints]
 workspace = true

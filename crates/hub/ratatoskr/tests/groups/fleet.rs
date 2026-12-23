@@ -8,6 +8,8 @@ mod fleet_keys;
 mod fleet_real_path;
 #[path = "../fleet_registry.rs"]
 mod fleet_registry;
+#[path = "../support/fleet_root.rs"]
+mod fleet_root;
 #[path = "../fleet_runners.rs"]
 mod fleet_runners;
 #[path = "../fleet_sync.rs"]

@@ -1,7 +1,7 @@
 //! [`LinuxPlatform`]: transient systemd user units in job slices, containers under rootless podman, cgroups and PSI.
 
 use super::super::attempts::LOG;
-use super::super::{Config, Pins, SLICE_ROOT, UNIT_SLACK_S};
+use super::super::{Config, NET_ALLOW, Pins, SLICE_ROOT};
 use super::super::{cleanup, cleanup_host};
 use super::{LaunchReq, Platform};
 use crate::jobs::cachestats;
@@ -427,7 +427,7 @@ impl Platform for LinuxPlatform {
         features.extend(self.kvm_projects.iter().map(|p| format!("kvm-for:{p}")));
         // what its pool's file system does for a second build folder, as a real clone and a real mount found it: the hub
         // tells the user at `runner add` when neither is there ([`forseti::share::cold_text`])
-        let share = crate::sync::share::probe(b, &self.root);
+        let share = crate::sync::share::probe(b, &self.root).facts;
         if share.reflink {
             features.push("fs-clone".into());
         }
@@ -468,12 +468,9 @@ impl Platform for LinuxPlatform {
         let id = &meta.r.job;
         // the attempt's slice, container, sidecar and label carry its run id: never shared by two attempts of the job
         let run = meta.r.run_id();
-        if !req.env.is_empty() {
-            return Err(villa::Error::unavailable(
-                "variables for the container aren't carried yet",
-            ));
-        }
+        crate::ownvar::carried(&req.env)?;
         let mut ra0 = RunnerArgs::runner(&self.prefix, &self.hub_id, "job.slice");
+        ra0.own = req.env.clone();
         ra0.allowed = podman::allowed_for(
             meta.spec.project.as_str(),
             &self.features,
@@ -563,6 +560,7 @@ impl Platform for LinuxPlatform {
         if let Some(why) = crate::linux::confined::refusal(b) {
             return Err(villa::Error::refused(why));
         }
+        image_here(b, Path::new("podman"), &meta.spec, &image, &self.name)?;
         // the job's own copy of the bundle's drgnx-key: each container relabels its mounts (`Z`); the container runs it,
         // so its write descriptor is kept out of the runner's other forks (hlaup)
         let own_copy = |name: &str| -> villa::Result<PathBuf> {
@@ -619,6 +617,7 @@ impl Platform for LinuxPlatform {
             annall::eline!("sleipnir serve: {slice}: no whole-job OOM kill: {e}");
         }
         let mut ra = RunnerArgs::runner(&self.prefix, &self.hub_id, &slice);
+        ra.own = req.env.clone();
         // the opt-ins the user gave this job's project here (D2)
         ra.allowed = podman::allowed_for(
             meta.spec.project.as_str(),
@@ -630,12 +629,14 @@ impl Platform for LinuxPlatform {
         ra.fs_matrix = self.fs_matrix.clone();
         ra.installed_bundle = self.installed_bundle();
         ra.render_node = self.probe.render_node(b, Path::new("/dev"));
+        ra.views = Some(dir.join("ro"));
         // phase B of an output-keyed stage: its own copy of the wrapper, and the table the runner wrote
         if let Some(v) = &req.view {
             ra.view = Some(podman::ViewMounts {
                 helper: own_copy("drgnx-view")?,
                 table: v.table.clone(),
                 failures: v.failures.clone(),
+                seen: v.seen.clone(),
             });
         }
         // `tmp = "disk"`: /tmp is a folder of the attempt's own, registered with it and gone with it
@@ -804,7 +805,6 @@ impl Platform for LinuxPlatform {
         }
         let container =
             podman::name_of(&ra.name_prefix, &run).map_err(|r| villa::Error::invalid(r.message))?;
-        let mut argv = vec!["podman".to_string()];
         // a host stage (or an image build) runs its own command line; only a host stage has a folder and variables
         let (host_env, host_cwd, is_host) = match &plan {
             super::artifacts::Plan::Host { env, cwd, .. } => {
@@ -812,16 +812,13 @@ impl Platform for LinuxPlatform {
             }
             super::artifacts::Plan::Run(_) => (vec![], None, false),
         };
-        if let super::artifacts::Plan::Host { argv: host, .. } = &plan {
-            argv = host.clone();
-        } else {
-            for a in podman::argv(&creq, &caps, &ra).map_err(podman::Refusal::into_error)? {
-                argv.push(
-                    a.into_string()
-                        .map_err(|_| villa::Error::invalid("a podman argument is not UTF-8"))?,
-                );
+        let (mut argv, own) = match &plan {
+            super::artifacts::Plan::Host { argv, .. } => (argv.clone(), None),
+            // layers of the runner's own: job-exec makes the container and mounts them, the command starts it
+            super::artifacts::Plan::Run(_) => {
+                crate::linux::jobexec::container_start(&creq, &caps, &ra, &container)?
             }
-        }
+        };
         // the download phase first: its command, then `--` and the container's command
         if let Some(mut first) = download {
             first.push("--".to_string());
@@ -864,6 +861,7 @@ impl Platform for LinuxPlatform {
             }),
             cache_stats,
             no_trace: meta.no_trace,
+            own,
         }
         .write(b, dir)
         .map_err(|e| villa::Error::unavailable(format!("job.json: {e}")))?;
@@ -875,7 +873,7 @@ impl Platform for LinuxPlatform {
                 id: id.clone(),
                 attempt: meta.r.attempt,
                 slice,
-                runtime_max_s: meta.spec.timeout_s + UNIT_SLACK_S,
+                runtime_max_s: meta.spec.timeout_s + unit::UNIT_SLACK_S,
                 log,
                 env: vec![],
                 argv: vec![
@@ -903,22 +901,7 @@ impl Platform for LinuxPlatform {
         argv: &[String],
     ) -> villa::Result<String> {
         let out = self.in_attempt(b, req, argv, UNITS_LIMIT)?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            let tail: String = err
-                .chars()
-                .rev()
-                .take(400)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-            return Err(villa::Error::unavailable(format!(
-                "the units command exited {}: {tail}",
-                out.status
-            )));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        crate::serve::listing::listed(out.status.code(), &out.stdout, &out.stderr)
     }
 
     fn run_phase(
@@ -1348,6 +1331,34 @@ pub(in crate::serve) fn job_caps(guard_mib: u64, image: String, pins: Pins) -> C
     }
 }
 
+/// Refuses the start of a job of SPEC in IMAGE when PODMAN has no such image on this machine (RUNNER): a job pulls none
+/// (`--pull=never`), and podman's own words would read as the job's failure. Only for an image that the job's key names: an
+/// image artifact is there by its commit.
+fn image_here(
+    b: &saman::Blocking,
+    podman: &Path,
+    spec: &forseti::JobSpec,
+    image: &str,
+    runner: &str,
+) -> villa::Result<()> {
+    if spec.image_digest().is_none() {
+        return Ok(());
+    }
+    let ask = ["image", "exists", image];
+    let out = run::limited(b, podman, &ask, &[], run::SYSTEMCTL_LIMIT)?;
+    match out.status.code() {
+        Some(0) => Ok(()),
+        Some(1) => Err(villa::Error::unavailable(format!(
+            "the image {image} is not on the runner {runner}, and a job pulls none: run `podman pull {image}` there as \
+             the runner's user, or make the toolchain an image artifact whose Containerfile begins with `FROM {image}`"
+        ))),
+        _ => Err(villa::Error::unavailable(format!(
+            "podman does not say whether the image {image} is on the runner {runner}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))),
+    }
+}
+
 /// Whether the attempt in DIR runs in a container of its own: its `job.json` names the container the job's helper
 /// watches. A host job (an image build: `podman build` run by job-exec itself) has none, and `podman kill NAME` for it
 /// finds no container; unreadable, it is taken to have one (the kill is tried).
@@ -1374,6 +1385,44 @@ pub(super) fn native_platform(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // [D] (a stand-in for podman; a job runs `--pull=never`) an image that the runner does not have refuses the start with the
+    // image, the runner and what to do; a podman that gives no answer refuses it too, and an image that is there starts
+    #[test]
+    fn a_stage_whose_image_is_not_here_is_refused_with_what_to_do() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let key = format!("sha256:{}", "a".repeat(64));
+            let image = format!("registry.example/own@{key}");
+            let mut spec = crate::serve::tests_spec();
+            spec.derived.toolchain = Some(key);
+            let answers = |code: i32| {
+                let p = t.path().join(format!("podman{code}"));
+                let text = format!(
+                    "#!/bin/sh\n[ \"$1 $2 $3\" = \"image exists {image}\" ] && exit {code}\nexit 9\n"
+                );
+                hlaup::write(b, &p, text).unwrap();
+                p
+            };
+            assert!(image_here(b, &answers(0), &spec, &image, "r1").is_ok());
+            let e = image_here(b, &answers(1), &spec, &image, "r1")
+                .expect_err("the image is not there")
+                .to_string();
+            for word in [
+                image.as_str(),
+                "r1",
+                &format!("podman pull {image}"),
+                "image artifact",
+            ] {
+                assert!(e.contains(word), "{word}: {e}");
+            }
+            assert!(image_here(b, &answers(125), &spec, &image, "r1").is_err());
+            // a job whose key names no image is not asked for
+            spec.derived.toolchain = None;
+            assert!(image_here(b, &answers(1), &spec, &image, "r1").is_ok());
+        })
+        .unwrap();
+    }
 
     // [D] pure (a file; the switch proof run of 2026-12-12: an image build evicted by the ladder was killed with `podman
     // kill`, which found no container and held a control thread of `serve` for as long as podman's storage lock): a host

@@ -85,10 +85,10 @@ fn the_fs_matrix_line_reads_one_absolute_plain_path() {
     );
 }
 
-/// [D] pure: an output folder under a layer mounts as podman's overlay volume (`:O`, no `z`), the folder the lower
-/// layer and the layer's own folders the upper and work; one with no layer stays `rw,Z`.
+/// [D] pure: an output folder under a layer is the runner's own mount (the folder the lower layer, the layer's own
+/// folders the upper and work), bound in at its mount point; one with no layer stays `rw,Z`.
 #[test]
-fn an_output_under_a_layer_mounts_as_an_overlay_volume() {
+fn an_output_under_a_layer_mounts_as_the_runners_own_overlay() {
     let l = crate::sync::outputs::Layer::at_for_test("/r/pool/p/o1/layers/l1");
     let r = with_runner(|m| {
         m.outputs = vec![
@@ -106,12 +106,83 @@ fn an_output_under_a_layer_mounts_as_an_overlay_volume() {
     });
     let a = on_runner(&r, &rcaps()).unwrap();
     assert!(
-        a.iter().any(|s| s == "/r/pool/p/o1/data:/outputs/target:O,upperdir=/r/pool/p/o1/layers/l1/upper,workdir=/r/pool/p/o1/layers/l1/work"),
+        a.iter()
+            .any(|s| s == "/r/pool/p/o1/layers/l1/work.mnt:/outputs/target:rw"),
         "{a:?}"
     );
     assert!(
         a.iter()
             .any(|s| s == "/r/jobs/j/outputs/deps:/outputs/deps:rw,Z"),
         "{a:?}"
+    );
+}
+
+/// [D] pure: every writable layer of a runner job is the runner's own `volatile` mount, bound in plain (`rw`, no `:O`,
+/// no relabel: the mount carries the container's label): the attempt's layer over its source at `/work`, an output
+/// folder's layer and a `cow` use. The container is made with `podman create` (its mount label is read before the
+/// mounts), and `own_mounts` lists each layer with its lowers, upper and work folder, in the order of its `-v`.
+#[test]
+fn a_runner_jobs_layers_are_its_own_mounts_bound_in() {
+    use crate::linux::ownmount::{OwnMount, point};
+    let l = crate::sync::outputs::Layer::at_for_test("/r/pool/p/o1/layers/l1");
+    let r = with_runner(|m| {
+        m.overlay = Some(Overlay {
+            upper: "/r/jobs/j/a1/stage.upper".into(),
+            work: "/r/jobs/j/a1/stage.work".into(),
+        });
+        m.outputs = vec![OutputMount {
+            layer: Some(l.clone()),
+            host: "/r/pool/p/o1/data".into(),
+            inside: "/outputs/target".into(),
+        }];
+        m.uses = vec![UseMount::Cow {
+            host: "/r/artifacts/p@fetch@k".into(),
+            name: "deps".into(),
+            at: None,
+            upper: "/r/jobs/j/a1/cow/deps/upper".into(),
+            work: "/r/jobs/j/a1/cow/deps/work".into(),
+        }];
+    });
+    let a = on_runner(&r, &rcaps()).unwrap();
+    assert_eq!(a.first().map(String::as_str), Some("create"), "{a:?}");
+    assert!(
+        !a.iter().any(|s| s.contains(":O,")),
+        "no podman overlay volume: {a:?}"
+    );
+    for (src, dst) in [
+        ("/r/jobs/j/a1/stage.work.mnt", "/work"),
+        ("/r/pool/p/o1/layers/l1/work.mnt", "/outputs/target"),
+        ("/r/jobs/j/a1/cow/deps/work.mnt", "/art/deps"),
+    ] {
+        let want = format!("{src}:{dst}:rw");
+        assert!(a.contains(&want), "{want} in {a:?}");
+    }
+    let own = own_mounts(&r);
+    assert_eq!(
+        own,
+        vec![
+            OwnMount {
+                lowers: vec!["/r/slots/k1".into()],
+                upper: Some("/r/jobs/j/a1/stage.upper".into()),
+                work: "/r/jobs/j/a1/stage.work".into(),
+                file: None,
+            },
+            OwnMount {
+                lowers: vec!["/r/pool/p/o1/data".into()],
+                upper: Some(l.upper.clone()),
+                work: l.work.clone(),
+                file: None,
+            },
+            OwnMount {
+                lowers: vec!["/r/artifacts/p@fetch@k".into()],
+                upper: Some("/r/jobs/j/a1/cow/deps/upper".into()),
+                work: "/r/jobs/j/a1/cow/deps/work".into(),
+                file: None,
+            },
+        ]
+    );
+    assert_eq!(
+        point(&l.work),
+        PathBuf::from("/r/pool/p/o1/layers/l1/work.mnt")
     );
 }

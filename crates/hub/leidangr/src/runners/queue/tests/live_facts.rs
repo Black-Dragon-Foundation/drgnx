@@ -243,7 +243,7 @@ fn quiet_needs_no_repair_after_a_restart() {
             };
             assert!(q.set_session_on_owner(
                 "r1",
-                Session::start("r1", idle(), q.route(), q.link_events())
+                Session::start("r1", Default::default(), idle(), q.route(), q.link_events())
             ));
             frame(&q, "r1", again, 2100);
             assert_eq!(quiet_at(&q, 2100 + 599, 10), None);

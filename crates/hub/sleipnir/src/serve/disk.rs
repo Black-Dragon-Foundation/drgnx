@@ -120,12 +120,6 @@ pub(super) fn committed(
         cost_s,
     }
 }
-/// How long a timer pass may spend sizing the register's items.
-const MEASURE_BUDGET: Duration = Duration::from_secs(5);
-
-/// How long a report may spend sizing the user's `disk.report-paths`.
-const FOREIGN_BUDGET: Duration = Duration::from_secs(5);
-
 /// What `serve` keeps of the disk between passes.
 pub(super) struct DiskState {
     /// The hub's last pins (`learned_at`: when they came).
@@ -152,8 +146,15 @@ pub(super) struct DiskState {
 }
 
 impl DiskState {
-    /// The state at `serve`'s start in ROOT: the pins the hub sent last, read back.
-    pub fn load(b: &saman::Blocking, root: &Path, boot: &str, now: Instant) -> DiskState {
+    /// The state at `serve`'s start in ROOT: the pins the hub sent last, read back. STEP hears each step and says whether
+    /// the start goes on: after a no, what is left is the next start's.
+    pub fn load(
+        b: &saman::Blocking,
+        root: &Path,
+        boot: &str,
+        now: Instant,
+        step: &mut dyn FnMut(&str) -> bool,
+    ) -> DiskState {
         let pins: Pins =
             eitri::read_string(b, std::path::Path::new(&root.join(PINS)), eitri::SMALL_FILE)
                 .ok()
@@ -165,25 +166,36 @@ impl DiskState {
             );
         }
         // what the last run left half done (a removal, an item being made) ends or goes back, read from the register
+        // the first check comes soon after the start: the policy's `disk.first-check` (the hub's last one, else the
+        // built-in value)
+        let mut first_check = Duration::from_secs(forseti::disk::policy::FIRST_CHECK_S);
         match Register::open(b, root) {
             Ok(mut reg) => {
+                if let Some(p) = reg.policy() {
+                    first_check = Duration::from_secs(p.first_check_s);
+                }
                 // a boot id other than the register's last is a reboot: the reboot rule runs in the same pass
-                let n = sg::restart_on_boot(b, &mut reg, boot);
+                let restarted = sg::restart_while(b, &mut reg, boot, step);
                 // an idle runner has no free-space timer: what the register holds for a folder that is not there (a moved
                 // or emptied runner folder) is read now, so the first pass never counts it
-                let gone = reg.forget_gone(b);
-                if !gone.is_empty() {
-                    annall::eline!(
-                        "sleipnir serve: {} register item(s) whose folders are gone dropped",
-                        gone.len()
-                    );
+                if restarted.is_some() && step("the disk register: the folders that are gone") {
+                    let gone = reg.forget_gone(b);
+                    if !gone.is_empty() {
+                        annall::eline!(
+                            "sleipnir serve: {} register item(s) whose folders are gone dropped",
+                            gone.len()
+                        );
+                    }
                 }
                 // an image of an artifact build that no entry names (a crash between its build and its owner) goes
-                let dropped = sg::sweep_unowned_images(b, &reg);
-                if dropped > 0 {
-                    annall::eline!("sleipnir serve: {dropped} image(s) no entry names removed");
+                if restarted.is_some() && step("the disk register: the images that no entry names")
+                {
+                    let dropped = sg::sweep_unowned_images(b, &reg, step);
+                    if dropped > 0 {
+                        annall::eline!("sleipnir serve: {dropped} image(s) no entry names removed");
+                    }
                 }
-                if n > 0 {
+                if let Some(n) = restarted.filter(|n| *n > 0) {
                     annall::eline!(
                         "sleipnir serve: the disk register: {n} item(s) finished after a restart"
                     );
@@ -196,8 +208,7 @@ impl DiskState {
             last_pass: now,
             pass: fpass::PassState::Idle,
             pending: vec![],
-            // the first check comes soon after the start
-            next_check: Some(FIRST_CHECK),
+            next_check: Some(first_check),
             last_free: None,
             copies: super::copies::Copies::default(),
             short: None,
@@ -205,9 +216,6 @@ impl DiskState {
         }
     }
 }
-
-/// The first free-space check after `serve`'s start.
-const FIRST_CHECK: Duration = Duration::from_secs(60);
 
 /// Whether item ID is in use at its removal: LIVE (what runs here now) names it. A job folder's hold is read when the
 /// pass plans ([`job_folder_holds`]): an attempt that starts meanwhile has a folder of its own, never a planned one.
@@ -275,8 +283,9 @@ fn plan_pins(b: &saman::Blocking, root: &Path, pins: &Pins, live: BTreeSet<Strin
 }
 
 /// The plan of the user's `reclaim` (spec §6.2): every item of ITEMS that the six steps may take now: not active, not
-/// pinned (by the hub or the user), not `Unknown`, and past the `min-age` of its kind or unused as long as its kind's
-/// `max-age`; the lowest value first, each with the step and rule that name it.
+/// pinned (by the hub or the user), not `Unknown`, and unused as long as its kind's `max-age` (a kind with no `max-age`
+/// never ages: none of its items is taken; the desktop, 2026-12-22: a reclaim past `min-age` alone planned 573 items, a
+/// fresh deps artifact among them); the lowest value first, each with the step and rule that name it.
 pub fn reclaim_plan(
     items: &[forseti::disk::value::Entry],
     pins: &PlanPins,
@@ -288,9 +297,11 @@ pub fn reclaim_plan(
         .iter()
         .filter(|e| {
             let k = policy.kind(e.item.kind);
+            let idle = now.saturating_sub(e.item.last_used);
             e.item.kind != ItemKind::Unknown
                 && k.style != forseti::disk::policy::Style::Never
-                && now.saturating_sub(e.item.last_used) >= k.min_age_s
+                && idle >= k.min_age_s
+                && k.max_age_s.is_some_and(|max| idle >= max)
                 && ![&pins.active, &pins.queued, &pins.newest, &pins.user]
                     .iter()
                     .any(|set| forseti::disk::names(set, &e.item.id))
@@ -624,7 +635,8 @@ impl Ctx {
         let ours = forseti::disk::freed::ours(&items);
         // what other programs hold is read within a time budget and never planned
         let start = stund::now();
-        let out_of_time = || stund::now().saturating_sub(start) >= FOREIGN_BUDGET;
+        let budget = Duration::from_secs(policy.foreign_budget_s);
+        let out_of_time = || stund::now().saturating_sub(start) >= budget;
         // a pass that removes items adds no disk load of its own: podman's figures wait for the next report
         let mut foreign = probe_image_store
             .then(|| self.platform.podman_df(b))
@@ -698,8 +710,9 @@ impl Ctx {
         let (Ok(mut reg), Ok(df)) = (Register::open(b, root), self.platform.df(b, root)) else {
             return (None, 0);
         };
-        let measured = reg.measure(b, MEASURE_BUDGET);
-        let why = fpass::why_due(&reg.items(), &self.disk_policy_for(b, df.total), df, 0);
+        let policy = self.disk_policy_for(b, df.total);
+        let measured = reg.measure(b, Duration::from_secs(policy.measure_budget_s));
+        let why = fpass::why_due(&reg.items(), &policy, df, 0);
         (why, measured)
     }
 
@@ -898,10 +911,12 @@ impl Ctx {
                     rel.display()
                 );
             }
-            // the folders that vanished leave the register in `reconcile`; the sizes still unread are read now
-            reg.measure(b, MEASURE_BUDGET);
+            // the folders that vanished leave the register in `reconcile`; the sizes still unread are read now, within the
+            // policy's `disk.measure-budget` (the built-in policy's when `df` failed)
+            let policy = self.disk_policy_for(b, df.as_ref().map_or(0, |d| d.total));
+            reg.measure(b, Duration::from_secs(policy.measure_budget_s));
             if let Some(df) = df {
-                why = fpass::why_due(&reg.items(), &self.disk_policy_for(b, df.total), df, 0);
+                why = fpass::why_due(&reg.items(), &policy, df, 0);
             }
         }
         TimerRead { df, why }
@@ -1982,13 +1997,61 @@ mod tests {
             queued: ["build:queued".to_string()].into(),
             ..Default::default()
         };
-        let plan = reclaim_plan(&items, &pins, &builtin(500 * GB), NOW);
+        let mut policy = builtin(500 * GB);
+        let cache = forseti::disk::policy::KindPolicy {
+            max_age_s: Some(7 * 86_400),
+            ..policy.kind(ItemKind::Cache)
+        };
+        policy.kinds.insert(ItemKind::Cache, cache);
+        let plan = reclaim_plan(&items, &pins, &policy, NOW);
         assert_eq!(
             plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
             ["cache:old"]
         );
         assert_eq!(plan[0].why, fplan::Why::Ordered("reclaim".into()));
         assert_eq!(plan[0].rule, "reclaim");
+    }
+
+    // [D] pure (the desktop, 2026-12-22: a `reclaim` with only `disk.kinds.output.max-age = 1m` removed 69 artifacts and
+    // 14 slots, every item not pinned) A `reclaim` takes only what is past its kind's `max-age`, as the guide says: an old
+    // output goes, a young one stays, and a kind with no `max-age` (an artifact here) is never taken, however old.
+    #[test]
+    fn a_reclaim_takes_only_what_is_past_its_kinds_max_age() {
+        const NOW: u64 = 100 * 86_400;
+        let entry = |id: &str, kind: ItemKind, age: u64| forseti::disk::value::Entry {
+            item: DiskItem {
+                last_used: NOW - age,
+                created: NOW - age,
+                bytes: GB,
+                ..item(id.into(), kind)
+            },
+            cost_s: None,
+            uses: 1.0,
+            decayed_at: NOW - age,
+        };
+        let items = vec![
+            entry("output:old", ItemKind::Output, 3600),
+            entry("output:young", ItemKind::Output, 30),
+            entry("artifact:old", ItemKind::Artifact, 30 * 86_400),
+        ];
+        let mut policy = builtin(500 * GB);
+        let output = forseti::disk::policy::KindPolicy {
+            max_age_s: Some(60),
+            min_age_s: 0,
+            ..policy.kind(ItemKind::Output)
+        };
+        policy.kinds.insert(ItemKind::Output, output);
+        let artifact = forseti::disk::policy::KindPolicy {
+            max_age_s: None,
+            min_age_s: 0,
+            ..policy.kind(ItemKind::Artifact)
+        };
+        policy.kinds.insert(ItemKind::Artifact, artifact);
+        let plan = reclaim_plan(&items, &PlanPins::default(), &policy, NOW);
+        assert_eq!(
+            plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["output:old"]
+        );
     }
 
     // [D] pure (spec §5.5): the wait text of a job that waits on the disk guard comes from the pass's plan: the step of
@@ -2235,6 +2298,69 @@ mod tests {
 
     const GB: u64 = 1_000_000_000;
 
+    // [D] tmpfs root (R4): the policy's first check sets the timer at the runner's start, its measure budget how many
+    // new items one look sizes (one at least), and its foreign budget how far a report reads the report paths
+    #[test]
+    fn the_free_space_timer_and_its_budgets_are_the_policys() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().join("root");
+            let user = d.path().join("user-folder");
+            eitri::fs::create_dir_all(b, &user).unwrap();
+            eitri::fs::write(b, user.join("f"), "x").unwrap();
+            let mut reg = Register::open(b, &root).unwrap();
+            let p = DiskPolicy {
+                first_check_s: 7,
+                measure_budget_s: 0,
+                foreign_budget_s: 0,
+                report_paths: vec![user.display().to_string()],
+                ..builtin(500 * GB)
+            };
+            reg.set_policy(b, &p).unwrap();
+            for n in ["a", "b"] {
+                let rel = format!("caches/{n}");
+                eitri::fs::create_dir_all(b, root.join(&rel)).unwrap();
+                reg.add(
+                    b,
+                    DiskItem {
+                        sizing: forseti::disk::freed::Sizing::Measuring,
+                        ..item(format!("cache:{n}"), ItemKind::Cache)
+                    },
+                    Path::new(&rel),
+                )
+                .unwrap();
+            }
+            drop(reg);
+            let cfg = crate::serve::Config {
+                root: root.clone(),
+                prefix: "t".into(),
+                hub_id: "hubA".into(),
+                name: "fake".into(),
+                watchdog: None,
+                allow: Default::default(),
+                io_pct: None,
+                island: None,
+                features: vec![],
+                exe: None,
+                light: false,
+            };
+            let fake = super::super::platform::fake::Fake::new(d.path().join("run"));
+            let s = Serve::with_platform(b, cfg, std::io::sink(), Box::new(fake)).unwrap();
+            assert_eq!(s.disk.next_check, Some(Duration::from_secs(7)));
+            let (_, measured) = s.ctx().event_read(b);
+            assert_eq!(measured, 1, "a budget of 0 sizes one item, not both");
+            let read = s.ctx().disk_read(b, false, &BTreeMap::new()).unwrap();
+            assert!(
+                read.foreign
+                    .iter()
+                    .any(|f| f.what.ends_with("(not read to its end)")),
+                "{:?}",
+                read.foreign
+            );
+        })
+        .unwrap();
+    }
+
     fn builtin(total: u64) -> DiskPolicy {
         forseti::disk::policy::resolve(
             total,
@@ -2400,6 +2526,45 @@ mod tests {
             let plan = sg::plan_pass(&reg, &builtin(500 * GB), &pass, &Default::default());
             let ids: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
             assert_eq!(ids, ["telemetry:2026-11-01.bin"]);
+            assert_eq!(plan[0].why, forseti::disk::plan::Why::Age);
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (the `git/` mirror kind rule, the manager 2026-12-22: 53 old fixture mirrors stood as `unknown` on
+    // the desktop): a `git/<lang>-<hash>` folder that no item names joins as a mirror, never `unknown`, last used at its
+    // own time; one that no job used within the mirror kind's max-age is freed by the pass with its reason, a used one
+    // stays
+    #[test]
+    fn a_stray_git_mirror_joins_as_a_mirror_and_goes_by_age() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            for n in ["py-1a2b", "rs-3c4d"] {
+                eitri::fs::create_dir_all(b, t.path().join("git").join(n).join("objects")).unwrap();
+            }
+            let mut reg = Register::open(b, t.path()).unwrap();
+            assert!(reg.reconcile(b).is_empty(), "no unknown item");
+            let (m, rel) = reg.get("mirror:py-1a2b").expect("a mirror");
+            assert_eq!(
+                (m.kind, rel),
+                (ItemKind::Mirror, std::path::PathBuf::from("git/py-1a2b"))
+            );
+            let later = m.last_used + 30 * 86_400;
+            reg.touch(b, "mirror:rs-3c4d", later).unwrap();
+            reg.measure(b, std::time::Duration::from_secs(60));
+            let pass = forseti::disk::plan::Pass {
+                df: df(400 * GB),
+                trash_pending: 0,
+                idle: true,
+                now: later,
+            };
+            let plan = sg::plan_pass(&reg, &builtin(500 * GB), &pass, &Default::default());
+            let ids: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(
+                ids,
+                ["mirror:py-1a2b"],
+                "the unused one goes, the used one stays"
+            );
             assert_eq!(plan[0].why, forseti::disk::plan::Why::Age);
         })
         .unwrap();

@@ -23,7 +23,7 @@
 //! 6. Docs per pack (`:docs`): members take the kinds listed for them (a line comment run, a `/** */` block, a
 //!    docstring); top-level forms try a docstring, then a block, then the line comments.
 
-use super::definers::Def;
+use super::merge::Def;
 use super::ts::{block_doc_before, c_declarator_name, doc_before, py_docstring_of, text_of};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::{Language, Node, Query, QueryCursor, StreamingIterator};

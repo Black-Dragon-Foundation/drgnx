@@ -865,27 +865,47 @@ fn sweep_blobs(b: &saman::Blocking, root: &Path) {
 
 /// At start (spec §6.4): what each item's state asks, read from the register. `Making` goes into trash, `Doomed` is
 /// `Kept` again, `Trashed` renames what is still outside its trash folder and empties it, `Held` is released (the
-/// holder was this runner's, which stopped). Returns how many items it acted on.
+/// holder was this runner's, which stopped). A folder set aside keeps its files until the first look ([`empty_aside`]).
+/// Returns how many items it acted on.
 pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
     let boot = reg.boot().to_string();
     restart_on_boot(b, reg, &boot)
 }
 
 /// [`restart`] on the machine whose boot id is BOOT now. A boot id other than the one the register saw last (none:
-/// the first start) is a reboot: each folder's record takes it (the reboot rule: a folder that holds anything no sync
-/// covered goes, docs/develop/sleipnir.md "Known durable"), free folders too. The register keeps BOOT after the pass.
+/// the first start) is a reboot: each folder's record takes it (the reboot rule: a folder whose own files no sync covered
+/// goes, and a layer that no sync covered leaves its folder, docs/develop/sleipnir.md "Known durable"), free folders too.
+/// The register keeps BOOT after the pass.
 pub fn restart_on_boot(b: &saman::Blocking, reg: &mut Register, boot: &str) -> usize {
+    restart_while(b, reg, boot, &mut |_| true).unwrap_or(0)
+}
+
+/// [`restart_on_boot`], as long as STEP, which hears each item before the pass comes to it, says that it goes on. None: the
+/// pass stopped between two items. The register then keeps the boot id it had, so the next pass sees the same reboot for
+/// the items that are left; what this one did stands, and the next one finds nothing to do there.
+pub fn restart_while(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    boot: &str,
+    step: &mut dyn FnMut(&str) -> bool,
+) -> Option<usize> {
     let rebooted = !reg.boot().is_empty() && reg.boot() != boot;
-    let acted = restart_pass(b, reg, rebooted);
+    let acted = restart_pass(b, reg, rebooted, step)?;
     if reg.boot() != boot
         && let Err(e) = reg.set_boot(b, boot)
     {
         tracing::warn!(error = %e, "the disk guard: the boot id was not kept");
     }
-    acted
+    Some(acted)
 }
 
-fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usize {
+/// The pass of [`restart_while`] over the register's folders and items, then the sweeps of the runner folder.
+fn restart_pass(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    rebooted: bool,
+    step: &mut dyn FnMut(&str) -> bool,
+) -> Option<usize> {
     let mut acted = 0;
     let now = epoch_s();
     // a pool folder's record first (output-folder review 6.6): a lent folder that no `job-exec` holds crashed, a change
@@ -898,8 +918,11 @@ fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usiz
             continue;
         };
         // after a reboot a free folder takes the restart too: what it holds may not be on the disk
-        if folder.phase == Phase::Free && !(rebooted && !folder.known_durable()) {
+        if folder.phase == Phase::Free && !(rebooted && folder.lost_to_reboot()) {
             continue;
+        }
+        if !step(&format!("the disk register: {id}")) {
+            return None;
         }
         let hold_live = claim_live(b, reg, &id);
         // a layer is live while its lock is held: the record closes the others (10.3)
@@ -915,6 +938,9 @@ fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usiz
             continue;
         }
         acted += 1;
+        if let Some(words) = reg.folder(&id).and_then(|now| folder.dropped(&now)) {
+            annall::eline!("sleipnir serve: the restart: {id}: {words}");
+        }
         // a merge that did not end stays `Changing(Merge)` and resumes (the settle scheduler's resumable merges): the
         // layers the record no longer names (merged by a `MergeStep`) go like any other
         if let Some(now) = reg.folder(&id) {
@@ -922,8 +948,14 @@ fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usiz
         }
     }
     for (id, state) in reg.states() {
-        let r = match on_restart(&state) {
+        let todo = on_restart(&state);
+        if !matches!(todo, RestartStep::Stay) && !step(&format!("the disk register: {id}")) {
+            return None;
+        }
+        let r = match todo {
             RestartStep::Stay => continue,
+            // its files go after the start, by the guard's class ([`empty_aside`])
+            RestartStep::CheckMaker if is_aside(b, reg, &id) => continue,
             // a holder or a maker of another serve (or another hub that shares the folder) is alive while it holds the
             // item's claim: its item stays as it is (rule R3)
             RestartStep::CheckHolder | RestartStep::CheckMaker if claim_live(b, reg, &id) => {
@@ -939,25 +971,7 @@ fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usiz
                     .map(|_| ())
                     .map_err(io::Error::other)
             }
-            RestartStep::CheckMaker => reg
-                .next_trash(b)
-                .and_then(|trash| {
-                    let evict = fplan::Evict {
-                        id: id.clone(),
-                        step: 0,
-                        why: fplan::Why::Ordered("unfinished at a restart".into()),
-                        score: None,
-                        rule: "restart".into(),
-                    };
-                    reg.transition(
-                        b,
-                        &id,
-                        Change::State(Event::MakeFailed { evict, trash }),
-                        now,
-                    )
-                })
-                .map_err(io::Error::other)
-                .and_then(|_| finish(b, reg, &id)),
+            RestartStep::CheckMaker => drop_made(b, reg, &id, "unfinished at a restart", "restart"),
             RestartStep::FinishRemoval(_) => finish(b, reg, &id),
         };
         acted += 1;
@@ -965,9 +979,150 @@ fn restart_pass(b: &saman::Blocking, reg: &mut Register, rebooted: bool) -> usiz
             tracing::warn!(id, error = %e, "the disk guard: an item's restart step failed");
         }
     }
+    if !step("the folders that a reboot lost") {
+        return None;
+    }
+    set_lost_aside(b, reg);
     // a crash between a commit's link and its record leaves blobs that no copy holds
+    if !step("the blobs that no copy holds") {
+        return None;
+    }
     sweep_blobs(b, reg.root());
-    acted + super::outputs::trash_unfinished(b, reg) // a merge or a scratch that did not end: trashed whole
+    if !step("the temporary files") {
+        return None;
+    }
+    sweep_temporaries(b, reg.root());
+    // a merge or a scratch that did not end: trashed whole
+    if !step("the scratches that did not end") {
+        return None;
+    }
+    Some(acted + super::outputs::trash_unfinished(b, reg))
+}
+
+/// What a process that was ended in a write or in a probe left in the runner folder ROOT, removed: each temporary file and
+/// each probe folder whose lock no live process holds.
+fn sweep_temporaries(b: &saman::Blocking, root: &Path) {
+    let files = eitri::sweep_temps(b, root).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "the disk guard: the temporary files were not swept");
+        0
+    });
+    let probes = super::share::sweep_probes(b, root);
+    if files + probes > 0 {
+        annall::eline!(
+            "sleipnir serve: {files} temporary file(s) and {probes} probe folder(s) of ended processes removed"
+        );
+    }
+}
+
+/// Item ID, `Making` with no live maker, goes with its files, for WHY by RULE.
+fn drop_made(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    id: &str,
+    why: &str,
+    rule: &str,
+) -> io::Result<()> {
+    let evict = fplan::Evict {
+        id: id.to_string(),
+        step: 0,
+        why: fplan::Why::Ordered(why.into()),
+        score: None,
+        rule: rule.into(),
+    };
+    let trash = reg.next_trash(b).map_err(io::Error::other)?;
+    reg.transition(
+        b,
+        id,
+        Change::State(Event::MakeFailed { evict, trash }),
+        epoch_s(),
+    )
+    .map_err(io::Error::other)?;
+    finish(b, reg, id)
+}
+
+/// The folder of item ID set aside: one rename to a trash folder of its own frees its name at once, and its files go later
+/// ([`empty_aside`]), so a thread that starts jobs never removes a tree. The trash folder is an item of its own, `Making`
+/// from before the rename: a crash at any point leaves an item that the restart removes.
+pub fn set_aside(b: &saman::Blocking, reg: &mut Register, id: &str) -> io::Result<()> {
+    let Some((item, rel)) = reg.get(id) else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{id} is not in the disk register"),
+        ));
+    };
+    movable(b, reg.root(), std::slice::from_ref(&rel))?;
+    let aside = reg.next_trash(b).map_err(io::Error::other)?;
+    eitri::fs::create_dir_all(b, reg.root().join(super::register::TRASH))?;
+    let add = Change::Add {
+        item: DiskItem {
+            id: aside.clone(),
+            ..item
+        },
+        rel: PathBuf::from(&aside),
+        making: true,
+    };
+    reg.transition(b, &aside, add, epoch_s())
+        .map_err(io::Error::other)?;
+    if let Err(e) = eitri::rename_dir(b, &reg.root().join(&rel), &reg.root().join(&aside)) {
+        reg.remove(b, &aside).map_err(io::Error::other)?;
+        return Err(io::Error::from(e));
+    }
+    reg.remove(b, id).map_err(io::Error::other)
+}
+
+/// Each pool folder whose files a reboot lost (`Folder::is_lost`) set aside, one rename each, said with its reason and its
+/// size. One that cannot be moved now stays, and no job takes it: the next look or the next start tries again.
+fn set_lost_aside(b: &saman::Blocking, reg: &mut Register) {
+    for (id, _) in reg.states() {
+        let lost = reg
+            .folder(&id)
+            .is_some_and(|f| f.is_lost() && f.phase == Phase::Free);
+        if !lost || claim_live(b, reg, &id) {
+            continue;
+        }
+        let Some((item, rel)) = reg.get(&id) else {
+            continue;
+        };
+        // moved, and the runner stopped before it forgot the name
+        if !eitri::fs::present(b, reg.root().join(&rel)) {
+            if let Err(e) = reg.remove(b, &id) {
+                tracing::warn!(id, error = %e, "the disk guard: a folder that is gone stays on record");
+            }
+            continue;
+        }
+        let mib = item.bytes.div_ceil(1 << 20);
+        let why = forseti::disk::folder::Why::Reboot.text();
+        match set_aside(b, reg, &id) {
+            Ok(()) => {
+                annall::eline!("sleipnir serve: {id} goes ({mib} MiB at its last measure): {why}")
+            }
+            Err(e) => annall::eline!(
+                "sleipnir serve: {id} must go ({why}) and cannot be moved yet, so no job takes it: {e}"
+            ),
+        }
+    }
+}
+
+/// Whether item ID is a folder that [`set_aside`] moved, whose files are still there.
+fn is_aside(b: &saman::Blocking, reg: &Register, id: &str) -> bool {
+    Path::new(id).starts_with(super::register::TRASH) && eitri::fs::present(b, reg.root().join(id))
+}
+
+/// The files of the folders that [`set_aside`] moved, removed; how many folders. One whose rename did not come yet stays. The
+/// folders that a reboot lost and that no rename moved yet are moved first ([`set_lost_aside`]).
+pub fn empty_aside(b: &saman::Blocking, reg: &mut Register) -> usize {
+    set_lost_aside(b, reg);
+    let mut gone = 0;
+    for (id, state) in reg.states() {
+        if state != ItemState::Making || !is_aside(b, reg, &id) {
+            continue;
+        }
+        match drop_made(b, reg, &id, "a folder set aside", "aside") {
+            Ok(()) => gone += 1,
+            Err(e) => tracing::warn!(id, error = %e, "the disk guard: a folder set aside stays"),
+        }
+    }
+    gone
 }
 
 /// The rest of item ID's removal from `Trashed`: its paths renamed again (one already moved is skipped), the trash
@@ -1114,8 +1269,13 @@ fn podman(b: &saman::Blocking, args: &[&str], limit: Duration) -> io::Result<cra
 
 /// At the start of `serve` (design decision 4): each podman image with the label of an artifact (`artifact::LABEL`) that
 /// no register entry names, and no job folder's iidfile (a build that ended while `serve` was down is committed by its
-/// end), is removed. Returns how many went. A failure of podman is a warning; the next start tries again.
-pub fn sweep_unowned_images(b: &saman::Blocking, reg: &Register) -> usize {
+/// end), is removed. Returns how many went. A failure of podman is a warning; the next start tries again. STEP hears each
+/// image before its removal and says whether the sweep goes on.
+pub fn sweep_unowned_images(
+    b: &saman::Blocking,
+    reg: &Register,
+    step: &mut dyn FnMut(&str) -> bool,
+) -> usize {
     let filter = format!("label={}", crate::artifact::LABEL);
     let out = match podman(
         b,
@@ -1148,6 +1308,9 @@ pub fn sweep_unowned_images(b: &saman::Blocking, reg: &Register) -> usize {
         let id = bare_id(line);
         if id.is_empty() || built.contains(id) || reg.image_owned_besides(id, "") {
             continue;
+        }
+        if !step(&format!("the image {id}, which no entry names")) {
+            break;
         }
         match remove_image(b, id) {
             Ok(()) => n += 1,

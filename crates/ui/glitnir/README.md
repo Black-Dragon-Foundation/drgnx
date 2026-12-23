@@ -7,21 +7,18 @@ parameters only, so it knows nothing of the program that embeds it.
 ## Crate rules
 
 - Standard library only. A third-party crate needs a reason, and every one is locked
-  (`Cargo.lock`, which carries each crate's SHA-256; builds run `--locked`) and vendored at release (the release's
-  `nidhogg-vendor-<version>.tar.zst`; nothing is vendored in git), licence-checked (`deny.toml`) and listed here with that reason:
+  (`Cargo.lock`, which carries each crate's SHA-256; builds run `--locked`), licence-checked (the workspace's
+  `deny.toml`) and listed here with that reason:
   - `png =0.18.1` (feature `images`, no default features): PNG decoding in safe Rust, so untrusted PNGs never reach
     libpng. It brings `fdeflate`, `flate2` (with `miniz_oxide`), `crc32fast`, `bitflags`, `adler2`, `simd-adler32`
-    and `cfg-if`; none starts a thread. `zlib-rs` is locked (and in the vendor tarball) as an optional dependency of `flate2` but
+    and `cfg-if`; none starts a thread. `zlib-rs` is locked as an optional dependency of `flate2` but
     not built.
   - `gif =0.14.2` (feature `images`, no default features but `std`, without which it is empty): GIF's LZW rasters
     in safe Rust, instead of giflib. It brings `weezl`; no thread.
   - `image-webp =0.2.4` (feature `images`, no default features): VP8, VP8L and ALPH decoding in safe Rust, instead
     of libwebp. It brings `byteorder-lite` and `quick-error`; no thread.
   - `hlidskjalf` (path `../../core/hlidskjalf`): Hlidskjalf's line model.
-- Builds are locked: `cargo build --release --locked`, with `CARGO_HOME` inside the build directory, never `~/.cargo`.
-  Cargo fetches the locked crates from crates.io, unless the release's vendor tarball is unpacked in `nidhogg/`
-  (`shell/vendor/`, `glitnir/vendor/` and their `.cargo/config.toml`): then the build is offline. `check.sh` compares an
-  unpacked `vendor/` with the lock (`nidhogg/ci/vendor.sh check`); without one it says so.
+- Builds are locked: `cargo build --release --locked`. Cargo fetches the locked crates from crates.io.
 - The image decoders' errors are the `images::GLITNIR_E_*` codes; they catch a panic and answer `GLITNIR_E_PANIC`
   (-1). The rest of the crate answers `villa::Result` or plain values.
 
@@ -68,7 +65,7 @@ is the whole frame). The shell (`skel`) puts the layers on compositor subsurface
 how each is drawn. Each caller owns its state; nothing here takes a process-wide lock.
 
 The `pixman-oracle` feature (Linux; `build.rs` links the system's `pixman-1`) adds the test that compares the
-kernels with pixman; `check.sh` runs it on Linux.
+kernels with pixman; the runner checks run it on Linux.
 
 ## Labels
 
@@ -80,10 +77,8 @@ resampled.
 
 ## Checks
 
-`check.sh [--container DISTRO] [--test NAME]` runs `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`,
-`cargo deny check licenses bans sources` (when `cargo-deny` is installed) and a vendor-drift check (it vendors a copy
-of the crate and compares; the source tree is never written). Without `--container` it uses the host's cargo; with
-`--container fedora-45` it runs in a podman container capped at 2 GiB.
+The crate takes the workspace's checks: `ratatoskr jobs check WORKTREE tag=T fmt clippy build nextest`. The licence
+policy is the workspace's `deny.toml`.
 
 ## Damage
 
@@ -141,16 +136,15 @@ current one, as the C cores' caches do; `glitnir_img_anim_free` frees one the ca
 
 ### Fuzzing the image decoders
 
-`nidhogg/glitnir-fuzz/` is a cargo-fuzz crate (its own workspace, a sibling of this crate because this crate's
-`.cargo/config.toml` points crates.io at `vendor/`, which holds no fuzzer; nightly only). Its target `image_decode` feeds
+`crates/ui/glitnir-fuzz/` is a cargo-fuzz crate (its own workspace, a sibling of this crate; nightly only). Its target `image_decode` feeds
 arbitrary bytes as a PNG, GIF or WebP to `glitnir_img_decode` with random parameters, decodes animations again from
 the state handed back, and fails on a panic, a mismatch between the return value and `out.err`, an oversize result or a
 result left behind on error. From the repository root, with a nightly and `cargo-fuzz`:
 
-    cargo +nightly fuzz run --fuzz-dir nidhogg/glitnir-fuzz image_decode CORPUS_DIR -- \
-        -max_total_time=600 -rss_limit_mb=3072 -max_len=65536 -dict=nidhogg/glitnir-fuzz/image.dict
+    cargo +nightly fuzz run --fuzz-dir crates/ui/glitnir-fuzz image_decode CORPUS_DIR -- \
+        -max_total_time=600 -rss_limit_mb=3072 -max_len=65536 -dict=crates/ui/glitnir-fuzz/image.dict
 
-A crash lands in `nidhogg/glitnir-fuzz/artifacts/`; turn the input into a unit test next to the format's code.
+A crash lands in `crates/ui/glitnir-fuzz/artifacts/`; turn the input into a unit test next to the format's code.
 
 ## Limits
 
@@ -158,18 +152,3 @@ The image decoders catch a panic (`GLITNIR_E_PANIC`); every other call returns i
 panic elsewhere unwinds into the caller (the editor's own code). Three failures nothing can catch abort the process: an allocation failure, a second panic while one is
 being handled, and a stack overflow. To keep the first rare, the frame-time rings are preallocated and the caches
 bounded.
-
-## Headless mutter
-
-The GUI rows run under `mutter --headless` (`nidhogg/test/gui.sh`), which loads mutter's default plugin, not GNOME
-Shell. In mutter 51.1 (Fedora 45) that plugin's size-change effect (`size_change` / `size_changed`,
-`src/compositor/plugins/default.c`) leaks: each fullscreen or maximize change paints the window into a new clone
-actor, which is destroyed only when its 250 ms effect stops normally. A change that comes while an effect still runs
-overwrites the clone pointer, a switch between two states of one size (fullscreen <-> maximized: a headless monitor
-has no panels) never reaches `size_changed`, and with `MUTTER_DEBUG_DISABLE_ANIMATIONS=1` no clone is ever destroyed.
-Every leaked clone keeps a window-sized texture: about 40 MB at 1920x1080, 50-150 MB at 2560x1440 and 1.25. A plain
-GTK 3 window and Nidhogg with Glitnir off leak alike, at every scale; resizes and `glitnir-exact-scale` toggles do
-not leak. I2's OOM (335 MB -> 5.7 GB at 1.25) came from rows switching fullboth <-> maximized every 0.1 s. The rows
-therefore change these states only from a plain window and `glitnir-p15-gui--settle` (0.6 s) apart
-(`glitnir-p15-gui--state`), and `glitnir-gui/exact-compositor-memory-bounded` keeps mutter's growth under 300 MB
-across toggles, resizes and maximize/fullscreen changes at the exact scale.

@@ -64,7 +64,7 @@ fn life(kind: &str, reflinks: bool) {
             .prefix("matrix-")
             .tempdir_in(mount(b, kind))
             .unwrap();
-        let facts = share::probe(b, root.path());
+        let facts = share::probe(b, root.path()).facts;
         assert_eq!(facts.reflink, reflinks, "{kind}: clone, as probed");
         assert!(
             facts.overlay,

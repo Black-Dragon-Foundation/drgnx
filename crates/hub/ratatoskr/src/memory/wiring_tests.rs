@@ -92,6 +92,37 @@ fn a_hooked_file_write_is_a_fact_made_by_the_agent_whatever_its_words_say() {
 
 // [D] a temp front
 #[test]
+fn a_hooked_write_of_a_memory_file_makes_a_record_and_no_file() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (f, root) = world(dir.path()).await;
+        let path = root.join("kb/memory/x.md");
+        let text = FACT.replace("desktop-builder", "x");
+        let w = stjorn::memory::write(
+            &*f,
+            &user(),
+            MemoryWrite::HookWrite {
+                path: path.to_string_lossy().into_owned(),
+                content: Some(text),
+                old: None,
+                new: None,
+                replace_all: false,
+                agent: Some("claude:s1".into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(w.saved.as_deref(), Some("saved as memory x"));
+        assert!(
+            eitri::fs::read_to_string_async(&path).await.is_err(),
+            "the hook wrote a file"
+        );
+        f.end_now().await;
+    })
+}
+
+// [D] a temp front
+#[test]
 fn the_timer_runs_the_weekly_memory_check() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();

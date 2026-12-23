@@ -187,6 +187,36 @@ impl Cx<'_> {
             })
     }
 
+    /// The first hold target that holds a start, after C's state: a hold that C holds for ends only under its target less
+    /// its band (the control-loops standard's hysteresis; the reason then names that lower edge). The IO hold of an away
+    /// or dedicated machine with no job of ours running holds nothing: that IO is not ours, and a hold would only leave
+    /// the machine idle (work-conserving). A job that runs is never touched by a hold.
+    fn hold_over(&self, c: &Ctl) -> Option<Reason> {
+        let held = match &c.state {
+            State::Hold(Reason::Over { signal, .. }) => Some(*signal),
+            _ => None,
+        };
+        let idle_io = self.f.running.is_empty() && self.mode != Mode::Present;
+        self.tg
+            .hold
+            .iter()
+            .filter(|(sig, _)| !matches!(sig, Signal::MemSomeOtherJobs | Signal::MemSomeOutside))
+            .filter(|(sig, _)| !(idle_io && **sig == Signal::IoFullSystem))
+            .map(|(sig, target)| {
+                let band = (held == Some(*sig))
+                    .then(|| self.tg.hold_band.get(sig).copied())
+                    .flatten()
+                    .unwrap_or(0.0);
+                (*sig, target - band)
+            })
+            .find(|(sig, target)| self.val(*sig) >= *target)
+            .map(|(signal, target)| Reason::Over {
+                signal,
+                pct: self.val(signal),
+                target,
+            })
+    }
+
     /// Whether the OTHERS are at their slow targets: the user session's signals, and the memory row (the cgroups outside
     /// the work slice and the jobs that are not slowed). A slowed job's own stall never counts.
     fn others_over(&self) -> bool {
@@ -497,7 +527,7 @@ impl Cx<'_> {
     /// An event that is not a change of mode: C is the state before it, N the state being made.
     fn evaluate(&self, c: &Ctl, n: &mut Ctl, acts: &mut Vec<Action>, window: bool) {
         let f = self.f;
-        let hold = self.over(&self.tg.hold);
+        let hold = self.hold_over(c);
         let slow = self.over(&self.tg.slow);
         if hold.is_some() {
             // rule 2 of the priority room: a hold target over is the pressure rules' (5.3.5), and ends the room

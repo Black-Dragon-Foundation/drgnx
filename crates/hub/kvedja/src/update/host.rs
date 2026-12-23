@@ -13,6 +13,7 @@ use super::plan::{Applied, StorePlan};
 use super::swap::Layout;
 use super::{Args, Checked, Host, HubNow, Step, UpdateEnd};
 use crate::client::Client;
+use crate::lock::HoldError;
 
 /// How long one quick call to the hub may take.
 const CALL: Duration = Duration::from_secs(10);
@@ -37,7 +38,25 @@ pub struct RealHost<'a> {
     held: std::sync::Mutex<Option<crate::lock::Lock>>,
 }
 
-impl RealHost<'_> {
+impl<'a> RealHost<'a> {
+    /// The host of ENV's hub, that holds no lock yet.
+    pub fn new(env: &'a Env, json: bool) -> RealHost<'a> {
+        RealHost {
+            env,
+            json,
+            held: Default::default(),
+        }
+    }
+
+    /// Whether the hub's lock stands free (no hub process holds it).
+    fn lock_free(&self, b: &saman::Blocking) -> bool {
+        let lock = paths::lock_path(&paths::socket_path(b, self.env));
+        matches!(
+            crate::lock::holder(b, &lock),
+            Ok(crate::lock::Holder::Nobody)
+        )
+    }
+
     /// The binary that asks the hub things: the install's stable path when it is there, else this one.
     fn me(&self, b: &saman::Blocking, layout: Option<&Layout>) -> PathBuf {
         layout
@@ -279,11 +298,8 @@ impl Host for RealHost<'_> {
         serde_json::from_value(v).map_err(|e| villa::Error::invalid(format!("store apply: {e}")))
     }
 
-    fn hold_lock(&self, b: &saman::Blocking) -> villa::Result<()> {
-        let path = paths::lock_path(&paths::socket_path(b, self.env));
-        let lock = crate::lock::acquire(b, &path)
-            .map_err(|e| villa::Error::invalid(format!("the hub's lock cannot be taken: {e:?}")))?;
-        *saman::lock(&self.held) = Some(lock);
+    fn hold_lock(&self, b: &saman::Blocking) -> Result<(), HoldError> {
+        *saman::lock(&self.held) = Some(crate::lock::hold(b, self.env)?);
         Ok(())
     }
 
@@ -325,14 +341,6 @@ impl Host for RealHost<'_> {
             Ok(done) => done,
             Err(_) => Ok(()),
         }
-    }
-
-    fn lock_free(&self, b: &saman::Blocking) -> bool {
-        let lock = paths::lock_path(&paths::socket_path(b, self.env));
-        matches!(
-            crate::lock::holder(b, &lock),
-            Ok(crate::lock::Holder::Nobody)
-        )
     }
 
     fn stop(&self, b: &saman::Blocking) -> villa::Result<()> {
@@ -756,11 +764,7 @@ pub fn build_check(top: &Path, commit: &str, state: &Path, arches: &[String]) ->
 /// `update`: the exit code.
 pub fn run(b: &saman::Blocking, env: &Env, args: &Args) -> i32 {
     let layout = Layout::new(&paths::data_dir(env));
-    let host = RealHost {
-        env,
-        json: args.json,
-        held: Default::default(),
-    };
+    let host = RealHost::new(env, args.json);
     let (end, phases) = super::run_timed(b, &host, env, &layout, args);
     if args.json {
         let mut doc = match &end {

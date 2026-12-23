@@ -77,10 +77,13 @@ pub struct ResultJson {
     /// reads it.
     #[serde(default)]
     pub peak_with_cache_mib: u64,
-    /// What the job read and wrote on disk, MiB (its cgroup's `io.stat`, over every device; rounded up); 0: not
-    /// measured. The hub's history turns it into the job's expected MiB/s.
+    /// What the job read and wrote on disk, MiB (its cgroup's `io.stat`, a stacked device's bytes once; rounded up); 0:
+    /// not measured. The hub's history turns it into the job's expected MiB/s.
     #[serde(default)]
     pub io_mib: u64,
+    /// The part of [`Self::io_mib`] that it wrote, MiB (rounded up).
+    #[serde(default)]
+    pub written_mib: u64,
     /// A watched job's (a Mac's: no kernel cap) peak past its grant, MiB; none where the kernel enforces the cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mem_overshoot_mib: Option<u64>,
@@ -163,6 +166,7 @@ mod tests {
                 mem_peak_mib: 300,
                 peak_with_cache_mib: 900,
                 io_mib: 12,
+                written_mib: 9,
                 mem_overshoot_mib: None,
                 peaks: vec![],
                 cache: None,
@@ -190,7 +194,8 @@ mod tests {
                     "peak_with_cache_mib",
                     "rows",
                     "verdict",
-                    "wall_s"
+                    "wall_s",
+                    "written_mib"
                 ]
             );
             let mut ck: Vec<&str> = v["counts"]
@@ -229,6 +234,7 @@ mod tests {
             mem_peak_mib: 1,
             peak_with_cache_mib: 1,
             io_mib: 0,
+            written_mib: 0,
             mem_overshoot_mib: None,
             peaks: vec![],
             cache: None,

@@ -30,6 +30,41 @@ fn ok(text: impl Into<String>) -> ToolResult {
     }
 }
 
+/// A success of the tool TOOL carries its mark in `_meta` ([`table::RESULT_META`]), so a gateway or a client knows which
+/// old results it may clear. An error stays as it is (the client keeps an error to learn from).
+pub(crate) fn marked(tool: &str, r: ToolResult) -> ToolResult {
+    let mark = json!({ (table::RESULT_META): table::result_mark(tool).word() });
+    match r {
+        ToolResult::Ok { text, structured } => ToolResult::Rich {
+            text,
+            structured,
+            content: Vec::new(),
+            meta: Some(mark),
+        },
+        ToolResult::Rich {
+            text,
+            structured,
+            content,
+            meta,
+        } => {
+            let meta = match meta {
+                Some(Value::Object(mut m)) => {
+                    m.extend(mark.as_object().cloned().unwrap_or_default());
+                    Value::Object(m)
+                }
+                _ => mark,
+            };
+            ToolResult::Rich {
+                text,
+                structured,
+                content,
+                meta: Some(meta),
+            }
+        }
+        other => other,
+    }
+}
+
 /// What a facade says of itself in a tool list: at most 160 bytes.
 fn description_of(tool: &str) -> &'static str {
     match tool {
@@ -37,7 +72,7 @@ fn description_of(tool: &str) -> &'static str {
             "Tasks, plans, records, the loop, notes, asks and reports. op names the step; `tools op=help` shows its args."
         }
         "memory" => {
-            "The project's memory and research: recall, write, forget. op names the step; `tools op=help` shows its args."
+            "Project memory and research: recall, write, forget. op names the step; `tools op=help` shows its args."
         }
         "queue" => "The merge queue: op read, or write (the manager).",
         "lane" => "Lanes (a branch's resume state) and the flake register: op read, write, flake.",
@@ -145,7 +180,7 @@ impl Tool<Ctx> for Facade {
                 Err(e) => return ToolResult::Err(e.to_string()),
             };
             match self.body(op) {
-                Ok(body) => with_structure(body.call(ctx, args).await),
+                Ok(body) => marked(&self.tool, with_structure(body.call(ctx, args).await)),
                 Err(e) => ToolResult::Err(e.to_string()),
             }
         })
@@ -284,39 +319,42 @@ impl Tool<Ctx> for ToolsTool {
     }
 
     fn call<'a>(&'a self, _ctx: &'a Ctx, args: Value) -> BoxFuture<'a, ToolResult> {
-        Box::pin(async move {
-            let (op, args) = match parts(&args) {
-                Ok(p) => p,
-                Err(e) => return ToolResult::Err(e.to_string()),
-            };
-            if let Err(e) = self.check(&json!({"op": op, "args": args})) {
-                return ToolResult::Err(e.to_string());
-            }
-            match op {
-                "help" => self.help(&args),
-                "list" => self.list(),
-                _ => {
-                    let tool = args["tool"].as_str().unwrap_or_default();
-                    let Some(spec) = self.surface.tool(tool).filter(|t| !t.ops.is_empty()) else {
-                        return ToolResult::Err(format!(
-                            "{tool} has no ops for this caller (its tier is {})",
-                            table::tier_word(Some(self.surface_tier()))
-                        ));
-                    };
-                    let ops: Vec<&str> = spec.ops.iter().map(|o| o.op).collect();
-                    let said = if self.loaded.add(tool) {
-                        "is listed now (the tool list changed)"
-                    } else {
-                        "was listed already"
-                    };
-                    ok(format!("{tool} {said}: op {}", ops.join(", ")))
-                }
-            }
-        })
+        Box::pin(async move { marked("tools", self.answer(&args)) })
     }
 }
 
 impl ToolsTool {
+    /// The answer of a call of `tools` (no wait in it).
+    fn answer(&self, args: &Value) -> ToolResult {
+        let (op, args) = match parts(args) {
+            Ok(p) => p,
+            Err(e) => return ToolResult::Err(e.to_string()),
+        };
+        if let Err(e) = self.check(&json!({"op": op, "args": args})) {
+            return ToolResult::Err(e.to_string());
+        }
+        match op {
+            "help" => self.help(&args),
+            "list" => self.list(),
+            _ => {
+                let tool = args["tool"].as_str().unwrap_or_default();
+                let Some(spec) = self.surface.tool(tool).filter(|t| !t.ops.is_empty()) else {
+                    return ToolResult::Err(format!(
+                        "{tool} has no ops for this caller (its tier is {})",
+                        table::tier_word(Some(self.surface_tier()))
+                    ));
+                };
+                let ops: Vec<&str> = spec.ops.iter().map(|o| o.op).collect();
+                let said = if self.loaded.add(tool) {
+                    "is listed now (the tool list changed)"
+                } else {
+                    "was listed already"
+                };
+                ok(format!("{tool} {said}: op {}", ops.join(", ")))
+            }
+        }
+    }
+
     fn surface_tier(&self) -> super::ToolTier {
         self.surface.tier()
     }
@@ -413,7 +451,8 @@ impl Tool<Ctx> for Shared {
     }
 
     fn call<'a>(&'a self, ctx: &'a Ctx, args: Value) -> BoxFuture<'a, ToolResult> {
-        self.bodies[self.at].call(ctx, args)
+        let body = &self.bodies[self.at];
+        Box::pin(async move { marked(body.name(), body.call(ctx, args).await) })
     }
 }
 

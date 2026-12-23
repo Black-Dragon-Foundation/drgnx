@@ -24,9 +24,9 @@ fn merge_waiting(r: &Result<super::Lease, BorrowError>) -> bool {
     matches!(r, Err(BorrowError::Busy(WaitReason::MergeWaiting { .. })))
 }
 
-// [D] The only folder of the share owes its walk (`Settling`): a stage of that share with room waits (`MergeWaiting`), and
-// the offer's check says busy too, so the runner refuses the job and builds nothing cold. The walk's end makes the folder
-// lendable: the stage then starts from it (a copy of it, warm).
+// [D] The only folder of the share owes its walk (`Settling`): a stage of that share with room waits (`MergeWaiting`), so the
+// runner gives the job back and builds nothing cold; a stage of another share does not wait for it. The walk's end makes the
+// folder lendable: the stage then starts from it (a copy of it, warm).
 #[test]
 fn a_stage_waits_for_its_shares_folder_that_settles_and_then_starts_from_it() {
     saman::entry(|b| {
@@ -40,19 +40,8 @@ fn a_stage_waits_for_its_shares_folder_that_settles_and_then_starts_from_it() {
         p.owe_writable(b, &id).unwrap();
         let r = suite(b, &mut p, &k);
         assert!(merge_waiting(&r), "{:?}", r.as_ref().map(|l| l.n));
-        assert!(
-            p.busy(b, &k, "suite", "objects").unwrap(),
-            "the offer's check waits as the borrow does"
-        );
-        assert!(
-            !p.busy(b, &k, "tool", "tool").unwrap(),
-            "a stage of another share does not wait for it"
-        );
+        assert_eq!(staged(b, &mut p, &k, "w", "tool").borrow, Borrow::Cold);
         assert_eq!(p.settle_writable(b).len(), 1);
-        assert!(
-            !p.busy(b, &k, "suite", "objects").unwrap(),
-            "the walk ended"
-        );
         let l = suite(b, &mut p, &k).unwrap();
         assert_eq!(
             l.seeded_from,
@@ -95,7 +84,6 @@ fn a_stage_waits_for_its_shares_folder_that_merges_and_then_layers_over_it() {
         p.release_layer(b, layer, &tree, (true, None)).unwrap();
         let r = suite(b, &mut p, &k);
         assert!(merge_waiting(&r), "{:?}", r.as_ref().map(|l| l.n));
-        assert!(p.busy(b, &k, "suite", "objects").unwrap());
         assert_eq!(p.settle_layers(b).len(), 1, "the merge runs");
         p.settle_writable(b);
         let l = suite(b, &mut p, &k).unwrap();

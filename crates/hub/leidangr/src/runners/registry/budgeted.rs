@@ -26,6 +26,44 @@ pub(super) struct Budgeted {
     pub(super) inputs: Arc<Mutex<Vec<(String, usize)>>>,
     /// What the user's `known_hosts` says of the host and what the host presents (none: the host is known).
     pub(super) keys: Arc<Mutex<Option<super::super::hostkey::HostKeys>>>,
+    /// What the next `serve` whose input ends does before it ends too (none: it ends at once).
+    pub(super) serve_end: Arc<Mutex<Option<ServeEnd>>>,
+    /// The words with which the runner refuses every open now (none: it takes them).
+    pub(super) refuse: Arc<Mutex<Option<String>>>,
+}
+
+/// A `serve` that takes its time to end: it says that its input ended, and ends once it is let go.
+pub(super) struct ServeEnd {
+    pub(super) input_ended: tokio::sync::oneshot::Sender<()>,
+    pub(super) let_go: tokio::sync::oneshot::Receiver<()>,
+}
+
+/// The input of a remote command as ssh's is, a pipe: `shutdown` answers and closes nothing, only a drop ends it (tokio's
+/// `net::unix::pipe::Sender`). A duplex's own `shutdown` closes, so a row over it alone misses an end that never comes.
+struct Pipe(tokio::io::DuplexStream);
+
+impl tokio::io::AsyncWrite for Pipe {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
 }
 
 impl Transport for Budgeted {
@@ -45,6 +83,9 @@ impl Transport for Budgeted {
 
     fn open<'a>(&'a self, r: &'a RunnerCfg) -> BoxFuture<'a, Result<Channels, LinkError>> {
         Box::pin(async move {
+            if let Some(why) = saman::lock(&self.refuse).clone() {
+                return Err(LinkError::Refused(why));
+            }
             let mut p = self.budget.clone().try_acquire_many_owned(3).map_err(|_| {
                 LinkError::Refused(format!("{}'s sessions are open already", r.name))
             })?;
@@ -57,6 +98,7 @@ impl Transport for Budgeted {
                 let fail = saman::lock(&self.sh_fail).clone();
                 let script = r.remote.control.get(2).cloned().unwrap_or_default();
                 let size = script.contains("wc -c");
+                let uname = script.contains("uname -m; uname -s");
                 let gate = self.gate.clone().filter(|_| !size);
                 let part = *saman::lock(&self.part);
                 let inputs = self.inputs.clone();
@@ -70,6 +112,8 @@ impl Transport for Budgeted {
                     let text = match fail {
                         Some(why) => format!("{why}\n{EXIT}1\n"),
                         None if size => format!("{}\n{EXIT}0\n", part.unwrap_or(0)),
+                        // the add's first question: the machine, the kernel and the home
+                        None if uname => format!("x86_64\nLinux\n/home/u\n{EXIT}0\n"),
                         None => format!("\n{EXIT}0\n"),
                     };
                     annall::done(serve_tx.write_all(text.as_bytes()).await, "test sh");
@@ -78,17 +122,23 @@ impl Transport for Budgeted {
             } else {
                 drop(crate::clock::spawn(
                     "test:serve",
-                    fake_serve(serve_rx, serve_tx),
+                    fake_serve(serve_rx, serve_tx, self.serve_end.clone()),
                 ));
             }
+            let shell = r.remote.control.first().is_some_and(|c| c == "sh");
+            // beside a shell: `true`, over at once; beside a `serve`: `cat`, over when its input is
             let bulk = |p| {
-                Channel::new(
-                    Box::new(tokio::io::sink()),
-                    Box::new(Held::new(tokio::io::empty(), p)),
-                )
+                if shell {
+                    return Channel::new(
+                        Box::new(tokio::io::sink()),
+                        Box::new(Held::new(tokio::io::empty(), p)),
+                    );
+                }
+                let (tx, rx) = tokio::io::duplex(1 << 16);
+                Channel::new(Box::new(Pipe(tx)), Box::new(Held::new(rx, p)))
             };
             Ok(Channels {
-                control: Channel::new(Box::new(hub_tx), Box::new(Held::new(hub_rx, p1))),
+                control: Channel::new(Box::new(Pipe(hub_tx)), Box::new(Held::new(hub_rx, p1))),
                 bulk_in: bulk(p2),
                 bulk_out: bulk(p),
             })
@@ -108,7 +158,11 @@ impl Transport for Budgeted {
 /// `serve` as the hub sees it, until the hub's end closes: `hello` answered `hello-ok`, the hub's `ping` a `pong`
 /// with the hub's own time (its clock), a
 /// `probe` with a host that passes the contract, an offer admitted, and a started attempt run to a pass.
-async fn fake_serve(rx: tokio::io::DuplexStream, mut tx: tokio::io::DuplexStream) {
+async fn fake_serve(
+    rx: tokio::io::DuplexStream,
+    mut tx: tokio::io::DuplexStream,
+    end: Arc<Mutex<Option<ServeEnd>>>,
+) {
     let mut rx = BufReader::new(Box::new(rx) as Reader);
     while let Ok(Some(f)) = link::read_frame(&mut rx).await {
         let answers = match f {
@@ -169,5 +223,10 @@ async fn fake_serve(rx: tokio::io::DuplexStream, mut tx: tokio::io::DuplexStream
                 return;
             }
         }
+    }
+    let slow = saman::lock(&end).take();
+    if let Some(e) = slow {
+        annall::done(e.input_ended.send(()), "test serve's end");
+        annall::done(e.let_go.await, "test serve's end");
     }
 }

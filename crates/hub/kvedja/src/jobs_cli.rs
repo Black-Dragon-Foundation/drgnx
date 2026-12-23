@@ -1380,6 +1380,14 @@ pub fn summary_of(state: &CheckState) -> (String, i32) {
         check::exit_code(check::worst(&verdicts))
     };
     let mut text = check::summary_lines(&rows);
+    if state.stages.is_empty() {
+        text.push_str("the check has no stage: nothing ran\n");
+    }
+    // what the hub says of a stage (its listing failed, no test matched its filter, nothing was recorded)
+    for line in state.stages.iter().flat_map(|s| &s.warnings) {
+        text.push_str(line);
+        text.push('\n');
+    }
     text.push_str(&phase_lines(state));
     (text, code)
 }
@@ -1476,12 +1484,25 @@ pub fn pack_show(found: &leidangr::runners::jobpack::Found) -> String {
             s.preset.as_deref().unwrap_or("none"),
             mark(&s.name)
         ));
+        match p.resolved(&s.name) {
+            Ok(r) => {
+                for (cache, why) in &r.left_out {
+                    out.push_str(&format!(
+                        "    the preset's cache {cache} is not mounted: it {why} (to use it: caches = [\"{cache}\"])\n"
+                    ));
+                }
+            }
+            Err(e) => out.push_str(&format!("    refused: {e}\n")),
+        }
     }
     if !p.pipelines.is_empty() {
         out.push_str("pipelines\n");
         for pl in &p.pipelines {
             out.push_str(&format!("  {}: {}\n", pl.name, pl.stages.join(" ")));
         }
+    }
+    for n in &p.notes {
+        out.push_str(&format!("note: {n}\n"));
     }
     out
 }
@@ -1935,6 +1956,12 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
             for l in &lines {
                 say(l);
             }
+            // a clean file may still hold words that nobody reads; they fail nothing
+            if let Ok(pack) = vordr::jobs::load(&text, &file.to_string_lossy()) {
+                for n in &pack.notes {
+                    say(&format!("note: {n}"));
+                }
+            }
             return i32::from(!lines.is_empty());
         }
         Sub::PackSchema => {
@@ -2271,6 +2298,12 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
             if let Some(w) = allow_warning(class, value.as_deref(), *on) {
                 annall::err_line(&w);
             }
+            if let Some(lost) = answer["lost"].as_str() {
+                annall::err_line(&match value {
+                    Some(_) => format!("a new list; the old one is lost: {lost}"),
+                    None => lost.to_string(),
+                });
+            }
             for old in answer["replaced"].as_array().into_iter().flatten() {
                 if let Some(old) = old.as_str() {
                     annall::err_line(&format!("replaces {old}"));
@@ -2363,6 +2396,7 @@ fn pack_show_cmd(
     struct Files {
         tree: PathBuf,
         overlay: Option<PathBuf>,
+        presets: Vec<(String, String)>,
     }
     impl Source for Files {
         fn tree(&self, b: &saman::Blocking) -> villa::Result<Option<String>> {
@@ -2378,8 +2412,28 @@ fn pack_show_cmd(
             }
         }
         fn presets(&self, _role: forseti::Role) -> villa::Result<Vec<(String, String)>> {
-            Ok(Vec::new())
+            Ok(self.presets.clone())
         }
+    }
+    /// The project's own presets of the folder TOP, by name; none when it has no such folder.
+    fn presets_of(b: &saman::Blocking, top: &Path) -> villa::Result<Vec<(String, String)>> {
+        let dir = top.join(".drgnx/presets");
+        let entries = match eitri::fs::read_dir(b, &dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(e.into()),
+        };
+        let mut out = vec![];
+        for entry in entries {
+            let file = entry?.file_name().to_string_lossy().into_owned();
+            if let Some(name) = file.strip_suffix(".toml").filter(|n| !n.is_empty())
+                && let Some(text) = read_opt(b, &dir.join(&file))?
+            {
+                out.push((name.to_string(), text));
+            }
+        }
+        out.sort();
+        Ok(out)
     }
     fn read_opt(b: &saman::Blocking, p: &Path) -> villa::Result<Option<String>> {
         match eitri::fs::read_to_string(b, p) {
@@ -2388,9 +2442,15 @@ fn pack_show_cmd(
             Err(e) => Err(e.into()),
         }
     }
+    let tree = cwd.join(worktree.unwrap_or(Path::new(".")));
+    let presets = match presets_of(b2, &tree) {
+        Ok(p) => p,
+        Err(e) => return fail("pack show", e),
+    };
     let src = Files {
-        tree: cwd.join(worktree.unwrap_or(Path::new("."))),
+        tree,
         overlay: overlay.map(|o| cwd.join(o)),
+        presets,
     };
     match jobpack::discover(b2, forseti::Role::Author, &src) {
         Ok(Some(found)) if json => {

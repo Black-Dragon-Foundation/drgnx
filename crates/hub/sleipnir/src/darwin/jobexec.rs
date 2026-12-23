@@ -455,6 +455,10 @@ fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f
             + u64::try_from(ru.ru_oublock).unwrap_or(0))
         .saturating_mul(512)
         .div_ceil(1024 * 1024),
+        written_mib: u64::try_from(ru.ru_oublock)
+            .unwrap_or(0)
+            .saturating_mul(512)
+            .div_ceil(1024 * 1024),
         mem_overshoot_mib: Some(seen.peak.saturating_sub(spec.grant.mem_cap_mib << 20) >> 20),
         peaks: vec![],
         cache: None,
@@ -502,6 +506,7 @@ mod tests {
             helper: None,
             cache_stats: None,
             no_trace: None,
+            own: None,
         }
     }
 

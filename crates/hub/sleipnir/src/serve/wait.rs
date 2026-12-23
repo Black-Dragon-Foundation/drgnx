@@ -1,7 +1,7 @@
 //! How long the serve loop may sleep (runners repair, batch 8): the loop wakes on an event, or at the next deadline that
 //! no event can replace, never on a fixed 100 ms beat.
 
-use super::{LINK_LOST_AFTER, PING_EVERY, READY_EVERY, Serve, TICK, UNITS_WAIT_S};
+use super::{READY_EVERY, Serve, TICK, UNITS_WAIT_S};
 use forseti::attempt::Phase;
 use std::time::Duration;
 
@@ -33,6 +33,14 @@ pub(super) fn grace_wait(until: u64, now: u64) -> Duration {
     }
 }
 
+/// How many seconds of the job's time are left at NOW for the build that attempt phase P runs, with the listing of its
+/// programs; none while it runs neither. The run that follows has its own time box (job-exec's).
+pub(super) fn build_left(p: &super::phase::Phase<Box<super::Prepared>>, now: u64) -> Option<u64> {
+    let begun = p.begun()?;
+    let limit = p.prep().meta.spec.timeout_s.max(1);
+    Some((begun + limit).saturating_sub(now))
+}
+
 /// Whether a pump pass looks at a unit: a loop with folder watches asks after a unit when its own `cgroup.events` word
 /// came (UNIT_DIRTY) or when none is watched for it (the folder's change is then the only word); a loop without watches
 /// looks when the TIMER says. The timer never counts where a watch says.
@@ -61,7 +69,8 @@ impl<W: std::io::Write + 'static> Serve<W> {
         let now = super::now_s();
         let left = |every: Duration, since: super::Instant| every.saturating_sub(since.elapsed());
         // the deadlines a protocol sets: the link's bounds (the cleanup has no timer: it runs on events)
-        let mut wait = left(LINK_LOST_AFTER, self.last_frame).min(left(PING_EVERY, self.last_ping));
+        let link = self.sizing.link.sane();
+        let mut wait = left(link.lost(), self.last_heard()).min(left(link.ping(), self.last_ping));
         for l in self.live.values() {
             if let Phase::Held { until, .. } = l.meta.record.phase {
                 wait = wait.min(grace_wait(until, now));
@@ -71,11 +80,20 @@ impl<W: std::io::Write + 'static> Serve<W> {
             let s = (since + UNITS_WAIT_S + 1).saturating_sub(now);
             wait = wait.min(Duration::from_secs(s).max(TICK));
         }
-        // a start that waits for a pool folder's settle wakes at the settle's end (an event); this deadline is only for a
-        // settle that never ends
-        for (_, since) in self.waiting_starts.values() {
-            let s = (since + super::launch::MERGE_WAIT_S).saturating_sub(now);
+        // timer: a deadline that the job sets (its time box, `timeout`): a one-shot, set only while its build runs. The
+        // build's end is an event; its use of the job's time is none
+        for s in self.parked.values().filter_map(|p| build_left(p, now)) {
             wait = wait.min(Duration::from_secs(s).max(TICK));
+        }
+        // timer: no-event-source: no event says that a disk works again after a file error in the pool folders, or that the
+        // system gives a thread again; one one-shot deadline, set only while such an error is open ([`Serve::look_later`])
+        if let Some(d) = self.look_again {
+            wait = wait.min(d.remaining(super::Instant::now()));
+        }
+        // timer: no-event-source: a deadline the design sets (the longest time that a power loss may take a folder's files);
+        // one one-shot deadline, set only while a pool folder keeps what no sync covered
+        if let Some(d) = self.sync_look() {
+            wait = wait.min(d.remaining(super::Instant::now()));
         }
         // Each beat below is a DEBT row of `platform_tests/idle.rs` (its owner plan, and a test that it still beats).
         // timer: no-event-yet: a failed end is tried again after `testfeed::EVERY`; no event says that the failure passed

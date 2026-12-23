@@ -6,24 +6,19 @@ shell calls go into `trait ShellBackend`. The macOS backend (`src/macos/`) still
 printed-list texts (`macos/lisp.rs`) until it is ported to typed calls.
 
 - Dependencies are locked (`Cargo.lock`, with each crate's SHA-256) and the build runs `--locked`: cargo fetches them
-  from crates.io, or builds offline from `vendor/` when the release's `nidhogg-vendor-<version>.tar.zst` is unpacked
-  in `nidhogg/` (it holds `vendor/`, made by `cargo vendor-filterer` for Linux and macOS, x86_64 and aarch64, and the
-  `.cargo/config.toml` that points cargo at it; `nidhogg/ci/vendor.sh`). Nothing is vendored in git. Third-party crates are limited to wayland-client, wayland-backend,
+  from crates.io. Third-party crates are limited to wayland-client, wayland-backend,
   wayland-protocols, xkbcommon, rustix and their dependencies, plus the image decoders Glitnir depends on (png, gif,
   image-webp and theirs, the same versions as `../glitnir/Cargo.lock`), the macOS backend's objc2 crates, and resvg
   (feature `svg`, on with `macos`; with text and the system's fonts, no raster images) and its dependencies.
-  `check.sh` builds and tests `svg` on Linux too: it is pure Rust.
-- `check.sh [--container DISTRO] [--test NAME]` runs fmt, clippy `-D warnings`, tests and cargo-deny; `--full` adds
-  the vendor-drift check (when a `vendor/` is unpacked) and the release build. The archive's exports are checked by `nidhogg/glue/check.sh --full`.
-  The glue builds from the same crates; after a relock, its `Cargo.lock` takes this one's packages (its check says
-  so).
-  `check.sh --container DISTRO --relock` regenerates `Cargo.lock` (needs the network).
+  The runner checks build and test `svg` on Linux too: it is pure Rust.
+- The crate takes the workspace's checks (`ratatoskr jobs check WORKTREE tag=T fmt clippy build nextest`) and the workspace's
+  `deny.toml`.
 
 ## The shell API
 
 `src/api.rs` (the `ShellBackend` trait), `src/caps.rs` (`NhShellCaps`), `src/event.rs` (`ShellEvent`, the records) and
-`src/lib.rs` (`open`, which gives the glue a `Box<dyn ShellBackend>`) name no windowing backend. The tree check
-(`nidhogg/test/tree-test.sh`) and the test `api::no_wayland_names_in_ffi` keep `wayland_` out of everything but
+`src/lib.rs` (`open`, which gives the glue a `Box<dyn ShellBackend>`) name no windowing backend. The test
+`api::no_wayland_names_in_ffi` keeps `wayland_` out of everything but
 `src/wayland/`. `caps::profile_names_map`
 checks that each global of the recorder's `mutter` profile has a field in `NhShellCaps` (`caps::GLOBAL_FIELDS` is the
 name table; `wl_shm` and `wl_output` have no field).

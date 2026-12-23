@@ -1,5 +1,5 @@
-//! Rust, C, shell, Python, JavaScript, TypeScript, TSX, Go, Java and C#: top-level items from the tree-sitter grammars,
-//! merged and split like Lisp forms.
+//! Rust, C, C++, shell, Python, JavaScript, TypeScript, TSX, Go, Java, C# and Emacs Lisp: top-level items from the
+//! pack's tree-sitter grammar and `queries/chunks.scm`, merged greedily and split at their members.
 
 use super::engine::Spec;
 use super::merge::{self, Form};
@@ -21,10 +21,11 @@ pub(super) enum Kind {
     Go,
     Java,
     Csharp,
+    Elisp,
 }
 
 impl Kind {
-    pub(super) const ALL: [Kind; 11] = [
+    pub(super) const ALL: [Kind; 12] = [
         Kind::Rust,
         Kind::C,
         Kind::Cpp,
@@ -36,6 +37,7 @@ impl Kind {
         Kind::Go,
         Kind::Java,
         Kind::Csharp,
+        Kind::Elisp,
     ];
 }
 
@@ -156,8 +158,11 @@ fn cuts(
     nws: &Nws,
     budget: usize,
 ) -> Vec<(usize, usize)> {
-    let body = match spec.inner(root, n, text).child_by_field_name("body") {
+    let inner = spec.inner(root, n, text);
+    let body = match inner.child_by_field_name("body") {
         Some(b) => Some(b),
+        // a Lisp form has no body field: its own child forms are the members
+        None if matches!(kind, Some(Kind::Elisp)) => Some(inner),
         None if matches!(kind, Some(Kind::JavaScript | Kind::TypeScript | Kind::Tsx)) => {
             callback_body(n)
         }

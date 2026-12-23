@@ -16,6 +16,7 @@
 
 use super::caches::Caches;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The store metadata key of the user's state.
 pub const META_STATE: &str = "index_state";
@@ -192,6 +193,36 @@ impl UserSet {
             now,
         }
     }
+}
+
+/// The user's STATE written to the store ID, whose project is not open (`index now` kept): it holds when the project is
+/// next opened. The caller keeps the project from opening until this ends, since an open project is the one writer of its
+/// row (`Project::pause`, `resume`, `stop`).
+pub async fn set_closed(
+    caches: &Arc<Caches>,
+    id: &str,
+    parsers: Arc<hrafn::chunk::Parsers>,
+    state: UserState,
+) -> villa::Result<()> {
+    let (opener, named) = (caches.clone(), id.to_owned());
+    let store = saman::blocking::SQLITE
+        .run("open_store", move |b| opener.open_store(b, &named, parsers))
+        .await?
+        .map_err(|e| villa::Error::io(e.to_string()))?;
+    let written = async {
+        let was = store.meta_get(META_STATE).await?;
+        let set = UserSet {
+            state,
+            ..UserSet::parse(was.as_deref())
+        };
+        store.meta_set(META_STATE, &set.as_string()).await
+    }
+    .await;
+    // ended before the project's next open
+    super::packs::end_if_sole(store)
+        .await
+        .map_err(|e| villa::Error::io(e.to_string()))?;
+    written.map_err(|e| villa::Error::io(e.to_string()))
 }
 
 /// What a delete freed.

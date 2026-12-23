@@ -105,7 +105,8 @@ pub(crate) struct Core {
     pub(super) outbox: Vec<Outcome>,
     /// The reader of `jobs.sizing` ([`Queue::read_sizing`]), asked at every sizing; none: the defaults.
     pub(super) sizing: Option<SizingRead>,
-    /// When the store's retention last ran ([`jb::retention`]); 0 until the first tick, which runs it.
+    /// When the store's retention last began ([`jb::retention`]): at the open, the last whole one that the file knows, 0
+    /// for none.
     pub(super) store_pruned: u64,
     /// The reader of the `retention.*` bounds ([`Queue::read_retention`]), asked at each run; none: the defaults.
     pub(super) retention: Option<RetentionRead>,
@@ -137,9 +138,6 @@ pub(crate) struct Core {
     pub(super) keyed: BTreeMap<(String, u32), Vec<String>>,
     /// Each job's rows so far, by attempt (`rq_rows`).
     pub(super) rows: BTreeMap<String, Rows>,
-    /// Requeued attempts whose rows the next attempt reruns: cancelled when their runner lists them again, so a row
-    /// never runs to its end twice.
-    pub(super) cancel_late: BTreeSet<(String, u32)>,
     /// The last runs of each history key on each machine (`rq_history`), and what placement learned from all of them.
     pub(super) history: BTreeMap<String, BTreeMap<String, Vec<HistRow>>>,
     pub(super) learned: Learned,
@@ -166,6 +164,9 @@ pub(crate) struct Core {
     /// The runners the user paused (`runner pause`): a copy of their registry records' pause, written by the registry
     /// ([`Queue::set_paused`]). This machine's is its runner's `jobs_on`.
     pub(super) paused: BTreeSet<String>,
+    /// The runners that take no job on battery (`runner profile NAME --battery-ok off`): the same kind of copy
+    /// ([`Queue::set_battery_pause`]). This machine's is its runner's `battery_ok`.
+    pub(super) battery_paused: BTreeSet<String>,
     /// The copies in flight, by copy job id: each one's relay of chunks ([`crate::runners::artifact::copy`]). The copy's
     /// state is the artifact store's `Copying` row; the relay is only the stream on the links, and a restart ends it.
     pub(super) relays: BTreeMap<String, crate::runners::artifact::copy::Relay>,
@@ -276,13 +277,15 @@ impl Core {
     /// The queue's state over STORE, nothing else known yet; LOGS: the jobs' folders (`<state>/hub/exec`).
     pub(super) fn new(store: jb::Store) -> Core {
         // the allow-lists are the store's own rows; this machine's opt-ins and the pauses come from the registry's records
-        let allow = crate::runners::allow::Allow::from_rows(store.boot_allow());
+        let (rows, lost) = store.boot_allow();
+        let allow = crate::runners::allow::Allow::from_rows(rows).with_lost(lost);
+        let store_pruned = store.boot_retained_at();
         Core {
             store,
             gate: Default::default(),
             outbox: vec![],
             sizing: None,
-            store_pruned: 0,
+            store_pruned,
             retention: None,
             writer_stalled: false,
             wait_limit: None,
@@ -299,7 +302,6 @@ impl Core {
             syncs: Default::default(),
             keyed: Default::default(),
             rows: Default::default(),
-            cancel_late: Default::default(),
             history: Default::default(),
             learned: Default::default(),
             on: Default::default(),
@@ -310,6 +312,7 @@ impl Core {
             allow,
             local_enabled: Default::default(),
             paused: Default::default(),
+            battery_paused: Default::default(),
             relays: Default::default(),
             telemetry: Default::default(),
             local_disk_next: 0,
@@ -341,7 +344,7 @@ impl Core {
     /// table drops them with the same call ([`Queue::record_run`]).
     pub(super) fn learn(&mut self, row: HistRow, settings: &forseti::SizingSettings) -> Vec<u64> {
         let all = self.history_of(&row.key);
-        self.learned.observe_run(&row, &all);
+        self.learned.observe_run(&row, &all, &settings.history);
         let runs = self
             .history
             .entry(row.key.clone())
@@ -387,8 +390,8 @@ impl Core {
                     room.since,
                     room.reserve_mib,
                     room.cores,
+                    room.expected_s,
                 );
-                rj.expected.minutes = room.expected_s / 60.0;
                 rj.current_mib = self.measured.get(&j.id).copied().unwrap_or(0);
                 Some(rj)
             })
@@ -710,7 +713,13 @@ impl Core {
             .history_of(&forseti::history_key(spec))
             .into_iter()
             .partition(|r| r.machine == machine);
-        forseti::expected(&here, &other, 1.0, None)
+        forseti::expected(
+            &here,
+            &other,
+            1.0,
+            None,
+            &self.settings_of(machine, None).history,
+        )
     }
 
     /// The `machine` frame of machine NAME in ROLE: the role and the machine's own `jobs.sizing` settings as they stand
@@ -844,6 +853,7 @@ impl Core {
                 last_need_mib: None,
             },
             settings.evict_max,
+            &settings.history,
         )
     }
 
@@ -864,6 +874,10 @@ impl Core {
             return None;
         }
         let rows = self.history_of(&forseti::history_key(spec));
-        forseti::history::cpu_limit(&rows, &|r: &HistRow| r.machine == machine)
+        forseti::history::cpu_limit(
+            &rows,
+            &|r: &HistRow| r.machine == machine,
+            &self.settings_of(machine, None).history,
+        )
     }
 }

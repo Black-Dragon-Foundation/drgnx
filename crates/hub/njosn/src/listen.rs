@@ -608,10 +608,8 @@ impl Shared {
         self.carry(sight.outs);
         // the call is counted in its stream until its events are out; a call that makes a task is noted before the answer.
         // Every event of the call goes to the stream that this decided, whenever it goes out.
-        let call = self.begin(
-            task,
-            matches!(row.name, "fork" | "vfork" | "clone" | "clone3"),
-        );
+        let forks = matches!(row.name, "fork" | "vfork" | "clone" | "clone3");
+        let call = self.begin(task, forks);
         let mut foreign = sight.foreign;
         if sight.watch_view
             && let Some(l) = self.tasks.check_view(b, task)
@@ -622,13 +620,19 @@ impl Shared {
         if let Some(e) = self.tasks.confirm_exec(b, task) {
             call.emit(e);
         }
-        self.tasks.scan_children(b, task, false);
+        // the children are read while the task is blocked: after the answer to an `exit_group` they are the reaper's
+        self.tasks.scan_children(b, task, row.name == "exit_group");
         if row.kind == CallKind::Nesting {
             self.nest(b, n, &call);
             return;
         }
+        if forks {
+            self.tasks.note_fork(task);
+        }
         if foreign {
-            self.cont(n.id);
+            if !self.cont(n.id) {
+                self.aborted(task, forks);
+            }
             return;
         }
         let a = n.data.args;
@@ -639,7 +643,7 @@ impl Shared {
         got.owner = loopback_of(row, &got).map(|addr| crate::procnet::loopback_owner(b, tid, addr));
         if !self.valid(n.id) {
             // the call was cancelled (a signal and a restart): what was read is not the call's
-            self.counts.aborted.fetch_add(1, Ordering::Relaxed);
+            self.aborted(task, forks);
             return;
         }
         // The numbers of this call's events are taken BEFORE the call goes on: another task that sees what this call did
@@ -648,7 +652,7 @@ impl Shared {
             .seq
             .fetch_add(got.items.len().max(1) as u64, Ordering::Relaxed);
         if !self.cont(n.id) {
-            self.counts.aborted.fetch_add(1, Ordering::Relaxed);
+            self.aborted(task, forks);
             return;
         }
         // from here the task runs again: it may exit on another answering thread before these events are out; they go to
@@ -660,7 +664,16 @@ impl Shared {
             });
         }
         self.counts.kinds[kind_index(row.kind)].fetch_add(1, Ordering::Relaxed);
-        self.after(b, row, &call, got, nr);
+        self.after(row, &call, got, nr);
+    }
+
+    /// A call of `task` went away before its answer. When it was to make a task (`forks`), it made none: its note goes. The
+    /// children that an `exit_group` read stay learned: they are the task's own, whether it exits or not.
+    fn aborted(&self, task: TaskId, forks: bool) {
+        self.counts.aborted.fetch_add(1, Ordering::Relaxed);
+        if forks {
+            self.carry(self.tasks.fork_aborted(task));
+        }
     }
 
     /// The task of a notification, for a loss that has no other use of it.
@@ -676,7 +689,7 @@ impl Shared {
 
     /// What follows a call that was answered (`flight`, which counted it in its stream): its events, and what the table
     /// must know of it.
-    fn after(&self, b: &Blocking, row: &'static Row, flight: &InFlight<'_>, got: Got, nr: u32) {
+    fn after(&self, row: &'static Row, flight: &InFlight<'_>, got: Got, nr: u32) {
         let task = flight.task;
         let flags = got.flags;
         let mut watch = row.kind == CallKind::View;
@@ -742,18 +755,10 @@ impl Shared {
                 flight.emit(Event::Owner { call: seq, owner });
             }
         }
-        match row.name {
-            "fork" | "vfork" | "clone" | "clone3" => self.tasks.note_fork(task),
-            "exit" | "exit_group" => {
-                let group = row.name == "exit_group";
-                if group {
-                    self.tasks.scan_children(b, task, true);
-                }
-                let (events, outs) = self.tasks.exited(task, group);
-                self.deliver(events);
-                self.carry(outs);
-            }
-            _ => {}
+        if matches!(row.name, "exit" | "exit_group") {
+            let (events, outs) = self.tasks.exited(task, row.name == "exit_group");
+            self.deliver(events);
+            self.carry(outs);
         }
     }
 }
@@ -1250,5 +1255,54 @@ mod loss_path_tests {
             "/usr/lib/x"
         );
         assert_eq!(loss_path(None, Path::new("a/b")), "a/b");
+    }
+}
+
+#[cfg(test)]
+mod abort_tests {
+    use super::*;
+
+    // [D] a `clone` that goes away before its answer made no task: neither the table nor the tree keeps a note of it. The
+    // listener's fd is a pipe here, so the kernel's check of the notification fails, as for one that a signal cancelled.
+    #[test]
+    fn a_fork_that_goes_away_before_its_answer_leaves_no_note() {
+        saman::entry(|b| {
+            let stop = Arc::new(Stop::new().expect("a pipe"));
+            let arch = native().expect("a known architecture");
+            let (tx, _rx) = std::sync::mpsc::sync_channel(64);
+            let tasks = Tasks::default();
+            let shared = Shared {
+                fd: stop.r.try_clone().expect("an fd"),
+                stop,
+                recv: Mutex::new(()),
+                arch,
+                rows: crate::table::ROWS
+                    .iter()
+                    .filter_map(|r| r.nr(arch).map(|n| (n, r)))
+                    .collect(),
+                sink: Mutex::new(Some(tx)),
+                live: AtomicUsize::new(1),
+                stopped: AtomicBool::new(false),
+                pumps: Pumps::new(tasks.notes()),
+                tasks,
+                installs: Mutex::new(()),
+                reading: AtomicBool::new(true),
+                ignore: None,
+                seq: AtomicU64::new(0),
+                counts: Counts::default(),
+                error: Mutex::new(None),
+            };
+            let tid = rustix::thread::gettid().as_raw_nonzero().get() as u32;
+            // SAFETY: an all-zero struct seccomp_notif is a valid value.
+            let mut n: libc::seccomp_notif = unsafe { std::mem::zeroed() };
+            n.pid = tid;
+            n.data.arch = arch.audit();
+            n.data.nr = libc::SYS_clone as i32;
+            n.data.args[0] = libc::SIGCHLD as u64;
+            shared.one(b, &n);
+            assert_eq!(shared.counts.aborted.load(Ordering::Relaxed), 1);
+            assert_eq!(shared.tasks.fork_notes(tid), (false, 0));
+        })
+        .unwrap();
     }
 }

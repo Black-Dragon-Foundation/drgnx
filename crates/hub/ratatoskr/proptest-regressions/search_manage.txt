@@ -9,3 +9,5 @@ cc 77da923cff622b799ae9e413481ff1636b3d5440c56b526abc05ad9b01d8e2b3 # shrinks to
 cc 144ca7be0417f891bbe7180a7531257fb423d615e17f9df50b1e08c64be6d2ba # shrinks to evs = [Stop, Stop, Release, Edit, Pause, Hold, Edit, Release, IndexNow]
 cc 4edeb37d056f58821195a160a53faf1b8cb8d9775c5c22982c8b9412b1c049b1 # shrinks to evs = [Stop, Edit, Hold, Resume, Up, Resume, Install, Restart, IndexNow]
 cc 80f12a06a931001b0b2777dff78c2dd4397ec71e304d4ee3e6ac081be40321cf # shrinks to evs = [Restart, Down, Release, Stop, Pause, Up, Stop, Down, Down, Restart, Resume]
+cc b6dede0ac855590f446450fbc38040386e11266c26216775a556832028fbce6d # shrinks to evs = [Down, Release, Release, Edit, IndexNow, Stop]
+cc 68062f59097d91916e33f08221007cb2cf1f787d7a9a5845fb7241fba67136c0 # shrinks to evs = [IndexNow, Up, Restart, Resume, Resume, Down, Edit, IndexNow, Stop]

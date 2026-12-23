@@ -1,7 +1,5 @@
 use super::*;
-
-/// Who may hold a pin of the user's (`jobs pin`).
-const USER_PIN: &str = "user";
+use crate::runners::artifact::store::USER_PIN;
 
 /// The phase histories of jobs, by job ID, as the writer read them ([`jb::Store::histories_later`]).
 pub(super) type Histories = BTreeMap<String, Vec<crate::runners::job::store::JobEvent>>;
@@ -538,12 +536,14 @@ impl Queue {
         };
         for (machine, jobs) in &mut by_machine {
             jobs.sort();
-            for (i, (id, mib, until)) in jobs.iter().enumerate() {
+            let ids: Vec<&str> = jobs.iter().map(|(id, _, _)| id.as_str()).collect();
+            let slots = super::graph::slots(&st.graph, machine, &ids);
+            for ((id, mib, until), slot) in jobs.iter().zip(slots) {
                 f.running.push(Running {
                     job: id.clone(),
                     stage: stage_of(id),
                     runner: machine.clone(),
-                    slot: i as u32 + 1,
+                    slot,
                     reserve_mib: *mib,
                     until: *until,
                 });
@@ -576,8 +576,8 @@ impl Queue {
             });
         }
         for j in &live {
-            if let Some(img) = &j.place.image {
-                f.uses.push((j.id.clone(), Kind::Image, img.clone()));
+            if let Some(img) = j.place.image_of(&j.spec) {
+                f.uses.push((j.id.clone(), Kind::Image, img.to_string()));
             }
             // what a job that started uses: its caches and artifacts, and the output folders it holds
             if !j.phase.queued() {
@@ -636,6 +636,45 @@ impl Queue {
         );
     }
 
+    /// One step of the prune P of `graph_event`, as a batch of its own; the next one is sent only after the commit of this
+    /// one (the writer's message), behind what came to the writer meanwhile. So the table's size never holds the writer,
+    /// and a stop waits for one step at most: the next run of the retention does the rest. The last step ends the
+    /// retention: it writes RAN_AT, when that began, in its transaction (none: a part of it failed).
+    pub(super) fn graph_prune_in(
+        &self,
+        st: &mut Core,
+        mut p: super::graph::Prune,
+        ran_at: Option<u64>,
+    ) {
+        let (done, stepped) = std::sync::mpsc::channel();
+        Self::persist(
+            st,
+            Box::new(move |c| {
+                let more = p.step(c, super::graph::PRUNE_ROWS)?;
+                if let (false, Some(at)) = (more, ran_at) {
+                    jb::retention::set_ran_at(c, at)?;
+                }
+                saman::delivered(done.send((p, more)), "a step of the graph's prune");
+                Ok(())
+            }),
+        );
+        let mail = self.mail.clone();
+        st.store.on_writer(move |_| match stepped.try_recv() {
+            Ok((p, true)) => mail.tell(Msg::Setup(Box::new(
+                move |_b: &saman::Blocking, q: &Queue, st: &mut Core| {
+                    q.graph_prune_in(st, p, ran_at)
+                },
+            ))),
+            Ok((p, false)) => {
+                tracing::info!(
+                    graph_events = p.taken(),
+                    "runners: the job store's retention of the graph's events ran"
+                );
+            }
+            Err(e) => tracing::warn!("runners: a step of the graph's prune gave no answer: {e}"),
+        });
+    }
+
     /// This machine's switches ([`LocalRunner`]): the ones given in P are set (`heavy_for_min` 0 clears its own), then
     /// all of them are returned as they stand at NOW. Nothing given only reads. The registry's record
     /// of this machine is the one store of them (`Registry::switch` writes it first); the runner's atomics are its copy,
@@ -658,7 +697,7 @@ impl Queue {
         }
         let (battery_ok, until) = self.local.switches();
         if p.battery_ok.is_some() || p.heavy_for_min.is_some() || p.jobs.is_some() {
-            self.send_rules(st);
+            self.send_rules(st, LOCAL);
             // the switches are the local runner's atomics, which no fingerprint of the state sees
             st.ask_place();
         }
@@ -680,13 +719,18 @@ impl Queue {
         }
     }
 
-    /// The switches as they stand, to this machine's own runner (a `rules` frame: its admission follows them as the
-    /// in-place path's does). A change of the switches is a change of that runner's state: what it refused for a
-    /// reason that did not end by itself is offered to it again ([`Queue::never_may_end`]).
-    pub(super) fn send_rules(&self, st: &mut Core) {
-        let (battery_ok, heavy_until) = self.local.switches();
-        Self::never_may_end(st, LOCAL);
-        if let Some(r) = st.runners.get(LOCAL) {
+    /// The switches of runner NAME as they stand, to its `serve` (a `rules` frame: its admission follows them, as the
+    /// in-place path's does here): its battery pause, and for this machine the laptop-only mode's end. A change of the
+    /// switches is a change of that runner's state: what it refused for a reason that did not end by itself is offered
+    /// to it again ([`Queue::never_may_end`]).
+    pub(super) fn send_rules(&self, st: &mut Core, name: &str) {
+        let (battery_ok, heavy_until) = if name == LOCAL {
+            self.local.switches()
+        } else {
+            (!st.battery_paused.contains(name), None)
+        };
+        Self::never_may_end(st, name);
+        if let Some(r) = st.runners.get(name) {
             r.session.send(Frame::Rules {
                 battery_ok,
                 heavy_until,
@@ -803,6 +847,14 @@ impl Queue {
         hist: &Histories,
     ) -> Vec<runstav::methods::runners::WhyStep> {
         let view = |j: &str| -> Option<super::checks::JobView> {
+            // a job set aside at the start: the end of the chain, with the reason
+            if let Some(why) = st.store.unread(j) {
+                return Some(super::checks::JobView {
+                    text: format!("set aside: {why}; its rows stay in the job store"),
+                    needs: vec![],
+                    eta_s: None,
+                });
+            }
             let q = st.job(j)?;
             let needs: Vec<String> = match &q.phase {
                 Phase::Held(Held::Needs(ids)) => ids.clone(),
@@ -811,7 +863,7 @@ impl Queue {
             let machine = q.phase.site().map(|s| s.name().to_string());
             let text = match (&machine, needs.first()) {
                 (None, Some(n)) => format!("waits for job {n}"),
-                (None, None) => waits(&q.phase),
+                (None, None) => Self::wait_words(st, &q),
                 (Some(m), _) => format!("runs on {m}"),
             };
             let joined = q

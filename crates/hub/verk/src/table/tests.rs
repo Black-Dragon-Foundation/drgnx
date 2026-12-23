@@ -195,3 +195,26 @@ fn the_guide_table_is_the_tool_table() {
         "the guide names a tool with no row"
     );
 }
+
+#[test]
+fn every_tool_has_one_mark_and_its_ops_agree() {
+    let tools: BTreeSet<&str> = TOOL_TABLE.iter().map(|r| r.tool).collect();
+    for t in &tools {
+        let marks: BTreeSet<&str> = TOOL_TABLE
+            .iter()
+            .filter(|r| r.tool == *t)
+            .map(|r| r.result().word())
+            .collect();
+        assert_eq!(marks.len(), 1, "{t}: its ops disagree {marks:?}");
+    }
+    for (tool, mark) in [
+        ("code", ResultMark::Disposable),
+        ("work", ResultMark::Keep),
+        ("memory", ResultMark::Keep),
+        ("hub", ResultMark::Keep),
+    ] {
+        assert_eq!(result_mark(tool), mark, "{tool}");
+    }
+    assert_eq!(result_mark("tx"), ResultMark::Keep);
+    assert_eq!(result_mark("tools"), ResultMark::Disposable);
+}

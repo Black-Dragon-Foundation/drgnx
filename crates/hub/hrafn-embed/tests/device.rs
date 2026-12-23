@@ -118,7 +118,7 @@ fn slower_gpu_loses_to_cpu() {
         ],
         &mut asked,
     );
-    let c = choose(MODEL, false, &order, None, &mut probe, 4);
+    let c = choose(MODEL, &order, None, &mut probe, 4);
     assert_eq!(c.device, CPU, "{}", c.why);
     assert!(c.usable);
     assert!(c.why.contains("faster"), "{}", c.why);
@@ -142,7 +142,7 @@ fn failed_self_check_takes_next() {
         ],
         &mut asked,
     );
-    let c = choose(MODEL, false, &order, None, &mut probe, 4);
+    let c = choose(MODEL, &order, None, &mut probe, 4);
     assert_eq!(c.device, gpu("Good Integrated"), "{}", c.why);
     assert!(c.usable);
     assert!(
@@ -163,7 +163,7 @@ fn failed_self_check_takes_next() {
         ],
         &mut asked,
     );
-    let c = choose(MODEL, false, &order, None, &mut probe, 4);
+    let c = choose(MODEL, &order, None, &mut probe, 4);
     assert_eq!(c.device, CPU);
     assert!(!c.usable, "no device passed: {}", c.why);
 }
@@ -178,13 +178,14 @@ fn cached_choice_needs_the_same_driver() {
         key: key(MODEL, &before),
         why: "measured".into(),
         usable: true,
+        battery: true,
     };
     let back = Choice::parse(&cached.to_json()).expect("the cache file reads back");
     assert_eq!(back, cached);
 
     let mut asked = Vec::new();
     let mut probe = table(vec![], &mut asked);
-    let c = choose(MODEL, false, &before, Some(&back), &mut probe, 4);
+    let c = choose(MODEL, &before, Some(&back), &mut probe, 4);
     assert_eq!(c, cached);
     drop(probe);
     assert!(asked.is_empty(), "a matching key measures nothing");
@@ -202,7 +203,7 @@ fn cached_choice_needs_the_same_driver() {
         vec![(gpu(rx), Ok((27_000.0, 1.0))), (CPU, Ok((1_300.0, 1.0)))],
         &mut asked,
     );
-    let c = choose(MODEL, false, &after, Some(&back), &mut probe, 4);
+    let c = choose(MODEL, &after, Some(&back), &mut probe, 4);
     assert_eq!(c.device, gpu(rx));
     assert_eq!(c.key, key(MODEL, &after));
     drop(probe);
@@ -215,33 +216,46 @@ fn no_adapter_takes_cpu() {
     let mut asked = Vec::new();
     let six = Device::Cpu { threads: 6 };
     let mut probe = table(vec![(six, Ok((1_300.0, 0.99999)))], &mut asked);
-    let c = choose(MODEL, false, &[], None, &mut probe, 6);
+    let c = choose(MODEL, &[], None, &mut probe, 6);
     assert_eq!(c.device, Device::Cpu { threads: 6 });
     assert!(c.usable);
     assert!(c.why.contains("no GPU"), "{}", c.why);
 }
 
-/// Pattern D. A figure taken on battery would be wrong on AC.
+/// Pattern D. With no cached choice the devices are measured, on battery as on AC, and the faster one is taken.
 #[test]
-fn battery_skips_calibration() {
+fn a_faster_gpu_is_taken_when_nothing_is_cached() {
+    let rx = "AMD Radeon RX 7900 XTX (RADV NAVI31)";
+    let order = order(&[adapter(rx, AdapterKind::Discrete)]);
+    let mut asked = Vec::new();
+    let mut probe = table(
+        vec![
+            (gpu(rx), Ok((9000.0, 0.99999))),
+            (CPU, Ok((1294.0, 0.99999))),
+        ],
+        &mut asked,
+    );
+    let c = choose(MODEL, &order, None, &mut probe, 4);
+    assert_eq!(c.device, gpu(rx), "{}", c.why);
+    drop(probe);
+    assert_eq!(asked, [gpu(rx), CPU]);
+}
+
+/// Pattern D. A cached choice counts, on battery too: nothing is measured.
+#[test]
+fn a_cached_choice_measures_nothing() {
     let rx = "AMD Radeon RX 7900 XTX (RADV NAVI31)";
     let order = order(&[adapter(rx, AdapterKind::Discrete)]);
     let mut asked = Vec::new();
     let mut probe = table(vec![], &mut asked);
-    let c = choose(MODEL, true, &order, None, &mut probe, 4);
-    assert_eq!(c.device, CPU);
-    assert!(c.why.contains("battery"), "{}", c.why);
-    // a cached choice still counts on battery
     let cached = Choice {
         device: gpu(rx),
         key: key(MODEL, &order),
         why: "measured".into(),
         usable: true,
+        battery: false,
     };
-    assert_eq!(
-        choose(MODEL, true, &order, Some(&cached), &mut probe, 4),
-        cached
-    );
+    assert_eq!(choose(MODEL, &order, Some(&cached), &mut probe, 4), cached);
     drop(probe);
-    assert!(asked.is_empty(), "nothing is probed on battery");
+    assert!(asked.is_empty(), "nothing is probed");
 }

@@ -5,7 +5,7 @@ use super::*;
 use crate::streams::Service;
 use crate::streams::edit::whole_text_events;
 use crate::streams::revert::user_writer;
-use einherjar::history::EditHistory;
+use einherjar::history::{EditHistory, Landing};
 use spor::{Cause, TakeFrom};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -74,7 +74,8 @@ impl Fx {
             let tree = crate::streams::Sessions::new(svc, Arc::new(|_| false))
                 .of_tree(b, &root)
                 .expect("a checkout the editor opened");
-            tree.on_agent_write(b, &rel, text.as_bytes(), "s1", cause(&step), 1.0)
+            let landed = Landing::landed();
+            tree.on_agent_write(b, &rel, text.as_bytes(), "s1", cause(&step), &landed)
                 .unwrap();
             let p = root.join(&rel);
             eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();

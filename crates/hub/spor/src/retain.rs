@@ -32,7 +32,8 @@ pub enum Step {
 /// The bases of the forks of `s`.
 fn fork_bases(st: &Store, s: StreamId) -> villa::Result<Vec<Version>> {
     let mut q = st
-        .conn
+        .owned
+        .conn()
         .prepare("select base_version from streams where parent = ?1")
         .map_err(db)?;
     let rows = q
@@ -286,7 +287,8 @@ impl Store {
     /// The seal rows of stream `s`, in the log's order.
     pub(crate) fn seal_rows(&self, s: StreamId) -> villa::Result<Vec<skra::Seal>> {
         let mut st = self
-            .conn
+            .owned
+            .conn()
             .prepare("select first_writer, first_seq, count, hash, sig from seals where stream = ?1 order by rowid")
             .map_err(db)?;
         let rows = st

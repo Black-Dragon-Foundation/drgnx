@@ -26,11 +26,22 @@ reads it with `toml_edit`, so every refusal carries its file and line (`LintErro
 ## Presets (`preset`, `units`)
 
 `preset::parse(text, file, name)` reads one preset file with the same `file:line` refusals; `preset::builtin(name)`
-reads the embedded ones (`presets/*.toml`, listed in `presets/builtin.rs`). `preset::resolve(pack, stage, entry)` picks
-the project's preset by name first (`JobPack::presets`, set by the caller that read `.drgnx/presets/`), then the
-built-in one, lets the stage's `env` and `parser` win over the preset's, and inlines the preset into the stage's
-entry, so `JobPack::resolve` gives a key that sees a preset change. A stage with no `preset` keeps its key.
-`render_point` turns an output's `point` and a lease's folder into env, argv items and a bind mount.
+reads the embedded ones (`presets/*.toml`, listed in `presets/builtin.rs`). `JobPack::resolved(stage)` (`preset/resolved.rs`)
+is the one place where a preset meets a stage. It picks the project's preset by name first (`JobPack::presets`, set by the
+caller that read `.drgnx/presets/`), then the built-in one, and gives a `ResolvedStage`: what the job runs with, and the
+stage's entry with the preset inlined, so `JobPack::resolve` gives a key that sees a preset change. The stage's own value
+wins, and a table (`env`, a cache's `env`) merges variable by variable. A stage with `split = "units"` and no `units` of its
+own gets the preset's table as its `units` (`split_units`, which refuses a split stage that lists none). A stage with no
+`preset` keeps its key.
+
+A new field of a preset cannot be read and then ignored: `resolved`, `canon` (the key) and the hub's `plan_stage` take the
+structs apart by patterns with no `..`, so a field that nobody uses does not compile. A field that is not in the key is named
+in `canon`, with why. `every_key_of_a_preset_reaches_the_job` has one row for each key of the reader's lists: a changed value
+changes the job, is refused, or the row says where the key is used. A key with no row fails it.
+
+A word that a pack may no longer have is first a note (`JobPack::notes`, `Cx::note`): accepted, with its line, in the hub's
+log and in `jobs pack lint` and `jobs pack show`. A hub reads the packs of older branches and of a gate's base commit, so a
+refusal comes one release later.
 
 The one `[units]` reader is `lines` (`NAME DIR DEP…`, in `units/`): a tool whose own listing is another shape gets a
 `command` in its preset that prints it (the Rust preset pipes `cargo metadata` through `jq`, the Node ones run a
@@ -40,7 +51,9 @@ script). The old `cargo-metadata` and `npm-workspaces` readers are refused with 
 ### Adding a preset
 
 1. Add `presets/NAME.toml` (copy the closest one; every key is listed in `preset.rs`) and one line in
-   `presets/builtin.rs`.
+   `presets/builtin.rs`. `tools` names only what every stage of the preset needs (`java`, not `gradle`: a project may have a
+   wrapper script). A cache whose variables make a build need a program has that program as its `tool`. A tool's count goes in
+   `jobs-env` when the tool has a variable for it: a flag is right only for a tool whose every command takes it.
 2. `every_builtin_preset_lints_clean` covers the file; add a fixture project under `test/fixtures/projects/` when the
    language is a launch target.
 3. A tool whose unit listing is not `NAME DIR DEP…` needs a reader in `units/` (a pure function over text) and a

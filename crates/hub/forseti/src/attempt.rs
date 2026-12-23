@@ -22,6 +22,8 @@ pub enum Release {
     LinkLost,
     /// Found at the runner's start with nothing alive behind it (an admitted attempt: its launch was in memory).
     Swept,
+    /// Admitted and never launched: the job waits for an output folder, so it went back to the hub's queue.
+    GivenBack,
 }
 
 /// How the job of an attempt ended.
@@ -254,7 +256,10 @@ impl Attempt {
                 | P::Collecting { .. }
                 | P::Kept { .. },
                 Event::Close(why),
-            ) => P::Closed { why },
+                // a job that ran is never given back: its attempt ends with its cause
+            ) if why != Release::GivenBack || matches!(self.phase, P::Admitted { .. }) => {
+                P::Closed { why }
+            }
             _ => {
                 return Err(BadStep {
                     from: self.phase,
@@ -513,6 +518,21 @@ mod tests {
         assert!(r.over());
         let bad = r.step(Event::Close(Release::Swept)).unwrap_err();
         assert_eq!(bad.from, r.phase, "a bad step leaves it as it was");
+    }
+
+    // [D] pure: only an attempt that never launched is given back to the hub's queue; one that ran keeps its phase
+    #[test]
+    fn only_an_attempt_that_never_launched_is_given_back() {
+        let closed = Phase::Closed {
+            why: Release::GivenBack,
+        };
+        let mut r = Attempt::restored("j", 1, 0, 0, None);
+        r.step(Event::Close(Release::GivenBack)).unwrap();
+        assert_eq!(r.phase, closed);
+        let mut ran = Attempt::restored("j", 1, 0, 0, Some(5));
+        let bad = ran.step(Event::Close(Release::GivenBack)).unwrap_err();
+        assert_eq!(bad.from, ran.phase);
+        assert_ne!(ran.phase, closed);
     }
 
     // [D] pure (the hub's list is the truth): a launched attempt the list does not name is held with a deadline that is

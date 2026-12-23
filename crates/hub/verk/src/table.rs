@@ -39,6 +39,42 @@ impl Writes {
     }
 }
 
+/// What a client may do with an old result of a tool when its context is full: a read of the code is cheap to ask again
+/// (`Disposable`), an answer of a record tool is the state of the work (`Keep`). It is a constant of the tool, no state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResultMark {
+    /// The client may clear or mask the result: the same call gives it again.
+    Disposable,
+    /// The result stays in the context.
+    Keep,
+}
+
+impl ResultMark {
+    /// The mark's word in a result's `_meta` ([`RESULT_META`]).
+    pub fn word(self) -> &'static str {
+        match self {
+            ResultMark::Disposable => "disposable",
+            ResultMark::Keep => "keep",
+        }
+    }
+}
+
+/// The key of a result's `_meta` that holds the mark's word.
+pub const RESULT_META: &str = "drgnx/result";
+
+/// The tools whose results are [`ResultMark::Disposable`]; every other served tool is [`ResultMark::Keep`] (`tx` keeps its
+/// result when it comes).
+const DISPOSABLE_TOOLS: [&str; 3] = ["code", "change", "tools"];
+
+/// The mark of the served tool TOOL: the one owner of the rule, so every op of a tool agrees.
+pub fn result_mark(tool: &str) -> ResultMark {
+    if DISPOSABLE_TOOLS.contains(&tool) {
+        ResultMark::Disposable
+    } else {
+        ResultMark::Keep
+    }
+}
+
 /// One op of a served tool, or one hub-only tool.
 #[derive(Clone, Copy, Debug)]
 pub struct ToolRow {
@@ -57,6 +93,11 @@ pub struct ToolRow {
 }
 
 impl ToolRow {
+    /// The mark of the row's results (the tool's: [`result_mark`]).
+    pub fn result(&self) -> ResultMark {
+        result_mark(self.tool)
+    }
+
     /// How an agent names the row: `work op=plan_write`; a hub-only tool: its own name.
     pub fn served_as(&self) -> String {
         if self.op.is_empty() {
@@ -89,6 +130,12 @@ const fn op(
 /// A row of a hub-only tool, served by its own name.
 const fn hub(name: &'static str, writes: Writes, why: &'static str) -> ToolRow {
     op(name, name, "", HUB, writes, why)
+}
+
+/// A row of one of the manager's nine tools: no tier (a manager session has them; so has a bridge bound as a manager
+/// while the setting `agents.outside-manager` is on, whatever its tier), and the manager's alone to call with an effect.
+const fn manager_tool(name: &'static str, why: &'static str) -> ToolRow {
+    op(name, name, "", HUB, Writes::Manager, why)
 }
 
 /// A row of the op OP of `code`: a read of the project's index, in every tier. The body is the tool `code` itself.
@@ -633,50 +680,41 @@ pub const TOOL_TABLE: &[ToolRow] = &[
         Writes::Any,
         "the hub steers a comment to the session that wrote the record",
     ),
-    hub(
+    manager_tool(
         "agent_start",
-        Writes::Manager,
-        "the manager owns hub-run workers by its session",
+        "a bound manager owns hub-run workers (setting agents.outside-manager)",
     ),
-    hub(
+    manager_tool(
         "agent_message",
-        Writes::Manager,
-        "the manager owns hub-run workers by its session",
+        "a bound manager owns hub-run workers (setting agents.outside-manager)",
     ),
-    hub(
+    manager_tool(
         "agent_pause",
-        Writes::Manager,
-        "the manager owns hub-run workers by its session",
+        "a bound manager owns hub-run workers (setting agents.outside-manager)",
     ),
-    hub(
+    manager_tool(
         "agent_stop",
-        Writes::Manager,
-        "the manager owns hub-run workers by its session",
+        "a bound manager owns hub-run workers (setting agents.outside-manager)",
     ),
-    hub(
+    manager_tool(
         "agent_move",
-        Writes::Manager,
-        "the manager owns hub-run workers by its session",
+        "a bound manager owns hub-run workers (setting agents.outside-manager)",
     ),
-    hub(
+    manager_tool(
         "report_read",
-        Writes::Manager,
-        "the manager reads its workers' reports",
+        "a bound manager reads its workers' reports (setting agents.outside-manager)",
     ),
-    hub(
+    manager_tool(
         "transcript_slice",
-        Writes::Manager,
-        "the manager reads its workers' transcripts",
+        "a bound manager reads its workers' transcripts (setting agents.outside-manager)",
     ),
-    hub(
+    manager_tool(
         "trial_merge",
-        Writes::Manager,
-        "merges go to the manager session's branch",
+        "merges go to the manager's own branch (setting agents.outside-manager)",
     ),
-    hub(
+    manager_tool(
         "merge",
-        Writes::Manager,
-        "merges go to the manager session's branch",
+        "merges go to the manager's own branch (setting agents.outside-manager)",
     ),
     hub(
         "read_file",

@@ -12,6 +12,8 @@
 //!   still past its budget.
 //! - **No loop, no thread.** A `Serve` driven by hand (a unit test, no events) runs each call where it is asked for,
 //!   in order, as before; the loop's tests drive the classes.
+//! - **Deferred.** A `Serve` driven by the runner model ([`super::Hand`], test builds) keeps each call in flight as the
+//!   live loop does (the attempt's frames wait), and its work waits until the driver runs or refuses it.
 
 use super::{Event, Next, Serve};
 use crate::proto::{Frame, JobRef, SlowCall};
@@ -47,6 +49,11 @@ pub(super) static END: Class = Class::new("serve-end", 4, 256);
 pub(super) static COMMIT: Class = Class::new("serve-commit", 2, 32);
 /// Marks, kills, pauses, weights, keys to a helper, the island.
 pub(super) static CONTROL: Class = Class::new("serve-control", 2, 64);
+/// The writes of the attempts' control records (`act::write_record`): one thread, so they land in the order they were
+/// made; off the loop, as each is an atomic write that waits for the disk.
+// fixed: invariant — the order of one attempt's records is their meaning, and one thread keeps it; the queue holds one
+// record for each act of a look
+pub(super) static RECORD: Class = Class::new("serve-record", 1, 64);
 /// The inputs: blobs, bundle chunks and their unpack, the origin fetch.
 pub(super) static SYNC: Class = Class::new("serve-sync", 2, 32);
 /// The log reads of every attempt: one pass at a time.
@@ -63,6 +70,10 @@ pub(super) static SETTLE: Class = Class::new("serve-settle", 1, 1);
 // fixed: invariant — the budget's default top is 4, and a merge is disk work that more threads do not speed past the
 // disk's own queue; the queue holds one merge for each pool folder a runner keeps at once
 pub(super) static MERGE: Class = Class::new("serve-merge", 4, 64);
+/// The sync that covers the pool folders' files against a power loss: a class of its own, because it can take minutes on a
+/// busy disk (76 s on the desktop, 2026-12-22) and a merge that a job waits for must not wait behind it. One sync is in
+/// flight at a time, so the class is never full.
+pub(super) static DURABLE: Class = Class::new("serve-durable", 1, 1);
 /// The artifact copies: an export's staging and its chunks' reads, an import's chunks' writes and its end.
 pub(super) static COPY: Class = Class::new("serve-copy", 2, 32);
 
@@ -73,8 +84,24 @@ const WORKERS: usize = 2;
 pub(super) const OWNER_BUDGET: Duration = Duration::from_secs(1);
 /// How often the watchdog reads the owner's beat.
 const WATCH_EVERY: Duration = Duration::from_millis(250);
-/// What the owner's beat names: [`Serve`]'s three kinds of work, and its start (before the first frame).
-pub(super) const OWNER_LABELS: &[&str] = &["frame", "event", "tick", "start"];
+/// What the owner's beat names: [`Serve`]'s kinds of work (a frame, the tick, each kind of event: `Event::beat`), and its
+/// start (before the first frame).
+pub(super) const OWNER_LABELS: &[&str] = &[
+    "frame",
+    "event",
+    "tick",
+    "start",
+    "call's end",
+    "telemetry event",
+    "cleanup's end",
+    "disk pass's plan",
+    "folder change",
+    "unit change",
+    "drained queue",
+    "pressure event",
+    "presence event",
+    "output folder let go",
+];
 
 /// What a call holds: an attempt, by job and attempt number (from 1); or an artifact copy ([`copy_key`]).
 pub(super) type AttemptKey = (String, u32);
@@ -101,12 +128,20 @@ struct Flight<W: Write + 'static> {
     then: Then<W>,
 }
 
+/// The work of a deferred call, its result boxed as a call's end is ([`Event::Done`]).
+#[cfg(any(test, feature = "fake-platform"))]
+pub(super) type Work = Box<dyn FnOnce(&saman::Blocking) -> Box<dyn Any + Send>>;
+
 /// The owner's table of calls in flight (one writer: the owner) and the frames that wait for an attempt.
 pub(super) struct Calls<W: Write + 'static> {
     exec: Option<saman::Executor>,
     next: u64,
     flight: BTreeMap<u64, Flight<W>>,
     waiting: BTreeMap<AttemptKey, VecDeque<Frame>>,
+    /// Driven by hand with deferred calls ([`super::Hand`]): the work of each call in flight that the driver has not run
+    /// or refused yet, by its number. None: no deferral.
+    #[cfg(any(test, feature = "fake-platform"))]
+    deferred: Option<BTreeMap<u64, Work>>,
 }
 
 impl<W: Write + 'static> Default for Calls<W> {
@@ -116,11 +151,43 @@ impl<W: Write + 'static> Default for Calls<W> {
             next: 1,
             flight: BTreeMap::new(),
             waiting: BTreeMap::new(),
+            #[cfg(any(test, feature = "fake-platform"))]
+            deferred: None,
         }
     }
 }
 
 impl<W: Write + 'static> Calls<W> {
+    /// From now on each call waits in a list until the driver runs or refuses it ([`super::Hand`]).
+    #[cfg(any(test, feature = "fake-platform"))]
+    pub(super) fn defer(&mut self) {
+        self.deferred.get_or_insert_with(BTreeMap::new);
+    }
+
+    /// The deferred calls that wait, oldest first: number, label and the attempt each holds.
+    #[cfg(any(test, feature = "fake-platform"))]
+    pub(super) fn pending(&self) -> Vec<(u64, &'static str, Option<AttemptKey>)> {
+        self.deferred
+            .iter()
+            .flat_map(|d| d.keys())
+            .filter_map(|id| {
+                let f = self.flight.get(id)?;
+                Some((*id, f.label, f.key.clone()))
+            })
+            .collect()
+    }
+
+    /// Deferred call ID's work, taken to run or refuse (none: no such call waits), with its label; a run is marked started.
+    #[cfg(any(test, feature = "fake-platform"))]
+    pub(super) fn take_deferred(&mut self, id: u64, run: bool) -> Option<(&'static str, Work)> {
+        let work = self.deferred.as_mut()?.remove(&id)?;
+        let f = self.flight.get(&id)?;
+        if run {
+            f.started.get_or_init(sent_now);
+        }
+        Some((f.label, work))
+    }
+
     /// The calls end with the loop: one that hangs is left on its thread, never waited for.
     pub(super) fn shut(&mut self) {
         if let Some(e) = self.exec.take() {
@@ -171,6 +238,18 @@ impl<W: Write + 'static> Serve<W> {
         F: FnOnce(&saman::Blocking) -> T + Send + 'static,
         G: FnOnce(&mut Serve<W>, &saman::Blocking, villa::Result<T>) -> Next + 'static,
     {
+        // driven by hand with deferred calls: the call is in flight and its work waits for the driver
+        #[cfg(any(test, feature = "fake-platform"))]
+        if self.calls.deferred.is_some() {
+            let (id, _started) = self.flight_in(label, key, then);
+            if let Some(d) = self.calls.deferred.as_mut() {
+                d.insert(
+                    id,
+                    Box::new(move |b: &saman::Blocking| Box::new(work(b)) as Box<dyn Any + Send>),
+                );
+            }
+            return Next::Go;
+        }
         let Some(tx) = self.events.clone() else {
             // driven by hand, the work and THEN run on this thread, which no runtime owns
             return saman::entry(|b| {
@@ -198,6 +277,34 @@ impl<W: Write + 'static> Serve<W> {
                 }
             },
         };
+        let (id, started) = self.flight_in(label, key, then);
+        handle
+            .spawn("serve-call", async move {
+                let done = class
+                    .run(label, move |b| {
+                        started.get_or_init(sent_now);
+                        work(b)
+                    })
+                    .await
+                    .map(|t| Box::new(t) as Box<dyn Any + Send>);
+                saman::delivered(tx.send(Event::Done(id, done)), "a call's end");
+            })
+            .detach("a call's end comes back as an event");
+        Next::Go
+    }
+
+    /// The call LABEL, holding KEY, in flight from now: its number, and the cell its start is set in. THEN gets its result
+    /// as the type T its work gives.
+    fn flight_in<T, G>(
+        &mut self,
+        label: &'static str,
+        key: Option<AttemptKey>,
+        then: G,
+    ) -> (u64, Arc<OnceLock<stund::Pace>>)
+    where
+        T: Send + 'static,
+        G: FnOnce(&mut Serve<W>, &saman::Blocking, villa::Result<T>) -> Next + 'static,
+    {
         let id = self.calls.next;
         self.calls.next += 1;
         let then: Then<W> = Box::new(move |s, b, r| {
@@ -219,19 +326,7 @@ impl<W: Write + 'static> Serve<W> {
                 then,
             },
         );
-        handle
-            .spawn("serve-call", async move {
-                let done = class
-                    .run(label, move |b| {
-                        started.get_or_init(sent_now);
-                        work(b)
-                    })
-                    .await
-                    .map(|t| Box::new(t) as Box<dyn Any + Send>);
-                saman::delivered(tx.send(Event::Done(id, done)), "a call's end");
-            })
-            .detach("a call's end comes back as an event");
-        Next::Go
+        (id, started)
     }
 
     /// Call ID ended with DONE: its result applied, then the frames that waited for its attempt handed on.
@@ -246,7 +341,18 @@ impl<W: Write + 'static> Serve<W> {
         };
         // a class thread is free again: a settle its class refused may go
         self.settle_refused = false;
-        if (f.then)(self, b, done) == Next::Stop {
+        let lap = stund::Lap::start();
+        let next = (f.then)(self, b, done);
+        // the watchdog's line says only "a call's end": this one names the call whose end held the loop past its budget
+        let held = lap.secs();
+        if held > OWNER_BUDGET.as_secs_f64() {
+            annall::eline!(
+                "sleipnir serve: the end of the call `{}` held the loop {:.0} ms",
+                f.label,
+                held * 1000.0
+            );
+        }
+        if next == Next::Stop {
             return Next::Stop;
         }
         match f.key {
@@ -355,7 +461,39 @@ impl<W: Write + 'static> Serve<W> {
 }
 
 /// Where the owner's watchdog says a stand-still of the loop.
-pub(super) type Say = Box<dyn Fn(&str) + Send>;
+pub(super) type Say = Box<dyn Fn(&str) + Send + Sync>;
+
+/// One step of the loop, from its `busy` to its end: a step past the budget says its whole length to SAY when it ends.
+/// The watchdog's line comes while the loop still stands, so it can say only that the budget was passed.
+pub(super) struct Step<'a> {
+    label: &'static str,
+    lap: stund::Lap,
+    say: &'a Say,
+}
+
+impl<'a> Step<'a> {
+    /// The step that BEAT was just told of.
+    pub(super) fn start(beat: &saman::beat::Beat, say: &'a Say) -> Step<'a> {
+        Step {
+            label: beat.now().label,
+            lap: stund::Lap::start(),
+            say,
+        }
+    }
+}
+
+impl Drop for Step<'_> {
+    fn drop(&mut self) {
+        let secs = self.lap.secs();
+        if secs > OWNER_BUDGET.as_secs_f64() {
+            (self.say)(&format!(
+                "sleipnir serve: the loop moves again after {:.0} ms in a {}",
+                secs * 1000.0,
+                self.label
+            ));
+        }
+    }
+}
 
 /// The owner's beat: busy with a label while the loop handles a frame, an event or a tick, idle while it waits.
 pub(super) fn owner_beat() -> Arc<saman::beat::Beat> {
@@ -369,7 +507,7 @@ pub(super) fn owner_beat() -> Arc<saman::beat::Beat> {
 
 /// A thread that reads BEAT and says one line to SAY (`serve`'s log) for each stand-still of the loop past its budget;
 /// it ends with the beat.
-pub(super) fn watch_owner(beat: Weak<saman::beat::Beat>, say: Say) -> villa::Result<()> {
+pub(super) fn watch_owner(beat: Weak<saman::beat::Beat>, say: Arc<Say>) -> villa::Result<()> {
     saman::spawn_thread("serve-watchdog", move |_b| {
         let mut told: Option<u64> = None;
         loop {

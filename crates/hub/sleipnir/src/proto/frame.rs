@@ -224,6 +224,10 @@ pub struct OutputSpec {
     pub view_hook_env: Option<String>,
     /// The arguments of a test listing: the view program runs the program with no view.
     pub view_skip_args: Vec<String>,
+    /// The folder in the container where the programs' listing leaves what the run step reads. The runner removes it
+    /// before the build, so a run never reads the lists of another attempt.
+    #[serde(default)]
+    pub lists: Option<String>,
 }
 
 /// Which answer of the units round trip a `units` frame is.
@@ -400,6 +404,10 @@ pub enum Frame {
     // ---- connection
     /// hub → runner, first on a new channel.
     Hello { version: u32, hub_id: String },
+    /// runner → hub, before its `hello-ok`: the start of its `serve` comes to STEP (words for a person: it waits for the
+    /// `serve` before it, it reads the disk register). A start may take longer than a silent link lives; this is no
+    /// silence.
+    Starting { step: String },
     /// runner → hub: who it is, whether its jobs outlive the link, its attempts, and what the contract finds missing
     /// (re-probed at every hello).
     HelloOk {
@@ -544,10 +552,10 @@ pub enum Frame {
         reason: Option<WaitReason>,
     },
 
-    /// hub → runner, after `hello-ok` and at every change: the hub's live switches for a light runner (the hub's own
-    /// machine): BATTERY_OK lets jobs start on battery, and HEAVY_UNTIL (unix seconds) ends the laptop-only mode. The
-    /// per-job ceiling is no switch: `serve` reads the machine's `max-job-mib` key from the `machine` frame. Any other
-    /// runner ignores it.
+    /// hub → runner, after `hello-ok` and at every change: the user's live switches of the runner: BATTERY_OK lets jobs start
+    /// on battery (false is the user's pause), and HEAVY_UNTIL (unix seconds) ends the laptop-only mode of a light runner
+    /// (the hub's own machine; any other ignores it). The per-job ceiling is no switch: `serve` reads the machine's
+    /// `max-job-mib` key from the `machine` frame.
     Rules {
         #[serde(default)]
         battery_ok: bool,
@@ -567,10 +575,11 @@ pub enum Frame {
     /// runner → hub: the machine's ceiling changed (a new `machine` frame): MIB is the one figure of
     /// [`forseti::ceiling::machine`]; the `hello-ok`'s `ceiling_mib` is the first one.
     Ceiling { mib: u64 },
-    /// runner → hub: a settle ended (the merges and the walks of the output pool, after a job's result), and FOLDERS
-    /// folders are lendable again. The jobs it refused for an output folder (`output-busy`, `merge-waiting`) may start
-    /// now: the hub gives them to it again. Sent at that end only, never on an interval.
-    OutputsFree { folders: u32 },
+    /// runner → hub: FOLDERS (their register ids) of the output pool can be used again, or are gone: the merge, the prune
+    /// and the walk that a job waited for ended. The hub gives back the jobs whose `merge-waiting` names one of them, and
+    /// no other job. With no folder: the attempt's end that the jobs refused `output-busy` wait for came before their refusal,
+    /// so they are given back. Sent at that end only, never on an interval.
+    OutputsFree { folders: Vec<String> },
 
     // ---- sync
     /// hub → runner: what the attempt's inputs are: the commit of repository REPO (its mirror's id) and the overlay
@@ -690,10 +699,13 @@ pub enum Frame {
     /// hub → runner: the command to run in place of the job's own (the units without a pass record at their keys), or
     /// none: run the job as it is. SKIP: every unit has a record, so nothing runs and the attempt passes, with none of
     /// the job's row expectations (`min-ran`). THEN `build`: no tree key hit for every unit, so the runner runs the
-    /// stage's build first and answers `units` again with `phase: built`; no `argv` runs yet. VIEWS: with `argv` of an
-    /// output-keyed stage, the resolved view of each unit that runs (the runner binds exactly these).
+    /// stage's build first and answers `units` again with `phase: built`; no `argv` runs yet. VIEWS: of an output-keyed
+    /// stage, the resolved view of each unit that runs (the runner binds exactly these). WHY: the reason that the job
+    /// makes no pass record, in words for its log.
     UnitsPlan {
         r: JobRef,
+        #[serde(default)]
+        why: Option<String>,
         #[serde(default)]
         argv: Option<Vec<String>>,
         #[serde(default)]

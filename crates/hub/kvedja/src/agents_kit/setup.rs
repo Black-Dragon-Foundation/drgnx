@@ -105,7 +105,7 @@ const HOOK_MARK: &str = " agents hook ";
 const CLAUDE_HOOKS: &[(&str, Option<&str>, &str)] = &[
     ("PreToolUse", Some("Bash"), "pre-bash"),
     ("PreToolUse", Some("Monitor"), "pre-monitor"),
-    ("PreToolUse", Some("Grep|Glob"), "pre-grep"),
+    ("PreToolUse", Some("Grep|Glob|Read"), "pre-grep"),
     (
         "PreToolUse",
         Some("Edit|Write|MultiEdit|NotebookEdit"),
@@ -400,6 +400,26 @@ pub fn kinds_set_up(
         }
     }
     Ok(out)
+}
+
+/// Whether the agent of KIND (the hook's `--kind` word) has drgnx's server for the session in PROJECT: in the user's files
+/// or in the project's own. A kind the setup does not know has none.
+pub fn serves_kind(b: &saman::Blocking, home: &Path, project: &Path, kind: &str) -> bool {
+    let Ok(kind) = Kind::parse(kind) else {
+        return false;
+    };
+    [Scope::User, Scope::Project(project.to_path_buf())]
+        .into_iter()
+        .any(|scope| {
+            let s = Setup {
+                kind,
+                scope,
+                home: home.to_path_buf(),
+                bin: PathBuf::new(),
+                code: Vec::new(),
+            };
+            serves(b, &s).unwrap_or(false)
+        })
 }
 
 /// Whether S's kind is set up in its scope: drgnx's server is in the kind's servers file.

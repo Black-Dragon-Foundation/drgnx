@@ -1,6 +1,6 @@
-//! A file whose writer keeps its own connection (spor's `streams.db`: the mailbox thread writes it, in an order that
-//! the segment files and the SQL share). [`open_owned`] is the one way such a caller gets what a [`crate::Store`] has
-//! besides the writer thread: the sync thread (it only checkpoints, on a connection of its own, so `wal_autocheckpoint`
+//! A file whose writer runs on its caller's thread (spor's `streams.db`: the mailbox thread writes it, in an order
+//! that the segment files and the SQL share). [`open_owned`] is the one way such a caller gets the writing connection,
+//! which [`Owned`] keeps and lends, and what a [`crate::Store`] has besides the writer thread: the sync thread (it only checkpoints, on a connection of its own, so `wal_autocheckpoint`
 //! is 0 and no commit waits for the disk's flush), the read lane (it only reads) and the pressure that the disk
 //! knows. The caller stays the file's only writer.
 //!
@@ -20,8 +20,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::watch;
 
-/// What [`open_owned`] keeps for the caller that owns the connection: its upkeep and its read lane.
+/// What [`open_owned`] keeps for the caller that owns the file: the writer's connection, which it lends
+/// ([`Owned::conn`], [`Owned::conn_mut`]), its upkeep and its read lane. The connection lives and ends here, so no
+/// caller holds one (store standard, `no-raw-connection`).
 pub struct Owned {
+    /// The file's one writing connection: dropped first at [`Owned::end`], before the lease.
+    conn: Connection,
     keeper: Keeper,
     /// The sync thread's reports of the checkpoints it ran (the frames in the log, the frames copied back).
     reports: std::sync::mpsc::Receiver<(u64, u64)>,
@@ -55,13 +59,9 @@ impl ReadLane {
     }
 }
 
-/// Open the file of SPEC (a read-write mode) for a caller that keeps the connection: the connection, and the [`Owned`]
-/// upkeep. The file joins DISKS. The caller is the only writer.
-pub fn open_owned(
-    b: &saman::Blocking,
-    spec: StoreSpec,
-    disks: &Disks,
-) -> Result<(Connection, Owned)> {
+/// Open the file of SPEC (a read-write mode) for a caller that writes it on its own thread: the [`Owned`] file, which
+/// lends its connection. The file joins DISKS. The caller is the only writer.
+pub fn open_owned(b: &saman::Blocking, spec: StoreSpec, disks: &Disks) -> Result<Owned> {
     if matches!(spec.mode, Mode::ReadOnly { .. }) {
         return Err(Error::ReadOnly);
     }
@@ -127,22 +127,30 @@ pub fn open_owned(
         held,
     };
     let keeper = Keeper::new(Gauge::new(Limits::standard()), out, page, log, Some(syncer));
-    Ok((
+    Ok(Owned {
         conn,
-        Owned {
-            keeper,
-            reports,
-            readers,
-            lane,
-            own,
-            checkpoints,
-            dirty,
-            lease,
-        },
-    ))
+        keeper,
+        reports,
+        readers,
+        lane,
+        own,
+        checkpoints,
+        dirty,
+        lease,
+    })
 }
 
 impl Owned {
+    /// The file's writing connection, lent for one use.
+    pub fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// The file's writing connection, lent for one use that needs it mutably (a transaction).
+    pub fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
     /// The owner calls it after each job it ran (a call after a job that committed nothing finds nothing to do): the
     /// checkpoints that ran since are taken in, the frames the commits left go to the pressure, and a log past the soft
     /// limit asks the sync thread for a checkpoint.
@@ -173,9 +181,10 @@ impl Owned {
         self.lane.clone()
     }
 
-    /// The upkeep ends: the reader threads and the sync thread end, and their connections close. Blocking. The caller
-    /// closes its own connection first: the file's lease is free once this returns.
+    /// The file ends: the writing connection closes first, then the reader threads and the sync thread end with their
+    /// connections. Blocking. The file's lease is free once this returns.
     pub fn end(self, b: &saman::Blocking) {
+        drop(self.conn);
         drop(self.lane);
         self.readers.end(b);
         self.keeper.end(b);

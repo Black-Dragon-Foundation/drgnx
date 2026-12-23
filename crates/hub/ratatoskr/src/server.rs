@@ -167,10 +167,14 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // sub-tree, started first and so ended last, all at once.
     // the watchdog is the first owner, so it ends last: it watches the stop itself (`stall::Watchdog`: its thread and its
     // canary tasks end with its `stop`, in the stop's thread)
+    // the stall ring (`stalls/list`): the watchdog is its one writer; it ends a stall still going when the watchdog ends
+    let stalls = Arc::<crate::stalls::Stalls>::default();
     if let Some(t) = stall {
-        let watchdog = crate::stall::start(t, RUNTIME_WORKERS);
+        let watchdog = crate::stall::start(t, RUNTIME_WORKERS, Some(stalls.sink()));
+        let ring = stalls.clone();
         tree.blocking(Spec::new("stall-watchdog", Kind::Thread), move |_b| {
-            watchdog.stop()
+            watchdog.stop();
+            ring.stop();
         });
     }
     let lock_path = paths::lock_path(&socket);
@@ -503,7 +507,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             bus,
             tree.clone(),
         )
-        .with_stop(stop.clone()),
+        .with_stop(stop.clone())
+        .with_stalls(stalls),
     );
     // the past sessions' index (history.db): its store thread, if a scan opened it, ends in the same sub-tree
     let past = front.core.past.clone();
@@ -1516,40 +1521,34 @@ async fn note_store_marks(front: &Front) {
     }
 }
 
-/// work.db's schema, when its folder or the config folder changed (the OS's word, [`crate::dirwatch`]), and once at
-/// the start: read-only while it is newer than this hub's.  A read that fails keeps the last state.  The writer looks at
-/// the file too (opened when it is there, again when it was replaced), and the `events` broadcaster sends what another
-/// process wrote meanwhile.  The nightly copy waits for its own time ([`backup_timer::next_wait_secs`]), once.
+/// work.db's schema, when its folder or the config folder changed (the OS's word, [`crate::dirwatch`]; a folder that is
+/// not there yet is heard of when it is made), and once at the start: read-only while it is newer than this hub's.
+/// A read that fails keeps the last state.  The writer looks at the file too (opened when it is there, again when it was replaced), and says whether it has a new version
+/// ([`urdr::graph::WriterHandle::moved`]): only then the readers of the graph are woken, and the `events` broadcaster
+/// sends what another process wrote meanwhile.  The nightly copy waits for its own time
+/// ([`backup_timer::next_wait_secs`]), once.
 async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
     let mut privacy = norn::privacy::Watch::default();
     // told by the nightly copy's task when it ends: the schedule is looked at again
     let copied = Arc::new(tokio::sync::Notify::new());
-    let graph_dir: Vec<PathBuf> = front
+    let mut files = front
         .writer
         .db
         .graph_writer()
         .and_then(|w| w.path().parent().map(Path::to_path_buf))
-        .into_iter()
-        .collect();
-    let config_dir: Vec<PathBuf> = front
+        .map(crate::dirwatch::FolderWatch::new);
+    let mut conf = front
         .dirs
         .get()
-        .map(|d| d.config.clone())
-        .into_iter()
-        .collect();
-    let (mut files, mut conf) = match (
-        crate::dirwatch::DirWatch::of(&graph_dir, |_| true),
-        crate::dirwatch::DirWatch::of(&config_dir, |_| true),
-    ) {
-        (Ok(f), Ok(c)) => (f, c),
-        (Err(e), _) | (_, Err(e)) => {
-            tracing::warn!("work.db's folder is not watched: {}", e.message());
-            return;
-        }
-    };
+        .map(|d| crate::dirwatch::FolderWatch::new(d.config.clone()));
     // the first look is the start's, and tells the readers
     let mut graph_changed = true;
     loop {
+        // the watches before the look. A folder that is not there or cannot be watched ends nothing: the nightly copy waits
+        // for its time, not for a folder
+        for w in [&mut files, &mut conf].into_iter().flatten() {
+            w.aim().await;
+        }
         // the graph writer first: a store that is not open runs its opening rule again (a replaced file is opened again by
         // the store itself, at the start of its next group)
         if let Some(w) = front.writer.db.graph_writer()
@@ -1585,28 +1584,32 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
             front.writer.signals.notify_soon();
         }
         let wait = nightly_backup(&front, &shots, &copied);
-        // the look is the folder's word that the file changed (this hub's commit or another process's write): every reader
-        // of the graph looks again
-        if graph_changed {
+        // the folder's word says that something was written there, a checkpoint too; the store says whether the graph has
+        // a version that no look has seen (another process's commit, or one of this hub that told nobody). Only then every
+        // reader of the graph looks again: a reader that woke for less would wake itself by what it writes
+        if graph_changed
+            && match front.writer.db.graph_writer() {
+                Some(w) => w.moved().await,
+                None => true,
+            }
+        {
             front.writer.signals.outside();
         }
         tokio::select! {
-            more = files.changed() => {
-                if !more {
-                    return;
-                }
-                graph_changed = true;
-            }
-            more = conf.changed() => {
-                if !more {
-                    return;
-                }
-                // a config file moved (the opt-ins): no row of the graph changed, so no reader of it looks again
-                graph_changed = false;
-            }
+            () = told(&mut files) => graph_changed = true,
+            // a config file moved (the opt-ins): no row of the graph changed, so no reader of it looks again
+            () = told(&mut conf) => graph_changed = false,
             () = copied.notified() => graph_changed = false,
             () = until(wait) => graph_changed = false,
         }
+    }
+}
+
+/// Waits for a word of W (for ever when there is no folder to watch).
+async fn told(w: &mut Option<crate::dirwatch::FolderWatch>) {
+    match w {
+        Some(w) => w.changed().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -1634,6 +1637,44 @@ async fn embed_step(front: Arc<Front>, shots: crate::clock::Shots) {
 /// The id of the embedder's Notices row.
 const EMBED_NOTICE: &str = "embed-chain";
 
+/// The embed role's chain as it is now, in the user's order ([`crate::embed::ordered`]): each server of the role that
+/// answers on this machine (each states its model first), the local engine when the role names it and it may run, and the
+/// built-in model. The entity rounds and the memory recall's meaning route read the same chain; nothing falls back to
+/// the CPU that the user's chain does not name.
+pub(crate) async fn embed_entries(
+    front: &Arc<Front>,
+) -> Vec<(crate::embed::Label, Arc<dyn urdr::graph::search::Embedder>)> {
+    let current = front.settings.current();
+    let steps = crate::settings::providers::role_chain(
+        &current.loaded.values.ai_roles,
+        &crate::settings::defaults().roles,
+        "embed",
+    );
+    let providers = front.gate.embedders(&steps).unwrap_or_default();
+    let search_builtin = current.loaded.values.search_builtin;
+    let builtin = front
+        .search
+        .builtin()
+        .await
+        .map(|b| b as Arc<dyn urdr::graph::search::Embedder>);
+    // a server's vectors are keyed by the fingerprint it proves: each provider states its model before the chain
+    // is built, and one that does not answer stays `unprobed:<provider>` (it embeds nothing)
+    for p in &providers {
+        annall::done(
+            crate::search::DocEmbedder::probe(p).await,
+            "crate::search::DocEmbedder::probe",
+        );
+    }
+    // the local engine, when the role names it and it may run (its download consented and in place)
+    let engine = front
+        .search
+        .engine_bulk(front)
+        .await
+        .map(|(id, e)| (id, e as Arc<dyn urdr::graph::search::Embedder>));
+    let engine = engine.as_ref().map(|(id, e)| (id.as_str(), e.clone()));
+    crate::embed::ordered(&steps, providers, engine, builtin, search_builtin)
+}
+
 /// The entity embedder (`embed`, Task 192): the embed role's chain in the user's order ([`crate::embed::ordered`]),
 /// stepped on its own task when the store is ready and [`crate::embed::Driver::wants`] it, one step at a time.  A step
 /// probes the down embedders whose backoff is over and runs a round after a quiet minute while one answers.  Each
@@ -1658,14 +1699,6 @@ fn embed_idle(front: &Arc<Front>, shots: &crate::clock::Shots) {
     shared
         .retry
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    let current = front.settings.current();
-    let steps = crate::settings::providers::role_chain(
-        &current.loaded.values.ai_roles,
-        &crate::settings::defaults().roles,
-        "embed",
-    );
-    let providers = front.gate.embedders(&steps).unwrap_or_default();
-    let search_builtin = current.loaded.values.search_builtin;
     let (front, deny) = (
         front.clone(),
         g.deny
@@ -1674,27 +1707,7 @@ fn embed_idle(front: &Arc<Front>, shots: &crate::clock::Shots) {
             .clone(),
     );
     shots.spawn("server:embed", async move {
-        let builtin = front
-            .search
-            .builtin()
-            .await
-            .map(|b| b as Arc<dyn urdr::graph::search::Embedder>);
-        // a server's vectors are keyed by the fingerprint it proves: each provider states its model before the chain
-        // is built, and one that does not answer stays `unprobed:<provider>` (it embeds nothing)
-        for p in &providers {
-            annall::done(
-                crate::search::DocEmbedder::probe(p).await,
-                "crate::search::DocEmbedder::probe",
-            );
-        }
-        // the local engine, when the role names it and it may run (its download consented and in place)
-        let engine = front
-            .search
-            .engine_bulk(&front)
-            .await
-            .map(|(id, e)| (id, e as Arc<dyn urdr::graph::search::Embedder>));
-        let engine = engine.as_ref().map(|(id, e)| (id.as_str(), e.clone()));
-        let entries = crate::embed::ordered(&steps, providers, engine, builtin, search_builtin);
+        let entries = embed_entries(&front).await;
         let mut held = held;
         let driver = held.get_or_insert_with(|| {
             let d = crate::embed::Driver::new(now);

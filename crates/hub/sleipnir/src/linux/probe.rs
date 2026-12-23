@@ -81,7 +81,7 @@ impl Probe {
         Ok(Probe {
             name: name.to_string(),
             proc_root: "/proc".into(),
-            sys_root: "/sys".into(),
+            sys_root: SYS.into(),
             manager: Path::new("/sys/fs/cgroup").join(manager),
             runtime_dir,
             folder: folder.to_path_buf(),
@@ -414,7 +414,7 @@ impl Probe {
             battery: self.power(b).battery,
             swap_max_settable: self.swap_max_settable(b),
             net: super::netfacts::read(b, Path::new("/sys")),
-            share: crate::sync::share::probe(b, &self.folder),
+            share: crate::sync::share::probe(b, &self.folder).facts,
         }
     }
 
@@ -654,8 +654,8 @@ pub struct CgroupStat {
     pub limit: u64,
     /// `cpu.stat`'s `usage_usec`.
     pub cpu_usec: u64,
-    /// `io.stat`: bytes read and written, over every device.
-    pub io_bytes: u64,
+    /// `io.stat`: what it read and wrote on the disks ([`io_stat`]).
+    pub io: IoBytes,
     /// `memory.pressure`.
     pub memory_pressure: Pressure,
 }
@@ -695,7 +695,11 @@ impl CgroupStat {
             max_events: key(&events, "max"),
             limit: read("memory.max").map(|s| num(&s)).unwrap_or(0),
             cpu_usec: key(&read("cpu.stat").unwrap_or_default(), "usage_usec"),
-            io_bytes: io_bytes(&read("io.stat").unwrap_or_default()),
+            io: io_stat(
+                b,
+                &read("io.stat").unwrap_or_default(),
+                &mut Devices::of(Path::new(SYS)),
+            ),
             memory_pressure: psi::read(b, &psi::cgroup(dir, psi::Kind::Memory)).unwrap_or_default(),
         })
     }
@@ -713,15 +717,98 @@ impl CgroupStat {
     }
 }
 
-/// `io.stat`'s `rbytes` and `wbytes` summed over its devices.
-fn io_bytes(text: &str) -> u64 {
-    text.split_whitespace()
-        .filter_map(|w| {
-            w.strip_prefix("rbytes=")
-                .or_else(|| w.strip_prefix("wbytes="))
-        })
-        .filter_map(|n| n.parse::<u64>().ok())
-        .sum()
+/// Where the kernel shows its devices.
+pub const SYS: &str = "/sys";
+
+/// Bytes read from the disks and written to them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IoBytes {
+    pub read: u64,
+    pub written: u64,
+}
+
+impl IoBytes {
+    pub fn sum(self) -> u64 {
+        self.read.saturating_add(self.written)
+    }
+
+    fn plus(self, o: IoBytes) -> IoBytes {
+        IoBytes {
+            read: self.read.saturating_add(o.read),
+            written: self.written.saturating_add(o.written),
+        }
+    }
+}
+
+/// Which block devices are virtual, as a `/sys` says. A reader of many cgroups shares one, and forgets it before its next
+/// round: a device's number can come back as another device's.
+pub struct Devices {
+    sys: PathBuf,
+    /// What `/sys` answered since the last [`Devices::forget`].
+    known: Vec<(String, bool)>,
+    /// The links read so far.
+    #[cfg(test)]
+    pub links: u64,
+}
+
+impl Devices {
+    pub fn of(sys: &Path) -> Devices {
+        Devices {
+            sys: sys.to_path_buf(),
+            known: Vec::new(),
+            #[cfg(test)]
+            links: 0,
+        }
+    }
+
+    /// The next question reads `/sys` again.
+    pub fn forget(&mut self) {
+        self.known.clear();
+    }
+
+    /// Whether DEVICE (`MAJ:MIN`) is virtual. One that `/sys` does not name is a real one.
+    fn is_virtual(&mut self, b: &saman::Blocking, device: &str) -> bool {
+        if let Some((_, is)) = self.known.iter().find(|(d, _)| d == device) {
+            return *is;
+        }
+        #[cfg(test)]
+        {
+            self.links += 1;
+        }
+        let is = eitri::fs::read_link(b, self.sys.join("dev/block").join(device))
+            .is_ok_and(|to| to.components().any(|c| c.as_os_str() == "virtual"));
+        self.known.push((device.to_string(), is));
+        is
+    }
+}
+
+/// What a cgroup read and wrote on the disks, from the TEXT of its `io.stat`, with DEVICES. The one reader of that file.
+///
+/// The kernel counts a byte at each device of a stack (an encrypted disk: at the mapper and at the disk under it), and
+/// compressed swap in memory is a device too. So a virtual device (`/sys/dev/block/MAJ:MIN` leads to `devices/virtual`)
+/// counts nothing beside a real one. A cgroup with virtual devices only (a multipath head hides its paths) counts the
+/// one that moved the most.
+pub fn io_stat(b: &saman::Blocking, text: &str, devices: &mut Devices) -> IoBytes {
+    let mut real: Option<IoBytes> = None;
+    let mut busiest = IoBytes::default();
+    for line in text.lines() {
+        let n = |k: &str| {
+            line.split(' ')
+                .find_map(|w| w.strip_prefix(k)?.parse::<u64>().ok())
+                .unwrap_or(0)
+        };
+        let one = IoBytes {
+            read: n("rbytes="),
+            written: n("wbytes="),
+        };
+        let device = line.split(' ').next().unwrap_or_default();
+        if !devices.is_virtual(b, device) {
+            real = Some(real.unwrap_or_default().plus(one));
+        } else if one.sum() > busiest.sum() {
+            busiest = one;
+        }
+    }
+    real.unwrap_or(busiest)
 }
 
 /// The window of every PSI trigger, µs. The kernel accepts a trigger from an unprivileged user only when its window is
@@ -852,7 +939,8 @@ pub struct Power {
 }
 
 /// The power supplies under SYS_ROOT (`/sys`): whether one is a battery, and whether the machine is on mains power
-/// (true with no supply at all, as a desktop is).
+/// (true with no supply at all, as a desktop is). A supply whose `scope` is `Device` powers a device, not the machine (a
+/// wireless mouse's battery): it counts as neither.
 pub fn power_at(b: &saman::Blocking, sys_root: &std::path::Path) -> Power {
     let mut p = Power {
         battery: false,
@@ -872,6 +960,9 @@ pub fn power_at(b: &saman::Blocking, sys_root: &std::path::Path) -> Power {
             )
             .map(|s| s.trim().to_string())
         };
+        if read("scope").is_ok_and(|s| s == "Device") {
+            continue;
+        }
         match read("type").as_deref() {
             Ok("Battery") => p.battery = true,
             Ok("Mains") | Ok("USB") => mains_online |= read("online").is_ok_and(|s| s == "1"),
@@ -1274,6 +1365,7 @@ mod tests {
     use super::*;
     use forseti::MachineRole;
 
+    mod io_stat;
     mod need;
     #[cfg(target_os = "linux")]
     mod rk;
@@ -1522,7 +1614,7 @@ mod tests {
             ("cpu.stat", "usage_usec 2500000\nuser_usec 2000000\n"),
             (
                 "io.stat",
-                "8:0 rbytes=1000 wbytes=24 rios=1 wios=1 dbytes=7 dios=1\n259:0 rbytes=100 wbytes=900 rios=2 wios=3 dbytes=0 dios=0\n",
+                "8:0 rbytes=1000 wbytes=24 rios=1 wios=1 dbytes=7 dios=1\n8:16 rbytes=100 wbytes=900 rios=2 wios=3 dbytes=0 dios=0\n",
             ),
             (
                 "memory.pressure",
@@ -1546,8 +1638,8 @@ mod tests {
         );
         assert_eq!(s.need_mib(), 2);
         assert_eq!(s.memory_pressure.full.unwrap().avg10, 60.0);
-        // io.stat: read and written bytes over every device (discards are no progress)
-        assert_eq!(s.io_bytes, 2024);
+        // io.stat: read and written bytes of both disks (discards are no progress)
+        assert_eq!((s.io.read, s.io.written), (1100, 924));
 
         let probe = |sys: &Path| Probe {
             name: "m".into(),
@@ -1640,6 +1732,73 @@ mod tests {
 
     // [D] pure (a fixture /dev and /sys): `kvm` for /dev/kvm, `gpu` for a render node of a real driver or NVIDIA's
     // control device with a card; a vgem or vkms node, NVIDIA's control device alone, or nothing gives none
+    /// The power that supplies give, each a name and its files in a stand-in `/sys`.
+    fn power_of(b: &saman::Blocking, supplies: &[(&str, &[(&str, &str)])]) -> Power {
+        let sys = tempfile::tempdir().unwrap();
+        for (name, files) in supplies {
+            let dir = sys.path().join("class/power_supply").join(name);
+            eitri::fs::create_dir_all(b, &dir).unwrap();
+            for (file, text) in *files {
+                eitri::fs::write(b, dir.join(file), format!("{text}\n")).unwrap();
+            }
+        }
+        power_at(b, sys.path())
+    }
+
+    /// The battery of a wireless mouse, as the desktop's kernel shows it (measured 2026-12-23).
+    const MOUSE: (&str, &[(&str, &str)]) = (
+        "hidpp_battery_0",
+        &[("type", "Battery"), ("scope", "Device"), ("online", "0")],
+    );
+
+    const MAINS_POWER: Power = Power {
+        battery: false,
+        on_ac: true,
+    };
+
+    const ON_BATTERY: Power = Power {
+        battery: true,
+        on_ac: false,
+    };
+
+    // [D] (the fleet's canary of 2026-12-23): the battery of a device is not the machine's, so a desktop with a wireless
+    // mouse is on mains power
+    #[test]
+    fn a_devices_battery_is_not_the_machines() {
+        saman::entry(|b| assert_eq!(power_of(b, &[MOUSE]), MAINS_POWER)).unwrap();
+    }
+
+    // [D]: nor is a device's supply the machine's mains: a laptop on battery stays so beside a mouse in its charger
+    #[test]
+    fn a_devices_supply_is_not_the_machines_mains() {
+        saman::entry(|b| {
+            let own: (&str, &[(&str, &str)]) =
+                ("BAT0", &[("type", "Battery"), ("scope", "System")]);
+            let charger: (&str, &[(&str, &str)]) = (
+                "mouse_charger",
+                &[("type", "USB"), ("scope", "Device"), ("online", "1")],
+            );
+            assert_eq!(power_of(b, &[MOUSE, own, charger]), ON_BATTERY);
+        })
+        .unwrap();
+    }
+
+    // [D]: a battery that says no scope, or `System`, is the machine's (most laptops have no `scope` file)
+    #[test]
+    fn a_battery_with_no_scope_is_the_machines() {
+        saman::entry(|b| {
+            assert_eq!(
+                power_of(b, &[MOUSE, ("BAT0", &[("type", "Battery")])]),
+                ON_BATTERY
+            );
+            assert_eq!(
+                power_of(b, &[("BAT0", &[("type", "Battery"), ("scope", "System")])]),
+                ON_BATTERY
+            );
+        })
+        .unwrap();
+    }
+
     /// [D] (perf-exclusive.sh) A user slice without the cpuset controller refuses an island with the reason and the
     /// fix; one with it is fine.
     #[test]

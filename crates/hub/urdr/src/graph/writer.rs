@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use super::guard::Guard;
 use super::tx::{Tx, TxMeta};
+use crate::serve::Turn;
 use crate::writes::{Done, OnFail, Publish, Seq, Writes};
 pub use crate::writes::{OpenOutcome, OpenRule};
 
@@ -163,6 +164,7 @@ pub struct ScrubReport {
 pub struct WriterStatus {
     /// The schema of the file the opening rule last opened; `0` while nothing is open.
     pub schema: u32,
+    /// The groups committed: a group in which no write changed anything is none.
     pub batches: u64,
     pub writes: u64,
     /// The committed writes that put an entity's text (its FTS row: a new entity, a changed title or body, a restored
@@ -242,6 +244,21 @@ struct Shared {
     last_at: Mutex<f64>,
     /// The start's `VACUUM` ran (or had nothing to do): never again on a serving store.
     started: AtomicBool,
+    /// How often the opening rule ran: `data_version` starts anew with each connection.
+    opened: AtomicU64,
+    /// What the last look at the file's version saw ([`WriterHandle::moved`]).
+    seen: Mutex<Option<Version>>,
+}
+
+/// The version of the file as this store sees it; two that differ have a commit (or another file) between them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Version {
+    /// The opening rule's count: which connection OTHERS is of.
+    opened: u64,
+    /// SQLite's `data_version`: the commits of other connections.
+    others: i64,
+    /// The groups that this store committed ([`WriterStatus::batches`]).
+    own: u64,
 }
 
 /// A start runs `VACUUM` when the file holds at least this many free bytes and they are a fifth of the file or more: the
@@ -316,6 +333,8 @@ fn spawn(
         notes: Mutex::new(BTreeMap::new()),
         last_at: Mutex::new(0.0),
         started: AtomicBool::new(false),
+        opened: AtomicU64::new(0),
+        seen: Mutex::new(None),
     });
     let writes = Writes {
         on_fail: OnFail::Isolate,
@@ -376,6 +395,7 @@ fn graph_rule(
     );
     Arc::new(
         move |b: &saman::Blocking, conn: &mut Connection, path: &Path| {
+            shared.opened.fetch_add(1, Ordering::SeqCst);
             let set = conn
                 .pragma_update(None, "synchronous", "NORMAL")
                 .and_then(|()| conn.pragma_update(None, "secure_delete", "ON"));
@@ -424,10 +444,11 @@ fn graph_rule(
 
 /// The publish hook of work.db's store: after each group's `COMMIT`, each write that wrote is one change on the bus (the
 /// rows its savepoint kept, named by [`super::publish::named`]), before any answer leaves; and the status counts the group.
+/// A group that was rolled back because it changed nothing (no TOOK) is no batch: only its replays are counted.
 fn publisher(bus: Option<straumr::Bus>, shared: Arc<Shared>, after: Option<ThreadHook>) -> Publish {
     Arc::new(
-        move |conn: &Connection, done: &[Done], took: std::time::Duration| {
-            if let Some(h) = &after {
+        move |conn: &Connection, done: &[Done], took: Option<std::time::Duration>| {
+            if let (Some(h), Some(_)) = (&after, took) {
                 h();
             }
             let (mut writes, mut texts, mut replays) = (0u64, 0u64, 0u64);
@@ -467,11 +488,13 @@ fn publisher(bus: Option<straumr::Bus>, shared: Arc<Shared>, after: Option<Threa
             }
             drop(notes);
             let mut s = saman::lock(&shared.status);
-            s.batches += 1;
             s.writes += writes;
             s.texts += texts;
             s.replays += replays;
-            s.last_commit_ms = Some(took.as_secs_f64() * 1000.0);
+            if let Some(took) = took {
+                s.batches += 1;
+                s.last_commit_ms = Some(took.as_secs_f64() * 1000.0);
+            }
         },
     )
 }
@@ -540,7 +563,7 @@ impl WriterHandle {
             self.clock.clone(),
             self.detect_noop,
         );
-        Box::new(move |conn: &mut Connection, seq: Seq| {
+        Box::new(move |conn: &mut Connection, turn: &mut Turn| {
             let mut job = Req {
                 f: Some(f),
                 value: None,
@@ -564,7 +587,12 @@ impl WriterHandle {
                 noop: one.noop,
                 text: one.text,
             };
-            saman::lock(&shared.notes).insert(seq, note);
+            // a stored answer was only read; an empty write and a refused one have rolled their savepoint back. A keyed
+            // write is none of these: its row, whose answer a repeat replays, is a change
+            if note.replay || note.noop || !note.ok {
+                turn.unchanged();
+            }
+            saman::lock(&shared.notes).insert(turn.seq, note);
             Ok(job.answer(one.out))
         })
     }
@@ -595,12 +623,13 @@ impl WriterHandle {
     {
         let at = std::panic::Location::caller();
         let body = self.body(meta, f);
-        let body: crate::serve::Body<()> = Box::new(move |conn: &mut Connection, seq: Seq| {
-            if let Err(e) = body(conn, seq)? {
-                tracing::debug!(error = %e, "work.db: a post was not written");
-            }
-            Ok(())
-        });
+        let body: crate::serve::Body<()> =
+            Box::new(move |conn: &mut Connection, turn: &mut Turn| {
+                if let Err(e) = body(conn, turn)? {
+                    tracing::debug!(error = %e, "work.db: a post was not written");
+                }
+                Ok(())
+            });
         self.store.post_body(at, body).map_err(|e| match e {
             crate::Error::Full => PostError::Full,
             _ => PostError::Closed,
@@ -653,11 +682,55 @@ impl WriterHandle {
     /// now.
     pub async fn open_again(&self) -> bool {
         let at = std::panic::Location::caller();
-        let empty: crate::serve::Body<()> = Box::new(|_: &mut Connection, _: Seq| Ok(()));
+        let empty: crate::serve::Body<()> = Box::new(|_: &mut Connection, turn: &mut Turn| {
+            turn.unchanged();
+            Ok(())
+        });
         if let Err(e) = self.store.write_body(at, empty).await {
             tracing::debug!(error = %e, "work.db: the look at the file found it not ready");
         }
         self.state() == crate::StoreState::Ready
+    }
+
+    /// Whether the file has a version that the look before this one did not see, for a caller that heard that something
+    /// was written in the file's folder (the hub's watch of it): a commit of another process, a write of this store
+    /// (many tell nobody of theirs: a post, the embedder's), or another file at the path. The first look says so too.
+    /// A checkpoint, and a write that changed nothing, are no version.
+    ///
+    /// The look runs as a group of the store, so it holds the file's write lock. That is what makes it safe at the moment
+    /// when another process writes: its bytes are in the log, and the folder's word is out, a moment before its commit can
+    /// be read, and no other word follows. A look with no lock could come between the two and miss the commit; this one
+    /// waits until the other has let the lock go, so it sees the whole commit, or runs before its first byte, whose word
+    /// is still to come.
+    pub async fn moved(&self) -> bool {
+        let at = std::panic::Location::caller();
+        loop {
+            let shared = self.shared.clone();
+            let look: crate::serve::Body<Version> =
+                Box::new(move |conn: &mut Connection, turn: &mut Turn| {
+                    turn.unchanged();
+                    // moves for each commit of another connection, never for one of this connection
+                    let others = conn.query_row("pragma data_version", [], |r| r.get(0))?;
+                    Ok(Version {
+                        opened: shared.opened.load(Ordering::SeqCst),
+                        others,
+                        own: saman::lock(&shared.status).batches,
+                    })
+                });
+            match self.store.write_body(at, look).await {
+                Ok(now) => return saman::lock(&self.shared.seen).replace(now) != Some(now),
+                // another process holds the lock longer than the store waits for it: its commit is not seen yet. SQLite
+                // tells nobody that the lock is free, so the store's own wait for it is asked again
+                Err(e) if crate::is_busy(&e) => {
+                    tracing::debug!("work.db: the look at its version waits for another writer");
+                }
+                // not open, or another file was opened just now: the caller's readers find out what is there
+                Err(e) => {
+                    tracing::debug!(error = %e, "work.db: no look at its version");
+                    return true;
+                }
+            }
+        }
     }
 
     /// The database file the writer owns.
@@ -2014,6 +2087,359 @@ pub(crate) mod tests {
                 drop(w);
                 let e = h.write(meta(), put(2)).await;
                 assert!(matches!(e, Err(WriteError::Closed)), "{e:?}");
+            })
+        })
+        .unwrap();
+    }
+
+    /// The options of the hub's own writer: with a bus, so a write that changed nothing is no version.
+    fn with_bus() -> WriterOpts {
+        WriterOpts {
+            bus: Some(straumr::Bus::new(Default::default())),
+            ..opts(256)
+        }
+    }
+
+    /// The bytes of the write-ahead log of the file at PATH.
+    async fn log_bytes(path: &Path) -> u64 {
+        eitri::fs::metadata_async(&path.with_file_name("work.db-wal"))
+            .await
+            .unwrap()
+            .len()
+    }
+
+    /// A write that changes nothing, a post that changes nothing, a refused write and a repeat of a keyed one leave the
+    /// file as it was: no `COMMIT`, no byte in the log (an idle hub that asked such writes wrote 8 KB for each, and the
+    /// folder watch woke it to ask again). A keyed write that changed nothing keeps its row, so it is committed.
+    #[test]
+    fn writes_that_change_nothing_commit_nothing() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn_at(b, &dir, with_bus(), Hooks::default());
+                h.write(meta(), put(1)).await.unwrap();
+                let nothing = |_: &mut Tx<'_>| Ok::<_, WriteError>(0);
+                let first = h.write(keyed("agent:s1", "k"), nothing).await.unwrap();
+                assert_eq!(count(&path, "select count(*) from tx"), 2, "its own row");
+                let (before, bytes) = (h.status(), log_bytes(&path).await);
+                assert_eq!(before.batches, 2, "the keyed write is a commit");
+
+                let none = h.write(meta(), nothing).await.unwrap();
+                assert_eq!(none.tx, first.tx, "the answer names the head");
+                h.post(meta(), |_: &mut Tx<'_>| Ok(())).unwrap();
+                let refused = h
+                    .write(meta(), |tx: &mut Tx<'_>| {
+                        tx.sql()
+                            .execute("insert into t (v, tx) values (9, ?1)", [tx.id()])?;
+                        Err::<i64, _>(WriteError::Refused("not now".into()))
+                    })
+                    .await;
+                assert!(refused.is_err());
+                let again = h.write(keyed("agent:s1", "k"), put(5)).await.unwrap();
+                assert!(again.replayed);
+                assert_eq!((again.tx, again.value), (first.tx, 0), "the first answer");
+                assert!(h.open_again().await);
+
+                let after = h.status();
+                assert_eq!(after.replays, 1, "a repeat is counted with no commit");
+                assert_eq!(
+                    WriterStatus {
+                        replays: before.replays,
+                        ..after
+                    },
+                    before,
+                    "no batch, no write, and the last commit's time stays"
+                );
+                assert_eq!(log_bytes(&path).await, bytes, "no byte in the log");
+                assert_eq!(values(&path), vec![1]);
+                assert!(
+                    saman::lock(&h.shared.notes).is_empty(),
+                    "the notes of the rolled-back groups are gone"
+                );
+                stop(w).await;
+            })
+        })
+        .unwrap();
+    }
+
+    /// One real write with writes that change nothing on both sides is one commit; the same empty writes alone are none.
+    #[test]
+    fn empty_writes_beside_a_real_one_commit_once_with_it() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (g, hooks, at_commit, release) = gate();
+                let (w, h, path) = spawn_at(b, &dir, with_bus(), hooks);
+                h.post(meta(), |tx: &mut Tx<'_>| put(0)(tx).map(drop))
+                    .unwrap();
+                reached(at_commit).await;
+                h.post(meta(), |_: &mut Tx<'_>| Ok(())).unwrap();
+                h.post(meta(), |tx: &mut Tx<'_>| put(1)(tx).map(drop))
+                    .unwrap();
+                h.post(meta(), |_: &mut Tx<'_>| Ok(())).unwrap();
+                release.send(()).unwrap();
+                h.store.acks().wait_for(|a| *a == 4).await.unwrap();
+                h.write(meta(), |_: &mut Tx<'_>| Ok(())).await.unwrap();
+                assert_eq!(
+                    *saman::lock(&g.sizes),
+                    vec![1, 3],
+                    "the empty write alone reaches no COMMIT"
+                );
+                assert_eq!((h.status().batches, h.status().writes), (2, 2));
+                assert_eq!(values(&path), vec![0, 1]);
+                stop(w).await;
+            })
+        })
+        .unwrap();
+    }
+
+    /// Another connection of the file at PATH, as another process has one.
+    fn other(path: &Path) -> Connection {
+        let c = Connection::open(path).unwrap();
+        c.busy_timeout(Duration::from_secs(30)).unwrap();
+        c
+    }
+
+    /// The look says "moved" once for each new version, whoever made it: this store (a post, which tells nobody, too),
+    /// another process, another file at the path. It says so never for a write that changed nothing, nor for itself.
+    #[test]
+    fn the_look_sees_each_new_version_once_and_no_write_that_changed_nothing() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn_at(b, &dir, with_bus(), Hooks::default());
+                h.write(meta(), put(1)).await.unwrap();
+                assert!(h.moved().await, "the first look");
+                assert!(!h.moved().await, "nothing since, the look itself included");
+                h.write(meta(), |_: &mut Tx<'_>| Ok(())).await.unwrap();
+                assert!(!h.moved().await, "a write that changed nothing");
+
+                h.post(meta(), |tx: &mut Tx<'_>| put(2)(tx).map(drop))
+                    .unwrap();
+                h.store.acks().wait_for(|a| *a == 6).await.unwrap();
+                assert!(h.moved().await, "a post of this store");
+                assert!(!h.moved().await);
+
+                let c = other(&path);
+                c.execute("insert into t (v, tx) values (3, 0)", [])
+                    .unwrap();
+                assert!(h.moved().await, "another connection's commit");
+                assert!(!h.moved().await);
+
+                // one of each, in either order
+                h.write(meta(), put(4)).await.unwrap();
+                c.execute("insert into t (v, tx) values (5, 0)", [])
+                    .unwrap();
+                assert!(h.moved().await);
+                c.execute("insert into t (v, tx) values (6, 0)", [])
+                    .unwrap();
+                h.write(meta(), put(7)).await.unwrap();
+                assert!(h.moved().await);
+                assert!(!h.moved().await);
+                drop(c);
+
+                for suffix in ["", "-wal", "-shm"] {
+                    let from = dir.path().join(format!("work.db{suffix}"));
+                    if eitri::fs::present_async(&from).await {
+                        eitri::rename_file_async(
+                            &from,
+                            &dir.path().join(format!("old.db{suffix}")),
+                        )
+                        .await
+                        .unwrap();
+                    }
+                }
+                assert!(h.moved().await, "another file at the path");
+                stop(w).await;
+            })
+        })
+        .unwrap();
+    }
+
+    /// Another process's commit whose bytes are in the log and whose lock is still held: the folder's word can come at
+    /// that moment, and no other word comes after it. The look waits for the lock, so it sees the commit; also when the
+    /// wait for the lock ends with "busy", and also when this store writes at the same time.
+    #[test]
+    fn a_commit_of_another_process_in_flight_at_the_look_is_not_lost() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn_at(b, &dir, with_bus(), Hooks::default());
+                h.write(meta(), put(1)).await.unwrap();
+                h.moved().await;
+                // each wait for the lock ends at once: the store answers "busy", and the look looks again
+                h.store
+                    .write(|c| {
+                        c.busy_timeout(Duration::ZERO)?;
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                h.moved().await;
+
+                let c = other(&path);
+                c.execute_batch("begin immediate; insert into t (v, tx) values (2, 0)")
+                    .unwrap();
+                let look = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move { h.moved().await }
+                });
+                settle().await;
+                // this store's own write at the same moment is refused, behind the look in the queue: the look was
+                // answered "busy" at least once
+                let mine = h.write(meta(), put(3)).await;
+                assert!(matches!(mine, Err(WriteError::Retryable(_))), "{mine:?}");
+                assert!(!look.is_finished(), "the look waits for the lock");
+                c.execute_batch("commit").unwrap();
+                assert!(look.await.unwrap(), "the other process's commit");
+                assert!(!h.moved().await, "said once");
+                stop(w).await;
+            })
+        })
+        .unwrap();
+    }
+
+    /// What a watch on the folder DIR heard while F ran: the names of the files that changed. A folder of the test's own,
+    /// made after F, ends the list (the words of one folder come in their order).
+    async fn heard_while(
+        dir: &tempfile::TempDir,
+        f: impl std::future::Future<Output = ()>,
+    ) -> Vec<String> {
+        let spec = eitri::watch::Spec {
+            path: dir.path().to_path_buf(),
+            kinds: eitri::watch::Kinds::CHANGES,
+            recursive: false,
+        };
+        let (watch, rx) = eitri::watch::watch(spec).unwrap();
+        f.await;
+        let last = dir.path().join("the-test-ends-here");
+        saman::spawn_blocking("urdr-test", move |b| {
+            // a folder: one word, where a file's atomic write would say its temporary name first
+            eitri::fs::create_dir(b, &last).unwrap();
+            let mut heard = Vec::new();
+            loop {
+                let ev = saman::recv_timeout(b, &rx, Duration::from_secs(30))
+                    .expect("the test's own file is heard");
+                if ev.path == last {
+                    drop(watch);
+                    // the next call makes it again
+                    eitri::fs::remove_dir(b, &last).unwrap();
+                    return heard;
+                }
+                heard.push(ev.path.file_name().unwrap().to_string_lossy().into_owned());
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    /// The look, and a write that changes nothing, leave no word in the file's folder (the write lock and the read mark are
+    /// locks on the shared memory, no write of a file), so the watch that asks for the look is not woken by it. A real
+    /// write does.
+    #[test]
+    fn a_look_raises_no_word_in_the_folder_it_answers_for() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, _path) = spawn_at(b, &dir, with_bus(), Hooks::default());
+                h.write(meta(), put(1)).await.unwrap();
+                let quiet = heard_while(&dir, async {
+                    h.moved().await;
+                    h.moved().await;
+                    h.write(meta(), |_: &mut Tx<'_>| Ok(())).await.unwrap();
+                    assert!(h.open_again().await);
+                })
+                .await;
+                assert!(quiet.is_empty(), "{quiet:?}");
+                // the log starts anew after a checkpoint that emptied it: the look writes none of it
+                h.checkpoint().await.unwrap();
+                let quiet = heard_while(&dir, async {
+                    h.moved().await;
+                })
+                .await;
+                assert!(quiet.is_empty(), "{quiet:?}");
+                let real = heard_while(&dir, async {
+                    h.write(meta(), put(2)).await.unwrap();
+                })
+                .await;
+                assert!(real.iter().any(|n| n == "work.db-wal"), "{real:?}");
+                stop(w).await;
+            })
+        })
+        .unwrap();
+    }
+
+    /// A look flushed nothing, so it is no evidence of the disk's speed: a store under pressure stays so, and its reading is
+    /// not renewed, however often the hub looks. A real commit is the evidence that ends it.
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn a_look_leaves_the_pressures_reading_as_it_is() {
+        use crate::pressure::{Event, Limits, Pressure};
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, _path) = spawn_at(b, &dir, with_bus(), Hooks::default());
+                h.write(meta(), put(1)).await.unwrap();
+                // one commit ends the pressure, whatever time it takes on the machine of the test
+                let limits = Limits {
+                    commit_slow: Duration::from_secs(3600),
+                    commit_stall: Duration::from_secs(3600),
+                    calm: 1,
+                    ..Limits::DEFAULT
+                };
+                h.store.observe(Event::JudgeBy(limits)).await.unwrap();
+                h.store.observe(Event::Depth(usize::MAX)).await.unwrap();
+                // an event is taken after its answer: the next request of the owner's thread comes after it
+                h.store.clone().on_owner().read(|_| Ok(())).await.unwrap();
+                let before = h.store.own_pressure();
+                assert!(
+                    matches!(before.pressure, Pressure::Saturated { .. }),
+                    "{before:?}"
+                );
+                h.moved().await;
+                h.moved().await;
+                assert_eq!(h.store.own_pressure(), before, "a look is no commit");
+                h.write(meta(), put(2)).await.unwrap();
+                assert_eq!(h.store.own_pressure().pressure, Pressure::Normal);
+                stop(w).await;
+            })
+        })
+        .unwrap();
+    }
+
+    /// The hub's stop cancels the task that looks. A look that waits for another process's lock, again and again, ends at
+    /// once with it, while the lock is still held, and so does the store.
+    #[test]
+    fn a_look_that_waits_for_another_process_ends_when_its_task_is_stopped() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let dir = tempfile::tempdir().unwrap();
+                let (w, h, path) = spawn_at(b, &dir, with_bus(), Hooks::default());
+                h.write(meta(), put(1)).await.unwrap();
+                h.store
+                    .write(|c| {
+                        c.busy_timeout(Duration::ZERO)?;
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                let c = other(&path);
+                c.execute_batch("begin immediate; insert into t (v, tx) values (2, 0)")
+                    .unwrap();
+                let look = saman::spawn("urdr-test", {
+                    let h = h.clone();
+                    async move { h.moved().await }
+                });
+                settle().await;
+                let mine = h.write(meta(), put(3)).await;
+                assert!(matches!(mine, Err(WriteError::Retryable(_))), "{mine:?}");
+                assert!(!look.is_finished(), "the look waits for the lock");
+                look.abort();
+                let end = format!("{:?}", look.await.unwrap_err());
+                assert!(end.contains("Cancelled"), "{end}");
+                stop(w).await;
+                c.execute_batch("commit").unwrap();
+                assert_eq!(values(&path), vec![1, 2]);
             })
         })
         .unwrap();

@@ -10,9 +10,17 @@ use super::*;
 struct FakeHub {
     calls: Vec<(String, Value)>,
     answers: BTreeMap<String, Value>,
+    /// The methods (`METHOD`) or keyed calls (`METHOD:KEY`) the hub fails with an error.
+    failing: Vec<String>,
 }
 
 impl FakeHub {
+    /// METHOD (or `METHOD:KEY`) answers with an error.
+    fn failing(mut self, method: &str) -> FakeHub {
+        self.failing.push(method.to_owned());
+        self
+    }
+
     /// METHOD answers V; `METHOD:KEY` answers a call whose `key` (a setting) or `path` (a file) is KEY, before METHOD does.
     fn answering(mut self, method: &str, v: Value) -> FakeHub {
         self.answers.insert(method.to_owned(), v);
@@ -36,6 +44,13 @@ impl Calls for FakeHub {
             .find_map(|k| params[*k].as_str())
             .map(|k| format!("{method}:{k}"));
         self.calls.push((method.to_owned(), params));
+        if self
+            .failing
+            .iter()
+            .any(|f| f == method || keyed.as_deref() == Some(f.as_str()))
+        {
+            return Err(villa::Error::invalid("the hub did not answer"));
+        }
         Ok(keyed
             .and_then(|k| self.answers.get(&k))
             .or_else(|| self.answers.get(method))
@@ -194,6 +209,94 @@ fn the_native_grep_asks_hrafn_before_it_refuses_and_a_glob_asks_nothing() {
 
 // [D] a fake hub
 #[test]
+fn a_search_rule_allows_when_hrafn_cannot_be_asked() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let mut hub = serving(&s, &code).failing("search/why");
+        let grep = json!({"tool_name": "Grep", "session_id": "s1", "cwd": s.dir.path(),
+            "tool_input": {"pattern": "needle", "path": code.join("src/held.rs"), "output_mode": "content"}});
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, grep).unwrap();
+        assert_eq!((d.rule.as_str(), d.out), ("allow", None), "{:?}", d.fired);
+        let mut hub = serving(&s, &code).failing("search/why");
+        let cmd = format!("grep -n needle {}", code.join("src/held.rs").display());
+        let bash = json!({"tool_name": "Bash", "session_id": "s1", "cwd": s.dir.path(), "tool_input": {"command": cmd}});
+        let d = run(b, &s, &mut hub, HookEvent::PreBash, bash).unwrap();
+        assert_eq!((d.rule.as_str(), d.out), ("allow", None), "{:?}", d.fired);
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn a_native_read_asks_hrafn_before_it_is_refused_with_the_code_read_call() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let read = |file: &str| {
+            json!({"tool_name": "Read", "session_id": "s1", "cwd": s.dir.path(),
+                   "tool_input": {"file_path": code.join(file), "offset": 10, "limit": 5}})
+        };
+        // a file Hrafn holds: refused with the same lines, after one question about it
+        let mut hub = serving(&s, &code);
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, read("src/held.rs")).unwrap();
+        assert_eq!(d.rule, "deny-read-file", "{:?}", d.fired);
+        let out = d.out.unwrap();
+        assert!(
+            out.contains("op=read") && out.contains("10-14") && out.contains("src/held.rs"),
+            "{out}"
+        );
+        assert_eq!(hub.of("search/why").len(), 1, "{:?}", hub.calls);
+        // a file it does not hold: allowed
+        let mut hub = serving(&s, &code);
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, read("src/local.rs")).unwrap();
+        assert_eq!((d.rule.as_str(), d.out), ("allow", None));
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn with_no_hub_a_fallback_rule_allows_and_logs_why() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let read = json!({"tool_name": "Read", "session_id": "s1", "cwd": s.dir.path(),
+            "tool_input": {"file_path": code.join("src/held.rs")}});
+        // the hub that cannot say which roots it serves: the hook has no verdict, so it fails the call (the hook's
+        // main turns that into `allow-error` with the error in the log line), never a refusal
+        let mut hub = serving(&s, &code).failing("search/list");
+        match run(b, &s, &mut hub, HookEvent::PreGrep, read.clone()) {
+            Ok(d) => panic!("a verdict with no hub: {:?}", d.rule),
+            Err(e) => assert!(!e.to_string().is_empty()),
+        }
+        // the hub that answers but cannot say whether it holds the file: allowed (the existing rule for a search)
+        let mut hub = serving(&s, &code).failing("search/why");
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, read).unwrap();
+        assert_eq!((d.rule.as_str(), d.out), ("allow", None), "{:?}", d.fired);
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn every_refusal_names_only_the_one_server_and_its_tool() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let mut hub = serving(&s, &code);
+        let grep = json!({"tool_name": "Grep", "session_id": "s1", "cwd": s.dir.path(),
+            "tool_input": {"pattern": "needle", "path": code.join("src/held.rs"), "output_mode": "content"}});
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, grep).unwrap();
+        let out = d.out.unwrap();
+        assert!(out.contains("mcp__drgnx__code"), "{out}");
+        assert!(!out.contains("drgnx-code") && !out.contains("drgnx-search"), "{out}");
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
 fn the_shell_grep_asks_hrafn_before_it_refuses_too() {
     saman::entry(|b| {
         let s = sandbox(b);
@@ -227,11 +330,44 @@ fn the_pre_grep_event_has_its_word_and_is_in_the_list() {
     assert!(HookEvent::ALL.contains(&HookEvent::PreGrep));
 }
 
+/// The user's Claude file holds drgnx's MCP server, as the setup writes it.
+fn configure_drgnx(b: &saman::Blocking, s: &Sandbox) {
+    let p = s.dir.path().join("home/.claude.json");
+    eitri::fs::write(
+        b,
+        p,
+        r#"{"mcpServers": {"drgnx": {"command": "ratatoskr", "args": ["mcp-bridge"]}}}"#,
+    )
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn the_session_start_hook_names_the_work_tool_only_for_an_agent_that_has_the_server() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let input = json!({"session_id": "s1", "cwd": s.dir.path()});
+        let mut hub = FakeHub::default().answering("memory/read", json!({"text": "INDEX"}));
+        let d = run(b, &s, &mut hub, HookEvent::SessionStart, input.clone()).unwrap();
+        let out: Value = serde_json::from_str(&d.out.unwrap()).unwrap();
+        let text = out["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap();
+        assert!(!text.contains("work op=next"), "{text}");
+        // no server and no brief: nothing is injected
+        let mut none = FakeHub::default();
+        let d = run(b, &s, &mut none, HookEvent::SessionStart, input).unwrap();
+        assert_eq!(d.out, None);
+    })
+    .unwrap();
+}
+
 // [D] a fake hub
 #[test]
 fn the_session_start_hook_injects_the_bootstrap_and_the_index() {
     saman::entry(|b| {
         let s = sandbox(b);
+        configure_drgnx(b, &s);
         let mut hub =
             FakeHub::default().answering("memory/read", json!({"text": "INDEX: slot-queue"}));
         let input = json!({"session_id": "s1", "cwd": s.dir.path()});

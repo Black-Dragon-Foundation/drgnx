@@ -26,6 +26,7 @@ impl LinuxPlatform {
         m.spec.command = argv.to_vec();
         m.spec.keys = vec![];
         let mut ra = RunnerArgs::runner(&self.prefix, &self.hub_id, "job.slice");
+        ra.own = req.env.clone();
         ra.allowed = podman::allowed_for(
             meta.spec.project.as_str(),
             &self.features,
@@ -93,6 +94,7 @@ impl LinuxPlatform {
                         "a runner job is a container job: it needs an image",
                     ));
                 };
+                super::image_here(b, Path::new("podman"), &meta.spec, &image, &self.name)?;
                 let caps = super::job_caps(req.guard_mib, image, req.pins.clone());
                 // the command writes its tree as the stage does (`cargo metadata` may make a lock): its own layer
                 let units_layer = crate::linux::overlay::make(b, dir, "units")?;
@@ -122,18 +124,20 @@ impl LinuxPlatform {
                         env: r.env.clone(),
                     }),
                 };
-                let mut args = vec![];
-                for a in
-                    podman::argv(&creq, &caps, &ra).map_err(|r| villa::Error::invalid(r.message))?
-                {
-                    args.push(
-                        a.into_string()
-                            .map_err(|_| villa::Error::invalid("a podman argument is not UTF-8"))?,
-                    );
-                }
                 let name = podman::name_of(&ra.name_prefix, &run_id)
                     .map_err(|r| villa::Error::invalid(r.message))?;
-                let out = run::limited(b, Path::new("podman"), &args, &[], limit);
+                let (argv, own) = crate::linux::jobexec::container_start(&creq, &caps, &ra, &name)?;
+                let start = || {
+                    let args = argv.get(1..).unwrap_or_default();
+                    run::limited(b, Path::new("podman"), args, &[], limit)
+                };
+                // the layers of the job's outputs and `cow` uses are the job's own too: it mounts them again
+                let out = match &own {
+                    None => start(),
+                    Some(o) => {
+                        crate::linux::ownmount::before_the_job(b, &o.create, &o.mounts, start)
+                    }
+                };
                 // the command's container is gone before the job's own starts under the same name
                 if let Err(e) = run::limited(
                     b,

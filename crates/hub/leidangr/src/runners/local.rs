@@ -65,7 +65,7 @@ pub fn in_place(
     pulling: bool,
     machine_cores: u32,
 ) -> Result<Grant, WaitReason> {
-    if let Some(reason) = forseti::control::holds_for(frame, job, est) {
+    if let Some(reason) = forseti::control::holds_for(frame, job, est, spec.heavy()) {
         return Err(reason.wait_reason(frame.mode));
     }
     let min = spec.mem_mib.min;
@@ -130,6 +130,28 @@ impl LocalRunner {
     /// The `jobs.sizing` reader: this machine's reserve for the user is read from it at every use.
     pub fn read_sizing(&self, read: super::queue::SizingRead) {
         *saman::lock(&self.sizing_read) = Some(read);
+    }
+
+    /// MACHINE's `jobs.sizing` as the reader says now (none: the defaults; a table that does not decode: the defaults,
+    /// with a warning). The queue's handle reads it here, outside the owner: an ask's bound, a new link's timers.
+    pub fn sizing_of(&self, machine: &str) -> forseti::SizingSettings {
+        let Some(read) = saman::lock(&self.sizing_read).clone() else {
+            return forseti::SizingSettings::default();
+        };
+        let user = read();
+        match super::sizing_table::resolve(&user, None, machine) {
+            Ok((s, _)) => s,
+            Err(e) => {
+                tracing::warn!(machine, error = %e, "jobs.sizing does not decode: the defaults");
+                forseti::SizingSettings::default()
+            }
+        }
+    }
+
+    /// The job store's bounds (`jobs.sizing.store`, as the machine `local` has them), read at every use: how long an
+    /// ask waits for the ack of its batch.
+    pub fn store_bounds(&self) -> forseti::sizing::StoreBounds {
+        self.sizing_of(super::queue::LOCAL).store
     }
 
     /// Whether only light jobs are placed here at NOW: always, but while the laptop-only mode is on.
@@ -210,7 +232,7 @@ impl LocalRunner {
             #[cfg(target_os = "linux")]
             probe,
             sizing_read: std::sync::Mutex::new(None),
-            battery_ok: AtomicBool::new(false),
+            battery_ok: AtomicBool::new(true),
             jobs_on: AtomicBool::new(true),
             heavy_until: AtomicU64::new(0),
             battery_runs: Default::default(),
@@ -292,6 +314,32 @@ mod tests {
                 LocalRunner::new(b, Admission::Fixed(3), Path::new("/")).slots(b),
                 3
             );
+        })
+        .unwrap();
+    }
+
+    // [D] pure (R12 and R14 of the control-loops inventory): an ask's wait is `jobs.sizing.store.ask-bound-s` as the
+    // machine `local` has it, and a new link's timers are its machine's `jobs.sizing.link`, read at each use; with no
+    // reader, the defaults
+    #[test]
+    fn the_ask_bound_and_the_link_timers_are_the_machines_settings() {
+        saman::entry(|b| {
+            let r = LocalRunner::new(b, Admission::Fixed(1), Path::new("/"));
+            assert_eq!(r.store_bounds(), forseti::sizing::StoreBounds::default());
+            r.read_sizing(std::sync::Arc::new(|| {
+                serde_json::json!({
+                    "store": {"ask-bound-s": 3},
+                    "machine": {
+                        "local": {"store": {"depth-max": 9}},
+                        "desk": {"link": {"ping-s": 4, "lost-s": 20}},
+                    },
+                })
+            }));
+            let s = r.store_bounds();
+            assert_eq!((s.ask_bound_s, s.depth_max), (3, 9));
+            let desk = r.sizing_of("desk").link;
+            assert_eq!((desk.ping_s, desk.lost_s), (4, 20));
+            assert_eq!(r.sizing_of("other").link, forseti::sizing::Link::default());
         })
         .unwrap();
     }

@@ -468,6 +468,17 @@ impl Queue {
             .await
     }
 
+    /// What to say of PROJECT's CLASS allow-list when its row cannot be read; none for a list that can.
+    pub async fn allow_lost(
+        &self,
+        project: &ProjectId,
+        class: &str,
+    ) -> villa::Result<Option<String>> {
+        let (project, class) = (project.clone(), class.to_string());
+        self.ask_owner(move |_, _, st| st.allow.lost(&project, &class))
+            .await
+    }
+
     /// `jobs records prune`: the jobs ended for [`PASSES_KEPT_S`] go with their passes; how many went.
     pub async fn prune_records(&self, now: u64) -> villa::Result<usize> {
         self.ask_owner(move |_, q, st| q.prune_records_in(st, now))
@@ -481,7 +492,8 @@ impl Queue {
         name: String,
         project: Option<String>,
     ) -> villa::Result<Vec<super::super::job::Forgotten>> {
-        self.ask_owner(move |b, _, st| st.store.forget(b, &name, project.as_deref()))
+        let bound = self.local.store_bounds().ask_bound();
+        self.ask_owner(move |b, _, st| st.store.forget(b, &name, project.as_deref(), bound))
             .await?
     }
 
@@ -748,6 +760,14 @@ impl Queue {
         });
     }
 
+    /// The settings changed: each queued job goes by its project's send mode as MODE (the project's id) says it now
+    /// ([`Queue::send_modes_in`]). Told: the settings' event waits for nothing.
+    pub fn send_modes_changed(&self, mode: impl Fn(&str) -> Option<SendMode> + Send + 'static) {
+        self.tell_owner(move |_, q, st| {
+            q.send_modes_in(st, &mode);
+        });
+    }
+
     /// How many jobs are offered to, or running on, runner NAME.
     pub async fn runner_jobs(&self, name: &str) -> villa::Result<u32> {
         let name = name.to_string();
@@ -800,6 +820,13 @@ impl Queue {
     pub async fn set_paused(&self, name: &str, on: bool) -> villa::Result<()> {
         let name = name.to_string();
         self.ask_owner(move |_, q, st| q.set_paused_in(st, &name, on))
+            .await
+    }
+
+    /// Runner NAME's battery pause set (ON) or not, as the registry's record says.
+    pub async fn set_battery_pause(&self, name: &str, on: bool) -> villa::Result<()> {
+        let name = name.to_string();
+        self.ask_owner(move |_, q, st| q.set_battery_pause_in(st, &name, on))
             .await
     }
 

@@ -21,7 +21,7 @@ pub struct MirrorKindParams {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MirrorKind {
-    /// `memory`, `research`, `memory-index`, or none: the file is no memory or research mirror, or is not a mirror at
+    /// `memory`, `research`, or none: the file is no memory or research mirror, or is not a mirror at
     /// all (the hook reads the other mirrors from `records/mirrors`).
     #[serde(default)]
     pub kind: Option<String>,

@@ -65,7 +65,16 @@ pub use testprogress::{RunningTest, TestProgress};
 /// stop names; a job that selects rows has no `cpu_s`.
 /// 23: the `job` frame's spec carries `derived.net_errors`, the lines of a fetch's tool that say the network failed it
 /// (the preset's `[fetch] net-errors`): the hub reads a red fetch whose last lines hold one as `infra: network`.
-pub const PROTO_VERSION: u32 = 23;
+/// 24: the `machine` frame's sizing carries `history` (the estimates' counts), `link` (the link's ping and lost timers,
+/// which the runner keeps from it) and `store` (the job store's bounds; the hub's own), and the `disk-policy` frame's
+/// policy carries `first_check_s`, `measure_budget_s` and `foreign_budget_s` (the free-space check's first time and its
+/// two budgets). The control-loops inventory's R4, R8/R9, R12 and R14. 23 was installed (c55) before them.
+/// 25: `outputs-free` names its folders and is sent when they can be used (after the walk), and a `refuse` may come after
+/// the attempt's `admit`, until its `started`: a job that must wait for a folder waits in the hub.
+/// 26: `units-plan` says `why` the job makes no pass record, and the output spec of `units-ask` names the folder of the
+/// program `lists` that the runner removes before the build. `starting` says, before the `hello-ok`, the step that the
+/// start of the runner's `serve` came to.
+pub const PROTO_VERSION: u32 = 26;
 
 #[cfg(test)]
 mod shape;
@@ -253,6 +262,9 @@ mod tests {
             Frame::Hello {
                 version: PROTO_VERSION,
                 hub_id: "hub-1".into(),
+            },
+            Frame::Starting {
+                step: "waits for the old serve (process 12, starting)".into(),
             },
             Frame::Named {
                 attempts: vec![r()],
@@ -523,6 +535,7 @@ mod tests {
                     executables: vec!["sh".into(), "-c".into(), "list".into()],
                     view_hook_env: Some("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER".into()),
                     view_skip_args: vec!["--list".into()],
+                    lists: Some("/outputs/target/drgnx-view".into()),
                 }),
             },
             Frame::Units {
@@ -559,6 +572,7 @@ mod tests {
             },
             Frame::UnitsPlan {
                 r: r(),
+                why: Some("the runner's facts are not known".into()),
                 argv: Some(vec!["cargo".into(), "test".into(), "-p".into(), "a".into()]),
                 skip: false,
                 then: None,
@@ -566,6 +580,7 @@ mod tests {
             },
             Frame::UnitsPlan {
                 r: r(),
+                why: None,
                 argv: None,
                 skip: true,
                 then: None,
@@ -573,6 +588,7 @@ mod tests {
             },
             Frame::UnitsPlan {
                 r: r(),
+                why: None,
                 argv: None,
                 skip: false,
                 then: Some(Then::Build),
@@ -580,6 +596,7 @@ mod tests {
             },
             Frame::UnitsPlan {
                 r: r(),
+                why: None,
                 argv: Some(vec!["cargo".into(), "nextest".into(), "run".into()]),
                 skip: false,
                 then: None,
@@ -852,7 +869,9 @@ mod tests {
                 }),
             },
             Frame::Ceiling { mib: 26_112 },
-            Frame::OutputsFree { folders: 2 },
+            Frame::OutputsFree {
+                folders: vec!["output:p/private/author/t/target/o1".into()],
+            },
             Frame::Ping { at: 7, ms: 7_001 },
             Frame::Pong {
                 at: 8,

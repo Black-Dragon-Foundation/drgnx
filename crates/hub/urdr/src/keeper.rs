@@ -1,6 +1,6 @@
 //! The owner's side of a file's upkeep: what the thread that writes a file keeps (the pressure gauge, the frames that wait
 //! for a checkpoint, the sync thread) and the events that move it. The store thread ([`crate::Store`]) and a caller that
-//! keeps its own connection ([`crate::open_owned`]) both hold one, so the checkpoint trigger, the pressure and the disk's
+//! writes on its own thread ([`crate::open_owned`]) both hold one, so the checkpoint trigger, the pressure and the disk's
 //! report have one code. The holder is the one writer of it.
 
 use crate::pressure::{Event, Gauge};

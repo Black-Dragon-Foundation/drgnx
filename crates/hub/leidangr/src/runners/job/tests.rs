@@ -165,6 +165,30 @@ fn a_need_the_store_does_not_hold_is_refused() {
     .unwrap();
 }
 
+// [D] pure (prevention D, the scale check): a read of the store's rows on a marked thread spends one unit of the control
+// plane's work meter per row it looks at, so a turn that reads every job counts the jobs
+#[test]
+fn a_read_of_the_stores_rows_spends_one_unit_per_row() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        for id in ["xa", "xb", "xc", "xd"] {
+            s.submit(job(id, &[]), &ctx(100)).unwrap();
+        }
+        let plane = saman::plane::enter("runners-queue");
+        assert_eq!(s.live_arcs().len(), 4);
+        let live = saman::plane::turn_spent();
+        assert_eq!(s.jobs().len(), 4);
+        let all = saman::plane::turn_spent();
+        assert!(s.any_busy());
+        let busy = saman::plane::turn_spent();
+        drop(plane);
+        assert_eq!((live, all), (4, 4), "one unit per row");
+        assert!(busy >= 1, "{busy}");
+    })
+    .unwrap();
+}
+
 // [D] pure (temp runtime.db; review finding 2): an ended need is kept in the store across a restart: a consumer
 // submitted after it reads its pass
 #[test]
@@ -367,6 +391,53 @@ fn the_frozen_inputs_of_an_ended_job_go_with_its_end() {
             assert!(s.input(&id).is_none(), "{id}: its inputs went with its end");
         }
         assert_eq!(rows(&s), 0, "the table holds nothing of ended jobs");
+    })
+    .unwrap();
+}
+
+// [D] tmpfs file (the installed hub's start, 2026-12-22: 24 MB of `job_listing` read, none of a live job): a start reads
+// the listing of each live job and of no ended one, whose row stays for `jobs green`
+#[test]
+fn a_start_reads_the_listings_of_live_jobs_only() {
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        let units = |name: &str| {
+            vec![forseti::passkey::UnitDef {
+                name: name.into(),
+                dir: name.into(),
+                deps: vec![],
+            }]
+        };
+        for id in ["xlive", "xended"] {
+            s.submit(job(id, &[]), &ctx(100)).unwrap();
+            running_on(&mut s, id, "r1", 101);
+            s.put_listing(id, &units(id)).unwrap();
+        }
+        s.apply("xended", Event::verdict(Verdict::Pass), &ctx(150))
+            .unwrap();
+        // a value that no read of the row's text takes: a start that reads it fails
+        s.write_rows(Box::new(|c| {
+            c.execute(
+                "update job_listing set body = x'ff' where job = 'xended'",
+                [],
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+        let kept = |s: &Store| -> i64 {
+            s.read_sync(|c| {
+                c.query_row("select count(*) from job_listing", [], |r| r.get(0))
+                    .unwrap()
+            })
+        };
+        assert_eq!(kept(&s), 2);
+        drop(s);
+        let r = Store::open(b, &t.path().join("jobs.db"))
+            .unwrap_or_else(|e| panic!("the start read an ended job's listing: {}", e.message()));
+        assert_eq!(r.listing("xlive"), Some(units("xlive")));
+        assert_eq!(r.listing("xended"), None);
+        assert_eq!(kept(&r), 2, "the ended job's row stays");
     })
     .unwrap();
 }
@@ -1186,6 +1257,7 @@ fn a_failed_fetch_job_keeps_its_typed_reason() {
             "xf",
             Event::Verdict {
                 verdict: Verdict::Red,
+                ran_on: None,
                 failure: Some(failure.clone()),
                 cache: None,
                 phases: vec![],
@@ -1425,6 +1497,7 @@ fn a_stop_takes_a_starting_job() {
 fn red() -> Event {
     Event::Verdict {
         verdict: Verdict::Red,
+        ran_on: None,
         failure: None,
         cache: None,
         phases: vec![],
@@ -1515,6 +1588,71 @@ fn a_protected_oom_needs_more_than_the_machine() {
             "{:?}",
             phase(&s, "xo")
         );
+    })
+    .unwrap();
+}
+
+/// The end of a job that ran at SITE and ended with VERDICT, as the store's transition writes it.
+fn ended_at(b: &saman::Blocking, site: Site, verdict: Verdict) -> End {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(b, t.path());
+    s.submit(job("x1", &[]), &ctx(100)).unwrap();
+    match site {
+        Site::Runner(r) => running_on(&mut s, "x1", &r, 101),
+        Site::Local => placed(&mut s, "x1", Site::Local, 101),
+    }
+    s.apply("x1", Event::verdict(verdict), &ctx(103)).unwrap();
+    match phase(&s, "x1") {
+        Phase::Ended(e) => e,
+        p => panic!("no end: {p:?}"),
+    }
+}
+
+// [D] (a run of 2026-12-23 that a cancel ended read as a failed step): a job that ran and ended cancelled with no stop in
+// the store reads as stopped, by whom the store knows; a red end stays a failed step
+#[test]
+fn an_end_that_a_cancel_made_reads_as_stopped() {
+    use super::reason::end_reason;
+    use runstav::methods::runners::EndReason;
+    saman::entry(|b| {
+        let stopped = |by: &str| EndReason::Stopped { by: by.into() };
+        assert_eq!(
+            end_reason(&ended_at(b, Site::Runner("r1".into()), Verdict::Cancelled)),
+            stopped("runner r1 (the hub has no record of a stop)")
+        );
+        assert_eq!(
+            end_reason(&ended_at(b, Site::Local, Verdict::Cancelled)),
+            stopped("the hub")
+        );
+        assert!(matches!(
+            end_reason(&ended_at(b, Site::Runner("r1".into()), Verdict::Red)),
+            EndReason::StepFailed { .. }
+        ));
+    })
+    .unwrap();
+}
+
+// [D] a stop of the user stays the user's, also when the runner's `cancelled` verdict makes the end
+#[test]
+fn a_stop_of_the_user_reads_as_the_users() {
+    use super::reason::end_reason;
+    use runstav::methods::runners::EndReason;
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = store(b, t.path());
+        s.submit(job("x1", &[]), &ctx(100)).unwrap();
+        running_on(&mut s, "x1", "r1", 101);
+        let stop = Stop {
+            by: "you".into(),
+            at: 102,
+        };
+        s.apply("x1", Event::Stop(stop), &ctx(102)).unwrap();
+        s.apply("x1", Event::verdict(Verdict::Cancelled), &ctx(103))
+            .unwrap();
+        let Phase::Ended(e) = phase(&s, "x1") else {
+            panic!("no end");
+        };
+        assert_eq!(end_reason(&e), EndReason::Stopped { by: "you".into() });
     })
     .unwrap();
 }

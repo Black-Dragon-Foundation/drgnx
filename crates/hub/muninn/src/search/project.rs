@@ -445,6 +445,11 @@ struct Inner {
     host_watched: std::sync::atomic::AtomicBool,
     /// What the user set (`search/pause`, `resume`, `stop`, `index now`), as the store's `index_state` keeps it.
     user: Mutex<UserSet>,
+    /// Runs the changes of [`Inner::user`] and of its row in the store, one at a time (`user.rs`, the one writer).
+    user_turns: saman::ordered::Ordered,
+    /// How many times `index now` was asked for since the project opened: a look that is older than the last ask does not
+    /// end it. Counted in a turn of `user_turns`.
+    now_asks: std::sync::atomic::AtomicU64,
     wake: Notify,
     /// A thread waits for a cache writer's release ([`Inner::watch_writer`]): one at a time.
     writer_watch: std::sync::atomic::AtomicBool,
@@ -457,8 +462,17 @@ struct Inner {
     state_bus: std::sync::OnceLock<(straumr::Volatile, Mutex<Option<RootState>>)>,
     /// Runs tier 1's passes, a worktree's seed or check and the drop of a tree, one at a time.
     tier1: saman::ordered::Ordered,
-    /// The project's own stop tree: tier 1's owner starts in it when the project opens, [`Project::close`] ends it.
+    /// The project's own stop tree: tier 1's owner and the user state's start in it when the project opens,
+    /// [`Project::close`] ends it.
     owners: saman::tree::Tree,
+    /// Runs the step that takes the watcher's events and writes them to the store, one at a time and each to its end
+    /// ([`Inner::take_events`]): no caller sees a store without events that another has taken.
+    taking: saman::ordered::Ordered,
+    /// The stop tree of [`Inner::taking`] alone: [`Project::close`] ends it before it collects the trees' jobs, because a
+    /// step starts them.
+    intake: saman::tree::Tree,
+    /// What the last step took and could not write; the next step writes it first. Only a step reads or writes it.
+    untaken: Mutex<events::Taken>,
     /// The watcher's events not taken yet; none while the project has no watcher. A thread owns the blocking read of
     /// the watcher's stream and pushes here (see [`Project::watch`]), so no one looks at a timer for them.
     events: Mutex<Option<Vec<WatchEvent>>>,
@@ -522,12 +536,58 @@ struct Inner {
     /// Test-hooks: the limits the stores judge their disk by ([`ProjectSpec::test_pressure`]).
     #[cfg(feature = "test-hooks")]
     test_pressure: Option<urdr::pressure::Limits>,
+    /// Test-hooks: holds tier 2 between the state a round says and its wait ([`Project::hold_rounds`]).
+    #[cfg(feature = "test-hooks")]
+    round_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: holds the next step that takes the watcher's events between the take and the write
+    /// ([`Project::hold_events`]).
+    #[cfg(feature = "test-hooks")]
+    events_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: the next step that takes the watcher's events ends with a store error after the take
+    /// ([`Project::fail_events_once`]).
+    #[cfg(feature = "test-hooks")]
+    events_fail: std::sync::atomic::AtomicBool,
+}
+
+/// Test-hooks: a hold at one place of the project's work: where a round of tier 2 has said its state and does not wait yet
+/// ([`Project::hold_rounds`]), or where the watcher's events are taken and not written yet ([`Project::hold_events`]). A
+/// test that acts there forces the order that a loaded machine gives by itself.
+#[cfg(feature = "test-hooks")]
+pub struct RoundHold {
+    /// How many rounds came to the hold.
+    reached: watch::Sender<usize>,
+    go: tokio::sync::Semaphore,
+}
+
+#[cfg(feature = "test-hooks")]
+impl RoundHold {
+    /// Until the N-th round is at the hold (or was).
+    pub async fn reached(&self, n: usize) {
+        let mut rx = self.reached.subscribe();
+        // the sender is this hold's own: it lives as long as the wait
+        assert!(rx.wait_for(|r| *r >= n).await.is_ok(), "the hold is gone");
+    }
+
+    /// Lets one round go on.
+    pub fn let_go(&self) {
+        self.go.add_permits(1);
+    }
+
+    /// A round comes to the hold and waits for [`RoundHold::let_go`].
+    async fn pass(&self) {
+        self.reached.send_modify(|r| *r += 1);
+        if let Ok(permit) = self.go.acquire().await {
+            permit.forget();
+        }
+    }
 }
 
 impl Drop for Inner {
-    /// Only asks: tier 1's owner ends by itself, and nothing waits for it here ([`Project::close`] waits).
+    /// Only asks: the owners end by themselves, and nothing waits for them here ([`Project::close`] waits).
     fn drop(&mut self) {
         self.tier1.stop();
+        self.user_turns.stop();
+        self.taking.stop();
     }
 }
 
@@ -645,6 +705,9 @@ impl Project {
         let owners = saman::tree::Tree::strict("search-project", saman::tree::Mode::InOrder);
         let tier1 = saman::ordered::Ordered::new("search-tier1");
         tier1.start(&owners);
+        let user_turns = saman::ordered::Ordered::in_tree(&owners, "search-user");
+        let intake = saman::tree::Tree::strict("search-intake", saman::tree::Mode::InOrder);
+        let taking = saman::ordered::Ordered::in_tree(&intake, "search-events");
         let p = Project {
             inner: Arc::new(Inner {
                 root,
@@ -675,6 +738,8 @@ impl Project {
                 probes: Mutex::new(probes::Probes::new()),
                 host_watched: false.into(),
                 user: Mutex::new(user),
+                user_turns,
+                now_asks: 0.into(),
                 wake: Notify::new(),
                 writer_watch: false.into(),
                 pass: Mutex::new(Tier2::Waiting(Wait::User)),
@@ -682,6 +747,9 @@ impl Project {
                 state_bus: std::sync::OnceLock::new(),
                 tier1,
                 owners,
+                taking,
+                intake,
+                untaken: Mutex::default(),
                 events: Mutex::new(None),
                 arrived: watch::channel(0).0,
                 watcher: Mutex::new(None),
@@ -713,12 +781,18 @@ impl Project {
                 permits: spec.test_permits,
                 #[cfg(feature = "test-hooks")]
                 test_pressure: spec.test_pressure,
+                #[cfg(feature = "test-hooks")]
+                round_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                events_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                events_fail: false.into(),
             }),
             tier2: Mutex::new(None),
         };
         p.inner.restate();
-        // what changed while the hub was down is dirty now; a listing that fails leaves it to the first pass, which
-        // says why
+        // what changed while the hub was down is dirty now; with a listing that fails nobody knows what did, so a pass over
+        // everything is due (nothing else would find it: the commit did not move, and no event tells of it)
         let inner = p.inner.clone();
         let caught_up: Result<(), ProjectError> = async {
             match clock::blocking(move |b| inner.list(b))
@@ -728,16 +802,20 @@ impl Project {
                 Ok(listed) => {
                     hrafn::state::catch_up(&p.inner.store, &listed, now_ms()).await?;
                 }
-                Err(e) => tracing::warn!(
-                    "search: the catch-up of {} could not list the files: {e}",
-                    p.inner.root.display()
-                ),
+                Err(e) => {
+                    tracing::warn!(
+                        "search: the catch-up of {} could not list the files: {e}",
+                        p.inner.root.display()
+                    );
+                    hrafn::state::mark_due(&p.inner.store, Cause::Startup, now_ms()).await?;
+                }
             }
             Ok(())
         }
         .await;
         if let Err(e) = caught_up {
             // the project is not returned: its owner ends here, and the store is closed by the caller's drop
+            p.inner.intake.stop(&saman::Cancel::new()).await;
             p.inner.owners.stop(&saman::Cancel::new()).await;
             return Err(e);
         }
@@ -821,8 +899,9 @@ impl Project {
         let held = self.inner.user() == UserState::Stopped;
         let r = self.inner.refresh_locked(cause, listed).await?;
         // a stop holds until the next change
-        if user::a_pass_ends_the_stop(held, r.files_changed, self.inner.user()) {
-            self.resume().await?;
+        if self.inner.end_stop(held, r.files_changed).await? {
+            self.start_tier2();
+            self.inner.wake.notify_one();
         }
         Ok(r)
     }
@@ -964,9 +1043,10 @@ impl Project {
     }
 
     /// `search/index` with `now`: tier 2 runs on battery and on a busy machine too (not below the disk floor), until
-    /// nothing is missing. Kept in the store with the user's state: a restart, a stop or a resume keeps it.
+    /// a look finds the index complete: each source answered, tier 1 has no work, and nothing is missing. Kept in the store
+    /// with the user's state: a restart, a stop or a resume keeps it.
     pub async fn index_now(&self) -> Result<(), ProjectError> {
-        self.inner.set_now(true).await?;
+        self.inner.ask_now().await?;
         self.inner.wake.notify_one();
         Ok(())
     }
@@ -1091,6 +1171,16 @@ impl Project {
         Ok(())
     }
 
+    /// `search/index` goes on from a stop. A pause holds until [`resume`](Self::resume), also one that comes while this
+    /// call is on its way: the look and the change are one step.
+    pub async fn go_on(&self) -> Result<(), ProjectError> {
+        if self.inner.lift_stop().await? {
+            self.start_tier2();
+            self.inner.wake.notify_one();
+        }
+        Ok(())
+    }
+
     /// `search/stop`: the running build is cancelled now; what it finished stays. The watcher stays on: the next change
     /// or `search/index` goes on from there.
     pub async fn stop(&self) -> Result<(), ProjectError> {
@@ -1116,6 +1206,12 @@ impl Project {
             .store(true, std::sync::atomic::Ordering::Release);
         // the edit history's taps end with their channels
         saman::lock(&self.inner.taps).clear();
+        // the step that runs ends first (what it writes needs the store, and it may start a tree's job, collected below);
+        // events that come after it are found by the next open's catch-up
+        let ends = self.inner.intake.stop(&saman::Cancel::new()).await;
+        if let Some((name, end)) = ends.iter().find(|(_, e)| !e.is_clean()) {
+            tracing::warn!("search: {name} did not end cleanly: {end}");
+        }
         let running = saman::lock(&self.tier2).take();
         let jobs: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.jobs));
         let owned: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.owned));
@@ -1149,7 +1245,8 @@ impl Project {
             .await,
             "project",
         );
-        // tier 1's owner: the job it runs finishes (it needs the store, still open), the ones queued end
+        // tier 1's owner and the user state's: the job each runs finishes (it needs the store, still open), the ones queued
+        // end
         let ends = self.inner.owners.stop(&saman::Cancel::new()).await;
         if let Some((name, end)) = ends.iter().find(|(_, e)| !e.is_clean()) {
             tracing::warn!("search: {name} did not end cleanly: {end}");
@@ -1170,6 +1267,38 @@ impl Project {
     /// The root's state as the user sees it: the user's pause or stop first, then what tier 2's one state says.
     pub fn state(&self) -> RootState {
         self.inner.root_state()
+    }
+
+    /// Test-hooks: from now on each round of tier 2 that has nothing to send stops after it said its state and before it
+    /// waits, until the test lets it go ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_rounds(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.round_hold) = Some(hold.clone());
+        hold
+    }
+
+    /// Test-hooks: the next step that takes the watcher's events, and no later one, stops after the take and before the
+    /// write until the test lets it go ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_events(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.events_hold) = Some(hold.clone());
+        hold
+    }
+
+    /// Test-hooks: the next step that takes the watcher's events ends with a store error after the take.
+    #[cfg(feature = "test-hooks")]
+    pub fn fail_events_once(&self) {
+        self.inner
+            .events_fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Starts tier 2 (once; again when it ended), unless the user stopped it.

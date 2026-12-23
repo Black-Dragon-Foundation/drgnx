@@ -19,12 +19,14 @@ pub mod plan;
 pub mod stage;
 pub mod swap;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use runstav::paths::Env;
 use serde_json::Value;
 
+use crate::lock::HoldError;
 use forseti::phase_row::name;
 use plan::{Act, Row, StorePlan};
 use swap::Layout;
@@ -239,12 +241,10 @@ pub trait Host {
     ) -> villa::Result<Vec<plan::Applied>>;
     /// The running hub; none when no hub runs.
     fn hub(&self, b: &saman::Blocking) -> Option<HubNow>;
-    /// Whether the hub's lock stands free (no hub process holds it).
-    fn lock_free(&self, b: &saman::Blocking) -> bool;
-    /// Take the hub's lock, once [`Host::lock_free`] saw it free, and keep it until the next [`Host::start`]: the update is
-    /// the store files' one writer meanwhile, so no `ensure` starts a hub between the backup, the apply, the swap and a
-    /// restore. [`Host::apply`] passes the held lock to the build's `store apply`.
-    fn hold_lock(&self, b: &saman::Blocking) -> villa::Result<()>;
+    /// Take the hub's lock, once, with no wait, and keep it until the next [`Host::start`]: the update is the store files'
+    /// one writer meanwhile, so no `ensure` starts a hub between the backup, the apply, the swap and a restore.
+    /// [`Host::apply`] passes the held lock to the build's `store apply`.
+    fn hold_lock(&self, b: &saman::Blocking) -> Result<(), HoldError>;
     /// Wait until the hub is idle: no session in a turn, no job that has not ended (`status.busy`). The wait is on the hub's
     /// events ([`busy`]), and WAIT is its one deadline. `Err` holds what the hub was still busy with when WAIT was used up.
     /// TOLD hears the busy set once, when it is first not empty. No hub is idle.
@@ -347,31 +347,61 @@ fn back_up(
 
 /// The allow-lists the current files of kind FILE at PATH hold, to carry over a restore: the file's own table, and for
 /// `runtime.db` those of the `jobs.db` beside it too (the lists live there since runtime.db's step 12; a list in both is
-/// jobs.db's). A file of another kind holds none.
-fn allow_to_carry(
-    b: &saman::Blocking,
-    file: &str,
-    path: &Path,
-) -> Option<villa::Result<Vec<leidangr::runners::job::tables::AllowRow>>> {
+/// jobs.db's). A list that cannot be read is carried empty and is among the bad rows: nothing on it counts, so the
+/// restored file does not get an older list of its key for it. A file of another kind holds none.
+fn allow_to_carry(b: &saman::Blocking, file: &str, path: &Path) -> Option<villa::Result<Carried>> {
     use leidangr::runners::job::Store;
     let runtime = file == vitni::runtime_db::SCHEMA.file;
     if !runtime && file != leidangr::jobs_db::SCHEMA.file {
         return None;
     }
-    let read = || -> villa::Result<Vec<_>> {
-        let mut rows = Store::allow_rows_at(b, path)?;
+    let read = || -> villa::Result<Carried> {
+        let mut files = vec![path.to_path_buf()];
         if runtime {
-            let jobs = path.with_file_name(leidangr::jobs_db::SCHEMA.file);
-            for (project, class, values) in Store::allow_rows_at(b, &jobs)? {
-                match rows.iter_mut().find(|r| r.0 == project && r.1 == class) {
-                    Some(r) => r.2 = values,
-                    None => rows.push((project, class, values)),
+            files.push(path.with_file_name(leidangr::jobs_db::SCHEMA.file));
+        }
+        let mut all = Carried::default();
+        for file in files {
+            let (rows, lost) = Store::allow_rows_at(b, &file)?;
+            for (project, class, values) in rows {
+                all.lost.retain(|b| b.keys != [&*project, &*class]);
+                all.rows.insert((project, class), values);
+            }
+            for bad in lost {
+                if let [project, class] = bad.keys.as_slice() {
+                    all.rows.insert((project.clone(), class.clone()), vec![]);
                 }
+                all.lost.push(bad);
             }
         }
-        Ok(rows)
+        Ok(all)
     };
     Some(read())
+}
+
+/// The allow-lists of the current files, for the file that comes back.
+#[derive(Default)]
+struct Carried {
+    /// By project and class; an empty one takes the list out of the file.
+    rows: BTreeMap<(String, String), Vec<String>>,
+    lost: Vec<leidangr::runners::job::rows::BadRow>,
+}
+
+/// What [`restore_all`] has to say.
+#[derive(Default)]
+struct PutBack {
+    lines: Vec<String>,
+    /// The allow-lists that could not be read: only the user can set one again, so `--back` says them as its last lines too.
+    lost: Vec<String>,
+}
+
+impl PutBack {
+    fn say(&self, host: &dyn Host) {
+        self.lines
+            .iter()
+            .chain(&self.lost)
+            .for_each(|l| host.say(l));
+    }
 }
 
 /// Every backed up file of PLAN put back from `backup/pre-COMMIT/`; the WARNING lines name what that loses. The user's
@@ -383,8 +413,8 @@ fn restore_all(
     plan: &StorePlan,
     layout: &Layout,
     commit: &str,
-) -> villa::Result<Vec<String>> {
-    let mut lines = Vec::new();
+) -> villa::Result<PutBack> {
+    let mut said = PutBack::default();
     for r in plan.backups() {
         let snap = urdr::schema::snapshot_path(&r.path, &layout.backup_root(), commit);
         if !eitri::fs::present(b, &snap) {
@@ -393,7 +423,7 @@ fn restore_all(
         let kept = allow_to_carry(b, &r.file, &r.path);
         urdr::schema::restore(b, &snap, &r.path)
             .map_err(|e| villa::Error::io(format!("{}: {e}", r.path.display())))?;
-        lines.push(format!(
+        said.lines.push(format!(
             "WARNING: {} is put back from {}: every write made to it since the update is lost",
             r.file,
             snap.display()
@@ -402,24 +432,40 @@ fn restore_all(
             && leidangr::runners::job::Store::holds_allow_at(b, &r.path)
             && let Some(schema) = urdr::schema::all().find(|s| s.file == r.file)
         {
-            carry_allow(b, &r.path, schema, kept, &mut lines);
+            carry_allow(b, &r.path, &snap, schema, kept, &mut said);
         }
     }
-    Ok(lines)
+    Ok(said)
 }
 
 /// The allow-lists KEPT (read from the current `runtime.db` before it was put back) written into the restored file at
 /// PATH, whatever number it has. A list in both wins from KEPT; a list only in the backup stays. Each list that is not
-/// written is named in a WARNING line. SCHEMA is the file's kind.
+/// written is named in a WARNING line, and so is each one that could not be read, by its table and key, with SNAP, the
+/// backup that may hold an older list for it. SCHEMA is the file's kind.
 fn carry_allow(
     b: &saman::Blocking,
     path: &Path,
+    snap: &Path,
     schema: &'static urdr::Schema,
-    kept: villa::Result<Vec<leidangr::runners::job::tables::AllowRow>>,
-    lines: &mut Vec<String>,
+    kept: villa::Result<Carried>,
+    said: &mut PutBack,
 ) {
-    let rows = match kept {
-        Ok(rows) => rows,
+    let lines = &mut said.lines;
+    let rows: Vec<leidangr::runners::job::tables::AllowRow> = match kept {
+        Ok(Carried { rows, lost }) => {
+            said.lost.extend(lost.iter().map(|bad| {
+                format!(
+                    "WARNING: {} could not be read before {} was put back ({}): nothing on that allow-list is allowed until you set it again (`ratatoskr jobs allow`); the backup {} still holds the older list, if there was one",
+                    bad.name(),
+                    schema.file,
+                    bad.why,
+                    snap.display()
+                )
+            }));
+            rows.into_iter()
+                .map(|((project, class), values)| (project, class, values))
+                .collect()
+        }
         Err(e) => {
             lines.push(format!(
                 "WARNING: the allow-lists could not be read before runtime.db was put back ({e}): the lists written since the update are lost"
@@ -437,9 +483,14 @@ fn carry_allow(
                     "WARNING: the {class} allow-list of project {project} was not written into the restored runtime.db: {e}"
                 ));
             }
+            let kept = rows
+                .iter()
+                .filter(|(p, c, v)| {
+                    !v.is_empty() && !failed.iter().any(|(fp, fc, _)| fp == p && fc == c)
+                })
+                .count();
             lines.push(format!(
-                "  allow-lists kept: {} written into the restored runtime.db",
-                rows.len() - failed.len()
+                "  allow-lists kept: {kept} written into the restored runtime.db"
             ));
         }
         Err(e) => {
@@ -484,7 +535,7 @@ fn run_with(
     args: &Args,
     ph: &phases::Phases,
 ) -> UpdateEnd {
-    if let Err(e) = eitri::fs::create_dir_all(b, &layout.root) {
+    if let Err(e) = layout.make_private(b, &|line| host.say(line)) {
         return refused(Step::Lock, 1, format!("{}: {e}", layout.root.display()));
     }
     // step 1: one update at a time; the kernel drops the lock with the process
@@ -743,8 +794,8 @@ fn forward(
         commit: &commit,
         was_running,
     };
-    if !wait_lock_free(b, host) {
-        return after.unwind(b, Step::Stop, 1, "the hub's lock is still held");
+    if let Err(e) = take_lock(b, host) {
+        return after.unwind(b, Step::Stop, 1, &e.to_string());
     }
     // step 9: back up, then let the new build open every file (a migration, or the rebuild the user accepted)
     match ph.time(name::STORE_KEEP, || {
@@ -916,23 +967,19 @@ fn wait_idle(b: &saman::Blocking, host: &dyn Host, wait: Duration) -> Option<Upd
     }
 }
 
-/// Wait until the hub's lock is free, then take it ([`Host::hold_lock`]; it stays held until the next `start`): `stop`
-/// returns when the hub serves no more, but the hub holds the lock while its store threads write what is queued, and a
-/// backup of a file that is still written is no backup. False when the lock does not come free, or cannot be taken.
-fn wait_lock_free(b: &saman::Blocking, host: &dyn Host) -> bool {
+/// Take the hub's lock when it comes free ([`Host::hold_lock`]; it stays held until the next `start`): `stop` returns
+/// when the hub serves no more, but the hub holds the lock while its store threads write what is queued, and a backup of
+/// a file that is still written is no backup. Only a held lock is waited for: a lock that cannot be taken for another
+/// reason ends the wait at once, with that reason.
+fn take_lock(b: &saman::Blocking, host: &dyn Host) -> Result<(), HoldError> {
     let mut waited = Duration::ZERO;
-    while !host.lock_free(b) {
-        if waited >= LOCK_WAIT {
-            return false;
-        }
-        host.pause(LOCK_LOOK);
-        waited += LOCK_LOOK;
-    }
-    match host.hold_lock(b) {
-        Ok(()) => true,
-        Err(e) => {
-            host.say(&format!("update: {e}"));
-            false
+    loop {
+        match host.hold_lock(b) {
+            Err(HoldError::Held) if waited < LOCK_WAIT => {
+                host.pause(LOCK_LOOK);
+                waited += LOCK_LOOK;
+            }
+            end => return end,
         }
     }
 }
@@ -951,7 +998,7 @@ impl After<'_> {
     /// again.
     fn unwind(&self, b: &saman::Blocking, at: Step, code: i32, why: &str) -> UpdateEnd {
         match restore_all(b, self.plan, self.layout, self.commit) {
-            Ok(lines) => lines.iter().for_each(|l| self.host.say(l)),
+            Ok(said) => said.say(self.host),
             Err(e) => self
                 .host
                 .say(&format!("WARNING: the files could not be put back: {e}")),
@@ -977,12 +1024,8 @@ impl After<'_> {
         {
             host.say(&format!("WARNING: the new hub did not stop: {e}"));
         }
-        if !wait_lock_free(b, host) {
-            return refused(
-                Step::RollBack,
-                1,
-                format!("{why}; and the new hub's lock is still held"),
-            );
+        if let Err(e) = take_lock(b, host) {
+            return refused(Step::RollBack, 1, format!("{why}; and {e}"));
         }
         if old_id.is_none() {
             return refused(
@@ -999,7 +1042,7 @@ impl After<'_> {
             );
         }
         match restore_all(b, self.plan, self.layout, self.commit) {
-            Ok(lines) => lines.iter().for_each(|l| host.say(l)),
+            Ok(said) => said.say(host),
             Err(e) => host.say(&format!("WARNING: the files could not be put back: {e}")),
         }
         if let Err(e) = host.start(b, self.layout) {
@@ -1217,18 +1260,25 @@ fn back(
     if was_running && let Err(e) = ph.time(name::HUB_STOP, || host.stop(b)) {
         return refused(Step::Stop, 1, format!("the hub did not stop: {e}"));
     }
-    if !wait_lock_free(b, host) {
-        return refused(Step::Stop, 1, "the hub's lock is still held");
+    if let Err(e) = take_lock(b, host) {
+        // the hub was stopped and is not started here: who holds the lock may still write the store files
+        let next = if was_running {
+            "; the hub is stopped and nothing has changed: `ratatoskr ensure` starts it again when the lock can be taken"
+        } else {
+            "; nothing has changed"
+        };
+        return refused(Step::Stop, 1, format!("{e}{next}"));
     }
-    match restore_all(b, &plan, layout, &cur_m.commit) {
-        Ok(lines) => lines.iter().for_each(|l| host.say(l)),
+    let said = match restore_all(b, &plan, layout, &cur_m.commit) {
+        Ok(said) => said,
         Err(e) => {
             if was_running {
                 annall::done(host.start(b, layout), "start again");
             }
             return refused(Step::Backup, 5, e.to_string());
         }
-    }
+    };
+    said.say(host);
     if let Err(e) = swap::swap_back(b, layout) {
         return refused(Step::Swap, 1, e.to_string());
     }
@@ -1248,7 +1298,9 @@ fn back(
         }
         Err(e) => return refused(Step::Check, 1, format!("the check failed: {e}")),
     }
-    finish(b, host, env, layout, args, ph, 0)
+    let end = finish(b, host, env, layout, args, ph, 0);
+    said.lost.iter().for_each(|l| host.say(l));
+    end
 }
 
 #[cfg(test)]

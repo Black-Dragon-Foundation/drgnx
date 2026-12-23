@@ -101,7 +101,14 @@ fn the_compilers_a_cold_run_ran_at_once_floor_the_keys_parallelism() {
                 ..Default::default()
             },
         );
-        of(&[r], RunMode::Cold, &ShedHistory::default(), 0).par_peak
+        of(
+            &[r],
+            RunMode::Cold,
+            &ShedHistory::default(),
+            0,
+            &Default::default(),
+        )
+        .par_peak
     };
     // 3000 s of CPU over 600 s of wall time is 5 cores' worth
     assert_eq!(parallel(0), Some(5));
@@ -228,6 +235,31 @@ fn a_grant_takes_the_whole_core_range() {
     assert_eq!((grant.cores, jobs), (4, 4));
 }
 
+/// [D] a count that a job names in a variable (a preset's `jobs-env`) or in a step of a build is the grant's cores as it is
+/// in the command: with 1 there, a `go build` of a 24-core grant ran at one core. A job that names no count keeps 1.
+#[test]
+fn a_count_outside_the_command_is_the_grants_cores() {
+    let jobs = |spec: &forseti::JobSpec| forseti::grant::grant_for(spec, 2048, 4096, 24).1;
+    let mut spec = forseti_spec();
+    spec.command = vec!["go".into(), "build".into()];
+    assert_eq!(jobs(&spec), 1);
+    spec.derived.env = vec![("GOMAXPROCS".into(), "{jobs}".into())];
+    assert_eq!(jobs(&spec), 4, "in a variable");
+    spec.derived.env.clear();
+    spec.derived.build = Some(forseti::ArtifactBuild {
+        kind: "command".into(),
+        key: forseti::ArtifactKey("0a1b".into()),
+        name: "lib".into(),
+        steps: vec![
+            vec!["./configure".into()],
+            vec!["make".into(), "-j{jobs}".into()],
+        ],
+        keep: None,
+        image: None,
+    });
+    assert_eq!(jobs(&spec), 4, "in a later step");
+}
+
 /// [D] (M4 and L7 of the 2026-12-21 audit) a stage with no `cores` (the range up to 1024) gets the machine's cores as its
 /// grant and its `{jobs}`, never 1024 processes.
 #[test]
@@ -251,12 +283,24 @@ fn a_pass_bound_by_its_cores_gives_no_par_peak() {
         r
     };
     let rows = vec![capped(1), capped(2)];
-    let est = forseti::estimate::of(&rows, RunMode::Warm, &ShedHistory::default(), 0);
+    let est = forseti::estimate::of(
+        &rows,
+        RunMode::Warm,
+        &ShedHistory::default(),
+        0,
+        &Default::default(),
+    );
     assert_eq!(est.par_peak, None, "only capped passes");
     // an uncapped pass (cpu 3000 s over 600 s on 24 cores: 5) is the key's figure
     let mut rows = rows;
     rows.push(warm(3, 1000));
-    let est = forseti::estimate::of(&rows, RunMode::Warm, &ShedHistory::default(), 0);
+    let est = forseti::estimate::of(
+        &rows,
+        RunMode::Warm,
+        &ShedHistory::default(),
+        0,
+        &Default::default(),
+    );
     assert_eq!(est.par_peak, Some(5));
 }
 
@@ -272,7 +316,14 @@ fn a_pass_bound_by_its_tokens_gives_no_par_peak() {
         r
     };
     let est = |rows: &[HistRow]| {
-        forseti::estimate::of(rows, RunMode::Warm, &ShedHistory::default(), 0).par_peak
+        forseti::estimate::of(
+            rows,
+            RunMode::Warm,
+            &ShedHistory::default(),
+            0,
+            &Default::default(),
+        )
+        .par_peak
     };
     assert_eq!(est(&[ran(1, 8), ran(2, 6)]), None, "bound by the tokens");
     assert_eq!(est(&[ran(1, 8), ran(2, 16)]), Some(8));
@@ -314,17 +365,17 @@ proptest! {
             rows.iter().zip(&kept).filter(|(_, k)| **k).map(|(r, _)| r.clone()).collect();
         let shed = ShedHistory::default();
         for m in [RunMode::Warm, RunMode::Cold] {
-            prop_assert_eq!(of(&rows, m, &shed, 2), of(&kept_rows, m, &shed, 2), "{:?}", m);
+            prop_assert_eq!(of(&rows, m, &shed, 2, &Default::default()), of(&kept_rows, m, &shed, 2, &Default::default()), "{:?}", m);
         }
         prop_assert_eq!(mode(&rows, &s), mode(&kept_rows, &s), "a prune never changes the warm mode");
         let any = |_: &HistRow| true;
         prop_assert_eq!(
-            forseti::history::cpu_limit_s(&rows, &any),
-            forseti::history::cpu_limit_s(&kept_rows, &any)
+            forseti::history::cpu_limit_s(&rows, &any, &Default::default()),
+            forseti::history::cpu_limit_s(&kept_rows, &any, &Default::default())
         );
         prop_assert_eq!(
-            forseti::history::expected(&rows, &[], 1.0, None),
-            forseti::history::expected(&kept_rows, &[], 1.0, None)
+            forseti::history::expected(&rows, &[], 1.0, None, &Default::default()),
+            forseti::history::expected(&kept_rows, &[], 1.0, None, &Default::default())
         );
     }
 

@@ -52,6 +52,58 @@ fn drgnx_build_is_one_cargo_step_over_every_target() {
     assert_eq!(p.entry("nextest").unwrap().outputs_share, "compiled");
 }
 
+/// [D] pure: a stage's listing that is a pipe (`cargo metadata` into `jq`) ends with the code of the program that failed: a
+/// cargo that fails is a listing that failed, never a listing of no unit.
+#[test]
+fn a_listing_with_a_pipe_fails_when_its_first_program_does() {
+    let p = pack();
+    let mut piped = vec![];
+    for s in &p.stages {
+        let canon = p.resolve(&s.name).unwrap();
+        let Some(forseti::Canon::List(words)) = canon.get("units").and_then(|u| u.get("command"))
+        else {
+            continue;
+        };
+        let script = words
+            .iter()
+            .filter_map(|w| match w {
+                forseti::Canon::Str(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .find(|w| w.contains(" | jq "));
+        if let Some(script) = script {
+            assert!(
+                script.starts_with("set -o pipefail; "),
+                "{}: {script}",
+                s.name
+            );
+            piped.push(s.name.as_str());
+        }
+    }
+    assert_eq!(piped, ["clippy", "build", "nextest"]);
+}
+
+/// [D] pure: a stage that claims `keep-going` (a red run records the units that passed) has a program that runs every test
+/// after a failure: `nextest.sh` gives nextest `--no-fail-fast`. Only the `nextest` stage may claim it.
+#[test]
+fn the_stage_that_keeps_going_does_so() {
+    let p = pack();
+    let claims: Vec<_> = p
+        .stages
+        .iter()
+        .filter(|s| {
+            p.resolve(&s.name).unwrap().get("keep-going") == Some(&forseti::Canon::Bool(true))
+        })
+        .map(|s| s.name.as_str())
+        .collect();
+    assert!(claims.iter().all(|c| *c == "nextest"), "{claims:?}");
+    let run = format!("{:?}", p.resolve("nextest").unwrap().get("run"));
+    assert!(run.contains("test/jobs/nextest.sh"), "{run}");
+    let script = include_str!("../../test/jobs/nextest.sh");
+    assert_eq!(script.matches("cargo nextest run").count(), 1);
+    assert!(script.contains(" --no-fail-fast "));
+}
+
 /// [D] pure (unit keys, batch 7): the build step and the run step of an output-keyed `nextest` stage are two scripts. The
 /// build step only builds the test programs (no test runs, no trace tables); the run step runs nextest from the binary
 /// list and the metadata that the preset's `executables` command writes, and builds nothing; the files it reads are the
@@ -67,6 +119,12 @@ fn the_nextest_stage_has_a_build_step() {
     );
     assert!(run.contains("--binaries-metadata"), "{run}");
     assert!(run.contains("--cargo-metadata"), "{run}");
+    // nextest refuses `--workspace` with a binary list
+    assert!(
+        !run.lines()
+            .any(|l| !l.starts_with('#') && l.contains("--workspace")),
+        "{run}"
+    );
     assert!(
         !run.contains("--no-run") && !run.contains("cargo test"),
         "the run step builds nothing: {run}"
@@ -700,6 +758,7 @@ fn gitlinks_equal_the_packs_grammar_pins() {
         include_str!("../../packs/c/pack.toml"),
         include_str!("../../packs/cpp/pack.toml"),
         include_str!("../../packs/csharp/pack.toml"),
+        include_str!("../../packs/elisp/pack.toml"),
         include_str!("../../packs/go/pack.toml"),
         include_str!("../../packs/java/pack.toml"),
         include_str!("../../packs/javascript/pack.toml"),
@@ -1040,10 +1099,10 @@ fn drgnx_build_and_clippy_write_the_list_of_units_they_used() {
             assert!(run.contains(want), "{name}: no {want} in {run}");
         }
     }
-    // the script is the preset's: the pack's own text names none of it
+    // the script is the preset's: the pack's own text names none of it (its `pipefail` is the listings')
     let raw = include_str!("../../.drgnx/jobs.toml");
     assert!(
-        !raw.contains("json-render-diagnostics") && !raw.contains("pipefail"),
+        !raw.contains("json-render-diagnostics") && !raw.contains("used-units"),
         "the pack carries the report script"
     );
     assert!(
@@ -1064,6 +1123,7 @@ fn drgnx_fetches_of_pinned_data_leave_the_image_out_of_their_key() {
         "agents-dsh-src",
         "test-models",
         "deny-data",
+        "prev-src",
     ] {
         let r = p.resolve(name).unwrap();
         assert_eq!(
@@ -1071,6 +1131,86 @@ fn drgnx_fetches_of_pinned_data_leave_the_image_out_of_their_key() {
             "Some(Bool(false))",
             "{name}"
         );
+    }
+}
+
+/// [D] pure (the manager, 2026-12-22: a red fetch is final for its key, so a network fault must say so): every fetch of the
+/// pack names the lines its tools write when the network failed it, its own (`net-errors`) or its preset's. A fetch job
+/// reaches its hosts through the runner's proxy, which answers 502 when a listed host does not resolve or connect, and
+/// 403 when a host is not listed: each list knows its tool's words for the first and none for the second.
+#[test]
+fn every_fetch_of_the_pack_names_its_network_lines() {
+    let p = pack();
+    let lines = |name: &str| {
+        let own = strs(&p.resolve(name).unwrap(), "net-errors");
+        if !own.is_empty() {
+            return own;
+        }
+        p.entry(name)
+            .and_then(|e| e.preset.clone())
+            .and_then(|x| vordr::preset::builtin(&x))
+            .and_then(|x| x.fetch)
+            .map_or_else(Vec::new, |f| f.net_errors)
+    };
+    let fetches: Vec<&str> = p
+        .artifacts
+        .iter()
+        .filter(|a| a.kind.as_deref() == Some("fetch"))
+        .map(|a| a.name.as_str())
+        .collect();
+    for (name, says) in [
+        (
+            "grammar-sources",
+            "fatal: unable to access 'https://github.com/x/': CONNECT tunnel failed, response 502",
+        ),
+        (
+            "deny-data",
+            "fatal: unable to access 'https://github.com/x/': CONNECT tunnel failed, response 502",
+        ),
+        (
+            "prev-src",
+            "fatal: unable to access 'https://github.com/x/': CONNECT tunnel failed, response 502",
+        ),
+        (
+            "ghostty-vt-tarballs",
+            "curl: (56) CONNECT tunnel failed, response 502",
+        ),
+        (
+            "agents-codex-acp",
+            "curl: (56) CONNECT tunnel failed, response 502",
+        ),
+        ("agents-codex-acp", "npm error code ETIMEDOUT"),
+        (
+            "agents-dsh-src",
+            "curl: (56) CONNECT tunnel failed, response 502",
+        ),
+        (
+            "fleet-base",
+            "pinging container registry registry.fedoraproject.org: Get \"https://registry.fedoraproject.org/v2/\": Bad Gateway",
+        ),
+        ("workflows-tools", "dns error: failed to lookup address"),
+    ] {
+        assert!(fetches.contains(&name), "{name} is a fetch: {fetches:?}");
+        assert!(
+            lines(name).iter().any(|l| says.contains(l.as_str())),
+            "{name} does not know {says:?}: {:?}",
+            lines(name)
+        );
+    }
+    for name in fetches {
+        let l = lines(name);
+        assert!(!l.is_empty(), "{name}: no net-errors");
+        for red in [
+            "curl: (56) CONNECT tunnel failed, response 403",
+            "Forbidden",
+            "curl: (22) The requested URL returned error: 404",
+            "fetch.sh: x is not the pinned file",
+        ] {
+            assert!(
+                !l.iter().any(|w| red.contains(w.as_str())),
+                "{name}: {red:?} is no fault of the network: {l:?}"
+            );
+        }
     }
 }
 
@@ -1527,7 +1667,7 @@ fn only_the_hub_grammars_artifact_and_the_fsmatrix_stage_ask_for_the_sandbox() {
             "hub-grammars" => &["sandbox"],
             "fsmatrix" => &["sandbox", "fs-matrix"],
             "install-gate" => &["installed-bundle"],
-            "fleet" => &["nested-containers"],
+            "fleet" | "fleet-update" => &["nested-containers"],
             _ => &[],
         };
         assert_eq!(asked, want, "`{}`", e.name);
@@ -1580,15 +1720,7 @@ fn every_stage_has_the_inputs_and_arguments_its_command_needs() {
     );
     assert!(!deny.contains("--disable-fetch"), "{deny}");
     // a stage keeps its preset's report unless its parser is `exit`
-    let report = |n: &str| {
-        let canon = p.resolve(n).unwrap();
-        let r = vordr::preset::resolve(&p, stage(n), canon).unwrap();
-        r.parser
-            .as_deref()
-            .is_some_and(|x| x != "exit")
-            .then(|| r.preset.results.report.clone())
-            .flatten()
-    };
+    let report = |n: &str| p.resolved(n).unwrap().report;
     assert_eq!(report("deny"), None, "the deny stage reads no report");
     assert_eq!(
         report("nextest").as_deref(),
@@ -1604,6 +1736,69 @@ fn every_stage_has_the_inputs_and_arguments_its_command_needs() {
     assert!(uses.contains(&"ghostty-vt-tarballs"), "{uses:?}");
     let canon = p.resolve("hub-grammars").unwrap();
     assert!(format!("{:?}", canon.get("caches")).contains("sccache"));
+}
+
+/// [D] pure: what the `cargo` preset adds to a stage of drgnx is the look for its programs in the image and nothing else: no
+/// word of the command, no variable, no cache and no jobs count that the pack does not write itself (cargo follows the
+/// machine's jobserver). Each program that a stage asks for is one that the recipe of its image installs.
+#[test]
+fn a_preset_adds_only_the_look_for_its_programs_to_drgnxs_stages() {
+    let p = pack();
+    assert_eq!(p.stages.len(), 30);
+    let without_preset = |c: forseti::Canon| match c {
+        forseti::Canon::Plist(mut kv) => {
+            kv.retain(|(k, _)| k != "preset");
+            forseti::Canon::Plist(kv)
+        }
+        other => other,
+    };
+    let recipe = |t: &str| {
+        t.split_whitespace()
+            .any(|w| RUST_PACKAGES.split_whitespace().any(|x| x == w))
+    };
+    for s in &p.stages {
+        let r = p.resolved(&s.name).unwrap();
+        assert_eq!(
+            without_preset(r.entry.clone()),
+            without_preset(p.merged(&s.name).unwrap()),
+            "`{}`",
+            s.name
+        );
+        assert!(
+            !r.env.iter().any(|(k, _)| k == "CARGO_BUILD_JOBS"),
+            "`{}` has a count of its own beside the jobserver",
+            s.name
+        );
+        let caches = s.caches.iter().any(|c| c == "sccache");
+        let mut want = vec!["sh"];
+        if s.preset.as_deref() == Some("cargo") {
+            want.push(if s.name.starts_with("conformance-") {
+                "bash"
+            } else {
+                "cargo"
+            });
+            if caches {
+                want.push("sccache");
+            }
+        }
+        want.sort();
+        assert_eq!(r.tools, want, "`{}`", s.name);
+        // both toolchains' images are made from the same package list and the same tools
+        assert!(
+            matches!(s.toolchain.as_deref(), Some("ci-rust" | "ci-fleet")),
+            "`{}` runs in an image that this row does not know",
+            s.name
+        );
+        for t in &r.tools {
+            let made = match t.as_str() {
+                "cargo" | "sccache" => MISE_TOOLS.contains(t.as_str()),
+                // Fedora's base image
+                "sh" | "bash" => true,
+                other => recipe(other),
+            };
+            assert!(made, "`{}`: its image has no `{t}`", s.name);
+        }
+    }
 }
 
 /// [D] (the switch proof run of 2026-12-12: `deny` copied the advisory database with `cp -a`, which keeps the artifact
@@ -1659,6 +1854,7 @@ fn drgnx_s_install_stage_keeps_to_its_install_contract() {
 
 const IMAGES_PIN: &str = include_str!("../../test/runners/images.pin");
 const FAKE_RUNNER: &str = include_str!("../../test/runners/fake-runner/Containerfile");
+const PREV_RELEASE: &str = include_str!("../../test/runners/prev-release.pin");
 
 /// [D] pure (nested-containers design, sections 4 and 7; the user, 2026-12-21: Q4 a separate `ci-fleet` toolchain, Q5
 /// the stage goes into `[gate]` only on the user's word): the `fleet` stage runs the fake fleet in its own containers,
@@ -1763,4 +1959,72 @@ fn the_fleet_stage_runs_offline_in_its_own_toolchain_and_in_no_gate() {
         Some(pin),
         "the fake runner starts from the pinned base"
     );
+}
+
+/// [D] pure (the update design's rule 2: the update path is tested end to end before a release): the `fleet-update` stage
+/// runs on the fake fleet as the `fleet` stage does: offline (no `hosts`), with `nested-containers` and nothing else, in
+/// the `ci-fleet` image, with `/tmp` on disk and the fleet's two images as artifacts. It is in no pipeline and not in
+/// `[gate]`.
+#[test]
+fn the_fleet_update_stage_runs_offline_on_the_fleet_and_in_no_gate() {
+    let p = pack();
+    let r = p
+        .resolve("fleet-update")
+        .expect("the pack has a `fleet-update` stage");
+    assert_eq!(strs(&r, "features"), ["nested-containers"]);
+    assert_eq!(strs(&r, "hosts"), Vec::<String>::new());
+    assert_eq!(format!("{:?}", r.get("tmp")), "Some(Str(\"disk\"))");
+    assert!(
+        format!("{:?}", r.get("toolchain")).contains("ci-fleet"),
+        "{:?}",
+        r.get("toolchain")
+    );
+    assert!(
+        strs(&r, "run")
+            .iter()
+            .any(|w| w == "test/runners/fleet-update.sh")
+    );
+    let uses: Vec<(&str, &str)> = p
+        .entry("fleet-update")
+        .unwrap()
+        .uses
+        .iter()
+        .map(|u| (u.artifact.as_str(), u.how.as_str()))
+        .collect();
+    for want in [
+        ("fleet-base", "ro"),
+        ("fleet-runner-image", "ro"),
+        ("bundle-prev", "ro"),
+        ("bundle-next", "ro"),
+    ] {
+        assert!(uses.contains(&want), "{want:?} is not in {uses:?}");
+    }
+    // the last release: its source at the pinned commit, from the one host, and a build that only the pin and its script key
+    let src = p.resolve("prev-src").unwrap();
+    assert_eq!(strs(&src, "hosts"), ["github.com:443"]);
+    assert_eq!(strs(&src, "pins"), ["test/runners/prev-release.pin"]);
+    assert_eq!(
+        p.entry("bundle-prev").unwrap().inputs,
+        [
+            "test/runners/prev-release.pin",
+            "test/runners/fleet-bundle.sh"
+        ]
+    );
+    let commit: Vec<&str> = PREV_RELEASE
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    assert!(
+        matches!(commit[..], [c] if c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit())),
+        "prev-release.pin names one full commit id: {commit:?}"
+    );
+    let gate = p.gate.as_ref().unwrap();
+    assert!(!gate.stages.iter().any(|s| s == "fleet-update"));
+    for pl in &p.pipelines {
+        assert!(
+            !pl.stages.iter().any(|s| s == "fleet-update"),
+            "{}",
+            pl.name
+        );
+    }
 }

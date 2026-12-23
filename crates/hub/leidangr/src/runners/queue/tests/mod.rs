@@ -9,6 +9,7 @@ mod disk_pins;
 mod disk_policy;
 mod events;
 mod events_props;
+mod features;
 mod findings;
 mod finished_cost;
 mod free_for_jobs;
@@ -20,6 +21,7 @@ mod infra_requeue;
 mod job_controls;
 mod jobs_end;
 mod jobs_off;
+mod late_cancel;
 mod link_health;
 mod live_facts;
 mod live_update;
@@ -28,10 +30,13 @@ mod local_kill;
 mod local_runner;
 mod local_wait;
 mod log_copy;
+mod lost_rows;
 mod machine_block;
+mod model;
 mod net_view;
 mod never_hold;
 mod old_protocol;
+mod output_keys;
 mod owner_end;
 mod owner_tests;
 mod parallel_history;
@@ -50,8 +55,11 @@ mod room_fit;
 mod sandbox_feature;
 mod says;
 use says::*;
+mod short_listing;
 mod sizing;
+mod stage_image;
 mod state_hold;
+mod unread_job;
 mod writer;
 
 use super::super::transport::{Channel, Channels, LinkError, Login, Transport};
@@ -197,7 +205,7 @@ fn prove(q: &Queue, name: &str) {
 fn add_unproven(q: &Arc<Queue>, name: &str, grace_s: u64) {
     q.add_runner_on_owner(
         remote(name, grace_s),
-        Session::start(name, idle(), q.route(), q.link_events()),
+        Session::start(name, Default::default(), idle(), q.route(), q.link_events()),
     );
 }
 
@@ -866,7 +874,7 @@ fn a_hello_without_linger_ends_its_attempts_with_the_link() {
             );
             assert!(q.set_session_on_owner(
                 "r1",
-                Session::start("r1", idle(), q.route(), q.link_events())
+                Session::start("r1", Default::default(), idle(), q.route(), q.link_events())
             ));
             hello(&q, "r1", true, 120);
             q.tick(120);
@@ -904,7 +912,7 @@ fn mac_goes_quiet(b: &saman::Blocking, on_battery: bool) -> (tempfile::TempDir, 
             image: None,
             ..remote("m1", 600)
         },
-        Session::start("m1", idle(), q.route(), q.link_events()),
+        Session::start("m1", Default::default(), idle(), q.route(), q.link_events()),
     );
     hello(&q, "m1", true, 100);
     state_with(&q, "m1", 8192, &[], &[], on_battery, 100);
@@ -934,7 +942,7 @@ fn a_job_needing_a_missing_package_waits_with_the_install_line() {
                     image: None,
                     ..remote("m1", 600)
                 },
-                Session::start("m1", idle(), q.route(), q.link_events()),
+                Session::start("m1", Default::default(), idle(), q.route(), q.link_events()),
             );
             hello(&q, "m1", true, 100);
             let avail = |q: &TestQueue| q.free_terms_on_owner("m1").map(|t| t.avail_mib);
@@ -1039,43 +1047,6 @@ fn a_job_pinned_to_an_unproven_runner_waits_for_it_and_never_runs_here() {
     .unwrap();
 }
 
-// [D] pure: a Linux runner has the features its probe offered, not the job's: a `gpu` job is
-// not placed on a runner whose probe lacks it, and is once its probe offers it
-#[test]
-fn a_linux_runner_has_only_its_probes_features() {
-    saman::entry(|b| {
-        saman::block_on_current(async move {
-            let feature = "gpu";
-            {
-                let dir = tempfile::tempdir().unwrap();
-                let (q, _rx) = test_queue(b, dir.path(), None, true);
-                add(&q, "r1", 600);
-                hello(&q, "r1", true, 100);
-                settle_room(&q, "r1", 8000, 100);
-                let probe = |features: &[&str]| Frame::ProbeResult {
-                    facts: None,
-                    missing: vec![],
-                    limits: None,
-                    features: features.iter().map(|f| f.to_string()).collect(),
-                    mem_available_mib: 16_384,
-                };
-                frame(&q, "r1", probe(&["podman"]), 100);
-                let mut s = job("x1", Priority::P3, 64);
-                s.spec.features = vec![feature.into()];
-                q.submit_on_owner(s, 100);
-                q.tick(100);
-                let row = q.row_on_owner("x1").unwrap();
-                assert_eq!(row.machine, None, "{feature}: {row:?}");
-                frame(&q, "r1", probe(&["podman", feature]), 101);
-                q.tick(101);
-                let row = q.row_on_owner("x1").unwrap();
-                assert_eq!(row.machine.as_deref(), Some("r1"), "{feature}: {row:?}");
-            }
-        })
-    })
-    .unwrap();
-}
-
 /// A queue with runner `r1` whose probe found PROBED, and a job `x1` of project "drgnx" that needs FEATURES; the
 /// machine here is busy, so the runner is the only place the job can go.
 fn feature_queue(
@@ -1104,20 +1075,6 @@ fn feature_queue(
     (dir, q)
 }
 
-// [D] pure (Task 33): a job no machine can take for a missing device waits saying, per machine, what is missing
-#[test]
-fn a_job_waits_naming_the_missing_device_per_runner() {
-    saman::entry(|b| {
-        saman::block_on_current(async move {
-            let (_d, q) = feature_queue(b, &["podman"], &["kvm"], "drgnx");
-            q.tick(100);
-            let waiting = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
-            assert!(waiting.contains("r1: no /dev/kvm"), "{waiting}");
-        })
-    })
-    .unwrap();
-}
-
 fn enable(q: &Queue, rows: &[(Feature, &str)]) {
     q.set_enabled_on_owner(
         "r1",
@@ -1130,131 +1087,6 @@ fn enable(q: &Queue, rows: &[(Feature, &str)]) {
 fn placed(q: &Queue, now: u64) -> Option<String> {
     q.tick(now);
     q.row_on_owner("x1").unwrap().machine
-}
-
-// [D] pure: a job whose tree is in no registered project never goes to a runner, even one that is free while this
-// machine is busy: it waits saying why; the same job of a registered project goes
-#[test]
-fn an_unregistered_job_waits_as_not_registered() {
-    saman::entry(|b| {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(b, dir.path(), None, true);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        let mut s = job("x1", Priority::P3, 64);
-        s.place.unregistered = Some("its tree is in no registered project".into());
-        q.submit_on_owner(s, 100);
-        assert_eq!(placed(&q, 100), None);
-        // the wait names every machine with its refusal (this one busy, the runner refusing the unregistered tree)
-        assert_eq!(
-            q.row_on_owner("x1").unwrap().waiting.as_deref(),
-            Some(
-                "local: every job slot of the machine is in use; r1: its tree is in no registered project"
-            )
-        );
-        let mut s = job("x2", Priority::P3, 64);
-        s.spec.project = ProjectId::from("p1");
-        q.submit_on_owner(s, 101);
-        q.tick(101);
-        assert_eq!(q.row_on_owner("x2").unwrap().machine.as_deref(), Some("r1"));
-    });
-}).unwrap();
-}
-
-// [D] pure: an opt-in feature (`render`, with the GPU its probe found) is offered to a job of the project it was
-// enabled for, on a `mine` runner only; the same enabling on `my-cloud` or `shared` offers nothing
-#[test]
-fn a_feature_is_offered_only_when_enabled_on_a_mine_runner() {
-    saman::entry(|b| {
-        saman::block_on_current(async move {
-            let (_d, q) = feature_queue(b, &["podman", "gpu"], &["render"], "drgnx");
-            assert_eq!(placed(&q, 100), None, "nothing enabled");
-            enable(&q, &[(Feature::Render, "drgnx")]);
-            for trust in [RunnerTrust::MyCloud, RunnerTrust::Shared] {
-                q.set_runner_on_owner("r1", trust, Accept::All);
-                assert_eq!(placed(&q, 101), None, "{trust:?}");
-            }
-            q.set_runner_on_owner("r1", RunnerTrust::Mine, Accept::All);
-            assert_eq!(placed(&q, 102).as_deref(), Some("r1"));
-        })
-    })
-    .unwrap();
-}
-
-// [D] pure: an opt-in for one project does not reach a job of another (the waiting reason is `features`)
-#[test]
-fn an_opt_in_for_one_project_refuses_another() {
-    saman::entry(|b| {
-        saman::block_on_current(async move {
-            let (_d, q) = feature_queue(b, &["podman", "gpu"], &["render"], "b");
-            enable(&q, &[(Feature::Render, "a")]);
-            assert_eq!(placed(&q, 100), None);
-            enable(&q, &[(Feature::Render, "a"), (Feature::Render, "b")]);
-            assert_eq!(placed(&q, 101).as_deref(), Some("r1"));
-        })
-    })
-    .unwrap();
-}
-
-// [D] pure: `kvm` on a `my-cloud` runner (a `shared` one takes no private job at all) needs the hub's opt-in and the runner's own, both naming the job's project
-#[test]
-fn kvm_on_a_shared_runner_needs_both_opt_ins() {
-    saman::entry(|b| {
-        saman::block_on_current(async move {
-            // the hub's opt-in only
-            let (_d, q) = feature_queue(b, &["podman", "kvm"], &["kvm"], "drgnx");
-            q.set_runner_on_owner("r1", RunnerTrust::MyCloud, Accept::All);
-            enable(&q, &[(Feature::Kvm, "drgnx")]);
-            assert_eq!(placed(&q, 100), None, "hub only");
-            // the runner's only
-            let (_d, q) = feature_queue(b, &["podman", "kvm", "kvm-for:drgnx"], &["kvm"], "drgnx");
-            q.set_runner_on_owner("r1", RunnerTrust::MyCloud, Accept::All);
-            assert_eq!(placed(&q, 100), None, "runner only");
-            // the runner's names another project
-            let (_d, q) = feature_queue(b, &["podman", "kvm", "kvm-for:other"], &["kvm"], "drgnx");
-            q.set_runner_on_owner("r1", RunnerTrust::MyCloud, Accept::All);
-            enable(&q, &[(Feature::Kvm, "drgnx")]);
-            assert_eq!(
-                placed(&q, 100),
-                None,
-                "the runner's opt-in is for another project"
-            );
-            // both
-            let (_d, q) = feature_queue(b, &["podman", "kvm", "kvm-for:drgnx"], &["kvm"], "drgnx");
-            q.set_runner_on_owner("r1", RunnerTrust::MyCloud, Accept::All);
-            enable(&q, &[(Feature::Kvm, "drgnx")]);
-            assert_eq!(placed(&q, 100).as_deref(), Some("r1"), "both");
-        })
-    })
-    .unwrap();
-}
-
-// [D] pure: on a `mine` runner `kvm` is a probe fact, offered to any project with nothing enabled
-#[test]
-fn kvm_on_a_mine_runner_is_a_probe_fact() {
-    saman::entry(|b| {
-        saman::block_on_current(async move {
-            let (_d, q) = feature_queue(b, &["podman", "kvm"], &["kvm"], "anything");
-            assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
-        })
-    })
-    .unwrap();
-}
-
-// [D] pure: a job that needs `udmabuf` is not placed on a runner whose probe found the device until the user
-// enables it for the job's project
-#[test]
-fn a_job_needing_an_unoffered_feature_waits_as_features() {
-    saman::entry(|b| {
-        saman::block_on_current(async move {
-            let (_d, q) = feature_queue(b, &["podman", "udmabuf"], &["udmabuf"], "drgnx");
-            assert_eq!(placed(&q, 100), None);
-            enable(&q, &[(Feature::Udmabuf, "drgnx")]);
-            assert_eq!(placed(&q, 101).as_deref(), Some("r1"));
-        })
-    })
-    .unwrap();
 }
 
 // [D] pure: a job that pulls an image digest its project has not allowed waits `not allowed` with the command that
@@ -1603,7 +1435,13 @@ fn add_heard(
     prove(q, name);
     q.add_runner_on_owner(
         remote(name, 600),
-        Session::start(name, channels, q.route(), q.link_events()),
+        Session::start(
+            name,
+            Default::default(),
+            channels,
+            q.route(),
+            q.link_events(),
+        ),
     );
     (
         tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(heard)),
@@ -1962,11 +1800,7 @@ fn a_local_gate_run_turns_green() {
                 1,
             )
             .await;
-            assert_eq!(
-                plan["argv"],
-                json!(["run", "--package=u1", "--package=u2"]),
-                "{plan:?}"
-            );
+            assert_eq!(plan["argv"], json!(["run"]), "{plan:?}");
             assert_eq!(
                 missing(&q, forseti::Role::Gate, 105),
                 Some(vec!["u1".to_string(), "u2".to_string()]),
@@ -2083,13 +1917,9 @@ fn a_listing_is_planned_from_the_records_and_a_pass_records_its_units() {
             hello(&q, "r1", true, 100);
             ready(&q, "r1", 8000, &[], &[], 100);
             let text = "u1 u1\nu2 u2\n";
-            // no record yet: both units run, selected by name
+            // no record yet: nothing to leave out, so the run is whole and records both units
             let (r, plan) = listed_plan(b, &q, &mut heard, "x1", text, None, 1).await;
-            assert_eq!(
-                plan["argv"],
-                json!(["run", "--package=u1", "--package=u2"]),
-                "{plan}"
-            );
+            assert_eq!(plan["argv"], json!(["run"]), "{plan}");
             assert_eq!(plan["skip"], false, "{plan}");
             assert_eq!(q.core(|st| st.store.pass_count()), 0);
             passed(&q, &r, &["u1::t", "u2::t"]);
@@ -2173,11 +2003,7 @@ fn a_pass_on_another_arch_never_skips_a_unit() {
             arm.place.pack.as_mut().unwrap().stage_id.arch = "aarch64".into();
             let (_r, plan) = listed_plan_of(b, &q, &mut heard, arm, text, None, 3).await;
             assert_eq!(plan["skip"], false, "{plan}");
-            assert_eq!(
-                plan["argv"],
-                json!(["run", "--package=u1", "--package=u2"]),
-                "{plan}"
-            );
+            assert_eq!(plan["argv"], json!(["run"]), "{plan}");
         })
     })
     .unwrap();

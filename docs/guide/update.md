@@ -53,6 +53,9 @@ The steps, in order:
    look until it returns. So the update first waits for the starts already under way, and none begins while it runs:
    an `ensure` that looked before the update began can no longer start the old build after the update's stop. After its
    start the update checks that the hub that answers is the staged build; another one rolls the update back.
+   Both files are in your data folder, which must be yours alone (mode 700). The update and `ensure` correct its mode
+   when others can read it, and print one line. The folders above it keep theirs. A lock that cannot be read ends
+   `ensure` at once with exit 1 and the reason: it starts no hub beside an update that may run.
 2. Choose the commit. The default is the one your tree is on. You may type it short (`--commit c1ce9b465`) or in full:
    the build's manifest holds the full id, the update compares it with what the hub says, and refuses (exit 2) a
    build that is of another commit than the one you typed. A commit with no green record is refused (exit 2)
@@ -128,7 +131,8 @@ The steps, in order:
     lost, and the update says which files. One kind of write is not lost: the allow-lists of `runtime.db`. Before the
     file is put back, the update reads its allow-lists, and after, it writes them into the file that came back (a list
     that is in both wins from the current file; a list only in the backup stays). A list that cannot be written is named
-    in a WARNING line.
+    in a WARNING line. A list that cannot be read is named there too, by its table and key: nothing on it is allowed
+    until you set it again, also when the backup has an older list for it. The other lists are kept.
 11. Upgrade the runners one at a time (`--runners now`, the default). A runner that fails is named: it takes no jobs
     until `ratatoskr runner upgrade NAME` works. After the copy, the update waits for the runner's health check (the
     canary) on the hub's event `runners/health-ended` (no polling) and says its verdict: "canary passed", or a warning with the reason. With `--runners later` the update
@@ -153,6 +157,20 @@ The steps, in order:
   the current one.
 - **One owner while an update runs.** See step 1: the update lock and its gate are what `ensure` waits on; the update
   keeps no other flag.
+
+## Jobs on battery after this update
+
+Jobs now run on battery by default, on this machine and on each runner. Before, a `shared` machine waited for mains
+power. Who wants the pause switches it on once after the update: `ratatoskr runner switch --battery-ok off` for this
+machine, `ratatoskr runner profile NAME --battery-ok off` for a runner. The old setting does not move: its "off" was the
+default, so it does not say what you chose. After `update --back`, the older hub reads its old setting again: this
+machine runs jobs on battery if you had allowed that, there or since the update with `--battery-ok on`; else it pauses.
+
+## The search index on battery after this update
+
+The search index now also fills on battery, on the fast GPU (`search.battery-engine` is on and `search.battery-gpu` is
+`dgpu`). A value that you set stays. To hold it until mains power again, set `search.battery-engine` to `false`
+([Search](search.md)).
 
 ## Your agents after an update
 
@@ -195,7 +213,12 @@ The allow-lists are the exception, as in step 10: your consent to a pull, a tool
 update writes the lists of the current files into the restored file, at the schema number that file has (nothing is
 migrated). Since `runtime.db` step 12 the lists live in `jobs.db`: when `--back` puts back a `runtime.db` from before
 that step, the update reads the lists from `jobs.db` and writes them into the restored `runtime.db`, where the older
-build keeps them. A list in both files comes from the current file; a list only in the backup stays.
+build keeps them. A list in both files comes from the current file; a list only in the backup stays. A list that cannot be
+read is not carried, and the last lines of `--back` name it.
+
+`--back` stops the hub first and then takes its lock. When something still holds the lock after 60 s, `--back` ends there
+with exit code 1. No file and no version has changed, but the hub is stopped: `ratatoskr ensure` starts it again when the
+lock is free.
 
 ## What is kept
 

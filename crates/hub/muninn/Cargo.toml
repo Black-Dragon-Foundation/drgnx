@@ -45,7 +45,6 @@ lexopt.workspace = true
 libc.workspace = true
 rustix.workspace = true
 sha2.workspace = true
-rusqlite.workspace = true  # the history store's SQL (its tables are muninn's own, beside hrafn's)
 hyper.workspace = true
 hyper-util.workspace = true
 http-body-util.workspace = true
@@ -61,7 +60,8 @@ subtle.workspace = true  # the vector server's token, compared in constant time
 inventory.workspace = true  # the commit history's `Schema` in urdr's registry
 
 [dev-dependencies]
-eitri = { path = "../eitri", version = "0.1.0", features = ["test-support"] }  # `fs::disk`: a delete held on one store file
+urdr = { path = "../urdr", version = "0.1.0", features = ["test-support"] }  # `open_fixture`: a test's outside write
+eitri ={ path = "../eitri", version = "0.1.0", features = ["test-support"] }  # `fs::disk`: a delete held on one store file
 eykt ={ path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
 tokio = { workspace = true, features = ["test-util"] }
 stund = { path = "../stund", version = "0.1.0", features = ["test-hooks"] }  # `Manual`: a reading that goes stale on a clock a test moves

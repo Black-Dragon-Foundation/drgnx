@@ -16,7 +16,7 @@ use skra::{
     WriterId,
 };
 use straumr::{Bus, StoreId};
-use urdr::{Connection, Mode, StoreSpec};
+use urdr::{Mode, StoreSpec};
 
 use crate::coarse::{COARSE_ABOVE_DEFAULT, MergeBudget};
 use crate::engine::DocEngine;
@@ -124,11 +124,10 @@ pub enum Crash {
 /// The store of streams.
 pub struct Store {
     pub(crate) root: PathBuf,
-    pub(crate) conn: Connection,
-    /// The file's upkeep that urdr runs beside this store's connection: the sync thread that checkpoints the WAL (this
-    /// store never does inside a commit), the read lane and the pressure ([`Store::upkeep`]). The store is the file's
-    /// only writer.
-    owned: urdr::Owned,
+    /// The file and its upkeep, from urdr: the writing connection that it lends (`owned.conn()`), the sync thread that
+    /// checkpoints the WAL (this store never does inside a commit), the read lane and the pressure ([`Store::run_job`]).
+    /// The store is the file's only writer.
+    pub(crate) owned: urdr::Owned,
     pub(crate) bus: Bus,
     pub(crate) signer: Signer,
     pub(crate) instance: String,
@@ -280,7 +279,7 @@ impl Store {
         disks: &urdr::disk::Disks,
     ) -> villa::Result<Store> {
         eitri::fs::create_dir_all(b, root)?;
-        let (conn, owned) = urdr::open_owned(
+        let owned = urdr::open_owned(
             b,
             StoreSpec {
                 path: root.join("streams.db"),
@@ -291,13 +290,12 @@ impl Store {
         )
         .map_err(db)?;
         let signer = Signer::new(key.expose())?;
-        let hub = writers::register(&conn, &hub_spec())?;
-        let instance = urdr::version::instance(&conn).map_err(db)?;
-        let before = urdr::version::current(&conn, STORE).map_err(db)?;
+        let hub = writers::register(owned.conn(), &hub_spec())?;
+        let instance = urdr::version::instance(owned.conn()).map_err(db)?;
+        let before = urdr::version::current(owned.conn(), STORE).map_err(db)?;
         bus.register(StoreId::from(STORE), &instance, before);
         let mut st = Store {
             root: root.to_path_buf(),
-            conn,
             owned,
             bus,
             signer,
@@ -342,17 +340,15 @@ impl Store {
         self.owned.lane()
     }
 
-    /// The upkeep ends (the sync and reader threads, with their connections); the store's own connection closes when
-    /// the store drops. Blocking.
+    /// The file ends: its writing connection, then the sync and reader threads with theirs (`urdr::Owned::end`).
+    /// Blocking.
     pub fn end(self, b: &saman::Blocking) {
-        let Store { owned, conn, .. } = self;
-        drop(conn);
-        owned.end(b);
+        self.owned.end(b);
     }
 
     /// The start: an at-most-once effect that was never acknowledged is lost, and the user is told, in one commit.
     fn restart(&mut self) -> villa::Result<()> {
-        let tx = self.conn.transaction().map_err(db)?;
+        let tx = self.owned.conn_mut().transaction().map_err(db)?;
         let start = urdr::outbox::on_start(&tx, STORE).map_err(db)?;
         if start.lost.is_empty() {
             tx.commit().map_err(db)?;
@@ -414,7 +410,7 @@ impl Store {
             .armed
             .take()
             .unwrap_or_else(|| ("hub".to_owned(), String::new()));
-        let tx = self.conn.transaction().map_err(db)?;
+        let tx = self.owned.conn_mut().transaction().map_err(db)?;
         let (state, effects) = transition(&tx, s, ev, &actor, &req)?;
         let version = urdr::version::current(&tx, STORE).map_err(db)?;
         tx.commit().map_err(db)?;
@@ -426,12 +422,12 @@ impl Store {
 
     /// The writer of this spec (made when new): the same spec is always the same id.
     pub fn writer(&mut self, spec: WriterSpec) -> villa::Result<WriterId> {
-        writers::register(&self.conn, &spec)
+        writers::register(self.owned.conn(), &spec)
     }
 
     /// The spec of a registered writer.
     pub fn writer_of(&self, id: WriterId) -> Option<WriterSpec> {
-        writers::lookup(&self.conn, id).ok().flatten()
+        writers::lookup(self.owned.conn(), id).ok().flatten()
     }
 
     /// The hub's own writer (conflicts, replacements and redactions are its events).
@@ -484,7 +480,7 @@ impl Store {
 
     /// The store's version: one more for each commit.
     pub fn version(&self) -> villa::Result<u64> {
-        urdr::version::current(&self.conn, STORE).map_err(db)
+        urdr::version::current(self.owned.conn(), STORE).map_err(db)
     }
 
     /// The store's instance (made with the file).
@@ -494,7 +490,7 @@ impl Store {
 
     /// The effects no one has acknowledged, oldest first.
     pub fn effects(&self) -> villa::Result<Vec<EffectRow>> {
-        Ok(urdr::outbox::pending(&self.conn, STORE)
+        Ok(urdr::outbox::pending(self.owned.conn(), STORE)
             .map_err(db)?
             .into_iter()
             .map(|e| EffectRow {
@@ -506,12 +502,12 @@ impl Store {
 
     /// A stream's row.
     pub fn stream(&self, s: StreamId) -> villa::Result<Stream> {
-        read_stream(&self.conn, s)?
+        read_stream(self.owned.conn(), s)?
             .ok_or_else(|| villa::Error::not_found(format!("there is no stream {}", s.0)))
     }
 
-    fn query_ids(&self, sql: &str, p: impl rusqlite::Params) -> villa::Result<Vec<u64>> {
-        query_ids(&self.conn, sql, p)
+    fn query_ids(&self, sql: &str, p: impl urdr::sql::Params) -> villa::Result<Vec<u64>> {
+        query_ids(self.owned.conn(), sql, p)
     }
 
     /// Every stream's id.
@@ -551,7 +547,8 @@ impl Store {
 
     pub(crate) fn next_stream_id(&self) -> villa::Result<StreamId> {
         let max: i64 = self
-            .conn
+            .owned
+            .conn()
             .query_row("select coalesce(max(id), 0) from streams", [], |r| r.get(0))
             .map_err(db)?;
         Ok(StreamId(max as u64 + 1))
@@ -608,7 +605,8 @@ impl Store {
 
     fn committed_of(&self, s: StreamId) -> villa::Result<(u32, u64)> {
         let (n, l): (i64, i64) = self
-            .conn
+            .owned
+            .conn()
             .query_row(
                 "select seg_num, seg_len from streams where id = ?1",
                 [s.0 as i64],
@@ -649,7 +647,7 @@ impl Store {
         let Some(parent) = row.parent.filter(|_| !own_snapshot) else {
             return Ok(empty);
         };
-        let base = read_base(&self.conn, s)?;
+        let base = read_base(self.owned.conn(), s)?;
         self.ensure_view(b2, parent)?;
         let (Some(pl), Some(pp)) = (self.logs.get(&parent), self.prefixes.get(&parent)) else {
             return Err(villa::Error::internal("a parent stream is not loaded"));
@@ -722,7 +720,8 @@ impl Store {
     /// The seq floors of a stream: for each writer, the first seq that is not folded.
     pub(crate) fn floors(&self, s: StreamId) -> villa::Result<HashMap<WriterId, u64>> {
         let mut st = self
-            .conn
+            .owned
+            .conn()
             .prepare("select writer, seq from seq_floor where stream = ?1")
             .map_err(db)?;
         let rows = st
@@ -975,7 +974,8 @@ impl Store {
             return Ok(None);
         };
         let mut st = self
-            .conn
+            .owned
+            .conn()
             .prepare("select count, cause_json from causes where stream = ?1 order by rowid")
             .map_err(db)?;
         let rows = st
@@ -1001,7 +1001,8 @@ impl Store {
     /// How far the hub has read the editor journal of `doc` under `root`.
     pub fn journal_pos(&self, root: &Path, doc: DocId) -> villa::Result<Option<JournalPos>> {
         let mut st = self
-            .conn
+            .owned
+            .conn()
             .prepare("select segment, offset from journal_pos where root = ?1 and doc = ?2")
             .map_err(db)?;
         let mut rows = st
@@ -1019,7 +1020,8 @@ impl Store {
     /// The records of the editor journal of `doc` under `root` that intake skipped, oldest first.
     pub fn quarantined(&self, root: &Path, doc: DocId) -> villa::Result<Vec<skra::BadRecord>> {
         let mut st = self
-            .conn
+            .owned
+            .conn()
             .prepare(
                 "select segment, offset, why from quarantine where root = ?1 and doc = ?2 order by segment, offset",
             )
@@ -1129,7 +1131,8 @@ impl Store {
             }
         }
         let mut st = self
-            .conn
+            .owned
+            .conn()
             .prepare("select first_writer, first_seq, count, hash, sig from seals where stream = ?1 order by rowid")
             .map_err(db)?;
         let seals = st

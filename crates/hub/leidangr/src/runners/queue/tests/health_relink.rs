@@ -83,7 +83,7 @@ fn a_new_link_in_place_of_a_live_one_starts_the_health_check_again() {
             let first = canary_of(&q, "r1").expect("the check's canary is offered");
             assert!(q.set_session_on_owner(
                 "r1",
-                Session::start("r1", idle(), q.route(), q.link_events())
+                Session::start("r1", Default::default(), idle(), q.route(), q.link_events())
             ));
             hello(&q, "r1", true, 101);
             q.tick(101);
@@ -131,7 +131,8 @@ fn a_hello_names_what_the_hub_holds_and_tells_nothing_of_the_rest() {
                 }],
                 101,
             );
-            // no `done` for the old attempt
+            // no `done` for the old attempt, also not one that waits for the store's ack
+            q.settle(b);
             let told = super::disk_pins::frames_heard(&q, "r1", &mut heard, 1, "done").await;
             assert!(told.is_empty(), "{told:?}");
         })

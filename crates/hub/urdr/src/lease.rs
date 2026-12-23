@@ -1,5 +1,5 @@
 //! A file's lease: the exclusive lock of `<file>.writer`, held by the store's thread from before the open of its write
-//! connection until that connection is closed (the lock goes with the descriptor, or with the process). It is the one
+//! connection until that connection is closed (its end unlocks the file; a process that dies lets it go too). It is the one
 //! lock of a file's writer: every writable store takes it ([`crate::Store`], [`crate::open_owned`], Hrafn's vector
 //! caches through them), and no other code locks `<file>.writer`.
 //!
@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 /// The held lease of one file.
 pub(crate) struct Lease {
-    /// The lock file; the lock lives as long as this descriptor (none once dropped).
+    /// The lock file; the lease's end unlocks it (none once dropped).
     lock: Option<std::fs::File>,
 }
 
@@ -79,6 +79,8 @@ impl Lease {
 pub fn wait_free(b: &saman::Blocking, path: &Path) -> Result<()> {
     let f = eitri::open_lock(b, &lock_path(path)?, 0o600)?;
     f.lock()?;
+    // let go by the unlock, as at a lease's end
+    f.unlock()?;
     Ok(())
 }
 
@@ -89,13 +91,68 @@ impl Drop for Lease {
         if let Err(e) = self.write_holder(None) {
             tracing::warn!("urdr: the lock file keeps a released holder's PID: {e}");
         }
-        drop(self.lock.take());
+        // unlocked before the close: a child that another thread starts has a copy of the descriptor until its `exec`, and
+        // the lock would stay with that copy; the unlock takes it from every copy
+        if let Some(f) = self.lock.take()
+            && let Err(e) = f.unlock()
+        {
+            tracing::warn!("urdr: the lease's lock goes only with its last descriptor: {e}");
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // [D] (a restart that was refused, 2026-12-23): a child that another thread starts has a copy of the lock's descriptor
+    // until its `exec`; a lease that ends in that time is free all the same. The copy here is that child's, held for as
+    // long as the test needs
+    #[test]
+    fn a_released_lease_is_free_while_a_child_still_has_its_descriptor() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("x.db");
+            let first = Lease::take(b, &file).unwrap();
+            let childs = first.lock.as_ref().unwrap().try_clone().unwrap();
+            drop(first);
+            let again = Lease::take(b, &file).map(drop);
+            assert!(again.is_ok(), "the next open is refused: {again:?}");
+            drop(childs);
+        })
+        .unwrap();
+    }
+
+    // [D] the same for an open that does not come to its end after it took the lease: one that returns early, and one
+    // that panics
+    #[test]
+    fn an_open_that_fails_or_panics_frees_the_lease_for_a_childs_copy_too() {
+        saman::entry(|b| {
+            for panics in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("x.db");
+                let (tx, rx) = std::sync::mpsc::channel();
+                let open = {
+                    let file = file.clone();
+                    saman::spawn_thread("urdr-test-open", move |b| -> Result<()> {
+                        let lease = Lease::take(b, &file)?;
+                        let childs = lease.lock.as_ref().unwrap().try_clone()?;
+                        saman::delivered(tx.send(childs), "test: the child's copy");
+                        assert!(!panics, "the open panics");
+                        Err(Error::Missing)
+                    })
+                    .unwrap()
+                };
+                let ended = saman::join(b, open);
+                assert_eq!(ended.is_err(), panics, "{ended:?}");
+                let childs = saman::recv(b, &rx).unwrap();
+                let again = Lease::take(b, &file).map(drop);
+                assert!(again.is_ok(), "panics: {panics}: refused: {again:?}");
+                drop(childs);
+            }
+        })
+        .unwrap();
+    }
 
     #[test]
     fn a_second_holder_is_refused_in_this_process_and_in_any_other() {

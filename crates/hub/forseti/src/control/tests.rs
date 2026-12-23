@@ -118,6 +118,7 @@ fn spec_targets() -> Targets {
     Targets {
         dedicated: StageTargets {
             hold: map(&[(Signal::MemSomeSystem, 2.0), (Signal::IoFullSystem, 10.0)]),
+            hold_band: map(&[(Signal::IoFullSystem, 5.0)]),
             slow: map(&[(Signal::MemSomeSystem, 10.0)]),
             shed: map(&[(Signal::MemFullWork, 20.0)]),
             freeze: map(&[]),
@@ -129,6 +130,7 @@ fn spec_targets() -> Targets {
                 (Signal::CpuSomeWork, 50.0),
                 (Signal::IoFullSystem, 10.0),
             ]),
+            hold_band: map(&[(Signal::IoFullSystem, 5.0)]),
             slow: map(&[(Signal::MemSomeSystem, 5.0)]),
             shed: map(&[(Signal::MemFullWork, 10.0)]),
             freeze: map(&[]),
@@ -141,6 +143,7 @@ fn spec_targets() -> Targets {
                 (Signal::CpuSomeWork, 30.0),
                 (Signal::IoFullSystem, 2.0),
             ]),
+            hold_band: map(&[(Signal::IoFullSystem, 0.5)]),
             slow: map(&[(Signal::MemSomeUser, 0.5), (Signal::CpuSomeUser, 5.0)]),
             shed: map(&[]),
             freeze: map(&[(Signal::MemSomeUser, 2.0)]),
@@ -839,10 +842,12 @@ fn cpu_pressure_never_holds_a_start_on_a_dedicated_runner() {
 }
 
 /// [D] (M1 of the 2026-12-21 audit, the manager's call) the runner's `--io-pct` is the IO hold target of a dedicated
-/// runner: with 35, an IO pressure of 20 % does not hold a start; over 35 it does.
+/// runner: with 35, an IO pressure of 20 % does not hold a start; over 35 it does (a job of ours runs: the IO hold holds
+/// nothing on a machine where none does).
 #[test]
 fn the_io_pct_is_the_dedicated_io_hold() {
     let mut f = facts(MachineRole::Dedicated, Mode::Away);
+    f.running = vec![job("a", Priority::P3, 500, 500, 600, 10.0)];
     f.next = Some(Next {
         min_mib: 0,
         job: id("n"),
@@ -1059,13 +1064,13 @@ fn a_draining_runner_backfills_jobs_that_never_delay_the_head() {
     assert!(may_backfill(&long_small, &fr), "its room is spare then");
     assert!(!may_backfill(&long_big, &fr), "it would delay the head");
     assert!(!may_backfill(&no_rows(), &fr), "no estimate: never");
-    assert_eq!(holds_for(&fr, &id("s"), &short), None);
+    assert_eq!(holds_for(&fr, &id("s"), &short, true), None);
     assert_eq!(
-        holds_for(&fr, &id("b"), &long_big),
+        holds_for(&fr, &id("b"), &long_big, true),
         Some(&Reason::Drain { head: id("h") })
     );
     assert_eq!(
-        holds_for(&fr, &id("h"), &est(13_900)),
+        holds_for(&fr, &id("h"), &est(13_900), true),
         None,
         "the head itself"
     );
@@ -1739,4 +1744,101 @@ fn a_failed_slow_or_unslow_follows_what_was_done() {
     };
     let (n, _) = run(&c, &f, Event::UnslowFailed(id("c")));
     assert_eq!(n.slowed, vec![id("c")]);
+}
+
+/// [D] (the installed c51, 2026-12-22 09:20Z: 7 jobs, io full 24 % steady, CPU half idle): the IO hold of a dedicated
+/// machine, a control loop with a band. Four builds run and io full is over the machine's IO target: the fifth waits with
+/// the typed reason. Under the target but inside the band it still waits (no start on every dip); under the band's lower
+/// edge it starts. A job of ours that runs is never touched by the IO hold, and with none of ours running the IO is not
+/// ours: the start goes in (work-conserving).
+#[test]
+fn the_io_hold_holds_a_new_job_within_its_band_and_never_an_idle_machine() {
+    let t = Targets::default().with_io_pct(Some(20.0));
+    let s = SizingSettings::default();
+    let band = t
+        .dedicated
+        .hold_band
+        .get(&Signal::IoFullSystem)
+        .copied()
+        .unwrap_or(0.0);
+    assert!(band > 0.0, "the IO hold has a band by default: {band}");
+    let mut f = facts(MachineRole::Dedicated, Mode::Away);
+    f.avail_mib = 24_000;
+    f.running = (0..4)
+        .map(|i| job(&format!("b{i}"), Priority::P4, 1000, 1000, 1000, 120.0))
+        .collect();
+    f.next = Some(Next {
+        min_mib: 0,
+        job: id("b4"),
+        est: est(1000),
+    });
+    f.waiting = true;
+    let c = ctl_in(&f, State::Fill);
+    press(&mut f, Signal::IoFullSystem, 24.0);
+    let (n, a) = step(&c, &f, &Event::Window, &t, &s);
+    assert_eq!(pulls(&a), 0, "io full 24 % over the target 20 %: {a:?}");
+    assert!(
+        matches!(
+            n.state,
+            State::Hold(Reason::Over {
+                signal: Signal::IoFullSystem,
+                ..
+            })
+        ),
+        "{:?}",
+        n.state
+    );
+    assert!(
+        !a.iter().any(|x| matches!(
+            x,
+            Action::Slow { .. } | Action::Shed { .. } | Action::Freeze { .. }
+        )),
+        "a running job is never slowed by the IO hold: {a:?}"
+    );
+    // under the target, inside the band: still held, and the reason names the band's lower edge
+    press(&mut f, Signal::IoFullSystem, 20.0 - band / 2.0);
+    let (n, a) = step(&n, &f, &Event::Window, &t, &s);
+    assert_eq!(pulls(&a), 0, "inside the band: {a:?}");
+    assert!(
+        matches!(n.state, State::Hold(Reason::Over { signal: Signal::IoFullSystem, target, .. }) if target == 20.0 - band),
+        "{:?}",
+        n.state
+    );
+    // under the band's lower edge: the fifth build starts
+    press(&mut f, Signal::IoFullSystem, 20.0 - band - 1.0);
+    let (n, a) = step(&n, &f, &Event::Window, &t, &s);
+    assert_eq!(pulls(&a), 1, "under the band: {a:?}");
+    assert_eq!(n.state, State::Fill);
+    // (desktop, 2026-12-22 10:20Z: `fmt` waited for "io pressure") a light job adds no load to the disk that the hold is
+    // for: on a machine no user sits at, it is not held, and the machine still pulls; a heavy job stays held, and so does
+    // a light job with no estimate of its memory (the settle that guards it runs in `fill` only)
+    press(&mut f, Signal::IoFullSystem, 24.0);
+    let (_, a) = step(&ctl_in(&f, State::Fill), &f, &Event::Window, &t, &s);
+    let mut fr = sent(&a);
+    assert!(
+        fr.takes_pulls(),
+        "an IO hold still pulls a light job: {fr:?}"
+    );
+    assert_eq!(holds_for(&fr, &id("fmt"), &est(100), false), None);
+    assert!(holds_for(&fr, &id("b4"), &est(100), true).is_some());
+    assert!(holds_for(&fr, &id("new"), &no_rows(), false).is_some());
+    // a present user is protected from a light job's reads too, and no other hold lets one in
+    fr.mode = Mode::Present;
+    assert!(!fr.takes_pulls());
+    assert!(holds_for(&fr, &id("fmt"), &est(100), false).is_some());
+    fr.mode = Mode::Away;
+    fr.state = State::Hold(Reason::Over {
+        signal: Signal::MemSomeSystem,
+        pct: 9.0,
+        target: 2.0,
+    });
+    assert!(!fr.takes_pulls());
+    assert!(holds_for(&fr, &id("fmt"), &est(100), false).is_some());
+    // no job of ours runs: the IO is someone else's, and the hold would only leave the machine idle
+    let mut idle = f.clone();
+    idle.running.clear();
+    press(&mut idle, Signal::IoFullSystem, 60.0);
+    let (n, a) = step(&ctl_in(&idle, State::Fill), &idle, &Event::Window, &t, &s);
+    assert_eq!(pulls(&a), 1, "an idle machine is never held for IO: {a:?}");
+    assert_eq!(n.state, State::Fill);
 }

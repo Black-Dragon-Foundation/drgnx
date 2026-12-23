@@ -161,6 +161,14 @@ a file over 256 KiB or with over 16 Ki grams, a file the rules list unparsed, a 
 and a burst's overflow (256 saves). A change of `.gitattributes`, `.gitignore`, `.drgnx/search.toml` or git's own config
 makes a pass over everything due.
 
+**Taken means written.** The step that takes the watcher's events out of the project's queue and writes them to the
+store (`Inner::take_events`) is one job of its own ordered owner: one step at a time, each to its end, also when its
+caller stops waiting (a query's gate at its limit). A query that comes meanwhile waits for the step within the gate's
+wait, and past it the answer's lag says `base-pass`; it never reads the store without a save that another caller took.
+A step that fails keeps what it took in memory (past the queue's cap, as one overflow), and the next event, wake or
+query writes it first; until then each answer lags. After a restart the open's catch-up finds those files, and when that
+listing fails, a pass over everything is due.
+
 **Order.** The watcher's sequence is the save's `seq`, kept in the row (`file.seq`). A save no newer than the row's is
 refused, and a pass carries the sequence its listing began at (`Pass::mark`, `Change::Guard`): a row whose save is
 newer is left as the save wrote it. A row whose parse is owed keeps its dirty row until the pass writes it.

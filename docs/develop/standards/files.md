@@ -17,6 +17,10 @@ eitri::replace_file(&stig::state().join("session.json"), &bytes)?;
   parent's descriptor. A reader sees the old bytes or the new ones, never a part; a link at the target is replaced,
   never followed, and a link in a parent is refused; an existing file keeps its mode; on any error the old file is
   left whole and no temporary file remains.
+- A writer that is killed, or a power loss, leaves its temporary file (`.eitri-<16 hex>`). `eitri::sweep_temps(dir)` removes
+  those in one directory whose writer is gone: a writer holds a shared `flock` on its file from its making to its rename, so
+  the sweep never takes the file of a live one. The owner of a directory calls it at its start (the runner folder:
+  `sleipnir::sync::guard`).
 
 - `eitri::rename_dir(from, to)` moves a directory, and `eitri::rename_file(from, to)` a file too large to rewrite (both
   parents opened with `open_path`; a link as `from`, even to a directory, is refused; both parents are synced).
@@ -31,7 +35,9 @@ eitri::replace_file(&stig::state().join("session.json"), &bytes)?;
 - `eitri::claim` (`take`, `probe`): the one way a maker or reader shows that it lives. `take(path)` holds a shared
   `flock` on a file or a folder (made with `0600` when a file is missing) and checks that the path still names the locked
   inode (`ClaimError::Replaced`); `probe(path)` is a non-blocking exclusive lock let go at once: `Live`, `Dead` or `Gone`.
-  The kernel ends a lock with its process, so no pid, no heartbeat and no timer. The claim paths of the runner's items are
+  The kernel ends a lock with its process, so no pid, no heartbeat and no timer. The end of a claim unlocks the file, not
+  only closes it: a child between its start and its `exec` has a copy of the descriptor, which would keep the lock
+  (`Claim::keep_on_exec` keeps a claim through an `exec` of its own process). The claim paths of the runner's items are
   `sleipnir::sync::guard::claim_path`. `hold(path)` is the exclusive lock that waits until every other holder lets go:
   the one writer of what the path names (a runner's mirror, `sleipnir::sync::mirror::Mirror::writer`).
 - `eitri::replace_file_mode(abs, bytes, mode)` is `replace_file` for a private file (a token, a key): the new file has
@@ -71,7 +77,7 @@ WAL is flushed only by `urdr`'s sync thread (`docs/develop/standards/store.md`, 
 **One caller.** `eitri::sync_fs` (one `syncfs`) writes every dirty page of the file system, so its time follows what every
 other writer left: 90 s for a merge of 76 entries and 201 s for one artifact commit under a build's writes (desktop,
 2026-12-21 and 22). The table's `[[one_caller]]` row names the one function that may call it (the runner's quiet-band
-sync, `sync_durable`), and the scanner rule `one-caller` refuses every other call in every crate but `eitri` (a test's call
+sync, `sync_durable`, only when it can't flush its folders' files one by one), and the scanner rule `one-caller` refuses every other call in every crate but `eitri` (a test's call
 is no finding). A path that needs its own writes durable flushes their data (`eitri::sync::data`, its own pages only) and
 commits its renames (`eitri::commit_metadata`). A new API of that kind gets its own row.
 

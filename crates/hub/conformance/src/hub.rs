@@ -1475,10 +1475,12 @@ mod tests {
         }
     }
 
-    /// GOT is WANT, to a millisecond (the deadline began a moment before the test read its own clock).
-    fn near(got: Duration, want: Duration) {
-        let off = got.abs_diff(want);
-        assert!(off < Duration::from_millis(1), "{got:?} is not {want:?}");
+    /// The time that D's window begins at. D read the clock when it was made, and a loaded machine may run the test some
+    /// milliseconds later: a first look that charges nothing takes that stretch out, so every value after it is exact.
+    fn begins(d: &mut Deadline) -> stund::real::Instant {
+        let at = stund::real::instant();
+        d.left_at(at, true);
+        at
     }
 
     /// A connection that a step ends is closed at once for the hub, though its reader thread still holds the socket.
@@ -1502,18 +1504,18 @@ mod tests {
     fn a_deadline_does_not_run_while_the_hub_is_blocked_on_the_disk() {
         let mut d = Deadline::new(Duration::from_secs(5), None);
         let ms = Duration::from_millis;
-        let mut at = stund::real::instant();
+        let mut at = begins(&mut d);
         // looks every 100 ms (a slice) with the hub free: charged
         for _ in 0..30 {
             at += ms(100);
             d.left_at(at, false);
         }
-        near(d.left_at(at + ms(100), false), ms(1900));
+        assert_eq!(d.left_at(at + ms(100), false), ms(1900));
         at += ms(100);
         // 4 s with the hub blocked (in slices): not charged, the 1.9 s are still left
         for _ in 0..40 {
             at += ms(100);
-            near(d.left_at(at, true), ms(1900));
+            assert_eq!(d.left_at(at, true), ms(1900));
         }
         // 1.9 s more with the hub free: over
         for _ in 0..19 {
@@ -1528,11 +1530,11 @@ mod tests {
     #[test]
     fn a_deadline_does_not_run_while_the_host_does_not_run_the_wait() {
         let mut d = Deadline::new(Duration::from_secs(10), None);
-        let mut at = stund::real::instant();
+        let mut at = begins(&mut d);
         at += Duration::from_millis(100);
-        near(d.left_at(at, false), Duration::from_millis(9900));
+        assert_eq!(d.left_at(at, false), Duration::from_millis(9900));
         at += Duration::from_secs(13);
-        near(d.left_at(at, false), Duration::from_millis(9800));
+        assert_eq!(d.left_at(at, false), Duration::from_millis(9800));
         assert_eq!(d.ended(Duration::from_secs(10)), "within 10000 ms");
         for _ in 0..5 {
             at += Duration::from_secs(13);
@@ -1717,13 +1719,13 @@ mod tests {
     fn a_deadline_does_not_run_while_the_hub_is_kept_from_running() {
         let mut d = Deadline::new(Duration::from_secs(5), None);
         let ms = Duration::from_millis;
-        let mut at = stund::real::instant();
+        let mut at = begins(&mut d);
         at += ms(100);
-        near(d.left_credited(at, false, ms(60)), ms(4960));
+        assert_eq!(d.left_credited(at, false, ms(60)), ms(4960));
         at += ms(100);
-        near(d.left_credited(at, false, ms(100)), ms(4960));
+        assert_eq!(d.left_credited(at, false, ms(100)), ms(4960));
         at += ms(100);
-        near(d.left_credited(at, false, Duration::ZERO), ms(4860));
+        assert_eq!(d.left_credited(at, false, Duration::ZERO), ms(4860));
     }
 
     /// A hub's own look: the first one is the baseline (nothing credited), the next credits what its busiest thread was
@@ -1732,19 +1734,19 @@ mod tests {
     fn a_looked_at_hub_credits_what_its_busiest_thread_was_kept_from_running() {
         let mut d = Deadline::new(Duration::from_secs(5), Some(1));
         let ms = Duration::from_millis;
-        let mut at = stund::real::instant();
+        let mut at = begins(&mut d);
         let delay = |tid: u32, ms: u64| -> Option<BTreeMap<u32, u64>> {
             Some([(tid, ms * 1_000_000), (tid + 1, 0)].into())
         };
         at += ms(100);
         // a thread already 900 ms behind at the first look: the baseline, not this wait's
-        near(d.left_seen(at, false, delay(1, 900)), ms(4900));
+        assert_eq!(d.left_seen(at, false, delay(1, 900)), ms(4900));
         at += ms(100);
         // 60 ms more behind over a 100 ms stretch: 40 ms charged
-        near(d.left_seen(at, false, delay(1, 960)), ms(4860));
+        assert_eq!(d.left_seen(at, false, delay(1, 960)), ms(4860));
         // a hub nobody looked at (no pid) credits nothing
         at += ms(100);
-        near(d.left_seen(at, false, None), ms(4760));
+        assert_eq!(d.left_seen(at, false, None), ms(4760));
     }
 
     #[test]

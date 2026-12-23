@@ -2431,3 +2431,224 @@ fn a_live_full_bridge_gets_the_debug_tools_when_its_project_begins_to_debug() {
     })
     .unwrap();
 }
+
+// ---- Task 32: an outside manager starts hub-run workers (`agents.outside-manager`) ----
+
+impl World {
+    /// The user's value of `agents.outside-manager`.
+    async fn outside_manager(&self, on: bool) {
+        let settings = self.f.settings.clone();
+        crate::clock::blocking(move |b| {
+            settings.set_level(b, "agents.outside-manager", json!(on), "user", None)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    }
+
+    /// A manager tool OP called by the attached outside agent ID: the answer's text, or the refusal's.
+    async fn manager_tool(
+        &self,
+        id: &str,
+        op: &'static str,
+        args: Value,
+    ) -> Result<String, String> {
+        self.f.tool_hub.manager(id, op, args).await
+    }
+}
+
+/// The setting off: a bound manager's manager tool is refused with the one typed reason (its `Display` is the text), and
+/// nothing starts. Every manager tool says the same, not only `agent_start`.
+#[test]
+fn an_outside_manager_is_refused_with_a_typed_reason_when_the_setting_is_off() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            use stjorn::manager::OutsideRefusal;
+            let w = world().await;
+            w.bind("claude", &w.root, "manager").await;
+            let a = w.attach(b, &w.root).await;
+            let id = a.who.id().unwrap().to_owned();
+            w.outside_manager(false).await;
+            let off = OutsideRefusal::Off.to_string();
+            for op in ["agent_start", "agent_message", "agent_stop", "merge"] {
+                let got = w
+                    .manager_tool(&id, op, json!({"profile": "mock-claude"}))
+                    .await;
+                assert_eq!(got, Err(off.clone()), "{op} with the setting off");
+            }
+            use stjorn::host::Host as _;
+            assert_eq!(w.f.agents().live_sessions().len(), 0, "no worker started");
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// A bridge bound as a worker (or a chat) has no manager tool, whatever the setting: the reason is the binding's role.
+#[test]
+fn an_outside_agent_bound_as_a_worker_is_refused_the_manager_tools() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            use stjorn::manager::OutsideRefusal;
+            let w = world().await;
+            w.bind("claude", &w.root, "worker").await;
+            let a = w.attach(b, &w.root).await;
+            let id = a.who.id().unwrap().to_owned();
+            w.outside_manager(true).await;
+            let got = w
+                .manager_tool(&id, "agent_start", json!({"profile": "mock-claude"}))
+                .await;
+            assert_eq!(got, Err(OutsideRefusal::NotManager.to_string()));
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// The parent of an outside manager's workers is its binding, read now (not its `ext:` id, which names a process), and the
+/// branch of their merges is `job/` and a name that git accepts as a ref (a binding id holds a colon, which git refuses).
+#[test]
+fn an_outside_managers_parent_is_its_binding_and_its_branch_is_a_valid_ref() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let binding = w.bind("claude", &w.root, "manager").await;
+            let a = w.attach(b, &w.root).await;
+            let sid = a.who.id().unwrap().to_owned();
+            let parent = stjorn::manager::outside_parent(&*w.f, &sid).await.unwrap();
+            assert_eq!(parent.id, binding.id, "the binding, not {sid}");
+            assert_eq!(parent.project.as_deref(), Some(w.mine.as_str()));
+            assert_eq!(parent.root, w.root);
+            assert!(parent.branch.starts_with("job/"), "{}", parent.branch);
+            git_on(&w.root, &["check-ref-format", &parent.branch]).await;
+            // a second process of the same binding is the same parent
+            let again = w.attach_kind(b, "claude", 4343, &w.root).await;
+            let other = stjorn::manager::outside_parent(&*w.f, again.who.id().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(other, parent);
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// The wake of an outside manager is its inbox (the hub cannot start its turn): what changed since its last look is in
+/// what `read_inbox` answers, once, and a read with nothing new has no digest.
+#[test]
+fn an_outside_managers_digest_is_in_its_inbox() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            w.bind("claude", &w.root, "manager").await;
+            let a = w.attach(b, &w.root).await;
+            let first = w.tool(&a.who, "read_inbox", json!({})).await.unwrap();
+            assert!(!first.contains("graph changes"), "{first}");
+            let project = w.project(&w.root).await;
+            w.user_plan(&project, "docs/plans/x/p.md").await;
+            let second = w.tool(&a.who, "read_inbox", json!({})).await.unwrap();
+            assert!(
+                second.contains("graph changes since your last look") && second.contains("one"),
+                "the digest names the new task: {second}"
+            );
+            let third = w.tool(&a.who, "read_inbox", json!({})).await.unwrap();
+            assert!(!third.contains("graph changes"), "told once: {third}");
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// The manager's nine tools are listed to a manager binding (the setting on) and to no worker binding, at every tier.
+#[test]
+fn only_a_manager_binding_has_the_managers_nine_in_its_list() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            use verk::{MANAGER_TOOLS, ToolTier};
+            let w = world().await;
+            // the hub's start gives the sessions the front (its settings)
+            w.f.mcp.bind_search(&w.f);
+            w.bind("claude", &w.root, "worker").await;
+            let worker = w.attach(b, &w.root).await;
+            w.bind("codex", &w.root, "manager").await;
+            let peer = w.bridge_in(b, &w.root);
+            let who = Identity::outside("codex", 4343, Some(1_700_000_000.0), Some(w.root.clone()))
+                .unwrap();
+            let manager = attach(&w.f, who, peer).await;
+            for tier in [ToolTier::Core, ToolTier::Process, ToolTier::Full] {
+                let has = |l: crate::sessions::ToolList| -> usize {
+                    tool_names(&l)
+                        .iter()
+                        .filter(|n| MANAGER_TOOLS.contains(&n.as_str()))
+                        .count()
+                };
+                assert_eq!(
+                    has(w.list_at(&worker.who, tier).await),
+                    0,
+                    "worker, {tier:?}"
+                );
+                assert_eq!(
+                    has(w.list_at(&manager.who, tier).await),
+                    MANAGER_TOOLS.len(),
+                    "manager, {tier:?}"
+                );
+            }
+            // the setting off: the manager binding has none either
+            w.outside_manager(false).await;
+            let l = w.list_at(&manager.who, ToolTier::Full).await;
+            assert!(
+                !tool_names(&l)
+                    .iter()
+                    .any(|n| MANAGER_TOOLS.contains(&n.as_str()))
+            );
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// A live bridge is told (its watch channel changes, which the offer turns into `tools/list_changed`) when its binding's
+/// role changes, and when the setting changes; and not when nothing moved.
+#[test]
+fn a_role_change_tells_the_live_bridge_its_list_changed() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            use verk::ToolTier;
+            let w = world().await;
+            // the hub's start gives the sessions the front (its settings)
+            w.f.mcp.bind_search(&w.f);
+            w.bind("claude", &w.root, "worker").await;
+            let a = w.attach(b, &w.root).await;
+            let (_seat, mut rx) = w.watch(&a.who, ToolTier::Full).await;
+            assert!(!rx.borrow().manager);
+            rx.mark_unchanged();
+            // worker to manager: told
+            w.bind("claude", &w.root, "manager").await;
+            skuld::wait_until_async("the bridge is told", 10, || async {
+                rx.has_changed().unwrap().then_some(())
+            })
+            .await;
+            assert!(rx.borrow_and_update().manager);
+            // the same role again: nothing moves
+            w.f.mcp.outside_refresh_now().await;
+            assert!(!rx.has_changed().unwrap(), "no change, no news");
+            // the setting off: told
+            w.outside_manager(false).await;
+            w.f.mcp.outside_refresh_now().await;
+            assert!(rx.has_changed().unwrap());
+            assert!(!rx.borrow_and_update().manager);
+            // on again, then the binding goes: told
+            w.outside_manager(true).await;
+            w.f.mcp.outside_refresh_now().await;
+            assert!(rx.borrow_and_update().manager);
+            let id = w.bind("claude", &w.root, "chat").await.id;
+            skuld::wait_until_async("told of the new role", 10, || async {
+                rx.has_changed().unwrap().then_some(())
+            })
+            .await;
+            assert!(!rx.borrow_and_update().manager, "{id}");
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}

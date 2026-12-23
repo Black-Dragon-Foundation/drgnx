@@ -27,7 +27,7 @@ http = "1"
 norn = { path = "../norn", features = ["test-hooks"] }  # `schema::make_file`: the world a target builds has a work.db
 verk = { path = "../verk" }  # the coordination tools the targets serve
 brokkr = { path = "../brokkr" }
-urdr = { path = "../urdr", features = ["test-hooks"] }
+urdr = { path = "../urdr", features = ["test-hooks", "test-support"] }  # the fuzz targets' files (`open_fixture`, `open_memory`)
 ferja = { path = "../ferja" }
 tokio = { version = "1.54", features = ["rt", "io-util", "time", "sync"] }
 # the owners the targets reach their runtime, clock, files and output through

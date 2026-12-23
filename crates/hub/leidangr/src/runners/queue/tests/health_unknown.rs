@@ -113,6 +113,64 @@ fn three_unanswered_checks_hold_the_runner_with_the_true_reason_and_an_answer_cl
     .unwrap();
 }
 
+/// Runner `r1` says at NOW whether a pressure is OVER its target.
+fn pressure(q: &Queue, over: bool, now: u64) {
+    say_state(q, "r1", now, false, None, |s| s.over = over);
+}
+
+/// A check of `r1` at 400 whose canary passes its time limit, the runner saying a pressure OVER its target or not.
+fn timed_out_check(q: &Queue, over: bool) {
+    pressure(q, over, 399);
+    q.check_now_on_owner("r1");
+    q.tick(400);
+    check_answered(q, "r1", "Timeout", 400);
+    assert_eq!(canary_of(q, "r1"), None, "the check has ended");
+}
+
+// [D] pure (desktop, 2026-12-22: the canary `true` passed its 60 s on a disk at 73 % io pressure, the check counted as a
+// failure, and the benched runner stood idle for the next 300 s): a canary past its time limit while the runner says a
+// pressure over its target is no strike, and the runner's word that the pressure is under it makes the next check due
+#[test]
+fn a_canary_that_times_out_under_pressure_is_no_strike_and_the_calm_state_checks_again() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let (_dir, q) = proven_runner(b);
+            timed_out_check(&q, true);
+            assert_eq!(q.runner_on_owner("r1").unwrap().strikes, 0);
+            q.tick(450);
+            assert_eq!(canary_of(&q, "r1"), None, "the pressure is still over");
+            pressure(&q, false, 460);
+            q.tick(460);
+            assert!(canary_of(&q, "r1").is_some(), "checked at the calm state");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: a pressure that never ends still gets its next check, at `RETRY_S`; a canary that times out with no pressure
+// said is a failure, and no state of the runner brings its next check nearer than that
+#[test]
+fn the_retry_is_the_latest_time_and_a_time_out_without_pressure_stays_a_failure() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for (over, strikes) in [(true, 0), (false, 1)] {
+                let (_dir, q) = proven_runner(b);
+                timed_out_check(&q, over);
+                assert_eq!(q.runner_on_owner("r1").unwrap().strikes, strikes, "{over}");
+                if !over {
+                    pressure(&q, true, 410);
+                    pressure(&q, false, 420);
+                }
+                q.tick(400 + health::RETRY_S - 1);
+                assert_eq!(canary_of(&q, "r1"), None, "{over}: before the retry");
+                q.tick(400 + health::RETRY_S);
+                assert!(canary_of(&q, "r1").is_some(), "{over}: at the retry");
+            }
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: the checks in a row that hold a runner for no answer are the setting `unknown-checks` (three by default):
 // with 2 the second holds it, with 4 the third does not and the fourth does
 #[test]

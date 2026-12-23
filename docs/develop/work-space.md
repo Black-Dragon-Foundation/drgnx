@@ -225,7 +225,7 @@ glyphs of `drgnx-face-glyphs`.
 
 ### Keys and the native view model (`vegvisir::nav`)
 
-The editor answers the map's keys from a replica of the map's model (Sjá, in Nidhogg), never from the hub. The hub
+The editor answers the map's keys from a replica of the map's model (Sjá), never from the hub. The hub
 sends, with each shown item, where each arrow goes from it; `vegvisir::nav` computes those links over the frame (the
 items a view shows, their places in its layout, and the chain edges among them), with the rules the editor's own
 navigation had:

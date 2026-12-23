@@ -113,7 +113,7 @@ pub fn collect(b: &saman::Blocking, want: &[Fact]) -> BTreeMap<String, String> {
             Fact::Memory => read(b, "/proc/meminfo")
                 .and_then(|t| mem_gib(&t))
                 .map(|g| ("memory", format!("{g} GiB"))),
-            Fact::Gpu => gpus(b).map(|g| ("gpu", g)),
+            Fact::Gpu => gpus(b, Path::new("/sys/class/drm")).map(|g| ("gpu", g)),
         };
         if let Some((k, v)) = got {
             out.insert(k.to_string(), v);
@@ -122,16 +122,24 @@ pub fn collect(b: &saman::Blocking, want: &[Fact]) -> BTreeMap<String, String> {
     out
 }
 
-/// Each `/sys/class/drm/card*/device/{vendor,device}`, sorted, as `vendor:device` joined by commas.
-fn gpus(b: &saman::Blocking) -> Option<String> {
+/// Each `card*/device/{vendor,device}` of the class folder DRM (`/sys/class/drm`), sorted, as `vendor:device` joined by
+/// commas. A machine with no such folder has no card: that is the fact, and it is the empty text. A card whose files do not
+/// read is no fact.
+fn gpus(b: &saman::Blocking, drm: &Path) -> Option<String> {
+    let cards = match eitri::fs::read_dir(b, drm) {
+        Ok(cards) => cards,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(String::new()),
+        Err(_) => return None,
+    };
     let mut found = vec![];
-    for e in eitri::fs::read_dir(b, "/sys/class/drm").ok()?.flatten() {
+    for e in cards.flatten() {
         let name = e.file_name();
         let name = name.to_str()?;
         if !name.starts_with("card") || name.contains('-') {
             continue;
         }
-        let dev = e.path().join("device");
+        // the card and its `device` are links in sysfs, and a file is read through no link
+        let dev = eitri::fs::canonicalize(b, e.path().join("device")).ok()?;
         let vendor = read(b, dev.join("vendor").to_str()?)?;
         let device = read(b, dev.join("device").to_str()?)?;
         found.push(format!("{}:{}", vendor.trim(), device.trim()));
@@ -165,6 +173,30 @@ mod tests {
     fn the_cpu_model_is_the_first_model_name() {
         let t = "processor\t: 0\nmodel name\t: Some CPU @ 3.00GHz\nmodel name\t: other\n";
         assert_eq!(cpu_model(t).as_deref(), Some("Some CPU @ 3.00GHz"));
+    }
+
+    /// The cards are links in sysfs, as their `device` folders are: the fact reads through both. No class folder is no
+    /// card; a card that does not read is no fact.
+    #[test]
+    fn the_gpu_fact_reads_a_card_behind_its_links() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = eitri::fs::canonicalize(b, d.path()).unwrap();
+            let drm = root.join("class/drm");
+            assert_eq!(gpus(b, &drm).as_deref(), Some(""), "no card");
+            let pci = root.join("devices/pci0/0000:01:00.0");
+            let card = pci.join("drm/card1");
+            for dir in [&drm, &card, &drm.join("card1-DP-1")] {
+                eitri::fs::create_dir_all(b, dir).unwrap();
+            }
+            eitri::replace_file(b, &pci.join("vendor"), b"0x10de\n").unwrap();
+            eitri::fs::symlink(b, &pci, card.join("device")).unwrap();
+            eitri::fs::symlink(b, &card, drm.join("card1")).unwrap();
+            assert_eq!(gpus(b, &drm), None, "a card with no device id");
+            eitri::replace_file(b, &pci.join("device"), b"0x2204\n").unwrap();
+            assert_eq!(gpus(b, &drm).as_deref(), Some("0x10de:0x2204"));
+        })
+        .unwrap();
     }
 
     /// F4: the host's facts carry the recorder's version, a hash of what decides what a recording means.

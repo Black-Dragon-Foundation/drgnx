@@ -8,7 +8,8 @@ use super::artifact_copies::committed;
 use super::*;
 
 /// The frames of type T (`pins`, `evict`) RUNNER was sent up to now, as JSON: read up to a `ping` sent after them (one
-/// session sends in order).
+/// session sends in order). A frame about a job (`cancel`, `done`) waits for the ack of the store's writer and the `ping`
+/// does not: a test that reads one settles the queue first.
 pub(super) async fn frames_heard(
     q: &Queue,
     runner: &str,

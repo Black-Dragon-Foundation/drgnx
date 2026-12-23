@@ -14,7 +14,6 @@
 
 use std::collections::BTreeMap;
 
-use forseti::caches::CacheSpec;
 use forseti::passkey::TreeFile;
 use forseti::{
     ArtifactBuild, ArtifactKey, ArtifactUse, Canon, Derived, Expect, Kind, Role, Weight,
@@ -55,6 +54,8 @@ pub struct Planned {
     pub argv: Vec<String>,
     /// The toolchain's image by digest (`name@sha256:…`), when it is a reference; an image artifact is a use instead.
     pub image: Option<String>,
+    /// The reference of each digest toolchain of the stage and of its artifacts' builds, by its digest.
+    pub images: BTreeMap<String, String>,
     pub host: bool,
     pub job: PackJob,
     /// What the user should know about this stage's plan (the build scope), shown beside the stage when the check starts.
@@ -88,6 +89,8 @@ pub struct TreeFacts<'a> {
     pub overlay: &'a [ManifestEntry],
     /// This machine's toolchain stamp ([`crate::exec::env_stamp`]), with the platform.
     pub env_stamp: &'a str,
+    /// The runners' own image (`runners.image`), which runs an entry that names no toolchain; none: not set.
+    pub image: Option<&'a str>,
     /// The project the check is of ([`forseti::stage::StageId::project`]).
     pub project: &'a str,
     /// The architecture a stage is placed on and keyed for: placement's answer ([`crate::runners::Queue::target_arch`]),
@@ -115,8 +118,31 @@ fn is_stage(pack: &JobPack, name: &str) -> bool {
     pack.stages.iter().any(|s| s.name == name)
 }
 
-/// WORDS as stages: a pipeline becomes its stages, each stage follows the stages it `needs`, none twice. A word that is
-/// no stage or pipeline is refused with the names the pack has.
+/// The one selector of STAGE for a check that names it with A and with B: the rows of both (`STAGE=A,B`). An expression is
+/// one whole selector in its tool's own words, so it joins nothing: two different ones are refused, never one dropped.
+fn both(stage: &str, a: String, b: &str) -> villa::Result<String> {
+    if a == b {
+        return Ok(a);
+    }
+    let rows = forseti::dialect::rows_of;
+    let one = |s: &str| rows(s).iter().any(|r| r.starts_with("expr:"));
+    if one(&a) || one(b) {
+        return Err(villa::Error::invalid(format!(
+            "the stage `{stage}` is named with two selections, `{a}` and `{b}`: write them as one"
+        )));
+    }
+    let mut all = rows(&a);
+    for r in rows(b) {
+        if !all.contains(&r) {
+            all.push(r);
+        }
+    }
+    Ok(all.join(","))
+}
+
+/// WORDS as stages: a pipeline becomes its stages, each stage follows the stages it `needs`, none twice; a stage named
+/// with more than one selection runs the rows of each ([`both`]). A word that is no stage or pipeline is refused with the
+/// names the pack has.
 pub fn expand(pack: &JobPack, words: &[Word]) -> villa::Result<Vec<Word>> {
     fn add(
         pack: &JobPack,
@@ -125,9 +151,10 @@ pub fn expand(pack: &JobPack, words: &[Word]) -> villa::Result<Vec<Word>> {
         stack: &mut Vec<String>,
     ) -> villa::Result<()> {
         if let Some(have) = out.iter_mut().find(|o| o.stage == w.stage) {
-            if have.select.is_none() {
-                have.select = w.select.clone();
-            }
+            have.select = match (have.select.take(), &w.select) {
+                (Some(a), Some(b)) => Some(both(&w.stage, a, b)?),
+                (a, b) => a.or_else(|| b.clone()),
+            };
             return Ok(());
         }
         if stack.contains(&w.stage) {
@@ -189,6 +216,12 @@ pub fn expand(pack: &JobPack, words: &[Word]) -> villa::Result<Vec<Word>> {
     let mut out = vec![];
     for w in words {
         if let Some(p) = pack.pipelines.iter().find(|p| p.name == w.stage) {
+            if p.stages.is_empty() {
+                return Err(villa::Error::invalid(format!(
+                    "the pipeline `{}` has no stage: nothing would run",
+                    p.name
+                )));
+            }
             // a pipeline's selector goes to every stage of it (`conformance=GLOB` to each shard); a stage that takes no
             // selection refuses it at its plan, by name. The stages it needs get none.
             for s in &p.stages {
@@ -233,18 +266,56 @@ struct Ctx<'a> {
     tags: &'a mut TagDigests,
     allow: Vec<String>,
     memo: BTreeMap<String, ArtifactUse>,
+    /// The reference of each digest toolchain resolved so far, by its digest ([`Planned::images`]).
+    images: BTreeMap<String, String>,
     stack: Vec<String>,
     /// The check's stages as [`expand`] made them: a stage's `scope-from` reads the selector of one of them.
     words: &'a [Word],
 }
 
+impl Ctx<'_> {
+    /// The toolchain that is the image REFERENCE of the digest DIGEST, with ENV.
+    fn by_digest(
+        &mut self,
+        reference: &str,
+        digest: &str,
+        env: Vec<(String, String)>,
+    ) -> villa::Result<Tc> {
+        let identity = forseti::toolchain_identity(digest)?;
+        self.images.insert(identity.clone(), reference.to_string());
+        Ok(Tc {
+            image: Some(reference.to_string()),
+            identity,
+            artifact: None,
+            env,
+        })
+    }
+}
+
+/// Whether the entry E runs in a container for which it names no image: it runs in the runners' own (`runners.image`). A
+/// `host` stage, an image build and an artifact with no steps (the runner downloads it) run in none.
+fn in_runners_image(e: &Entry, artifact: bool, canon: &Canon) -> bool {
+    let named = e.toolchain.is_some()
+        || (e.uses.iter()).any(|u| matches!(u.how.as_str(), "image" | "toolchain"));
+    let none =
+        e.host || (artifact && (e.kind.as_deref() == Some("image") || steps_of(canon).is_empty()));
+    !named && !none
+}
+
+/// The toolchain NAME, resolved. With no name: the runners' own image when the entry runs in it (OWN), so its key names the
+/// image that runs it; none when that image is not set, or is named by a tag, which says nothing of what runs.
 fn toolchain_of(
     b: &saman::Blocking,
     cx: &mut Ctx,
     name: Option<&str>,
+    own: bool,
 ) -> villa::Result<Option<Tc>> {
     let Some(name) = name else {
-        return Ok(None);
+        let image = cx.facts.image.filter(|_| own);
+        return match image.and_then(|i| Some((i, i.rsplit_once('@')?.1))) {
+            Some((image, digest)) => cx.by_digest(image, digest, vec![]).map(Some),
+            None => Ok(None),
+        };
     };
     let tc = cx
         .found
@@ -264,22 +335,12 @@ fn toolchain_of(
                 "--image {r}: name the image by digest, NAME@sha256:HEX"
             )));
         };
-        return Ok(Some(Tc {
-            image: Some(r.to_string()),
-            identity: forseti::toolchain_identity(&format!("sha256:{digest}"))?,
-            artifact: None,
-            env: tc.env.clone(),
-        }));
+        return cx.by_digest(r, digest, tc.env.clone()).map(Some);
     }
     Ok(Some(match &tc.image {
         ImageSrc::Ref(r) => {
             let digest = r.rsplit_once('@').map_or(r.as_str(), |(_, d)| d);
-            Tc {
-                image: Some(r.clone()),
-                identity: forseti::toolchain_identity(digest)?,
-                artifact: None,
-                env: tc.env.clone(),
-            }
+            cx.by_digest(r, digest, tc.env.clone())?
         }
         ImageSrc::Artifact(a) => {
             let used = artifact(b, cx, a, "image", &None)?;
@@ -323,14 +384,23 @@ fn artifact(
         .clone();
     let canon = pack.resolve(name)?;
     cx.stack.push(name.to_string());
-    let tc = toolchain_of(b, cx, e.toolchain.as_deref())?;
+    let own = in_runners_image(&e, true, &canon);
+    let tc = toolchain_of(b, cx, e.toolchain.as_deref(), own)?;
     let mut uses = vec![];
     for u in &e.uses {
         uses.push(artifact(b, cx, &u.artifact, &u.how, &u.at)?);
     }
     cx.stack.pop();
     let kind = e.kind.clone().unwrap_or_else(|| "command".into());
-    let identity = tc.as_ref().map(|t| t.identity.clone()).unwrap_or_default();
+    // `image …`, also for an image named by a tag: a hub up to 0.1.0 built such an artifact in another image under the plain
+    // identity, so none of those answers
+    let identity = match &tc {
+        Some(t) if t.image.is_some() => format!("image {}", t.identity),
+        Some(t) => t.identity.clone(),
+        None => (cx.facts.image.filter(|_| own))
+            .map(|i| format!("image {i}"))
+            .unwrap_or_default(),
+    };
     let (key, build) = if kind == "image" {
         let dir = str_of(&canon, "dir").unwrap_or_else(|| ".".into());
         let entry = ImageEntry {
@@ -590,43 +660,6 @@ fn net_of(
     Ok((hosts, hash, base))
 }
 
-/// The preset of the stage E of FOUND's pack (none: it names none) and its caches, resolved from CANON: a cache the preset
-/// declares too keeps the preset's `size-env` (the tool's own size limit; the key has it in the preset's canon). What
-/// the stage's job carries as its `outputs` and `caches` comes from here, for the plan and for the pack's own test.
-fn preset_and_caches(
-    found: &Found,
-    e: &Entry,
-    canon: &Canon,
-) -> villa::Result<(
-    Option<vordr::preset::Preset>,
-    Vec<CacheSpec>,
-    Option<String>,
-)> {
-    // the preset's report, unless the stage's parser is `exit`: the exit code decides there, and a report that the stage
-    // never writes would only be said as missing
-    let (preset, report) = match &e.preset {
-        Some(_) => {
-            let r = vordr::preset::resolve(&found.pack, e, canon.clone())?;
-            let report = r
-                .parser
-                .as_deref()
-                .is_some_and(|p| p != "exit")
-                .then(|| r.preset.results.report.clone())
-                .flatten();
-            (Some(r.preset), report)
-        }
-        None => (None, None),
-    };
-    let mut caches = caches_of(canon);
-    for c in caches.iter_mut().filter(|c| c.size_env.is_none()) {
-        c.size_env = preset
-            .as_ref()
-            .and_then(|p| p.caches.iter().find(|d| d.name == c.name))
-            .and_then(|d| d.size_env.clone());
-    }
-    Ok((preset, caches, report))
-}
-
 /// A stage or an artifact writes no memory number (the user, 2026-12-16: "all this max min calculations should be
 /// automatic for all steps"): the ceiling is the machine's room and the figure is the key's measured history. A `mem` line
 /// is refused by name, with what replaced it.
@@ -650,9 +683,30 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         .find(|s| s.name == w.stage)
         .ok_or_else(|| villa::Error::not_found(format!("no stage `{}`", w.stage)))?
         .clone();
-    let canon = found.pack.resolve(&w.stage)?;
+    // no `..`: a field of the stage or its preset that no job uses does not compile
+    let vordr::preset::ResolvedStage {
+        preset: _,
+        from_project: _,
+        mut env,
+        parser,
+        report,
+        tools,
+        size_env,
+        outputs,
+        unit_from_argv,
+        jobserver,
+        trace: trace_tables,
+        unit_keys,
+        keep_going,
+        // for `jobs pack show`
+        left_out: _,
+        entry: canon,
+    } = found.pack.resolved(&w.stage)?;
     no_mem_line(&canon, &w.stage)?;
-    let tc = toolchain_of(b2, cx, e.toolchain.as_deref())?;
+    let own = in_runners_image(&e, false, &canon);
+    let tc = toolchain_of(b2, cx, e.toolchain.as_deref(), own)?;
+    // it runs in an image that a tag names: which one ran is not known, so it records nothing and joins nothing
+    let by_tag = cx.facts.image.filter(|_| own && tc.is_none());
     let mut artifacts: Vec<ArtifactUse> = tc.iter().filter_map(|t| t.artifact.clone()).collect();
     for u in &e.uses {
         artifacts.push(artifact(b2, cx, &u.artifact, &u.how, &u.at)?);
@@ -663,7 +717,14 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     // the selection: `STAGE=a,b` goes through the stage's dialect, as the one `{rows}` item
     // the build scope: the packages the filter names, or none (the workspace)
     let scope = super::scope::of(&canon, cx.words, cx.req.role);
-    let note = super::scope::note(&canon, cx.words, cx.req.role);
+    let no_record = by_tag.map(|i| {
+        format!(
+            "it names no toolchain and runs in `runners.image` ({i}), a tag: no pass is recorded; set the image by digest, NAME@sha256:HEX"
+        )
+    });
+    let note = [super::scope::note(&canon, cx.words, cx.req.role), no_record];
+    let note =
+        Some(note.into_iter().flatten().collect::<Vec<_>>().join("; ")).filter(|n| !n.is_empty());
     let mut argv = super::scope::expand(
         strs(&canon, "run"),
         scope.as_deref(),
@@ -672,7 +733,14 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     let template = argv.clone();
     let mut suite = None;
     let dialect = e.select.clone();
-    let parser = e.parser.clone().unwrap_or_else(|| "exit".into());
+    let mut caches = caches_of(&canon);
+    for c in &mut caches {
+        c.size_env = size_env
+            .iter()
+            .find(|(n, _)| *n == c.name)
+            .map(|(_, v)| v.clone());
+    }
+    let parser = parser.unwrap_or_else(|| "exit".into());
     let listed: Vec<String> = match &w.select {
         Some(s) => forseti::dialect::rows_of(s),
         None => vec![],
@@ -703,25 +771,34 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
                 w.stage
             )));
         }
+        // it selects no rows, but it names how they are read, or how many it must show: its report counts
+        (None, true)
+            if parser != "exit"
+                && (e.parser.is_some()
+                    || canon.get("expect").and_then(|x| x.get("min-ran")).is_some()) =>
+        {
+            suite = Some(Suite {
+                parser: parser.clone(),
+                dialect: None,
+                listed: vec![],
+                classes: Default::default(),
+            });
+        }
+        // a build or a lint of a preset with a report: its exit code decides
         (None, true) => {}
-    }
-    // the programs the stage's image must have (the pack's, then the stage's own): the job's own, looked up in its image
-    // before its command by whichever machine runs it (`forseti::toolcheck`), whatever command a units plan puts there
-    let mut tools: Vec<String> = vec![];
-    if !e.host {
-        tools = found.pack.tools.clone();
-        tools.extend(strs(&canon, "tools"));
-        tools.sort();
-        tools.dedup();
     }
     let timing = str_of(&canon, "lane").as_deref() == Some("timing");
     let class = e.class;
     let toolchain = tc.as_ref().map(|t| t.identity.clone()).unwrap_or_default();
-    // the preset's build outputs (lent from the runner's pool, mounted where the tool writes them) and its report (read
-    // where the stage wrote it) go to the runner with the job
-    let (preset, caches, report) = preset_and_caches(found, &e, &canon)?;
     // a traced stage: the recorder's settings; the facts it names are in the stage's identity
-    let trace = trace_spec(&canon, preset.as_ref(), timing);
+    let trace = trace_spec(&canon, trace_tables.as_ref(), timing);
+    // a traced key holds no set of units, so a listing that lost one would pass
+    if trace.is_some() && canon.get("units").and_then(|u| u.get("command")).is_some() {
+        return Err(villa::Error::invalid(format!(
+            "the stage `{}` has `trace = true` and lists its units: a traced key does not hold which units were listed; remove one",
+            w.stage
+        )));
+    }
     // the stage's one identity, built once: the canon is resolved (its tools, `env`, command and dialect are in the
     // entry hash), the role and the architecture are in it, so a join, a reuse and a unit key all read this
     let stage_id = forseti::stage::StageId {
@@ -753,19 +830,18 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
             .as_ref()
             .map(|t| forseti::recorded::tables_hash(&t.tables))
             .unwrap_or_default(),
-        output: super::jobpack::output_cfg(&canon, preset.as_ref())?.map(Box::new),
+        output: super::jobpack::output_cfg(&canon, unit_keys.as_ref())?.map(Box::new),
     };
     // a timing run measures and a fresh one rebuilds: neither joins a job in flight nor reuses a pass
-    let ident = if timing || cx.req.fresh {
+    let ident = if timing || cx.req.fresh || by_tag.is_some() {
         String::new()
     } else {
         stage_id.join_key(cx.facts.tree_key)
     };
     let mut derived = Derived {
-        outputs: preset
-            .as_ref()
-            .map(|p| p.outputs.clone())
-            .unwrap_or_default(),
+        // the build outputs (lent from the runner's pool, mounted where the tool writes them) and the report (read where
+        // the stage wrote it) go to the runner with the job
+        outputs,
         unpooled: !e.outputs_pool,
         outputs_share: super::scope::share(&e.outputs_share, &scope),
         outputs_mode: e.outputs_mode,
@@ -775,13 +851,15 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         expand: true,
         io_heavy: class == Class::IoHeavy,
         host: e.host,
+        // looked up in the job's image before its command by whichever machine runs it (`forseti::toolcheck`), whatever
+        // command a units plan puts there
         tools,
         tmp_disk: e.tmp_disk,
         git_ro: str_of(&canon, "git").as_deref() == Some("ro"),
-        jobserver: preset.as_ref().is_some_and(|p| p.jobserver),
+        jobserver,
         stall_s: seconds(&canon, "stall"),
         silent_s: seconds(&canon, "silent"),
-        unit_from_argv: str_of(&canon, "unit-from-argv"),
+        unit_from_argv,
         progress: e.progress.clone(),
         dialect: dialect
             .as_deref()
@@ -796,7 +874,6 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     if derived.trace.is_some() {
         derived.listing_digest = Some(forseti::passkey::listing_digest(cx.facts.files));
     }
-    let mut env = pairs_of(&canon, "env");
     if let Some(t) = &tc {
         for (k, v) in &t.env {
             if !env.iter().any(|(ek, _)| ek == k) {
@@ -806,7 +883,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     }
     derived.env = env.clone();
     (derived.hosts, derived.net_hash, derived.net_base) = net_of(found, cx.req.role, &e)?;
-    let expect = match canon.get("expect") {
+    let mut expect = match canon.get("expect") {
         Some(x) => Expect {
             min_ran: match x.get("min-ran") {
                 Some(Canon::Int(n)) => u32::try_from(*n).ok(),
@@ -819,9 +896,25 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         },
         None => Expect::default(),
     };
+    // a stage with a report passes only when it ran a row, also when its pack says nothing of it: a selector that matches
+    // nothing proves nothing. Not one shard of a selection (the check as a whole must have a row of it), and not a stage
+    // that may run a part of its units (a unit may have no tests).
+    let whole = match &w.select {
+        Some(_) => cx.words.iter().filter(|x| x.select == w.select).count() == 1,
+        None => dialect.is_none() || canon.get("units").and_then(|u| u.get("command")).is_none(),
+    };
+    let reads_rows = suite.as_ref().is_some_and(|s| s.parser != "exit");
+    if expect.min_ran.is_none() && reads_rows && !timing && whole {
+        expect.min_ran = Some(1);
+    }
     let kind = if timing {
         "timing"
-    } else if e.parser.as_deref().is_some_and(|p| p != "exit") {
+    } else if suite
+        .as_ref()
+        .map(|s| s.parser.as_str())
+        .or(e.parser.as_deref())
+        .is_some_and(|p| p != "exit")
+    {
         "test"
     } else {
         "check"
@@ -834,7 +927,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         .and_then(|g| g.into_iter().find(|(s, _)| *s == w.stage));
     let gate_age = gate_entry.as_ref().and_then(|(_, a)| *a);
     let in_gate = gate_entry.is_some();
-    let output_spec = super::jobpack::output_spec(&canon, preset.as_ref(), &stage_id.arch);
+    let output_spec = super::jobpack::output_spec(&canon, unit_keys.as_ref(), &stage_id.arch);
     let job = PackJob {
         stage: w.stage.clone(),
         check: cx.req.check.to_string(),
@@ -860,12 +953,13 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         stage_id,
         tree_key: cx.facts.tree_key.to_string(),
         // a timing run measures, so it never skips
-        units: if timing {
+        units: if timing || by_tag.is_some() {
             None
         } else {
             super::unitcache::UnitCache::of(
                 &canon,
                 &template,
+                keep_going,
                 w.select.is_some(),
                 cx.facts.tree_key,
                 std::sync::Arc::new(cx.facts.files.to_vec()),
@@ -890,7 +984,9 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         needs: e.needs.clone(),
         inputs: e.inputs.clone(),
         argv,
-        image: tc.and_then(|t| t.image),
+        // the toolchain's: a stage in the runners' own image names none
+        image: tc.filter(|_| !own).and_then(|t| t.image),
+        images: cx.images.clone(),
         host: e.host,
         job,
         note,
@@ -917,6 +1013,7 @@ pub fn graph(
         tags,
         allow,
         memo: BTreeMap::new(),
+        images: BTreeMap::new(),
         stack: vec![],
         words: &words,
     };
@@ -983,7 +1080,8 @@ fn count_dependents(planned: &mut [Planned]) {
     }
 }
 
-/// The check's verdict: the worst of its stages (infra over fail over stopped over pass); a check without stages passes.
+/// The check's verdict: the worst of its stages (infra over fail over stopped over pass). A check without stages ran
+/// nothing, so it has no result (infra), never a pass.
 pub fn worst(stages: &[Verdict]) -> Verdict {
     let rank = |v: &Verdict| match v {
         Verdict::Pass => 0,
@@ -995,7 +1093,7 @@ pub fn worst(stages: &[Verdict]) -> Verdict {
         .iter()
         .copied()
         .max_by_key(rank)
-        .unwrap_or(Verdict::Pass)
+        .unwrap_or(Verdict::Infra)
 }
 
 /// A job's wire verdict from the scheduler's.
@@ -1042,6 +1140,8 @@ mod tests {
     use sleipnir::artifact::image::MapTree;
     use std::collections::BTreeMap;
     mod dirty_log;
+    mod images;
+    mod preset_fields;
     mod scope;
     mod scratch;
 
@@ -1157,6 +1257,18 @@ full = ["after", "unit", "perf"]
         stamp: &str,
         w: &[&str],
     ) -> villa::Result<Vec<Planned>> {
+        plan_in(b, f, role, fresh, (stamp, None), w)
+    }
+
+    /// [`plan_with`] on a machine of STAMP whose `runners.image` is IMAGE.
+    fn plan_in(
+        b: &saman::Blocking,
+        f: &Found,
+        role: Role,
+        fresh: bool,
+        (stamp, image): (&str, Option<&str>),
+        w: &[&str],
+    ) -> villa::Result<Vec<Planned>> {
         // a lock with one registry package: a fetch of the cargo preset reads it for its download list
         let lock = "version = 4\n\n[[package]]\nname = \"dep\"\nversion = \"1.0.0\"\n\
                     source = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"abcd\"\n";
@@ -1176,6 +1288,7 @@ full = ["after", "unit", "perf"]
             now: 0,
             overlay: &[],
             env_stamp: stamp,
+            image,
             project: "p",
             arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
             tree: &tree,
@@ -1224,6 +1337,7 @@ full = ["after", "unit", "perf"]
             now: 0,
             overlay: &[],
             env_stamp: "s",
+            image: None,
             project: "p",
             arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
             tree: &tree,
@@ -1320,6 +1434,7 @@ run = ["true"]
             now: 0,
             overlay: &[],
             env_stamp: "s",
+            image: None,
             project: "p",
             arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
             tree: &tree,
@@ -1446,6 +1561,180 @@ run = ["true"]
         assert_eq!(outs("py"), [("venv".to_string(), ".venv".to_string())]);
         assert!(outs("lint").is_empty());
     }).unwrap();
+    }
+
+    /// [D] (the preset's `[units]` and `parser` reached no job) a split stage lists its preset's units, and a stage with
+    /// rows reads them with its preset's parser, so a run whose filter names no test ran no row and is no pass; the
+    /// stage's own `parser` wins
+    #[test]
+    fn a_split_stage_carries_its_presets_units_and_parser() {
+        saman::entry(|b| {
+            let stage = |name: &str, more: &str| {
+                format!(
+                    "[[stage]]\nname = \"{name}\"\npreset = \"go\"\ntoolchain = \"gcc\"\nrun = [\"t\", \"{{rows}}\"]\n\
+                     split = \"units\"\nselect = \"args:{{name}}\"\n{more}\n"
+                )
+            };
+            let text = pack_text(D).replace(
+                "[pipelines]",
+                &format!(
+                    "{}{}[pipelines]",
+                    stage("go", ""),
+                    stage("quiet", "parser = \"exit\"")
+                ),
+            );
+            let f = jobpack::discover(b, Role::Author, &Text(text))
+                .unwrap()
+                .unwrap();
+            let p = plan_with(
+                b,
+                &f,
+                Role::Author,
+                false,
+                "stamp-a",
+                &["go=nothing", "quiet"],
+            )
+            .unwrap();
+            let job = |s: &str| p.iter().find(|x| x.stage == s).unwrap().job.clone();
+            let go = job("go");
+            let units = go.units.unwrap();
+            assert_eq!(units.list[..2], ["go", "list"]);
+            assert_eq!(units.dialect.as_deref(), Some("args:{dir}"));
+            assert!(go.stage_id.needs_listing());
+            assert_eq!((go.suite.unwrap().parser.as_str(), &*go.kind), ("junit", "test"));
+            let quiet = job("quiet");
+            assert_eq!(
+                (quiet.suite.unwrap().parser.as_str(), &*quiet.kind),
+                ("exit", "check")
+            );
+        })
+        .unwrap();
+    }
+
+    /// The plan of WORDS over the test pack with STAGES added to it.
+    fn plan_added(b: &saman::Blocking, stages: &str, w: &[&str]) -> villa::Result<Vec<Planned>> {
+        let text = pack_text(D)
+            .replace("jobs = 1\n", "jobs = 2\n")
+            .replace("[pipelines]", &format!("{stages}\n[pipelines]"));
+        let f = jobpack::discover(b, Role::Author, &Text(text))
+            .unwrap()
+            .unwrap();
+        plan_with(b, &f, Role::Author, false, "stamp-a", w)
+    }
+
+    /// [D] pure: a stage with a report passes only when it ran a row, also when its pack says nothing of it; the pack's own
+    /// number wins. No default: a stage that only exits, one selector given to several stages (a shard may have no row of
+    /// it: the check as a whole needs one), and a stage that runs a part of its units (a unit may have no tests).
+    #[test]
+    fn a_stage_with_a_report_expects_a_row_unless_it_is_a_shard_of_a_selection() {
+        saman::entry(|b| {
+            let stage = |name: &str, more: &str| {
+                format!(
+                    "[[stage]]\nname = \"{name}\"\ntoolchain = \"gcc\"\nrun = [\"t\", \"{{rows}}\"]\nselect = \"args:{{name}}\"\n{more}\n"
+                )
+            };
+            let stages = [
+                stage("s1", "parser = \"tap\""),
+                stage("s2", "parser = \"tap\""),
+                stage("own", "parser = \"tap\"\nexpect = { min-ran = 7 }"),
+                stage("exits", "parser = \"exit\""),
+                "[[stage]]\nname = \"part\"\npreset = \"go\"\ntoolchain = \"gcc\"\nrun = [\"t\", \"{rows}\"]\nsplit = \"units\"\n"
+                    .to_string(),
+            ]
+            .concat();
+            for (word, want) in [
+                (&["s1"][..], Some(1)),
+                (&["s1=typo"], Some(1)),
+                (&["s1=a", "s2=a"], None),
+                (&["own"], Some(7)),
+                (&["exits"], None),
+                (&["part"], None),
+            ] {
+                let p = plan_added(b, &stages, word).unwrap();
+                assert_eq!(p[0].job.expect.min_ran, want, "{word:?}");
+            }
+        })
+        .unwrap();
+    }
+
+    /// [D] pure: a stage that selects no rows and names a parser, or how many rows it must show, has its rows read, so its
+    /// `min-ran` counts. A build of a preset that has a report is not one: it writes none, and its exit code decides.
+    #[test]
+    fn a_stage_with_a_parser_and_no_selector_has_its_rows_read() {
+        saman::entry(|b| {
+            let stage = |name: &str, more: &str| {
+                format!(
+                    "[[stage]]\nname = \"{name}\"\ntoolchain = \"gcc\"\nrun = [\"t\"]\n{more}\n"
+                )
+            };
+            let stages = [
+                stage("own", "parser = \"tap\""),
+                stage("shows", "preset = \"cargo\"\nexpect = { min-ran = 3 }"),
+                stage("compile", "preset = \"cargo\""),
+                stage("exits", "preset = \"cargo\"\nparser = \"exit\""),
+            ]
+            .concat();
+            for (word, parser, min) in [
+                ("own", Some("tap"), Some(1)),
+                ("shows", Some("junit"), Some(3)),
+                ("compile", None, None),
+                ("exits", None, None),
+            ] {
+                let p = plan_added(b, &stages, &[word]).unwrap();
+                let job = &p[0].job;
+                let read = job.suite.as_ref().map(|s| s.parser.as_str());
+                assert_eq!((read, job.expect.min_ran), (parser, min), "{word}");
+            }
+        })
+        .unwrap();
+    }
+
+    /// [D] pure: `keep-going = true` of a stage reaches its unit cache; a stage that does not say it does not claim it.
+    #[test]
+    fn a_stage_says_that_a_red_run_runs_every_test() {
+        saman::entry(|b| {
+            let stage = |name: &str, more: &str| {
+                format!(
+                    "[[stage]]\nname = \"{name}\"\npreset = \"go\"\ntoolchain = \"gcc\"\nrun = [\"t\", \"{{rows}}\"]\nsplit = \"units\"\n{more}\n"
+                )
+            };
+            let stages = [
+                stage("goes-on", "keep-going = true"),
+                stage("stops", "keep-going = false"),
+                stage("silent", ""),
+            ]
+            .concat();
+            for (word, want) in [("goes-on", true), ("stops", false), ("silent", false)] {
+                let p = plan_added(b, &stages, &[word]).unwrap();
+                let units = p[0].job.units.as_ref().unwrap();
+                assert_eq!(units.keep_going, want, "{word}");
+            }
+        })
+        .unwrap();
+    }
+
+    /// [D] pure: a traced stage that lists units is refused by name: its key does not hold the set of the listed units, so a
+    /// listing that lost a unit would pass. A traced stage with no listing is as it was.
+    #[test]
+    fn a_traced_stage_that_lists_units_is_refused() {
+        saman::entry(|b| {
+            let stage = |more: &str| {
+                format!(
+                    "[[stage]]\nname = \"watched\"\npreset = \"cargo\"\ntoolchain = \"gcc\"\nrun = [\"t\", \"{{rows}}\"]\ntrace = true\n{more}\n"
+                )
+            };
+            let e = plan_added(b, &stage("split = \"units\""), &["watched"])
+                .err()
+                .map(|e| e.to_string());
+            assert!(
+                e.as_deref().is_some_and(|e| e.contains("`watched`")
+                    && e.contains("`trace = true`")
+                    && e.contains("units")),
+                "{e:?}"
+            );
+            assert!(plan_added(b, &stage(""), &["watched"]).is_ok());
+        })
+        .unwrap();
     }
 
     /// [D] (the flip's write-back stages: `fix`, `lock`, `schema`) a stage's `writes` and `outputs` reach
@@ -1638,6 +1927,23 @@ run = ["true"]
         .unwrap();
     }
 
+    /// [D] pure: a pipeline with no stage is refused by its name: a check of it would run nothing.
+    #[test]
+    fn a_pipeline_with_no_stage_is_refused() {
+        saman::entry(|b| {
+            let mut f = found(b, D);
+            for p in f.pack.pipelines.iter_mut().filter(|p| p.name == "quick") {
+                p.stages.clear();
+            }
+            let e = expand(&f.pack, &words(&["lint", "quick"])).err();
+            assert_eq!(
+                e.map(|e| e.to_string()).as_deref(),
+                Some("the pipeline `quick` has no stage: nothing would run")
+            );
+        })
+        .unwrap();
+    }
+
     /// [D] pure (F14): a selector on a pipeline goes to every stage of it, and to none of the stages they need.
     #[test]
     fn a_selector_on_a_pipeline_goes_to_every_stage_of_it() {
@@ -1652,6 +1958,42 @@ run = ["true"]
             let got = expand(&f.pack, &[parse_word("full=a*")]).unwrap();
             let after = got.iter().find(|w| w.stage == "after").unwrap();
             assert_eq!(after.select.as_deref(), Some("a*"));
+        })
+        .unwrap();
+    }
+
+    /// [D] pure (2026-12-22: `conformance=A conformance=B` ran the rows of A only, and the check was green): a stage named
+    /// with two selections runs the rows of both, once each; two expressions are refused with the stage and both named.
+    #[test]
+    fn a_stage_named_twice_runs_the_rows_of_both_words() {
+        saman::entry(|b| {
+            let f = found(b, D);
+            let of = |w: &[&str]| {
+                let words: Vec<Word> = w.iter().map(|w| parse_word(w)).collect();
+                expand(&f.pack, &words)
+            };
+            let unit = |w: &[&str]| {
+                let got = of(w).unwrap();
+                let mut units = got.into_iter().filter(|w| w.stage == "unit");
+                let one = units.next().unwrap();
+                assert_eq!(units.next(), None, "one job for the stage");
+                one.select
+            };
+            assert_eq!(unit(&["unit=a/*", "unit=b/*"]).as_deref(), Some("a/*,b/*"));
+            assert_eq!(unit(&["unit=a,b", "unit=b,c"]).as_deref(), Some("a,b,c"));
+            assert_eq!(unit(&["unit=a", "unit=a"]).as_deref(), Some("a"));
+            assert_eq!(unit(&["quick=a*", "unit=b"]).as_deref(), Some("a*,b"));
+            assert_eq!(
+                unit(&["unit=test(x)", "unit=test(x)"]).as_deref(),
+                Some("test(x)")
+            );
+            let e = of(&["unit=test(x)", "unit=test(y)"])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                e.contains("`unit`") && e.contains("test(x)") && e.contains("test(y)"),
+                "{e}"
+            );
         })
         .unwrap();
     }
@@ -1910,6 +2252,61 @@ run = ["true"]
         .unwrap();
     }
 
+    /// [D] the cargo preset's listing is `cargo metadata` read by `jq`: when cargo fails, the listing fails, with cargo's own
+    /// words (a pipe ends with the code of its last program, so a cargo that failed listed no unit and passed); when cargo
+    /// answers, each package is one line.
+    #[test]
+    fn the_cargo_presets_listing_fails_when_cargo_does() {
+        saman::entry(|b| {
+            let argv = vordr::preset::builtin("cargo")
+                .unwrap()
+                .units
+                .unwrap()
+                .command;
+            let list = |script: &str| {
+                let d = tempfile::tempdir().unwrap();
+                hlaup::write(
+                    b,
+                    &d.path().join("cargo"),
+                    format!("#!/bin/sh\n{script}\n"),
+                )
+                .unwrap();
+                let path = format!(
+                    "{}:{}",
+                    d.path().display(),
+                    stig::var("PATH").unwrap_or_default()
+                );
+                let out = draugr::run(
+                    b,
+                    draugr::Spec {
+                        program: argv[0].clone().into(),
+                        args: argv[1..].iter().map(std::ffi::OsString::from).collect(),
+                        env: draugr::env::build(&[], &[], &[("PATH", path.as_ref())]),
+                        cwd: None,
+                        stdin_null: true,
+                        pass_fds: Vec::new(),
+                        new_session: false,
+                    },
+                    std::time::Duration::from_secs(60),
+                )
+                .unwrap();
+                (
+                    out.status.success(),
+                    String::from_utf8_lossy(&out.stdout).to_string(),
+                    String::from_utf8_lossy(&out.stderr).to_string(),
+                )
+            };
+            let (ok, text, err) = list("echo 'error: could not find `Cargo.toml`' >&2; exit 101");
+            assert!(!ok, "{text:?} {err:?}");
+            assert!(err.contains("could not find"), "{err:?}");
+            let one = r#"{"workspace_root":"/w","packages":[{"name":"a","manifest_path":"/w/crates/a/Cargo.toml","dependencies":[]}]}"#;
+            let (ok, text, err) = list(&format!("echo '{one}'"));
+            assert!(ok, "{err:?}");
+            assert_eq!(text, "a crates/a\n");
+        })
+        .unwrap();
+    }
+
     /// [D] pure
     #[test]
     fn a_changed_toolchain_digest_changes_the_stages_identity_and_its_keys() {
@@ -2036,6 +2433,7 @@ run = ["true"]
                     now: 0,
                     overlay: &[],
                     env_stamp: "stamp-a",
+                    image: None,
                     project: "p",
                     arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
                     tree: &files,
@@ -2083,7 +2481,7 @@ run = ["true"]
     #[test]
     fn the_worst_verdict_wins() {
         use Verdict::*;
-        assert_eq!(worst(&[]), Pass);
+        assert_eq!(worst(&[]), Infra, "nothing ran: no result, never a pass");
         assert_eq!(worst(&[Pass, Pass]), Pass);
         assert_eq!(worst(&[Pass, Stopped]), Stopped);
         assert_eq!(worst(&[Stopped, Fail]), Fail);

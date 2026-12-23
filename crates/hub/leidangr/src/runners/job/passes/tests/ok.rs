@@ -81,6 +81,48 @@ fn green_finds_output_stages_by_the_tree_key() {
     .unwrap();
 }
 
+/// Job J of ID at tree `t1` keeps the plan PLAN and passes.
+fn passed_with(s: &mut Store, j: &str, id: &StageId, plan: &Listed) {
+    let mut job = job(j, &[]);
+    job.stage = Some(StageRef {
+        digest: id.digest(),
+        tree: "t1".into(),
+    });
+    s.submit(job, &ctx(200)).unwrap();
+    s.apply(j, placed(Site::Local, 1, 200), &ctx(200)).unwrap();
+    s.put_plan(j, plan).unwrap();
+    s.apply_ended(j, Verdict::Pass, &Evidence::default(), None, &ctx(200))
+        .unwrap();
+}
+
+// [D] pure (a file; an older hub kept the empty list of a listing that named no unit, with no reason, and the stage was
+// green with no unit run): a kept list with no unit is not a list for a stage keyed by unit, so the stage is not known at
+// this tree; a declared stage with no unit has the one unit, the project
+#[test]
+fn a_kept_list_with_no_unit_is_not_green() {
+    saman::entry(|b| {
+        let f = files("a1", "b1");
+        let traced = StageId {
+            recorded: Some(vec![forseti::recorded::Fact::Kernel]),
+            ..stage(Role::Gate)
+        };
+        let cases = [
+            (output_stage(), None),
+            (traced, None),
+            (stage(Role::Gate), Some(vec![".".to_string()])),
+        ];
+        for (id, want) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            passed_with(&mut s, "xj0", &id, &Listed::default());
+            let one = facts("vd1");
+            let green = s.green_at(&id, "t1", &f, 300, None, std::slice::from_ref(&one));
+            assert_eq!(green, want, "{id:?}");
+        }
+    })
+    .unwrap();
+}
+
 /// Job J of ID at tree TREE keeps a plan with the output-key PARTS of unit `a` (and the reasons NO_KEY).
 fn planned(
     s: &mut Store,
@@ -144,6 +186,16 @@ fn why_names_the_part_that_differs_and_the_reason_for_no_key() {
         assert!(
             lines[1].contains("view shows of the tree differs"),
             "{lines:?}"
+        );
+        // a run that records nothing says so once, for the run
+        let off = Listed {
+            off: Some(Unkeyed::Filtered),
+            ..Listed::default()
+        };
+        s.put_plan("xj1", &off).unwrap();
+        assert_eq!(
+            s.output_why("xj1"),
+            ["no pass record for this run: a filtered run records nothing"]
         );
     })
     .unwrap();

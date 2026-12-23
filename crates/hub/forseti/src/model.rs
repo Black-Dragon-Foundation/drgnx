@@ -454,6 +454,20 @@ impl JobSpec {
     pub fn heavy(&self) -> bool {
         self.weight == Weight::Heavy
     }
+
+    /// The digest (`sha256:…`) of the image that the job's own container runs in, as the job's key names it: its
+    /// toolchain's. The hub sends this image and the runner starts no other, so a pass is of the image its key names.
+    /// None: the job names no toolchain, its image is an image artifact (run by its image ID and label), or no container
+    /// of its own runs it (a `host` stage, an image build).
+    pub fn image_digest(&self) -> Option<&str> {
+        let d = &self.derived;
+        let no_container = d.host || d.build.as_ref().is_some_and(|b| b.kind == "image");
+        let by_id = self
+            .artifacts
+            .iter()
+            .any(|u| u.kind == "image" && matches!(u.use_.as_str(), "image" | "toolchain"));
+        d.toolchain.as_deref().filter(|_| !no_container && !by_id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -731,6 +745,7 @@ pub enum WaitReason {
     },
     /// The runner could not read its output pool's record for the output OUTPUT (an I/O fault): it cannot tell whether a
     /// folder is free, so it says so and takes nothing, never "free". Ends at the runner's next state or a job's end there.
+    /// No runner gives this reason now (such a job gets a private folder): only old records have it.
     OutputsUnreadable {
         output: String,
     },
@@ -806,17 +821,22 @@ pub enum Way {
 /// Why no machine (or one machine, in a refusal) can make an input present (artifact placement spec §8).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Unreach {
-    /// A build needs FEATURE, which MACHINES lack for the project; COMMAND grants it.
+    /// A build needs FEATURE, which MACHINES lack for the project; COMMAND grants it. LOST: the allow-list that may have
+    /// granted it cannot be read, in words.
     NoGrant {
         feature: String,
         machines: Vec<String>,
         command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lost: Option<String>,
     },
-    /// The project's CLASS allow-list lacks VALUE; COMMAND adds it.
+    /// The project's CLASS allow-list lacks VALUE; COMMAND adds it. LOST: the list cannot be read, in words.
     NoAllow {
         class: String,
         value: String,
         command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lost: Option<String>,
     },
     /// MACHINE's trust (TRUST) may not hold it.
     TrustForbids { machine: String, trust: String },
@@ -901,8 +921,9 @@ impl Limits {
     ///
     /// - `dedicated`: floor 2 GiB, no user reserve;
     /// - `shared`: floor 1.5 GiB, the user's 4 GiB and 4 threads (taken by the controller only while the user is
-    ///   present), no jobs on battery.
+    ///   present).
     ///
+    /// Both take jobs on battery: the pause is the user's choice ([`Limits::with_battery_ok`]).
     /// Both count every core, take §4.8's stop floor ([`DEFAULT_STOP_FLOOR_GB`]) and every job.
     /// `mem_total_mib` isn't read by these values.
     pub fn for_role(role: MachineRole, _mem_total_mib: u64, cores: u32) -> Limits {
@@ -928,7 +949,7 @@ impl Limits {
                 io_full_pct: None,
                 disk_stop_gb: DEFAULT_STOP_FLOOR_GB,
                 light_only: false,
-                no_jobs_on_battery: true,
+                no_jobs_on_battery: false,
                 heavy_until: None,
             },
         }
@@ -944,8 +965,8 @@ impl Limits {
         }
     }
 
-    /// `battery_ok` (the runner's setting): jobs may start on battery. The product default stays "pause"; a run that
-    /// starts on battery is flagged ([`crate::admit::on_battery_run`]).
+    /// `battery_ok` (the runner's setting): jobs may start on battery, the product default; a run that starts on battery
+    /// is flagged ([`crate::admit::on_battery_run`]). False is the user's pause.
     pub fn with_battery_ok(self, ok: bool) -> Limits {
         Limits {
             no_jobs_on_battery: !ok,
@@ -1026,7 +1047,7 @@ mod tests {
         assert_eq!(w.reserve_user_mib, 4096);
         assert_eq!(w.reserve_user_threads, 4);
         assert_eq!(w.cores_usable, 16);
-        assert!(w.no_jobs_on_battery);
+        assert!(!w.no_jobs_on_battery, "nothing waits on battery by default");
     }
 
     /// [D] The reserve for the user can be set, to no less than 1024 MiB (or 0).
@@ -1076,6 +1097,51 @@ mod tests {
         assert!(Priority::P1 > Priority::P2);
         assert_eq!(Priority::P3.max(Priority::P5), Priority::P3);
         assert_eq!(Priority::from_number(4).number(), 4);
+    }
+
+    // [D] pure: the one rule that the hub sends an image by and the runner refuses one by: a stage's and a build's is the
+    // digest of the key; an image artifact, a `host` stage, an image build and a job with no toolchain have none
+    #[test]
+    fn the_image_of_a_job_is_its_toolchains_digest() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let mut stage = crate::testkit::spec("s");
+        stage.derived.toolchain = Some(digest.clone());
+        let build = |kind: &str| {
+            let mut s = stage.clone();
+            s.derived.build = Some(crate::artifact::ArtifactBuild {
+                kind: kind.into(),
+                key: crate::artifact::ArtifactKey("k".into()),
+                name: "n".into(),
+                steps: vec![],
+                keep: None,
+                image: None,
+            });
+            s
+        };
+        assert_eq!(stage.image_digest(), Some(digest.as_str()));
+        assert_eq!(build("command").image_digest(), Some(digest.as_str()));
+        assert_eq!(build("image").image_digest(), None);
+        let mut host = stage.clone();
+        host.derived.host = true;
+        assert_eq!(host.image_digest(), None);
+        let uses = |kind: &str, how: &str| {
+            let mut s = stage.clone();
+            s.artifacts = vec![ArtifactUse {
+                name: "a".into(),
+                kind: kind.into(),
+                use_: how.into(),
+                at: None,
+                key: crate::artifact::ArtifactKey("k".into()),
+                route: None,
+                build: None,
+            }]
+            .into();
+            s.image_digest().is_some()
+        };
+        assert!(!uses("image", "image") && !uses("image", "toolchain"));
+        assert!(uses("image", "ro") && uses("command", "ro"));
+        stage.derived.toolchain = None;
+        assert_eq!(stage.image_digest(), None);
     }
 
     #[test]

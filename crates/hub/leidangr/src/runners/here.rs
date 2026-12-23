@@ -191,7 +191,13 @@ pub fn start(b: &saman::Blocking, queue: &Arc<Queue>, spec: Spec) -> villa::Resu
         }
     }
     let first = spawn_child(b, &cfg)?;
-    let session = Session::start(LOCAL, first.channels, queue.route(), queue.link_events());
+    let session = Session::start(
+        LOCAL,
+        queue.link_of(LOCAL),
+        first.channels,
+        queue.route(),
+        queue.link_events(),
+    );
     queue.register_runner(runner, session);
     let mut first = Some(first.child);
     let child =
@@ -259,7 +265,13 @@ async fn run_child(
                 return Ok(gone);
             };
             let next = spawn_child_again(&cfg).await?;
-            let session = Session::start(LOCAL, next.channels, q.route(), q.link_events());
+            let session = Session::start(
+                LOCAL,
+                q.link_of(LOCAL),
+                next.channels,
+                q.route(),
+                q.link_events(),
+            );
             annall::done(q.set_session(LOCAL, session).await, "the local runner");
             next.child
         }

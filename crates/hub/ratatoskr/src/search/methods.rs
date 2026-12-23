@@ -23,6 +23,7 @@ mod models;
 mod serve;
 mod slots;
 mod transfer;
+mod user;
 
 use super::engine_owner::{Purpose, Reason};
 use super::engine_pool::EnginePool;
@@ -567,6 +568,13 @@ impl Hub {
             .unwrap_or_default()
     }
 
+    /// `search.db`'s handle (test-hooks): the door of `__test_sql` into that store while the hub runs, through its one
+    /// writer. None before [`Methods::configure`].
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn kept(&self) -> Option<urdr::Handle> {
+        self.dirs.get().map(|d| d.kept.clone())
+    }
+
     /// `status.degraded`'s rows from search: the built-in embedder on the CPU path after a lost GPU.
     pub fn degraded(&self) -> Vec<runstav::methods::hub::Degraded> {
         self.search
@@ -581,9 +589,16 @@ impl Hub {
             .collect()
     }
 
-    /// The built-in model's worker, once its install row says it is installed.
+    /// The built-in model's worker, once its install row says it is installed. Everybody that embeds with it takes it here,
+    /// so it knows what the settings say of the GPU on battery now.
     pub async fn builtin(&self) -> Option<Arc<WorkerEmbedder>> {
-        self.search.get()?.builtin().await
+        let worker = self.search.get()?.builtin().await?;
+        if let Some(front) = self.front() {
+            worker.set_gpu_on_battery(crate::search::engine_setup::builtin_gpu_on_battery(
+                &front.settings.current().loaded.values,
+            ));
+        }
+        Some(worker)
     }
 
     /// `search/extra-gpus`: the answer to that notice. It is stored in the settings (the global overrides, as the editor's
@@ -988,20 +1003,22 @@ impl Hub {
                 names_engine,
             },
         );
+        let held = slot.clone();
         slot.turn(move |mut open| async move {
-            let opened = me.open_project(&bound, given, &mut open).await;
+            let opened = me.open_project(&bound, given, &held, &mut open).await;
             (open, opened)
         })
         .await
         .map_err(|e| internal(format!("search: the project's turn: {e}")))?
     }
 
-    /// The part of [`Hub::project`] that is one turn of the project's slot: OPEN is the state the slot kept (none: not
+    /// The part of [`Hub::project`] that is one turn of the project's SLOT: OPEN is the state the slot kept (none: not
     /// open), and what it holds after is what the slot keeps.
     async fn open_project(
         &self,
         front: &Front,
         given: OpenWith,
+        slot: &slots::Slot<Open>,
         open: &mut Option<Open>,
     ) -> Result<Arc<Project>, Error> {
         let OpenWith {
@@ -1030,6 +1047,8 @@ impl Hub {
             }
             return Ok(o.project.clone());
         }
+        slot.doing("the project opens");
+        let begun = clock::now();
         let config = self
             .config_for(front, base.as_deref().unwrap_or(&real))
             .await
@@ -1159,6 +1178,12 @@ impl Hub {
             _watch: watch,
             _watch_state: state,
         });
+        // the longest turn of the slot: every other call on this project waited for it
+        tracing::info!(
+            "search: {} opened in {} ms",
+            project.root().display(),
+            clock::now().saturating_duration_since(begun).as_millis()
+        );
         Ok(project)
     }
 
@@ -2351,10 +2376,12 @@ impl Hub {
         } else {
             p.refresh_now().await.map_err(project_error)?;
         }
-        // `search/index` goes on from a stop (a pause holds until `resume`)
-        if p.state() == RootState::Stopped {
-            p.resume().await.map_err(project_error)?;
+        if i.now == Some(true) {
+            // a look before the pass may have ended the ask: it is for what the pass found too
+            p.index_now().await.map_err(project_error)?;
         }
+        // `search/index` goes on from a stop (a pause holds until `resume`)
+        p.go_on().await.map_err(project_error)?;
         p.start_tier2();
         Ok(w::Started { started: true })
     }
@@ -2366,15 +2393,20 @@ impl Hub {
         let ids = dirs.caches.stores_async().await.map_err(internal)?;
         let mut roots = Vec::new();
         for id in ids {
-            if let Some(r) = self.root_info(&state, &id).await {
+            if let Some(r) = self.root_info(&state, &id, self.opened(&id)).await {
                 roots.push(r);
             }
         }
         Ok(w::ListAnswer { roots })
     }
 
-    /// Store ID's row: its counts read-only, its state from the open project or from what the user set.
-    async fn root_info(&self, state: &Path, id: &str) -> Option<w::RootInfo> {
+    /// Store ID's row: its counts read-only, its state from OPEN, its open project, or (none) from what the user set.
+    async fn root_info(
+        &self,
+        state: &Path,
+        id: &str,
+        open: Option<Arc<Project>>,
+    ) -> Option<w::RootInfo> {
         let path = hrafn::CodeStore::path_of(state, id);
         let mut bytes = 0u64;
         for f in super::manage::store_files(state, id) {
@@ -2392,7 +2424,6 @@ impl Hub {
         })
         .await
         .ok()??;
-        let open = self.opened(id);
         let st = match &open {
             Some(p) => p.state(),
             None => match super::manage::UserSet::parse(user.as_deref()).state {
@@ -2410,76 +2441,6 @@ impl Hub {
             chunks,
             bytes,
         })
-    }
-
-    /// `search/pause`, `resume`, `stop` of P's root, or of every root with `all`. A closed root's state is written to
-    /// its store; it holds when the root is next opened.
-    async fn manage(
-        &self,
-        front: &Front,
-        verb: &str,
-        p: w::ManageParams,
-    ) -> Result<w::ManageAnswer, Error> {
-        let all = p.all == Some(true);
-        if all == p.root.is_some() {
-            return Err(error(
-                ErrorCode::InvalidParams,
-                "a root or all, one of them",
-                Some("root"),
-            ));
-        }
-        let dirs = self.dirs()?;
-        let state = paths::state_dir(&dirs.env);
-        let ids: Vec<String> = match &p.root {
-            Some(r) => vec![
-                self.project(front, Path::new(r.as_str()))
-                    .await?
-                    .id()
-                    .to_owned(),
-            ],
-            None => dirs.caches.stores_async().await.map_err(internal)?,
-        };
-        let user = match verb {
-            "pause" => super::manage::UserState::Paused,
-            "stop" => super::manage::UserState::Stopped,
-            _ => super::manage::UserState::On,
-        };
-        let mut roots = Vec::new();
-        for id in ids {
-            match self.opened(&id) {
-                Some(project) => match verb {
-                    "pause" => project.pause().await,
-                    "stop" => project.stop().await,
-                    _ => project.resume().await,
-                }
-                .map_err(project_error)?,
-                None => {
-                    let (caches, parsers, at) =
-                        (dirs.caches.clone(), dirs.parsers.clone(), id.clone());
-                    let store = crate::clock::blocking(move |b| caches.open_store(b, &at, parsers))
-                        .await
-                        .map_err(internal)?
-                        .map_err(internal)?;
-                    // the user's state written, `index now` kept
-                    let was = store
-                        .meta_get(super::manage::META_STATE)
-                        .await
-                        .map_err(internal)?;
-                    let set = super::manage::UserSet {
-                        state: user,
-                        ..super::manage::UserSet::parse(was.as_deref())
-                    };
-                    store
-                        .meta_set(super::manage::META_STATE, &set.as_string())
-                        .await
-                        .map_err(internal)?;
-                }
-            }
-            if let Some(r) = self.root_info(&state, &id).await {
-                roots.push(r);
-            }
-        }
-        Ok(w::ManageAnswer { roots })
     }
 
     /// `search/delete`: the root's project closed, then its store, packs and unshared vectors removed; the deletion is
@@ -2514,8 +2475,10 @@ impl Hub {
         let caches = self.dirs()?.caches.clone();
         let (at, named) = (real.clone(), id.clone());
         // the project's own turn: its close, its files' removal and nothing else of it run between
+        let held = slot.clone();
         let gone = slot
             .turn(move |open| async move {
+                held.doing("the index is deleted");
                 let base = match open {
                     Some(o) => {
                         let base = o.project.base_root().to_path_buf();

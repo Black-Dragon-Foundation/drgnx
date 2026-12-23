@@ -15,7 +15,14 @@ eval "$(bash test/packs/hub-grammars.sh "$grammars" | grep "^export ")"
 export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$models"
 
 lists="${CARGO_TARGET_DIR:-target}/drgnx-view"
-# no fixed thread count: nextest runs as many tests at once as the job's container has CPUs
-exec cargo nextest run --workspace \
+for f in binaries.json cargo-metadata.json; do
+  if [ ! -s "$lists/$f" ]; then
+    echo "nextest-run.sh: no $lists/$f: the build step and the listing of its programs run before this step" >&2
+    exit 1
+  fi
+done
+# no fixed thread count: nextest runs as many tests at once as the job's container has CPUs. No `--workspace`: the list
+# names the packages, and nextest refuses the two together
+exec cargo nextest run \
   --binaries-metadata "$lists/binaries.json" --cargo-metadata "$lists/cargo-metadata.json" \
   --profile ci --no-fail-fast --retries 0 "$@"

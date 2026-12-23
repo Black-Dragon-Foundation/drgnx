@@ -180,7 +180,7 @@ fn a_stale_session_frame_changes_nothing() {
             let old = link_of(&q, "r1");
             assert!(q.set_session_on_owner(
                 "r1",
-                Session::start("r1", idle(), q.route(), q.link_events())
+                Session::start("r1", Default::default(), idle(), q.route(), q.link_events())
             ));
             hello(&q, "r1", true, 101);
             assert_ne!(old, link_of(&q, "r1"), "a new link has a new number");
@@ -240,7 +240,7 @@ fn a_hello_lists_held_copies_and_ends_the_rest() {
             lost(&q, "r1", 110);
             assert!(q.set_session_on_owner(
                 "r1",
-                Session::start("r1", idle(), q.route(), q.link_events())
+                Session::start("r1", Default::default(), idle(), q.route(), q.link_events())
             ));
             hello(&q, "r1", true, 111);
             let listed = vec![
@@ -307,6 +307,18 @@ fn a_hello_lists_held_copies_and_ends_the_rest() {
 // runner's hello lists the attempt and the build then commits and passes, the consumer runs on r1
 #[test]
 fn a_hub_restart_keeps_held_consumers_and_their_builds() {
+    held_across_a_restart(None);
+}
+
+// [D] pure: the same with the copy's row lost: the hub makes a new row for the wait, which takes the build that goes on.
+// The held job never waits on a copy that nothing makes
+#[test]
+fn a_held_consumer_whose_copy_row_is_lost_waits_on_the_same_build() {
+    held_across_a_restart(Some("update artifact_copy set body = '{'"));
+}
+
+/// Consumer x1 is held on r1 for an input whose build runs there; the hub restarts, after DAMAGE (SQL) of the file.
+fn held_across_a_restart(damage: Option<&'static str>) {
     saman::entry(|b2| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
@@ -328,10 +340,22 @@ fn a_hub_restart_keeps_held_consumers_and_their_builds() {
                 q.end(b2).is_some(),
                 "the queue ended and gave its file's end"
             );
+            if let Some(sql) = damage {
+                use super::super::super::job::store::{Store, db, row_op};
+                let mut s = Store::open(b2, &dir.path().join("jobs.db")).unwrap();
+                s.write_rows(row_op(move |c| c.execute_batch(sql).map_err(db)))
+                    .unwrap();
+                assert_eq!(s.failure(), None, "the damage is written");
+            }
             // the hub restarts
             let (q, _rx) = test_queue_unrestored(b2, dir.path(), None, true);
             let alive = ["xbusy".to_string()].into_iter().collect();
-            assert!(super::super::hand::block(q.restore_owned(Kept::default(), alive)).is_ok());
+            // bounded: a load that fails leaves the queue with no store, and the restore waits for it
+            let restored = q.restore_owned(Kept::default(), alive);
+            stund::real::timeout(std::time::Duration::from_secs(20), restored)
+                .await
+                .expect("the store loads")
+                .unwrap();
             add(&q, "r1", 600);
             frame(
                 &q,
@@ -1086,6 +1110,54 @@ fn a_base_not_allowed_names_the_allow_command() {
     .unwrap();
 }
 
+// [D] pure (the fleet row `an_image_digest_waits_not_allowed_until_the_user_allows_it`): the same for a plain job, which
+// may also run in place on this machine: no machine may take it before the user allows the digest, so it ends at once as
+// infra, each machine's refusal with the command, and nothing is pulled; after the allow the next job enters the pull
+#[test]
+fn a_plain_job_with_a_digest_not_allowed_names_the_allow_command() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            up(&q, "r1");
+            let plain = |id: &str| {
+                let mut s = job(id, Priority::P3, 64);
+                s.spec.project = ProjectId::from(P);
+                s.spec.artifacts = base_of('c', &[]).into();
+                s
+            };
+            let v = variant_of(&plain("x1"), "image");
+            q.submit_on_owner(plain("x1"), 101);
+            q.tick(101);
+            let digest = digest_of(&key('c'));
+            let command = format!("ratatoskr jobs allow p image {digest}");
+            let refusals = match phase(&q, "x1") {
+                Phase::Ended(End {
+                    how: How::NoMachine(each),
+                    ..
+                }) => each,
+                p => panic!("{p:?}"),
+            };
+            let machines: Vec<&str> = refusals.iter().map(|r| r.machine.as_str()).collect();
+            assert_eq!(machines, [LOCAL, "r1"], "{refusals:?}");
+            for r in &refusals {
+                assert_eq!(r.class, Class::NeedsUser(command.clone()), "{r:?}");
+            }
+            assert_eq!(copy_on(&q, 'c', v, "r1"), None, "no pull off the list");
+            q.set_allow_on_owner(&P.into(), "image", &digest, true)
+                .unwrap();
+            q.submit_on_owner(plain("x2"), 102);
+            q.tick(102);
+            assert!(
+                matches!(copy_on(&q, 'c', v, "r1"), Some(CopyState::Building { .. })),
+                "{:?}",
+                copies(&q, 'c', v)
+            );
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: the job that waits on an input shows why the input's build waits, from the build's own phase (no copy of the
 // text): a build whose network entry is new and not allowed names the `jobs allow` command in its consumer's wait too
 #[test]
@@ -1367,7 +1439,7 @@ fn a_committed_frame_releases_the_consumers_held_for_it_without_a_tick() {
 
 // [D] pure (batch 10, item 3b; proof run ipf5: a 6 GB image copied to `local` on battery, which then refused the job): a
 // plan that adds a copy of an input to a machine first passes that machine's "can take this job now" check; `local` on
-// battery makes no copy, and the job goes to the runner that holds the input
+// battery, with the user's pause for it, makes no copy, and the job goes to the runner that holds the input
 #[test]
 fn no_copy_goes_to_a_machine_that_cannot_take_the_job() {
     saman::entry(|b2| {
@@ -1376,6 +1448,7 @@ fn no_copy_goes_to_a_machine_that_cannot_take_the_job() {
             let (q, _rx) = test_queue(b2, dir.path(), None, true);
             up(&q, "r1");
             local_runner(&q, &["podman"]);
+            q.set_battery_pause_on_owner(LOCAL, true);
             super::canary_hold::ready_battery(&q, LOCAL, true, 100);
             let v = Variant::Any;
             ensure(&q, row('i', v, "fetch"));
@@ -1404,9 +1477,10 @@ fn no_copy_goes_to_a_machine_that_cannot_take_the_job() {
     .unwrap();
 }
 
-// [D] pure (C18 of the concurrency audit) A build whose job did not enter the store (a live job of that id is there) is no
-// build under way: the copy stays wanted and the consumer waits for a build that exists, never for a `BuildEnded` of a job
-// that was never made.
+// [D] pure (C18 of the concurrency audit) A build whose job did not enter the store (the last build of that id is still
+// stopping) is no build under way: the copy stays wanted and the consumer waits for a build that exists, never for a
+// `BuildEnded` of a job that was never made. (A build of that id that goes on is taken:
+// `a_held_consumer_whose_copy_row_is_lost_waits_on_the_same_build`.)
 #[test]
 fn a_build_that_did_not_enter_leaves_the_copy_wanted() {
     saman::entry(|b| {
@@ -1416,13 +1490,16 @@ fn a_build_that_did_not_enter_leaves_the_copy_wanted() {
             up(&q, "r1");
             let a = consumer("x1", 'c', "command", Machine::Runner("r1".into()));
             let v = variant_of(&a, "command");
-            // a job of the build's own id lives: the build's job can't enter beside it
+            // a job of the build's own id stops on r1: the build's job can't enter beside it
             let bid = crate::runners::queue::inputs::build_id(P, &key('c'), v, "r1");
             let mut old = stage_job(&bid, Priority::P3, 64);
             old.place.machine = Machine::Runner("r1".into());
-            q.submit_on_owner(old, 99);
-            q.submit_on_owner(a, 100);
+            q.submit_on_owner(old, 100);
             q.tick(100);
+            let p = q.stop_on_owner(&bid, "you", 101);
+            assert!(matches!(p, Ok(Phase::Stopping { .. })), "{p:?}");
+            q.submit_on_owner(a, 102);
+            q.tick(102);
             assert!(
                 matches!(copy_on(&q, 'c', v, "r1"), Some(CopyState::Wanted { .. })),
                 "the copy has no build: {:?}",
@@ -1511,6 +1588,35 @@ fn an_artifact_that_cannot_start_now_is_queued_at_once() {
             let copy = copy_on(&q, 'm', v, "r1");
             assert!(matches!(copy, Some(CopyState::Building { .. })), "{copy:?}");
             assert!(matches!(phase(&q, "x2"), Phase::Held(Held::Needs(_))));
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure: `jobs why` of a stage that is held for its build says what the build waits for, in the words of `jobs --once`
+#[test]
+fn why_of_a_held_stage_says_what_its_build_waits_for() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            // the stage's build (g) waits for an input of its own (d)
+            up(&q, "r1");
+            let mut stage = nested(64);
+            stage.spec.needs = vec![];
+            let v = variant_of(&stage, "command");
+            q.submit_on_owner(stage, 100);
+            q.tick(100);
+            assert!(
+                matches!(phase(&q, "x2"), Phase::Held(Held::Inputs { .. })),
+                "{:?}",
+                phase(&q, "x2")
+            );
+            let build = building(&q, 'g', v, "r1");
+            let row = q.row_on_owner("x2").unwrap().waiting.unwrap_or_default();
+            assert!(row.contains(&format!("its build {build} waits: ")), "{row}");
+            let why = q.why("x2").await.unwrap();
+            assert!(why[0].text.contains(&row), "{why:?} does not say: {row}");
         })
     })
     .unwrap();

@@ -664,7 +664,10 @@ skuld::every_order(&p, skuld::Bound::default(), Conn::new, |conn, order| conn.ch
   events the test did not declare, or about the shell beyond its edges.
 
 `skuld::wait_until(what, secs, f)` is the one real-time wait Rust tests may use: it polls `f` every 10 ms and panics
-naming `what` after `secs`. The deadline only bounds a failure, so a test never widens it to pass.
+naming `what` after `secs`. The deadline only bounds a failure, so a test never widens it to pass. `wait_until_async` is
+the same for a look that awaits. Both count by `stund::Budget`: a look that takes longer than two steps (a command on
+another machine, a stalled host) counts as one step, and the wall clock ends the wait at six times `secs`. A test whose
+look is slow and that needs a shorter bound measures the time itself, inside the look.
 
 `skuld::while_running(what, &mut task, fut)` is how a test waits beside a spawned call: a panic in a spawned task only
 ends the task, so a test waiting for what the call would have done (a card, a watch, a channel whose sender it also
@@ -872,7 +875,7 @@ while marked fails the run, so the mark goes as soon as its task lands. A row is
 | `proc` | `pid` (a number, `$PID(hub)` or a capture), `part` (`"argv"`, `"environ"` or `"launch_env"`), `contains`, `lacks`, `except_var`, `refused`, `drop_ptrace` | a process's arguments, or the environment it started with, as the system shows them to the same user: `/proc/PID/cmdline` and `/proc/PID/environ` on Linux, `sysctl kern.procargs2` on macOS (which has no `/proc`). `launch_env` is the environment the harness gave a hub it started at exec (exactly those variables, nothing inherited): a non-dumpable hub's own `/proc/PID/environ` is not readable. An empty read fails (it would pass any `lacks`); `contains` is a string one of the entries holds, `lacks` one none may hold, except the entry `NAME=…` that `except_var` names. `refused: true` (with `environ` and `drop_ptrace`) checks the opposite: the read is refused (EACCES) to a process of the same user without `CAP_SYS_PTRACE` (`cat` under `setpriv` where the harness has it), which is how a non-dumpable process looks; on macOS (`PT_DENY_ATTACH`, which only an attach would show) it checks nothing |
 | `write_file` | `path`, `text` or `json` (a JSON value; `{"$repeat": TEXT, "times": N}` expands, as in `send`), `mode` (octal string) | set up an input |
 | `journal` | `conn`, `id` (the request id), `root` (the project), `path`, `base` (the text of a file on disk the editor opens: the first insert of a document the stream has not got), `at` (a char position), `deleted`, `inserted` | the user types into `path` as the editor does: it asks `streams/journal` for the user's writer, the file's document and its text events, then appends the change to the editor's own journal (a file the stream has not got starts with a create); the hub takes the journal by itself, so a later `poll` reads the result |
-| `sqlite` | `path`, `sql_file`, `sql: [...]`, `query`, `expect` | set up a database (bundled SQLite): the statements of `sql_file` (a schema such as `$SCENARIOS/../fixtures/work-db-6.sql`), then `sql`; `query`'s rows, as `[[value…]…]`, must match the pattern `expect` |
+| `sqlite` | `path`, `sql_file`, `sql: [...]`, `query`, `expect` | write a database (bundled SQLite): the statements of `sql_file` (a schema such as `$SCENARIOS/../fixtures/work-db-6.sql`), then `sql`; `query`'s rows (read on a read-only probe), as `[[value…]…]`, must match the pattern `expect`. The write never comes from a second writer of a live store: while a hub of the case runs on the file, the hub's store owner makes it (`__test_sql`, test-hooks: `work.db` and `search.db`); else a new file is made (`urdr::seed`), and an existing file that no writer holds is written under its writer lease (`urdr::seed_into`, refused while a store holds it) |
 | `runner_listen` | `runner`, `record` (a runner registry record, JSON) | play a runner the hub links: bind `$ROOT/link/RUNNER.sock` and write the record beside it. After `root`, before `start`; the hub starts with `env` `{"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}` (a test-hooks build), seeds the record and dials the socket instead of ssh. `sh -c` commands of the registry all pass |
 | `runner_accept` | `runner`, `conn` (default: the runner), `within_ms` (10000) | the hub's dial to the played runner becomes connection `conn`: its lines are the hub's frames, and `send` writes the runner's (`hello-ok`, `disk`, …). `expect` reads the hub's frames |
 | `spawn_conn` | `conn`, `argv`, `env`, `cwd` | start a child (for example `ratatoskr mcp-bridge …`) whose stdin and stdout are connection `conn` for `send` / `expect`. `env` is its whole environment (`{}` is empty, never the harness's). Its stderr is kept in `spawn-conn-CONN.err` in the root, and a failed row's report shows its last lines and what the child waits on; it is killed at the scenario's end. `expect_closed` means its stdout closed; `expect_exit` with `conn` reads its status |
@@ -1585,8 +1588,8 @@ file changed; a chunk is embedded again only when its text changed (the key is o
 from the same parse, which tier 1 and the overlay write to `ref`. Tree-sitter languages run a tags query and keep the
 `@reference.*` matches' `@name`: the grammar crate's own query for Rust, Python, JavaScript, Go and Java (calls, macros,
 `impl` targets, `new`, types where the query has them), TypeScript's with calls added, and our own for C (calls) and
-shell (commands). Emacs Lisp takes each top-level form's symbol atoms, without the name it defines, keywords, `&`
-markers, `t`, `nil`, definers and the special forms. Org, Markdown and text have none; one-character names are dropped.
+shell (commands), and Emacs Lisp's pack takes every symbol but keywords, `&` markers, `nil` and the special forms.
+Org, Markdown and text have none; one-character names are dropped.
 `hrafn::refs::references(store, view, name)` reads a name's users in a view.
 
 `PARSE_VERSION` covers what a parse derives besides the chunks (a symbol's lines and signature, the languages parsed;
@@ -1625,24 +1628,21 @@ code. The ranking reads the name's `(path, blob, n)` on `ref_name` alone and kee
 holds (no join of `file`); the lines are read for the files that define the name and for the K kept only (a name used
 in 22,000 files: 6.4 ms, from 64 ms). It is by name only: same-named things in other scopes show up too.
 
-For Emacs Lisp (`tree-sitter` 0.27, which loads grammar ABI 13–15, with `tree-sitter-elisp` 1.7; moved from 0.25 for
-`ast-grep-core`, below, with the chunker's goldens and the eval unchanged) the units are the top-level forms, each with the comments right above it, and the stretches between
-them. Adjacent units merge greedily up to the budget and never across a section heading (a `;;;` line with text, at
-column 0). A form over the budget splits at its child forms; every part's header repeats the signature, the first
-docstring line and "part i/n". A `defconst`, `defvar` or `defcustom` whose value is a literal list or vector and
-which is over the budget is one chunk that embeds only its first line and docstring (the FTS body keeps all of it).
-The header (title line, section, defined symbols and kinds) is in `embed_text` and the FTS `symbols` column, never in
-`body`; the path is only in the FTS `path` column (it has a vector of its own, below), and a chunk with no header lines
-embeds a newline and its body. The title is the first `;;;` line's text after `---`; without `---` a first word that is
-a file name (`name.el`, `name.el:`) is dropped, so no title carries the file's name. A generated file gets
+Every chunker below, Emacs Lisp's too, runs on its pack's grammar and `queries/chunks.scm` (`chunk/engine.rs`; the
+pack is `packs/elisp`). The units are the top-level forms, each with the comments right above it, and the stretches
+between them. Adjacent units merge greedily up to the budget. A form over the budget is cut into windows; every part's
+header repeats the signature, the first docstring line and "part i/n". The header (defined symbols and kinds) is in
+`embed_text` and the FTS `symbols` column, never in `body`; the path is only in the FTS `path` column (it has a vector
+of its own, below), and a chunk with no header lines embeds a newline and its body. A generated file gets
 `embed = false`.
 
-The definer table (`chunk/definers.rs`) is closed: it names `defun`, `defvar`, `defcustom`, `defmacro`, `cl-defun`,
-`defconst`, `defvar-local`, `defface`, `defgroup`, `defsubst`, `cl-defmacro`, `defvar-keymap`, `defalias`,
-`define-obsolete-function-alias`, `define-error`, `cl-defgeneric`, `cl-defmethod`, `cl-defstruct` (type, constructors,
-predicate, accessors), `define-minor-mode` and `define-derived-mode` (mode, `-hook`, `-map`), and drgnx's
-`drgnx-defsetting`, `drgnx-memo-define`, `drgnx-module-define`, `drgnx-doctor-define`, `drgnx-config-define` and
-`drgnx-command-define`. Project code is read, never evaluated.
+The pack's `chunks.scm` names what a top-level form defines: `defun`, `defsubst`, `defmacro`, `defvar` and `defconst`
+(the grammar reads them as nodes of their own), and by the first symbol of a list `defcustom`, `cl-defun`, `cl-defmacro`,
+`defvar-local`, `defface`, `defgroup`, `defvar-keymap`, `defalias`, `define-obsolete-function-alias`, `define-error`,
+`cl-defgeneric`, `cl-defmethod`, `cl-defstruct`, `define-minor-mode` and `define-derived-mode`. A symbol that a form
+makes only by convention (a struct's constructor and accessors, a mode's `-hook` and `-map`) is not one; a name another
+project's macro defines is not either. The grammar loads from the pack job's build (`ratatoskr packs install elisp`);
+without it an `.el` file reads as text. Project code is read, never evaluated.
 
 Rust, C and shell (`tree-sitter-rust` 0.24, `tree-sitter-c` 0.24, `tree-sitter-bash` 0.25, all ABI 15) use the same
 pipeline over their top-level items. Definitions are `function_item`, `impl_item`, `struct_item`, `enum_item`,
@@ -1682,8 +1682,8 @@ rows with its header rows repeated in `embed_text`. Plain text is line windows u
 (`chunk/text.rs`); a line over the budget is cut inside.
 
 The test fixtures' form spans come from the Emacs reader: `tests/fixtures/elisp/gen.el` writes `NAME.forms.json` for
-each `NAME.el` next to it (run it once in a Nidhogg 31 container, `emacs --batch -Q -l …/gen.el`), and the test holds
-the grammar's top-level spans to them.
+each `NAME.el` next to it (run it once in an Emacs 31 container, `emacs --batch -Q -l …/gen.el`), and the test holds
+the pack's symbol spans to them.
 
 ### The snapshot, the one admission and exact search
 
@@ -1930,9 +1930,10 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
   list, the driver and the engine tag: another key measures again.
 - **Never the CPU, silently.** No usable GPU (a software rasteriser is none) gives `Plan::Wait`: the engine does not
   start, bulk indexing waits and `doctor` offers a pack or remote GPU, the CPU within a limit, or the CPU when idle
-  (`drgnx-search-no-gpu`). On battery `drgnx-search-battery-gpu` decides: in `pause` the power moves no plan (the
+  (`drgnx-search-no-gpu`). On battery `search.battery-gpu` decides (`dgpu` by default): in `pause` the power moves no plan (the
   resolve plans as on AC) and only `Access` for `Purpose::Bulk` waits (`Snapshot.bulk_hold`, cause `OnBattery`; the
-  charger moves the snapshot's version, no resolve); `igpu` and `dgpu` re-resolve on a power move. Background embeds ask
+  charger moves the snapshot's version, no resolve); in `dgpu` the plan on battery is the plan on AC, so a power move resolves nothing; `igpu` re-resolves on a
+  power move (`power_moves_plan`). Background embeds ask
   `Hub::engine_bulk`, queries `Hub::engine`.
 - **Pool.** `engine_pool::EnginePool` holds one `LocalEngine` per member, hands each a share of a batch by its rate
   (`split_weighted`, a moving average of vectors per second), and moves a failed member's share to the others. A
@@ -2055,7 +2056,9 @@ hub's clock) without one, and started again, once, when it dies inside a request
     which gives the callback its thread's token. The search's `now` (`hrafn::NowText`, the files as they are now, for
     re-anchoring) has the same shape: the re-anchored files are read in one `FS` hop.
   - **The dirty set** is the `dirty` table (path, cause, time, an edit stamp): a save marks its path at once, a pass
-    that writes the path removes its row in its last transaction, and a pass that fails leaves it.
+    that writes the path removes its row in its last transaction, and a pass that fails leaves it. A
+    batch reads the newest stamp once, at its first mark, and then counts up, so the first open of a large folder does
+    the same work for each file.
   - **The pass** is one meta row, `Idle | Due{cause, at} | Building{since} | Failed{kind, retry_at}`. At open a
     `Building` pass (one a kill cut) runs again at once, a failed one at its retry (30 s), and the catch-up
     (`state::catch_up`) marks what changed while the hub was down; a second catch-up marks nothing.
@@ -2106,7 +2109,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   `watch:` line per unwatched project. A project without watches diffs the blobs at query time
   (`fresh::diff`, at most 2,000 differences named).
 - **The device (`hrafn_embed::device`).** A cached choice whose key (model, `ENGINE_VERSION`, each adapter's name and
-  driver) matches; on battery the CPU path with nothing measured or cached; otherwise the first adapter of `order`
+  driver) matches, one with the mark `battery` (measured there) only on battery; otherwise the first adapter of `order`
   (software adapters dropped, discrete and Metal before integrated) that passes its self-check and the CPU path are
   probed on the model's `data/<model>.selfcheck.json`, and the faster wins. A cosine under 0.999 puts a device out; when
   the CPU path misses too, nothing embeds and only keyword and symbol results remain.
@@ -2164,7 +2167,20 @@ hub's clock) without one, and started again, once, when it dies inside a request
   and wakes tier 2, which finishes the batch in flight and then holds in its gates (`Waiting(User)`) until `resume`;
   `stop` writes `stopped` and aborts tier 2, and the next refresh that changed files (or `search/index`) resumes it.
   `index now` is the user's too, kept in the same row (`on now`, `paused now`): a restart, a stop or a resume keep it
-  until a pass finds nothing missing. The user's pause is checked before any automatic gate, so the battery's end
+  until the index is complete. Only a look (`Inner::look`, `search/project/run.rs`) that says `Complete` ends it: there is a
+  source, each source answered, each cache opened, tier 1 has no work (`hrafn::state::tier1_waits`: the base is built and no
+  file is dirty), and no key of the files or of the history is missing. A source that is down, or in its backoff, is
+  `Unknown`, and `index now` stays on. The next look comes from an event (`set_sources`, the engine's snapshot, a file, the
+  user), or at the probe deadline of a remote source, which sends no event (`PROBE_BACKOFF`, 30 s and more). A deadline
+  that passes in the middle of a round is over at the round's end, so the next round asks that source at once, also when
+  the look found its work. Each ask counts
+  `Inner::now_asks` up, in memory; the look reads the number before it begins and the end names it, so an ask that is newer
+  than the look stays. The two parts have one writer (`Inner::change_user`, `search/project/user.rs`): the
+  changes take turns in an ordered owner, and each reads the value, computes the new one from it, writes the store and
+  then the memory, so a `stop` that comes while tier 2 ends an `index now` keeps its part, and the store and the memory
+  end the same. A closed root's row is written by `manage::set_closed`, in a turn of the project's slot (the hub's
+  `search/methods/user.rs`), so no project is open or opens meanwhile: the row has one writer at each time.
+  The user's pause is checked before any automatic gate, so the battery's end
   never lifts it. **Tier 2's state is one value** (`Inner::tier2_state`): the user's state first (`Waiting(User)`),
   then no source (`Waiting(NoSource(engine's reason))`), then what the loop's last pass did (`Idle`, `Running`,
   `Waiting(Typing | Battery | Load | DiskFloor | NoSource)`, `Failed{reason: Store | Cache | Down, retry_at}`). The
@@ -2178,7 +2194,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   files from `Project::order_hint`, files the history feed names as edited, then the paths of the newest 300 commits,
   at most 500 paths), then the rest in chunk order. **The built-in model's chain** (its own fingerprint, its own
   vectors) steps only in a pass where no main chain filled anything (MP-15). **Battery:** the local sources (built-in,
-  local engine) wait unless `index now` or `drgnx-search-battery-engine` is on; remote sources are never held, and
+  local engine) wait unless `index now` or `search.battery-engine` is on (it is by default); remote sources are never held, and
   `Waiting(Battery)` shows only when a local source is all there is. `search/status` has `sources`: per fingerprint the
   chain's entries (`cache`, then each source with `answering`, `down` and why, `held` or `no text`).
 - **The query (`hrafn::query`).** Lists from the routes, fused by RRF (k = 60): an exact one-identifier query pins its

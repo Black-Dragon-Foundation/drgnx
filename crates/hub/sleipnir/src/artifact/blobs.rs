@@ -77,6 +77,8 @@ pub(crate) fn share(
     let dir = root.join(DIR);
     eitri::fs::create_dir_all(b, &dir).map_err(|e| io_err("making", &dir, e))?;
     let mut done = Shared::default();
+    // the files whose own bytes must reach the disk, flushed together after the walk ([`flush_all`])
+    let mut owed = Vec::new();
     for (_, path, e) in entries(b, tree)? {
         let Entry::File { mode, size } = e else {
             continue;
@@ -91,10 +93,10 @@ pub(crate) fn share(
             // the name holds the sha, so a blob of another length is damaged: it is not used
             Ok(held) if held.len() != size => {
                 tracing::warn!(blob = %blob.display(), "the blob store: a blob of the wrong length is not used");
-                flush(b, &path)?;
+                owed.push(path);
             }
             Ok(_) => {
-                let side = with_suffix(&path, ".drgnx-link");
+                let side = with_suffix(&path, SIDE);
                 remove_if_there(b, &side)?;
                 eitri::fs::hard_link(b, &blob, &side).map_err(|e| io_err("linking", &side, e))?;
                 eitri::rename_file_unsynced(b, &side, &path)
@@ -107,13 +109,85 @@ pub(crate) fn share(
                 eitri::fs::hard_link(b, &path, &part).map_err(|e| io_err("linking", &part, e))?;
                 eitri::rename_file_unsynced(b, &part, &blob)
                     .map_err(|e| io_err("renaming", &part, e.into()))?;
-                flush(b, &blob)?;
+                owed.push(blob);
                 done.stored += 1;
             }
             Err(e) => return Err(io_err("reading", &blob, e)),
         }
     }
+    flush_all(b, owed)?;
     Ok(done)
+}
+
+/// How many flushes [`flush_all`] keeps in flight: one `fdatasync` after another left the device's queue at depth one
+/// (the desktop, 2026-12-22: a cold deps artifact of 35,120 new blobs flushed for 167.7 s).
+const FLUSHERS: usize = 8;
+
+/// The data of each file of PATHS on disk (its own pages only, as [`flush`]), with up to [`FLUSHERS`] flushes in flight
+/// at once, so the device works on many at a time: the same durability as one after another, when this returns. The
+/// first error is the answer, after every flusher has ended.
+pub(crate) fn flush_all(b: &saman::Blocking, paths: Vec<std::path::PathBuf>) -> villa::Result<()> {
+    if paths.len() <= 1 {
+        return paths.iter().try_for_each(|p| flush(b, p));
+    }
+    let queue = std::sync::Arc::new(std::sync::Mutex::new(paths));
+    let mut workers = Vec::new();
+    for _ in 0..FLUSHERS {
+        let queue = queue.clone();
+        workers.push(saman::spawn_thread("blob-flush", move |b| {
+            let mut done = 0u32;
+            loop {
+                let Some(p) = saman::lock(&queue).pop() else {
+                    return (done, Ok(()));
+                };
+                if let Err(e) = flush(b, &p) {
+                    return (done, Err(e));
+                }
+                done += 1;
+            }
+        })?);
+    }
+    let mut first = Ok(());
+    let mut flushed = 0u32;
+    for w in workers {
+        let (done, ended) = saman::join(b, w).unwrap_or_else(|_| {
+            (
+                0,
+                Err(villa::Error::internal("the blob store: a flusher panicked")),
+            )
+        });
+        flushed += done;
+        if first.is_ok() {
+            first = ended;
+        }
+    }
+    tracing::debug!(flushed, "the blob store: new blobs flushed");
+    // a test counts the flushes of its step on its own thread
+    #[cfg(test)]
+    eitri::count_data_syncs(flushed);
+    first
+}
+
+/// The side name [`share`] links a file through: `<file>.drgnx-link`, beside it, renamed over it.
+const SIDE: &str = ".drgnx-link";
+
+/// The side names under TREE that a share which died left (a serve stopped between a link and its rename: the desktop,
+/// 2026-12-22), removed before the commit reads the tree, so neither the artifact nor its digest holds one: a name
+/// `<file>.drgnx-link` with `<file>` beside it. A file of that suffix with no file beside it is the job's own and stays.
+/// Returns how many went.
+pub(crate) fn clear_dead_sides(b: &saman::Blocking, tree: &Path) -> villa::Result<u64> {
+    let mut gone = 0;
+    for (_, path, e) in entries(b, tree)? {
+        let Entry::File { .. } = e else { continue };
+        let Some(base) = path.to_str().and_then(|p| p.strip_suffix(SIDE)) else {
+            continue;
+        };
+        if eitri::fs::is_file(b, base) {
+            remove_if_there(b, &path)?;
+            gone += 1;
+        }
+    }
+    Ok(gone)
 }
 
 /// The data of the file at P is on disk: its own pages only (`fdatasync`), never the file system's.
@@ -387,6 +461,56 @@ mod tests {
                 eitri::dir_syncs(),
                 before,
                 "a directory was synced for a file of the tree"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] tmpfs root (the desktop, 2026-12-22 07:56: a serve restart stopped a deps commit inside its share; the resumed
+    // commit of the same part hashed the side name the dead share left, then lost it, and the fetch was recorded with a
+    // digest of a file it did not hold, not shared): a part that holds the side name of a share that died is committed as
+    // the tree without it, each file a link of its blob. A file of that suffix with no file beside it is the job's own.
+    #[test]
+    fn a_commit_after_a_share_that_died_drops_the_side_name_it_left() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let mut reg = Register::open(b, root).unwrap();
+            let first = commit(b, root, &mut reg, 'a', &[("src/mod.rs", b"tokio", 0o444)]);
+            let part = Store::at(root)
+                .begin(b, "p", Variant::Gate, "fetch", &key('b'))
+                .unwrap()
+                .part()
+                .unwrap();
+            file(b, &part.path().join("src/mod.rs"), b"tokio", 0o444);
+            // what a share stopped between its link and its rename leaves beside the file
+            let blob = root.join(DIR).join(name(&sha_of(b"tokio"), 0o444));
+            eitri::fs::hard_link(b, &blob, part.path().join("src/mod.rs.drgnx-link")).unwrap();
+            file(b, &part.path().join("own.drgnx-link"), b"mine", 0o444);
+            let id = part.item_id();
+            let done = part.commit(b, &mut reg, 6).unwrap();
+            assert!(
+                !eitri::fs::present(b, done.join("src/mod.rs.drgnx-link")),
+                "no side name in the artifact"
+            );
+            assert_eq!(
+                meta(b, &done.join("src/mod.rs")).ino(),
+                meta(b, &first.join("src/mod.rs")).ino(),
+                "the file is a link of its blob"
+            );
+            assert!(
+                eitri::fs::present(b, done.join("own.drgnx-link")),
+                "a file of the suffix with nothing beside it stays"
+            );
+            // the digest is of the tree the artifact holds: the file and the job's own one, no side name
+            let tree = root.join("expect");
+            file(b, &tree.join("src/mod.rs"), b"tokio", 0o444);
+            file(b, &tree.join("own.drgnx-link"), b"mine", 0o444);
+            let want = crate::artifact::store::content_digest(b, &tree).unwrap();
+            assert_eq!(
+                reg.digest_of(&id),
+                Some(want),
+                "the digest holds no side name"
             );
         })
         .unwrap();

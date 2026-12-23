@@ -1,9 +1,18 @@
 //! Greedy merging of adjacent units into chunks, and the pipeline that turns a file's top-level forms into chunks
-//! and symbols (shared by Lisp and the tree-sitter languages).
+//! and symbols (shared by the tree-sitter languages).
 
-use super::definers::Def;
 use super::{Chunk, Header, Lines, Nws, Symbol, build_chunk, signature};
 use std::ops::Range;
+
+/// What a form defines.
+pub(crate) struct Def {
+    pub name: String,
+    pub kind: std::borrow::Cow<'static, str>,
+    /// Its own span, when it is not the whole form's (a method in an `impl`).
+    pub span: Option<(usize, usize)>,
+    /// Its own first docstring line, when it is not the form's.
+    pub doc1: Option<String>,
+}
 
 /// A stretch of the file that is not split further unless it is over the budget on its own.
 #[derive(Clone, Copy, Debug)]

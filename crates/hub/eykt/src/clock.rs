@@ -476,14 +476,38 @@ pub async fn advance(d: Duration) -> Advanced {
 }
 
 /// The hub's barrier (`__test_barrier`'s), for a test that runs the hub's tasks in its own process: waits until every
-/// [`spawn`]ed task is parked and outside any real wait ([`settle_barrier`]: a [`real`] one with no limit, the rest at
-/// most [`BUSY_AFTER`] of real time), then advances by no time.  The origins still inside a real wait or running after
-/// that, sorted, once each: none when it held.  Panics on the real clock (test-hooks).
+/// [`spawn`]ed task is parked and outside any real wait ([`settle_barrier`]; the rest at most [`BUSY_AFTER`] of real
+/// time), then advances by no time.  The origins still inside a real wait or running after that, sorted, once each: none
+/// when it held.  Such a test has no gate with a deadline, so real waits that have not ended after [`HELD_AFTER`] end it
+/// here: a panic that names each task and the line of its wait.  Panics on the real clock (test-hooks).
 #[cfg(feature = "test-hooks")]
 pub async fn barrier() -> Vec<String> {
+    barrier_within(HELD_AFTER).await
+}
+
+/// How long [`barrier`] waits, in real time, for real waits to end.
+#[cfg(feature = "test-hooks")]
+const HELD_AFTER: Duration = Duration::from_secs(20);
+
+/// [`barrier`], its real waits given LIMIT.
+#[cfg(feature = "test-hooks")]
+async fn barrier_within(limit: Duration) -> Vec<String> {
+    let v = virt::current().expect("the hub runs on the real clock");
+    let settled = match stund::real::timeout(limit, settle_barrier(&[])).await {
+        Ok(settled) => settled,
+        Err(stund::Elapsed) => {
+            let left = v.settle_real(Duration::ZERO, &[], false).await;
+            assert!(
+                left.sites.is_empty(),
+                "a barrier waited {limit:?} of real time for a wait that did not end: {}",
+                left.sites.join("; ")
+            );
+            left
+        }
+    };
     let Settled {
         mut waiting, busy, ..
-    } = settle_barrier(&[]).await;
+    } = settled;
     waiting.extend(busy);
     waiting.extend(advance(Duration::ZERO).await.busy);
     waiting.sort();
@@ -650,7 +674,9 @@ pub fn sleepers() -> usize {
     virt::current().map_or(0, |v| v.sleepers())
 }
 
-/// F runs once on the virtual clock, after the next advance woke a task and before it waits for it (unit tests).
+/// F runs once on the virtual clock, after the next advance's next look for a due sleeper: after it woke a task and
+/// before it waits for it, or, when none was due, after the clock moved to the target and before the advance ends (unit
+/// tests).
 #[cfg(all(any(test, feature = "test-support"), feature = "test-hooks"))]
 pub fn after_next_wake(f: impl FnOnce() + Send + 'static) {
     if let Some(v) = virt::current() {
@@ -1038,11 +1064,9 @@ mod virt {
                 }
                 self.settle(task, held_before, &mut busy).await;
             }
-            let now = {
-                let mut st = self.state();
-                st.elapsed = st.elapsed.max(st.target);
-                st.elapsed
-            };
+            // the last look moved the clock to the target it read; a target an advance raised after that look is that
+            // advance's to reach (it takes over when this one ends): a jump to it here would pass its sleepers unfired
+            let now = self.elapsed();
             out.now_ms = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);
             out.busy = busy.into_iter().collect();
             out.origins = origins.into_iter().collect();
@@ -1068,10 +1092,19 @@ mod virt {
         fn fire_next(&self, target: Duration) -> Option<Option<Arc<Task>>> {
             let entry = {
                 let mut st = self.state();
-                let (&(at, seq), _) = st.queue.first_key_value()?;
-                if at > target {
+                let due = st
+                    .queue
+                    .first_key_value()
+                    .map(|(&k, _)| k)
+                    .filter(|&(at, _)| at <= target);
+                let Some((at, seq)) = due else {
+                    // none is due: the clock stands at the target in the same hold of its lock as that look. A wait
+                    // made after the look then sees its deadline passed; one made before it is in the queue and fired.
+                    // A move under a later hold left a gap where a wait registered with the clock short of its
+                    // deadline, and no advance came to fire it (a lost wake: the search engine's idle stop, c53-all2)
+                    st.elapsed = st.elapsed.max(target);
                     return None;
-                }
+                };
                 let e = st.queue.remove(&(at, seq)).expect("the first entry");
                 st.elapsed = st.elapsed.max(at);
                 st.fired.insert(seq);

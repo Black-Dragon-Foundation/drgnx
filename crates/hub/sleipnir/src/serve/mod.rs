@@ -33,8 +33,15 @@ mod config_tests;
 mod control_link;
 mod copies;
 pub mod disk;
+mod disk_line;
 mod frame_loop;
+mod give_back;
+#[cfg(any(test, feature = "fake-platform"))]
+mod hand;
+#[cfg(any(test, feature = "fake-platform"))]
+pub use hand::{Hand, HandEvent, PendingCall};
 mod launch;
+mod listing;
 // they wait on the words of the OS's watch (`watch::heard`): inotify
 #[cfg(all(test, target_os = "linux"))]
 mod loop_tests;
@@ -49,6 +56,7 @@ mod platform_tests;
 mod pool;
 pub mod presence;
 mod pump;
+mod starting;
 mod sync_in;
 pub mod telemetry;
 mod telemetry_link;
@@ -69,7 +77,7 @@ use crate::proto::{
 };
 use crate::sync::bundle::Receiver;
 use crate::sync::capture::Entry;
-use crate::sync::outputs;
+use crate::sync::outputs::again::Lent as PoolLent;
 use crate::sync::slot;
 use attempts::Meta;
 use forseti::{Limits, MachineRole, Verdict};
@@ -88,10 +96,6 @@ type BeforeKill = Box<dyn FnOnce(&saman::Blocking, &Path) + Send>;
 
 /// `ready` this often.
 pub const READY_EVERY: Duration = Duration::from_secs(2);
-/// `ping` this often.
-pub const PING_EVERY: Duration = Duration::from_secs(10);
-/// The link is lost after this long without a frame.
-pub const LINK_LOST_AFTER: Duration = Duration::from_secs(45);
 /// How often the loop looks at its attempts' logs and results between frames.
 const TICK: Duration = Duration::from_millis(100);
 /// The pump passes each test's `serve` started, by its runner folder: what a test of the loop counts (a pass that
@@ -110,8 +114,6 @@ fn count_pass(root: &Path) {
 
 /// The slice root of every runner's jobs: `drgnx-runner.slice`, `drgnx-runner-work-<id>.slice`.
 pub const SLICE_ROOT: &str = "drgnx-runner";
-/// A unit's `RuntimeMaxSec` past the job's timeout: job-exec's own timeout writes the verdict first.
-pub const UNIT_SLACK_S: u64 = 60;
 /// The most log chunks one attempt sends per tick, so one busy log never starves the others.
 const CHUNKS_PER_TICK: usize = 8;
 
@@ -339,8 +341,8 @@ struct Live {
     /// The read lock on the slot its running job reads, from the checkout until the attempt goes from here (its
     /// job-exec holds its own for the job's life).
     slot_held: Option<slot::Held>,
-    /// The output folders the pool lent it, from the start until its result; in memory only (a `serve` that restarts
-    /// loses them: the folders' manifests stay unknown and the next borrow touches them whole).
+    /// The output folders the pool lent it, from the start until its result. A `serve` that starts again takes them up
+    /// from the attempt's folder ([`crate::sync::outputs::again`]).
     pool: Option<PoolLent>,
     /// What the hub is told of its tests and its CPU life (taken out while a pump reads its log).
     tests: testfeed::Attempt,
@@ -367,16 +369,10 @@ impl Drop for CleanEnd {
     }
 }
 
-/// The output-pool folders an attempt holds, and what they are released with.
-struct PoolLent {
-    leases: Vec<outputs::Lease>,
-    /// The attempt's worktree and the files it read (path, blob id).
-    worktree: String,
-    tree: Vec<(String, String)>,
-}
-
 /// How long an attempt whose units were listed waits for the hub's plan before it runs as it is, seconds.
 const UNITS_WAIT_S: u64 = 60;
+/// How long after a look of the pool folders that met a file error the next one starts ([`Serve::settled`]).
+const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
 /// An attempt ready to launch: everything `start` made of it. One that keeps pass records per unit waits parked with
 /// this until the hub's plan.
@@ -385,7 +381,8 @@ struct Prepared {
     meta: Meta,
     src: villa::Result<PathBuf>,
     image: Option<String>,
-    env: Vec<(String, String)>,
+    /// What the runner itself sets for the job.
+    env: Vec<crate::ownvar::OwnVar>,
     net_hosts: Vec<String>,
     /// The `start` frame's project `net` entries: what [`crate::net::check_launch_hosts`] checks `net_hosts` against.
     net: Vec<String>,
@@ -512,6 +509,34 @@ enum Event {
     Pressure,
     /// The platform's source of presence says the machine's sessions ([`Serve::presence_event`]).
     Presence(presence::Seen),
+    /// The kernel gave this lock file of an output folder: the process of an ended job let it go ([`Serve::output_let`]).
+    OutputLet(PathBuf),
+    /// The kernel gave the lock of the runner folder to a start that waited for it ([`starting`]). The loop never has one:
+    /// it begins with the lock held.
+    RootLock(Result<eitri::claim::Claim, eitri::claim::ClaimError>),
+}
+
+impl Event {
+    /// The owner's beat label of this event ([`calls::OWNER_LABELS`]): a stand-still of the loop names the kind of event
+    /// it handles, not only "event" (the desktop, 2026-12-22: four stand-stills of 1.0 to 1.2 s said "in a event").
+    fn beat(&self) -> usize {
+        match self {
+            Event::Frame(_) => 0,
+            Event::End | Event::Broken(_) => 1,
+            Event::Done(..) => 4,
+            Event::Telemetry(_) => 5,
+            Event::Cleaned => 6,
+            Event::Freeing { .. } => 7,
+            Event::Changed(_) => 8,
+            Event::UnitChanged(_) => 9,
+            Event::Drained => 10,
+            Event::Pressure => 11,
+            Event::Presence(_) => 12,
+            Event::OutputLet(_) => 13,
+            // the start's own label
+            Event::RootLock(_) => 3,
+        }
+    }
 }
 
 /// What the loop does after a frame.
@@ -538,10 +563,8 @@ pub struct Serve<W: Write + 'static> {
     /// Attempts between the listing and the run: waiting for the hub's plan, building, hashing ([`phase::Phase`], whose
     /// `transition` is the one writer of its state).
     parked: BTreeMap<(String, u32), phase::Phase<Box<Prepared>>>,
-    /// Attempts whose start met a pool folder waiting for its merge or its walk, with when they began waiting: each tries
-    /// its borrow again at a settle's end ([`Serve::settled_starts`]), until [`launch::MERGE_WAIT_S`]. In memory only: a
-    /// restarted `serve` has no such start (the attempt's record says it was admitted, and the hub's list ends it).
-    waiting_starts: BTreeMap<(String, u32), (Box<launch::Checked>, u64)>,
+    /// The jobs given back to the hub because they wait for an output folder, and the folders they named ([`give_back`]).
+    folder_waits: give_back::FolderWaits,
     /// The hub's attaches that got no answer (a blocking class was full, or the read failed), by attempt: asked again at
     /// each tick until one is answered. Never kept past this `serve`: the hub attaches again at its next hello.
     owed_attach: BTreeMap<(String, u32), (JobRef, u64)>,
@@ -584,6 +607,10 @@ pub struct Serve<W: Write + 'static> {
     settle_due: bool,
     /// The owed settle's class refused it (full): it waits for a call's end, an event, and is never lost.
     settle_refused: bool,
+    /// When the next look of the pool folders is due because an act of the last one met a file error, or because
+    /// a waiter's thread could not start; none while no such error is open. One for the runner, not one for each folder
+    /// ([`Serve::look_later`]).
+    look_again: Option<stund::Deadline>,
     /// The private output folders whose removal the guard's class refused (full), by attempt folder: owed, never lost.
     /// Its one writer is the removal's end ([`Serve::private_dropped`]); a settle's end gives them to the class again.
     private_owed: BTreeMap<PathBuf, Vec<String>>,
@@ -640,26 +667,32 @@ pub struct Serve<W: Write + 'static> {
     presence: presence::Presence,
     /// The items a copy was told busy on and whose one waiter thread has not sent `item-free` yet ([`copies`]).
     item_waits: BTreeSet<String>,
-    /// The lock of the runner folder for this hub, held for this `serve`'s life ([`take_root`]).
-    _root_lock: std::fs::File,
+    /// The lock files of output folders that have a waiter ([`Serve::wait_output`]): one each at most.
+    output_waits: BTreeSet<PathBuf>,
+    /// How many attempts this `serve` told the hub `finished` ([`Serve::give_back`] reads whether one ended since a choice).
+    ends: u64,
+    /// A removal of the finished folders was asked while one ran: its end starts the next ([`Serve::remove_gone`]).
+    gone_again: bool,
+    /// The lock of the runner folder for this hub, held for this `serve`'s life ([`starting`]).
+    root_lock: starting::RootLock,
+    /// When the link's reader last heard anything (a loop with a reader; none by hand): a loop that stood still has not
+    /// handled it yet, and the link is no silent one for that ([`Serve::last_heard`]).
+    arrived: Option<Arrived>,
 }
+
+/// When the link's reader last heard anything: the reader is its one writer.
+type Arrived = std::sync::Arc<std::sync::Mutex<Instant>>;
 
 pub use frame_loop::{run, run_on, start_log};
 
-/// The exclusive lock of the runner folder ROOT for hub HUB: `<root>/serve-<hub>.lock`. Another serve of the same hub that
-/// holds it is refused (`unavailable`, so a supervisor starts again when the first has gone).
-fn take_root(b: &saman::Blocking, root: &Path, hub: &str) -> villa::Result<std::fs::File> {
-    let path = root.join(format!("serve-{}.lock", crate::sync::cache::component(hub)));
-    let f = eitri::open_lock(b, &path, 0o600)
-        .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
-    match rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-        Ok(()) => Ok(f),
-        Err(rustix::io::Errno::WOULDBLOCK) => Err(villa::Error::unavailable(format!(
-            "another serve of hub {hub} holds the runner folder {}",
-            root.display()
-        ))),
-        Err(e) => Err(villa::Error::io(format!("{}: {e}", path.display()))),
-    }
+/// The lock file of the runner folder ROOT for hub HUB.
+fn root_lock_of(root: &Path, hub: &str) -> PathBuf {
+    root.join(format!("serve-{}.lock", crate::sync::cache::component(hub)))
+}
+
+/// The end of a start whose link has ended.
+fn link_gone() -> villa::Error {
+    villa::Error::cancelled("the link ended during the start")
 }
 
 /// A `serve` that ends leaves a call that hangs on its thread. The jobs its controller slowed or froze stay so: their
@@ -676,7 +709,15 @@ impl<W: Write + 'static> Serve<W> {
     pub fn end(mut self, b: &saman::Blocking) {
         // no sync: a stop without a reboot loses no page of the cache, and the reboot rule covers a reboot (a sync here
         // held the runner folder for minutes while the next serve waited, 2026-12-22)
+        self.root_lock.say(b, "ending");
         self.net_stop(b);
+    }
+
+    /// When the link last said anything: as its reader heard it, else as the loop handled it.
+    fn last_heard(&self) -> Instant {
+        self.arrived
+            .as_ref()
+            .map_or(self.last_frame, |a| self.last_frame.max(*saman::lock(a)))
     }
 
     /// `serve` on this machine's platform.
@@ -685,12 +726,25 @@ impl<W: Write + 'static> Serve<W> {
         Serve::with_platform(b, cfg, output, platform)
     }
 
-    /// `serve` on PLATFORM.
+    /// `serve` on PLATFORM, with no link to look at while it starts: a runner folder that another `serve` holds is refused
+    /// at once.
     pub fn with_platform(
         b: &saman::Blocking,
         cfg: Config,
         output: W,
         platform: Box<dyn Platform>,
+    ) -> villa::Result<Serve<W>> {
+        Serve::begin(b, cfg, output, platform, &mut starting::Unlinked)
+    }
+
+    /// `serve` on PLATFORM, its start run by START: the lock of the runner folder, and at each step whether it goes on. A
+    /// start that stops leaves what a crash there leaves: every record is written whole, and the next start goes on.
+    fn begin(
+        b: &saman::Blocking,
+        cfg: Config,
+        output: W,
+        platform: Box<dyn Platform>,
+        start: &mut dyn starting::Starting,
     ) -> villa::Result<Serve<W>> {
         // git run in a cache or job folder climbs to a repository above the runner folder (the 2026-11-12 reset of the
         // org folder): the folder is in no git work tree
@@ -705,7 +759,18 @@ impl<W: Write + 'static> Serve<W> {
             .map_err(|e| villa::Error::io(format!("{}: {e}", cfg.root.display())).with_source(e))?;
         // one serve per hub and runner folder (design decision 5): a second serve of this hub would take the first's
         // live work for dead work. The kernel ends the lock with the process, so a crash never leaves it held.
-        let root_lock = take_root(b, &cfg.root, &cfg.hub_id)?;
+        let root_lock = start.lock(b, &root_lock_of(&cfg.root, &cfg.hub_id), &|who| {
+            format!(
+                "another serve of hub {} holds the runner folder {} ({who})",
+                cfg.hub_id,
+                cfg.root.display()
+            )
+        })?;
+        root_lock.say(b, "starting");
+        // the link may have ended while this one waited: the lock goes back before anything is done
+        if !start.step("the machine") {
+            return Err(link_gone());
+        }
         // the light rules first: the reserve the hub passed is set on top of them, never under
         // a runner is a shared machine until the hub's `machine` frame says what it is for ([`Frame::Machine`])
         let sizing = forseti::SizingSettings::default();
@@ -724,8 +789,13 @@ impl<W: Write + 'static> Serve<W> {
         let root = cfg.root.clone();
         // the machine's boot id: the restart pass compares it with the register's last (the reboot rule)
         let boot = platform.boot_id(b);
+        let disk = disk::DiskState::load(b, &root, &boot, now, &mut |step| start.step(step));
+        if !start.step("the running attempts") {
+            return Err(link_gone());
+        }
         let mut s = Serve {
-            _root_lock: root_lock,
+            root_lock,
+            arrived: None,
             cfg: cfg.into(),
             w: FrameWriter::new(output),
             calls: Default::default(),
@@ -735,7 +805,7 @@ impl<W: Write + 'static> Serve<W> {
             live: BTreeMap::new(),
             units_ask: BTreeMap::new(),
             parked: BTreeMap::new(),
-            waiting_starts: BTreeMap::new(),
+            folder_waits: give_back::FolderWaits::default(),
             owed_attach: BTreeMap::new(),
             hello: false,
             sizing,
@@ -756,6 +826,7 @@ impl<W: Write + 'static> Serve<W> {
             ready_due: false,
             settle_due: false,
             settle_refused: false,
+            look_again: None,
             private_owed: BTreeMap::new(),
             merges: merges::Merges::new(),
             health_owed: false,
@@ -773,7 +844,7 @@ impl<W: Write + 'static> Serve<W> {
             sent_preempting: false,
             sent_idle: None,
             island_held: None,
-            disk: disk::DiskState::load(b, &root, &boot, now),
+            disk,
             telemetry: None,
             telemetry_pushed: None,
             net_watch: None,
@@ -781,6 +852,9 @@ impl<W: Write + 'static> Serve<W> {
             waited: BTreeSet::new(),
             presence: Default::default(),
             item_waits: BTreeSet::new(),
+            output_waits: BTreeSet::new(),
+            ends: 0,
+            gone_again: false,
         };
         if let Some(i) = &s.cfg.island {
             s.platform.island_check(b, i)?;
@@ -791,6 +865,7 @@ impl<W: Write + 'static> Serve<W> {
         // a timing job that ended while no `serve` ran (killed, a restart) gave nothing back: the work slice's CPUs
         // come back here, before anything else starts
         s.island_sync();
+        s.root_lock.say(b, "serving");
         Ok(s)
     }
 
@@ -813,12 +888,19 @@ impl<W: Write + 'static> Serve<W> {
     /// Takes on this hub's running attempts (another `serve` started them), so admission counts them.
     /// Its last start too: the gap between starts holds across `serve` processes.
     fn load_running(&mut self, b: &saman::Blocking) {
-        let found = self.ctx().ours(b, &self.held());
-        self.take_running(found);
+        let ctx = self.ctx();
+        let found = ctx.ours(b, &self.held());
+        let lent = ctx.lent_again(b, &found);
+        self.take_running(found, lent);
     }
 
-    /// [`Serve::load_running`] of FOUND, this hub's attempts in the folder as a scan found them.
-    fn take_running(&mut self, found: Vec<attempts::Found>) {
+    /// [`Serve::load_running`] of FOUND, this hub's attempts in the folder as a scan found them, with the pool folders LENT
+    /// of the running ones.
+    fn take_running(
+        &mut self,
+        found: Vec<attempts::Found>,
+        mut lent: BTreeMap<calls::AttemptKey, PoolLent>,
+    ) {
         for f in found {
             // a build that ended while no `serve` ran is taken up too: its end (the artifact's commit) is still owed
             let owes_commit = f.state == AttemptState::Finished
@@ -833,10 +915,12 @@ impl<W: Write + 'static> Serve<W> {
                 // what the controller did to it (slowed, frozen) stands across the restart: the record says it, and the
                 // controller's start rebuilds its state from the facts that carry it
                 let control = act::HeldControl::restored(f.control);
-                self.live
-                    .entry(key)
-                    .or_insert(Live::new(f.dir, f.meta))
-                    .control = control;
+                let pool = lent.remove(&key);
+                let l = self.live.entry(key).or_insert(Live::new(f.dir, f.meta));
+                l.control = control;
+                if pool.is_some() {
+                    l.pool = pool;
+                }
             }
         }
     }
@@ -1024,11 +1108,21 @@ impl<W: Write + 'static> Serve<W> {
             }
             Frame::UnitsPlan {
                 r,
+                why,
                 argv,
                 skip,
                 then,
                 views,
-            } => self.units_plan(&r, argv, skip, then, views),
+            } => {
+                let plan = launch::Plan {
+                    argv,
+                    skip,
+                    then,
+                    views,
+                    why,
+                };
+                self.units_plan(&r, plan)
+            }
             Frame::Attach { r, log_offset } => self.attach(&r, log_offset),
             Frame::Cancel { r } => self.cancel(&r),
             // `jobs resume` of a job the user paused (a thaw for an attempt that is not the live one, or not paused by the
@@ -1080,6 +1174,7 @@ impl<W: Write + 'static> Serve<W> {
         self.hello = true;
         // the jobs refused for an earlier link are no more (a restart has none: they are in memory)
         self.link.forget_waits();
+        self.folder_waits.clear();
         self.telemetry_start(b);
         self.net_start();
         let (ctx, held) = (self.ctx(), self.held());
@@ -1087,16 +1182,20 @@ impl<W: Write + 'static> Serve<W> {
             &calls::PROBE,
             "hello",
             None,
-            move |b| Hello {
-                missing: {
-                    let mut m = ctx.platform.contract(b).err().unwrap_or_default();
-                    m.extend(disk::unreadable_state(b, &ctx.cfg.root));
-                    m
-                },
-                found: ctx.ours(b, &held),
-                boot_id: ctx.platform.boot_id(b),
-                linger: ctx.platform.survives_link(b),
-                ceiling_mib: ctx.ceiling_mib(b),
+            move |b| {
+                let found = ctx.ours(b, &held);
+                Hello {
+                    missing: {
+                        let mut m = ctx.platform.contract(b).err().unwrap_or_default();
+                        m.extend(disk::unreadable_state(b, &ctx.cfg.root));
+                        m
+                    },
+                    lent: ctx.lent_again(b, &found),
+                    found,
+                    boot_id: ctx.platform.boot_id(b),
+                    linger: ctx.platform.survives_link(b),
+                    ceiling_mib: ctx.ceiling_mib(b),
+                }
             },
             |s, b, done| match done {
                 Ok(h) => s.helloed(b, h),
@@ -1120,7 +1219,7 @@ impl<W: Write + 'static> Serve<W> {
             .filter(|f| !f.settled_with_hub())
             .map(attempts::Found::info)
             .collect();
-        self.take_running(h.found);
+        self.take_running(h.found, h.lent);
         // the pool writes the jobs' slice's ceiling at each hello; the runner slice's weights are the mode's, written at
         // the first look and at each change of mode (5.3.6), never here
         if h.ceiling_mib > 0 {
@@ -1592,6 +1691,7 @@ impl<W: Write + 'static> Serve<W> {
         let Some(l) = self.find(r) else {
             // no attempt here: the hub withdraws a job this runner refused (it was stopped, ended or placed elsewhere), so
             // its wait row goes with the hub's word, and the room that says so is read at once; the wait's timer ends
+            self.folder_waits.withdrawn(&r.job);
             if self.link.released(&r.job) {
                 self.ready_due = true;
             }
@@ -1612,7 +1712,6 @@ impl<W: Write + 'static> Serve<W> {
                 self.kill(Some(key.clone()), None, &dir, r, "cancelled");
             }
         }
-        self.waiting_starts.remove(&key);
         let started = meta.started().is_some();
         let cancel = forseti::attempt::Event::Cancel { at: now_s() };
         if self.attempt_step(&key, cancel) == Next::Stop {
@@ -1917,9 +2016,11 @@ impl<W: Write + 'static> Serve<W> {
         if offer {
             self.heartbeat.offer = now;
         }
+        // at most one write per default look of the watchdog: a watchdog started with another `--poll` reads a
+        // contact that is at most this old, against idle and unattended bounds of minutes
         let due = self
             .heartbeat_written
-            .is_none_or(|t| t.elapsed() >= crate::watchdog::POLL);
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(crate::watchdog::POLL_S));
         if !offer && !due {
             return;
         }
@@ -2000,10 +2101,12 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     fn tick(&mut self, b: &saman::Blocking) -> Next {
-        if self.last_frame.elapsed() >= LINK_LOST_AFTER {
+        // the link's timers are the machine frame's `jobs.sizing.link` (the defaults, the hub's too, before it comes)
+        let link = self.sizing.link.sane();
+        if self.last_heard().elapsed() >= link.lost() {
             annall::eline!(
                 "sleipnir serve: no frame for {} s: the link is lost",
-                LINK_LOST_AFTER.as_secs()
+                link.lost_s
             );
             return Next::Stop;
         }
@@ -2020,11 +2123,7 @@ impl<W: Write + 'static> Serve<W> {
         if self.units_unparked() == Next::Stop {
             return Next::Stop;
         }
-        // a start whose pool folder never settled ends (its deadline, in the loop's wait)
-        if self.starts_given_up() == Next::Stop {
-            return Next::Stop;
-        }
-        if self.last_ping.elapsed() >= PING_EVERY {
+        if self.last_ping.elapsed() >= link.ping() {
             self.last_ping = Instant::now();
             if self.send(&Frame::Ping {
                 at: now_s(),
@@ -2055,6 +2154,18 @@ impl<W: Write + 'static> Serve<W> {
         // counts only where no watch can say a unit ended: a watched unit's `cgroup.events` is that word.
         if self.pump(b, check_units) == Next::Stop {
             return Next::Stop;
+        }
+        // the deadline of a look that met a file error ([`Serve::settled`]) passed: one look is owed, and it may start the
+        // merges that met one
+        if self.look_again.is_some_and(|d| d.passed(Instant::now())) {
+            self.look_again = None;
+            self.merges.try_again();
+            self.settle_due = true;
+            self.settle_refused = false;
+        }
+        // a folder waited too long for the sync that covers its files: one look is owed, and it starts that sync
+        if self.sync_look().is_some_and(|d| d.passed(Instant::now())) {
+            self.settle_due = true;
         }
         // an owed settle of the pool folders (a job ended while one ran): the one in flight ended, so it starts now
         if self.settle_due

@@ -419,8 +419,10 @@ fn what_the_folder_says_of_an_attempt_is_its_records_phase() {
     assert_eq!(settled(closed, AttemptState::Finished).record.phase, closed);
 }
 
-/// [D] (`jobs start --force`) a workstation on battery refuses a job (`OnBattery`); the job the hub marked `forced` in
-/// its spec (`derived.forced`) is admitted there, and the next one without the mark is refused again
+/// [D] (the user, 2026-12-23) a shared runner on battery admits a job. With its pause set (the hub's `rules` frame) it
+/// refuses one (`OnBattery`), and it still does after a `machine` frame with other settings; the job the hub marked
+/// `forced` in its spec (`derived.forced`, `jobs start --force`) is admitted there, and the next one without the mark is
+/// refused again
 #[test]
 fn a_forced_offer_is_admitted_on_battery_and_an_ordinary_one_is_not() {
     saman::entry(|b| {
@@ -477,6 +479,20 @@ fn a_forced_offer_is_admitted_on_battery_and_an_ordinary_one_is_not() {
             );
             out.take()
         };
+        let free = offer_as(&mut s, "j0", false);
+        assert!(
+            matches!(free.first(), Some(Frame::Admit { .. })),
+            "the default: {free:?}"
+        );
+        s.handle(
+            b,
+            Frame::Rules {
+                battery_ok: false,
+                heavy_until: None,
+            },
+        );
+        s.machine(b, forseti::MachineRole::Shared, Default::default());
+        out.take();
         let plain = offer_as(&mut s, "j1", false);
         assert!(
             matches!(

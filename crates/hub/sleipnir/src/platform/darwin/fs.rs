@@ -32,9 +32,9 @@ pub fn opaque_dir(_b: &saman::Blocking, _path: &Path) -> bool {
     false
 }
 
-/// A Mac mounts no overlay: `(false, 0)`.
-pub fn overlay_probe(_b: &saman::Blocking, _tmp: &Path) -> (bool, u32) {
-    (false, 0)
+/// A Mac mounts no overlay: none.
+pub fn overlay_probe(_b: &saman::Blocking, _tmp: &Path) -> villa::Result<Option<u32>> {
+    Ok(None)
 }
 
 /// The kernel's work folder of an overlay: there is no overlay here ([`crate::platform::HAS_OVERLAY`] is false), so there

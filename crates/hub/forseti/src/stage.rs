@@ -215,8 +215,24 @@ impl StageId {
 
     /// The key of every unit of UNITS at the tree FILES (path, mode, git blob id). The unit `.` is the whole tree.
     pub fn unit_keys(&self, units: &[UnitDef], files: &[TreeFile]) -> BTreeMap<String, String> {
+        self.unit_keys_steps(units, files, &mut passkey::Steps::default())
+    }
+
+    /// [`StageId::unit_keys`], and the steps of its walk added to STEPS ([`passkey::Steps`]).
+    pub fn unit_keys_steps(
+        &self,
+        units: &[UnitDef],
+        files: &[TreeFile],
+        steps: &mut passkey::Steps,
+    ) -> BTreeMap<String, String> {
         let platform = self.platform();
-        passkey::unit_keys(&self.stage_key(&platform), units, files, &self.key.extras)
+        passkey::unit_keys_steps(
+            &self.stage_key(&platform),
+            units,
+            files,
+            &self.key.extras,
+            steps,
+        )
     }
 
     /// Whether the keys of this stage need its unit list: it lists units, and none of them is keyed by claims (a stage
@@ -228,11 +244,20 @@ impl StageId {
     /// The keys `jobs green` asks for: a stage with `key-paths` its one whole-tree key (the unit `.`), any other the
     /// keys of UNITS.
     pub fn gate_keys(&self, units: &[UnitDef], files: &[TreeFile]) -> BTreeMap<String, String> {
+        self.gate_keys_steps(units, files, &mut passkey::Steps::default())
+    }
+
+    /// [`StageId::gate_keys`], and the steps of its walk added to STEPS.
+    pub fn gate_keys_steps(
+        &self,
+        units: &[UnitDef],
+        files: &[TreeFile],
+        steps: &mut passkey::Steps,
+    ) -> BTreeMap<String, String> {
         if self.key.extras.key_paths.is_empty() {
-            let platform = self.platform();
-            passkey::unit_keys(&self.stage_key(&platform), units, files, &self.key.extras)
+            self.unit_keys_steps(units, files, steps)
         } else {
-            self.unit_key(passkey::PROJECT, &[], files)
+            self.unit_key_steps(passkey::PROJECT, &[], files, steps)
                 .map(|k| BTreeMap::from([(passkey::PROJECT.to_string(), k)]))
                 .unwrap_or_default()
         }
@@ -240,6 +265,17 @@ impl StageId {
 
     /// The key of UNIT among UNITS at FILES: the one function; the whole tree is `unit_key(".", …)`.
     pub fn unit_key(&self, unit: &str, units: &[UnitDef], files: &[TreeFile]) -> Option<String> {
+        self.unit_key_steps(unit, units, files, &mut passkey::Steps::default())
+    }
+
+    /// [`StageId::unit_key`], and the steps of its walk added to STEPS.
+    pub fn unit_key_steps(
+        &self,
+        unit: &str,
+        units: &[UnitDef],
+        files: &[TreeFile],
+        steps: &mut passkey::Steps,
+    ) -> Option<String> {
         let platform = self.platform();
         let key = self.stage_key(&platform);
         if unit == passkey::PROJECT {
@@ -248,9 +284,10 @@ impl StageId {
                 key_paths: vec![],
                 ..self.key.extras.clone()
             };
-            return passkey::unit_keys(&key, &[], files, &extras).remove(passkey::PROJECT);
+            return passkey::unit_keys_steps(&key, &[], files, &extras, steps)
+                .remove(passkey::PROJECT);
         }
-        passkey::unit_keys(&key, units, files, &self.key.extras).remove(unit)
+        passkey::unit_keys_steps(&key, units, files, &self.key.extras, steps).remove(unit)
     }
 }
 

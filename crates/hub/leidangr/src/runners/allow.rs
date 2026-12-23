@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use forseti::ProjectId;
 use gleipnir::net::host::{AllowEntry, Target, parse_allow, suffix_warning};
 
+use super::job::rows::BadRow;
+
 /// The classes of an allow-list.
 pub const CLASSES: [&str; 5] = ["image", "tool", "host", "net", "build-net"];
 
@@ -23,9 +25,34 @@ pub const CLASSES: [&str; 5] = ["image", "tool", "host", "net", "build-net"];
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Allow {
     rows: BTreeMap<(ProjectId, String), BTreeSet<String>>,
+    /// The lists whose row cannot be read, each with what to say of it: nothing on them counts, until the user sets one
+    /// again.
+    lost: BTreeMap<(ProjectId, String), String>,
 }
 
 impl Allow {
+    /// These lists, and the ones of ROWS lost: each a `runner_allow` row (project, class) that cannot be read.
+    pub fn with_lost(mut self, rows: &[BadRow]) -> Allow {
+        for r in rows {
+            if let [project, class] = r.keys.as_slice() {
+                let says = format!(
+                    "the {class} allow-list of {project} cannot be read ({}), so nothing on it counts: set it again",
+                    r.why
+                );
+                self.lost
+                    .insert((ProjectId(project.clone()), class.clone()), says);
+            }
+        }
+        self
+    }
+
+    /// What to say of PROJECT's CLASS list when it cannot be read.
+    pub fn lost(&self, project: &ProjectId, class: &str) -> Option<String> {
+        self.lost
+            .get(&(project.clone(), class.to_string()))
+            .cloned()
+    }
+
     /// Rows `(project, class, values)` as the store holds them; a row of a class nobody knows is dropped.
     pub fn from_rows(rows: impl IntoIterator<Item = (String, String, Vec<String>)>) -> Allow {
         let mut a = Allow::default();
@@ -46,7 +73,8 @@ impl Allow {
             .unwrap_or_default()
     }
 
-    /// VALUE added to (ON) or removed from PROJECT's CLASS list; the list after, for the store.
+    /// VALUE added to (ON) or removed from PROJECT's CLASS list; the list after, for the store. A value added to a lost
+    /// list is a new list; nothing is removed from a lost one.
     pub fn set(
         &mut self,
         project: &ProjectId,
@@ -87,6 +115,10 @@ impl Allow {
             value.to_string()
         };
         let value = value.as_str();
+        match self.lost(project, class) {
+            Some(says) if !on => return Err(villa::Error::invalid(says)),
+            _ => self.lost.remove(&(project.clone(), class.to_string())),
+        };
         let set = self
             .rows
             .entry((project.clone(), class.to_string()))

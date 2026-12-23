@@ -124,3 +124,32 @@ fn tools_help_shows_the_args_of_an_op() {
             .is_err()
     );
 }
+
+#[test]
+fn a_code_answer_is_marked_disposable_and_a_work_answer_keep() {
+    let meta_of = |r: ToolResult| match r {
+        ToolResult::Rich { meta, .. } => meta.unwrap()[table::RESULT_META].clone(),
+        _ => panic!("the answer is not marked"),
+    };
+    assert_eq!(meta_of(marked("code", ok("a"))), json!("disposable"));
+    assert_eq!(meta_of(marked("work", ok("a"))), json!("keep"));
+    // a Rich answer keeps its own meta and gets the mark besides
+    let rich = ToolResult::Rich {
+        text: "t".into(),
+        structured: None,
+        content: Vec::new(),
+        meta: Some(json!({"own": 1})),
+    };
+    let ToolResult::Rich { meta, .. } = marked("memory", rich) else {
+        panic!("rich in, rich out")
+    };
+    assert_eq!(
+        meta.unwrap(),
+        json!({"own": 1, (table::RESULT_META): "keep"})
+    );
+    // an error stays an error with no mark
+    assert!(matches!(
+        marked("code", ToolResult::Err("no".into())),
+        ToolResult::Err(_)
+    ));
+}

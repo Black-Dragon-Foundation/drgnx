@@ -338,6 +338,11 @@ pub enum FrozenWhy {
 }
 
 impl FrozenWhy {
+    /// Whether the clock ends the job at the freeze's deadline: not a pause by the user, which lasts until the user ends it.
+    pub fn has_deadline(&self) -> bool {
+        !matches!(self, FrozenWhy::User { .. })
+    }
+
     /// The reason as `jobs why` shows it.
     pub fn text(&self) -> String {
         match self {
@@ -413,8 +418,8 @@ pub enum Phase {
         #[serde(default)]
         kept: Option<Kept>,
     },
-    /// Frozen on SITE for WHY (the freezer holds its processes; the unit and its room stay) since SINCE. Its time box keeps
-    /// running: at DEADLINE (seconds since the epoch, always set) it ends `infra: external-load`. It goes on when it
+    /// Frozen on SITE for WHY (the freezer holds its processes; the unit and its room stay) since SINCE. At DEADLINE (seconds
+    /// since the epoch) it ends `infra: external-load`, unless the user paused it ([`FrozenWhy::has_deadline`]). It goes on when it
     /// thaws, to another runner when it moves, and a stop ends it like a running one (job-sizing design §5.5).
     Frozen {
         site: Site,

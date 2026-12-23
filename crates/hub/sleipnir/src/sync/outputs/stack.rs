@@ -1,10 +1,10 @@
 //! A read-only view stacked on a closed layer (P6 B, docs/develop/sleipnir.md "A view over a build before its merge").
 //!
-//! podman's overlay volume (`-v SRC:DST:O,upperdir=U,workdir=W`) takes one lower folder. A view that must see a build's
+//! The runner's own mount of a view's layer ([`crate::linux::ownmount`]) takes the view's lower folder. A view that must see a build's
 //! closed layer over its folder's `data` needs two, so the pool mounts a read-only overlay of the two
 //! (`lowerdir+=layers/lK/upper,lowerdir+=data`, each path named from the folder, the mount run in it) at the view's own
-//! `layers/lM/lower`, in podman's user and mount namespace (`podman unshare mount`), and gives that mount to the container
-//! as SRC. The folder's record names the stack
+//! `layers/lM/lower`, in podman's user and mount namespace (`podman unshare mount`), and that mount is the lower of the
+//! view's own layer mount. The folder's record names the stack
 //! (`LayerState::Open { over }`); the view's release and the runner's restart unmount it by that record, never by what
 //! the files show.
 
@@ -194,8 +194,9 @@ pub fn unmount(b: &saman::Blocking, at: &Path) {
     }
 }
 
-/// The stacks of the views of folder ID (record REC, under the runner folder ROOT) that a restart closes: an open layer
-/// with a stack whose job is gone (not in LIVE) is unmounted, read from the record before the restart closes it.
+/// The mounts of the layers of folder ID (record REC, under the runner folder ROOT) that a restart closes: of each open
+/// layer whose job is gone (not in LIVE), the runner's own mount ([`crate::linux::ownmount`]) and a view's stack are
+/// unmounted, read from the record before the restart closes it.
 pub fn unmount_dead_views(
     b: &saman::Blocking,
     root: &Path,
@@ -208,72 +209,21 @@ pub fn unmount_dead_views(
         .join(id.strip_prefix(super::ID_PREFIX).unwrap_or(id))
         .join(LAYERS);
     for l in &rec.layers {
-        if matches!(l.state, LayerState::Open { over: Some(_), .. }) && !live.contains(&l.id) {
+        if !matches!(l.state, LayerState::Open { .. }) || live.contains(&l.id) {
+            continue;
+        }
+        // the runner's own mount of the layer (its job-exec died before its unmount), then a view's stack under it
+        crate::linux::ownmount::unmount(
+            b,
+            &crate::linux::ownmount::point(&layers.join(&l.id).join("work")),
+        );
+        if matches!(l.state, LayerState::Open { over: Some(_), .. }) {
             unmount(b, &layers.join(&l.id).join(LOWER));
         }
     }
 }
 
 impl Pool {
-    /// The folder of SHARE in the partition PART that a new view stacks on, with the layer it stacks on: a folder whose
-    /// merge waits and that no writer waits for ([`Folder::view_stack`]), the one used last when there are more.
-    pub(super) fn stackable(
-        &self,
-        b: &saman::Blocking,
-        reg: &Register,
-        part: &Path,
-        share: &str,
-    ) -> Option<(PathBuf, u32, String)> {
-        if share.is_empty() {
-            return None;
-        }
-        super::scratch::lendable(b, part)
-            .into_iter()
-            .filter_map(|dir| {
-                let id = self.id_of(&dir);
-                let rec = reg.folder(&id)?;
-                if rec.owner.share != share {
-                    return None;
-                }
-                let over = rec.view_stack()?.id.clone();
-                let n = super::number(&dir)?;
-                Some((reg.used_seq(&id), (dir, n, over)))
-            })
-            .max_by_key(|(seq, _)| *seq)
-            .map(|(_, s)| s)
-    }
-
-    /// The folder of STAGE in the partition PART that a new writer stacks on instead of waiting for its merge (the settle
-    /// scheduler's rule 2), with the layer it stacks on: a folder of the stage whose merge waits, that no writer waits
-    /// for, and whose chain is under the stack bound (the lower of what the file system mounts, PROBE, and
-    /// `jobs.sizing.merge.stack-max`); past its drain mark it still stacks. None where the file system stacks nothing (a
-    /// probe of 0), or every chain is at the bound.
-    pub(super) fn stackable_writer(
-        &self,
-        b: &saman::Blocking,
-        reg: &Register,
-        part: &Path,
-        (stage, probe): (&str, u32),
-    ) -> Option<(PathBuf, u32, String)> {
-        if stage.is_empty() {
-            return None;
-        }
-        super::scratch::lendable(b, part)
-            .into_iter()
-            .filter_map(|dir| {
-                let id = self.id_of(&dir);
-                let rec = reg.folder(&id)?;
-                if rec.owner.stage != stage || !self.merge.stacks(rec.depth(), probe) {
-                    return None;
-                }
-                let over = rec.view_stack()?.id.clone();
-                let n = super::number(&dir)?;
-                Some((reg.used_seq(&id), (dir, n, over)))
-            })
-            .max_by_key(|(seq, _)| *seq)
-            .map(|(_, s)| s)
-    }
-
     /// A view's layer over folder DIR (number N), stacked on its closed layer OVER, opened: the layer's own `lock` is taken
     /// shared for the lease's life and the view is on the folder's record with `over`, under the partition's lock the
     /// caller holds (an open layer keeps every merge off the folder from here on). Its stack is not mounted yet: the
@@ -322,8 +272,8 @@ impl Pool {
 
     /// The stack of view V mounted (a process in podman's user and mount namespace), with no lock of the partition held:
     /// no borrow of the partition waits for it (audit, `select`). A stack that does not mount closes the view as not good,
-    /// under the partition's lock again (its folder stays for the settle's drop, as the record names it): the caller lends
-    /// a plain view instead.
+    /// under the partition's lock again (its folder stays for the settle's drop, as the record names it): the caller makes
+    /// the choice again, with no stack.
     pub(super) fn mount_view(
         &self,
         b: &saman::Blocking,

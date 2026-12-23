@@ -19,6 +19,33 @@ pub struct SystemHost {
 }
 
 impl SystemHost {
+    /// The runner's own layer mounts that podman's mount namespace holds (`podman unshare cat /proc/self/mountinfo`):
+    /// the mounts are there, never in the runner's namespace. A failed read is said and reads as none.
+    fn own_mounts(&self, b: &saman::Blocking) -> Vec<PathBuf> {
+        match run::limited(
+            b,
+            Path::new("podman"),
+            &["unshare", "cat", "/proc/self/mountinfo"],
+            &[],
+            run::SYSTEMCTL_LIMIT,
+        ) {
+            Ok(o) if o.status.success() => {
+                cleanup::own_mount_points(&String::from_utf8_lossy(&o.stdout), &self.root)
+            }
+            Ok(o) => {
+                annall::eline!(
+                    "the cleanup: podman's mounts: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                );
+                vec![]
+            }
+            Err(e) => {
+                annall::eline!("the cleanup: podman's mounts: {e}");
+                vec![]
+            }
+        }
+    }
+
     /// The failed `libpod-conmon-<id>.scope` units whose `Slice` is a job slice of ours' kind; whether podman still has
     /// the container is asked here (the scope name carries the id), and an answer other than "no such container" means
     /// the container may exist.
@@ -126,6 +153,7 @@ impl Host for SystemHost {
             timing: cleanup::slices(b, root, "timing").unwrap_or_default(),
             scopes: self.scopes(b),
             cgroups,
+            mounts: self.own_mounts(b),
         }
     }
 
@@ -146,6 +174,10 @@ impl Host for SystemHost {
             // `rmdir` only: the kernel refuses a cgroup that holds a process or a child, so a live one never goes
             Remove::Cgroup(dir) => eitri::fs::remove_dir(b, dir)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display()))),
+            Remove::Mount(at) => {
+                crate::linux::ownmount::unmount(b, at);
+                Ok(())
+            }
         }
     }
 }

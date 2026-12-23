@@ -16,6 +16,7 @@ use std::ops::Range;
 use forseti::Canon;
 use toml_edit::{Document, Item, TableLike, Value};
 
+mod flags;
 mod output;
 
 /// The pack's file in a tree.
@@ -32,6 +33,7 @@ pub const OLDEST: i64 = 1;
 /// Every field of a stage, an artifact, a toolchain or a cache (TOML names): `forseti::artifact::FIELDS`, the list the
 /// key's property row walks, so a field is added in one place.
 pub use forseti::artifact::FIELDS;
+pub use output::{load, load_with_output_keys};
 
 /// The row parsers a stage may name (`sleipnir::jobs::parse::PARSERS`; a hub row keeps the two equal). `regex` takes
 /// its pattern after a `:`.
@@ -87,6 +89,7 @@ pub(crate) const STAGE_ONLY: &[&str] = &[
     "outputs-share",
     "tmp",
     "split-select",
+    "keep-going",
     "scope-from",
     "scope-features",
     "units",
@@ -297,6 +300,8 @@ pub struct Entry {
     /// An artifact's `closure`: the packages (of its preset's lock) that it builds. Its key holds their external
     /// packages and not the whole lock ([`crate::closure`]).
     pub closure: Vec<String>,
+    /// How many words the reader put before the stage's own command in `run` (`deps`, `prune`).
+    pub wrapped: usize,
     /// The entry as the file wrote it.
     pub raw: Canon,
     /// The line it starts on.
@@ -339,6 +344,8 @@ pub struct JobPack {
     /// The project's own presets (`.drgnx/presets/`), set by the caller that read them: they win over the built-in
     /// ones by name.
     pub presets: Vec<crate::preset::Preset>,
+    /// The words of the file that are still accepted and that no program reads: a later release refuses them.
+    pub notes: Vec<LintError>,
 }
 
 /// The reading state of one file: its text (for lines) and the refusals so far. A preset file reads with it too.
@@ -346,9 +353,19 @@ pub(crate) struct Cx<'a> {
     pub(crate) file: &'a str,
     pub(crate) text: &'a str,
     pub(crate) errs: Vec<LintError>,
+    /// What is accepted and not read ([`JobPack::notes`]).
+    pub(crate) notes: Vec<LintError>,
 }
 
 impl Cx<'_> {
+    pub(crate) fn note(&mut self, span: Option<Range<usize>>, msg: impl Into<String>) {
+        self.notes.push(LintError {
+            file: self.file.to_string(),
+            line: self.line(span),
+            msg: msg.into(),
+        });
+    }
+
     pub(crate) fn line(&self, span: Option<Range<usize>>) -> u32 {
         let at = span.map_or(0, |s| s.start).min(self.text.len());
         1 + self.text.as_bytes()[..at]
@@ -973,10 +990,20 @@ fn entry(
         refresh: t.get("refresh").and_then(str_of).map(String::from),
         pinned: t.get("pinned").and_then(str_of).map(String::from),
         closure: list(cx, "closure"),
+        wrapped: 0,
         raw: like_canon(cx, t),
         line: cx.line(span),
     };
+    if let Some(u) = t.get("units").and_then(|u| u.as_table_like()) {
+        crate::preset::unread_units_keys(cx, u);
+    }
     networked_checks(cx, t, &e, artifact);
+    if artifact && let Some((key, _)) = t.get_key_value("git") {
+        cx.err(
+            key.span(),
+            "only a stage may set `git`: an artifact's build gets no git dir, so fetch the source that it needs",
+        );
+    }
     closure_checks(cx, t, &e);
     if e.host && e.toolchain.is_some() {
         cx.err(
@@ -1216,12 +1243,13 @@ fn uses_of(cx: &mut Cx, item: &Item) -> Vec<Use> {
     out
 }
 
-/// Reads TEXT (FILE's content): the pack, or every refusal with its line.
-pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
+/// Reads TEXT (FILE's content): the pack, or every refusal with its line. OUTPUT_KEYS: whether a stage may have them.
+fn read(text: &str, file: &str, output_keys: bool) -> Result<JobPack, Vec<LintError>> {
     let mut cx = Cx {
         file,
         text,
         errs: vec![],
+        notes: vec![],
     };
     let doc = match Document::parse(text.to_string()) {
         Ok(d) => d,
@@ -1382,11 +1410,12 @@ pub fn load(text: &str, file: &str) -> Result<JobPack, Vec<LintError>> {
         policy_files,
         replaced: vec![],
         presets: vec![],
+        notes: std::mem::take(&mut cx.notes),
     };
     pack.check_refs(&mut cx);
     pack.check_jobs_flags(&mut cx);
     pack.check_trace(&mut cx);
-    pack.check_output(&mut cx);
+    pack.check_output(&mut cx, output_keys);
     if cx.errs.is_empty() {
         pack.add_after_needs();
         Ok(pack)
@@ -1422,26 +1451,6 @@ fn str_of_canon<'a>(c: &'a Canon, key: &str) -> Option<&'a str> {
     }
 }
 
-/// The literal jobs flag in ARGV (`-j 8`, `-j8`, `--jobs 8`, `--jobs=8`, `--build-jobs 8`): its text. A `{jobs}` or any
-/// other placeholder is not literal.
-fn literal_jobs_flag(argv: &[&str]) -> Option<String> {
-    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    for (i, a) in argv.iter().enumerate() {
-        let next = argv.get(i + 1).copied().unwrap_or("");
-        if matches!(*a, "-j" | "--jobs" | "--build-jobs") && number(next) {
-            return Some(format!("{a} {next}"));
-        }
-        let glued = a
-            .strip_prefix("--jobs=")
-            .or_else(|| a.strip_prefix("--build-jobs="))
-            .or_else(|| a.strip_prefix("-j"));
-        if glued.is_some_and(number) {
-            return Some((*a).to_string());
-        }
-    }
-    None
-}
-
 impl JobPack {
     /// A stage that uses an artifact that comes `after` stages needs those stages too: the artifact is built in the folder
     /// they leave, so it is built after them, and the stage that uses it runs after the artifact.
@@ -1459,41 +1468,6 @@ impl JobPack {
                         s.needs.push(n.clone());
                     }
                 }
-            }
-        }
-    }
-
-    /// A stage whose preset says where `{jobs}` goes (`jobs-flag`, `jobs-env`) names no literal `-j N`, `--jobs N` or
-    /// `--build-jobs N`: the number is the grant's (job-sizing design §8). A project preset is not read here (the
-    /// caller sets those after the load), so a stage on one is not checked.
-    fn check_jobs_flags(&self, cx: &mut Cx) {
-        for e in &self.stages {
-            let Some(name) = e.preset.as_deref() else {
-                continue;
-            };
-            let Some(p) = crate::preset::builtin(name) else {
-                continue;
-            };
-            if p.jobs.flag.is_empty() && p.jobs.env.is_none() {
-                continue;
-            }
-            let Ok(merged) = self.merged(&e.name) else {
-                continue;
-            };
-            let Some(cmd) = merged.get("run") else {
-                continue;
-            };
-            let mut argv = vec![];
-            leaves(cmd, &mut argv);
-            if let Some(flag) = literal_jobs_flag(&argv) {
-                cx.errs.push(LintError {
-                    file: cx.file.to_string(),
-                    line: e.line,
-                    msg: format!(
-                        "`{}` runs the preset `{name}`, which gives the job's `{{jobs}}` to the tool: `{flag}` fixes a number the grant should choose; remove it",
-                        e.name
-                    ),
-                });
             }
         }
     }
@@ -1597,7 +1571,8 @@ impl JobPack {
                     ),
                 );
             }
-            for c in &e.caches {
+            // a stage's preset may declare it: [`JobPack::resolved`] refuses the rest, when the project's own presets are known
+            for c in e.caches.iter().filter(|_| e.preset.is_none()) {
                 if !self.caches.iter().any(|x| &x.name == c) {
                     bad(
                         e.line,
@@ -1707,19 +1682,16 @@ impl JobPack {
 
     /// NAME as a key and a job read it: `[defaults]` merged under it (a table merges key by key, the entry wins), its
     /// toolchain and caches inlined as tables under `toolchain` and `caches`; a stage that names a preset has it
-    /// inlined too ([`crate::preset::resolve`]).
+    /// inlined too ([`JobPack::resolved`]).
     pub fn resolve(&self, name: &str) -> villa::Result<Canon> {
-        let entry = self.merged(name)?;
-        match self.stages.iter().find(|s| s.name == name) {
-            Some(stage) if stage.preset.is_some() => {
-                Ok(crate::preset::resolve(self, stage, entry)?.entry)
-            }
-            _ => Ok(entry),
+        if self.stages.iter().any(|s| s.name == name) {
+            return Ok(self.resolved(name)?.entry);
         }
+        self.merged(name)
     }
 
-    /// [`JobPack::resolve`] before the preset.
-    pub(crate) fn merged(&self, name: &str) -> villa::Result<Canon> {
+    /// [`JobPack::resolve`] before the preset: only what the pack itself says.
+    pub fn merged(&self, name: &str) -> villa::Result<Canon> {
         let e = self.entry(name).ok_or_else(|| {
             villa::Error::not_found(format!("the pack has no stage or artifact `{name}`"))
         })?;
@@ -1734,21 +1706,34 @@ impl JobPack {
                 })?;
             set(&mut kv, "toolchain", toolchain_canon(tc));
         }
-        if !e.caches.is_empty() {
-            let mut list = vec![];
-            for c in &e.caches {
-                let def = self.caches.iter().find(|x| &x.name == c).ok_or_else(|| {
-                    villa::Error::invalid(format!("the cache `{c}` is not declared"))
-                })?;
-                list.push(cache_canon(def));
+        // the entry's list, or the one of `[defaults]`
+        let names = crate::preset::words(kv.iter().find(|(k, _)| k == "caches").map(|(_, v)| v));
+        if !names.is_empty() {
+            let of_preset = e.preset.is_some() && self.stages.iter().any(|s| s.name == name);
+            if let Some(c) = names
+                .iter()
+                .find(|c| !of_preset && !self.caches.iter().any(|x| &x.name == *c))
+            {
+                return Err(villa::Error::invalid(format!(
+                    "the cache `{c}` is not declared"
+                )));
             }
+            let list = names.iter().map(|c| self.cache_table(c)).collect();
             set(&mut kv, "caches", Canon::List(list));
         }
         Ok(Canon::Plist(kv))
     }
+
+    /// The cache NAME as the pack declares it; only its name when the pack does not (a stage's preset may declare it).
+    pub(crate) fn cache_table(&self, name: &str) -> Canon {
+        self.caches.iter().find(|c| c.name == name).map_or_else(
+            || Canon::Plist(vec![("name".into(), Canon::Str(name.into()))]),
+            cache_canon,
+        )
+    }
 }
 
-fn set(kv: &mut Vec<(String, Canon)>, key: &str, v: Canon) {
+pub(crate) fn set(kv: &mut Vec<(String, Canon)>, key: &str, v: Canon) {
     match kv.iter_mut().find(|(k, _)| k == key) {
         Some(slot) => slot.1 = v,
         None => kv.push((key.to_string(), v)),
@@ -1902,6 +1887,7 @@ pub fn merge_overlay(repo: JobPack, overlay: JobPack) -> JobPack {
         .cloned()
         .collect();
     out.policy_files.extend(more);
+    out.notes.extend(overlay.notes);
     out.replaced = replaced;
     out
 }
@@ -2676,6 +2662,23 @@ max-age = { everything = "24h" }
                 .any(|e| e.line == line && e.msg.contains("only a stage or a fetch artifact")),
             "{e:?}"
         );
+    }
+
+    /// [D] pure: `git` is for a stage. An artifact's build gets no git dir, so the key is refused there, at its line, and
+    /// never read with no effect
+    #[test]
+    fn git_on_an_artifact_is_refused() {
+        let text = hello_c().replace("kind = \"command\"", "kind = \"command\"\ngit = \"ro\"");
+        let e = refused(&text);
+        let line = text.lines().position(|l| l.starts_with("git")).unwrap() as u32 + 1;
+        assert!(
+            e.iter()
+                .any(|e| e.line == line && e.msg.contains("only a stage may set `git`")),
+            "{e:?}"
+        );
+        let stage = hello_c().replace("[[stage]]\nname", "[[stage]]\ngit = \"ro\"\nname");
+        assert!(stage.contains("git = \"ro\""), "{stage}");
+        assert!(load(&stage, FILE).is_ok(), "{:?}", load(&stage, FILE).err());
     }
 
     /// [D] pure: `pinned = "none"` (or a fetch with no pins that is not `files`) without a `refresh` is a finding

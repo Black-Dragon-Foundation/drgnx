@@ -564,6 +564,8 @@ mod tests {
                                 idle: 600,
                                 lifetime: 28800,
                                 unattended: 3600,
+                                poll: 5,
+                                poweroff_limit: 60,
                             },
                             crate::runners::cloud::user_data::Flavor::Aws,
                         ),

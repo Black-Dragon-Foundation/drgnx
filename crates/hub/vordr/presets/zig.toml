@@ -1,15 +1,15 @@
-# Zig: .zig-cache via --cache-dir, zig-out via --prefix.
+# Zig: the reused .zig-cache and zig-out are mounted where zig writes them with no flag.
 tools = ["zig"]
 
 [outputs.zig-cache]
 path = ".zig-cache"
-point = { flag = ["--cache-dir", "{dir}"] }
+point = { mount = true }
 mtime = true
 reuse = "always"
 
 [outputs.zig-out]
 path = "zig-out"
-point = { flag = ["--prefix", "{dir}"] }
+point = { mount = true }
 mtime = true
 reuse = "always"
 

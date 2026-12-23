@@ -70,11 +70,31 @@ pub struct Facts {
     /// holds where it is (it neither grows nor falls on the pressure) and a merge no job waits for may run (nothing says
     /// the disk is busy, and a folder's layers must end).
     pub io_pct: Option<f64>,
-    /// The deepest stack the pool's file system mounts (the probe's `ShareFacts::stack_max`; 0: no stacking).
-    pub stack_probe: u32,
+    /// The deepest stack the pool's file system mounts (the probe's `ShareFacts::stack_max`; 0: no stacking). None: the
+    /// probe failed, so nothing is known; then the settings' `stack_max` alone bounds a stack, and no folder drains
+    /// because of the file system.
+    pub stack_probe: Option<u32>,
     /// How many pool folders that no job holds keep what no sync covered (`Folder::known_durable` is false).
     pub undurable: u32,
+    /// The folder that has waited longest for its sync, when that is over the bound ([`SYNC_WITHIN`]) and no merge of it
+    /// runs: its sync waits for no quiet disk any more.
+    pub overdue: Option<Overdue>,
 }
+
+/// A folder that has waited longer than [`SYNC_WITHIN`] for the sync that covers its files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overdue {
+    pub folder: String,
+    /// How long it has waited, seconds.
+    pub secs: u64,
+}
+
+/// How long a folder's files may stay uncovered by a sync before its sync runs on a busy disk and beside a merge too. Until
+/// then a power loss costs the folder's files (a cold build). It is twice the age at which the kernel writes a dirty page by
+/// itself (`vm.dirty_expire_centisecs`, 30 s by default), so by then most of the folder's pages are on the disk and the
+/// sync waits for little; a shorter time would write pages that a build still replaces.
+// fixed: invariant — tied to the kernel's writeback age, not to the machine's size or load
+pub const SYNC_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// One kind of file system call of a merge: how many ran and their seconds in all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -293,10 +313,14 @@ pub enum Reason {
     Pressure { io_pct: f64 },
     /// The budget fell: this kind of call rose over its rate.
     CallRose { kind: String },
+    /// RUNNING merges run, the most at once (`max`): the one bound of a merge that jobs wait for.
+    AtMax { running: u32 },
     /// The budget's first value.
     Start,
     /// The disk is quiet, no merge runs, and N folders hold what no sync covered.
     Undurable { folders: u32 },
+    /// A folder has waited SECS for its sync, over the bound: it waits for no quiet disk any more.
+    Overdue { secs: u64 },
 }
 
 impl styri::Reason for Reason {
@@ -313,8 +337,10 @@ impl styri::Reason for Reason {
             Reason::Under { .. } => "under",
             Reason::Pressure { .. } => "pressure",
             Reason::CallRose { .. } => "call-rose",
+            Reason::AtMax { .. } => "at-max",
             Reason::Start => "start",
             Reason::Undurable { .. } => "undurable",
+            Reason::Overdue { .. } => "overdue",
         }
     }
 
@@ -362,9 +388,15 @@ impl styri::Reason for Reason {
             Reason::CallRose { kind } => {
                 format!("the {kind} calls took longer than their rate: one merge less at once")
             }
+            Reason::AtMax { running } => {
+                format!("{running} merge(s) run, the most at once (`max`)")
+            }
             Reason::Start => "one merge at a time at the start".into(),
             Reason::Undurable { folders } => format!(
                 "the disk is quiet and no merge runs: one sync makes {folders} folder(s) known durable"
+            ),
+            Reason::Overdue { secs } => format!(
+                "its files wait for a sync since {secs} s: one sync of this folder, on a busy disk too"
             ),
         }
     }
@@ -383,9 +415,10 @@ pub enum Action {
     Drain { folder: String },
     /// The budget is N merges at once.
     Limit { n: u32 },
-    /// One sync of the pool's file system: the folders' closed layers and files become known durable (the reboot rule,
-    /// docs/develop/sleipnir.md "Known durable"). Never on a merge's path.
-    Sync,
+    /// The files of the folders that no sync covered are written to the disk and become known durable (the reboot rule,
+    /// docs/develop/sleipnir.md "Known durable"). FOLDER: only that one, which waited too long; none: all of them, on a
+    /// quiet disk with no merge.
+    Sync { folder: Option<String> },
 }
 
 /// One action with its reason.
@@ -403,10 +436,23 @@ pub struct Why {
 
 /// The scheduler's view after a step: the last decision for each folder that has layers or jobs that wait for it, and
 /// for no other (bounded by the folders, never by the history). A folder the step decided takes that decision; a running
-/// merge keeps the decision that started it (from PREV); any other says that it waits, with the budget's reason. Sorted
-/// by folder.
+/// merge keeps the decision that started it (from PREV); any other says that it waits: a folder that jobs wait for and
+/// whose merge may run waits only because `max` merges run (the budget never holds it), every other with the budget's
+/// reason. Sorted by folder.
 pub fn view(prev: &[Why], decisions: &[Decision], facts: &Facts, state: &State) -> Vec<Why> {
     use styri::Reason as _;
+    let merges = facts
+        .folders
+        .iter()
+        .filter(|x| matches!(x.kind, Kind::Running { .. }))
+        .count()
+        + decisions
+            .iter()
+            .filter(|d| matches!(d.action(), Action::Merge { .. }))
+            .count();
+    let at_max = Reason::AtMax {
+        running: u32::try_from(merges).unwrap_or(u32::MAX),
+    };
     let said = |folder: &str, action: &str, reason: &Reason| Why {
         folder: folder.to_string(),
         action: action.to_string(),
@@ -430,7 +476,7 @@ pub fn view(prev: &[Why], decisions: &[Decision], facts: &Facts, state: &State) 
                     Action::Yield { folder } => ("yield", folder),
                     Action::Drop { folder } => ("drop", folder),
                     Action::Drain { folder } => ("drain", folder),
-                    Action::Limit { .. } | Action::Sync => return None,
+                    Action::Limit { .. } | Action::Sync { .. } => return None,
                 };
                 (folder == id).then(|| said(id, code, d.reason()))
             });
@@ -444,7 +490,14 @@ pub fn view(prev: &[Why], decisions: &[Decision], facts: &Facts, state: &State) 
                         .then(|| prev.iter().find(|w| w.folder == id).cloned())
                         .flatten()
                 })
-                .unwrap_or_else(|| said(id, "wait", &state.reason))
+                .unwrap_or_else(|| {
+                    let owed = facts.demand.iter().any(|d| d.folder == id)
+                        && facts
+                            .folders
+                            .iter()
+                            .any(|x| x.id == id && matches!(x.kind, Kind::Waiting | Kind::Paused));
+                    said(id, "wait", if owed { &at_max } else { &state.reason })
+                })
         })
         .collect()
 }
@@ -534,7 +587,8 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
             next.reason.clone(),
         ));
     }
-    let (mark, bound) = (s.drain_mark(f.stack_probe), s.stack_bound(f.stack_probe));
+    let probe = f.stack_probe.unwrap_or(s.stack_max);
+    let (mark, bound) = (s.drain_mark(probe), s.stack_bound(probe));
     let demand_of = |id: &str| f.demand.iter().find(|d| d.folder == id);
     // outside the budget: the drops (no renames) and the drains: a busy folder at the stack bound takes no new layer (a
     // fact of the record, said with its reason); one past its drain mark still stacks
@@ -542,7 +596,7 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
         let folder = x.id.clone();
         match x.kind {
             Kind::BadOnly => out.push(Decision::new(Action::Drop { folder }, Reason::NoGoodLayer)),
-            Kind::Busy if !s.stacks(x.depth, f.stack_probe) => out.push(Decision::new(
+            Kind::Busy if !s.stacks(x.depth, probe) => out.push(Decision::new(
                 Action::Drain { folder },
                 Reason::StackBound {
                     depth: x.depth,
@@ -557,7 +611,11 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
         .iter()
         .filter(|x| matches!(x.kind, Kind::Running { .. }))
         .count();
+    // the budget's free slots: of every merge no job waits for
     let mut slots = (next.limit as usize).saturating_sub(running);
+    // the free slots of the merges a job waits for: such a job is demand, so the IO budget never holds it (desktop,
+    // 2026-12-22: a build waited on "IO full 32.7 %" with 40 % of the CPU idle); only the user's `max` bounds them
+    let mut demand_slots = (s.max.max(1) as usize).saturating_sub(running);
     let mergeable = |x: &&FolderFact| matches!(x.kind, Kind::Waiting | Kind::Paused);
     // rule 1 and 5: the demanded first (a paused one ahead of others of its priority), then the most dependents, the
     // most waiting jobs and the cheapest
@@ -593,8 +651,10 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
     let was_quiet = !housekeeping.is_empty();
     let mut yielded: Vec<String> = vec![];
     for (x, d) in demanded {
-        if slots > 0 {
-            slots -= 1;
+        let within = slots > 0;
+        if demand_slots > 0 {
+            demand_slots -= 1;
+            slots = slots.saturating_sub(1);
             let reason = if x.kind == Kind::Paused {
                 Reason::Paused
             } else {
@@ -611,8 +671,10 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
                 },
                 reason,
             ));
-        } else if let Some(h) = housekeeping.pop() {
-            // its slot comes back at the yield's end, and the next step starts the demanded merge
+        }
+        // over the budget (or at `max`) a merge no job waits for gives its place back: the merges come back to the budget,
+        // and at `max` the next step starts the demanded merge
+        if !within && let Some(h) = housekeeping.pop() {
             yielded.push(h.id.clone());
             out.push(Decision::new(
                 Action::Yield {
@@ -670,7 +732,7 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
                 .any(|d| matches!(d.action(), Action::Merge { .. }));
         if f.undurable > 0 && !merging {
             out.push(Decision::new(
-                Action::Sync,
+                Action::Sync { folder: None },
                 Reason::Undurable {
                     folders: f.undurable,
                 },
@@ -687,6 +749,22 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
                 ));
             }
         }
+    }
+    // rule 6, its bound: a folder that waited too long is synced alone, on a busy disk and beside a merge of another folder
+    if let Some(o) = &f.overdue
+        && !out.iter().any(|d| match d.action() {
+            // this sync holds the folder already, and a merge that starts changes it again
+            Action::Sync { folder: None } => true,
+            Action::Merge { folder, .. } => *folder == o.folder,
+            _ => false,
+        })
+    {
+        out.push(Decision::new(
+            Action::Sync {
+                folder: Some(o.folder.clone()),
+            },
+            Reason::Overdue { secs: o.secs },
+        ));
     }
     (next, out)
 }

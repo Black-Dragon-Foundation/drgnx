@@ -21,6 +21,8 @@
 # `state_later = ["no-poll"]` on a `state` crate lists one state rule that still has findings there (the timers that an
 # event can replace): they are counted, not enforced, and the owner plan's batch fixes them and drops the entry. An
 # entry with no finding is itself a finding, so the list only shrinks. A new timer of that rule in another crate fails.
+# The entries `no-sqlite-dep`, `no-raw-connection` and `no-pragma` wait for the store plan's Hrafn step (after batch 7a),
+# which moves the crate behind urdr's API and drops them.
 # `lean` marks a crate that the `clippy-lean` check stage builds with its features off (`cargo clippy -p P --all-targets
 # --no-default-features`): the clippy stage runs `--all-features`, so code behind `cfg(not(feature = ..))` is built
 # nowhere else. The rule `feature-off-built` refuses such code in a crate that is not marked `lean`.
@@ -45,7 +47,7 @@ sattr = { clean = true, state = true }
 kvardi = { clean = true, state = true }
 styri = { clean = true, state = true }
 mot = { clean = true, state = true }
-hrafn = { clean = true, state = true, lean = true }
+hrafn = { clean = true, state = true, lean = true, state_later = ["no-sqlite-dep", "no-raw-connection", "no-pragma"] }
 bifrost = { clean = true, state = true, lean = true }
 urdr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 straumr = { clean = true, state = true }
@@ -73,7 +75,7 @@ draugr = { clean = true, state = true, state_later = ["no-poll"] }
 ratatoskr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 stofn = { clean = true, state = true }
 kvedja = { clean = true, state = true, lean = true }
-eykt = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
+eykt = { clean = true, state = true, lean = true }
 vitni = { clean = true, state = true }
 hattr = { clean = true, state = true }
 kall = { clean = true, state = true }
@@ -478,6 +480,9 @@ scan = [
     "no-sqlite-open",
     "no-checkpoint-outside-sync",
     "reopen-without-end",
+    "no-sqlite-dep",
+    "no-raw-connection",
+    "no-pragma",
 ]
 conformance = "crates/hub/urdr/tests/conformance.rs"
 
@@ -1005,9 +1010,14 @@ file = "crates/hub/leidangr/src/runners/fitness.rs"
 writers = ["step"]
 
 [[state_type]]
+type = "Stalls"
+file = "crates/hub/ratatoskr/src/stalls.rs"
+writers = ["transition"]
+
+[[state_type]]
 type = "LinkFacts"
 file = "crates/hub/leidangr/src/runners/fitness.rs"
-writers = ["hello", "lost", "needs_login", "preempting"]
+writers = ["hello", "lost", "needs_login", "preempting", "starting"]
 
 [[state_type]]
 type = "HeldControl"
@@ -1111,7 +1121,7 @@ classes = ["off", "file_effect", "call", "control", "spawn_thread", "spawn_block
 api = "eitri::sync_fs"
 file = "crates/hub/sleipnir/src/sync/outputs/durable.rs"
 caller = "sync_durable"
-why = "the quiet-band sync: a syncfs waits for every other job's dirty pages"
+why = "the quiet-band sync, where a folder's files can't be flushed one by one: a syncfs waits for every other job's dirty pages"
 
 # The layers: a crate may not depend on these, directly or through other workspace crates (cargo metadata).
 # Settings files are read through skipan and key profiles through lykill: the UI crates do not edit TOML files

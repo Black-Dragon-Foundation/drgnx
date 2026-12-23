@@ -6,6 +6,6 @@
 {"do": "expect", "conn": "r1", "json": {"t": "hello", "version": "$capture:proto", "hub_id": "hub"}, "within_ms": 10000}
 {"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": [], "ceiling_mib": 26112}}
 {"do": "expect", "conn": "r1", "json": {"t": "named", "attempts": []}, "within_ms": 10000}
-{"do": "send", "conn": "r1", "json": {"t": "outputs-free", "folders": 2}}
+{"do": "send", "conn": "r1", "json": {"t": "outputs-free", "folders": ["output:fx/private/author/t/target/o1"]}}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "poll", "conn": "c", "json": {"id": 1, "method": "runners/list", "params": {}}, "expect": {"id": 1, "result": {"runners": {"$contains": [{"name": "r1"}]}, "at": {"store": "runners", "instance_id": "$string"}}}, "within_ms": 10000}

@@ -2,11 +2,12 @@
 //! timer: each leak has an event). It removes only what is this hub's:
 //! containers with both its prefix and its `drgnx.runner=<hub id>` label whose attempt has ended or whose slice is
 //! gone, its own units that no longer run, and the slices of its attempts that it read as ended (systemd keeps an
-//! empty slice up until it is stopped). Each attempt's slice, containers and cgroups carry its run id (`<job>_<n>`),
-//! so they are never shared by two attempts of a job. It stops only what it saw ended, never an attempt whose folder it
-//! did not read, and never what the serve's live map holds ([`Owner::held`]). Anything of another hub, another prefix
-//! or another scheduler stays, whatever it looks like. Job folders and runner bundles are the disk engine's (runner disk spec §12): they are register
-//! items ([`register_bundles`]; a job folder's hold is [`super::disk::job_folder_holds`]) and go by the disk plan.
+//! empty slice up until it is stopped), and the runner's own layer mounts under the folders of those attempts. Each
+//! attempt's slice, containers and cgroups carry its run id (`<job>_<n>`), so they are never shared by two attempts of
+//! a job. It stops only what it saw ended, never an attempt whose folder it did not read, and never what the serve's
+//! live map holds ([`Owner::held`]). Anything of another hub, another prefix or another scheduler stays, whatever it
+//! looks like. Job folders and runner bundles are the disk engine's (runner disk spec §12): they are register items
+//! ([`register_bundles`]; a job folder's hold is [`super::disk::job_folder_holds`]) and go by the disk plan.
 
 use super::attempts::Found;
 use crate::linux::run;
@@ -37,6 +38,8 @@ pub struct Seen {
     pub scopes: Vec<Scope>,
     /// The cgroup folders that exist under each job slice of ours, up or not.
     pub cgroups: Vec<SliceTree>,
+    /// The runner's own layer mounts ([`crate::linux::ownmount`]) that podman's mount namespace holds, by mount point.
+    pub mounts: Vec<PathBuf>,
 }
 
 /// A failed `libpod-conmon-<id>.scope` unit: podman made it for a container; it keeps its slice loaded until it is reset.
@@ -80,6 +83,8 @@ pub enum Remove {
     Scope(String),
     /// An empty cgroup folder under a job slice of an ended job: `rmdir` (the kernel refuses one that holds a process).
     Cgroup(PathBuf),
+    /// The runner's own layer mount (its mount point) of an attempt of ours that ended: unmounted.
+    Mount(PathBuf),
 }
 
 /// The machine as the cleanup reads and changes it: systemd, podman and the cgroup tree. The real one is
@@ -278,8 +283,30 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
             }
         }
     }
+    // the runner's own layer mounts under the folder of an attempt of ours that it read as ended (its job-exec died
+    // before its unmount): unmounted. A mount under no folder it read is not decided here (a pool layer's: the folder's
+    // record decides, at its release and at a restart)
+    for m in &seen.mounts {
+        let ended = seen.folders.iter().filter(ours).any(|f| {
+            m.starts_with(&f.dir) && !run_alive(&f.meta.r.run_id()) && !unit_up(&f.meta.r.run_id())
+        });
+        if ended {
+            out.push(Remove::Mount(m.clone()));
+        }
+    }
     // job folders and bundles are the disk engine's (runner disk spec §12): items in the register, removed by value
     out
+}
+
+/// The runner's own layer mounts ([`crate::linux::ownmount`]) under the runner folder ROOT in MOUNTINFO (podman's mount
+/// namespace's `/proc/self/mountinfo`): each mount point (the fifth field) that is a work folder's `.mnt`.
+pub fn own_mount_points(mountinfo: &str, root: &Path) -> Vec<PathBuf> {
+    mountinfo
+        .lines()
+        .filter_map(|l| l.split(' ').nth(4))
+        .map(PathBuf::from)
+        .filter(|p| p.starts_with(root) && p.extension().is_some_and(|e| e == "mnt"))
+        .collect()
 }
 
 /// The run id in the name of an attempt's slice of ours (`<root>-work-<id>.slice` or `<root>-timing-<id>.slice`).
@@ -883,6 +910,59 @@ mod tests {
         );
     }
 
+    /// [D] (fix/c53-volatile) The runner's own layer mount under the folder of an attempt of ours that ended (its
+    /// job-exec died before its unmount) is unmounted; a running attempt's stays, and so does a mount under no attempt
+    /// folder that the pass read (a pool layer's: its folder's record decides).
+    #[test]
+    fn the_cleanup_unmounts_the_own_mounts_of_an_ended_attempt() {
+        let ended = folder("hubA", "a2", AttemptState::Finished, true, 10);
+        let running = folder("hubA", "a1", AttemptState::Running, false, 10);
+        let gone = ended.dir.join("stage.work.mnt");
+        let seen = Seen {
+            mounts: vec![
+                gone.clone(),
+                ended.dir.join("cow/deps/work.mnt"),
+                ended.dir.join("ro/0.mnt"),
+                running.dir.join("stage.work.mnt"),
+                running.dir.join("ro/0.mnt"),
+                PathBuf::from("/r/pool/p/o1/layers/l1/work.mnt"),
+            ],
+            folders: vec![ended.clone(), running],
+            slices: Some(HashSet::new()),
+            ..Seen::default()
+        };
+        assert_eq!(
+            plan(&A, &seen),
+            vec![
+                Remove::Mount(gone),
+                Remove::Mount(ended.dir.join("cow/deps/work.mnt")),
+                Remove::Mount(ended.dir.join("ro/0.mnt")),
+            ]
+        );
+    }
+
+    /// [D] pure: the own mounts are the `.mnt` mount points under the runner folder in podman's mountinfo; podman's own
+    /// and the system's mounts are not.
+    #[test]
+    fn the_own_mounts_are_the_runners_mnt_points_in_podmans_mountinfo() {
+        let info = "\
+22 1 0:21 / / rw - btrfs /dev/x rw
+90 22 0:50 / /r/jobs/a.1/tree.work.mnt rw - overlay overlay rw,lowerdir=/r/slots/k
+91 22 0:51 / /r/pool/p/o1/layers/l1/work.mnt rw - overlay overlay rw
+92 22 0:52 / /var/lib/containers/storage/overlay/x/merged rw - overlay overlay rw
+93 22 0:53 / /r/pool/p/o1/layers/l2/lower rw - overlay overlay ro
+94 22 0:54 / /r/jobs/a.1/ro/0.mnt ro - overlay overlay ro,lowerdir=/r/artifacts/k
+";
+        assert_eq!(
+            own_mount_points(info, Path::new("/r")),
+            [
+                PathBuf::from("/r/jobs/a.1/tree.work.mnt"),
+                PathBuf::from("/r/pool/p/o1/layers/l1/work.mnt"),
+                PathBuf::from("/r/jobs/a.1/ro/0.mnt"),
+            ]
+        );
+    }
+
     /// [D] (7a) An attempt's slice stays while it runs (an earlier attempt's end stops only that attempt's own slice),
     /// when its attempt is another hub's, and when no folder names its attempt.
     #[test]
@@ -1180,6 +1260,7 @@ mod tests {
                 timing: w.timing.clone(),
                 scopes: w.scopes.clone(),
                 cgroups: w.cgroups.clone(),
+                mounts: vec![],
             }
         }
 
@@ -1211,6 +1292,7 @@ mod tests {
                     }
                     w.cgroups.retain(|t| !t.dirs.is_empty());
                 }
+                Remove::Mount(_) => {}
             }
             Ok(())
         }

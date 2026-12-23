@@ -18,7 +18,8 @@ pub enum OnFail {
     #[default]
     Isolate,
     /// A failure aborts the whole group, answers none of it as written, and ends the store (`StoreState::Ended`): for a
-    /// caller whose memory is ahead of the file, which must end and open again after a failed group.
+    /// caller whose memory is ahead of the file, which must end and open again after a failed group. A group that finds
+    /// another file at the path, or none, ends the store too (`End::FileChanged`): no other file is opened or made.
     EndStore,
 }
 
@@ -35,10 +36,10 @@ pub struct Done {
     pub rows: Vec<(String, i64)>,
 }
 
-/// The publish hook: called once after each group's `COMMIT`, on the store thread, with the committed connection, the
-/// group's writes that wrote and how long the `COMMIT` took. It only tells others (a change on the bus) and counts; it
-/// does no other I/O.
-pub type Publish = Arc<dyn Fn(&Connection, &[Done], std::time::Duration) + Send + Sync>;
+/// The publish hook: called once after each group, on the store thread, with the committed connection, the group's writes
+/// that did not fail and how long the `COMMIT` took (none: no write of the group changed the file, so the group was rolled
+/// back and there is nothing new). It only tells others (a change on the bus) and counts; it does no other I/O.
+pub type Publish = Arc<dyn Fn(&Connection, &[Done], Option<std::time::Duration>) + Send + Sync>;
 
 /// What an owner's opening rule decided for the file (`Failed` is never tried again in this process).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

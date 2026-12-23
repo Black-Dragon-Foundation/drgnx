@@ -161,6 +161,9 @@ pub fn defaults_kind(k: ItemKind) -> KindPolicy {
     let max_age_s = match k {
         ItemKind::Recording => Some(30 * DAY_S),
         ItemKind::Telemetry => Some(14 * DAY_S),
+        // a mirror is touched at each job that uses it (`mirror::used`): one no job used for 14 days is no current
+        // pack's or fixture's, and goes (an old fixture mirror, the `git/` fold of the reconcile)
+        ItemKind::Mirror => Some(14 * DAY_S),
         _ => None,
     };
     let keep_newest = match k {
@@ -243,6 +246,10 @@ pub struct RawPolicy {
     pub pace_max_s: Option<u64>,
     pub idle_delay_s: Option<u64>,
     pub check: Option<Check>,
+    /// `disk.first-check`, `disk.measure-budget`, `disk.foreign-budget`: the runner's free-space timer (R4).
+    pub first_check_s: Option<u64>,
+    pub measure_budget_s: Option<u64>,
+    pub foreign_budget_s: Option<u64>,
     pub keep_uncollected_s: Option<u64>,
     pub max_folders: Option<u32>,
     /// The part of a kind's budget kept for projects that set no share (0 to 1).
@@ -352,6 +359,25 @@ fn default_slice_bytes() -> u64 {
     SLICE_BYTES
 }
 
+/// `disk.first-check`: the first free-space check after the runner's start, seconds.
+pub const FIRST_CHECK_S: u64 = 60;
+/// `disk.measure-budget`: how long one look may spend sizing the register's new items, seconds (one item at least).
+pub const MEASURE_BUDGET_S: u64 = 5;
+/// `disk.foreign-budget`: how long a report may spend sizing the user's `disk.report-paths`, seconds.
+pub const FOREIGN_BUDGET_S: u64 = 5;
+
+fn default_first_check_s() -> u64 {
+    FIRST_CHECK_S
+}
+
+fn default_measure_budget_s() -> u64 {
+    MEASURE_BUDGET_S
+}
+
+fn default_foreign_budget_s() -> u64 {
+    FOREIGN_BUDGET_S
+}
+
 /// A policy, resolved against the disk's size `T` (every size in bytes). The runner stores it, with its `hash`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DiskPolicy {
@@ -382,6 +408,16 @@ pub struct DiskPolicy {
     pub slice_bytes: u64,
     pub idle_delay_s: u64,
     pub check: Check,
+    /// The first free-space check after the runner's start, seconds (`first-check`).
+    #[serde(default = "default_first_check_s")]
+    pub first_check_s: u64,
+    /// How long one look may spend sizing the register's new items, seconds; it sizes one item at least
+    /// (`measure-budget`).
+    #[serde(default = "default_measure_budget_s")]
+    pub measure_budget_s: u64,
+    /// How long a report may spend sizing the user's report paths, seconds (`foreign-budget`).
+    #[serde(default = "default_foreign_budget_s")]
+    pub foreign_budget_s: u64,
     /// A job folder its hub has not collected stays this long; after it, only the stop floor may take it first
     /// (`keep-uncollected`).
     pub keep_uncollected_s: u64,
@@ -601,6 +637,9 @@ pub fn resolve(
         slice_bytes: SLICE_BYTES,
         idle_delay_s: parent.idle_delay_s.unwrap_or(120),
         check: parent.check.unwrap_or_default(),
+        first_check_s: parent.first_check_s.unwrap_or(FIRST_CHECK_S),
+        measure_budget_s: parent.measure_budget_s.unwrap_or(MEASURE_BUDGET_S),
+        foreign_budget_s: parent.foreign_budget_s.unwrap_or(FOREIGN_BUDGET_S),
         keep_uncollected_s: parent.keep_uncollected_s.unwrap_or(3 * DAY_S),
         max_folders: parent.max_folders.unwrap_or(6),
         kinds,

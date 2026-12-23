@@ -4,7 +4,7 @@
 {"do": "write_file", "path": "$ROOT/repo/.drgnx/jobs.toml", "text": "jobs = 1\nproject = \"fx\"\n\n[toolchains.rust]\nimage = \"registry.example/rust:1@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n\n[[stage]]\nname = \"t\"\ntoolchain = \"rust\"\npreset = \"cargo\"\nkeys = \"output\"\nbuild = [\"true\"]\nunits = { command = [\"true\"], reader = \"lines\", dialect = \"args:--package={name}\" }\nsplit = \"units\"\nrun = [\"true\", \"{rows}\"]\nparser = \"exit\"\n"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/repo && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m first"], "expect_code": 0}
 {"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
-{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link", "DRGNX_TEST_OUTPUT_KEYS": "1"}}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 9, "method": "subscribe"}}
 {"do": "expect", "conn": "c", "json": {"id": 9, "result": true}}
@@ -26,6 +26,8 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:pid", "name": "fx"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "jobs/project-send", "params": {"project": "$pid", "mode": "all"}}}
 {"do": "expect", "conn": "c", "json": {"id": 5}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "jobs/allow", "params": {"project": "fx", "class": "image", "value": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"class": "image"}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/check", "params": {"worktree": "$ROOT/repo", "stages": ["t"]}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"check": "$capture:check", "stages": [{"stage": "t", "job": "$capture:job"}]}}, "within_ms": 60000}
 {"do": "send", "conn": "r1", "json": {"t": "state", "version": {"epoch": 1, "counter": 2}, "frame": {"state": "fill", "free_for_jobs_mib": 5000, "mode": "away", "role": "dedicated", "ceiling_mib": 0, "need_mib": 0, "terms": {"avail_mib": 7000, "floor_mib": 0, "reserve_mib": 0, "owed_mib": 0}}}}
@@ -34,4 +36,4 @@
 {"do": "send", "conn": "r1", "json": {"t": "admit", "r": {"job": "$job", "attempt": "$attempt", "nonce": "$nonce"}, "grant": {"cores": 1, "mem_cap_mib": 1024, "reserve_mib": 512}}}
 {"do": "expect", "conn": "r1", "json": {"t": "sync-have", "r": {"job": "$job"}}, "within_ms": 30000}
 {"do": "send", "conn": "r1", "json": {"t": "sync-need", "r": {"job": "$job", "attempt": "$attempt", "nonce": "$nonce"}, "blobs": [], "commit": false, "refs": []}}
-{"do": "expect", "conn": "r1", "json": {"t": "units-ask", "r": {"job": "$job"}, "argv": ["true"], "output": {"build": ["true"]}}, "within_ms": 30000}
+{"do": "expect", "conn": "r1", "json": {"t": "units-ask", "r": {"job": "$job"}, "argv": ["true"], "output": {"build": ["true"], "lists": "{out:target}/drgnx-view"}}, "within_ms": 30000}

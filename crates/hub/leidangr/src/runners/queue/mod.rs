@@ -61,6 +61,7 @@ mod refusals;
 mod routes;
 mod stored;
 mod tests_feed;
+mod units;
 mod views;
 mod wake;
 mod watch;
@@ -178,6 +179,16 @@ impl SendMode {
         }
     }
 
+    /// Whether this mode sends jobs away that OTHER keeps here.
+    fn wider_than(self, other: SendMode) -> bool {
+        let rank = |m| match m {
+            SendMode::None => 0,
+            SendMode::Heavy => 1,
+            SendMode::All => 2,
+        };
+        rank(self) > rank(other)
+    }
+
     /// The mode placement reads. `heavy` keeps a light job on this machine only while this machine can take jobs now
     /// (LOCAL_TAKES, [`Queue::local_takes_jobs`]): with its jobs switched off (`runner switch --jobs off`), its runner
     /// benched or not ready, or the machine on battery with `--battery-ok off`, every job goes to a runner
@@ -233,8 +244,14 @@ pub struct Placement {
     pub send: SendMode,
     /// The starter's `machines` matrix cell allows sending it away.
     pub machines_cell: bool,
+    /// The cell was not asked, because the send mode at the start kept the job here: a wider mode set later does not
+    /// send it away ([`Queue::send_modes_in`]).
+    pub cell_unasked: bool,
     /// The image a runner runs a command job in (`runners.image`), or a container job's own.
     pub image: Option<String>,
+    /// The reference (`NAME@sha256:…`) of each digest toolchain of a stage and its artifacts' builds, by its digest: the
+    /// job's spec keeps the digest only ([`Placement::image_of`]).
+    pub images: BTreeMap<String, String>,
     /// The project's weight in fairness (`runners.weight`).
     pub weight: f64,
     /// The project's visibility (`runners.project-visibility`): with the commit on the origin, what makes a job
@@ -347,7 +364,9 @@ impl Default for Placement {
             asked_priority: None,
             send: SendMode::Heavy,
             machines_cell: true,
+            cell_unasked: false,
             image: None,
+            images: BTreeMap::new(),
             weight: 1.0,
             visibility: sync::Visibility::Private,
             shared_overlay: false,
@@ -656,6 +675,9 @@ struct Remote {
     /// user's `check now`, a check the link cut short, jobs switched on), and a check that passes leaves none due; one
     /// that did not pass (no answer, or a fail) is due again after [`health::RETRY_S`].
     next_check: u64,
+    /// The last check could not tell because the runner was over a pressure target ([`health::Facts::pressed`]): the first
+    /// state that says it is under it makes the next check due, which `next_check` bounds.
+    check_when_calm: bool,
     check: Option<Check>,
     /// The runner's clock against the hub's, from its last `pong`.
     skew: Option<health::Skew>,
@@ -712,7 +734,8 @@ struct Remote {
     restarting: bool,
     /// The jobs it refused after it started one for a reason that no pull can know (an output folder, its slot family, its
     /// threads, its island, its lock, its disk, its admission), each with its reason: none is given to it again until an
-    /// attempt finishes there, its link is new, or it says a newer state that fills again ([`Queue::busy_may_end`]).
+    /// attempt finishes there, its link is new, or it says a newer state that fills again ([`Queue::busy_may_end`]); a job
+    /// that waits for a named folder: until its link is new or an `outputs-free` names it ([`Queue::outputs_may_end`]).
     /// Event-driven: no timer retries it, and no loop of jobs and refusals (the concurrency audit, C3).
     busy_held: BTreeMap<String, WaitReason>,
     /// The jobs it refused for a reason that does not end by itself ([`Class::Never`]: its light-only mode, a mode, an
@@ -855,10 +878,12 @@ impl Check {
 }
 
 /// A health check's canary job id on RUNNER: letters and digits, as a runner takes a job id, and never a job of the
-/// job layer's (theirs start with `x`).
-fn canary_id(runner: &str, now: u64) -> String {
+/// job layer's (theirs start with `x`). The end is random, from the attempt's NONCE: two checks in one second have two
+/// ids, because a runner refuses an id that another placement holds, and that refusal is a strike.
+fn canary_id(runner: &str, now: u64, nonce: &Nonce) -> String {
     let name: String = runner.chars().filter(char::is_ascii_alphanumeric).collect();
-    format!("health{name}{now}")
+    let hex = nonce.hex();
+    format!("health{name}{now}{}", hex.get(..8).unwrap_or(&hex))
 }
 
 fn is_canary(job: &str) -> bool {
@@ -1244,6 +1269,8 @@ pub struct Queue {
     /// The text of the owner's last panic, written by the owner when it catches one ([`owner::serve`]); read by an asker
     /// whose ask ended with no answer, to say why ([`Queue::owner_ended`]).
     panicked: Mutex<Option<String>>,
+    /// Why the owner thread ended by itself, written by it once, before it drops what waits on it ([`Queue::down`]).
+    down: std::sync::OnceLock<String>,
     /// How many launches are in flight: the slots made and not yet passed to a process or dropped ([`Queue::launching`]).
     launching: std::sync::atomic::AtomicUsize,
     /// Told when a launch ends, so [`Queue::launches_settled`] looks again.
@@ -1489,6 +1516,7 @@ impl Queue {
             views: Mutex::new(views),
             ack_pending,
             panicked: Mutex::default(),
+            down: std::sync::OnceLock::new(),
             launching: Default::default(),
             launch_ended: tokio::sync::Notify::new(),
             forced_end: std::sync::OnceLock::new(),
@@ -1646,7 +1674,9 @@ impl Queue {
                 attempt,
                 nonce,
             };
-            let from = self.new_redactor(b, st, &r, true);
+            let Some(from) = self.new_redactor(b, st, &r, true) else {
+                continue;
+            };
             if let Some(rr) = st.runners.get(&runner) {
                 rr.session.send(Frame::Attach {
                     r,
@@ -1655,31 +1685,6 @@ impl Queue {
             }
         }
         held
-    }
-
-    /// Attempt R's redactor, over every key of its job the hub holds; its log is taken in from where the hub's copy
-    /// ends (FROM_COPY), or from the start (a new attempt). Where it starts.
-    fn new_redactor(&self, b: &saman::Blocking, st: &Core, r: &JobRef, from_copy: bool) -> u64 {
-        let names = st.job(&r.job).map(|j| j.place.keys).unwrap_or_default();
-        let values: Vec<secrecy::SecretString> =
-            names.iter().filter_map(|n| self.keys.value(n)).collect();
-        let late = st
-            .attempts
-            .current(&r.job)
-            .is_some_and(|(n, _)| n != r.attempt);
-        let consumed = if from_copy {
-            eitri::fs::metadata(b, log_file(&self.exec_root, r, late)).map_or(0, |m| m.len())
-        } else {
-            0
-        };
-        self.redactors().insert(
-            (r.job.clone(), r.attempt),
-            Redacting {
-                r: Redactor::new(&values),
-                consumed,
-            },
-        );
-        consumed
     }
 
     /// Sends JOB's started attempt ATTEMPT the keys it hasn't had yet (those the hub holds), and masks each in its log.
@@ -2013,6 +2018,7 @@ impl Queue {
                 // its fitness (a bench, its strikes) is jobs.db's and holds; only the link starts again
                 link: LinkFacts::new_link(),
                 next_check: 0,
+                check_when_calm: false,
                 check: None,
                 skew: None,
                 slow: None,
@@ -2186,6 +2192,19 @@ impl Queue {
         }
     }
 
+    /// Runner NAME takes no job on battery (ON), or does: its `serve` hears it at once.
+    pub(super) fn set_battery_pause_in(&self, st: &mut Core, name: &str, on: bool) {
+        if name == LOCAL {
+            self.local.set_battery_ok(!on);
+        } else if on {
+            st.battery_paused.insert(name.to_string());
+        } else {
+            st.battery_paused.remove(name);
+        }
+        self.send_rules(st, name);
+        st.ask_place();
+    }
+
     /// Whether runner NAME is paused ([`Self::set_paused_in`]).
     pub(super) fn paused_in(&self, st: &Core, name: &str) -> bool {
         if name == LOCAL {
@@ -2250,7 +2269,13 @@ impl Queue {
                 return Err(e);
             }
         };
-        let session = Session::start(&cfg.name, channels, self.route(), self.link_events());
+        let session = Session::start(
+            &cfg.name,
+            self.link_of(&cfg.name),
+            channels,
+            self.route(),
+            self.link_events(),
+        );
         let name = cfg.name.clone();
         // one message: a runner the queue knows takes the new session, else the first link adds it
         let linked = self
@@ -2425,6 +2450,7 @@ impl Queue {
         st.runners.remove(name);
         // its record goes with it: a runner added again by the name is not paused
         st.paused.remove(name);
+        st.battery_paused.remove(name);
         // its copies are gone with it; a copy from or to it ends
         let now = crate::clock::wall_secs() as u64;
         self.copies_removed(b, st, name, now);
@@ -2720,6 +2746,11 @@ impl Queue {
     /// once).
     pub fn read_retention(&self, read: RetentionRead) {
         self.setup_tell(move |_, _, st| st.retention = Some(read));
+    }
+
+    /// MACHINE's link timers (`jobs.sizing.link`) as the settings say now: a new link to it starts with them.
+    pub fn link_of(&self, machine: &str) -> forseti::sizing::Link {
+        self.local.sizing_of(machine).link
     }
 
     /// `jobs.sizing` from now on, as READ says at each sizing (never kept: a change applies at once).

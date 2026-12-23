@@ -30,12 +30,13 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     assert!(ok, "git {args:?}");
 }
 
-/// A git repository with one commit, under DIR.
-fn repo(b: &saman::Blocking, dir: &Path) -> PathBuf {
+/// A git repository with one commit, under DIR. Its file names DIR: two repositories with the same first commit are clones,
+/// so one project.
+pub(in crate::search::methods) fn repo(b: &saman::Blocking, dir: &Path) -> PathBuf {
     let root = dir.join("proj");
     eitri::fs::create_dir_all(b, &root).unwrap();
     git(b, &root, &["init", "-q"]);
-    eitri::fs::write(b, root.join("a.txt"), "one\n").unwrap();
+    eitri::fs::write(b, root.join("a.txt"), format!("{}\n", dir.display())).unwrap();
     git(b, &root, &["add", "."]);
     git(b, &root, &["commit", "-q", "-m", "one"]);
     root
@@ -43,7 +44,7 @@ fn repo(b: &saman::Blocking, dir: &Path) -> PathBuf {
 
 /// A front with its settings, bound to the real search hub, which has its folders under DIR. The stores stay open as
 /// long as the caller holds them.
-async fn rig(dir: &Path) -> (Arc<Front>, urdr::Store, urdr::Store) {
+pub(in crate::search::methods) async fn rig(dir: &Path) -> (Arc<Front>, urdr::Store, urdr::Store) {
     let at = dir.to_owned();
     let (runtime_store, db, front) = crate::clock::blocking(move |b| {
         let (store, db) = crate::runtime_db::open(b, &at).unwrap();

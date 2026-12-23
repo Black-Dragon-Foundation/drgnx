@@ -82,6 +82,10 @@ pub struct Pressure {
 pub struct StageTargets {
     /// No new start while one is reached.
     pub hold: BTreeMap<Signal, f64>,
+    /// The band of a hold target, percent: a hold that one reached ends only under its target less the band, so a value
+    /// that moves about the target does not start a job on every dip (the control-loops standard's hysteresis). A signal
+    /// with no band ends its hold under the target.
+    pub hold_band: BTreeMap<Signal, f64>,
     /// Slow one job while one is reached.
     pub slow: BTreeMap<Signal, f64>,
     /// Shed one job (away and dedicated) when one is reached.
@@ -103,6 +107,11 @@ pub struct Targets {
     pub present: StageTargets,
 }
 
+/// The IO hold's band of an away or dedicated machine, percent: a hold for IO ends under its target less this.
+pub const IO_BAND: f64 = 5.0;
+/// The IO hold's band of a present machine, percent (its target is small, to protect the user).
+pub const IO_BAND_PRESENT: f64 = 0.5;
+
 fn table(v: &[(Signal, f64)]) -> BTreeMap<Signal, f64> {
     v.iter().copied().collect()
 }
@@ -114,6 +123,7 @@ impl Default for Targets {
             // allocator design, 5.3.2, approved by the user 2026-12-21)
             dedicated: StageTargets {
                 hold: table(&[(Signal::MemSomeSystem, 2.0), (Signal::IoFullSystem, 10.0)]),
+                hold_band: table(&[(Signal::IoFullSystem, IO_BAND)]),
                 slow: table(&[(Signal::MemSomeSystem, 10.0)]),
                 shed: table(&[(Signal::MemFullWork, 20.0)]),
                 freeze: BTreeMap::new(),
@@ -125,6 +135,7 @@ impl Default for Targets {
                     (Signal::CpuSomeWork, 50.0),
                     (Signal::IoFullSystem, 10.0),
                 ]),
+                hold_band: table(&[(Signal::IoFullSystem, IO_BAND)]),
                 slow: table(&[(Signal::MemSomeSystem, 5.0)]),
                 shed: table(&[(Signal::MemFullWork, 10.0)]),
                 freeze: BTreeMap::new(),
@@ -137,6 +148,7 @@ impl Default for Targets {
                     (Signal::CpuSomeWork, 30.0),
                     (Signal::IoFullSystem, 2.0),
                 ]),
+                hold_band: table(&[(Signal::IoFullSystem, IO_BAND_PRESENT)]),
                 slow: table(&[(Signal::MemSomeUser, 0.5), (Signal::CpuSomeUser, 5.0)]),
                 shed: BTreeMap::new(),
                 freeze: table(&[(Signal::MemSomeUser, 2.0)]),

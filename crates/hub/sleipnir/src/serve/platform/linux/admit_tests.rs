@@ -287,8 +287,8 @@ fn a_test_build_takes_the_machine_from_the_facts_file() {
     .unwrap_err();
     assert!(e.why.contains("test-machine.json"), "{e:?}");
     // and mains power is in them too (the host's `power_supply` may show a battery): a shared machine on battery
-    // admits nothing
-    let ws = Limits::for_role(MachineRole::Shared, 16384, 8);
+    // whose pause is set admits nothing
+    let ws = Limits::for_role(MachineRole::Shared, 16384, 8).with_battery_ok(false);
     // (a shared machine reads its user's apps' pressure too)
     let apps = d.path().join("manager/app.slice");
     eitri::fs::create_dir_all(b, &apps).unwrap();

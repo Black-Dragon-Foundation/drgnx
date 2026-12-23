@@ -25,14 +25,14 @@ fn phase(b: &saman::Blocking, root: &Path, id: &str) -> Phase {
         .unwrap()
 }
 
-/// A folder of the stage `compile` with a read-only folder and file in it, as a tool that copies a read-only input leaves
-/// them; the lease is released at once.
+/// A folder of the stage `one` (the stage of `Pool::borrow`) with a read-only folder and file in it, as a tool that copies
+/// a read-only input leaves them; the lease is released at once.
 fn released_read_only(
     b: &saman::Blocking,
     p: &mut super::Pool,
     k: &super::PoolSlot,
 ) -> (String, std::path::PathBuf) {
-    let l = staged(b, p, k, "w1", "compile");
+    let l = staged(b, p, k, "w1", "one");
     let (id, data) = (l.id.clone(), l.path.clone());
     write(b, &data, "sub/f.rs", "x");
     set_mode(b, &data.join("sub/f.rs"), 0o400);

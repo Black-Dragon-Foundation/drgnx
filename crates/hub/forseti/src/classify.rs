@@ -35,6 +35,10 @@ pub mod infra {
     pub const NETWORK: &str = "network";
 }
 
+/// A stage's listing of its units failed or named none: the detail of the runner's error that says so, and the first words of
+/// the red that the attempt ends with. The stage's fault (its command said no), never the runner's.
+pub const LISTING: &str = "listing failed";
+
 /// VERDICT of a fetch whose step left TAIL, judged by its preset's network lines PATTERNS (`[fetch] net-errors`, plain
 /// substrings): a `Red` whose tail has a line that holds a pattern is [`infra::NETWORK`] with that line; any other
 /// verdict, and a red that names no network fault, stays as it is. The patterns are the preset's, so this code holds

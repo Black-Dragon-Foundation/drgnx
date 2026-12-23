@@ -90,6 +90,7 @@ impl CoordTool for ReadInbox {
 /// The caller's queued and delivered messages, which become read; the rows are as they were read.
 async fn read_inbox(coord: &Coord, who: &Identity) -> Result<String, String> {
     let me = who.me()?.to_owned();
+    let sid = me.clone();
     let now = coord.now();
     let rows = coord
         .db()
@@ -102,7 +103,24 @@ async fn read_inbox(coord: &Coord, who: &Identity) -> Result<String, String> {
         })
         .await
         .map_err(err)?;
-    Ok(list_text(rows.into_iter().map(MessageOut::from).collect()))
+    let mut out: Vec<MessageOut> = rows.into_iter().map(MessageOut::from).collect();
+    // an outside manager's wake: what changed since its last look, from the hub, once (made now, no timer)
+    if let Some(text) = coord.hub().inbox_digest(&sid).await {
+        out.push(MessageOut {
+            id: 0,
+            job: None,
+            sender: Some("hub".into()),
+            recipient: Some(sid),
+            text: Some(format!("[graph changes since your last look]\n{text}")),
+            state: "read".into(),
+            reason: None,
+            at: Some(now),
+            delivered: None,
+            read: Some(now),
+            acted: None,
+        });
+    }
+    Ok(list_text(out))
 }
 
 // ---- ack ----

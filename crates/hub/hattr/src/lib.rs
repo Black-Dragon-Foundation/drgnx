@@ -173,6 +173,26 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "How many relaunches after-exit relaunch makes in ten minutes.",
     ),
     setting(
+        "agents.outside-manager",
+        S,
+        "Whether an outside agent bound as a manager starts and steers hub-run workers with the manager tools; off: those tools refuse it.",
+    ),
+    setting(
+        "agents.clear-trigger",
+        S,
+        "The input size, in tokens, from which the gateway clears old tool results of a hub-run agent.",
+    ),
+    setting(
+        "agents.clear-keep",
+        S,
+        "How many of the newest tool uses of a hub-run agent keep their results when old ones are cleared.",
+    ),
+    setting(
+        "agents.clear-at-least",
+        S,
+        "The least number of tokens an Anthropic clear of old tool results must free to be worth it.",
+    ),
+    setting(
         "agents.ended-days",
         S,
         "Days an ended session's row is kept.",
@@ -428,7 +448,7 @@ pub const RUNTIME: &[RuntimeSetting] = &[
     setting(
         "search.battery-engine",
         S,
-        "Whether the local sources embed on battery.",
+        "Whether the local sources embed on battery (default: they do; off, they wait for AC).",
     ),
     setting(
         "search.rerank",
@@ -443,7 +463,7 @@ pub const RUNTIME: &[RuntimeSetting] = &[
     setting(
         "search.battery-gpu",
         S,
-        "What the local engine does on battery: pause, igpu or dgpu.",
+        "What local search does on battery: dgpu (the chosen GPUs, as on AC; the default), igpu (the integrated GPU) or pause (bulk indexing waits for AC).",
     ),
     setting(
         "search.no-gpu",
@@ -669,6 +689,12 @@ pub struct RuntimeValues {
     /// `wait`, `end` or `relaunch`.
     pub agents_after_exit: String,
     pub agents_relaunch_limit: u32,
+    /// `agents.outside-manager`: whether a bound outside manager starts hub-run workers (on by default).
+    pub agents_outside_manager: bool,
+    /// `agents.clear-trigger`, `agents.clear-keep`, `agents.clear-at-least`: the gateway's rule for old tool results.
+    pub agents_clear_trigger: u32,
+    pub agents_clear_keep: u32,
+    pub agents_clear_at_least: u32,
     pub agents_ended_days: u32,
     pub agents_checkpoint_cap: u64,
     pub agents_job_memory: String,
@@ -768,13 +794,14 @@ pub struct RuntimeValues {
     pub search_base: Option<String>,
     /// The bytes of vectors no repo holds that each vector cache keeps (none: twice the held bytes, at least 1 GiB).
     pub search_cache_cap: Option<u64>,
-    /// Whether the local sources (the built-in model, the local engine) embed on battery (default: they wait for AC).
+    /// Whether the local sources (the built-in model, the local engine) embed on battery (default: they do). Off when only
+    /// `search.battery-gpu = "pause"` is set.
     pub search_battery_engine: bool,
     /// `search.rerank`: Whether the top of a search is reranked by the local reranker (default off: the eval sets it).
     pub search_rerank: bool,
     /// `search.gpus`: Which GPUs the local engine pool uses: `all`, `top:N` or `ids:DEVICE,...` (none: the fastest only, and `doctor` offers the others).
     pub search_gpus: Option<String>,
-    /// `search.battery-gpu`: What the local engine does on battery: `pause` (default), `igpu` (the integrated GPU) or `dgpu` (the chosen GPUs).
+    /// `search.battery-gpu`: What local search does on battery: `dgpu` (the chosen GPUs, as on AC; the default), `igpu` (the integrated GPU) or `pause` (bulk indexing waits for AC).
     pub search_battery_gpu: Option<String>,
     /// `search.no-gpu`: What a machine with no usable GPU does: `cpu`, `cpu-idle` or `pack` (none: bulk indexing waits for the choice).
     pub search_no_gpu: Option<String>,
