@@ -1,5 +1,5 @@
-//! Whether the machine runs on battery (the battery gate, proposed O-2: tier 2 waits for AC, a query uses the CPU
-//! path, and the device is never measured on battery).
+//! Whether the machine runs on battery. What waits or takes the CPU path there is `search.battery-engine` and
+//! `search.battery-gpu`'s to say.
 //!
 //! Linux and Android read `<root>/class/power_supply/*/{type,online}` (`root` is `/sys`): on battery means a mains
 //! supply exists and none is online. A machine with no mains supply (a desktop, a container) counts as on AC. macOS
