@@ -552,6 +552,45 @@ fn a_commit_without_a_green_record_is_refused_unless_force() {
     .unwrap();
 }
 
+/// The permission bits of P itself.
+fn mode_of(b: &saman::Blocking, p: &Path) -> u32 {
+    let m = eitri::fs::symlink_metadata(b, p).unwrap();
+    std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o777
+}
+
+// [D] real files (the fleet's update row of 2026-12-23): the update's lock is in the data folder, and an `ensure` believes a
+// lock only in a private folder. An update makes the folder so, on a first install and on one that is there
+#[test]
+fn an_update_keeps_its_lock_in_a_private_folder() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        let root = fake.layout.root.clone();
+        let from = fake.from(&build(b, d.path(), "c1"));
+        // the folders above it are the user's
+        eitri::fs::create_dir_all(b, root.parent().unwrap()).unwrap();
+        let above = mode_of(b, root.parent().unwrap());
+        assert!(!eitri::fs::present(b, &root), "a first install");
+        let end = fake.update(b, &from);
+        assert_eq!(end.code(), 0, "{end:?} {}", fake.said());
+        assert_eq!(mode_of(b, &root), 0o700, "a first install");
+        assert!(!fake.said().contains("is now private"), "{}", fake.said());
+        eitri::fs::set_permissions(
+            b,
+            &root,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let end = fake.update(b, &fake.from(&build(b, d.path(), "c2")));
+        assert_eq!(end.code(), 0, "{end:?} {}", fake.said());
+        assert_eq!(mode_of(b, &root), 0o700, "an install that is there");
+        let line = "is now private (mode 700, it was 755)";
+        assert_eq!(fake.said().matches(line).count(), 1, "{}", fake.said());
+        assert_eq!(mode_of(b, root.parent().unwrap()), above);
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_data_loss_plan_without_accept_loss_exits_2_and_changes_nothing() {
     saman::entry(|b2| {
