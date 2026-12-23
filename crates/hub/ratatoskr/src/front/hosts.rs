@@ -600,21 +600,29 @@ impl muninn::host::Host for Front {
     }
     fn project_names<'a>(
         &'a self,
-        _at: &'a Path,
+        at: &'a Path,
     ) -> muninn::host::Boxed<'a, villa::Result<Vec<String>>> {
-        Box::pin(async { Ok(Vec::new()) })
+        Box::pin(Front::project_names(self, at))
     }
-    fn is_touched<'a>(&'a self, _root: &'a Path) -> muninn::host::Boxed<'a, bool> {
-        Box::pin(async { false })
+    fn is_touched<'a>(&'a self, root: &'a Path) -> muninn::host::Boxed<'a, bool> {
+        let git = self.core.runs.git();
+        Box::pin(async move { git.is_touched(root).await.unwrap_or(true) })
     }
     fn commit_links(
         &self,
-        _shas: Vec<String>,
+        shas: Vec<String>,
     ) -> muninn::host::Boxed<
         '_,
         std::collections::HashMap<String, muninn::search::history::graph::CommitLinks>,
     > {
-        Box::pin(async { std::collections::HashMap::new() })
+        Box::pin(async move {
+            let links = self.work_db.read(move |c| match c {
+                Some(c) => muninn::search::history::graph::links(c, &shas),
+                None => Ok(std::collections::HashMap::new()),
+            });
+            // a hit stands without them: a read that fails gives none
+            links.await.unwrap_or_default()
+        })
     }
     fn embedders(
         &self,
@@ -626,10 +634,10 @@ impl muninn::host::Host for Front {
         self.gate.vectors()
     }
     fn vectors_stamp(&self) -> Vec<String> {
-        Vec::new()
+        self.gate.vectors_stamp()
     }
-    fn provider_base(&self, _id: &str) -> Option<String> {
-        None
+    fn provider_base(&self, id: &str) -> Option<String> {
+        self.gate.base_of(id)
     }
     fn ledger(&self) -> Arc<dyn bifrost::engine::Ledger> {
         self.gate.ledger()
