@@ -20,18 +20,33 @@ pub(super) fn write_state(c: &Connection, s: &IndexState) -> urdr::Result<()> {
     Ok(())
 }
 
-/// The next edit stamp.
-fn next_seq(c: &Connection) -> urdr::Result<i64> {
-    Ok(
-        c.query_row("select coalesce(max(seq), 0) + 1 from dirty", [], |r| {
-            r.get(0)
-        })?,
-    )
+/// The edit stamps that one batch gives. The newest stamp in the store is read once, at the batch's first mark, because
+/// that read goes over all of `dirty`; then the batch counts up. It lives no longer than the batch's transaction, whose
+/// writer is the only one, so no other stamp can come between.
+#[derive(Default)]
+pub(super) struct Stamps(Option<i64>);
+
+impl Stamps {
+    /// The next edit stamp: newer than each one in the store and each one this batch gave.
+    fn next(&mut self, c: &Connection) -> urdr::Result<i64> {
+        let newest = match self.0 {
+            Some(n) => n,
+            None => c.query_row("select coalesce(max(seq), 0) from dirty", [], |r| r.get(0))?,
+        };
+        self.0 = Some(newest + 1);
+        Ok(newest + 1)
+    }
 }
 
-/// PATH is dirty for CAUSE since AT, inside the caller's transaction (its stamp is the newest).
-pub(super) fn mark(c: &Connection, path: &str, cause: Cause, at: i64) -> urdr::Result<()> {
-    let seq = next_seq(c)?;
+/// PATH is dirty for CAUSE since AT, inside the caller's transaction (its stamp, from the batch's STAMPS, is the newest).
+pub(super) fn mark(
+    c: &Connection,
+    stamps: &mut Stamps,
+    path: &str,
+    cause: Cause,
+    at: i64,
+) -> urdr::Result<()> {
+    let seq = stamps.next(c)?;
     c.prepare(
         "insert into dirty(path, cause, at, seq) values (?1, ?2, ?3, ?4)
          on conflict(path) do update set cause = excluded.cause, at = excluded.at, seq = excluded.seq",
@@ -76,6 +91,7 @@ pub(super) fn due(c: &Connection, cause: Cause, at: i64) -> urdr::Result<()> {
 /// for [`Cause::Startup`] at AT. A path dirty already keeps its row. How many it marked.
 pub(super) fn catch_up(
     c: &Connection,
+    stamps: &mut Stamps,
     now: &HashMap<String, String>,
     at: i64,
 ) -> urdr::Result<u32> {
@@ -92,7 +108,7 @@ pub(super) fn catch_up(
         .collect();
     changed.sort();
     for p in &changed {
-        mark(c, p, Cause::Startup, at)?;
+        mark(c, stamps, p, Cause::Startup, at)?;
     }
     Ok(u32::try_from(changed.len()).unwrap_or(u32::MAX))
 }
