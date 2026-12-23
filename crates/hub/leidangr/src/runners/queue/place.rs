@@ -683,7 +683,6 @@ impl Queue {
             });
         }
         let mut off = vec![];
-        let never = |m: &str, why: String| refusal(m, WaitReason::Trust(why), Class::Never, None);
         // an artifact build this machine can't make, or an artifact on a runner, keeps the job off this machine
         // the stage's architecture is the plan's choice: a machine of another one never takes the job
         // a stage no machine's architecture fits waits, naming it: a runner of that architecture may be added
@@ -752,26 +751,7 @@ impl Queue {
             let Some(state) = st.state_of(name) else {
                 continue;
             };
-            if r.r.trust == RunnerTrust::Shared
-                && let Some(why) = &q.shared_why
-            {
-                off.push(never(name, why.clone()));
-                continue;
-            }
-            // the pack overlay's files go to the user's own runners only, never to a cloud machine or a shared one
-            if q.place.pack_overlay && r.r.trust != RunnerTrust::Mine {
-                off.push(never(name, "its overlay stays on your own runners".into()));
-                continue;
-            }
-            // a host stage runs outside a container: on the user's own runners only
-            if job.spec.derived.host && r.r.trust != RunnerTrust::Mine {
-                off.push(never(name, "a host stage stays on your own runners".into()));
-                continue;
-            }
-            // a job whose least memory is over the runner's ceiling for one job never fits there, whatever is free (R-G 2
-            // part 2): a refusal, not a wait for memory
-            let need = job.spec.mem_mib.min;
-            if let Some(why) = crate::runners::local::below_floor(need, r.ceiling_mib) {
+            if let Some(why) = Self::never_there(r, job, q) {
                 off.push(refusal(name, why, Class::Never, None));
                 continue;
             }
@@ -971,12 +951,87 @@ impl Queue {
         None
     }
 
+    /// Why runner R never takes JOB (QJOB in the store), whatever its state and its free room: the job's files or its host
+    /// stage stay on the user's own runners, or its least memory is over R's ceiling for one job. None: it may.
+    fn never_there(r: &Remote, job: &Job, q: &QJob) -> Option<WaitReason> {
+        let trust = r.r.trust;
+        if trust == RunnerTrust::Shared
+            && let Some(why) = &q.shared_why
+        {
+            return Some(WaitReason::Trust(why.clone()));
+        }
+        // the pack overlay's files go to the user's own runners only, never to a cloud machine or a shared one
+        if q.place.pack_overlay && trust != RunnerTrust::Mine {
+            return Some(WaitReason::Trust(
+                "its overlay stays on your own runners".into(),
+            ));
+        }
+        // a host stage runs outside a container: on the user's own runners only
+        if job.spec.derived.host && trust != RunnerTrust::Mine {
+            return Some(WaitReason::Trust(
+                "a host stage stays on your own runners".into(),
+            ));
+        }
+        // a refusal, not a wait for memory (R-G 2 part 2)
+        crate::runners::local::below_floor(job.spec.mem_mib.min, r.ceiling_mib)
+    }
+
+    /// ROW, a machine's refusal for its own state (a pause, a battery, a lost link), as it holds for JOB (QJOB in the
+    /// store): a machine that the job may not go to (its pin, trust, the OS, the send mode, the matrix, its floor) refuses
+    /// it for good, so the end of that state could not start the job and the job does not wait for it. SEND and AHEAD are
+    /// the placement filter's.
+    fn for_job(
+        st: &Core,
+        job: &Job,
+        q: &QJob,
+        row: Refusal,
+        send: forseti::Send,
+        ahead: u32,
+    ) -> Refusal {
+        if row.class == Class::Never {
+            return row;
+        }
+        let name = row.machine.as_str();
+        let local = name == LOCAL;
+        // a job that acts in place runs on this machine itself, not on its runner
+        let r = st
+            .runners
+            .get(name)
+            .filter(|_| !local || Self::is_runner_job(job, q));
+        // the machine with its state left out: ready, with every feature the job asks for
+        let c = Candidate {
+            name: name.into(),
+            local,
+            trust: r.map_or(RunnerTrust::Mine, |r| r.r.trust),
+            keys_allowed: vec![],
+            os: r.map_or(if local { Os::Linux } else { job.spec.os }, |r| r.r.os),
+            features: job.spec.features.clone(),
+            state: RunnerState::Ready,
+            accept: r.map_or(Accept::All, |r| r.r.accept),
+            link_bps: None,
+            missing_bytes: 0,
+            start_s: 0.0,
+            wait_s: 0.0,
+            speed: 1.0,
+            history: vec![],
+            counts: st.settings_of(name, None).history,
+            cloud: None,
+        };
+        let why = r
+            .and_then(|r| Self::never_there(r, job, q))
+            .or_else(|| forseti::place::filter(job, &c, send, q.place.machines_cell, ahead).err())
+            .filter(|why| class_of(why, name, None) == Class::Never);
+        match why {
+            Some(why) => refusal(name, why, Class::Never, None),
+            None => row,
+        }
+    }
+
     /// Every machine, this one first, with why it doesn't take JOB (QJOB in the store) now and how that ends: what kept
-    /// it off before placement (OFF), else its placement filter, else what the pick met there (SEEN: admission or the
-    /// head's reservation here, a runner's room, a drain), else the pick's own reason (PICKED, with whether this machine
-    /// could take jobs when it picked). A runner that can't be
-    /// heard is away for now, with when it was last heard from. With no runner at all, one that may leave names the
-    /// command that adds one.
+    /// it off before placement (OFF, as [`Self::for_job`] reads it), else its placement filter, else what the pick met
+    /// there (SEEN: admission or the head's reservation here, a runner's room, a drain), else the pick's own reason
+    /// (PICKED, with whether this machine could take jobs when it picked). A runner that can't be heard is away for now,
+    /// with when it was last heard from. With no runner at all, one that may leave names the command that adds one.
     fn refusals(
         st: &Core,
         job: &Job,
@@ -996,6 +1051,10 @@ impl Queue {
             let c = cands.iter().find(|c| c.name == name)?;
             forseti::place::filter(job, c, send, q.place.machines_cell, ahead).err()
         };
+        let off: Vec<Refusal> = off
+            .iter()
+            .map(|o| Self::for_job(st, job, q, o.clone(), send, ahead))
+            .collect();
         let mut each = vec![];
         if let Some(r) = off.iter().find(|r| r.machine == LOCAL) {
             each.push(r.clone());
