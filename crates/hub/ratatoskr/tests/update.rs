@@ -777,6 +777,38 @@ fn an_update_whose_hub_keeps_the_lock_says_that_it_is_still_held() {
     .unwrap();
 }
 
+// [D] `update --back` has stopped the hub when it finds the lock held: nothing has changed, and the words name the command
+// that starts the hub again. With no hub before it, there is none to start
+#[test]
+fn a_back_that_does_not_get_the_lock_names_the_command_that_starts_the_hub_again() {
+    saman::entry(|b| {
+        for was_running in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let (fake, _) = installed_twice(b, d.path());
+            fake.running.set(was_running);
+            // held now, and also after a `stop` (which sets it again)
+            fake.lock_held.set(u32::MAX);
+            fake.lock_after_stop.set(u32::MAX);
+            let args = Args {
+                back: true,
+                accept_loss: true,
+                ..Args::default()
+            };
+            match fake.update(b, &args) {
+                UpdateEnd::Refused { at, code, why } => {
+                    assert_eq!((at, code), (Step::Stop, 1), "{why}");
+                    assert!(why.contains("the hub's lock is still held"), "{why}");
+                    assert!(why.contains("nothing has changed"), "{why}");
+                    assert_eq!(why.contains("`ratatoskr ensure`"), was_running, "{why}");
+                }
+                other => panic!("{other:?}: {}", fake.said()),
+            }
+            assert_eq!(fake.current_commit(b), "c2", "no version has changed");
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn backup_waits_for_the_hub_lock_not_only_for_stop() {
     saman::entry(|b2| {
