@@ -25,6 +25,7 @@ pub mod install;
 pub mod kept;
 pub mod key;
 pub mod manage;
+pub mod methods;
 pub mod packs;
 pub mod power;
 pub mod project;
@@ -37,6 +38,7 @@ pub mod tei_support;
 pub mod worker;
 
 pub use download::{Consent, DownloadError, download, download_gguf, download_pin};
+pub use methods::Hub;
 
 use bifrost::Uri;
 use hrafn::Lag;

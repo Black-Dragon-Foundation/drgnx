@@ -625,24 +625,24 @@ impl Hub for ToolHub {
             };
             // the index is the project's: a caller in a linked worktree asks the main worktree's root, as that worktree
             let home = root.clone();
-            let (root, worktree) = crate::search::mcp::code_root(root).await;
+            let (root, worktree) = crate::search_mcp::code_root(root).await;
             let mut args = args;
             // the questions take a `worktree`; the two that list the indexes do not
             let asks = !matches!(op.as_str(), "index" | "status");
             if let (true, Some(w), Some(o)) = (asks, worktree, args.as_object_mut()) {
                 o.entry("worktree").or_insert(serde_json::Value::String(w));
             }
-            let ctx = crate::search::mcp::SearchCtx {
+            let ctx = crate::search_mcp::SearchCtx {
                 root,
                 home: Some(home),
-                backend: std::sync::Arc::new(crate::search::mcp::HubBackend(
+                backend: std::sync::Arc::new(crate::search_mcp::HubBackend(
                     std::sync::Arc::downgrade(&f),
                 )),
                 handles: true,
                 session,
             };
-            let tools = crate::search::mcp::code_tools();
-            crate::search::mcp::code_op(&ctx, &tools, &op, args).await
+            let tools = crate::search_mcp::code_tools();
+            crate::search_mcp::code_op(&ctx, &tools, &op, args).await
         })
     }
 

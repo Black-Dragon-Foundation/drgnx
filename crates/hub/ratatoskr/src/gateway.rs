@@ -37,6 +37,7 @@ use bifrost::engine::{BoxFuture, Gateway, GatewayEvent, Ledger, SpendRow};
 use bifrost::keys::Keys;
 use bifrost::upstream::{Upstream, UpstreamOpts};
 use bifrost::{Auth, Caps, Class, Kind, ListenerId, Provider, Registration, Restrictions, Step};
+use muninn::host::VectorsProvider;
 use norn::store::{CoordDb, CoordError};
 use runstav::methods::Params;
 use runstav::methods::gateway::{
@@ -434,7 +435,7 @@ impl Gate {
     pub fn embedders(
         &self,
         chain: &[crate::settings::ChainStep],
-    ) -> Result<Vec<crate::embed::ProviderEmbedder>, Error> {
+    ) -> Result<Vec<muninn::embed::ProviderEmbedder>, Error> {
         let (_, port) = self.engine()?;
         if crate::recording::replaying() {
             return Ok(Vec::new());
@@ -458,7 +459,7 @@ impl Gate {
             let marked = trusted.contains(&id);
             match kind {
                 Kind::Tei => out.push(
-                    crate::embed::ProviderEmbedder::tei(*port, token.clone(), &id, &base)
+                    muninn::embed::ProviderEmbedder::tei(*port, token.clone(), &id, &base)
                         .marked_trusted(marked),
                 ),
                 _ => {
@@ -468,7 +469,7 @@ impl Gate {
                         .and_then(|s| s.model.as_deref())
                     {
                         out.push(
-                            crate::embed::ProviderEmbedder::ollama(
+                            muninn::embed::ProviderEmbedder::ollama(
                                 *port,
                                 token.clone(),
                                 &id,
@@ -486,7 +487,7 @@ impl Gate {
 
     /// The `vectors` providers (another machine's `embed serve`): id, URL, the token its `key_env` handed over (never
     /// logged), and whether it is trusted with text. None while replaying a recording.
-    pub(crate) fn vectors(&self) -> Vec<(String, String, Option<String>, bool)> {
+    pub(crate) fn vectors(&self) -> Vec<VectorsProvider> {
         use secrecy::ExposeSecret as _;
         if crate::recording::replaying() {
             return Vec::new();
@@ -496,10 +497,13 @@ impl Gate {
         read(&self.providers)
             .values()
             .filter(|p| p.kind == Kind::Vectors)
-            .map(|p| {
-                let token = keys.get(&p.id).map(|k| k.expose_secret().to_owned());
-                let base = p.base.to_string().trim_end_matches('/').to_owned();
-                (p.id.clone(), base, token, trusted.contains(&p.id))
+            .map(|p| VectorsProvider {
+                id: p.id.clone(),
+                url: p.base.to_string().trim_end_matches('/').to_owned(),
+                token: keys
+                    .get(&p.id)
+                    .map(|k| hulda::Secret::new(k.expose_secret().to_owned())),
+                trusted: trusted.contains(&p.id),
             })
             .collect()
     }
@@ -510,9 +514,9 @@ impl Gate {
         let gens = lock(&self.key_gens).clone();
         self.vectors()
             .into_iter()
-            .map(|(id, url, _, trusted)| {
-                let g = gens.get(&id).copied().unwrap_or(0);
-                format!("vectors:{id}:{url}:{trusted}:keys{g}")
+            .map(|v| {
+                let g = gens.get(&v.id).copied().unwrap_or(0);
+                format!("vectors:{}:{}:{}:keys{g}", v.id, v.url, v.trusted)
             })
             .collect()
     }
@@ -1627,6 +1631,8 @@ pub async fn watch(front: Arc<Front>) {
     }
 }
 
+#[cfg(test)]
+mod embed_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

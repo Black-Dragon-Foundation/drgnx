@@ -3,14 +3,14 @@
 //!
 //! test-pattern: pure (D). Device lists and settings in, notice values and overrides out.
 
-use ratatoskr::search::engine_notice::{
+use hattr::RuntimeValues;
+use hattr::overrides::{Override, from_json};
+use muninn::search::engine_notice::{
     Answer, DISMISS_COMMAND, NOTICE_ID, Offer, USE_COMMAND, answer_overrides, clear_notice,
     gpu_set_key,
 };
-use ratatoskr::search::engine_pick::{EngineDevice, GpuSet};
-use ratatoskr::search::engine_setup::{EngineSettings, more_gpus};
-use ratatoskr::settings::RuntimeValues;
-use ratatoskr::settings::overrides::{Override, from_json};
+use muninn::search::engine_pick::{EngineDevice, GpuSet};
+use muninn::search::engine_setup::{EngineSettings, more_gpus};
 use serde_json::json;
 
 fn dev(id: &str, name: &str) -> EngineDevice {
@@ -144,9 +144,9 @@ fn once_gpus_is_all_the_hub_has_no_extra_gpus_to_offer() {
     let mut v = RuntimeValues::default();
     from_json("search.gpus", &json!("all"), &mut v).unwrap();
     let st = EngineSettings::from_values(&v);
-    let plan = ratatoskr::search::engine_pick::Plan::Wait {
+    let plan = muninn::search::engine_pick::Plan::Wait {
         why: String::new(),
-        cause: ratatoskr::search::engine_pick::WaitCause::NoGpuChoice,
+        cause: muninn::search::engine_pick::WaitCause::NoGpuChoice,
         options: Vec::new(),
         notes: Vec::new(),
     };

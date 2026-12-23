@@ -1,11 +1,17 @@
 [package]
 name = "muninn"
-description = "Muninn, the hub's memory: Hrafn in the hub (the index of each project, its tiers, sources, engine and caches), the entity embedder, the vector server, the parse worker and the eval command, without the search method handlers"
+description = "Muninn, the hub's memory: Hrafn in the hub (the index of each project, its tiers, sources, engine and caches), the entity embedder, the vector server, the search method handlers, the parse worker and the eval command"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
+
+autotests = false  # tests/main.rs is the one binary of the test files
+
+[[test]]
+name = "it"
+path = "tests/main.rs"
 
 [features]
 # The hub's test-only surfaces: the power root, the tier-2 permits, the parse worker's in-process fixture and the
@@ -16,6 +22,7 @@ test-hooks = ["eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "hra
 stofn = { path = "../stofn", version = "0.1.0" }
 eykt = { path = "../eykt", version = "0.1.0" }
 vitni = { path = "../vitni", version = "0.1.0" }  # runtime.db and its kv (the consents, the remote pins)
+hefill = { path = "../hefill", version = "0.1.0" }  # the seen ledger of a read (`workbench`)
 hattr = { path = "../hattr", version = "0.1.0" }  # the settings the index and the embedder read (the embed chain)
 dromi = { path = "../dromi", version = "0.1.0" }  # the parse worker's sandbox
 runstav = { path = "../runstav", version = "0.1.0" }
@@ -34,6 +41,7 @@ skynja = { path = "../skynja", version = "0.1.0" }  # the engine's look at the G
 toml.workspace = true  # .drgnx/searches.toml
 toml_edit.workspace = true  # sharing a search keeps the file's comments and rows
 annall.workspace = true
+hulda.workspace = true  # a vectors provider's token
 saman.workspace = true
 villa.workspace = true
 stig.workspace = true
@@ -60,6 +68,7 @@ subtle.workspace = true  # the vector server's token, compared in constant time
 inventory.workspace = true  # the commit history's `Schema` in urdr's registry
 
 [dev-dependencies]
+proptest.workspace = true  # tests/search_{engine,manage}.rs: the state types over random events
 urdr = { path = "../urdr", version = "0.1.0", features = ["test-support"] }  # `open_fixture`: a test's outside write
 eitri ={ path = "../eitri", version = "0.1.0", features = ["test-support"] }  # `fs::disk`: a delete held on one store file
 eykt ={ path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests

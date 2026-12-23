@@ -2169,6 +2169,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   [vector-protocol.md](vector-protocol.md)) is a `RemoteVectors` source: `Lookup` (source 2: keys only) unless its
   entry says `trusted`, then `Embed` (source 3: its `embed` asks `/v1/lookup` for the batch first and sends only the
   misses as texts). Its identity is the first fingerprint of its `/v1/info`; its certificate is pinned on first use.
+  A server that repeats the token in its answer has it taken out of the error, the source's reason and the log.
   Entity vectors build no chain (MP-17).
   **The user's state (§11A, `search/manage.rs`).** `Project::pause` writes `index_state = paused` to the store's meta
   and wakes tier 2, which finishes the batch in flight and then holds in its gates (`Waiting(User)`) until `resume`;
@@ -2311,7 +2312,7 @@ hub's clock) without one, and started again, once, when it dies inside a request
   embedder (TEI on the CPU) shows life. `eval run ROOT --dump-chunks N --out FILE` only indexes and writes N of the project's chunk
   texts (evenly spread; documents plain, as tier 2 embeds them) to FILE as `{"texts": [...]}`, opening no model: the
   engine's parity check and its self-check reference come from such a dump.
-- **The MCP tools (`search/mcp.rs`).** A session whose `mcp/session` came while `drgnx-agents-mcp` holds `search` gets
+- **The MCP tools (`ratatoskr`'s `search_mcp.rs`).** A session whose `mcp/session` came while `drgnx-agents-mcp` holds `search` gets
   `search.sock` beside `mcp.sock` (recorded in the session's row, so it is bound again at a restart and closed with the
   session): the tools `search` (`query`, `scope`, `k`), `symbols` (`name`, `match`, `kind`, `path`, `scope`, `k`) and
   `outline` (`path`, `docs`), pinned to the session's `cwd`; the paths a tool takes are relative and stay inside it.

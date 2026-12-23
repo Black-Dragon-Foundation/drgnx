@@ -12,14 +12,14 @@
 #![cfg(feature = "test-hooks")]
 
 use draugr::StdChild as Child;
+use muninn::search::DocEmbedder;
+use muninn::search::project::{
+    Project, ProjectError, ProjectSpec, Status, Tier2, Wait, project_id,
+};
+use muninn::search::worker::{WorkerEmbedder, WorkerSpec};
 use norn::deny::SharedDeny;
 use ratatoskr::clock;
 use ratatoskr::proc::{Command, Io};
-use ratatoskr::search::DocEmbedder;
-use ratatoskr::search::project::{
-    Project, ProjectError, ProjectSpec, Status, Tier2, Wait, project_id,
-};
-use ratatoskr::search::worker::{WorkerEmbedder, WorkerSpec};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -41,7 +41,7 @@ fn exe() -> PathBuf {
 
 /// What the built-in model's vectors are keyed by: its fingerprint (`vec.model` is never the model's name).
 fn model_id() -> hrafn_embed::fingerprint::Identity {
-    ratatoskr::search::builtin_identity(hrafn_embed::default_model())
+    muninn::search::builtin_identity(hrafn_embed::default_model())
 }
 
 fn model_dir() -> PathBuf {
@@ -558,7 +558,7 @@ fn project_spec_on(
     ProjectSpec {
         door,
         root: f.root.clone(),
-        caches: ratatoskr::search::caches::Caches::new(f.state.path()),
+        caches: muninn::search::caches::Caches::new(f.state.path()),
         state: f.state.path().to_path_buf(),
         deny: SharedDeny::load(b, f.home.path(), &f.home.path().join(".config/drgnx")),
         parsers: ratatoskr::parse_worker::test_parsers(b),
@@ -793,7 +793,7 @@ fn denied_root_refused_and_canary_never_embedded() {
         let spec_for = |root: PathBuf| ProjectSpec {
             door: norn::project::Door::in_dir(b, state.path()),
             root,
-            caches: ratatoskr::search::caches::Caches::new(state.path()),
+            caches: muninn::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
             deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
             parsers: ratatoskr::parse_worker::test_parsers(b),
@@ -1144,7 +1144,7 @@ async fn tree_rows(p: &Project, key: &str) -> Vec<(String, Option<String>)> {
 }
 
 /// The tree's line in the project's tree status.
-async fn tree_live(p: &Project, key: &str) -> ratatoskr::search::project::TreeLive {
+async fn tree_live(p: &Project, key: &str) -> muninn::search::project::TreeLive {
     p.tree_status()
         .await
         .unwrap()
@@ -1610,7 +1610,7 @@ fn differing(b2: &saman::Blocking, base: &Path, tree: &Path) -> Vec<String> {
 /// The answer for ROOT once the checks it started have ended. The project's gate wait is the test's bound: the gate waits
 /// for the passes and checks it starts, and `settle_trees` is the event that ends the wait for the rest. A tree that is not watched checks on
 /// every query, so the answer judged is the second one, with its own check ended too; its lags are `Checking` only.
-async fn settled_view(p: &Project, root: &Path) -> ratatoskr::search::project::ViewOf {
+async fn settled_view(p: &Project, root: &Path) -> muninn::search::project::ViewOf {
     p.view_for(root, false).await.unwrap();
     p.settle_trees().await;
     let v = p.view_for(root, false).await.unwrap();
@@ -1966,7 +1966,7 @@ fn query_check_is_stat_bound_and_coalesced() {
 fn resident_cap_evicts_lru() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().drive(async move {
-            use ratatoskr::search::project::RESIDENT_CAP;
+            use muninn::search::project::RESIDENT_CAP;
             let (_f, p, trees) = with_trees(b, RESIDENT_CAP + 1).await;
             let mut keys = Vec::new();
             for (i, t) in trees.iter().enumerate().take(RESIDENT_CAP) {

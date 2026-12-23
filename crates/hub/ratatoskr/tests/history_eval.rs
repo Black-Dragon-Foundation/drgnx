@@ -10,12 +10,12 @@
 //! message and hunk of the history: the long part), and a later run embeds only the commits added since.
 
 use hrafn::eval::history::{HISTORY_FLOOR, HISTORY_K, passes, read_history, score};
+use muninn::search::EMBED_TEXT_VERSION;
+use muninn::search::engine::{EngineSpec, LocalEngine, SelfCheck};
+use muninn::search::history::CommitsQuery;
+use muninn::search::project::{Project, ProjectSpec};
+use muninn::search::sources::{DocSource, Source};
 use norn::deny::SharedDeny;
-use ratatoskr::search::EMBED_TEXT_VERSION;
-use ratatoskr::search::engine::{EngineSpec, LocalEngine, SelfCheck};
-use ratatoskr::search::history::CommitsQuery;
-use ratatoskr::search::project::{Project, ProjectSpec};
-use ratatoskr::search::sources::{DocSource, Source};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -41,17 +41,17 @@ fn engine() -> Arc<LocalEngine> {
         label: format!("the engine ({} on the row's device)", gguf.id),
         ctx: hrafn_embed::models::QWEN3_MAX_TOKENS,
         ubatch: hrafn_embed::models::QWEN3_MAX_TOKENS,
-        idle: ratatoskr::search::engine::IDLE,
+        idle: muninn::search::engine::IDLE,
         selfcheck: gguf
             .selfcheck()
             .map(|(text, vector)| SelfCheck { text, vector }),
         device: Some(var("DRGNX_TEST_DEVICE")),
-        limits: ratatoskr::search::engine_limits::Limits::default(),
+        limits: muninn::search::engine_limits::Limits::default(),
         systemd: None,
         hold: None,
-        free: Some(Arc::new(ratatoskr::search::engine_hold::free_native)),
+        free: Some(Arc::new(muninn::search::engine_hold::free_native)),
         devices: Default::default(),
-        keep_warm: ratatoskr::search::engine::KeepWarm::Always,
+        keep_warm: muninn::search::engine::KeepWarm::Always,
     }))
 }
 
@@ -76,7 +76,7 @@ fn history_questions_recall_at_5() {
             let p = Project::open(ProjectSpec {
                 door: norn::project::Door::in_dir(b, &state),
                 root: eitri::fs::canonicalize_async(&repo).await.unwrap(),
-                caches: ratatoskr::search::caches::Caches::new(&state),
+                caches: muninn::search::caches::Caches::new(&state),
                 state,
                 deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
                 parsers: ratatoskr::parse_worker::test_parsers(b),

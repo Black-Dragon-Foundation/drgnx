@@ -23,7 +23,7 @@ impl HubBackend {
         // the wire's own dispatch: one place answers a method, whoever asks it
         let m = runstav::registry::find(method).ok_or(format!("no tool method {method}"))?;
         let (p, _) = (m.decode)(&params).map_err(text)?;
-        super::methods::answer(&front, p)
+        muninn::search::methods::answer(&front.search, &*front, p)
             .await
             .map_err(|_| format!("no tool method {method}"))?
             .map_err(text)
@@ -45,7 +45,7 @@ impl Backend for HubBackend {
     fn query<'a>(&'a self, p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, String>> {
         Box::pin(async move {
             let front = self.0.upgrade().ok_or("the hub is ending")?;
-            front.search.query(&front, &p).await.map_err(|e| e.message)
+            front.search.query(&*front, &p).await.map_err(|e| e.message)
         })
     }
 
@@ -61,7 +61,7 @@ impl Backend for HubBackend {
                 std::collections::BTreeMap::new();
             for (path, start, end) in ranges {
                 if !files.contains_key(&path) {
-                    let text = crate::workbench::file_text(root, &path).await.ok();
+                    let text = muninn::workbench::file_text(root, &path).await.ok();
                     // a file that cannot be read has no hash, so its range has no handle
                     let Some(text) = text else { continue };
                     files.insert(path.clone(), text);

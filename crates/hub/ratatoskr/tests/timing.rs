@@ -737,7 +737,7 @@ fn tier1_of_a_checkout_and_one_saved_file() {
 fn usages_steps_at_50k_chunks() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().drive(async move {
-            use ratatoskr::search::project::{Project, ProjectSpec};
+            use muninn::search::project::{Project, ProjectSpec};
             let files = 25_000;
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().join("p");
@@ -780,7 +780,7 @@ fn usages_steps_at_50k_chunks() {
             let p = Project::open(ProjectSpec {
                 door: norn::project::Door::in_dir(b, &state),
                 root: root.clone(),
-                caches: ratatoskr::search::caches::Caches::new(&state),
+                caches: muninn::search::caches::Caches::new(&state),
                 state,
                 deny: SharedDeny::load(b, &home, &home.join(".config/drgnx")),
                 parsers: ratatoskr::parse_worker::test_parsers(b),

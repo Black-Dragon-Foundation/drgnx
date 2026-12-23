@@ -52,7 +52,7 @@ pub(super) fn snapshot(file: &Path) -> Option<Snap> {
 }
 
 /// Each match's innermost definition (none at the top level), shared by the matches in it.
-pub(super) type Ctx = Vec<Option<std::sync::Arc<crate::search::context::Def>>>;
+pub(super) type Ctx = Vec<Option<std::sync::Arc<muninn::search::context::Def>>>;
 
 /// What a mode knows of a match past its text: a definition's kind and signature (Symbol), a hit's score, its share of
 /// the best hit's and whether its lines moved since they were indexed (Meaning); a structural match's lines past its
@@ -117,10 +117,10 @@ pub(super) fn ctx_of(
     text: &str,
     ms: &[Match],
 ) -> Ctx {
-    let Some(defs) = crate::search::context::defs(set, file, text) else {
+    let Some(defs) = muninn::search::context::defs(set, file, text) else {
         return Vec::new();
     };
-    let mut last: Option<std::sync::Arc<crate::search::context::Def>> = None;
+    let mut last: Option<std::sync::Arc<muninn::search::context::Def>> = None;
     ms.iter()
         .map(|m| {
             let d = defs.at(m.line)?;
@@ -188,7 +188,7 @@ impl Found {
     }
 
     /// Match I's label: its definition when it is the first match of it in a row (the match before is in another).
-    pub(super) fn labelled(&self, i: usize) -> Option<&crate::search::context::Def> {
+    pub(super) fn labelled(&self, i: usize) -> Option<&muninn::search::context::Def> {
         let d = self.ctx.get(i)?.as_ref()?;
         let before = i.checked_sub(1).and_then(|j| self.ctx.get(j)?.as_ref());
         (!before.is_some_and(|b| std::sync::Arc::ptr_eq(b, d))).then_some(d.as_ref())

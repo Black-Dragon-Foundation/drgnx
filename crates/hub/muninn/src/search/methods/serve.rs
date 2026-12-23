@@ -2,7 +2,7 @@
 //! [`super`] so it reads the hub's state as the other methods do.
 
 use super::{Hub, error, internal};
-use crate::front::Front;
+use crate::host::Host;
 use crate::search::DocEmbedder;
 use runstav::methods::search as w;
 use runstav::paths;
@@ -13,7 +13,7 @@ impl Hub {
     /// `embed/serve-start`: this machine's caches and its local embedders (the engine, the built-in model) served.
     pub(super) async fn serve_start(
         &self,
-        front: &Front,
+        host: &dyn Host,
         p: w::ServeStartParams,
     ) -> Result<w::ServeAnswer, Error> {
         let listen: std::net::SocketAddr = p.listen.parse().map_err(|e| {
@@ -31,17 +31,17 @@ impl Hub {
         let dirs = self.dirs()?;
         let state = paths::state_dir(&dirs.env);
         let mut embedders: Vec<Arc<dyn DocEmbedder>> = Vec::new();
-        if let Some((_, e)) = self.engine_bulk(front).await {
+        if let Some((_, e)) = self.engine_bulk(host).await {
             embedders.push(e);
         }
-        if Self::builtin_on(front)
+        if Self::builtin_on(host)
             && let Some(b) = self.builtin().await
         {
             embedders.push(b);
         }
         let serve = Arc::new(
             crate::embed_serve::CacheServe::new(dirs.caches.clone(), embedders)
-                .with_ledger(front.gate.ledger()),
+                .with_ledger(host.ledger()),
         );
         let (running, token) = crate::embed_serve::start(
             crate::embed_serve::ServeSpec {

@@ -6,7 +6,7 @@
 //! `find_usages` are `search/symbols`, `search/outline`, `search/map` and `search/usages`, which answer from the index
 //! alone. `commits` and `commit` (and `search` with `scope: history`) are `search/commits` and `search/commit`, the
 //! project's history (§11B). The tools and their guards live here (`kvedja`); the hub's own backend, `HubBackend`, is in
-//! `ratatoskr::search::mcp`.
+//! `ratatoskr::search_mcp`.
 //!
 //! - **Arguments:** `query` (a question or a name), `scope` (`code` by default, `tests`, `docs`, `all`), `k` (1 to 50,
 //!   10 by default).

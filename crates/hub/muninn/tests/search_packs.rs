@@ -7,11 +7,11 @@
 
 use hrafn::{Class, CodeStore, ExportScope, KeyKind, Lang, Listed, View, missing, refresh};
 use hrafn_embed::fingerprint::{Fingerprint, Identity};
-use ratatoskr::search::caches::Caches;
+use muninn::search::caches::Caches;
 /// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
 /// any test holds it (the hub holds its own, [`Caches::new`]).
 mod shared_caches {
-    use ratatoskr::search::caches::{CacheSet, Caches};
+    use muninn::search::caches::{CacheSet, Caches};
     use std::path::Path;
     use std::sync::{Arc, LazyLock};
 
@@ -27,8 +27,8 @@ mod shared_caches {
         }
     }
 }
-use ratatoskr::search::packs::{self, HeldStore, PackError};
-use ratatoskr::search::{TEST_TINY, builtin_identity};
+use muninn::search::packs::{self, HeldStore, PackError};
+use muninn::search::{TEST_TINY, builtin_identity};
 use shared_caches::Shared as _;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

@@ -55,7 +55,7 @@ impl Search for HrafnSearch {
                 entries.iter().map(|(_, e)| e.as_ref()).collect();
             // close the lag at read time: the memories with no vector yet (at most 16) go through the entity round
             if let Some(g) = self.front.tools.graph() {
-                crate::embed::fill_kind(&db, &each, &g.deny, "memory", MEANING_FILL).await;
+                muninn::embed::fill_kind(&db, &each, &g.deny, "memory", MEANING_FILL).await;
             }
             stjorn::recall::meaning_over(&db, &each, query, k).await
         })

@@ -11,13 +11,13 @@
 use crate::search_prefer::{Server, gate, tei, tei_chain};
 use hrafn::{CodeStore, KeyKind, QuantRow, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
+use muninn::embed::is_loopback;
+use muninn::search::caches::Caches;
 use norn::deny::SharedDeny;
-use ratatoskr::embed::is_loopback;
-use ratatoskr::search::caches::Caches;
 /// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
 /// any test holds it (the hub holds its own, [`Caches::new`]).
 mod shared_caches {
-    use ratatoskr::search::caches::{CacheSet, Caches};
+    use muninn::search::caches::{CacheSet, Caches};
     use std::path::Path;
     use std::sync::{Arc, LazyLock};
 
@@ -33,11 +33,11 @@ mod shared_caches {
         }
     }
 }
-use ratatoskr::search::project::{Project, ProjectSpec};
-use ratatoskr::search::sources::{
+use muninn::search::project::{Project, ProjectSpec};
+use muninn::search::sources::{
     DocSource, FillOutcome, Item, Slot, Source, SourceChain, SourceKind, run_pass,
 };
-use ratatoskr::search::{DocEmbedder, EMBED_TEXT_VERSION, TEST_TINY};
+use muninn::search::{DocEmbedder, EMBED_TEXT_VERSION, TEST_TINY};
 use serde_json::json;
 use shared_caches::Shared as _;
 use std::path::Path;
@@ -178,7 +178,7 @@ impl Source for Fake {
             if poisoned && self.too_long {
                 return Err(EmbedError(format!(
                     "{}: a text of 9000 tokens",
-                    ratatoskr::search::engine::TOO_LONG
+                    muninn::search::engine::TOO_LONG
                 )));
             }
             if poisoned {
@@ -881,7 +881,7 @@ fn battery_holds_local_not_remote() {
 #[test]
 fn remote_down_falls_through_to_local_engine() {
     saman::Executor::new(2).unwrap().block_on(async move {
-        use ratatoskr::search::remote::{MemPins, RemoteSpec, RemoteVectors};
+        use muninn::search::remote::{MemPins, RemoteSpec, RemoteVectors};
         let dead = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -890,7 +890,7 @@ fn remote_down_falls_through_to_local_engine() {
         let remote = Arc::new(RemoteVectors::new(RemoteSpec {
             id: "desk".into(),
             url: format!("http://127.0.0.1:{dead}"),
-            token: Some("t".into()),
+            token: Some(hulda::Secret::new("t".into())),
             trusted: false,
             pins: Arc::new(MemPins::default()),
             ledger: None,

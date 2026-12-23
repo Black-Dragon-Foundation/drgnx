@@ -1,6 +1,6 @@
 //! The personal-notes canary over the Rust-only doors (Urdr Task 19; storage §5.6): `graph/put-parsed` with crafted
 //! payloads (door 1, without the Lisp scan in front of it), `graph/import` of a tampered export (door 2), `graph/export` (door 5) and
-//! the hub's entity embedder (door 4, `ratatoskr::embed::fill`, a dev-dependency) over everything stored.
+//! the hub's entity embedder (door 4, `muninn::embed::fill`, a dev-dependency) over everything stored.
 //! The Lisp scan and indexer are the row `privacy/personal-notes-canary`'s.
 //!
 //! Everything lives under a temp HOME. The canaries are random bytes generated here, written only into fixture files
@@ -488,9 +488,9 @@ fn rust_doors_never_store_the_canary() {
         // file kept out after it was stored (it stays in the store, unsent), and the allowed ones are sent.
         let recorder = Recorder::default();
         let list = SharedDeny::new(fx.deny(b));
-        let out = ratatoskr::embed::fill(&ran.db, &recorder, &list).await;
+        let out = muninn::embed::fill(&ran.db, &recorder, &list).await;
         assert!(
-            matches!(out, ratatoskr::embed::Outcome::Filled { embedded, denied: 1 } if embedded >= 4),
+            matches!(out, muninn::embed::Outcome::Filled { embedded, denied: 1 } if embedded >= 4),
             "door 4: {out:?}"
         );
         let sent = saman::lock(&recorder.sent).join("\n");

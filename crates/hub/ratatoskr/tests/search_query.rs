@@ -7,7 +7,7 @@
 
 use crate::support;
 
-use ratatoskr::search::project::REQUEST_KEYS;
+use muninn::search::project::REQUEST_KEYS;
 use rmcp::model::{
     CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation, ProtocolVersion,
 };
@@ -18,7 +18,7 @@ use support::{Client, FAILED_AFTER, Hub, Root, SETTLED_AFTER, wait_with_hub};
 
 /// The built-in model, as the wire names it: by its fingerprint (the label is `hrafn_embed::default_model().id`).
 fn model() -> String {
-    ratatoskr::search::builtin_identity(hrafn_embed::default_model())
+    muninn::search::builtin_identity(hrafn_embed::default_model())
         .fp
         .hex()
 }
@@ -701,7 +701,7 @@ fn tier2_is_idle_when_the_default_server_does_not_answer() {
 /// The local engine's files in ROOT's cache, put there by hand (no install row), its `llama-server` only marking that it
 /// ran (in the file it gives back): the GGUF at its size (sparse) and the engine folder with its marker.
 fn plant_engine(b: &saman::Blocking, root: &Root) -> PathBuf {
-    use ratatoskr::search::engine_install;
+    use muninn::search::engine_install;
     let cache = root.dir.path().join("h/xk/drgnx");
     let gguf = hrafn_embed::default_gguf();
     let file = engine_install::gguf_path(&cache.join("models"), gguf);

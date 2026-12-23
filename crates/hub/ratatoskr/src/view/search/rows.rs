@@ -4,7 +4,7 @@
 use super::Run;
 use super::group::{Ent, Layout};
 use super::run::{Found, Mark, match_id};
-use crate::search::context::Def;
+use muninn::search::context::Def;
 use crate::view::model::Doc;
 use hrafn::grep::{self, Match, Query};
 use rodd::faces::FaceId;

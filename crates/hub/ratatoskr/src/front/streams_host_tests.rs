@@ -29,7 +29,7 @@ async fn rig(dir: &Path) -> (Arc<Front>, urdr::Store, urdr::Store) {
     front.start_owners();
     front.settings.open(dir.to_path_buf(), db.clone());
     front.settings.refresh().await;
-    let (kept_store, kept) = crate::search::kept::open(dir, &db, &urdr::disk::Disks::default())
+    let (kept_store, kept) = muninn::search::kept::open(dir, &db, &urdr::disk::Disks::default())
         .await
         .unwrap();
     let home = dir.join("home");
@@ -44,7 +44,9 @@ async fn rig(dir: &Path) -> (Arc<Front>, urdr::Store, urdr::Store) {
     })
     .await
     .unwrap();
-    front.search.bind(&front);
+    front
+        .search
+        .bind(std::sync::Arc::<Front>::downgrade(&front));
     front.search.configure(
         &env,
         deny,

@@ -10,9 +10,9 @@ use bifrost::Uri;
 use draugr::StdChild as Child;
 use hrafn_embed::cache::{self, ModelState, model_dir};
 use hrafn_embed::{Arch, EngineAsset, ModelFile, ModelSpec, download_bytes};
+use muninn::search::engine_install;
+use muninn::search::{Consent, DownloadError, download, model_base};
 use ratatoskr::proc::{Command, Io};
-use ratatoskr::search::engine_install;
-use ratatoskr::search::{Consent, DownloadError, download, model_base};
 use ratatoskr::settings;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -709,7 +709,7 @@ fn an_install_end_reopens_the_open_projects() {
     saman::entry(|b| {
         let served = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../test/fixtures/test-tiny");
-        let tiny = &ratatoskr::search::TEST_TINY;
+        let tiny = &muninn::search::TEST_TINY;
         let mut mock = Command::new(support::mock_binary(b))
             .arg("hf")
             .arg("--dir")
@@ -848,7 +848,7 @@ fn an_import_while_a_download_runs_is_refused_and_a_second_download_joins() {
         hub.wait_ready(b, &socket);
         let mut c = support::Client::open(b, &socket);
         c.hello(b, &socket);
-        let tiny = &ratatoskr::search::TEST_TINY;
+        let tiny = &muninn::search::TEST_TINY;
         let download = json!({"model": tiny.id, "consent": {"bytes": download_bytes(tiny)}});
         c.send(json!({"id": 1, "method": "search/model-download", "params": download}));
         assert_eq!(c.answer(1).0["result"]["started"], true);
@@ -886,7 +886,7 @@ fn an_import_while_a_download_runs_is_refused_and_a_second_download_joins() {
 /// What happens to one model's install in the proptest.
 #[derive(Clone, Debug)]
 enum InstallEv {
-    Start(ratatoskr::search::install::By),
+    Start(muninn::search::install::By),
     Done,
     Fail,
     /// The hub ends and starts again: a new owner (a new run) over the same `runtime.db`, its start story run once or
@@ -903,7 +903,7 @@ enum InstallEv {
 }
 
 fn install_ev() -> impl proptest::strategy::Strategy<Value = InstallEv> {
-    use ratatoskr::search::install::By;
+    use muninn::search::install::By;
     proptest::prop_oneof![
         proptest::strategy::Just(InstallEv::Start(By::Download)),
         proptest::strategy::Just(InstallEv::Start(By::Import)),
@@ -937,7 +937,7 @@ proptest::proptest! {
 /// and put back by hand.
 #[test]
 fn an_install_started_after_restarts_and_its_file_deleted_mid_run() {
-    use ratatoskr::search::install::By;
+    use muninn::search::install::By;
     let evs = vec![
         InstallEv::Restart { twice: false },
         InstallEv::Fail,
@@ -959,7 +959,7 @@ fn an_install_started_after_restarts_and_its_file_deleted_mid_run() {
 /// Pattern D. An installed model, then an update that makes runtime.db again: the row, and so the install, stay.
 #[test]
 fn an_installed_model_stays_installed_across_an_update_that_rebuilds_runtime_db() {
-    use ratatoskr::search::install::By;
+    use muninn::search::install::By;
     let evs = vec![
         InstallEv::Start(By::Download),
         InstallEv::Done,
@@ -992,7 +992,7 @@ fn rebuild_runtime_db(hub: &std::path::Path) {
 /// The install property's run of EVS against its model (see `an_install_ends_and_restarts_idempotently`).
 fn run_installs(b: &saman::Blocking, evs: Vec<InstallEv>) {
     {
-        use ratatoskr::search::install::{By, Event, Install, InstallFailure, Installs, Refused};
+        use muninn::search::install::{By, Event, Install, InstallFailure, Installs, Refused};
         // the body's token steps (the stores' opens) run on this thread, between its awaits (form 5)
         saman::Executor::new(1).unwrap().drive(async move {
             let dir = tempfile::tempdir().unwrap();
@@ -1002,7 +1002,7 @@ fn run_installs(b: &saman::Blocking, evs: Vec<InstallEv>) {
             // runtime.db (the hub's recovery state) and the file the installs' rows are in
             let open = || {
                 let (runtime, _) = vitni::runtime_db::open(b, dir.path()).unwrap();
-                let (kept, db) = ratatoskr::search::kept::spawn(b, dir.path()).unwrap();
+                let (kept, db) = muninn::search::kept::spawn(b, dir.path()).unwrap();
                 ((runtime, kept), Installs::new(db))
             };
             let (mut store, mut i) = open();

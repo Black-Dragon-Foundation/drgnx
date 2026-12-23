@@ -4,8 +4,8 @@
 //!
 //! test-pattern: pure (D). Fake device lists in, verdicts out.
 
-use ratatoskr::search::engine_pick::{HostGpu, Machine, Vendor};
-use ratatoskr::search::tei_support::{
+use muninn::search::engine_pick::{HostGpu, Machine, Vendor};
+use muninn::search::tei_support::{
     CHECKED, Device, SOURCE_URL, Support, VERSION, devices_of, lines_of, verdicts,
 };
 

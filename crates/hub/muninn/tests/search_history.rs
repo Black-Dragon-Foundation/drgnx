@@ -12,12 +12,12 @@
 
 use hrafn::{KeyKind, QuantRow};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
+use muninn::search::caches::Caches;
 use norn::deny::SharedDeny;
-use ratatoskr::search::caches::Caches;
 /// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
 /// any test holds it (the hub holds its own, [`Caches::new`]).
 mod shared_caches {
-    use ratatoskr::search::caches::{CacheSet, Caches};
+    use muninn::search::caches::{CacheSet, Caches};
     use std::path::Path;
     use std::sync::{Arc, LazyLock};
 
@@ -33,13 +33,13 @@ mod shared_caches {
         }
     }
 }
-use ratatoskr::search::history::{
+use muninn::search::history::{
     CommitsQuery, Filter, GRACE_SECS, History, Target, Treat, WIDE_KEEP,
 };
-use ratatoskr::search::manage::{PauseWhy, RootState};
-use ratatoskr::search::project::{Project, ProjectSpec, Tier2, Wait};
-use ratatoskr::search::sources::{Item, Slot, Source, SourceChain, SourceKind};
-use ratatoskr::search::{EMBED_TEXT_VERSION, TEST_TINY};
+use muninn::search::manage::{PauseWhy, RootState};
+use muninn::search::project::{Project, ProjectSpec, Tier2, Wait};
+use muninn::search::sources::{Item, Slot, Source, SourceChain, SourceKind};
+use muninn::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use shared_caches::Shared as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -92,7 +92,7 @@ impl Repo {
     /// `git ARGS` in the repo with its dates at AT (seconds); whether it succeeded.
     fn git_at(&self, b: &saman::Blocking, at: u64, args: &[&str]) -> bool {
         let when = format!("{at} +0000");
-        let st = ratatoskr::proc::Command::new("git")
+        let st = stofn::proc::Command::new("git")
             .arg("-C")
             .arg(&self.root)
             .args(["-c", "user.name=Tess", "-c", "user.email=t@example.invalid"])
@@ -123,7 +123,7 @@ impl Repo {
     }
 
     fn head(&self, b: &saman::Blocking) -> String {
-        let out = ratatoskr::proc::Command::new("git")
+        let out = stofn::proc::Command::new("git")
             .arg("-C")
             .arg(&self.root)
             .args(["rev-parse", "HEAD"])
@@ -161,7 +161,7 @@ fn open_history(b: &saman::Blocking, r: &Repo, state: &Path) -> History {
         b,
         &state.join("history.db"),
         &r.root,
-        ratatoskr::parse_worker::test_parsers(b),
+        muninn::parse_worker::test_parsers(b),
     )
     .unwrap()
 }
@@ -565,7 +565,7 @@ fn a_cherry_pick_reuses_the_hunk_vector() {
             )];
             loop {
                 let b = h
-                    .backfill(&mut slots, ratatoskr::clock::now(), 64)
+                    .backfill(&mut slots, eykt::clock::now(), 64)
                     .await
                     .unwrap();
                 if b.embedded == 0 {
@@ -953,7 +953,7 @@ fn an_exact_symbol_history_caps_at_fifty() {
 /// 27d. A hit whose sha the work graph has as a `commit` record names its task and plan.
 #[test]
 fn a_history_hit_names_its_task_when_the_graph_has_the_commit() {
-    use ratatoskr::search::history::graph::links;
+    use muninn::search::history::graph::links;
     let c = urdr::open_memory().unwrap();
     c.execute_batch(urdr::graph::schema::GRAPH_DDL).unwrap();
     let add = |id: &str, kind: &str, data: &str| {
@@ -998,7 +998,7 @@ fn a_history_hit_names_its_task_when_the_graph_has_the_commit() {
 // ----- the project's side: the backfill under the file index's gates -----
 
 fn git_plain(b: &saman::Blocking, dir: &Path, args: &[&str]) {
-    let st = ratatoskr::proc::Command::new("git")
+    let st = stofn::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -1053,7 +1053,7 @@ async fn project_judged(
         caches: Caches::shared(state),
         state: state.to_path_buf(),
         deny: SharedDeny::load(b, home, &home.join(".config/drgnx")),
-        parsers: ratatoskr::parse_worker::test_parsers(b),
+        parsers: muninn::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: power.to_path_buf(),
@@ -1114,11 +1114,11 @@ fn history_backfill_waits_with_the_file_index() {
             .await;
             let why = "the engine is not installed".to_string();
             let (_owner, view) = tokio::sync::watch::channel(std::sync::Arc::new(
-                ratatoskr::search::engine_owner::Snapshot {
+                muninn::search::engine_owner::Snapshot {
                     version: 1,
                     machine: None,
-                    state: ratatoskr::search::engine_owner::EngineState::Off {
-                        why: ratatoskr::search::engine_owner::OffWhy::NotInstalled,
+                    state: muninn::search::engine_owner::EngineState::Off {
+                        why: muninn::search::engine_owner::OffWhy::NotInstalled,
                     },
                     extra: Vec::new(),
                     bulk_hold: None,
@@ -1363,7 +1363,7 @@ async fn one_file_store(b: &saman::Blocking, state: &Path, caches: &Caches) -> h
 /// 27e. A pack holds the history's rows and vectors only when asked (`--history`): without, it has neither.
 #[test]
 fn history_is_out_of_a_pack_unless_asked() {
-    use ratatoskr::search::packs;
+    use muninn::search::packs;
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().drive(async move {
             let state = tempfile::tempdir().unwrap();
@@ -1418,7 +1418,7 @@ fn history_is_out_of_a_pack_unless_asked() {
 /// commit it has are kept.
 #[test]
 fn an_imported_pack_drops_unknown_shas() {
-    use ratatoskr::search::packs;
+    use muninn::search::packs;
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().drive(async move {
             let (sa, sb) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -1458,7 +1458,7 @@ fn an_imported_pack_drops_unknown_shas() {
                 b,
                 &sb.path().join("history.db"),
                 &clone,
-                ratatoskr::parse_worker::test_parsers(b),
+                muninn::parse_worker::test_parsers(b),
             )
             .unwrap();
             let fb = Filter::read(
@@ -1546,7 +1546,7 @@ fn a_released_history_holds_its_keys_again_at_its_next_report() {
             // the checkout is away: released
             let away = r.root.with_extension("away");
             let mv = |from: &Path, to: &Path| {
-                let st = ratatoskr::proc::Command::new("mv")
+                let st = stofn::proc::Command::new("mv")
                     .arg(from)
                     .arg(to)
                     .status(b)

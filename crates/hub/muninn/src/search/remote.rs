@@ -8,7 +8,8 @@
 //!   later handshake with another certificate fails with [`CHANGED_CERT`] until the user forgets the pin
 //!   (`search/forget-pin`). Plain `http://` URLs have no certificate: the server serves them on loopback only, so
 //!   one reaches a remote machine through an SSH forward.
-//! - The token comes from the provider's `key_env` through the gateway's key hand-over, and is never logged.
+//! - The token comes from the provider's `key_env` through the gateway's key hand-over, and is never logged: a server
+//!   that repeats it has it taken out of its words.
 
 use super::sources::{Item, Source, SourceKind};
 use crate::embed_serve::{
@@ -80,7 +81,7 @@ pub struct RemoteSpec {
     /// `https://HOST:PORT` (or `http://` on a Tailscale address).
     pub url: String,
     /// The bearer token (from its `key_env`); none: the request goes without one.
-    pub token: Option<String>,
+    pub token: Option<hulda::Secret<String>>,
     /// Texts may be sent to it.
     pub trusted: bool,
     pub pins: Arc<dyn Pins>,
@@ -131,7 +132,15 @@ impl RemoteVectors {
                 Ok(answer) => answer,
                 Err(stund::Elapsed) => Err("gave up waiting for the answer".to_owned()),
             };
-        answer.map_err(|e| EmbedError(format!("{id}: {e}")))
+        answer.map_err(|e| EmbedError(format!("{id}: {}", self.without_token(&e))))
+    }
+
+    /// TEXT with the token taken out: a server may repeat it, and its words reach our errors and the log.
+    fn without_token(&self, text: &str) -> String {
+        match &self.spec.token {
+            Some(t) if !t.expose().is_empty() => text.replace(t.expose(), hulda::REDACTED),
+            _ => text.to_owned(),
+        }
     }
 
     async fn call_inner(
@@ -168,7 +177,10 @@ impl RemoteVectors {
             .header(hyper::header::HOST, authority)
             .header(hyper::header::CONTENT_TYPE, "application/json");
         if let Some(t) = &self.spec.token {
-            req = req.header(hyper::header::AUTHORIZATION, format!("Bearer {t}"));
+            req = req.header(
+                hyper::header::AUTHORIZATION,
+                format!("Bearer {}", t.expose()),
+            );
         }
         let req = req
             .body(http_body_util::Full::new(bytes::Bytes::from(
@@ -253,7 +265,12 @@ impl RemoteVectors {
     }
 
     fn bad(&self, what: &str) -> EmbedError {
-        EmbedError(format!("{}: answered {what}", self.spec.id))
+        // WHAT can quote the server's answer (a JSON error names the value it could not read)
+        EmbedError(format!(
+            "{}: answered {}",
+            self.spec.id,
+            self.without_token(what)
+        ))
     }
 
     fn dims(&self) -> Result<usize, EmbedError> {

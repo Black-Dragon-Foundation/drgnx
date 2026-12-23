@@ -1,9 +1,9 @@
-//! The reranking client (`ratatoskr::search::rerank::LlamaRerank`) against a stand-in for `llama-server --reranking`:
+//! The reranking client (`muninn::search::rerank::LlamaRerank`) against a stand-in for `llama-server --reranking`:
 //! its `POST /v1/rerank` answers each document's `relevance_score` by `index`, best first. The model and the engine are
 //! the user's to start; this holds the request and the reading of the answer.
 
 use hrafn::rerank::{Reranker, check_installable};
-use ratatoskr::search::rerank::LlamaRerank;
+use muninn::search::rerank::LlamaRerank;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -119,7 +119,7 @@ fn an_answer_that_is_not_one_score_a_document_is_an_error() {
 /// (a reranking server whose scores reorder the top 30); without them it runs the defaults, centred and not reranked.
 #[test]
 fn the_eval_run_takes_the_centring_and_reranker_switches() {
-    use ratatoskr::eval_cli::{EvalCommand, parse};
+    use muninn::eval_cli::{EvalCommand, parse};
     let args = |a: &[&str]| a.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
     let both = parse(args(&["run", "/p", "--no-centre", "--rerank-port", "8081"]));
     assert!(both.is_ok(), "{both:?}");

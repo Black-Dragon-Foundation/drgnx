@@ -10,7 +10,6 @@
 //! queued.
 
 use crate::Exit;
-use crate::agent_core::arm;
 use crate::conn::Outbox;
 use crate::coord::{self, Signals, ToolHub, Writer};
 use crate::dispatch::{self, Call, ErrorAnswerOrDrop, Refusals};
@@ -35,8 +34,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use stofn::arm;
 
 mod hosts;
+#[cfg(test)]
+mod index_host_tests;
 #[cfg(test)]
 mod streams_host_tests;
 
@@ -87,8 +89,8 @@ pub struct Front {
     pub pair: Arc<crate::pair::door::Door>,
     /// The follow feed: where each followed session is, to the follow views ([`crate::editor::follow`]).
     pub follows: Arc<crate::editor::follow::Follows>,
-    /// Hrafn: the built-in model's worker, the open projects, the `search/*` methods ([`crate::search::methods`]).
-    pub search: Arc<crate::search::Hub>,
+    /// Hrafn: the built-in model's worker, the open projects, the `search/*` methods ([`muninn::search::methods`]).
+    pub search: Arc<muninn::search::Hub>,
     /// The Extensions view's catalog, the lock and the module table, merged in memory ([`crate::extensions`]).
     pub extensions: crate::extensions::Hub,
     /// The runs the orchestration gates started, in flight ([`crate::orch::gates`]).
@@ -255,7 +257,7 @@ impl Front {
             editors,
             pair,
             follows,
-            search: Arc::new(crate::search::Hub::new(&tree)),
+            search: muninn::search::Hub::new(&tree),
             extensions: crate::extensions::Hub::default(),
             orch: crate::orch::gates::Runs::default(),
             queue: crate::orch::queue::Queue::default(),
@@ -1494,7 +1496,7 @@ impl Front {
             | Params::EmbedServeStop(_)
             | Params::EmbedServeToken(_)
             | Params::SearchTyping(_)) => arm!(
-                crate::search::methods::serve(self, &caller, p)
+                muninn::search::methods::serve(&self.search, self, &caller, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))
             ),

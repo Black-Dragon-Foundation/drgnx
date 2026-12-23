@@ -625,6 +625,55 @@ impl laekr::host::Host for Front {
     }
 }
 
+/// The search service's port ([`muninn::host::Host`]).
+impl muninn::host::Host for Front {
+    fn door(&self) -> norn::project::Door {
+        Front::door(self)
+    }
+    fn project_names<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
+        Box::pin(Front::project_names(self, at))
+    }
+    fn is_touched<'a>(&'a self, root: &'a Path) -> Boxed<'a, bool> {
+        let git = self.core.runs.git();
+        Box::pin(async move { git.is_touched(root).await.unwrap_or(true) })
+    }
+    fn commit_links(
+        &self,
+        shas: Vec<String>,
+    ) -> Boxed<'_, std::collections::HashMap<String, muninn::search::history::graph::CommitLinks>>
+    {
+        Box::pin(async move {
+            let links = self.work_db.read(move |c| match c {
+                Some(c) => muninn::search::history::graph::links(c, &shas),
+                None => Ok(std::collections::HashMap::new()),
+            });
+            // a hit stands without them: a read that fails gives none
+            links.await.unwrap_or_default()
+        })
+    }
+    fn embedders(
+        &self,
+        chain: &[hattr::providers::ChainStep],
+    ) -> Result<Vec<muninn::embed::ProviderEmbedder>, Error> {
+        self.gate.embedders(chain)
+    }
+    fn vectors(&self) -> Vec<muninn::host::VectorsProvider> {
+        self.gate.vectors()
+    }
+    fn vectors_stamp(&self) -> Vec<String> {
+        self.gate.vectors_stamp()
+    }
+    fn provider_base(&self, id: &str) -> Option<String> {
+        self.gate.base_of(id)
+    }
+    fn ledger(&self) -> Arc<dyn bifrost::engine::Ledger> {
+        self.gate.ledger()
+    }
+    fn runtime_db(&self) -> Option<urdr::Handle> {
+        self.gate.runtime_db()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

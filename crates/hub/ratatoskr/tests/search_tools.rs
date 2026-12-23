@@ -863,7 +863,7 @@ fn a_names_list_and_a_name_are_refused_together() {
             let a = call(&mut c, id, method, params);
             assert_eq!(a["error"]["path"], field, "{id}: {a}");
         }
-        for tool in ratatoskr::search::mcp::tools().iter() {
+        for tool in kvedja::mcp::tools().iter() {
             if !matches!(tool.name(), "symbols" | "find_usages") {
                 continue;
             }

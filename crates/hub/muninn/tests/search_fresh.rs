@@ -10,13 +10,13 @@
 //! failure only, on real time (`real_bound`).
 #![cfg(feature = "test-hooks")]
 
+use eykt::clock;
 use hrafn::{KeyKind, QuantRow, Query, Scope, WatchEvent};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
+use muninn::search::project::{Fault, FreshWhy, Project, ProjectSpec, Status, Tier2, Wait};
+use muninn::search::sources::{Item, Source, SourceKind};
+use muninn::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use norn::deny::SharedDeny;
-use ratatoskr::clock;
-use ratatoskr::search::project::{Fault, FreshWhy, Project, ProjectSpec, Status, Tier2, Wait};
-use ratatoskr::search::sources::{Item, Source, SourceKind};
-use ratatoskr::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -194,7 +194,7 @@ impl hrafn::Watch for Feed {
 }
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
-    let st = ratatoskr::proc::Command::new("git")
+    let st = stofn::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -297,10 +297,10 @@ async fn open_at(
     Project::open(ProjectSpec {
         door: norn::project::Door::in_dir(b, state),
         root: home.join("src/p"),
-        caches: ratatoskr::search::caches::Caches::new(state),
+        caches: muninn::search::caches::Caches::new(state),
         state: state.to_path_buf(),
         deny,
-        parsers: ratatoskr::parse_worker::test_parsers(b),
+        parsers: muninn::parse_worker::test_parsers(b),
         config: hrafn::Config::default(),
         embedders: Vec::new(),
         power_root: power_root.to_path_buf(),
@@ -539,7 +539,7 @@ async fn embed_dirty_on_clock(
     fx: &Arc<Fx>,
     cache: &Arc<hrafn::VectorCache>,
     within: Duration,
-) -> ratatoskr::search::project::FreshEmbed {
+) -> muninn::search::project::FreshEmbed {
     let step = {
         let (fx, cache) = (fx.clone(), cache.clone());
         clock::spawn("test:embed_dirty", async move {
@@ -620,7 +620,7 @@ fn a_query_over_a_large_dirty_set_starts_a_bounded_step_and_one_at_a_time() {
             let first = embed_dirty_on_clock(&fx, &cache, Duration::from_millis(5)).await;
             let second = embed_dirty_on_clock(&fx, &cache, Duration::from_millis(5)).await;
             assert!(first.left > 0 && second.left > 0, "{first:?} {second:?}");
-            let cap = ratatoskr::search::project::FRESH_QUERY_KEYS;
+            let cap = muninn::search::project::FRESH_QUERY_KEYS;
             until("the step's keys were embedded", || m.texts().len() >= cap).await;
             // the clock goes on: the step has no more to send, and neither question started another
             clock::advance(Duration::from_secs(2)).await;
@@ -938,7 +938,7 @@ fn a_branch_switch_goes_through_the_batch_path() {
                 fx.p.run_due().await.unwrap().is_none(),
                 "not on the save path"
             );
-            clock::advance(ratatoskr::search::project::GIT_QUIET).await;
+            clock::advance(muninn::search::project::GIT_QUIET).await;
             let r =
                 fx.p.run_due()
                     .await
@@ -1470,7 +1470,7 @@ fn f1a_a_save_survives_a_kill_before_its_pass() {
             );
             let fx = reopen(b, fx, vec![m.clone()], Path::new("/nonexistent"), 0, |_| {}).await;
             assert_eq!(dirty(&fx.p).await, ["core/alpha.el"], "and after the kill");
-            clock::advance(ratatoskr::search::project::SAVE_DEBOUNCE).await;
+            clock::advance(muninn::search::project::SAVE_DEBOUNCE).await;
             let r = fx.p.run_due().await.unwrap().expect("the save's pass");
             assert_eq!(r.files_changed, 1);
             assert!(dirty(&fx.p).await.is_empty());
@@ -1499,7 +1499,7 @@ fn f1b_an_edit_while_the_hub_was_down_is_caught_up_at_open() {
             )
             .await;
             assert_eq!(dirty(&fx.p).await, ["core/beta.el"]);
-            clock::advance(ratatoskr::search::project::SAVE_DEBOUNCE).await;
+            clock::advance(muninn::search::project::SAVE_DEBOUNCE).await;
             let r = fx.p.run_due().await.unwrap().expect("the catch-up's pass");
             assert_eq!(r.files_changed, 1);
             assert!(dirty(&fx.p).await.is_empty());
@@ -1553,7 +1553,7 @@ fn f1c_an_edit_stays_fresh_when_its_pass_fills_nothing() {
             })
             .await;
             m.down.store(false, Ordering::SeqCst);
-            clock::advance(ratatoskr::embed::BACKOFF[0]).await;
+            clock::advance(muninn::embed::BACKOFF[0]).await;
             until("the edit was embedded once the source was back", || {
                 m.texts().iter().any(|t| t.contains("pack-the-suitcase"))
             })

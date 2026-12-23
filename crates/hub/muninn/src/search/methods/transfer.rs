@@ -3,7 +3,7 @@
 
 use super::{Hub, error, internal, pack_error, project_error};
 use crate::clock;
-use crate::front::Front;
+use crate::host::Host;
 use crate::search as s;
 use crate::search::project::Project;
 use hrafn_embed::fingerprint::Fingerprint;
@@ -16,7 +16,7 @@ impl Hub {
     /// `search/export`: the vectors of ROOT's tree (or BRANCH's, or every tree's) as a vector pack.
     pub(super) async fn export(
         &self,
-        front: &Front,
+        host: &dyn Host,
         p: w::ExportParams,
     ) -> Result<w::ExportAnswer, Error> {
         let all = p.all_trees == Some(true);
@@ -36,7 +36,7 @@ impl Hub {
                 None,
             ));
         }
-        let (project, of) = self.view_of(front, &root, false).await?;
+        let (project, of) = self.view_of(host, &root, false).await?;
         let scope = if all {
             hrafn::ExportScope::AllTrees
         } else if let Some(b) = &p.branch {
@@ -107,27 +107,27 @@ impl Hub {
     /// `search/import`: FILE's vectors merged into the caches, for the keys a repo store of this machine references.
     pub(super) async fn import(
         self: &Arc<Self>,
-        front: &Front,
+        host: &dyn Host,
         p: w::ImportParams,
     ) -> Result<w::ImportAnswer, Error> {
         let dirs = self.dirs()?;
         let caches = dirs.caches.clone();
         if let Some(root) = &p.root {
-            let project = self.project(front, Path::new(root.as_str())).await?;
+            let project = self.project(host, Path::new(root.as_str())).await?;
             project.fresh_for_query().await.map_err(project_error)?;
         }
         // what this machine can make query vectors for: the servers that answer, and the built-in model
         let mut known: Vec<Fingerprint> = Vec::new();
-        for server in self.servers(front) {
+        for server in self.servers(host) {
             if let Some(id) = self.probed(&server).await {
                 known.push(id.fp);
             }
         }
-        if Self::builtin_on(front) {
+        if Self::builtin_on(host) {
             known.push(s::builtin_identity(hrafn_embed::default_model()).fp);
         }
         // the local engine (Wave 7), when the embed role names it and it may run: its vectors are this machine's too
-        if let Some((_, engine)) = self.engine(front).await {
+        if let Some((_, engine)) = self.engine(host).await {
             known.push(engine.identity().fp);
         }
         let mut projects: Vec<Arc<Project>> = Vec::new();

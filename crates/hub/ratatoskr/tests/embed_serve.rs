@@ -11,14 +11,14 @@
 use crate::search_prefer::{Server, gate, tei, tei_chain};
 use bifrost::engine::{Ledger, SpendRow};
 use hrafn::{KeyKind, VectorCache};
-use hrafn_embed::fingerprint::Identity;
+use hrafn_embed::fingerprint::{Identity, builtin_record};
+use muninn::search::caches::Caches;
+use muninn::search::{DocEmbedder, EMBED_TEXT_VERSION, TEST_TINY};
 use ratatoskr::embed_serve::{self, CacheServe, Running, ServeSpec, key_hex};
-use ratatoskr::search::DocEmbedder;
-use ratatoskr::search::caches::Caches;
 /// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
 /// any test holds it (the hub holds its own, [`Caches::new`]).
 mod shared_caches {
-    use ratatoskr::search::caches::{CacheSet, Caches};
+    use muninn::search::caches::{CacheSet, Caches};
     use std::path::Path;
     use std::sync::{Arc, LazyLock};
 
@@ -34,8 +34,8 @@ mod shared_caches {
         }
     }
 }
-use ratatoskr::search::remote::{CHANGED_CERT, MemPins, RemoteSpec, RemoteVectors};
-use ratatoskr::search::sources::{FillOutcome, Item, Source, SourceChain, SourceKind};
+use muninn::search::remote::{CHANGED_CERT, MemPins, RemoteSpec, RemoteVectors};
+use muninn::search::sources::{FillOutcome, Item, Source, SourceChain, SourceKind};
 use serde_json::{Value, json};
 use shared_caches::Shared as _;
 use std::net::{IpAddr, SocketAddr};
@@ -343,6 +343,97 @@ impl std::io::Write for Captured {
     }
 }
 
+/// Pattern C. A server that repeats the token in its `error` does not get it into the error, the source's reason or
+/// the log. The server's other words stay.
+#[test]
+fn a_server_that_repeats_the_token_does_not_put_it_in_the_error_the_reason_or_the_log() {
+    saman::block_on_current(async move {
+        let logs = Captured::default();
+        let sink = logs.clone();
+        let subscriber = annall::daily::subscriber_to(move || sink.clone(), false);
+        let _guard = tracing::dispatcher::set_default(&subscriber);
+        let token = "tok-7f3a9c-repeated";
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let mut record = builtin_record(&TEST_TINY, EMBED_TEXT_VERSION);
+        record.model_id = "refused".into();
+        let id = Identity::new(record, "refused");
+        let info = json!({"version": embed_serve::VERSION, "embed": false, "max_batch": 8, "max_tokens": 512,
+            "fingerprints": [{"hex": id.fp.hex(),
+                "record": serde_json::from_str::<Value>(&id.record.to_json()).unwrap()}]});
+        // every request: 401, the token in the words of the refusal. Only the second `/v1/info` is good: a source
+        // without its identity is not asked for keys.
+        let answers = async {
+            let mut infos = 0;
+            loop {
+                let (mut s, _) = server.accept().await.unwrap();
+                let mut seen = Vec::new();
+                // the whole request, body included: a close with bytes unread resets the connection
+                let whole = |seen: &[u8]| {
+                    let Some(head) = seen.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        return false;
+                    };
+                    let text = String::from_utf8_lossy(&seen[..head]).to_ascii_lowercase();
+                    let length: usize = text
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .map_or(0, |n| n.trim().parse().unwrap());
+                    seen.len() >= head + 4 + length
+                };
+                while !whole(&seen) {
+                    let mut part = [0u8; 1024];
+                    let n = s.read(&mut part).await.unwrap();
+                    assert!(n > 0, "the request broke off");
+                    seen.extend_from_slice(&part[..n]);
+                }
+                infos += usize::from(seen.starts_with(b"GET /v1/info"));
+                let (status, body) = if infos == 2 && seen.starts_with(b"GET /v1/info") {
+                    ("200 OK", info.to_string())
+                } else {
+                    let body = format!(r#"{{"error":"the key {token} is not known here"}}"#);
+                    ("401 Unauthorized", body)
+                };
+                let answer = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                s.write_all(answer.as_bytes()).await.unwrap();
+                s.shutdown().await.unwrap();
+            }
+        };
+        let asked = async {
+            let remote = Arc::new(RemoteVectors::new(RemoteSpec {
+                id: "desk".into(),
+                url,
+                token: Some(hulda::Secret::new(token.into())),
+                trusted: false,
+                pins: Arc::new(MemPins::default()),
+                ledger: None,
+            }));
+            let error = remote.probe().await.unwrap_err().0;
+            remote.probe().await.unwrap();
+            let state = tempfile::tempdir().unwrap();
+            let cache = Caches::shared(state.path()).get(&id).await.unwrap();
+            let mut chain = SourceChain::new(id.fp, vec![remote as Arc<dyn Source>]);
+            chain.fill(&cache, &items(&["a text"]), t0()).await;
+            let status = chain.status();
+            let desk = status.iter().find(|e| e.id == "desk").unwrap();
+            (error, desk.why.clone().expect("a down source says why"))
+        };
+        let (error, reason) = tokio::select! {
+            out = asked => out,
+            () = answers => unreachable!("the server answers until the test ends"),
+        };
+        let log = String::from_utf8_lossy(&saman::lock(&logs.0)).into_owned();
+        assert!(log.contains("is down"), "{log}");
+        for (what, text) in [("error", &error), ("reason", &reason), ("log", &log)] {
+            assert!(!text.contains(token), "the token is in the {what}: {text}");
+            assert!(text.contains("is not known here"), "{what}: {text}");
+        }
+        assert!(error.contains("HTTP 401"), "{error}");
+    })
+}
+
 /// Pattern C. Every request is logged (at trace and above, all captured), and no line holds the token, a wrong token
 /// or a text. One thread: the server's tasks log to this test's subscriber.
 #[test]
@@ -514,7 +605,7 @@ fn client_counted(
     Arc::new(RemoteVectors::new(RemoteSpec {
         id: "desk".into(),
         url: m.running().url().to_owned(),
-        token: Some(m.token.clone()),
+        token: Some(hulda::Secret::new(m.token.clone())),
         trusted,
         pins,
         ledger: ledger.map(|l| l as Arc<dyn Ledger>),

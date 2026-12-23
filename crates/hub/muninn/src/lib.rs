@@ -5,10 +5,12 @@
 //! - [`embed`], [`chain`], [`embed_direct`]: the entity embedder and its chain, and a direct call to a vector server;
 //! - [`embed_serve`]: this machine's vector server (`embed serve`); [`eval_cli`]: `search eval`;
 //! - [`parse_worker`]: Hrafn's parse worker in the sandbox.
+//! - [`workbench`]: the read of code by handle (`search/read`);
+//! - [`host`]: what the search service asks of the hub.
 //!
-//! The `search/*` and `embed/*` method handlers, the MCP server, `search` and `embed serve`'s calls to the running hub
-//! stay in `ratatoskr` (they read the front or start the hub); it reaches this crate under the old paths. What the
-//! index reads of the edit history comes in through [`search::project::FileVersion`].
+//! The `search/*` and `embed/*` method handlers are here too ([`search::methods`]); the MCP backend and the calls to the
+//! running hub (`search`, `embed serve`) stay in `ratatoskr`. What the index reads of the edit history comes in through
+//! [`search::project::FileVersion`].
 
 // the hub's paths the moved files use
 use dromi as sandbox;
@@ -28,5 +30,7 @@ pub mod embed;
 pub mod embed_direct;
 pub mod embed_serve;
 pub mod eval_cli;
+pub mod host;
 pub mod parse_worker;
 pub mod search;
+pub mod workbench;
