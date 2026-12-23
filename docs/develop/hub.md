@@ -179,7 +179,9 @@ newest `<state>/hub/log/*.jsonl` (a day roll is followed) from the size the file
 lines of an older start never count. A write to the log wakes the wait (`OsWake::with_log`). There is no stall credit:
 a phase that is silent for the whole bound fails the wait. Every wait here (for an update, for a lock, for the started hub, for a stopping hub) wakes on an event, not on
 a clock: the end of the process that holds the lock or that was started (a pidfd), or a file made in the folder of the
-hub's socket (inotify) or a write to the hub's log, through `kvedja::supervise::Wake`. The watches are armed once before the first look (`Wake::arm`) and kept for the whole wait, so a word that comes between a look and the next wake is kept, not lost. Each wake writes an `ensure wait:` row to the log, so a slow start shows which wait ran and why it woke. The timeout is the one deadline (for the lock and update
+hub's socket (inotify) or a write to the hub's log, through `kvedja::supervise::Wake`. The watches are armed once before the first look (`Wake::arm`) and kept for the whole wait, so a word that comes between a look and the next wake is kept, not lost. On a machine where no hub has run yet, `ensure`
+makes the socket's folder and the log's folder first (mode 0700, as the hub does): a folder that is not there has no
+watch. Each wake writes an `ensure wait:` row to the log, so a slow start shows which wait ran and why it woke. The timeout is the one deadline (for the lock and update
 waits the total time, for the started hub the silence): the command's own bound, which no event says. Each wake is followed by a look at the lock and the socket, so a missed word costs the wait up to
 its bound and never a wrong answer. Where the OS has neither pidfd nor inotify, the wait is a short bound. A hub that has stopped serving but still writes its store (its lock marked `stopping`, below) is waited for
 first, within the same timeout: no second hub opens that store until the first has ended, and one that was killed

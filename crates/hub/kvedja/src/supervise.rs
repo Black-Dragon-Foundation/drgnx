@@ -496,9 +496,16 @@ impl Wake for OsWake<'_> {
     }
 }
 
-/// The wake of an `ensure` for the hub of SOCKET, whose log folder is LOG.
+/// The wake of an `ensure` for the hub of SOCKET, whose log folder is LOG. A folder that is not there (no hub has run for
+/// this user yet) has no watch, so it is made first, private as the hub makes it; one that is there keeps its mode.
 fn ensure_wake<'a>(b: &'a saman::Blocking, socket: &Path, log: PathBuf) -> OsWake<'a> {
     let dir = socket.parent().unwrap_or(Path::new("/"));
+    for folder in [dir, &log] {
+        if !eitri::fs::present(b, folder) {
+            // a folder that cannot be made: the hub's own start says why
+            annall::done(paths::private_dir(b, folder), "make the hub's folder");
+        }
+    }
     OsWake::new(b, dir).with_log(log)
 }
 
