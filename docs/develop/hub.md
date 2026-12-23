@@ -6857,7 +6857,7 @@ builds and copies start when placement holds the consumer on a machine.
 - **Allow-lists** (`runners::allow`, `jobs/allow`): per project and class (`image`, `tool`, `host`, `fetch`), in
   `runtime.db`'s `kv` as `allow/<project>/<class>`. An `image` entry is an index or a platform digest (an index allows
   the platforms it lists). A job that pulls a digest its project has not allowed waits `NotAllowed` with the command that
-  allows it. Only the user's connection may call `jobs/allow`; an agent is refused, `host` included. `ptrace` is a runner
+  allows it. The offer of a pull carries the list as it is then, because the runner checks it again. Only the user's connection may call `jobs/allow`; an agent is refused, `host` included. `ptrace` is a runner
   feature like `sandbox`: `runners/feature` refuses it on a `shared` or `my-cloud` runner, and the queue offers it only
   on a `mine` one that has it enabled for the job's project.
 - **The pack** (`jobpack::discover`): an author's run reads `.drgnx/jobs.toml` from the frozen tree, a gate from the

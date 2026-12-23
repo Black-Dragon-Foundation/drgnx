@@ -1451,7 +1451,15 @@ impl Queue {
         if let Some(rr) = st.runners.get(name) {
             // a requeue of a job whose suite selects rows runs only the rows without a result
             let cpu = st.cpu_limit_on(&job.spec, name, rr.r.os);
-            let spec = offer_spec(&job.spec, &q.place, st.rows.get(&id), cpu);
+            let mut spec = offer_spec(&job.spec, &q.place, st.rows.get(&id), cpu);
+            // the runner checks a pull against the project's `image` list again: the list as it is now, not as it was when
+            // the check was planned (a job that waited for the user's allow was refused there). A tree of no registered
+            // project has no list here
+            if spec.project != ProjectId::default()
+                && let Some(pull) = spec.derived.build.as_mut().and_then(|b| b.image.as_mut())
+            {
+                pull.allow = st.allow.list(&spec.project, "image");
+            }
             // and the attempt keeps that box: a time out ends the job naming it
             st.attempts.boxed(&r, spec.timeout_s);
             rr.session.send(Frame::Job {

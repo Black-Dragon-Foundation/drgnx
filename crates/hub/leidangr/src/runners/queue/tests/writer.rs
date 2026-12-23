@@ -42,7 +42,7 @@ fn clock() -> (stund::Manual, stund::ThreadClock) {
 }
 
 /// F awaited with a bound that only a failure reaches: a lost ack fails the test in seconds, it never hangs it.
-async fn bounded<F: Future>(what: &str, f: F) -> F::Output {
+pub(super) async fn bounded<F: Future>(what: &str, f: F) -> F::Output {
     match stund::real::timeout(std::time::Duration::from_secs(10), f).await {
         Ok(v) => v,
         Err(_) => panic!("{what} never came"),

@@ -197,6 +197,55 @@ fn a_stages_image_not_on_the_list_waits_with_the_command() {
     .unwrap();
 }
 
+// [D] pure: a pull that waited for the user goes to the runner with the list as it is at the offer, not as it was when the
+// check was planned: the runner checks the same list again, and with the old one it refused what the user had allowed
+#[test]
+fn a_pull_is_offered_with_the_list_as_it_is_now() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut heard, _link) = add_heard(&q, "r1");
+            hello(&q, "r1", true, 100);
+            ready(&q, "r1", 8000, &[], &[], 100);
+            let mut s = job("x1", Priority::P3, 64);
+            s.spec.project = ProjectId::from(P);
+            s.spec.derived.build = Some(forseti::ArtifactBuild {
+                kind: "image".into(),
+                key: forseti::ArtifactKey("a".repeat(64)),
+                name: "ci".into(),
+                steps: vec![],
+                keep: None,
+                image: Some(forseti::ImageBuild {
+                    containerfile: "Containerfile".into(),
+                    context: ".".into(),
+                    repo: "registry.example/a".into(),
+                    digest: Some(digest('a')),
+                    index: None,
+                    allow: vec![digest('c')],
+                }),
+            });
+            q.submit_on_owner(s, 100);
+            assert_eq!(placed(&q, 100), None, "off the list");
+            q.set_allow_on_owner(&ProjectId::from(P), "image", &digest('a'), true)
+                .unwrap();
+            assert_eq!(placed(&q, 101).as_deref(), Some("r1"));
+            q.settle(b);
+            let offers = super::writer::bounded(
+                "the offer",
+                super::disk_pins::frames_heard(&q, "r1", &mut heard, 1, "job"),
+            )
+            .await;
+            // the runner's health check is offered too
+            let ours: Vec<&Value> = offers.iter().filter(|f| f["r"]["job"] == "x1").collect();
+            assert_eq!(ours.len(), 1, "{offers:?}");
+            let list = &ours[0]["spec"]["derived"]["build"]["image"]["allow"];
+            assert_eq!(*list, json!([digest('a')]));
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a stage that also reaches a host off the `net` list says both at once: one round for the user, not two
 #[test]
 fn a_stage_that_lacks_two_entries_names_both() {
