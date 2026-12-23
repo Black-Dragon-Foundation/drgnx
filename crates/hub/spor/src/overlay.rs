@@ -273,7 +273,7 @@ impl Store {
 
     /// The state of overlay stream S (`Empty` for a stream that is no overlay).
     pub fn overlay_state(&self, s: StreamId) -> villa::Result<OverlayState> {
-        Ok(read_state(&self.conn, s)?.unwrap_or(OverlayState::Empty))
+        Ok(read_state(self.owned.conn(), s)?.unwrap_or(OverlayState::Empty))
     }
 
     /// Applies EV to overlay stream S (one commit); the state after it. An event that the state does not take is a conflict
