@@ -977,6 +977,12 @@ fn entry(
         line: cx.line(span),
     };
     networked_checks(cx, t, &e, artifact);
+    if artifact && let Some((key, _)) = t.get_key_value("git") {
+        cx.err(
+            key.span(),
+            "only a stage may set `git`: an artifact's build gets no git dir, so fetch the source that it needs",
+        );
+    }
     closure_checks(cx, t, &e);
     if e.host && e.toolchain.is_some() {
         cx.err(
@@ -2676,6 +2682,23 @@ max-age = { everything = "24h" }
                 .any(|e| e.line == line && e.msg.contains("only a stage or a fetch artifact")),
             "{e:?}"
         );
+    }
+
+    /// [D] pure: `git` is for a stage. An artifact's build gets no git dir, so the key is refused there, at its line, and
+    /// never read with no effect
+    #[test]
+    fn git_on_an_artifact_is_refused() {
+        let text = hello_c().replace("kind = \"command\"", "kind = \"command\"\ngit = \"ro\"");
+        let e = refused(&text);
+        let line = text.lines().position(|l| l.starts_with("git")).unwrap() as u32 + 1;
+        assert!(
+            e.iter()
+                .any(|e| e.line == line && e.msg.contains("only a stage may set `git`")),
+            "{e:?}"
+        );
+        let stage = hello_c().replace("[[stage]]\nname", "[[stage]]\ngit = \"ro\"\nname");
+        assert!(stage.contains("git = \"ro\""), "{stage}");
+        assert!(load(&stage, FILE).is_ok(), "{:?}", load(&stage, FILE).err());
     }
 
     /// [D] pure: `pinned = "none"` (or a fetch with no pins that is not `files`) without a `refresh` is a finding
