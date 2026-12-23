@@ -1349,7 +1349,9 @@ after every earlier one; the project keeps the cookies that came back apart from
 one). The watcher is an accelerator, never the only way: with no proof, the tree is checked itself.
 - The base: what the store says is due runs now (a query has no quiet period); `index.lock` held, or a failed or
   unfinished pass, leaves the last pass answering and the lag says so; without a proof, or when HEAD is not
-  `built_from`, the listing is diffed (stat-bound) and a pass runs when a file differs.
+  `built_from`, the listing is diffed (stat-bound) and a pass runs when a file differs. After its passes the gate asks the
+  store again what waits: a file that changed under its pass, or a change that came meanwhile, is a lag (`base-pass`, with
+  the files).
 - A tree: `seeding` is seeded; `stale` and `unwatched` are re-diffed; `live` and watched is re-diffed when its stamp
   (`tree.head`, `tree.index_stat`) differs from the stamp now or there is no proof. The gate waits for the tree's jobs
   (seed, re-diff, re-checks) at most `GATE_WAIT` (2 s). A seed that has not ended leaves the base answering (lag
