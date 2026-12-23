@@ -903,8 +903,8 @@ fn a_restart_says_what_it_dropped_from_a_folder() {
     );
     assert_eq!(
         said(&f, reboot()).as_deref(),
-        Some("layer l1 (no sync covered it), layer l2 (its job is gone)"),
-        "the folder's own files are covered"
+        Some("layer l2 (its job is gone), layer l1 (no sync covered it)"),
+        "the folder's own files are covered; the record keeps a closed layer after the open ones"
     );
     assert_eq!(
         said(&clean, reboot()).as_deref(),

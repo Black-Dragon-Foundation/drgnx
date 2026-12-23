@@ -2116,6 +2116,10 @@ impl<W: Write + 'static> Serve<W> {
             self.settle_due = true;
             self.settle_refused = false;
         }
+        // a folder waited too long for the sync that covers its files: one look is owed, and it starts that sync
+        if self.sync_look().is_some_and(|d| d.passed(Instant::now())) {
+            self.settle_due = true;
+        }
         // an owed settle of the pool folders (a job ended while one ran): the one in flight ended, so it starts now
         if self.settle_due
             && !self.settle_refused

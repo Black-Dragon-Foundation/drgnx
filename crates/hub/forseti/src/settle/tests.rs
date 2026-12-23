@@ -686,7 +686,7 @@ fn a_folder_that_waited_too_long_is_synced_on_a_busy_disk_and_beside_a_merge() {
     };
     let mut busy = overdue(folder("i", Kind::Idle), vec![]);
     busy.io_pct = Some(90.0);
-    assert_eq!(syncs(&busy), [one.clone()], "a busy disk");
+    assert_eq!(syncs(&busy), std::slice::from_ref(&one), "a busy disk");
     let beside = overdue(folder("r", Kind::Running { demanded: true }), vec![]);
     assert_eq!(syncs(&beside), [one], "a merge of another folder runs");
     let all = overdue(folder("i", Kind::Idle), vec![]);

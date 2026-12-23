@@ -1604,9 +1604,19 @@ attempt ends.
        ahead of other demand of the same priority (it is half done). Else the next quiet look resumes it.
     6. **Durable while quiet** (the reboot rule, below). When the disk is quiet, no merge runs or starts in the step, and
        folders that no job holds keep what no sync covered (`Facts::undurable`), `step` gives `Sync` with the reason
-       `undurable`. The executor runs one `syncfs` of the runner folder's file system on the class `serve-merge` (one at
-       a time, `durable::sync_durable`), then each folder's record takes `Synced`. A sync is never on a merge's path.
-       Test: `a_quiet_disk_with_no_merge_syncs_what_no_sync_covered`.
+       `undurable`. The executor writes those folders' files on the class `serve-durable` (one call at a time,
+       `durable::sync_durable`), then each folder's record takes `Synced`.
+       **The bound:** a folder that waited 60 s (`settle::SYNC_WITHIN`, from the first look that saw it,
+       or from the end of a sync that was for it and did not cover it) is synced on a busy disk and beside a merge too, alone, the one that waited longest first (`Facts::overdue`, `Sync { folder }`, reason
+       `overdue`). One one-shot deadline of the loop starts that look (`Serve::sync_look`), set only while a folder waits. A
+       folder whose merge runs has no turn: its end is a change. No start waits for a sync: it has a thread of its own and
+       writes the files under no lock. A sync that fails is a file error of the folder (`file-error`, tried again at the
+       runner's one deadline, "A look leaves no folder without an event"), and the next folder gets its turn; on this path
+       there is no `syncfs`. Before the bound, 145 of 438 merges waited over 60 s, one for almost 3 hours (desktop, 2026-12-22).
+       Tests: `a_quiet_disk_with_no_merge_syncs_what_no_sync_covered`,
+       `a_folder_that_waited_too_long_is_synced_on_a_busy_disk_and_beside_a_merge`,
+       `a_busy_disk_holds_the_sync_of_a_folder_for_a_minute_at_most`, `a_late_sync_that_fails_gives_the_next_folder_its_turn`,
+       `a_sync_that_runs_delays_no_start`.
 
     **A merge of a chain, resumable.** `MergeBegin { id }` names the newest good closed layer; the merge moves its
     chain into the folder from the bottom (`l1` first), and records each layer done (`MergeStep { id }`, under the
@@ -1657,10 +1667,15 @@ attempt ends.
     - `Synced { changes, layers }` is the end of a sync that the host began after it read the record: it marks the
       layers that were closed at that read and are still on record, and `durable.data` only when no change came
       between the read and the end (`changes` is still the same). What closed or changed during the sync is not covered.
+      A merge moves files while a sync reads them, so each start of a merge call is a change too (`MergeBegin`, also when
+      an interrupted merge goes on), and a sync that it overtook covers nothing of the folder, its layers included. A merge
+      that stands still can be covered: the sync writes the folder's own files, where the moved ones are, and its layers.
+      Tests: `a_sync_that_a_merge_overtook_covers_nothing_of_the_folder`, `a_merges_begin_uncovers_nothing`,
+      `a_sync_of_a_merge_that_stands_still_writes_the_files_it_moved`.
     - A folder is known durable (`Folder::known_durable`) when its own files are covered (or it had no change, or its
       content is `Unknown` and claims nothing) and every closed good layer is covered. An open layer is a job's of this
       boot: no reboot keeps its job.
-    - One sync makes folders durable, never one on a merge's path: the settle scheduler's quiet-band `Sync` (rule 6). It
+    - One sync makes folders durable, never one on a merge's path: the settle scheduler's `Sync` (rule 6 and its bound). It
       writes the files of the folders that owe it, and nothing else (`outputs::durable::sync_durable`): the folder's own
       files when a change came since the last sync, and each closed good layer not covered yet, by `fdatasync` (a file
       that is on the disk already costs one open), then one commit of their directories. It is no `syncfs`: that wrote
@@ -2210,6 +2225,7 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
 | `serve-sync` | 2 | 32 | blobs, bundle chunks and their unpack, the sync need, the origin fetch |
 | `serve-pump` | 1 | 1 | one pass over every attempt's log |
 | `serve-guard` | 1 | 2 | the disk guard: the free-space check's reconcile and sizing, a pass's plan and its removals |
+| `serve-durable` | 1 | 1 | the sync that covers the pool folders' files against a power loss: minutes on a busy disk, so no merge and no start waits behind it |
 | `serve-copy` | 2 | 32 | artifact copies: an export's staging and chunk reads, an import's begin, chunk writes and end |
 
 - **The owner never waits on the disk or a pipe in its steady state.** Every read or write of a file, a fifo, a

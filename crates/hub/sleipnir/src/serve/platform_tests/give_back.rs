@@ -993,7 +993,7 @@ fn left_and_freed(b: &saman::Blocking, stands: Stands, trouble: Trouble) -> Resu
         s.last_frame = stund::Instant::now();
         assert!(s.tick(b) == Next::Go);
     }
-    run_calls(b, &mut s);
+    settle_all(b, &mut s);
     if free_in(&out.take()) != [id] {
         return Err("it is not said free after the event".to_string());
     }
@@ -1248,6 +1248,72 @@ fn a_sync_that_runs_delays_no_start() {
         let done = work(b);
         assert!(s.call_done(b, id, Ok(done)) == Next::Go);
         assert!(!known_durable(b, &two.root, &two.ids[0]));
+        assert_eq!(sync_in(&s), Some(30), "the changed folder waits from now");
+    })
+    .unwrap();
+}
+
+/// [D] The end of a merge is a change, so a folder whose merge runs gets no late sync: the next folder's time counts. When the
+/// merge ends, the folder waits for a sync as before.
+#[test]
+fn a_folder_whose_merge_runs_waits_for_its_end_and_not_for_a_sync() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _out, _calls, _) = serve(b, d.path());
+        let two = two_uncovered(b, &mut s, d.path(), clock.clone());
+        let (build, _) = stages(forseti::OutputsMode::Keep);
+        layer_closed(b, &two.root, &two.ids[0], &build, false);
+        let demand = forseti::settle::Demand {
+            folder: two.ids[0].clone(),
+            priority: forseti::Priority::P3,
+            dependents: 0,
+            waiting: 1,
+        };
+        assert!(s.demand_told(b, vec![demand]) == Next::Go);
+        let (look, label, _) = s.calls.pending().into_iter().next().unwrap();
+        assert_eq!(label, "settle");
+        let (_, work) = s.calls.take_deferred(look, true).unwrap();
+        let done = work(b);
+        assert!(s.call_done(b, look, Ok(done)) == Next::Go);
+        let waits = s.calls.pending();
+        assert!(waits.iter().any(|(_, l, _)| *l == "merge"), "{waits:?}");
+        assert_eq!(sync_in(&s), Some(60), "the other folder's time");
+        settle_all(b, &mut s);
+        assert_eq!(sync_in(&s), Some(30), "the merged folder waits still");
+    })
+    .unwrap();
+}
+
+/// [D] A sync of all the folders on a quiet disk that cannot be recorded is tried again at the runner's one deadline, and not
+/// at each look and not at the bound of a folder that waited too long.
+#[test]
+fn a_quiet_sync_that_cannot_be_recorded_waits_for_one_deadline() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _out, _calls, _) = serve(b, d.path());
+        let two = two_uncovered(b, &mut s, d.path(), clock.clone());
+        let lock = two.root.join("register.lock");
+        eitri::fs::remove_file(b, &lock).unwrap();
+        eitri::fs::create_dir(b, &lock).unwrap();
+        // no pressure is read: the disk counts as quiet
+        s.link.last = None;
+        assert!(s.settle_folders(b) == Next::Go);
+        let mut ran = settle_all(b, &mut s);
+        assert!(s.settle_folders(b) == Next::Go);
+        ran.extend(settle_all(b, &mut s));
+        assert_eq!(syncs(&ran), 1, "{ran:?}");
+        assert!(s.look_again.is_some() && sync_in(&s).is_none());
+        eitri::fs::remove_dir(b, &lock).unwrap();
+        turn(b, &mut s, &two.clock, 60);
+        settle_all(b, &mut s);
+        assert!(known_durable(b, &two.root, &two.ids[0]));
+        assert!(s.look_again.is_none());
     })
     .unwrap();
 }

@@ -750,5 +750,21 @@ pub fn step(st: &State, f: &Facts, e: &Event, t: &Targets, s: &Settings) -> (Sta
             }
         }
     }
+    // rule 6, its bound: a folder that waited too long is synced alone, on a busy disk and beside a merge of another folder
+    if let Some(o) = &f.overdue
+        && !out.iter().any(|d| match d.action() {
+            // this sync holds the folder already, and a merge that starts changes it again
+            Action::Sync { folder: None } => true,
+            Action::Merge { folder, .. } => *folder == o.folder,
+            _ => false,
+        })
+    {
+        out.push(Decision::new(
+            Action::Sync {
+                folder: Some(o.folder.clone()),
+            },
+            Reason::Overdue { secs: o.secs },
+        ));
+    }
     (next, out)
 }

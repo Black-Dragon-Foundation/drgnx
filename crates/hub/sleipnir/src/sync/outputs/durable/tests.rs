@@ -108,6 +108,47 @@ fn a_folder_that_cannot_be_read_falls_back_to_the_whole_disk() {
     .unwrap();
 }
 
+// A merge that goes on after an interruption says so on record before it moves a file: a sync that reads the folder at that
+// time then covers nothing of it.
+#[test]
+fn a_merge_that_goes_on_is_a_change_from_its_start() {
+    use forseti::disk::folder::Event;
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, id) = waiting(b, root.path());
+        let mut reg = Register::open(b, root.path()).unwrap();
+        reg.folder_event(b, &id, None, |_| Event::MergeBegin { id: "l1".into() })
+            .unwrap();
+        let before = reg.folder(&id).unwrap().changes;
+        let (end, _) = p.merge_folder(b, &id, &|| true).expect("a merge call");
+        assert!(matches!(end, super::super::Finish::Yielded), "{end:?}");
+        let f = Register::open(b, root.path()).unwrap().folder(&id).unwrap();
+        assert_eq!(f.changes, before + 1, "{f:?}");
+    })
+    .unwrap();
+}
+
+// A prune removes files while it runs, and its end is a change: there is nothing for a sync to cover before it.
+#[test]
+fn a_folder_whose_prune_runs_waits_for_no_sync() {
+    use forseti::disk::folder::Event;
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = pool(b, root.path(), 6);
+        let l = staged(b, &mut p, &key(Role::Author, None), "w", "compile");
+        let id = l.id.clone();
+        done(b, &mut p, l, "w");
+        let mut reg = Register::open(b, root.path()).unwrap();
+        assert_eq!(undurable(&reg), std::slice::from_ref(&id));
+        reg.folder_event(b, &id, None, |_| Event::PruneBegin)
+            .unwrap();
+        assert!(undurable(&reg).is_empty());
+        reg.folder_event(b, &id, None, |_| Event::PruneEnd).unwrap();
+        assert_eq!(undurable(&reg), [id]);
+    })
+    .unwrap();
+}
+
 // A merge that stands still has moved some of its layer's files into the folder's own files, which a sync covered before.
 // The sync writes both places, so no moved file is missed.
 #[test]

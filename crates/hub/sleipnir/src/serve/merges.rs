@@ -59,9 +59,19 @@ pub(super) struct Merges {
     view: Vec<fs::Why>,
     /// A sync call of the reboot rule runs (one at a time).
     syncing: bool,
+    /// The folders that keep what no sync covered, as the last look read them, each with when its sync is due on a busy disk
+    /// too: [`fs::SYNC_WITHIN`] after the look that first saw it so. A restart starts the time again.
+    uncovered: BTreeMap<String, stund::Deadline>,
     /// The folders whose merge met an error of the machine ([`Finish::Owed`]), with its words: no merge of them starts before
     /// the runner's one deadline ([`Serve::look_later`]), whatever look comes in between.
     errors: BTreeMap<String, String>,
+    /// The same for the folders whose sync failed.
+    sync_errors: BTreeMap<String, String>,
+}
+
+/// When the sync of a folder is due that is seen uncovered now.
+fn sync_due() -> stund::Deadline {
+    stund::Deadline::after(super::Instant::now(), fs::SYNC_WITHIN)
 }
 
 impl Merges {
@@ -75,32 +85,72 @@ impl Merges {
             quiet_owed: None,
             view: vec![],
             syncing: false,
+            uncovered: BTreeMap::new(),
             errors: BTreeMap::new(),
+            sync_errors: BTreeMap::new(),
         }
     }
 
-    /// The deadline passed: the next look may start each merge again.
+    /// The deadline passed: the next look may start each merge and each sync again.
     pub(super) fn try_again(&mut self) {
         self.errors.clear();
+        self.sync_errors.clear();
     }
 
-    /// The folders of LOOK whose last merge met an error leave the scheduler's facts, and their error is one of the look's
-    /// own. A folder that needs no merge any more is forgotten.
+    /// The folders of LOOK whose last merge or sync met an error leave the scheduler's facts, and their error is one of the
+    /// look's own. A folder that needs no merge or no sync any more is forgotten. A folder that no sync covered counts its
+    /// time from its first look.
     pub(super) fn errors_in(&mut self, look: &mut Look) {
+        let due = sync_due();
+        self.uncovered.retain(|id, _| look.undurable.contains(id));
+        for id in &look.undurable {
+            self.uncovered.entry(id.clone()).or_insert(due);
+        }
+        self.sync_errors
+            .retain(|id, _| look.undurable.contains(id) && !self.running.contains_key(id));
+        look.undurable
+            .retain(|id| !self.sync_errors.contains_key(id));
         self.errors.retain(|id, _| {
             look.folders.iter().any(|f| {
                 f.id == *id && !matches!(f.kind, fs::Kind::Busy | fs::Kind::Running { .. })
             })
         });
         look.folders.retain(|f| !self.errors.contains_key(&f.id));
-        let errors = self.errors.iter();
+        let errors = self.errors.iter().chain(&self.sync_errors);
         look.left
             .extend(errors.map(|(id, w)| (id.clone(), Left::Failed(w.clone()))));
     }
 
-    /// When a look is due for a folder that waits too long for its sync.
+    /// The folder whose sync has waited longest, with when it is due. None while a sync runs (its end reads this again). A
+    /// folder whose merge runs has no turn, for its end is a change and owes a look; nor has one whose sync failed, before
+    /// the runner's one deadline ([`Serve::look_later`]).
+    fn oldest_uncovered(&self) -> Option<(&String, stund::Deadline)> {
+        if self.syncing {
+            return None;
+        }
+        self.uncovered
+            .iter()
+            .filter(|(id, _)| {
+                !self.running.contains_key(*id) && !self.sync_errors.contains_key(*id)
+            })
+            .map(|(id, due)| (id, *due))
+            .min_by_key(|(_, due)| due.moment())
+    }
+
+    /// When a look is due for a folder that waits too long for its sync ([`fs::SYNC_WITHIN`]): that look starts the sync on a
+    /// busy disk too. None while no folder waits for one.
     pub(super) fn sync_deadline(&self) -> Option<stund::Deadline> {
-        None
+        self.oldest_uncovered().map(|(_, due)| due)
+    }
+
+    /// The folder that waits too long for its sync now, for the scheduler's facts.
+    fn overdue(&self) -> Option<fs::Overdue> {
+        let (folder, due) = self.oldest_uncovered()?;
+        let now = super::Instant::now();
+        due.passed(now).then(|| fs::Overdue {
+            folder: folder.clone(),
+            secs: (fs::SYNC_WITHIN + now.saturating_duration_since(due.moment())).as_secs(),
+        })
     }
 
     /// The merge calls in flight, each with whether a job waited for it at its start (the look's facts).
@@ -156,7 +206,7 @@ impl<W: std::io::Write + 'static> Serve<W> {
             io_pct: self.io_pct(),
             stack_probe: look.stack_probe,
             undurable: u32::try_from(look.undurable.len()).unwrap_or(u32::MAX),
-            overdue: None,
+            overdue: self.merges.overdue(),
         };
         let sizing = &self.sizing.merge;
         let mut events = std::mem::take(&mut self.merges.owed);
@@ -249,29 +299,64 @@ impl<W: std::io::Write + 'static> Serve<W> {
         })
     }
 
-    /// The reboot rule's sync as one call on the merge class (one at a time): the pool folders' closed layers and files
-    /// become known durable ([`crate::sync::outputs::durable::sync_durable`]).
+    /// When the loop owes a look for a folder that waits too long for its sync ([`Merges::sync_deadline`]). None while a look
+    /// is owed or runs: its end reads the folders again.
+    pub(super) fn sync_look(&self) -> Option<stund::Deadline> {
+        if self.settle_due || self.running("settle") {
+            return None;
+        }
+        self.merges.sync_deadline()
+    }
+
+    /// The reboot rule's sync as one call on a class of its own (one at a time): the closed layers and the files of the pool
+    /// folder ONLY, or of each folder, become known durable ([`crate::sync::outputs::durable::sync_durable`]). It can take
+    /// minutes on a busy disk, so it holds no thread that a merge, an end or a start needs.
     fn sync_start(&mut self, only: Option<String>) -> Next {
         if self.merges.syncing {
             return Next::Go;
         }
         self.merges.syncing = true;
         let ctx = self.ctx();
+        let folder = only.clone();
         self.call(
-            &calls::MERGE,
+            &calls::DURABLE,
             "sync",
             None,
             move |b| ctx.sync_durable(b, only.as_deref()),
-            |s, _b, done| {
+            move |s, _b, done| {
                 s.merges.syncing = false;
-                // the class's refusal and the sync's own error end the same way: the next quiet look asks again
                 match done {
-                    Ok(Ok(done)) => annall::eline!(
-                        "sleipnir serve: settle: one sync made {} folder record(s) known durable in {:.3} s",
-                        done.covered.len(),
-                        done.secs
-                    ),
-                    Ok(Err(e)) | Err(e) => annall::eline!("sleipnir serve: settle: the sync: {e}"),
+                    Ok(Ok(done)) => {
+                        annall::eline!(
+                            "sleipnir serve: settle: one sync made {} folder record(s) known durable in {:.3} s",
+                            done.covered.len(),
+                            done.secs
+                        );
+                        // a folder that it was for and did not cover (a job took it, or it changed) waits for the next one
+                        // from now on
+                        s.merges
+                            .uncovered
+                            .retain(|id, _| !done.covered.contains(id));
+                        for (id, due) in &mut s.merges.uncovered {
+                            if folder.as_ref().is_none_or(|f| f == id) {
+                                *due = sync_due();
+                            }
+                        }
+                    }
+                    // the class's refusal and the sync's own error end the same way, as an act of a look that met a file
+                    // error: tried again at the runner's one deadline. The look now says it to the hub, and gives the next
+                    // folder that waits too long its turn
+                    Ok(Err(e)) | Err(e) => {
+                        annall::eline!("sleipnir serve: settle: the sync: {e}");
+                        let words = format!("its sync failed: {e}");
+                        let failed: Vec<String> = match folder {
+                            Some(id) => vec![id],
+                            None => s.merges.uncovered.keys().cloned().collect(),
+                        };
+                        let failed = failed.into_iter().map(|id| (id, words.clone()));
+                        s.merges.sync_errors.extend(failed);
+                        s.settle_due = true;
+                    }
                 }
                 Next::Go
             },

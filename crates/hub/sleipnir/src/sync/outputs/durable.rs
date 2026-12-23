@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use forseti::disk::folder::{Event, Folder, LayerState, Phase};
+use forseti::disk::folder::{Event, Folder, LayerState, Op, Phase};
 
 use super::layer::LAYERS;
 use super::{ID_PREFIX, POOL};
@@ -15,9 +15,9 @@ use crate::artifact::store::{Entry, entries};
 use crate::sync::register::Register;
 
 /// Whether folder F keeps what no sync covered, and no job holds it: a lent folder is its job's, and a sync could not
-/// cover what it still writes.
+/// cover what it still writes. A prune that runs removes files under the sync, and its end is a change of its own.
 fn owed(f: &Folder) -> bool {
-    f.phase != Phase::Lent && !f.known_durable()
+    !matches!(f.phase, Phase::Lent | Phase::Changing(Op::Prune)) && !f.known_durable()
 }
 
 /// The pool folders that no job holds and that keep what no sync covered (`Folder::known_durable` is false).
@@ -34,8 +34,6 @@ pub fn undurable(reg: &Register) -> Vec<String> {
 pub struct Synced {
     /// The folders that are known durable now.
     pub covered: Vec<String>,
-    /// The folders that changed while the sync ran: they still keep what no sync covered.
-    pub left: Vec<String>,
     /// How long it took, seconds.
     pub secs: f64,
 }
@@ -62,7 +60,8 @@ impl Look {
         };
         Look {
             changes: f.changes,
-            data: f.changes > 0 && !f.durable.data,
+            // a merge that stands still moved some of its layers' files into the folder's own
+            data: (f.changes > 0 && !f.durable.data) || f.phase == Phase::Changing(Op::Merge),
             closed: closed(&|_, _| true),
             layers: closed(&|id, good| good && !f.durable.layers.iter().any(|d| d == id)),
             id,
@@ -116,24 +115,26 @@ fn write_out(b: &saman::Blocking, pool_dir: &Path, looked: &[Look]) -> villa::Re
 
 /// The files of each folder of runner folder ROOT that owes a sync ([`undurable`]) written to the disk, then each of these
 /// folders' records takes it: the layers closed and the change count as read BEFORE the sync began, so what closed or
-/// changed during it is not covered. Where a file can't be read or flushed by itself, one sync of the whole file system
-/// covers this round, with a log line.
-pub fn sync_durable(
-    b: &saman::Blocking,
-    root: &Path,
-    _only: Option<&str>,
-) -> villa::Result<Synced> {
+/// changed during it is not covered. The files are written under no lock: a job that starts, a merge and an end go on.
+///
+/// ONLY: the one folder to sync, which waited too long for a quiet disk. Where a file can't be read or flushed by itself, a
+/// sync of all the folders falls back to one sync of the whole file system, with a log line; a sync of one folder is an
+/// error, because the disk is busy and most of what a sync of it all writes is the jobs' own.
+pub fn sync_durable(b: &saman::Blocking, root: &Path, only: Option<&str>) -> villa::Result<Synced> {
     let mut reg = Register::open(b, root)?;
-    let looked: Vec<Look> = reg
-        .states()
+    let looked: Vec<Look> = undurable(&reg)
         .into_iter()
-        .filter_map(|(id, _)| reg.folder(&id).filter(owed).map(|f| Look::of(id, &f)))
+        .filter(|id| only.is_none_or(|o| o == id))
+        .filter_map(|id| reg.folder(&id).map(|f| Look::of(id, &f)))
         .collect();
     if looked.is_empty() {
         return Ok(Synced::default());
     }
     let lap = stund::Lap::start();
     if let Err(e) = write_out(b, &root.join(POOL), &looked) {
+        if only.is_some() {
+            return Err(e);
+        }
         annall::eline!(
             "the output pool: the sync of {} folder(s) by their files failed, so the whole file system is synced: {e}",
             looked.len()
@@ -141,22 +142,27 @@ pub fn sync_durable(
         eitri::sync_fs(b, root)
             .map_err(|e| villa::Error::io(format!("the sync of {}: {e}", root.display())))?;
     }
-    let secs = lap.secs();
-    let mut covered = vec![];
+    let mut done = Synced {
+        secs: lap.secs(),
+        ..Synced::default()
+    };
+    let mut failed = None;
     for l in looked {
         let (changes, layers) = (l.changes, l.closed);
-        match reg.folder_event(b, &l.id, None, |_| Event::Synced { changes, layers }) {
-            Ok(()) => covered.push(l.id),
-            Err(e) => {
-                tracing::warn!(id = l.id, error = %e, "a folder's record did not take the sync");
-            }
+        let took = reg.folder_event(b, &l.id, None, |_| Event::Synced { changes, layers });
+        match (took, reg.folder(&l.id)) {
+            (Ok(()), Some(f)) if f.known_durable() => done.covered.push(l.id),
+            // the folder went or changed while the sync ran
+            (_, None) | (Ok(()), Some(_)) => {}
+            (Err(e), Some(_)) => failed = Some((l.id, e)),
         }
     }
-    Ok(Synced {
-        covered,
-        left: vec![],
-        secs,
-    })
+    match failed {
+        Some((id, e)) => Err(villa::Error::io(format!(
+            "the record of {id} did not take the sync: {e}"
+        ))),
+        None => Ok(done),
+    }
 }
 
 #[cfg(test)]

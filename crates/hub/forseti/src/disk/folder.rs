@@ -185,8 +185,8 @@ pub struct Folder {
     /// "Known durable"). After a reboot a folder that holds anything not covered goes.
     #[serde(default)]
     pub durable: Durable,
-    /// The count of the changes of the folder's own files (a release, a merge, a prune): a sync covers them only when
-    /// no change came between its look and its record.
+    /// The count of the changes of the folder's own files (a release, each start of a merge and its end, a prune): a sync
+    /// covers them only when no change came between its look and its record.
     #[serde(default)]
     pub changes: u64,
 }
@@ -423,7 +423,8 @@ pub enum Event {
     PruneBegin,
     PruneEnd,
     PruneFailed,
-    /// The merge of the chain of layer ID (the newest good closed one) into the folder begins.
+    /// The merge of the chain of layer ID (the newest good closed one) into the folder begins, or goes on after an
+    /// interruption: from here on files move, so a sync that began before covers nothing of the folder.
     MergeBegin {
         id: String,
     },
@@ -461,6 +462,13 @@ pub enum Event {
         changes: u64,
         layers: Vec<String>,
     },
+}
+
+/// A merge call starts to move files into the folder N: a change for a sync that runs now. What a sync covered of the folder's
+/// own files stays covered (a rename loses none of them), and a folder that no change wrote yet has nothing uncovered.
+fn merge_starts(n: &mut Folder) {
+    n.durable.data |= n.changes == 0;
+    n.changes += 1;
 }
 
 /// The folder after event E. An exit the diagram has not is refused, with the phase and the event named.
@@ -600,6 +608,14 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
             n.merge = Some(id.clone());
             // the writer's wait is over: the merge runs, and its end lends the folder
             n.writer_waits = false;
+            merge_starts(&mut n);
+        }
+        // a merge that was interrupted (a yield, an error, a restart) goes on
+        (Phase::Changing(Op::Merge), Event::MergeBegin { id }) => {
+            if f.merge.as_ref() != Some(id) {
+                return Err(refuse());
+            }
+            merge_starts(&mut n);
         }
         // the bottom of the chain only, and never its top: the end records the top with the folder's new content
         (Phase::Changing(Op::Merge), Event::MergeStep { id }) => {
@@ -701,6 +717,8 @@ pub fn transition(f: &Folder, e: &Event) -> villa::Result<Folder> {
         // a walk that did not end is owed still: it changes modes only, so the content is as it was
         (Phase::Settling, Event::Restart { .. }) => {}
         (Phase::Free, Event::Restart { .. }) => {}
+        // a merge call moved files from the layers to the folder while the sync read them: the sync may have missed some
+        (Phase::Changing(Op::Merge), Event::Synced { changes, .. }) if *changes != f.changes => {}
         // a sync the host began after it read the folder: the layers closed then are durable, and the folder's own
         // files when no change came since
         (_, Event::Synced { changes, layers }) => {

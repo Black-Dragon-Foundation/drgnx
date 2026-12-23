@@ -663,17 +663,15 @@ impl Pool {
                     drop(gate);
                     return Some((Finish::Dropped, Default::default()));
                 };
-                let lid = newest.id.clone();
-                // the intent is in the register first: a crash from here on leaves a merge that the restart resumes
-                if let Err(e) =
-                    reg.folder_event(b, id, None, |_| Event::MergeBegin { id: lid.clone() })
-                {
-                    return owed(format!("the begin of its merge is not recorded: {e}"));
-                }
-                lid
+                newest.id.clone()
             }
             _ => return None,
         };
+        // the intent is in the register first: a crash from here on leaves a merge that the restart resumes. A merge that goes
+        // on says it too: a sync that reads the folder now covers nothing of it
+        if let Err(e) = reg.folder_event(b, id, None, |_| Event::MergeBegin { id: top.clone() }) {
+            return owed(format!("the begin of its merge is not recorded: {e}"));
+        }
         let rec = reg.folder(id)?;
         drop(gate);
         let chain = rec.chain(&top);
