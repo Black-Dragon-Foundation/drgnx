@@ -48,14 +48,47 @@ impl Asides {
     /// texts of the other paths; the user sees the unsaved texts alone. A path that ALLOW refuses is dropped, and so is a
     /// text with the bytes of the file on disk.
     pub fn of(
-        _b: &saman::Blocking,
-        _root: &Path,
-        _caller: Caller,
-        _overlay: Vec<(String, Body)>,
-        _unsaved: Vec<(String, Arc<[u8]>)>,
-        _allow: &Allow<'_>,
+        b: &saman::Blocking,
+        root: &Path,
+        caller: Caller,
+        overlay: Vec<(String, Body)>,
+        unsaved: Vec<(String, Arc<[u8]>)>,
+        allow: &Allow<'_>,
     ) -> Asides {
-        Asides::default()
+        let disk = Disk::open(b, root);
+        let mut by_path = BTreeMap::new();
+        let mine = match caller {
+            Caller::Agent => overlay,
+            Caller::User => Vec::new(),
+        };
+        for (path, body) in mine {
+            if !allow(b, &path) || disk.holds(b, &path, &body) {
+                continue;
+            }
+            let aside = Aside {
+                path: path.clone(),
+                body,
+                source: Source::Overlay,
+                unsaved_also: false,
+            };
+            by_path.insert(path, aside);
+        }
+        for (path, text) in unsaved {
+            let body = Body::Text(text);
+            if !allow(b, &path) || disk.holds(b, &path, &body) {
+                continue;
+            }
+            by_path
+                .entry(path.clone())
+                .and_modify(|a: &mut Aside| a.unsaved_also = a.source == Source::Overlay)
+                .or_insert(Aside {
+                    path,
+                    body,
+                    source: Source::Unsaved,
+                    unsaved_also: false,
+                });
+        }
+        Asides { by_path }
     }
 
     /// The entry of PATH.
@@ -70,5 +103,33 @@ impl Asides {
 
     pub fn is_empty(&self) -> bool {
         self.by_path.is_empty()
+    }
+}
+
+/// The files on disk under the root of a view, read through the pinned root (no link is followed).
+struct Disk(Option<eitri::Pinned>);
+
+impl Disk {
+    fn open(b: &saman::Blocking, root: &Path) -> Disk {
+        Disk(eitri::open_path(b, root, eitri::Kind::Dir).ok())
+    }
+
+    /// Whether the disk says what BODY says of PATH. A file that cannot be read says nothing, so the aside stays.
+    fn holds(&self, b: &saman::Blocking, path: &str, body: &Body) -> bool {
+        use std::os::fd::AsFd;
+        let Some(root) = &self.0 else {
+            return false;
+        };
+        let read = eitri::read_regular_meta(
+            b,
+            root.fd.as_fd(),
+            Path::new(path),
+            crate::files::MAX_FILE_BYTES,
+        );
+        match (read, body) {
+            (Ok((bytes, _, _)), Body::Text(t)) => bytes[..] == t[..],
+            (Err(eitri::FsError::Io(e)), Body::Gone) => e.kind() == std::io::ErrorKind::NotFound,
+            _ => false,
+        }
     }
 }

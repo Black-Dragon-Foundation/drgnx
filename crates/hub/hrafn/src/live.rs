@@ -15,7 +15,7 @@
 //! - **Visibility.** A path the hub's deny-list refuses is never read and never named; the bytes are read through a pinned
 //!   root (`eitri`: no link followed), bounded by the index's own file size limit.
 
-use crate::aside::Asides;
+use crate::aside::{Asides, Body, Source};
 use crate::chunk::{Ref, Symbol};
 use crate::files::Lang;
 use crate::rules::Allow;
@@ -38,6 +38,8 @@ pub struct LiveFile {
     /// `code`, `test` or `docs`, as the file's row says.
     pub class: String,
     pub lang: Lang,
+    /// Where the bytes parsed come from when they are not the disk's.
+    pub source: Option<Source>,
     /// The git blob id of the bytes parsed.
     pub blob: String,
     pub symbols: Vec<Symbol>,
@@ -58,27 +60,15 @@ pub struct Live {
 impl Live {
     /// Whether the stored rows of PATH are out of the answer: the file is owed, read or not, or an aside deletes it.
     pub fn holds(&self, path: &str) -> bool {
-        self.files.iter().any(|f| f.path == path) || self.unread.iter().any(|p| p == path)
+        self.files.iter().any(|f| f.path == path)
+            || self.unread.iter().any(|p| p == path)
+            || self.removed.iter().any(|p| p == path)
     }
 
     /// PATH's parse, when it was read.
     pub fn file(&self, path: &str) -> Option<&LiveFile> {
         self.files.iter().find(|f| f.path == path)
     }
-}
-
-/// [`read_within`] with the texts that are not on disk ([`Asides`]): each is parsed with its own bytes in place of the
-/// stored rows of its path, a deleted path is held out, and the other files are as [`read`] has them. ASIDES none is
-/// [`read`].
-pub async fn read_asides(
-    store: &CodeStore,
-    view: View,
-    root: &Path,
-    allow: Arc<Allow<'static>>,
-    _asides: Option<&Asides>,
-    budget: Duration,
-) -> Result<Live, StoreError> {
-    read_within(store, view, root, allow, budget).await
 }
 
 /// The owed files of VIEW read under ROOT (the view's checkout), ALLOW saying which paths the hub's deny-list lets in.
@@ -100,6 +90,20 @@ pub async fn read_within(
     allow: Arc<Allow<'static>>,
     budget: Duration,
 ) -> Result<Live, StoreError> {
+    read_asides(store, view, root, allow, None, budget).await
+}
+
+/// [`read_within`] with the texts that are not on disk ([`Asides`]): each is parsed with its own bytes in place of the
+/// stored rows of its path, a deleted path is held out, and the other files are as [`read`] has them. The texts of ASIDES
+/// are parsed first, within the same [`OWED_MAX`] and BUDGET. ASIDES none is [`read_within`].
+pub async fn read_asides(
+    store: &CodeStore,
+    view: View,
+    root: &Path,
+    allow: Arc<Allow<'static>>,
+    asides: Option<&Asides>,
+    budget: Duration,
+) -> Result<Live, StoreError> {
     let v = view.tree();
     // the view's owed rows: its own row of a path, else the base's (a tombstone has no blob and is owed nothing)
     let owed: Vec<(String, String)> = store
@@ -115,40 +119,62 @@ pub async fn read_within(
             .collect::<Result<_, _>>()?)
         })
         .await?;
-    if owed.is_empty() {
+    let asides = asides.cloned().unwrap_or_default();
+    if owed.is_empty() && asides.is_empty() {
         return Ok(Live::default());
     }
     let (set, root) = (store.parsers().current(), root.to_path_buf());
     // the deny-list reads files: it is asked on the blocking thread
     let live = saman::blocking::GIT
         .run("hrafn-live", move |b| {
-            let owed: Vec<(String, String)> =
-                owed.into_iter().filter(|(p, _)| allow(b, p)).collect();
-            parse_owed(b, &set, &root, owed, budget)
+            // the asides were judged by the deny-list when they were made
+            let owed: Vec<(String, String)> = owed
+                .into_iter()
+                .filter(|(p, _)| asides.get(p).is_none() && allow(b, p))
+                .collect();
+            parse_owed(b, &set, &root, &asides, owed, budget)
         })
         .await
         .map_err(|e| StoreError::Io(std::io::Error::other(e.to_string())))?;
     Ok(live)
 }
 
-/// The owed files OWED (path and class, in path order) read under ROOT and parsed with SET, up to [`OWED_MAX`] files and
-/// BUDGET of parse time.
+/// The texts of ASIDES, then the owed files OWED (path and class, in path order) read under ROOT, parsed with SET, up to
+/// [`OWED_MAX`] files and BUDGET of parse time.
 fn parse_owed(
     b: &saman::Blocking,
     set: &crate::chunk::ParserSet,
     root: &Path,
+    asides: &Asides,
     owed: Vec<(String, String)>,
     budget: Duration,
 ) -> Live {
     use std::os::fd::AsFd;
     let mut live = Live::default();
     let started = stund::Instant::now();
+    let full = |live: &Live| live.files.len() >= OWED_MAX || started.elapsed() >= budget;
+    for aside in asides.iter() {
+        let Body::Text(bytes) = &aside.body else {
+            live.removed.push(aside.path.clone());
+            continue;
+        };
+        if full(&live) {
+            live.unread.push(aside.path.clone());
+            continue;
+        }
+        let class = crate::files::classify(&aside.path, bytes)
+            .1
+            .as_str()
+            .to_owned();
+        let file = parse(b, set, aside.path.clone(), class, Some(aside.source), bytes);
+        live.files.push(file);
+    }
     let Ok(root_fd) = eitri::open_path(b, root, eitri::Kind::Dir) else {
-        live.unread = owed.into_iter().map(|(p, _)| p).collect();
+        live.unread.extend(owed.into_iter().map(|(p, _)| p));
         return live;
     };
     for (path, class) in owed {
-        if live.files.len() >= OWED_MAX || started.elapsed() >= budget {
+        if full(&live) {
             live.unread.push(path);
             continue;
         }
@@ -161,18 +187,34 @@ fn parse_owed(
             live.unread.push(path);
             continue;
         };
-        let text = String::from_utf8_lossy(&bytes);
-        let (lang, _) = crate::files::classify(&path, &bytes);
-        let (_, symbols, refs) =
-            crate::chunk::chunk_file_refs(b, set, &path, lang, false, &text, crate::chunk::BUDGET);
-        live.files.push(LiveFile {
-            blob: crate::exact::blob_id(&bytes),
-            path,
-            class,
-            lang,
-            symbols,
-            refs,
-        });
+        let file = parse(b, set, path, class, None, &bytes);
+        live.files.push(file);
     }
+    live.files.sort_by(|a, b| a.path.cmp(&b.path));
+    live.unread.sort();
     live
+}
+
+/// PATH's BYTES parsed with SET.
+fn parse(
+    b: &saman::Blocking,
+    set: &crate::chunk::ParserSet,
+    path: String,
+    class: String,
+    source: Option<Source>,
+    bytes: &[u8],
+) -> LiveFile {
+    let text = String::from_utf8_lossy(bytes);
+    let (lang, _) = crate::files::classify(&path, bytes);
+    let (_, symbols, refs) =
+        crate::chunk::chunk_file_refs(b, set, &path, lang, false, &text, crate::chunk::BUDGET);
+    LiveFile {
+        blob: crate::exact::blob_id(bytes),
+        path,
+        class,
+        lang,
+        source,
+        symbols,
+        refs,
+    }
 }

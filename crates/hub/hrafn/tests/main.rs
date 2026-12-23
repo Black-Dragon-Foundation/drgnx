@@ -13,6 +13,7 @@ mod chunk_other;
 mod door;
 mod eval;
 mod exact;
+mod exact_texts;
 mod files;
 mod gitfx;
 mod graph;
