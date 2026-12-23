@@ -106,7 +106,14 @@ impl<W: std::io::Write + 'static> Serve<W> {
     /// go of its slot and removed its folder. Its room and its cores go with it, the hub hears `refuse`, and one look of
     /// the settle is owed: a folder that came free before the refusal is said after it, or the hub would hold the job for
     /// an event that is past.
-    pub(super) fn give_back(&mut self, r: &JobRef, reason: WaitReason, since: Option<u64>) -> Next {
+    /// ENDS: how many attempts had ended here when the start call went.
+    pub(super) fn give_back(
+        &mut self,
+        r: &JobRef,
+        reason: WaitReason,
+        since: Option<u64>,
+        _ends: u64,
+    ) -> Next {
         let why = words(&reason);
         annall::eline!(
             "sleipnir serve: {}.{}: given back to the hub: {why}",

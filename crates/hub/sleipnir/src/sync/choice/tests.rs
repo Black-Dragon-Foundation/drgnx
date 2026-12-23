@@ -161,6 +161,30 @@ fn with_no_room_a_keep_job_uses_its_own_folder_or_a_stack() {
     assert_eq!(decide(LeaseKind::Keep, false, &stack), used(1, 0));
 }
 
+// [D] (manager, 2026-12-23) A folder that takes a job and holds nothing for it (no stage claimed it, or it is the stage's own
+// and nothing says what is in it) is a place for a copy: with no room for one more folder the job starts from the source of
+// its share or stage in that place, or waits for one that is soon, and never starts empty beside it.
+#[test]
+fn with_no_room_a_folder_that_holds_nothing_for_the_job_is_a_place_for_a_copy() {
+    let held = own(Place::Held, &[(0, When::Files)]);
+    let build = of_share(Place::Now, &[(0, When::Files)]);
+    let merging = of_share(Place::Soon, &[(3, When::Soon)]);
+    for spare in [unclaimed(1, &[]), own(Place::Now, &[])] {
+        for (source, want) in [
+            (held.clone(), used(1, 0)),
+            (build.clone(), used(1, 0)),
+            (merging.clone(), Decision::Wait(1)),
+        ] {
+            let folders = [spare.clone(), source];
+            assert_eq!(
+                decide(LeaseKind::Keep, false, &folders),
+                want,
+                "{folders:?}"
+            );
+        }
+    }
+}
+
 // [D] With no room and each folder of its own held, a `Keep` job waits for a job's end; one whose own folder comes soon
 // waits for that folder. A source of the share that needs a new folder helps neither.
 #[test]
@@ -343,9 +367,23 @@ proptest! {
         }
     }
 
-    // [P] Whatever the folders, with no room: a scratch chooses as before; a `Keep` job uses only a stack or the files of its
-    // own folder, waits only for a folder of its own, and makes no new folder. It is busy only when no folder takes it, now
-    // or soon.
+    // [P] Whatever the folders, with room or with none, for both kinds: a job starts empty only when no folder of its share or
+    // stage has a source, now or soon. The rule itself, with no word of a place.
+    #[test]
+    fn no_job_starts_empty_beside_a_source(
+        folders in proptest::collection::vec(arb_folder(), 0..8),
+        room in any::<bool>(),
+    ) {
+        for kind in KINDS {
+            if matches!(decide(kind, room, &folders), Decision::Empty(_)) {
+                prop_assert_eq!(least(&folders, |_, _| true), None, "{:?}, room {}", kind, room);
+            }
+        }
+    }
+
+    // [P] Whatever the folders, with no room: a scratch chooses as before. A `Keep` job with a folder that holds nothing for it
+    // chooses as with room, in that place. With none it uses only a stack or the files of its own folder, waits only for a
+    // folder of its own, and never starts empty. It is busy only when no folder takes it, now or soon.
     #[test]
     fn with_no_room_a_keep_job_stays_in_the_folders_it_has(
         folders in proptest::collection::vec(arb_folder(), 0..8),
@@ -354,6 +392,14 @@ proptest! {
             decide(LeaseKind::Scratch, false, &folders),
             decide(LeaseKind::Scratch, true, &folders)
         );
+        let spare = |f: &Folder| f.place == Place::Now && (f.unclaimed || (f.mine && f.sources.is_empty()));
+        if folders.iter().any(spare) {
+            prop_assert_eq!(
+                decide(LeaseKind::Keep, false, &folders),
+                decide(LeaseKind::Keep, true, &folders)
+            );
+            return Ok(());
+        }
         let usable = |f: &Folder, s: &Source| match s.when {
             When::Stack => true,
             When::Files => f.mine && f.place == Place::Now,
@@ -366,16 +412,10 @@ proptest! {
                 prop_assert_eq!(Some(s.distance), least(&folders, usable));
             }
             Decision::Wait(i) => prop_assert!(folders[i].mine && folders[i].place == Place::Soon),
-            Decision::Empty(at) => {
-                let i = at.expect("a new folder with no room").0;
-                prop_assert!(folders[i].place == Place::Now);
-                prop_assert!(folders[i].mine || folders[i].unclaimed);
-                prop_assert_eq!(least(&folders, usable), None);
-            }
+            Decision::Empty(at) => prop_assert!(false, "empty in {:?} with no such folder", at),
             Decision::Busy => {
                 prop_assert_eq!(least(&folders, usable), None);
                 prop_assert!(!folders.iter().any(|f| f.mine && f.place != Place::Held));
-                prop_assert!(!folders.iter().any(|f| f.unclaimed && f.place == Place::Now));
             }
         }
     }

@@ -347,6 +347,43 @@ fn after_a_failed_merge_a_job_decides_again_without_the_folder() {
     .unwrap();
 }
 
+// [D] (manager, 2026-12-23) No overlay, and one folder for each stage. A job of `suite` ended badly, so nothing says what is in
+// its folder. The next one starts from the build of its share, in the place of that folder: warm, and with no folder more.
+#[test]
+fn a_stage_with_no_room_starts_from_its_shares_build_in_the_place_of_an_unknown_folder() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let mut p = pool(b, root.path(), 1);
+        p.way = Some(Method::Copy);
+        let k = key(Role::Author, None);
+        let build = staged(b, &mut p, &k, "w", "compile");
+        let from = build.id.clone();
+        done(b, &mut p, build, "w");
+        let l = staged(b, &mut p, &k, "w", "suite");
+        write(b, &l.path, "partial", "x");
+        let part = l.dir.parent().unwrap().to_path_buf();
+        p.release_unfinished(b, l, "w").unwrap();
+        let l = ask(b, &mut p, LeaseKind::Keep, "1").unwrap();
+        assert_ne!(l.id, from, "the build's own folder stays the build's");
+        assert_eq!((l.borrow, l.distance), (Borrow::Warm, Some(0)));
+        assert!(
+            !eitri::fs::present(b, l.path.join("partial")),
+            "nothing of the job that ended badly is in the copy"
+        );
+        assert_eq!(super::subdirs(b, &part).len(), 2, "no folder more");
+        drop(l);
+        let mut reg = Register::open(b, root.path()).unwrap();
+        crate::sync::guard::empty_aside(b, &mut reg);
+        let outputs = reg
+            .items()
+            .into_iter()
+            .filter(|i| i.kind == forseti::disk::ItemKind::Output)
+            .count();
+        assert_eq!(outputs, 2, "the folder that went left no item");
+    })
+    .unwrap();
+}
+
 // [D] The lend fact says how far the source was that the job got: 0 for the build of its own tree, the count of the files that
 // differ for another, and nothing for an empty start.
 #[test]

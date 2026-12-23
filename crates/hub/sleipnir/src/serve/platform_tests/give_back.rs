@@ -363,15 +363,79 @@ fn a_busy_refusal_with_no_other_attempt_here_says_that_nothing_holds_a_folder() 
                 .map(|(i, _)| i)
                 .collect()
         };
-        assert!(s.give_back(&other, busy(), None) == Next::Go);
+        let at = s.ends;
+        assert!(s.give_back(&other, busy(), None, at) == Next::Go);
         assert!(ends(&out.take()).is_empty(), "j1 lives: its end is said");
-        assert!(s.give_back(&jr(), busy(), None) == Next::Go);
+        assert!(s.give_back(&jr(), busy(), None, at) == Next::Go);
         let frames = out.take();
         let refused = frames
             .iter()
             .position(|f| matches!(f, Frame::Refuse { .. }))
             .expect("a refusal");
         assert_eq!(ends(&frames), [refused + 1], "after the refusal, once");
+    })
+    .unwrap();
+}
+
+/// [D] (manager, 2026-12-23) The job that held the folder ended between the choice and the refusal, and an unrelated long job
+/// lives: the end that the hub would wait for is past, so the runner says it after the refusal, and the job does not wait for
+/// the long one.
+#[test]
+fn a_busy_refusal_after_an_attempts_end_says_that_the_end_is_past() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _calls, up) = serve(b, d.path());
+        let root = d.path().join("root");
+        let (_, suite) = stages(forseti::OutputsMode::Keep);
+        hello(b, &mut s);
+        out.take();
+        offer_and_start(b, &mut s, &out, &suite);
+        let refused = JobRef {
+            job: "j2".into(),
+            ..jr()
+        };
+        let long = JobRef {
+            job: "j3".into(),
+            ..jr()
+        };
+        let admit = |s: &mut Serve<Out>, r: &JobRef| {
+            s.handle(
+                b,
+                Frame::Job {
+                    r: r.clone(),
+                    spec: Box::new(suite.clone()),
+                    priority: forseti::Priority::P3,
+                    expected: None,
+                    input_key: String::new(),
+                    head: None,
+                    est: Default::default(),
+                },
+            );
+        };
+        admit(&mut s, &refused);
+        // the refused job's start reads the pool here; then the holder ends
+        let chosen = s.ends;
+        let result = attempts::dir(&root, "j1", 1).join(RESULT);
+        eitri::replace_file(b, &result, br#"{"verdict":"Pass"}"#).unwrap();
+        saman::lock(&up).clear();
+        let holder = ("j1".to_string(), 1);
+        for _ in 0..50 {
+            s.last_pump = None;
+            assert!(s.pump(b, true) == Next::Go);
+        }
+        assert!(!s.live.contains_key(&holder), "the holder ended");
+        admit(&mut s, &long);
+        assert_eq!(s.live.len(), 2, "the refused job and the long one");
+        out.take();
+        let busy = WaitReason::OutputBusy {
+            output: "target".into(),
+        };
+        assert!(s.give_back(&refused, busy, None, chosen) == Next::Go);
+        let last = out.take().pop();
+        assert!(
+            matches!(&last, Some(Frame::OutputsFree { folders }) if folders.is_empty()),
+            "the end is past, and nothing says so: {last:?}"
+        );
     })
     .unwrap();
 }

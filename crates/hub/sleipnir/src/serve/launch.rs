@@ -423,18 +423,21 @@ impl<W: Write + 'static> Serve<W> {
             units,
             waits_since: self.folder_waits.starts(&r.job),
         };
+        // before the call reads the pool: an end that comes after this may have let go of a folder the choice saw held
+        let ends = self.ends;
         let r = r.clone();
         self.call(
             &calls::ATTEMPT,
             "start",
             Some(key.clone()),
             move |b| ctx.start(b, job),
-            move |s, _b, done| s.start_ended(&r, done),
+            move |s, _b, done| s.start_ended(&r, ends, done),
         )
     }
 
-    /// What attempt R's start call DONE made of it: parked for the units plan, given back to the hub, or launched.
-    fn start_ended(&mut self, r: &JobRef, done: villa::Result<Started>) -> Next {
+    /// What attempt R's start call DONE made of it: parked for the units plan, given back to the hub, or launched. ENDS:
+    /// how many attempts had ended when the call went ([`Serve::give_back`]).
+    fn start_ended(&mut self, r: &JobRef, ends: u64, done: villa::Result<Started>) -> Next {
         let key: AttemptKey = (r.job.clone(), r.attempt);
         match done {
             Ok(Started::Parked(mut prep, frame, output)) => {
@@ -454,7 +457,7 @@ impl<W: Write + 'static> Serve<W> {
                 );
                 self.send(&frame)
             }
-            Ok(Started::GivenBack(reason, since)) => self.give_back(r, reason, since),
+            Ok(Started::GivenBack(reason, since)) => self.give_back(r, reason, since, ends),
             Ok(Started::Launched(l)) => self.launched(r, l),
             Err(e) => self.refused_start(r, &e),
         }

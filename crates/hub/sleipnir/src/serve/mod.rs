@@ -664,6 +664,8 @@ pub struct Serve<W: Write + 'static> {
     item_waits: BTreeSet<String>,
     /// The output folders that have a waiter ([`Serve::wait_output`]): one each at most.
     output_waits: BTreeSet<String>,
+    /// How many attempts this `serve` told the hub `finished` ([`Serve::give_back`] reads whether one ended since a choice).
+    ends: u64,
     /// A removal of the finished folders was asked while one ran: its end starts the next ([`Serve::remove_gone`]).
     gone_again: bool,
     /// The lock of the runner folder for this hub, held for this `serve`'s life ([`take_root`]).
@@ -808,6 +810,7 @@ impl<W: Write + 'static> Serve<W> {
             presence: Default::default(),
             item_waits: BTreeSet::new(),
             output_waits: BTreeSet::new(),
+            ends: 0,
             gone_again: false,
         };
         if let Some(i) = &s.cfg.island {
