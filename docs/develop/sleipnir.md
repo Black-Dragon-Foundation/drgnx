@@ -2857,7 +2857,12 @@ verdict, and `drgnx-key exec` in the argv with names only.
 `tests/fleet_sync.rs` holds sync's fleet rows (`#[ignore = "fleet"]`), run from the fleet's harness over real SSH
 (`fleet.sh test 'sync::'`, with the `sleipnir` binary in `/fleet/share`). `sync::a_dropped_bundle_resumes_not_restarts`
 sends a 10 MiB bundle, cuts the link at 40 % once the runner has announced that offset, reconnects, and checks that the
-runner resumes there: at most 60 % plus 1 MiB is sent again, and the commit arrives in the mirror.
+runner resumes there: at most 60 % plus 1 MiB is sent again, and the commit arrives in the mirror. Its rows
+`pool_rows::waits::` [C] are the wait for a pool folder with a real `serve`, real jobs and real folders (the queue is in
+the row's process): three scratches that arrive while their build's folder merges or owes its walk wait in the hub and
+start from the build, by the event of the folder's lock alone; the same with a `serve` that dies between the refusals and
+`outputs-free`; and a scratch folder that is still held at its job's end goes with no restart. The first two print for each
+scratch the folder it started from, its wait, its refusals and the time from the lock's end to its start.
 
 ## Fetch artifacts and networked jobs
 
