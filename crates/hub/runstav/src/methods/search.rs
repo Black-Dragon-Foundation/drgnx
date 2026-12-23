@@ -152,8 +152,9 @@ pub struct QueryView {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct QueryViewLag {
-    /// Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed`, `budget` or
-    /// `no-grammar` (the packs whose grammar is not built are the `files`).
+    /// Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed`, `budget`,
+    /// `unreadable` (the `files` are there and cannot be read) or `no-grammar` (the packs whose grammar is not built are
+    /// the `files`).
     pub why: String,
     /// The first paths it concerns (none where they are not known).
     pub files: Vec<String>,
@@ -207,6 +208,7 @@ impl QueryViewLag {
             "owed" => "saved files not parsed yet",
             "no-grammar" => "these packs' grammars are not built, their files read as text",
             "budget" => "files changed since the last pass and not read in time",
+            "unreadable" => "these files cannot be read now, what the index has of them can be old",
             other => other,
         };
         if self.files.is_empty() && self.more == 0 {
@@ -2713,5 +2715,27 @@ mod tests {
         assert!(view_of(None, vec![packs]).line().ends_with(
             "; lags: these packs' grammars are not built, their files read as text: go, rust"
         ));
+        let closed = QueryViewLag {
+            why: "unreadable".into(),
+            files: vec!["a.rs".into()],
+            more: 0,
+        };
+        assert!(view_of(None, vec![closed]).line().ends_with(
+            "; lags: these files cannot be read now, what the index has of them can be old: a.rs"
+        ));
+    }
+
+    /// A reason that this build does not know (a newer hub's) is still a lag with its files, and never an exact answer.
+    #[test]
+    fn a_reason_that_is_not_known_is_still_a_lag() {
+        let lag: QueryViewLag = serde_json::from_value(
+            serde_json::json!({"why": "a-later-reason", "files": ["a.rs"], "more": 2}),
+        )
+        .expect("the reason is a word of the wire, not a closed list");
+        let line = view_of(None, vec![lag]).line();
+        assert!(
+            line.ends_with("; lags: a-later-reason: a.rs (+2 more)"),
+            "{line}"
+        );
     }
 }

@@ -25,6 +25,10 @@ query. The answer's view line then says what it was made from and whether it is 
   the worktree is being indexed for the first time (the base answers), its check did not end within 2 seconds (its
   stored rows answer), git is writing the index (`index.lock`), the base's pass has not ended, or saved files are not
   parsed yet (the text and regex modes still find them).
+- `lags: these files cannot be read now, what the index has of them can be old: ...`: the files are there, but their
+  permissions or the disk refuse the read. Hrafn keeps what it read last of them. The text and regex modes read the files
+  themselves, so they do not find anything there. Make the files readable: the next search has them again
+  (with more than 64 such files, a file can wait until you save it or the folder is listed again).
 
 A file that changed after the snapshot is searched in the bytes it has now. Past 64 changed files in one query the
 rest are named in `changed since the index read them, past the read budget, not searched`, and the answer is not

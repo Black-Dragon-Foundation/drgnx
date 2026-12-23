@@ -562,7 +562,8 @@ fn a_second_listing_hashes_only_what_changed() {
         let mut list_again = || {
             git.0.borrow_mut().clear();
             let l = hrafn::files::list_with(b, d.path(), &git, &Config::default(), &all, &mut snap)
-                .unwrap();
+                .unwrap()
+                .files;
             assert_eq!(
                 l,
                 run(b, d.path(), &Config::default()).unwrap(),

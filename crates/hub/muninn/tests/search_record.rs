@@ -515,6 +515,105 @@ fn a_listing_that_waited_for_its_turn_does_not_undo_a_save() {
     .unwrap()
 }
 
+// ---- the files that cannot be read ----
+
+/// A file that is there and cannot be read keeps its row, and it is a lag of its own checkout's answers with its path, with a
+/// watcher and with none. No event tells that it can be read again: the next answer finds it.
+#[test]
+fn a_file_that_cannot_be_read_is_a_lag_until_it_can() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let mode = |path: &Path, bits| {
+                eitri::fs::set_permissions(b, path, std::fs::Permissions::from_mode(bits)).unwrap()
+            };
+            for watched in [true, false] {
+                let fx = Fx::new(b, watched).await;
+                fx.settled().await;
+                for (root, other, key) in [
+                    (&fx.root, &fx.tree, MAIN.to_string()),
+                    (&fx.tree, &fx.root, fx.settled().await),
+                ] {
+                    let file = root.join("core/f1.el");
+                    write(b, root, "core/f1.el", "its-own");
+                    fx.w.happened(saved(&key, "core/f1.el"));
+                    fx.is_right(b, root, "before").await;
+                    let rows = fx.says(&fx.ask(root).await).await;
+                    mode(&file, 0o000);
+                    if eitri::fs::read(b, &file).is_ok() {
+                        tracing::warn!("this process reads every file: the row is skipped");
+                        return;
+                    }
+                    fx.w.happened(saved(&key, "core/f1.el"));
+                    // once by the event, and once more by a listing: neither takes the row away
+                    for _ in 0..2 {
+                        let v = fx.ask(root).await;
+                        let lag = hrafn::Lagging {
+                            why: hrafn::LagWhy::Unreadable,
+                            files: vec!["core/f1.el".into()],
+                            more: 0,
+                        };
+                        assert_eq!(v.fresh.lags, [lag], "watched: {watched}, {key}");
+                        assert_eq!(fx.says(&v).await, rows, "watched: {watched}, {key}");
+                        let v = fx.ask(other).await;
+                        assert!(v.fresh.exact(), "the other checkout: {:?}", v.fresh);
+                        if key == MAIN {
+                            fx.p().refresh_now().await.unwrap();
+                        }
+                    }
+                    mode(&file, 0o644);
+                    fx.is_right(b, root, "it can be read again").await;
+                }
+            }
+        })
+    })
+    .unwrap()
+}
+
+/// Many files that cannot be read do not make each query slow: it looks at the first ones, names them and counts all. One
+/// past the bound that can be read again stays a lag, and one within it brings the listing that finds both.
+#[test]
+fn a_query_looks_at_a_bounded_number_of_the_files_that_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = Fx::new(b, true).await;
+            let all = hrafn::unread::LOOKED + 2;
+            let names: Vec<String> = (0..all).map(|i| format!("core/g{i:03}.el")).collect();
+            for n in &names {
+                write(b, &fx.root, n, "closed-later");
+            }
+            fx.p().refresh_now().await.unwrap();
+            fx.is_right(b, &fx.root, "before").await;
+            let mode = |n: &str, bits| {
+                let to = std::fs::Permissions::from_mode(bits);
+                eitri::fs::set_permissions(b, fx.root.join(n), to).unwrap()
+            };
+            for n in &names {
+                mode(n, 0o000);
+            }
+            if eitri::fs::read(b, fx.root.join(&names[0])).is_ok() {
+                tracing::warn!("this process reads every file: the row is skipped");
+                return;
+            }
+            fx.p().refresh_now().await.unwrap();
+            let lag = async || {
+                let v = fx.ask(&fx.root).await;
+                match v.fresh.lags.as_slice() {
+                    [l] if l.why == hrafn::LagWhy::Unreadable => l.files.len() + l.more as usize,
+                    other => panic!("one lag, of the files that cannot be read: {other:?}"),
+                }
+            };
+            assert_eq!(lag().await, all);
+            mode(&names[all - 1], 0o644);
+            assert_eq!(lag().await, all, "past the bound: not looked at");
+            mode(&names[0], 0o644);
+            assert_eq!(lag().await, all - 2, "the listing found both");
+        })
+    })
+    .unwrap()
+}
+
 // ---- the driver's own listings ----
 
 /// Queries on a project with no watcher list for themselves, and leave nothing for the driver: it would list everything once

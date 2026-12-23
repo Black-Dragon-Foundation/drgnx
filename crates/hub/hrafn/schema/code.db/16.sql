@@ -127,6 +127,15 @@ CREATE TABLE gone(
   path text primary key,
   seq integer not null
 ) without rowid;
+CREATE TABLE unreadable(
+  tree integer not null,
+  path text not null,
+  since integer not null,
+  why text not null,
+  status text,
+  seq integer not null default 0,
+  primary key(tree, path)
+) without rowid;
 CREATE TABLE dirty(
   path text primary key,
   cause text not null,

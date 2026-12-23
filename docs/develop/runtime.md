@@ -1380,13 +1380,19 @@ small reads and one `stat`).
   loss. A real loss (`ENOSPC`, another error) sends `WatchEvent::Lost{tree, why}`: the watcher drops the tree from its
   router, and the record has the loss before the event is in the queue, so a full queue (one `Overflow`) cannot drop it.
   The tree is `unwatched` with the reason `lost`, and it asks for its watch again at its next use, the main checkout too.
+- A file that is there and cannot be read (`hrafn::unread`: its permissions, the disk) is not a deleted one. Its rows keep the
+  text of the last read, and each answer of its checkout has the lag `unreadable` with its path. No event tells that it can
+  be read again, so a query looks at these files, and at no others, before it answers; when one of them changed, the
+  checkout is listed (or the tree checked) as after any change. The look has a bound: the status (`ctime`, mode, owner) of
+  a file that was refused, with no open, and the first 64 files by path (`hrafn::unread::LOOKED`). A file past them stays
+  in the lag's count until a save of it or the next listing.
 - A change of the rules that say which files count (`.gitignore`, `.drgnx/search.toml`, `info/exclude`, git's own
   config) can let in a folder that has no watch. The tree joins the watcher again, which adds the missing watches and keeps
   the others, and its record has a doubt until a listing after that.
 - `Freshness` (`hrafn::freshness`) is the value every answer carries: `at` (the tree's commit), `base` (the base's
-  commit), and `lags`: typed (`LagWhy`: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed`, `budget`) with the first
-  8 paths and how many more. `QueryView::line()` (runstav) is the one text of it; every tool prints that line, and no
-  text says "current" without having looked. No lag: exact.
+  commit), and `lags`: typed (`LagWhy`: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`,
+  `owed`, `budget`, `unreadable`, `no-grammar`) with the first 8 paths and how many more. `QueryView::line()` (runstav) is
+  the one text of it; every tool prints that line, and no text says "current" without having looked. No lag: exact.
 - The exact modes read a file that changed after the snapshot in its newer bytes, up to `newer_max` (64) files; its hits
   carry the blob of those bytes. The rest are `moved` and the answer is incomplete.
 

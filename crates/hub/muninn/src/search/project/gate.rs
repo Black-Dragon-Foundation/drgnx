@@ -21,6 +21,9 @@
 //!   [`Project::set_gate_wait`] (2 s by default): a seed that has not ended leaves the base answering, a check that has not
 //!   ended leaves the stored rows, and the lag is named.
 //!
+//! A file that is there and cannot be read (`hrafn::unread`) is a lag of its checkout's answers, with its path. No event tells
+//! that it can be read again, so each query looks at these files first, and brings the rows up when one of them changed.
+//!
 //! The event source is an accelerator, never the only way: no step needs an event that may have been dropped.
 
 use super::flight::Served;
@@ -81,6 +84,7 @@ impl Project {
             }
             if runnable.is_some()
                 || !inner.tracks.current(hrafn::MAIN_TREE, need)
+                || inner.unread_moved(hrafn::View::Base, &inner.base).await?
                 || hrafn::index::langs_stale(&inner.store).await?
             {
                 match self.diff_pass().await {
@@ -140,6 +144,7 @@ impl Project {
         if !owed.is_empty() {
             lags.push(Lagging::with_files(LagWhy::Owed, owed));
         }
+        lags.extend(inner.unread_lag(hrafn::View::Base).await?);
         let built = inner.store.meta_get(hrafn::index::META_BUILT_FROM).await?;
         Ok((
             ran,
@@ -197,6 +202,28 @@ impl Project {
 }
 
 impl Inner {
+    /// The lag of the files of VIEW's checkout that cannot be read; none when each can.
+    async fn unread_lag(&self, view: hrafn::View) -> Result<Option<Lagging>, ProjectError> {
+        let (first, all) = self.store.unread_first(view).await?;
+        let files: Vec<String> = first.into_iter().map(|(path, _)| path).collect();
+        Ok((all > 0).then(|| Lagging::of_first(LagWhy::Unreadable, files, all)))
+    }
+
+    /// Whether a file of VIEW's checkout at ROOT that could not be read changed since, or is gone. No event tells that a
+    /// permission came back, so a query looks at these files, and only at these: at most [`hrafn::unread::LOOKED`].
+    async fn unread_moved(&self, view: hrafn::View, root: &Path) -> Result<bool, ProjectError> {
+        let (rows, _) = self.store.unread_first(view).await?;
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        let root = root.to_path_buf();
+        Ok(
+            clock::blocking(move |b| !hrafn::unread::all_still(b, &root, &rows))
+                .await
+                .map_err(io::Error::other)?,
+        )
+    }
+
     /// Whether the watcher proves it has sent every event of the tree KEY up to now (Watchman's cookie: a file made in the
     /// tree's gitdir, whose own event comes back after every earlier one). False: no watcher, no proof to give, or the
     /// cookie did not come back within [`COOKIE_WAIT`]; the caller checks the tree itself.
@@ -284,7 +311,9 @@ impl Inner {
                     // the event of it can still be on its way: only a check from now on is of this commit
                     need = self.tracks.need(key, false);
                 }
-                if !self.tracks.current(key, need) {
+                if !self.tracks.current(key, need)
+                    || self.unread_moved(hrafn::View::Tree(t), root).await?
+                {
                     self.start(t, key, Job::Check);
                 }
             }
@@ -304,8 +333,13 @@ impl Inner {
                 | hrafn::SeedWhy::Rebuilt
                 | hrafn::SeedWhy::Reset => LagWhy::Seeding,
             }));
-        } else if !self.tracks.current(key, need) {
-            lags.push(Lagging::of(LagWhy::Checking));
+        } else {
+            if !self.tracks.current(key, need) {
+                lags.push(Lagging::of(LagWhy::Checking));
+            }
+            // the tree answers with its own files: the main checkout's that cannot be read are not in question
+            lags.retain(|l| l.why != LagWhy::Unreadable);
+            lags.extend(self.unread_lag(hrafn::View::Tree(t)).await?);
         }
         Ok((
             self.tracks.state(key, stage),

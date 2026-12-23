@@ -22,10 +22,10 @@
 //!   `next_try` (never, for a text over the model's tokens or one the rules deny).
 
 use crate::cache::VectorCache;
-use crate::files::Listed;
 use crate::index::{META_CHUNKER, Refresh};
 use crate::snapshot::{Change, Outcome};
 use crate::store::{CodeStore, KeyKind, StoreError};
+use crate::unread::Found;
 use rusqlite::Connection;
 use std::collections::HashMap;
 use std::io;
@@ -478,13 +478,13 @@ pub async fn fresh_of(
 /// dirty rows stay.
 pub async fn apply(
     store: &CodeStore,
-    listed: io::Result<Vec<Listed>>,
+    listed: io::Result<impl Into<Found>>,
     read: &crate::index::ReadFile,
     caches: &[&VectorCache],
     pass: &Pass,
 ) -> Result<Refresh, StoreError> {
     let out = match listed {
-        Ok(listed) => crate::index::pass(store, &listed, read, caches, pass)
+        Ok(listed) => crate::index::pass(store, &listed.into(), read, caches, pass)
             .await
             .map(|(r, _)| r)
             .map_err(|e| (FailKind::Store, e)),

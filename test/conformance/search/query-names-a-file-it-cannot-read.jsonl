@@ -1,0 +1,14 @@
+{"scenario": "search/query-names-a-file-it-cannot-read", "requires": ["v1"], "doc": "A file whose permissions refuse the read is not a deleted one: the answer's view has the lag `unreadable` with its path, and no other file lags. When the file can be read again, the next answer has no lag."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p/src && cd $ROOT/p && git init -q -b main && printf 'hub_call one\\n' > src/a.txt && printf 'hub_call two\\n' > src/b.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m one"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "search/query", "params": {"root": "$ROOT/p", "text": "hub_call", "mode": "text"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"exact": [{"path": "src/a.txt"}, {"path": "src/b.txt"}], "view": {"state": "base"}}}, "within_ms": 30000}
+{"do": "chmod", "path": "$ROOT/p/src/b.txt", "mode": "000"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "printf 'hub_call one, again\\n' > $ROOT/p/src/a.txt && git -C $ROOT/p add src/a.txt && git -C $ROOT/p -c user.name=t -c user.email=t@t commit -q -m two src/a.txt"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "search/query", "params": {"root": "$ROOT/p", "text": "hub_call", "mode": "text"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"view": {"state": "base", "lags": {"$contains": [{"why": "unreadable", "files": ["src/b.txt"], "more": 0}]}}}}, "within_ms": 30000}
+{"do": "chmod", "path": "$ROOT/p/src/b.txt", "mode": "644"}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "search/query", "params": {"root": "$ROOT/p", "text": "hub_call", "mode": "text"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"exact": [{"path": "src/a.txt"}, {"path": "src/b.txt"}], "view": {"state": "base", "lags": "$absent"}}}, "within_ms": 30000}

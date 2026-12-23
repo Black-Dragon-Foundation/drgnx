@@ -345,6 +345,42 @@ fn a_store_of_another_schema_is_rebuilt() {
     })
 }
 
+/// Pattern D. The way back from a newer build: its store has a higher number, so this build makes the store anew, empty, and
+/// the next pass fills it.
+#[test]
+fn a_store_of_a_newer_schema_is_made_anew_and_the_next_pass_fills_it() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("newer.db");
+        let cache = crate::open_writer_on(&dir.path().join("vectors"), FP, "{}")
+            .await
+            .unwrap();
+        let tree = Tree::new(&[("a.el", A)]);
+        let mut s = crate::open_store_on(&file).await.unwrap();
+        run_in(&s, &cache, &tree, &[el("a.el", "a1")]).await;
+        let newer = (hrafn::schema::SCHEMA_VERSION + 1).to_string();
+        s.meta_set("schema", &newer).await.unwrap();
+        crate::restart_store(&mut s).await;
+        assert!(
+            s.snapshot(hrafn::View::Base)
+                .await
+                .unwrap()
+                .get("a.el")
+                .is_none()
+        );
+        let number = s.meta_get("schema").await.unwrap();
+        assert_eq!(number, Some(hrafn::schema::SCHEMA_VERSION.to_string()));
+        run_in(&s, &cache, &tree, &[el("a.el", "a1")]).await;
+        assert!(
+            s.snapshot(hrafn::View::Base)
+                .await
+                .unwrap()
+                .get("a.el")
+                .is_some()
+        );
+    })
+}
+
 /// Pattern D (Task 13). `hold` reports the store's live key set to the cache as a diff: what a refresh added is held,
 /// what it dropped is not, and a key another store holds stays held.
 #[test]
@@ -995,7 +1031,12 @@ mod fresh {
                     .unwrap();
                 git(b, d.path(), &["commit", "-q", "-am", "notes only"]);
                 let now = listed(d.path(), &config).await;
-                assert!(diff(&s, &now, 1000).await.unwrap().is_empty());
+                assert!(
+                    diff(&s, &now.clone().into(), 1000)
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
                 assert_eq!(index(b, &s, d.path(), &now).await.files_changed, 0);
             })
         })
@@ -1011,7 +1052,7 @@ mod fresh {
                 let s = store().await;
                 index(b, &s, d.path(), &listed(d.path(), &Config::default()).await).await;
                 assert!(
-                    diff(&s, &listed(d.path(), &Config::default()).await, 1000)
+                    diff(&s, &listed(d.path(), &Config::default()).await.into(), 1000)
                         .await
                         .unwrap()
                         .is_empty()
@@ -1024,11 +1065,11 @@ mod fresh {
                     .await
                     .unwrap();
                 let now = listed(d.path(), &Config::default()).await;
-                let changes = diff(&s, &now, 1000).await.unwrap();
+                let changes = diff(&s, &now.clone().into(), 1000).await.unwrap();
                 assert_eq!(changes.changed, ["b.el"]);
                 assert_eq!(changes.gone, ["a.el"]);
                 // the diff is bounded: past its limit it says so, and the caller refreshes everything
-                let capped = diff(&s, &now, 1).await.unwrap();
+                let capped = diff(&s, &now.clone().into(), 1).await.unwrap();
                 assert!(capped.capped);
                 assert_eq!(index(b, &s, d.path(), &now).await.files_changed, 2);
             })

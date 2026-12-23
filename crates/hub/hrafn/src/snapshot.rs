@@ -22,6 +22,7 @@
 
 mod ngram;
 mod tier1;
+mod unread;
 
 use crate::door::DoorKind;
 use crate::index::{META_BUILT_FROM, META_CHUNKER, META_LANGS, META_PARSE};
@@ -32,6 +33,7 @@ use crate::schema::encode_symbol;
 use crate::state::{Cause, IndexState, Pass, SkipReason};
 use crate::store::{ChunkIn, CodeStore, FileRow, KeyKind, RefIn, StoreError, SymbolIn, path_key};
 use crate::tree::{SeedWhy, TreeId, TreeStage, View};
+use crate::unread::Unread;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -151,6 +153,16 @@ pub enum Change {
     },
     /// PATH is gone from VIEW (a save found it deleted), unless the row holds a save at or after SEQ.
     Gone { view: View, path: String, seq: u64 },
+    /// What a read of VIEW's files up to MARK (the watcher's sequence when it began) says of those that cannot be read
+    /// (`unread.rs`): FOUND cannot, seen at AT, and no other path of SCOPE (none: of the view) is in that state any more.
+    /// What a save after MARK says of a path stands.
+    Unreads {
+        view: View,
+        scope: Option<Vec<String>>,
+        found: Vec<(String, Unread)>,
+        at: i64,
+        mark: u64,
+    },
     /// Tier 1's: a pass over everything is due for CAUSE since AT.
     Due { cause: Cause, at: i64 },
     /// Tier 1's: KEY of KIND is skipped for the fingerprint FP (hex) for REASON at NOW (milliseconds).
@@ -800,6 +812,7 @@ fn change(
                 s.map(|s| s.ctime_ns),
                 at
             ])?;
+            unread::read_again(c, tree, &row.path, *seq as i64)?;
             tier1::mark(c, &mut ctx.stamps, &row.path, Cause::Edit, *save_at)?;
             if tree == 0 {
                 ctx.fx.put(row.path.clone(), entry_of(c, row, owed, s)?);
@@ -819,7 +832,18 @@ fn change(
                     .execute(params![path, *seq as i64])?;
             }
             remove_file_row(c, tree, path)?;
+            unread::read_again(c, tree, path, *seq as i64)?;
             ctx.fx.moved = true;
+            Ok(Outcome::Done)
+        }
+        Change::Unreads {
+            view,
+            scope,
+            found,
+            at,
+            mark,
+        } => {
+            unread::write(c, *view, scope.as_deref(), found, *at, *mark)?;
             Ok(Outcome::Done)
         }
         Change::Merge { chunk } => Ok(Outcome::Merge(ngram::merge_step(c, *chunk)?)),
@@ -887,11 +911,13 @@ fn change(
             for p in &paths {
                 remove_file_row(c, tree.0, p)?;
             }
+            c.execute("delete from unreadable where tree = ?1", [tree.0])?;
             c.execute("delete from tree where id = ?1", [tree.0])?;
             Ok(Outcome::Done)
         }
         Change::ClearTrees => {
             c.execute("delete from file where tree > 0", [])?;
+            c.execute("delete from unreadable where tree > 0", [])?;
             sweep_all(c)?;
             seed_all(c, SeedWhy::Rebuilt)?;
             Ok(Outcome::Done)
@@ -903,6 +929,7 @@ fn change(
             c.execute("delete from path_key", [])?;
             ngram::clear(c)?;
             c.execute("delete from gone", [])?;
+            c.execute("delete from unreadable", [])?;
             ctx.fx.reset();
             seed_all(c, SeedWhy::Reset)?;
             c.execute(

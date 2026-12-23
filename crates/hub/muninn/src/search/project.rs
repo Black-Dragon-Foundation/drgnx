@@ -65,7 +65,7 @@ use super::{DocEmbedder, power};
 use crate::clock;
 use hrafn::state::{Cause, Due, Pass, Settle};
 use hrafn::{
-    CodeStore, Config, Git, GitCli, Lag, Listed, Refresh, StoreError, VectorCache, WatchEvent,
+    CodeStore, Config, Found, Git, GitCli, Lag, Refresh, StoreError, VectorCache, WatchEvent,
 };
 use hrafn_embed::fingerprint::Identity;
 use norn::deny::{DenyList, RootVerdict, SharedDeny, Verdict};
@@ -1455,7 +1455,8 @@ impl Project {
         let inner = self.inner.clone();
         let listed = crate::clock::blocking(move |b| inner.list(b))
             .await
-            .map_err(io::Error::other)??;
+            .map_err(io::Error::other)??
+            .files;
         let per_file: std::collections::HashMap<String, u32> = self
             .inner
             .store
@@ -1569,7 +1570,7 @@ async fn same_path(a: &Path, b: &Path) -> bool {
 struct Seen {
     ticket: track::Ticket,
     head: Option<String>,
-    files: io::Result<Vec<Listed>>,
+    files: io::Result<Found>,
 }
 
 impl Inner {
@@ -1590,7 +1591,7 @@ impl Inner {
     }
 
     /// The file list (blocking: git and a read of every file).
-    fn list(&self, b: &saman::Blocking) -> io::Result<Vec<Listed>> {
+    fn list(&self, b: &saman::Blocking) -> io::Result<Found> {
         self.listing.list(
             b,
             &self.base,

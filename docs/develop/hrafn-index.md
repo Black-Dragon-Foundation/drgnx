@@ -194,6 +194,14 @@ config makes a pass over everything due, and the tree joins its watcher again (r
 watcher sends `FolderGone`, and the step that writes the events makes of it a change of each file that the rows have below
 that folder, in the main checkout and in a worktree; each is read as it is now, so its row goes.
 
+**A file that cannot be read.** Only an error that says that no regular file is there (nothing, a link, a FIFO, a folder) is a
+deletion. Each other error (a permission, the disk) is a row of the table `unreadable` with its reason (`hrafn::Unread`),
+and the file keeps the rows of its last read. A pass and a worktree's diff write this set for all that they listed, a save
+for its one path; a later save outranks an older listing by the watcher's sequence, as for the file's row. The path is
+neither dirty nor due. It goes out when it is read or gone. There are two limits. A rebuild (a new chunker or grammar) drops
+the rows of such a file, because only its bytes can make new ones; the answers still name it. And a file that git does not
+track, below a folder that cannot be opened, counts as gone: git does not name it.
+
 **Taken means written.** The step that takes the watcher's events out of the project's queue and writes them to the
 store (`Inner::take_events`) is one job of its own ordered owner: one step at a time, each to its end, also when its
 caller stops waiting (a query's gate at its limit). A query that comes meanwhile waits for the step within the gate's

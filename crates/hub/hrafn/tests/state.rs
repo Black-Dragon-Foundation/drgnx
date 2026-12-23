@@ -169,7 +169,7 @@ fn f1a_a_failed_pass_leaves_its_files_dirty() {
             .unwrap();
         let failed = state::apply(
             &fx.s,
-            Err(io::Error::other("git is not there")),
+            Err::<hrafn::Found, _>(io::Error::other("git is not there")),
             &tree.reader(),
             &[&fx.c],
             &pass(Cause::Edit, T0 + 200),

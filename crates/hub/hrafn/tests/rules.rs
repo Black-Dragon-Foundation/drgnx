@@ -498,7 +498,9 @@ fn the_repo_file_is_a_layer_read_at_every_listing() {
     .unwrap();
     let mut snap = Snapshot::default();
     let cfg = Config::default();
-    let l = files::list_with(b, d.path(), &GitCli, &cfg, &allow_all, &mut snap).unwrap();
+    let l = files::list_with(b, d.path(), &GitCli, &cfg, &allow_all, &mut snap)
+        .unwrap()
+        .files;
     let rows: Vec<(&str, bool)> = l
         .iter()
         .filter(|x| x.parsed)
@@ -516,7 +518,9 @@ fn the_repo_file_is_a_layer_read_at_every_listing() {
     );
     // an edit of the file takes effect at the next listing, with the same snapshot
     eitri::replace_file(b, &toml, b"ignore = [\"a.rs\"]\n").unwrap();
-    let l = files::list_with(b, d.path(), &GitCli, &cfg, &allow_all, &mut snap).unwrap();
+    let l = files::list_with(b, d.path(), &GitCli, &cfg, &allow_all, &mut snap)
+        .unwrap()
+        .files;
     assert_eq!(names(&l), [".drgnx/search.toml", "data/t.json", "notes/n.md"]);
 }).unwrap();
 }
