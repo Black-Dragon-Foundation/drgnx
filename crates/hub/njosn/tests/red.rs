@@ -181,10 +181,14 @@ fn watch() -> Watch {
 fn a_hang_report_names_the_threads_and_the_children() {
     saman::entry(|b| {
         let (go, gone) = mpsc::channel::<()>();
+        // a new thread takes its name itself, after it started: the report is read when the thread runs this closure
+        let (ready, named) = mpsc::channel::<()>();
         let held = saman::spawn_thread("njosn-test-held", move |b| {
+            ready.send(()).unwrap();
             assert!(saman::recv(b, &gone).is_err());
         })
         .unwrap();
+        saman::recv(b, &named).unwrap();
         let child = raw_fork();
         assert!(child >= 0);
         if child == 0 {
