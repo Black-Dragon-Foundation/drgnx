@@ -1281,6 +1281,17 @@ fn an_adopted_file_that_the_user_emptied_stays_a_mirror() {
         file_seen(f.mirrors.lane(), &f.db, &p, Author::User)
             .await
             .unwrap();
+        // the head of an empty ledger is a record still: it goes too, as a revert takes it
+        let at = p.clone();
+        f.db.write(user_meta("graph/revert"), move |tx| {
+            for piece in pieces_in(tx.sql(), &at)? {
+                entity::retire(tx, piece.n)?;
+            }
+            assert!(pieces_in(tx.sql(), &at)?.is_empty());
+            Ok(())
+        })
+        .await
+        .unwrap();
         records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
         restart(f.mirrors.lane(), &f.db).await.unwrap();
         assert!(is_clean(&now(&f, &p).await), "{:?}", now(&f, &p).await);
