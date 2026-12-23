@@ -1935,6 +1935,16 @@ mod tests {
         .unwrap();
     }
 
+    // [D] pure: the look for a job's tools names the image that runs: the artifact, the digest of the key (the runner starts
+    // no other), and the setting for a job whose key names none
+    #[test]
+    fn the_toolcheck_names_the_image_that_runs() {
+        let mut spec = crate::serve::tests_spec();
+        assert!(image_name(&spec).contains("runners.image"));
+        spec.derived.toolchain = Some("sha256:0a1b".into());
+        assert_eq!(image_name(&spec), "sha256:0a1b");
+    }
+
     /// [D] tmpfs root. A runner-placed stage whose image lacks a tool its project file names ends before its command,
     /// saying which, even when its command is the one a units plan put in place of the pack's (w5f step 9, and v8's
     /// item 3: the plan's template had no toolcheck, so the runner ran `gotestsum` and failed with no reason).

@@ -76,6 +76,15 @@ fn net_wait(allow: &super::super::allow::Allow, spec: &JobSpec) -> Vec<forseti::
     needs
 }
 
+impl Placement {
+    /// The image that the `start` of a job of SPEC names: the one of the job's key ([`JobSpec::image_digest`]) by its
+    /// reference, and [`Placement::image`] when the key names none. A digest with no reference gives none: the runner
+    /// refuses the start, and no other image stands in.
+    pub fn image_of(&self, _spec: &JobSpec) -> Option<&str> {
+        self.image.as_deref()
+    }
+}
+
 /// Why JOB may not be placed for its project's allow-lists, with the command that allows it: the digest it pulls is on
 /// no `image` list of its project (an index entry allows the platforms it lists). A job that pulls nothing is allowed.
 pub(super) fn not_allowed(allow: &super::super::allow::Allow, job: &Job) -> Option<WaitReason> {

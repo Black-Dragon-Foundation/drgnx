@@ -403,6 +403,7 @@ async fn ask_tree(
                     now,
                     overlay: &frozen.pack_overlay,
                     env_stamp: &env,
+                    image: None,
                     project: project.as_str(),
                     arch: &|declared, host| {
                         leidangr::runners::queue::Queue::target_arch_with(declared, host, &fleet)
@@ -679,6 +680,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
                 now: crate::clock::wall_secs() as u64,
                 overlay: &frozen.pack_overlay,
                 env_stamp: &env,
+                image: None,
                 project: project.as_str(),
                 arch: &|declared, host| {
                     leidangr::runners::queue::Queue::target_arch_with(declared, host, &fleet)

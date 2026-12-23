@@ -1304,6 +1304,19 @@ pub(in crate::serve) fn job_caps(guard_mib: u64, image: String, pins: Pins) -> C
     }
 }
 
+/// Refuses the start of a job of SPEC in IMAGE when PODMAN has no such image on this machine (RUNNER): a job pulls none
+/// (`--pull=never`), and podman's own words would read as the job's failure. Only for an image that the job's key names: an
+/// image artifact is there by its commit.
+fn image_here(
+    _b: &saman::Blocking,
+    _podman: &Path,
+    _spec: &forseti::JobSpec,
+    _image: &str,
+    _runner: &str,
+) -> villa::Result<()> {
+    Ok(())
+}
+
 /// Whether the attempt in DIR runs in a container of its own: its `job.json` names the container the job's helper
 /// watches. A host job (an image build: `podman build` run by job-exec itself) has none, and `podman kill NAME` for it
 /// finds no container; unreadable, it is taken to have one (the kill is tried).
@@ -1321,6 +1334,44 @@ fn has_container(b: &saman::Blocking, dir: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // [D] (a stand-in for podman; a job runs `--pull=never`) an image that the runner does not have refuses the start with the
+    // image, the runner and what to do; a podman that gives no answer refuses it too, and an image that is there starts
+    #[test]
+    fn a_stage_whose_image_is_not_here_is_refused_with_what_to_do() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let key = format!("sha256:{}", "a".repeat(64));
+            let image = format!("registry.example/own@{key}");
+            let mut spec = crate::serve::tests_spec();
+            spec.derived.toolchain = Some(key);
+            let answers = |code: i32| {
+                let p = t.path().join(format!("podman{code}"));
+                let text = format!(
+                    "#!/bin/sh\n[ \"$1 $2 $3\" = \"image exists {image}\" ] && exit {code}\nexit 9\n"
+                );
+                hlaup::write(b, &p, text).unwrap();
+                p
+            };
+            assert!(image_here(b, &answers(0), &spec, &image, "r1").is_ok());
+            let e = image_here(b, &answers(1), &spec, &image, "r1")
+                .expect_err("the image is not there")
+                .to_string();
+            for word in [
+                image.as_str(),
+                "r1",
+                &format!("podman pull {image}"),
+                "image artifact",
+            ] {
+                assert!(e.contains(word), "{word}: {e}");
+            }
+            assert!(image_here(b, &answers(125), &spec, &image, "r1").is_err());
+            // a job whose key names no image is not asked for
+            spec.derived.toolchain = None;
+            assert!(image_here(b, &answers(1), &spec, &image, "r1").is_ok());
+        })
+        .unwrap();
+    }
 
     // [D] pure (a file; the switch proof run of 2026-12-12: an image build evicted by the ladder was killed with `podman
     // kill`, which found no container and held a control thread of `serve` for as long as podman's storage lock): a host

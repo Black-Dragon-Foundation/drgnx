@@ -54,6 +54,8 @@ pub struct Planned {
     pub argv: Vec<String>,
     /// The toolchain's image by digest (`name@sha256:…`), when it is a reference; an image artifact is a use instead.
     pub image: Option<String>,
+    /// The reference of each digest toolchain of the stage and of its artifacts' builds, by its digest.
+    pub images: BTreeMap<String, String>,
     pub host: bool,
     pub job: PackJob,
     /// What the user should know about this stage's plan (the build scope), shown beside the stage when the check starts.
@@ -87,6 +89,8 @@ pub struct TreeFacts<'a> {
     pub overlay: &'a [ManifestEntry],
     /// This machine's toolchain stamp ([`crate::exec::env_stamp`]), with the platform.
     pub env_stamp: &'a str,
+    /// The runners' own image (`runners.image`), which runs an entry that names no toolchain; none: not set.
+    pub image: Option<&'a str>,
     /// The project the check is of ([`forseti::stage::StageId::project`]).
     pub project: &'a str,
     /// The architecture a stage is placed on and keyed for: placement's answer ([`crate::runners::Queue::target_arch`]),
@@ -934,6 +938,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         inputs: e.inputs.clone(),
         argv,
         image: tc.and_then(|t| t.image),
+        images: BTreeMap::new(),
         host: e.host,
         job,
         note,
@@ -1086,6 +1091,7 @@ mod tests {
     use sleipnir::artifact::image::MapTree;
     use std::collections::BTreeMap;
     mod dirty_log;
+    mod images;
     mod preset_fields;
     mod scope;
     mod scratch;
@@ -1202,6 +1208,18 @@ full = ["after", "unit", "perf"]
         stamp: &str,
         w: &[&str],
     ) -> villa::Result<Vec<Planned>> {
+        plan_in(b, f, role, fresh, (stamp, None), w)
+    }
+
+    /// [`plan_with`] on a machine of STAMP whose `runners.image` is IMAGE.
+    fn plan_in(
+        b: &saman::Blocking,
+        f: &Found,
+        role: Role,
+        fresh: bool,
+        (stamp, image): (&str, Option<&str>),
+        w: &[&str],
+    ) -> villa::Result<Vec<Planned>> {
         // a lock with one registry package: a fetch of the cargo preset reads it for its download list
         let lock = "version = 4\n\n[[package]]\nname = \"dep\"\nversion = \"1.0.0\"\n\
                     source = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"abcd\"\n";
@@ -1221,6 +1239,7 @@ full = ["after", "unit", "perf"]
             now: 0,
             overlay: &[],
             env_stamp: stamp,
+            image,
             project: "p",
             arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
             tree: &tree,
@@ -1269,6 +1288,7 @@ full = ["after", "unit", "perf"]
             now: 0,
             overlay: &[],
             env_stamp: "s",
+            image: None,
             project: "p",
             arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
             tree: &tree,
@@ -1365,6 +1385,7 @@ run = ["true"]
             now: 0,
             overlay: &[],
             env_stamp: "s",
+            image: None,
             project: "p",
             arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
             tree: &tree,
@@ -2363,6 +2384,7 @@ run = ["true"]
                     now: 0,
                     overlay: &[],
                     env_stamp: "stamp-a",
+                    image: None,
                     project: "p",
                     arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
                     tree: &files,

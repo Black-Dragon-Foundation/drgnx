@@ -57,6 +57,7 @@ mod says;
 use says::*;
 mod short_listing;
 mod sizing;
+mod stage_image;
 mod state_hold;
 mod unread_job;
 mod writer;
