@@ -258,6 +258,13 @@ impl Inner {
         })
         .await
         .map_err(io::Error::other)?;
+        #[cfg(feature = "test-hooks")]
+        {
+            let hold = saman::lock(&self.pass_hold).take();
+            if let Some(hold) = hold {
+                hold.pass().await;
+            }
+        }
         let job = self.clone();
         let rt = tokio::runtime::Handle::current();
         let seen = Seen { mark, head, listed };

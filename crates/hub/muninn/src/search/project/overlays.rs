@@ -245,6 +245,13 @@ impl Inner {
         let Some(row) = self.store.trees().await?.into_iter().find(|r| r.id == t) else {
             return Ok(());
         };
+        #[cfg(feature = "test-hooks")]
+        if self
+            .tree_fail
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(io::Error::other("the test's worktree job fails").into());
+        }
         let root = PathBuf::from(&row.root);
         // owned: the overlay's git work runs on a blocking class
         let door: Arc<dyn hrafn::TreeGit + Send + Sync> = Arc::from(hrafn::door(row.door));

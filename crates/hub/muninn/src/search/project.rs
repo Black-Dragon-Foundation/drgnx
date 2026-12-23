@@ -547,6 +547,12 @@ struct Inner {
     /// ([`Project::fail_events_once`]).
     #[cfg(feature = "test-hooks")]
     events_fail: std::sync::atomic::AtomicBool,
+    /// Test-hooks: holds the next pass of tier 1 between its listing and the rest ([`Project::hold_pass`]).
+    #[cfg(feature = "test-hooks")]
+    pass_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: the next job of a worktree fails ([`Project::fail_tree_job_once`]).
+    #[cfg(feature = "test-hooks")]
+    tree_fail: std::sync::atomic::AtomicBool,
 }
 
 /// Test-hooks: a hold at one place of the project's work: where a round of tier 2 has said its state and does not wait yet
@@ -787,6 +793,10 @@ impl Project {
                 events_hold: Mutex::new(None),
                 #[cfg(feature = "test-hooks")]
                 events_fail: false.into(),
+                #[cfg(feature = "test-hooks")]
+                pass_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                tree_fail: false.into(),
             }),
             tier2: Mutex::new(None),
         };
@@ -1298,6 +1308,26 @@ impl Project {
     pub fn fail_events_once(&self) {
         self.inner
             .events_fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Test-hooks: the next pass of tier 1, and no later one, stops after its listing until the test lets it go
+    /// ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_pass(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.pass_hold) = Some(hold.clone());
+        hold
+    }
+
+    /// Test-hooks: the next job of a worktree (seed, check or re-check) ends with an error before it reads anything.
+    #[cfg(feature = "test-hooks")]
+    pub fn fail_tree_job_once(&self) {
+        self.inner
+            .tree_fail
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
