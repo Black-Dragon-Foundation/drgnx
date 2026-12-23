@@ -2405,11 +2405,16 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   starts the pass event and leaves its need in `Link::disk_waits`: the hub offers the job again only on a newer `state`
   whose disk covers it, never at a tick. The `state` carries the disk with the memory under one version (protocol 11).
 - **The disk's own state is read where admission reads it, and said at events.** The Linux platform fills
-  `MachineState::disk_health` from the adapters' reading of the runner folder's filesystem (`statvfs` read-only flag, the
-  network flag, btrfs's unallocated bytes from sysfs, no root), so an offer is refused `DiskReadOnly` or `DiskAlloc`. No pass can end
-  those: the refusal is followed at once by the `disk` frame (its `fs` rows carry `read_only`, its `btrfs_unallocated`), and
-  every disk event after it (a job's end, an output commit) reports again until an offer is admitted (`Serve::health_owed`), so
-  the hub ends its hold when a report says the disk is fine. No timer reads it.
+  `MachineState::disk_health` from the adapters' reading of the runner folder's filesystem (`statvfs`'s read-only flag, no root),
+  so an offer is refused `DiskReadOnly`. No pass can end that: the refusal is followed at once by the `disk` frame (its `fs`
+  rows carry `read_only`), and every disk event after it (a job's end, an output commit) reports again until an offer is
+  admitted (`Serve::health_owed`), so the hub ends its hold when a report says the disk is fine. The refused offer also arms
+  the free-space check below: an idle runner has no disk event, and the check's report ends the hold there.
+- **Unallocated space and a network disk only tell.** `forseti::disk::SPACE_RULES_ACT` is off, so `FsReading::health` hands
+  admission no `unallocated` and no `network` (`DiskAlloc`, `DiskNetwork`), and no guard pass is forced by btrfs's
+  allocation. Unallocated is not free: a btrfs with much free space inside its chunks can have 0 unallocated, and a removal
+  does not always give a chunk back, so the rules would remove every cache again and hold jobs with no end. They must count
+  the free space inside the chunks before they act.
 - **Sizes are read at the item's own events.** An item added with no bytes, and one a job used (`Register::touch`), is
   `Measuring` until `Register::measure` reads it (a job's end, a start, a new pool folder), by its extent map
   (`eitri::tree_extents`: `FS_IOC_FIEMAP`, bounded by `ITEM_EXTENTS` and `ITEM_BUDGET`; a read that reaches a bound is
@@ -2541,8 +2546,8 @@ longer than a fixed 60 s on a loaded machine and the attempt could not start): `
 deadline for the window, and at its end reads the process group's work (`draugr::progress::group_work`: CPU ticks of
 `/proc/PID/stat` and `rchar` + `wchar` of `/proc/PID/io`); a group that worked gets the deadline armed again, one that did
 not is killed ("made no progress for N s"). A slow tool that works is never failed; the job's own time box is the only
-absolute bound. Where `/proc` is not there (macOS) the window's end kills, as before. In `serve::disk`, btrfs under 16 GiB plans with `Extra::force_floor` (the floor evictions are then ordered, as
-`df` doesn't show the shortage), `apply` records `Evicted::freed` as the `df` change around each removal, and the
+absolute bound. Where `/proc` is not there (macOS) the window's end kills, as before. In `serve::disk`, btrfs under 16 GiB would plan as if below the stop floor (the floor evictions are then ordered, as
+`df` doesn't show the shortage), but the rule is off (`forseti::disk::SPACE_RULES_ACT`); `apply` records `Evicted::freed` as the `df` change around each removal, and the
 `Ratios` kept per kind scale what the quota counts a removal to give back. `plan_with` takes the merged set
 (`Pins::merged`) first, then build output idle over two hours. A read-only tree is made writable by its owner to be
 emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_evictions.freed` (migration 16).

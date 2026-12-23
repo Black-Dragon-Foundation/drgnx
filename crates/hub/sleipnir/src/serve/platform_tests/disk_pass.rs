@@ -3,42 +3,94 @@
 
 use super::*;
 
-/// [D] btrfs with under 16 GiB unallocated runs a pass as if the disk were below the floor, though `df` reads plenty:
-/// build output idle over two hours goes; with 40 GiB unallocated it stays.
+/// [D] A btrfs with 0 bytes unallocated and much free space inside its chunks removes nothing and holds no job, also on a
+/// network disk and also a job that writes the disk hard (`forseti::disk::SPACE_RULES_ACT`).
 #[test]
-fn a_btrfs_under_16_gib_runs_a_pass_as_if_below_the_floor() {
+fn a_btrfs_with_nothing_unallocated_removes_nothing_and_holds_no_job() {
     saman::entry(|b| {
         let clock = stund::Manual::default();
         clock.advance(Duration::from_secs(10 * 3600));
         let _clock = clock.on_this_thread();
-        let btrfs = |gib: u64| forseti::disk::FsReading {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _) = serve(b, d.path());
+        hello(b, &mut s);
+        let root = d.path().join("root");
+        let idle = crate::sync::register::epoch_s() - 3 * 3600;
+        put(b, d.path(), "outputs/idle3h", ItemKind::Output, idle);
+        saman::lock(&calls).fs = vec![forseti::disk::FsReading {
             mount: "/".into(),
             fstype: "btrfs".into(),
             free: 500 * GB,
             total: 1000 * GB,
             adapter: true,
+            network: true,
             btrfs: Some(forseti::disk::Btrfs {
-                unallocated: gib << 30,
+                unallocated: 0,
+                data_total: 900 * GB,
+                data_used: 400 * GB,
                 ..Default::default()
             }),
             ..Default::default()
-        };
-        let d = tempfile::tempdir().unwrap();
-        let (mut s, _, calls, _) = serve(b, d.path());
-        let root = d.path().join("root");
-        let idle = crate::sync::register::epoch_s() - 3 * 3600;
-        put(b, d.path(), "outputs/idle3h", ItemKind::Output, idle);
-        saman::lock(&calls).fs = vec![btrfs(40)];
+        }];
         s.guard_pass_now();
-        assert!(
-            eitri::fs::present(b, root.join("outputs/idle3h")),
-            "plenty unallocated: nothing goes"
+        let kept = eitri::fs::present(b, root.join("outputs/idle3h"));
+        out.take();
+        let mut spec = crate::serve::tests_spec();
+        spec.derived.io_heavy = true;
+        s.handle(
+            b,
+            Frame::Job {
+                r: jr(),
+                spec: Box::new(spec),
+                priority: forseti::Priority::P3,
+                expected: None,
+                input_key: String::new(),
+                head: None,
+                est: Default::default(),
+            },
         );
-        saman::lock(&calls).fs = vec![btrfs(10)];
-        s.guard_pass_now();
+        let frames = out.take();
+        let admitted = frames.iter().any(|f| matches!(f, Frame::Admit { .. }));
+        assert_eq!(
+            (kept, admitted),
+            (true, true),
+            "(kept, admitted): {frames:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// [D] An idle runner whose disk was read-only looks at it again by itself: no job runs there whose end would report the
+/// disk, so the refused job has the free-space check armed, and its report of the writable disk ends the hub's hold.
+#[test]
+fn a_disk_that_is_writable_again_is_reported_by_an_idle_runner() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        clock.advance(Duration::from_secs(48 * 3600));
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _) = serve(b, d.path());
+        hello(b, &mut s);
+        let fs = |read_only: bool| forseti::disk::FsReading {
+            mount: "/".into(),
+            fstype: "ext4".into(),
+            free: 500 * GB,
+            total: 1000 * GB,
+            read_only,
+            ..Default::default()
+        };
+        saman::lock(&calls).fs = vec![fs(true)];
+        offer(b, &mut s);
+        out.take();
+        saman::lock(&calls).fs = vec![fs(false)];
+        s.disk.last_pass = s.disk.last_pass - Duration::from_secs(24 * 3600);
+        assert!(s.tick(b) == Next::Go);
+        let frames = out.take();
         assert!(
-            !eitri::fs::present(b, root.join("outputs/idle3h")),
-            "under 16 GiB: the idle build output goes"
+            frames
+                .iter()
+                .any(|f| matches!(f, Frame::Disk(r) if r.fs.iter().all(|f| !f.read_only))),
+            "the check reports the writable disk: {frames:?}"
         );
     })
     .unwrap();

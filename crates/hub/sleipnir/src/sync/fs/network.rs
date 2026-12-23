@@ -64,9 +64,9 @@ mod tests {
         }
     }
 
-    /// [D] a runner folder on NFS reads as network, which holds `io_heavy` jobs (`health().network`).
+    /// [D] a runner folder on NFS reads as network.
     #[test]
-    fn io_heavy_never_places_on_a_network_fs() {
+    fn a_folder_on_nfs_reads_as_network() {
         saman::entry(|b| {
             let d = tempfile::tempdir().unwrap();
             let roots = roots(d.path());
@@ -76,7 +76,6 @@ mod tests {
             m.ctx(&roots, |ctx| {
                 let r = super::super::read(b, Path::new("/mnt/nas/runner"), &mounts, ctx).unwrap();
                 assert!(r.network && r.adapter);
-                assert!(r.health().network);
             });
         })
         .unwrap();

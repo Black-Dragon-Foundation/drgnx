@@ -531,8 +531,12 @@ the store; the user's commands write them (call 8; question 5).
 - **The notice** is an `event` row (kind `status`, agent none) in the applied state's tx: "personal-file opt-ins
   changed: +X / −Y", then "; your deny list: +A / −B", "; N ignored", "; N excised" when non-zero: counts, never a
   path. `PrivacyReport.notice` carries the text; nothing is written and it is `None` when nothing changed.
-- **`tick(watch, writer, deny, home, config_dir)`**, from the hub's 2 s schema tick: at the first tick, and when
-  either file's `(mtime, size)` moved, it reloads the list into `deny`, then applies. The hub broadcasts a changed
+- **The mirrors end first.** The hub does not call `apply` itself, it calls `stjorn::records::mirror::apply_privacy`: in
+  one turn of the mirrors' queue each mirror whose file the same list denies ends, and its file stays as the user left
+  it ([records.md](records.md), "A file that the deny-list keeps out"). Then `apply` retires the records.
+- **`tick(watch, deny, home, config_dir, apply)`**, from the hub's 2 s schema tick: at the first tick, and when
+  either file's `(mtime, size)` moved, it reloads the list into `deny`, then gives it to `apply` (the hub's is
+  `apply_privacy`). The hub broadcasts a changed
   report as a `notice` event (`key` `privacy-opt-ins`, level `warning`) to every editor and wakes `coord/notify`. A
   failure (a store not ready) is said once and tried again at the next tick.
 - **`graph/privacy {reload, delete_copies?}`** does the same at once for the commands: load, swap, apply, then

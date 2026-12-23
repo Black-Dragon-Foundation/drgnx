@@ -461,7 +461,11 @@ mod ca {
                 // the machine's sshd restarts with new host keys (the knob returns once it has)
                 knob(b, "rotate-hostkey", &format!("{{\"id\": \"{}\"}}", m.id));
                 match t.open(&m.cfg).await {
-                    Err(LinkError::HostKeyChanged(_)) => {}
+                    Err(LinkError::HostKeyChanged(why)) => {
+                        let state = state_of(b, &m.id);
+                        let id = &m.id;
+                        annall::eline!("end state: {id} {state}, host key changed: {why:?}");
+                    }
                     Err(e) => panic!("a changed host key must be refused as one, not {e:?}"),
                     Ok(_) => panic!("a host key that is not the pinned one was accepted"),
                 }
@@ -772,6 +776,13 @@ mod cloud {
                     .expect("the job is still the queue's");
                 assert_eq!(row.machine, None, "{row:?}");
                 assert!(row.waiting.is_some(), "it waits for a machine: {row:?}");
+                annall::eline!(
+                    "end state: {} {}, strikes {}, xcspot waits: {}",
+                    m.id,
+                    state_of(b, &m.id),
+                    r.strikes,
+                    row.waiting.unwrap_or_default()
+                );
             })
         })
         .unwrap()
@@ -852,6 +863,9 @@ mod cloud {
                 skuld::wait_until("the busy machine ended by its watchdog", WAIT, || {
                     ended(b, &busy.id).then_some(())
                 });
+                for (what, m) in [("idle", &idle), ("busy", &busy)] {
+                    annall::eline!("end state: {what} {} {}", m.id, state_of(b, &m.id));
+                }
             })
         })
         .unwrap()
@@ -953,6 +967,10 @@ mod cloud {
                 skuld::wait_until("the unwatched machine ended by the sweeper", WAIT, || {
                     ended(b, &unwatched.id).then_some(())
                 });
+                for (what, m) in [("watched", &watched), ("unwatched", &unwatched)] {
+                    annall::eline!("end state: {what} {} {}", m.id, state_of(b, &m.id));
+                }
+                annall::eline!("end state: the sweeper ended {:?}", swept.ended);
             })
         })
         .unwrap()

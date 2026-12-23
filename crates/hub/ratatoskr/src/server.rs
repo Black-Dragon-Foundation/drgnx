@@ -1567,7 +1567,11 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
         // the personal-notes opt-ins: applied when their file changed (norn::privacy, Task 9b)
         if let (Some(g), Some(d)) = (front.tools.graph(), front.dirs.get())
             && let Some(r) =
-                norn::privacy::tick(&mut privacy, &g.writer, &g.deny, &d.home, &d.config).await
+                norn::privacy::tick(&mut privacy, &g.deny, &d.home, &d.config, |list| {
+                    let (lane, db) = (front.core.records.lane(), &front.writer.db);
+                    stjorn::records::mirror::apply_privacy(lane, db, &g.writer, list)
+                })
+                .await
         {
             tracing::info!(
                 added = r.added.len(),

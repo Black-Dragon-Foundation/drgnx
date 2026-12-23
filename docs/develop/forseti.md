@@ -206,7 +206,7 @@ one admission path). `admit` keeps only the checks that are the machine's own ru
 - **`machine_checks(job, m, limits)`**, in this order, answers the first `WaitReason` that holds a start back: the
   timing lane; a light-only machine refuses a heavy job (`LightOnly`); `OnBattery` when the limits say no jobs on
   battery; the work disk's health (`DiskReadOnly`; for an `io_heavy` job also `DiskNetwork` and a btrfs disk short of
-  unallocated space); the disk's stop floor: `disk::hold::disk_hold(free, need, reserved, stop)` after the job's need
+  unallocated space, which no runner hands over while `disk::SPACE_RULES_ACT` is off); the disk's stop floor: `disk::hold::disk_hold(free, need, reserved, stop)` after the job's need
   and the running jobs' unused need (`DiskFloorStop`, `DiskNeed`). It reads the measured free space only: no disk pass
   holds a job. The runner's policy sets the floor (`limits.disk_stop_gb` from `DiskPolicy::stop_floor`).
 - **`on_battery_run`** and **`heavy_by_leave`** say whether a start ran on battery, or only because `heavy_until`

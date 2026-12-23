@@ -165,6 +165,10 @@ leaves out each record that names a file. What has no file goes on, and you can 
 A file under `~/org` that you opted in and that is not there for a time (you moved it, or its disk is away) keeps its tasks
 and notes. They go when you take its entry out, or when you add the file to the deny-list.
 
+**An adopted file keeps its text.** When you put a plan, spec or decision that you adopted on the deny-list, or take its
+opt-in out, the hub deletes its records and does not change the file. From then on the hub does not keep the file up to
+date, and the notice says so.
+
 If there was never a file, there is no problem: you keep nothing out. **A file that goes away while the hub runs** is a
 problem when it had entries, because an editor may be writing it again. The error says how many entries it had. If you
 deleted the file on purpose, write an empty list, `{"version": 1, "entries": []}`, or start the hub again. A hub that

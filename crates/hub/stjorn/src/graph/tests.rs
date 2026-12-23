@@ -313,9 +313,15 @@ fn backups_held_after_a_no_are_offered_again() {
                     if !delete.is_null() {
                         p["delete_copies"] = delete;
                     }
-                    privacy(&w, &coord, Some(&dirs), serde_json::from_value(p).unwrap())
-                        .await
-                        .unwrap()
+                    privacy(
+                        &w,
+                        &coord,
+                        None,
+                        Some(&dirs),
+                        serde_json::from_value(p).unwrap(),
+                    )
+                    .await
+                    .unwrap()
                 }
             };
             race.allow(&[]).await;
@@ -327,6 +333,53 @@ fn backups_held_after_a_no_are_offered_again() {
             assert_eq!(a["backups_removed"], held, "{a}");
             assert_eq!(a["backups_holding"], json!([]), "{a}");
             assert_eq!(ask(Value::Null).await["backups_holding"], json!([]));
+        })
+    })
+    .unwrap();
+}
+
+/// `graph/privacy {reload}` with a new deny entry for an adopted file takes its records and ends its mirror; the file
+/// keeps its text.
+#[test]
+fn a_reload_that_denies_an_adopted_file_ends_its_mirror() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let race = Race::new(b).await;
+            let owners = saman::tree::Tree::strict("test-graph", saman::tree::Mode::Together);
+            let lane = crate::records::mirror::MirrorLane::default();
+            lane.start(&owners);
+            let root = race.dir.path().join("work");
+            let file = root.join("docs/plans/r/p.md");
+            let text = "# P\n\n### Task 1: a\n\n- [ ] x\n";
+            eitri::fs::create_dir_all_async(file.parent().unwrap())
+                .await
+                .unwrap();
+            eitri::fs::write_async(&file, text).await.unwrap();
+            let one = std::slice::from_ref(&file);
+            let r = crate::records::adopt::adopt(&lane, &race.w.db, &root, one, false, false);
+            assert_eq!(r.await.unwrap().adopted.len(), 1);
+            let was = eitri::fs::read_to_string_async(&file).await.unwrap();
+            let entry = json!({"version": 1, "entries": [{"kind": "file", "path": file}]});
+            let deny = race.config.join(norn::deny::DENY_FILE);
+            eitri::fs::write_async(&deny, entry.to_string())
+                .await
+                .unwrap();
+            let dirs = StoreDirs {
+                home: race.home.clone(),
+                config: race.config.clone(),
+                hub: race.dir.path().join("hub"),
+            };
+            let p = serde_json::from_value(json!({"reload": true})).unwrap();
+            let a = privacy(&race.w, &race.coord, Some(&lane), Some(&dirs), p)
+                .await
+                .unwrap();
+            assert_eq!(a["excised"], 2, "{a}");
+            let state = crate::records::mirror::state(&race.w.db, &file)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(state.word(), "detached");
+            assert_eq!(eitri::fs::read_to_string_async(&file).await.unwrap(), was);
         })
     })
     .unwrap();
@@ -354,7 +407,9 @@ fn a_reload_of_a_broken_deny_file_deletes_nothing() {
             };
             let reload = || async {
                 let p = serde_json::from_value(json!({"reload": true})).unwrap();
-                privacy(&race.w, &race.coord, Some(&dirs), p).await.unwrap()
+                privacy(&race.w, &race.coord, None, Some(&dirs), p)
+                    .await
+                    .unwrap()
             };
             let file = race.config.join(norn::deny::DENY_FILE);
             eitri::fs::write_async(&file, "{not json").await.unwrap();
@@ -517,7 +572,9 @@ fn held_copies_survive_a_restart() {
             };
             race.allow(&[]).await;
             let p = serde_json::from_value(json!({"reload": true})).unwrap();
-            privacy(&race.w, &race.coord, Some(&dirs), p).await.unwrap();
+            privacy(&race.w, &race.coord, None, Some(&dirs), p)
+                .await
+                .unwrap();
             // a new process: only the store remembers (the old writer ends first, joined: its lease is free)
             let old = race.w.db.clone();
             crate::clock::blocking(move |b| old.end(b)).await.unwrap();

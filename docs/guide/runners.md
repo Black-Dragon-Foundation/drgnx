@@ -218,12 +218,13 @@ tenth, a disk that flipped to read-only and a network file system are marked. On
 extents are counted twice, so what a removal really gives back (`df`'s change) is kept per removal and the plan
 learns from it.
 
-- **btrfs:** under 32 GiB unallocated warns, under 16 GiB runs a cleanup pass as if the disk were below the floor, and
-  under 4 GiB holds heavy jobs (`WaitReason::DiskAlloc`). You get a notice at most once a day while unallocated is
-  under 16 GiB, or while over 50 GiB of data chunks sit unused and btrfs's reclaim counters have not moved for an
-  hour, and one line when it clears. The notice names the command to run, for example
+- **btrfs:** under 32 GiB unallocated warns, under 16 GiB is an alarm. Neither removes something nor holds a job: a btrfs
+  disk can have much free space inside its chunks with little unallocated. You get a notice at most once a day while
+  unallocated is under 16 GiB, or while over 50 GiB of data chunks sit unused and btrfs's reclaim counters have not
+  moved for an hour, and one line when it clears. The notice names the command to run, for example
   `sudo btrfs balance start -dusage=50 /srv`; drgnx never runs it, nor anything with `sudo`.
-- **A read-only disk** holds every job; **a network file system** holds heavy jobs (`WaitReason::DiskNetwork`).
+- **A read-only disk** holds every job. When the disk is writable again, the jobs go on at the next free-space check, 30
+  minutes at the latest (with `disk.check` at `auto`). **A network file system** is shown and holds nothing.
 - **Merged work goes first.** What a merged or retired worktree left (slots, build dirs, outputs) is removed before
   anything else, at any age; an integration worktree's never.
 - **Hosted and ephemeral storage.** In `runner.conf`, `[disk] hosted = true` scales the floors to the disk (a seventh
