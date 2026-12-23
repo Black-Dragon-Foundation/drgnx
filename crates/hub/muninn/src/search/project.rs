@@ -1098,10 +1098,12 @@ impl Project {
         Ok(())
     }
 
-    /// `search/index` goes on from a stop. A pause holds until [`resume`](Self::resume).
+    /// `search/index` goes on from a stop. A pause holds until [`resume`](Self::resume), also one that comes while this
+    /// call is on its way: the look and the change are one step.
     pub async fn go_on(&self) -> Result<(), ProjectError> {
-        if self.state() == RootState::Stopped {
-            self.resume().await?;
+        if self.inner.lift_stop().await? {
+            self.start_tier2();
+            self.inner.wake.notify_one();
         }
         Ok(())
     }
