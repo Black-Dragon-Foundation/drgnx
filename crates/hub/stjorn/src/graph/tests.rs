@@ -264,6 +264,55 @@ fn backups_held_after_a_no_are_offered_again() {
     .unwrap();
 }
 
+/// `graph/privacy {reload}` with a new deny entry for an adopted file ends its mirror first: the answer says so, and the
+/// file keeps its text.
+#[test]
+fn a_reload_that_denies_an_adopted_file_ends_its_mirror() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let race = Race::new(b).await;
+            let owners = saman::tree::Tree::strict("test-graph", saman::tree::Mode::Together);
+            let lane = crate::records::mirror::MirrorLane::default();
+            lane.start(&owners);
+            let root = race.dir.path().join("work");
+            let file = root.join("docs/plans/r/p.md");
+            let text = "# P\n\n### Task 1: a\n\n- [ ] x\n";
+            eitri::fs::create_dir_all_async(file.parent().unwrap())
+                .await
+                .unwrap();
+            eitri::fs::write_async(&file, text).await.unwrap();
+            let one = std::slice::from_ref(&file);
+            let r = crate::records::adopt::adopt(&lane, &race.w.db, &root, one, false, false);
+            assert_eq!(r.await.unwrap().adopted.len(), 1);
+            let was = eitri::fs::read_to_string_async(&file).await.unwrap();
+            let entry = json!({"version": 1, "entries": [{"kind": "file", "path": file}]});
+            let deny = race.config.join(norn::deny::DENY_FILE);
+            eitri::fs::write_async(&deny, entry.to_string())
+                .await
+                .unwrap();
+            let dirs = StoreDirs {
+                home: race.home.clone(),
+                config: race.config.clone(),
+                hub: race.dir.path().join("hub"),
+            };
+            let p = serde_json::from_value(json!({"reload": true})).unwrap();
+            let a = privacy(&race.w, &race.coord, Some(&lane), Some(&dirs), p)
+                .await
+                .unwrap();
+            assert!(
+                a["notice"].as_str().unwrap().contains("no longer keeps 1"),
+                "{a}"
+            );
+            assert_eq!(
+                eitri::fs::read_to_string_async(&file).await.unwrap(),
+                was,
+                "{a}"
+            );
+        })
+    })
+    .unwrap();
+}
+
 /// `graph/privacy {reload}` with a deny file that has a mistake, or that went away: nothing is deleted, and the answer names
 /// the problem. The file that is right again, with an entry for the record, deletes it.
 #[test]
