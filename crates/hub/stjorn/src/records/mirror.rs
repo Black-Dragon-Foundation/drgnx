@@ -26,8 +26,10 @@ use super::adopt::user_meta;
 use super::structure::{self, villa_of};
 use super::{Piece, RecordKind, data_of, kind_of, pieces_in};
 use crate::coord::fail;
+use norn::deny::DenyList;
 use norn::lifecycle::card::WithdrawWhy;
 use norn::lifecycle::task as life;
+use norn::privacy::PrivacyReport;
 use norn::recorded;
 use norn::store::{CoordDb, CoordError, WTx};
 use norn::write::cards;
@@ -39,7 +41,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use urdr::graph::entity;
-use urdr::graph::{Class, TxMeta};
+use urdr::graph::{Class, TxMeta, WriterHandle};
 
 /// A text's digest (`saga::view::digest`).
 pub type Digest = String;
@@ -1748,6 +1750,16 @@ pub async fn forget(
         now_state(&db, &path).await
     })
     .await
+}
+
+/// DENY, the list in force, applied to the graph.
+pub async fn apply_privacy(
+    _lane: &MirrorLane,
+    _db: &CoordDb,
+    writer: &WriterHandle,
+    deny: Arc<DenyList>,
+) -> villa::Result<PrivacyReport> {
+    norn::privacy::apply(writer, deny).await
 }
 
 /// The file at PATH (under ROOT, showing the records whose head is HEAD, of row kind KIND) becomes a mirror, or one
