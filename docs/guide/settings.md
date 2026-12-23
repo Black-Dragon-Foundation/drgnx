@@ -108,6 +108,8 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `work.integration-branches` | yes | a team's choice of the branches its merges land in |
 | `work.flake-proof-runs` | yes | how many green runs prove a flake fixed |
 | `workbench.seen-max-calls` | no | how many calls the hub trusts what it told an agent |
+| `workbench.format-command` | no | a command the hub runs on your machine |
+| `workbench.file-rules-command` | no | a command the hub runs on your machine |
 | `merge.coarse-above` | yes | a team's choice of the size above which a merge is judged by lines |
 | `streams.retention-days` | no | how long the hub keeps the logs of merged and closed streams |
 | `streams.mirror-remote` | no | the one remote the stream mirror branches are pushed to |
@@ -193,6 +195,14 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
   `code op=read` of a range that did not change answers one short line. An agent's context may drop old answers with
   no sign. So a range that was sent this many calls ago (or more) is sent in full again. Every short answer also says
   how to ask for the full text (`fresh=true`).
+
+- **`workbench.format-command`** and **`workbench.file-rules-command`** (default none): a command line that `tx check`
+  runs over the files that the agent's overlay changed, in the worktree's folder. The format command gets the file's
+  text on its stdin and the file's path as its last argument; it prints the formatted text, and a changed line that
+  differs from it is a problem of the verdict (`not formatted`). The rules command gets the path as its last argument;
+  when it ends with a non-zero status, each line it said on its stderr is a problem (a failure with no line is one
+  problem too). A command that does not start, or runs more than 30 seconds, is a problem of the verdict, never a pass. With no command, the verdict says `not set`.
+  A repository's own file never sets them: they run on your machine.
 
 - **`merge.coarse-above`** (default `8388608`, 8 MiB): the size in bytes above which two streams' merge of a file is
   judged by whole lines, not by chars. The merge then tells you so in its notice. A stream may set its own value.

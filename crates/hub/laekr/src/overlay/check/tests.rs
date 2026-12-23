@@ -19,6 +19,10 @@ fn changed(path: &str, before: Option<&str>, after: Option<&str>) -> Changed {
 }
 
 fn run(files: &[Changed]) -> Verdict {
+    run_with(files, Commands::default())
+}
+
+fn run_with(files: &[Changed], commands: Commands) -> Verdict {
     saman::entry(|b| {
         let set = muninn::parse_worker::test_set(b);
         let view = Texts(
@@ -27,7 +31,7 @@ fn run(files: &[Changed]) -> Verdict {
                 .filter_map(|c| Some((c.path.clone(), c.after.clone()?)))
                 .collect(),
         );
-        check(b, &set, &view, files, &Commands::default()).unwrap()
+        check(b, &set, &view, files, &commands).unwrap()
     })
     .unwrap()
 }
@@ -102,6 +106,63 @@ fn a_check_with_no_format_or_rule_command_says_not_set() {
     let t = v.text();
     assert!(t.contains("format-command: not set"), "{t}");
     assert!(t.contains("file-rules-command: not set"), "{t}");
+}
+
+/// A set format command runs over the changed file's text: a text it would change is a problem on the changed line, and the
+/// verdict no longer says `not set` for it.
+#[test]
+fn a_set_format_command_runs_and_its_difference_is_a_problem() {
+    let files = [changed("src/a.rs", Some(ONE), Some(TWO))];
+    let v = run_with(
+        &files,
+        Commands {
+            // the stand-in formatter: it upper-cases the text
+            format: Some("tr a-z A-Z".to_owned()),
+            ..Commands::default()
+        },
+    );
+    let formatted = |p: &Problem| matches!(p, Problem::Format { path, .. } if path == "src/a.rs");
+    assert!(v.problems.iter().any(formatted), "{v:?}");
+    assert_eq!(v.not_set, ["file-rules-command"], "{v:?}");
+    // a formatter that leaves the text as it is gives no problem
+    let same = run_with(
+        &files,
+        Commands {
+            format: Some("cat".to_owned()),
+            ..Commands::default()
+        },
+    );
+    assert!(same.problems.is_empty(), "{same:?}");
+}
+
+/// The failure of the rules command is in the verdict, line by line; a command that does not end well is never a pass.
+#[test]
+fn a_failing_rules_command_puts_what_it_said_in_the_verdict() {
+    let files = [changed("src/a.rs", Some(ONE), Some(TWO))];
+    let v = run_with(
+        &files,
+        Commands {
+            rules: Some("echo 'no fn b here' >&2; exit 1; true".to_owned()),
+            ..Commands::default()
+        },
+    );
+    let want = Problem::Rule {
+        path: "src/a.rs".into(),
+        line: 1,
+        rule: "no fn b here".into(),
+    };
+    assert!(v.problems.contains(&want), "{v:?}");
+    let t = v.text();
+    assert!(t.contains("src/a.rs:1: rule no fn b here"), "{t}");
+    // a command with no output that fails is a problem too
+    let silent = run_with(
+        &files,
+        Commands {
+            rules: Some("exit 3; true".to_owned()),
+            ..Commands::default()
+        },
+    );
+    assert_eq!(silent.problems.len(), 1, "{silent:?}");
 }
 
 /// A file with many faults gives a verdict of at most 2 KB, which ends with the count of the problems it left out.
