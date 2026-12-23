@@ -26,11 +26,11 @@ use spor::{Cause, Store, StreamState, WriterKind};
 
 use super::Service;
 use super::methods::{invalid, service, wire};
-use crate::agents::session::internal;
-use crate::dispatch::Caller;
 use crate::front::Front;
 use crate::git_actions::views::{Checkout, head_hunks};
 use crate::undo::revert::{refused, user_only};
+use einherjar::session::internal;
+use stofn::caller::Caller;
 
 fn n(v: usize) -> i64 {
     i64::try_from(v).unwrap_or(i64::MAX)
@@ -625,7 +625,7 @@ pub async fn provenance(
             };
             let reason = match &decision {
                 Some(d) => row(d)?.map(|(kind, title, body)| {
-                    crate::work::conclusions::from_entity(
+                    starf::work::conclusions::from_entity(
                         d,
                         &kind,
                         title.as_deref(),
@@ -938,7 +938,7 @@ pub async fn git_blame(f: &Front, c: &Caller, p: w::GitBlameParams) -> Result<w:
 
 /// `history/eol-fit`.
 pub async fn eol_fit(f: &Front, c: &Caller, p: w::EolFitParams) -> Result<w::EolFits, Error> {
-    use crate::editor::marks;
+    use skyggna::marks;
     user_only(c)?;
     let (svc, _, branch) = at(f, &p.worktree_root).await?;
     let none = w::EolFits {
@@ -982,7 +982,7 @@ pub async fn line_positions(
     let Some((text, _)) = held(&svc, branch, PathBuf::from(&p.path)).await? else {
         return Ok(none);
     };
-    let Some(lines) = crate::editor::marks::Lines::of(&text) else {
+    let Some(lines) = skyggna::marks::Lines::of(&text) else {
         return Ok(none);
     };
     Ok(w::LinePositions {
@@ -1005,7 +1005,7 @@ pub async fn git_blame_line(
     c: &Caller,
     p: w::GitBlameLineParams,
 ) -> Result<w::BlamedLine, Error> {
-    use crate::editor::marks;
+    use skyggna::marks;
     user_only(c)?;
     let none = w::BlamedLine {
         text: None,
@@ -1093,7 +1093,7 @@ pub async fn hunks_head(
         .await,
     )?;
     let hunks = head_hunks(&old, &now);
-    let marks = crate::editor::marks::hunk_marks(&now, &hunks);
+    let marks = skyggna::marks::hunk_marks(&now, &hunks);
     Ok(w::HeadHunks {
         tracked: true,
         hunks,

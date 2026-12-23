@@ -376,7 +376,7 @@ async fn declared_files(db: &norn::store::CoordDb, t: TaskId) -> Option<Vec<Stri
 
 /// The note on a task's record that says what an agent's write outside the declared files was, written by the hub.
 async fn note_violation(writer: vitni::coord::Writer, v: Violation) {
-    let hub = crate::dispatch::Caller {
+    let hub = stofn::caller::Caller {
         class: runstav::registry::Class::Service,
         sid: None,
         job: None,

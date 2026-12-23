@@ -597,14 +597,9 @@ impl laekr::host::Host for Front {
     }
     fn index_project<'a>(
         &'a self,
-        _root: &'a Path,
+        root: &'a Path,
     ) -> Boxed<'a, Result<Arc<muninn::search::project::Project>, Error>> {
-        Box::pin(async {
-            Err(Error::new(
-                runstav::wire::ErrorCode::Internal,
-                "no index project".to_string(),
-            ))
-        })
+        Box::pin(self.search.project(self, root))
     }
 }
 

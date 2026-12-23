@@ -27,8 +27,8 @@ use spor::{
 use super::Service;
 use super::edit::{Agent, ids_of, version_of};
 use super::intake::docs_in;
-use crate::dispatch::Caller;
 use crate::front::Front;
+use stofn::caller::Caller;
 
 /// The front's part of the streams: the service, once the hub has started it.
 #[derive(Default)]

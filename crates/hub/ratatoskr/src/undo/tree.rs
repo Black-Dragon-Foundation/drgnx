@@ -3,18 +3,18 @@
 //! a checkpoint ([`fork_tree`]).  Every write into a tree goes through `eitri` (`timeline::snapshot::restore_into`),
 //! so no link is followed and a checkpoint never widens a sandbox.
 
-use crate::agents::launch::{self, NetCell, SandboxReq};
-use crate::agents::lock::{Enforced, LaunchPlan, PROTECTED_RO};
-use crate::agents::rewind::Target;
-use crate::agents::session::{internal, invalid};
 use crate::front::Front;
-use crate::runner::{TaskTree, TreeMode};
 use crate::timeline::snapshot;
+use dromi::launch::{self, NetCell, SandboxReq};
+use einherjar::rewind::Target;
+use einherjar::session::{internal, invalid};
+use las::{Enforced, LaunchPlan, PROTECTED_RO};
 use runstav::methods::matrix::Role;
 use runstav::wire::Error;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use stjorn::runner::{TaskTree, TreeMode};
 
 /// How long a commit in an agent's tree may take.
 const COMMIT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -123,16 +123,13 @@ pub(crate) async fn sandboxed_in(
 ) -> Result<Ran, String> {
     let scratch = launch::scratch_path(env, sid);
     let at = scratch.clone();
-    let mark = crate::clock::blocking(move |b| crate::sandbox::stubs_mark(b, &at))
+    let mark = crate::clock::blocking(move |b| dromi::stubs_mark(b, &at))
         .await
         .map_err(|e| e.to_string())?;
     let r = sandboxed_run(sb, env, sid, cwd, argv, vars).await;
     let top = cwd.to_path_buf();
     annall::done(
-        crate::clock::blocking(move |b| {
-            crate::sandbox::remove_stubs_since(b, &scratch, &top, mark)
-        })
-        .await,
+        crate::clock::blocking(move |b| dromi::remove_stubs_since(b, &scratch, &top, mark)).await,
         "the run's stubs removed",
     );
     r
@@ -320,7 +317,7 @@ fn branch_of(b: &saman::Blocking, worktree: &Path) -> Option<String> {
 
 /// Whether COMMIT is a commit REPO has (`cat-file -e`, in the trusted repository).
 fn verifies(b: &saman::Blocking, repo: &Path, commit: &str) -> bool {
-    crate::runner::effects::git(
+    stjorn::runner::effects::git(
         b,
         repo,
         &["cat-file", "-e", &format!("{commit}^{{commit}}")],
@@ -339,8 +336,7 @@ pub(crate) async fn fork_tree(
     source: &Target,
     new_sid: &str,
 ) -> Result<TaskTree, Error> {
-    let (_, cwd, _) =
-        crate::agents::rewind::source_of(&front.core.agents, front, &source.sid).await?;
+    let (_, cwd, _) = einherjar::rewind::source_of(&front.core.agents, front, &source.sid).await?;
     let (key, seq, cw) = (
         format!("session:{}", source.sid),
         source.seq,
@@ -357,7 +353,7 @@ pub(crate) async fn fork_tree(
         })
         .await
         .map_err(|e| internal(format!("the source's step: {e}")))?;
-    let stages = crate::stages::Stages::new("history/fork tree", new_sid);
+    let stages = eykt::stages::Stages::new("history/fork tree", new_sid);
     stages.at("the step and base read");
     let step = step.ok_or_else(|| {
         invalid(

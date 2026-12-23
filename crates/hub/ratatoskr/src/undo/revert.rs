@@ -15,12 +15,11 @@
 
 use super::Left;
 use super::revert_core::{Pending, RevertCore, RevertEffect, RevertEvent, RevertStep};
-use crate::agents::HoldSource;
-use crate::agents::rewind::{self, Target};
-use crate::agents::session::{self, internal, invalid};
-use crate::dispatch::Caller;
 use crate::front::Front;
 use crate::timeline::snapshot;
+use einherjar::HoldSource;
+use einherjar::rewind::{self, Target};
+use einherjar::session::{self, internal, invalid};
 use runstav::methods::history::{self as w, RestoreLevel, RevertChoice, RevertMode};
 use runstav::page::{Multi, Page};
 use runstav::registry::Class;
@@ -31,6 +30,7 @@ use spor::RevertEvent as RevertEventRow;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use stofn::caller::Caller;
 
 /// A preview made against an older state of the files or the session.
 pub(crate) const STALE: &str = "stale";
@@ -541,14 +541,14 @@ async fn blocked_of(f: &Front, t: &Target) -> Result<Vec<w::Blocked>, Error> {
     let after = f
         .writer
         .db
-        .read(move |c| crate::work::conclusions::after(c, &sid, seq))
+        .read(move |c| starf::work::conclusions::after(c, &sid, seq))
         .await
         .map_err(|e| internal(format!("the conclusions after the step: {e}")))?;
     let mut out = Vec::new();
     for c in after {
-        if let crate::work::conclusions::Concluded::Decision(n) = c {
-            let deps = crate::runner::effects::dependents(f, n).await?;
-            out.extend(crate::timeline::effects::blocked(f, &deps, &t.sid).await?);
+        if let starf::work::conclusions::Concluded::Decision(n) = c {
+            let deps = stjorn::runner::effects::dependents(f, n).await?;
+            out.extend(starf::timeline::effects::blocked(f, &deps, &t.sid).await?);
         }
     }
     Ok(out)
@@ -587,7 +587,7 @@ pub async fn preview(
     }
     let t = target_of(f, &p).await?;
     let (mut plan, overlaps) = plan_for(f, &t).await?;
-    let effects = crate::timeline::effects::of(f, &t).await?;
+    let effects = starf::timeline::effects::of(f, &t).await?;
     let blocked = blocked_of(f, &t).await?;
     plan.blocked = !blocked.is_empty();
     let conversation = if plan.live {
@@ -872,7 +872,7 @@ async fn graph(f: &Front, p: &Plan, op: i64) -> villa::Result<()> {
     let after = f
         .writer
         .db
-        .read(move |c| crate::work::conclusions::after(c, &sid, seq))
+        .read(move |c| starf::work::conclusions::after(c, &sid, seq))
         .await
         .map_err(|e| villa::Error::internal(e.to_string()))?;
     let (key, seq, now) = (
@@ -883,16 +883,16 @@ async fn graph(f: &Front, p: &Plan, op: i64) -> villa::Result<()> {
     let why = format!("reverted: step {seq} of {key} went back");
     f.writer
         .write(
-            &crate::work::asks::hub(),
+            &starf::work::asks::hub(),
             "history/revert/apply",
             move |tx| {
                 norn::write::steps::mark_undone(tx, &key, seq, op)?;
                 for c in &after {
                     match c {
-                        crate::work::conclusions::Concluded::Decision(n) => {
+                        starf::work::conclusions::Concluded::Decision(n) => {
                             norn::write::decisions::withdraw(tx, *n, &why, "revert", now)?;
                         }
-                        crate::work::conclusions::Concluded::Finding(id) => {
+                        starf::work::conclusions::Concluded::Finding(id) => {
                             norn::write::notes::withdraw(tx, id, &why, "revert", now)?;
                         }
                     }
@@ -1227,11 +1227,7 @@ fn tell_manager(f: &Front, p: &Plan, out: &w::Applied) {
             .map(|c| format!(" The revert is commit {c}."))
             .unwrap_or_default()
     );
-    if let Err(e) = f
-        .core
-        .agents
-        .prompt(m, text, crate::agents::queue::Origin::Hub)
-    {
+    if let Err(e) = f.core.agents.prompt(m, text, fylgja::queue::Origin::Hub) {
         tracing::info!(
             manager = m,
             sid = p.sid,

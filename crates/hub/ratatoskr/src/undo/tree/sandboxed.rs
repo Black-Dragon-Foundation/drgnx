@@ -101,7 +101,7 @@ fn sandbox(b: &saman::Blocking) -> Sandbox {
         "build the ratatoskr binary first: {}",
         bin.display()
     );
-    Sandbox::detect(b, Tier::Full, crate::sandbox::helper_at(&bin), None)
+    Sandbox::detect(b, Tier::Full, dromi::helper_at(&bin), None)
         .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"))
 }
 

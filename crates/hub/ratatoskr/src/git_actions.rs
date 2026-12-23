@@ -9,7 +9,6 @@ pub use stofn::git as run;
 mod tests;
 pub mod views;
 
-use crate::dispatch::Caller;
 use crate::front::Front;
 use run::{As, GitError, LOCAL};
 use runstav::methods::scm::{
@@ -23,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
+use stofn::caller::Caller;
 
 /// The remote commands running, by id, and the front they report to.
 #[derive(Default)]

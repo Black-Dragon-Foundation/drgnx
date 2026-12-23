@@ -18,7 +18,7 @@ pub struct Agent {
 
 /// The agent's own writer in the registry: one writer for each agent session, the same each time.
 pub(super) fn agent_writer(st: &mut Store, who: &Agent) -> villa::Result<WriterId> {
-    let kind = if crate::outside::is_ext(&who.sid) {
+    let kind = if stjorn::outside::is_ext(&who.sid) {
         WriterKind::Outside
     } else {
         WriterKind::Agent
