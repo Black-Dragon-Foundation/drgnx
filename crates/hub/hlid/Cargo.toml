@@ -1,0 +1,17 @@
+[package]
+name = "hlid"
+description = "Hlid, the hub's model gateway: the provider table, the keys in memory, the registrations and the listeners, without the hub's front"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+hattr = { path = "../hattr", version = "0.1.0" }  # the base of the port and its future (`host::Boxed`)
+runstav = { path = "../runstav", version = "0.1.0" }  # the wire's error
+tokio.workspace = true
+tokio-util.workspace = true  # the cancel token of a session
+
+[lints]
+workspace = true

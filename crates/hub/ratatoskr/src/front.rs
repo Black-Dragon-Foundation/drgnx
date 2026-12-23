@@ -36,6 +36,8 @@ use std::time::Duration;
 use stofn::arm;
 use stofn::exit::Exit;
 
+#[cfg(test)]
+mod gateway_host_tests;
 mod hosts;
 pub(crate) use hosts::DumpedQueue;
 #[cfg(test)]

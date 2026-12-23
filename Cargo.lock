@@ -3637,6 +3637,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hlid"
+version = "0.1.0"
+dependencies = [
+ "hattr",
+ "runstav",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "hlidskjalf"
 version = "0.1.0"
 dependencies = [
@@ -6094,6 +6104,7 @@ dependencies = [
  "heimdall",
  "hermod",
  "hlaup",
+ "hlid",
  "hrafn",
  "hrafn-embed",
  "http",

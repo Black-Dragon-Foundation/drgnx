@@ -754,3 +754,25 @@ mod tests {
         });
     }
 }
+
+impl hlid::host::Host for Front {
+    fn is_live(&self, _sid: &str) -> bool {
+        false
+    }
+    fn session_socket<'a>(
+        &'a self,
+        _sid: &'a str,
+        _serve: hlid::host::Serve,
+    ) -> Boxed<'a, Result<PathBuf, Error>> {
+        Box::pin(async {
+            Err(Error::new(
+                runstav::wire::ErrorCode::Internal,
+                "not built yet",
+            ))
+        })
+    }
+    fn tool_results_cleared<'a>(&'a self, _sid: &'a str) -> Boxed<'a, ()> {
+        Box::pin(async {})
+    }
+    fn context_input(&self, _sid: &str, _tokens: u64, _trigger: u32) {}
+}
