@@ -85,6 +85,8 @@ pub struct Verdict {
     pub no_parser: Vec<String>,
     /// The parts that ran with no setting (`format-command`, `file-rules-command`).
     pub not_set: Vec<&'static str>,
+    /// The changed files of which the editor has unsaved text: `commit` writes nothing while there is one.
+    pub unsaved: Vec<String>,
 }
 
 impl Problem {
@@ -119,6 +121,12 @@ impl Verdict {
             notes.push_str(&format!("{part}: not set\n"));
         }
         // the notes come first, so that the last line is the count of the problems left out
+        if !self.unsaved.is_empty() {
+            notes.push_str(&format!(
+                "unsaved in the editor: {} (tx commit writes nothing while it is so)\n",
+                self.unsaved.join(", ")
+            ));
+        }
         let mut out = format!("token: {}\n{notes}", self.token);
         if self.problems.is_empty() {
             out.push_str("no problems\n");
@@ -262,6 +270,7 @@ pub fn check(
         problems,
         no_parser,
         not_set,
+        unsaved: Vec::new(),
     })
 }
 

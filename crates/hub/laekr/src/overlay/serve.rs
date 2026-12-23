@@ -65,9 +65,13 @@ pub async fn serve(
                 rules: f.settings().workbench_file_rules_command(),
                 dir: Some(seat.root.clone()),
             };
-            svc.overlay_check(&seat, f.parser_set(), commands)
-                .await
-                .map(|v| ok(v.text()))
+            match f.editor_unsaved(&seat.root).await {
+                Ok(unsaved) => svc
+                    .overlay_check(&seat, f.parser_set(), commands, unsaved)
+                    .await
+                    .map(|v| ok(v.text())),
+                Err(e) => Err(e),
+            }
         }
         ("tx", "commit") => commit(f, &svc, &seat, &args).await,
         ("tx", "discard") => svc
@@ -202,8 +206,12 @@ async fn commit(
         .get("message")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let unsaved = f.editor_unsaved(&seat.root).await?;
     Ok(
-        match svc.overlay_commit(seat, token.to_owned(), message).await? {
+        match svc
+            .overlay_commit(seat, token.to_owned(), message, unsaved)
+            .await?
+        {
             Ok(done) => {
                 report_edit(f, seat, &done.files).await;
                 let git = done

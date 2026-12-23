@@ -191,7 +191,7 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
             .await
             .unwrap();
         let v = svc
-            .overlay_check(&s, set().await, Commands::default())
+            .overlay_check(&s, set().await, Commands::default(), Vec::new())
             .await
             .unwrap();
         assert!(!v.token.is_empty());
@@ -202,7 +202,7 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
         // the user saves the file between check and commit
         disk(&root, "a.rs", "fn a() {}\n\nfn b_by_the_user() {}\n").await;
         let refused = svc
-            .overlay_commit(&s, v.token.clone(), None)
+            .overlay_commit(&s, v.token.clone(), None, Vec::new())
             .await
             .unwrap()
             .unwrap_err();
@@ -224,11 +224,11 @@ fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through
         // rebase, check again, commit
         assert!(svc.overlay_rebase(&s).await.unwrap().conflicts.is_empty());
         let v = svc
-            .overlay_check(&s, set().await, Commands::default())
+            .overlay_check(&s, set().await, Commands::default(), Vec::new())
             .await
             .unwrap();
         let done = svc
-            .overlay_commit(&s, v.token, None)
+            .overlay_commit(&s, v.token, None, Vec::new())
             .await
             .unwrap()
             .unwrap();
@@ -258,11 +258,11 @@ fn a_git_commit_that_fails_after_the_write_names_the_files_as_not_committed() {
             .await
             .unwrap();
         let v = svc
-            .overlay_check(&s, set().await, Commands::default())
+            .overlay_check(&s, set().await, Commands::default(), Vec::new())
             .await
             .unwrap();
         let refused = svc
-            .overlay_commit(&s, v.token, Some("message".to_owned()))
+            .overlay_commit(&s, v.token, Some("message".to_owned()), Vec::new())
             .await
             .unwrap()
             .unwrap_err();
@@ -338,11 +338,7 @@ fn a_handle_given_for_an_overlay_file_is_accepted_by_an_edit_in_that_overlay() {
         svc.overlay_edit(&s, vec![line("a.rs", 2, "TWO\nTWO-B\n")])
             .await
             .unwrap();
-        let o = svc
-            .overlay_texts(&s.key, &root)
-            .await
-            .unwrap()
-            .unwrap_or_default();
+        let o = svc.overlay_texts(&s.key, &root).await.unwrap();
         let ranges = vec![("a.rs".to_owned(), 2, 3)];
         let given = muninn::workbench::hashes_of(&root, &o, ranges.clone()).await;
         let from_disk = muninn::workbench::hashes_of(&root, &[], ranges).await;
@@ -367,5 +363,30 @@ fn a_handle_given_for_an_overlay_file_is_accepted_by_an_edit_in_that_overlay() {
         };
         let out = svc.overlay_edit(&s, vec![fresh]).await.unwrap();
         assert!(matches!(out[0], Outcome::In { .. }), "{out:?}");
+    });
+}
+
+/// `check` names a changed file of which the editor has unsaved text, and `commit` writes nothing and keeps the overlay.
+#[test]
+fn unsaved_text_is_named_by_check_and_stops_commit_with_the_overlay_kept() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", A).await;
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        svc.overlay_edit(&s, vec![line("a.rs", 2, "TWO\n")])
+            .await
+            .unwrap();
+        let typed = vec![("a.rs".to_owned(), Arc::from(&b"typed\n"[..]))];
+        let v = svc
+            .overlay_check(&s, set().await, Commands::default(), typed.clone())
+            .await
+            .unwrap();
+        assert_eq!(v.unsaved, ["a.rs"]);
+        let out = svc.overlay_commit(&s, v.token, None, typed).await.unwrap();
+        assert!(matches!(out, Err(Refusal::Unsaved { .. })), "{out:?}");
+        assert_eq!(on_disk(&root, "a.rs").await.as_deref(), Some(A));
+        assert_eq!(svc.overlay_files(&s).await.unwrap().len(), 1);
     });
 }

@@ -626,6 +626,12 @@ impl laekr::host::Host for Front {
     fn parser_set(&self) -> Arc<hrafn::chunk::ParserSet> {
         self.search.parsers().current()
     }
+    fn editor_unsaved<'a>(
+        &'a self,
+        root: &'a Path,
+    ) -> Boxed<'a, villa::Result<hrafn::aside::Unsaved>> {
+        muninn::host::Host::unsaved_texts(self, root)
+    }
     fn remotes(&self) -> &laekr::git_actions::Remotes {
         &self.core.git
     }

@@ -60,6 +60,7 @@ fn a_commit_writes_exactly_what_check_saw() {
                 token: &token,
                 texts: &texts,
                 base: &base,
+                unsaved: &[],
             },
         )
         .unwrap();
@@ -89,6 +90,7 @@ fn a_stale_token_is_refused() {
                 token: &token,
                 texts: &texts,
                 base: &base,
+                unsaved: &[],
             },
         );
         assert_eq!(r, Err(Refusal::StaleToken));
@@ -115,6 +117,7 @@ fn a_disk_change_after_check_refuses_the_whole_commit_and_keeps_the_overlay() {
                 token: &token,
                 texts: &texts,
                 base: &base,
+                unsaved: &[],
             },
         );
         assert_eq!(
@@ -145,6 +148,7 @@ fn a_disk_change_after_check_refuses_the_whole_commit_and_keeps_the_overlay() {
                 token: &token,
                 texts: &texts,
                 base: &base,
+                unsaved: &[],
             },
         );
         assert_eq!(
@@ -190,6 +194,7 @@ fn a_write_that_does_not_read_back_is_an_error_never_success() {
                 token: &token,
                 texts: &texts,
                 base: &base,
+                unsaved: &[],
             },
         );
         match r {
@@ -249,6 +254,7 @@ fn a_commit_with_a_message_makes_one_git_commit_of_those_files_with_the_hooks() 
                 token: &token,
                 texts: &texts,
                 base: &base,
+                unsaved: &[],
             },
         )
         .unwrap();
@@ -270,6 +276,41 @@ fn a_commit_with_a_message_makes_one_git_commit_of_those_files_with_the_hooks() 
             "the user's staged file is still staged"
         );
         assert_eq!(sh(b, &root, "git rev-list --count HEAD").trim(), "2");
+    })
+    .unwrap();
+}
+
+/// The editor's text of a file that the commit would write, and that is not the disk's: nothing is written. The editor's
+/// text of a file as the disk has it stops nothing.
+#[test]
+fn unsaved_text_of_a_changed_file_refuses_the_whole_commit() {
+    saman::entry(|b| {
+        let (_d, root) = on_disk(b);
+        let (texts, base) = overlay();
+        let token = overlay_hash(&texts);
+        let held = |text: &str| vec![("a.rs".to_owned(), std::sync::Arc::from(text.as_bytes()))];
+        let commit = |unsaved: &[(String, std::sync::Arc<[u8]>)]| {
+            write_all(
+                b,
+                &Disk,
+                &Request {
+                    root: &root,
+                    token: &token,
+                    texts: &texts,
+                    base: &base,
+                    unsaved,
+                },
+            )
+        };
+        assert_eq!(
+            commit(&held("fn typed() {}\n")),
+            Err(Refusal::Unsaved {
+                files: vec!["a.rs".to_owned()]
+            })
+        );
+        assert_eq!(text(b, &root, "a.rs").as_deref(), Some("fn a() {}\n"));
+        assert_eq!(text(b, &root, "c.rs"), None, "no file is written");
+        assert!(commit(&held("fn a() {}\n")).is_ok());
     })
     .unwrap();
 }

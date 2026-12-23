@@ -29,7 +29,7 @@ use spor::overlay::{ABSENT, OverlayEvent, OverlayState, text_hash};
 use spor::{Cause, Store, TakeFrom};
 
 use self::check::{Changed, Commands, Verdict, check, texts_of};
-use self::commit::{Disk, Refusal, Request, git_commit, write_all};
+use self::commit::{Disk, Refusal, Request, git_commit, unsaved_over, write_all};
 use crate::streams::Service;
 use crate::streams::edit::{Agent, agent_writer, whole_text_events};
 use crate::streams::sessions::DISK_BASE;
@@ -398,6 +398,7 @@ impl Service {
         seat: &Seat,
         set: Arc<ParserSet>,
         commands: Commands,
+        unsaved: hrafn::aside::Unsaved,
     ) -> villa::Result<Verdict> {
         let files = self.overlay_files(seat).await?;
         let root = seat.root.clone();
@@ -409,7 +410,9 @@ impl Service {
                 root: &root,
                 texts: &texts,
             };
-            check(b, &set, &view, &seen, &commands)
+            let mut verdict = check(b, &set, &view, &seen, &commands)?;
+            verdict.unsaved = unsaved_over(b, &Disk, &root, &texts, &unsaved);
+            villa::Result::Ok(verdict)
         })
         .await??;
         let (seat, token, at) = (seat.clone(), verdict.token.clone(), now_ms());
@@ -430,6 +433,7 @@ impl Service {
         seat: &Seat,
         token: String,
         message: Option<String>,
+        unsaved: hrafn::aside::Unsaved,
     ) -> villa::Result<Result<Committed, Refusal>> {
         let files = self.overlay_files(seat).await?;
         let state = self.overlay_state(seat).await?;
@@ -449,6 +453,7 @@ impl Service {
                     token: &token,
                     texts: &texts,
                     base: &base,
+                    unsaved: &unsaved,
                 },
             )
         })

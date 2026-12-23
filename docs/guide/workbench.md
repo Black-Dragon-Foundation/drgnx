@@ -65,7 +65,9 @@ session and worktree. The files on the disk stay as they are until a commit.
 - **`tx commit`** takes the `token`, and an optional `message`. It writes the files only when the token is the one
   `check` gave for the overlay as it is now, and each file on the disk is as it was when the overlay first touched it.
   The write is read back; a write that does not read back is an error. When the overlay is in a git worktree, the files
-  are committed in one git commit. A refusal writes nothing and keeps the overlay. When git does not take the commit after
+  are committed in one git commit. When the editor holds
+  unsaved text of one of these files that differs from the disk, `check` names the file and `commit` writes nothing:
+  save or drop that text first. A refusal writes nothing and keeps the overlay. When git does not take the commit after
   the write, the answer names the files, says that they are written to the disk and NOT committed, and gives git's
   words; the overlay is over then.
 - **`tx rebase`** applies the overlay again on the disk's text now (a three-way merge by lines). A file that meets a change

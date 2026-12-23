@@ -180,3 +180,19 @@ fn the_verdict_is_at_most_2_kb_and_ends_with_a_count() {
     let last = text.lines().last().unwrap_or_default();
     assert!(last.contains("more problems"), "{last}");
 }
+
+/// A file with unsaved text in the editor is named above the problems.
+#[test]
+fn the_verdict_names_the_files_with_unsaved_text() {
+    let v = Verdict {
+        token: "t".to_owned(),
+        problems: Vec::new(),
+        no_parser: Vec::new(),
+        not_set: Vec::new(),
+        unsaved: vec!["a.rs".to_owned(), "b.rs".to_owned()],
+    };
+    assert_eq!(
+        v.text(),
+        "token: t\nunsaved in the editor: a.rs, b.rs (tx commit writes nothing while it is so)\nno problems\n"
+    );
+}

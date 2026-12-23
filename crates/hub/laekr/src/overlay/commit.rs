@@ -2,16 +2,18 @@
 //!
 //! The order, and a refusal at each step that writes nothing before it:
 //! 1. the token equals the overlay's hash now, else `StaleToken`;
-//! 2. for each file, the disk's text still has the hash that the overlay was made on (`base`), else `DiskDiffers`, naming
+//! 2. the user's editor holds no unsaved text of these files that is not the disk's, else `Unsaved`, naming them;
+//! 3. for each file, the disk's text still has the hash that the overlay was made on (`base`), else `DiskDiffers`, naming
 //!    the files, and not one file is written;
-//! 3. each file is written through [`Files::write`] (production: `eitri::replace_file`);
-//! 4. each file is read back and compared with the overlay's text, else `NotWritten`, naming the files: never success.
+//! 4. each file is written through [`Files::write`] (production: `eitri::replace_file`);
+//! 5. each file is read back and compared with the overlay's text, else `NotWritten`, naming the files: never success.
 //!
 //! The report, the index rows, the optional git commit and the end of the overlay are the caller's (`streams::overlay`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
 
 /// The files of the worktree, as `commit` reaches them. Production is [`Disk`]; a test replaces it to make a disk that loses
 /// bytes.
@@ -77,6 +79,8 @@ pub struct Request<'a> {
     pub texts: &'a BTreeMap<String, Option<String>>,
     /// For each path, the hash of the disk's text when the overlay first touched it (`spor::overlay::ABSENT`: no file).
     pub base: &'a BTreeMap<String, String>,
+    /// The texts that the user's editor holds and has not saved.
+    pub unsaved: &'a [(String, Arc<[u8]>)],
 }
 
 /// Why a commit wrote nothing, or not all.
@@ -84,6 +88,8 @@ pub struct Request<'a> {
 pub enum Refusal {
     /// The overlay changed since `check` (or no check).
     StaleToken,
+    /// The editor holds text of these files that is not saved: nothing was written.
+    Unsaved { files: Vec<String> },
     /// The disk's text of these files is not the text the overlay was made on: nothing was written.
     DiskDiffers { files: Vec<String> },
     /// These files were written and do not read back as the overlay's text.
@@ -97,6 +103,11 @@ impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Refusal::StaleToken => f.write_str("stale token"),
+            Refusal::Unsaved { files } => write!(
+                f,
+                "the editor has unsaved text of {}: save or drop it",
+                files.join(", ")
+            ),
             Refusal::DiskDiffers { files } => write!(f, "the disk changed: {}", files.join(", ")),
             Refusal::NotWritten { files } => write!(f, "not written: {}", files.join(", ")),
             Refusal::GitFailed { files, why } => write!(
@@ -114,7 +125,26 @@ pub struct Written {
     pub files: Vec<String>,
 }
 
-/// The steps 1 to 4 of the module's order, over FILES.
+/// The paths of TEXTS whose UNSAVED text in the editor is not the text on disk.
+pub fn unsaved_over(
+    b: &saman::Blocking,
+    files: &dyn Files,
+    root: &Path,
+    texts: &BTreeMap<String, Option<String>>,
+    unsaved: &[(String, Arc<[u8]>)],
+) -> Vec<String> {
+    // a disk text that cannot be read is no proof that the editor holds the same
+    unsaved
+        .iter()
+        .filter(|(path, held)| {
+            texts.contains_key(path)
+                && !matches!(files.read(b, root, path), Ok(Some(disk)) if disk == held.as_ref())
+        })
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+/// The steps 1 to 5 of the module's order, over FILES.
 pub fn write_all(
     b: &saman::Blocking,
     files: &dyn Files,
@@ -124,7 +154,12 @@ pub fn write_all(
     if spor::overlay::overlay_hash(req.texts) != req.token {
         return Err(Refusal::StaleToken);
     }
-    // 2) the disk's text of each file is the text the overlay was made on: a text that cannot be read is no proof
+    // 2) the editor's unsaved text of a file is the user's: it is not written over
+    let held = unsaved_over(b, files, req.root, req.texts, req.unsaved);
+    if !held.is_empty() {
+        return Err(Refusal::Unsaved { files: held });
+    }
+    // 3) the disk's text of each file is the text the overlay was made on: a text that cannot be read is no proof
     let differs: Vec<String> = req
         .texts
         .keys()
@@ -141,7 +176,7 @@ pub fn write_all(
     if !differs.is_empty() {
         return Err(Refusal::DiskDiffers { files: differs });
     }
-    // 3) every file is written, a failure is kept and the others go on (the answer names the files)
+    // 4) every file is written, a failure is kept and the others go on (the answer names the files)
     let mut failed: BTreeSet<String> = BTreeSet::new();
     for (path, text) in req.texts {
         if files
@@ -151,7 +186,7 @@ pub fn write_all(
             failed.insert(path.clone());
         }
     }
-    // 4) every file is read back: success is what the disk holds, never what the write said
+    // 5) every file is read back: success is what the disk holds, never what the write said
     for (path, text) in req.texts {
         let held = files.read(b, req.root, path);
         let same = match (&held, text) {
