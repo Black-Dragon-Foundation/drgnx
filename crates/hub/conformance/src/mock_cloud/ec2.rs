@@ -103,7 +103,7 @@ fn owned(st: &State, tags: &BTreeMap<String, String>) -> bool {
     }
 }
 
-fn instance_xml(i: &Instance) -> String {
+pub(super) fn instance_xml(i: &Instance) -> String {
     let (code, name) = i.aws_state();
     let spot = if i.spot {
         "<instanceLifecycle>spot</instanceLifecycle>"

@@ -58,7 +58,14 @@ pub(crate) struct Instance {
     pub user_data: Option<String>,
     /// Its public name (`dnsName`): its container's name with containers on, else its id.
     pub address: String,
+    /// Its number among the mock's machines, from [`FIRST_SLOT`]: what `{n}` stands for in `--ip` and `--run-opt`.
+    pub slot: usize,
+    /// Its public address (`ipAddress`), with `--ip`: the one its container has.
+    pub ip: Option<String>,
 }
+
+/// The number of the first machine: the numbers are the last part of an address too.
+const FIRST_SLOT: usize = 101;
 
 impl Instance {
     pub fn new(provider: Provider, id: &str, name: &str, zone: &str, now: u64) -> Instance {
@@ -91,6 +98,8 @@ impl Instance {
             seeded: false,
             user_data: None,
             address: id.into(),
+            slot: 0,
+            ip: None,
         }
     }
 
@@ -279,6 +288,10 @@ pub(crate) struct Podman {
     pub sock: Option<String>,
     pub bin: String,
     pub image: String,
+    /// `--rootfs DIR`: each machine is an overlay over this root file system (on the podman host), and not of `image`.
+    pub rootfs: Option<String>,
+    /// `--ip ADDR`: the address of machine `{n}`, for a network with no name server.
+    pub ip: Option<String>,
     pub network: String,
     pub prefix: String,
     pub run: String,
@@ -286,8 +299,13 @@ pub(crate) struct Podman {
     pub metadata: Option<String>,
     /// More `podman run` options for each instance (`--run-opt OPT`, repeatable, each one argument such as
     /// `--volume=SRC:DST:ro`, SRC on the podman host): what the fleet's runners have, their share, base image and the
-    /// devices and caps rootless podman needs inside.
+    /// devices and caps rootless podman needs inside. `{n}` is the machine's number, so each can have a folder of its own.
     pub run_opts: Vec<String>,
+}
+
+/// TEXT for the machine numbered SLOT.
+fn numbered(text: &str, _slot: usize) -> String {
+    text.to_string()
 }
 
 impl Podman {
@@ -301,36 +319,37 @@ impl Podman {
         c
     }
 
+    /// The `podman run` of instance I's container.
+    fn run_args(&self, i: &Instance) -> Vec<String> {
+        let mut a: Vec<String> = ["run", "-d", "--name"].map(String::from).into();
+        a.push(self.container(i));
+        a.extend(["--label".into(), format!("drgnx.fleet={}", self.run)]);
+        a.extend([
+            "--label".into(),
+            format!("drgnx.cloud-instance={}", i.key()),
+        ]);
+        a.extend(["--memory", "1g", "--memory-swap", "1g"].map(String::from));
+        a.extend(["--security-opt", "label=disable"].map(String::from));
+        // the image's stand-in for cloud-init reads the instance's user-data from here (a URL, no secret)
+        if let Some(md) = &self.metadata {
+            a.extend([
+                "--env".into(),
+                format!("DRGNX_FAKE_CLOUD_METADATA={md}/__metadata/{}", i.key()),
+            ]);
+        }
+        a.extend(self.run_opts.iter().map(|o| numbered(o, i.slot)));
+        a.extend(["--network".into(), self.network.clone()]);
+        a.push(self.image.clone());
+        a
+    }
+
     pub fn start(&self, b: &saman::Blocking, i: &Instance) {
         let Some(sock) = &self.sock else { return };
         if i.seeded {
             return;
         }
         let name = self.container(i);
-        let mut cmd = self.cmd(sock);
-        cmd.args(["run", "-d", "--name", &name])
-            .args(["--label", &format!("drgnx.fleet={}", self.run)])
-            .args(["--label", &format!("drgnx.cloud-instance={}", i.key())])
-            .args([
-                "--memory",
-                "1g",
-                "--memory-swap",
-                "1g",
-                "--security-opt",
-                "label=disable",
-            ]);
-        // the image's stand-in for cloud-init reads the instance's user-data from here (a URL, no secret)
-        if let Some(md) = &self.metadata {
-            cmd.args([
-                "--env",
-                &format!("DRGNX_FAKE_CLOUD_METADATA={md}/__metadata/{}", i.key()),
-            ]);
-        }
-        cmd.args(&self.run_opts);
-        let out = cmd
-            .args(["--network", &self.network, &self.image])
-            .output(b);
-        match out {
+        match self.cmd(sock).args(self.run_args(i)).output(b) {
             Ok(o) if o.status.success() => {}
             Ok(o) => annall::err_line(&format!(
                 "ratatoskr-mock cloud: starting {name} failed: {}",
@@ -417,4 +436,61 @@ pub(crate) fn syslog_time(secs: u64) -> String {
 /// Only the `Z` form, with optional fraction.
 pub(crate) fn parse_iso(s: &str) -> Option<u64> {
     s.ends_with('Z').then(|| stund::parse_rfc3339(s)).flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::ec2::instance_xml;
+    use super::*;
+
+    // [D] pure: on a network with no name server each machine has an address of its own, which `DescribeInstances` gives,
+    // its own number in each `--run-opt`, and the root file system in place of an image; without the options nothing of
+    // it shows
+    #[test]
+    fn a_machine_has_its_address_its_number_and_the_root_file_system() {
+        saman::entry(|b| {
+            let podman = |rootfs: Option<&str>, ip: Option<&str>| Podman {
+                sock: Some("/run/none.sock".into()),
+                bin: "podman".into(),
+                image: "img".into(),
+                rootfs: rootfs.map(String::from),
+                ip: ip.map(String::from),
+                network: "net".into(),
+                prefix: "p".into(),
+                run: "r".into(),
+                metadata: None,
+                run_opts: vec!["--volume=/v/m{n}:/s".into()],
+            };
+            let two = |p: Podman| {
+                let mut st = State::new(b, None, p, None);
+                ["i-1", "i-2"].map(|id| {
+                    let i = Instance::new(Provider::Aws, id, id, "us-east-1a", st.now);
+                    let n = st.add_instance(i);
+                    let i = &st.instances[n];
+                    (st.podman.run_args(i), instance_xml(i))
+                })
+            };
+            let has = |a: &[String], x: &str, y: &str| a.windows(2).any(|w| w[0] == x && w[1] == y);
+            for ((args, xml), n) in two(podman(Some("/root"), Some("10.9.0.{n}")))
+                .iter()
+                .zip([101, 102])
+            {
+                let ip = format!("10.9.0.{n}");
+                assert!(has(args, "--ip", &ip), "{args:?}");
+                assert!(
+                    xml.contains(&format!("<ipAddress>{ip}</ipAddress>")),
+                    "{xml}"
+                );
+                assert!(args.contains(&format!("--volume=/v/m{n}:/s")), "{args:?}");
+                assert!(args.ends_with(&["/root:O".into(), "/sbin/init".into()]));
+                assert!(args.contains(&"--rootfs".into()) && !args.contains(&"img".into()));
+            }
+            for (args, xml) in two(podman(None, None)) {
+                assert_eq!(args.last().map(String::as_str), Some("img"));
+                assert!(!args.iter().any(|a| a == "--ip" || a == "--rootfs"));
+                assert!(!xml.contains("ipAddress"), "{xml}");
+            }
+        })
+        .unwrap();
+    }
 }

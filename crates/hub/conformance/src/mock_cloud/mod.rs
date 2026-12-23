@@ -861,6 +861,8 @@ pub fn run(b: &saman::Blocking, args: &[String]) {
         sock: (sock != "none").then_some(sock),
         bin: one("--podman").unwrap_or_else(|| "podman".into()),
         image: one("--image").unwrap_or_else(|| "localhost/drgnx-fake-runner".into()),
+        rootfs: one("--rootfs"),
+        ip: one("--ip"),
         network: one("--network").unwrap_or_else(|| format!("fleet-{run_id}")),
         prefix: prefix.clone(),
         run: run_id.clone(),
