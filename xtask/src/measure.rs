@@ -171,8 +171,13 @@ fn cpus_allowed(b: &saman::Blocking) -> String {
 }
 
 pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
-    on_island(stig::var("DRGNX_PERF_ISLAND").as_deref(), &cpus_allowed(b))
-        .map_err(villa::Error::refused)?;
+    let (island, cpus) = (stig::var("DRGNX_PERF_ISLAND"), cpus_allowed(b));
+    on_island(island.as_deref(), &cpus).map_err(villa::Error::refused)?;
+    // which cores the numbers are from: a report with no island is another job's noise
+    out_line(&format!(
+        "cores {cpus}, island {}",
+        island.as_deref().unwrap_or("none")
+    ));
     if args.first().map(String::as_str) == Some("records_org_scale") {
         return records_org_scale(b, &args[1..]);
     }
