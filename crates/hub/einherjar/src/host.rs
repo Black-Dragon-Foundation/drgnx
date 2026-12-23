@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock, Weak};
 
-/// The servers a session's MCP socket serves (name, tools) and those it should serve and does not (name, why).
 /// The MCP servers of a session: those it has, and those it should have and has not.
 pub struct Served {
     pub up: Vec<ServerUp>,

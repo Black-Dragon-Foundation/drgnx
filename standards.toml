@@ -1077,7 +1077,7 @@ backoff_later = [
 # The hub's connections to its crates (rule `host-port`, docs/develop/hub.md "Crates of the hub"): the traits that
 # `impls` implements keep the shape of a `Host` or a port; `base` holds the trait `Base`.
 [ports]
-impls = ["crates/hub/ratatoskr/src/front/hosts.rs"]
+impls = ["crates/hub/ratatoskr/src/front/hosts.rs", "crates/hub/einherjar/src/port.rs"]
 base = "crates/hub/hattr/src/host.rs"
 
 # The control plane (rule `no-blocking-on-plane`, docs/develop/standards/concurrency.md "The control plane"): the files of

@@ -37,7 +37,9 @@ pub trait Host: hattr::host::Base {
 }
 ```
 
-`cargo xtask standards` checks the traits that `front/hosts.rs` implements (rule `host-port`).
+`cargo xtask standards` checks the traits that `front/hosts.rs` and `einherjar`'s `port.rs` implement (rule
+`host-port`, the `[ports]` files of `standards.toml`). `verk::Hub` (implemented in `ratatoskr`'s `coord.rs`) is a
+connection too, but not a `Host`: the rule does not check it.
 
 | Crate | What | Depends on |
 |---|---|---|

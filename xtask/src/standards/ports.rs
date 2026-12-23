@@ -2,7 +2,8 @@
 //! implement (the hub's connections to the crates below it) is in a `host.rs`, a `Host` extends the base or another
 //! `Host`, no method of the base is declared again, and no return type holds a tuple or a guard.
 //!
-//! Limit: a type alias is read in the trait's own file only. An alias of another file can hide a tuple or a guard.
+//! Limits: a type alias is read in the trait's own file only, so an alias of another file can hide a tuple or a guard.
+//! A trait that comes in through a glob `use` is not seen, and neither is an impl outside the `[ports]` files.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
