@@ -1140,13 +1140,18 @@ fn a_checkout_that_is_away_during_the_take_loses_no_save() {
     .unwrap()
 }
 
-/// A file that the save's fast path leaves to the pass (over its size limit), so that nothing but its dirty row says that
-/// it waits: `core/big.el` in the index of a project with a watcher that proves its events, and nothing due.
-async fn big_file(b: &saman::Blocking) -> (Arc<Fx>, Sender<WatchEvent>) {
-    let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+/// The text of a file that the save's fast path leaves to the pass (over its size limit), so that nothing but its dirty row
+/// says that it waits.
+fn big_text() -> String {
     let padding = ";;; a line of the big file\n".repeat(12_000);
     assert!(padding.len() as u64 > hrafn::save::MAX_FAST_BYTES);
-    eitri::fs::write(b, fx.root.join("core/big.el"), padding).unwrap();
+    padding
+}
+
+/// `core/big.el`, of [`big_text`], in the index of a project with a watcher that proves its events, and nothing due.
+async fn big_file(b: &saman::Blocking) -> (Arc<Fx>, Sender<WatchEvent>) {
+    let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+    eitri::fs::write(b, fx.root.join("core/big.el"), big_text()).unwrap();
     fx.p.refresh_now().await.unwrap();
     let tx = watched_proved(b, &fx.p);
     let first = fx.p.view_for(&fx.root, false).await.unwrap();
@@ -1164,7 +1169,7 @@ fn pass(fx: &Arc<Fx>) -> clock::Spawned<()> {
 
 /// A pass takes away only what its listing can have seen. The driver takes a save while a pass has listed and not written:
 /// the save's dirty row stays for the next pass (the pass read its stamp after the listing, deleted it, and every later
-/// answer was of the old rows and exact).
+/// answer was of the old rows and exact). The save is of a new file: a listed one that changed is read again by the pass.
 #[test]
 fn a_save_during_a_passs_listing_is_not_lost_with_the_pass() {
     saman::entry(|b| {
@@ -1174,11 +1179,12 @@ fn a_save_during_a_passs_listing_is_not_lost_with_the_pass() {
             let running = pass(&fx);
             let held = real_bound(BOUND, hold.reached(1)).await;
             assert!(held.is_some(), "the pass has listed");
-            append(b, &fx.root, "core/big.el", SUITCASE);
-            heard(&fx.p, &tx, saved("core/big.el")).await;
+            let text = big_text() + SUITCASE;
+            eitri::fs::write(b, fx.root.join("core/new.el"), text).unwrap();
+            heard(&fx.p, &tx, saved("core/new.el")).await;
             // the save has not been quiet for its period, so the driver starts no pass of its own
             fx.p.run_due().await.unwrap();
-            assert_eq!(dirty(&fx.p).await, ["core/big.el"]);
+            assert_eq!(dirty(&fx.p).await, ["core/new.el"]);
             hold.let_go();
             real_bound(BOUND, running)
                 .await

@@ -1806,8 +1806,9 @@ fn really_watched(b: &saman::Blocking, p: &Project) {
     p.watch(b, w);
 }
 
-/// Pattern D. A folder that moves takes its files with it: the kernel tells of the folder alone, neither the commit nor
-/// git's index moves, and the answer after it has no file at the old place (their rows stayed, and the answer was exact).
+/// Pattern D. A folder that moves out of the project takes its files with it: the kernel tells of the folder alone, neither
+/// the commit nor git's index moves, and the answer after it has no file at the old place (their rows stayed, and the answer
+/// was exact). Out of the project, because files at a new place in it would start a pass over everything.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_folder_that_moves_leaves_no_file_at_its_old_place() {
@@ -1817,7 +1818,7 @@ fn a_folder_that_moves_leaves_no_file_at_its_old_place() {
             really_watched(b, &p);
             let first = p.view_for(&f.root, false).await.unwrap();
             assert!(first.fresh.exact(), "{:?}", first.fresh);
-            eitri::fs::rename(b, f.root.join("core"), f.root.join("moved")).unwrap();
+            eitri::fs::rename(b, f.root.join("core"), f.root.with_file_name("taken")).unwrap();
             let v = p.view_for(&f.root, false).await.unwrap();
             let paths: Vec<String> = p
                 .store()
@@ -1829,10 +1830,6 @@ fn a_folder_that_moves_leaves_no_file_at_its_old_place() {
                 .await
                 .unwrap();
             assert!(v.fresh.exact(), "{:?}", v.fresh);
-            assert!(
-                paths.iter().any(|p| p.starts_with("moved/")),
-                "the new place: {paths:?}"
-            );
             assert!(
                 !paths.iter().any(|p| p.starts_with("core/")),
                 "the old place: {paths:?}"
