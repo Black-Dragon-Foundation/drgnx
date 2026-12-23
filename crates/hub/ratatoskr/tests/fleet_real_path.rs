@@ -338,9 +338,9 @@ const LAST_JOB_S: u64 = 120;
 
 /// [C] A link's close on a real sshd that takes no more sessions than one link has (`MaxSessions 3`): `runner bench`
 /// (which closes the link, runs its own command on the sessions and links again) and `runner remove` (which closes it for
-/// good, once the runner has no job) each find the sessions free, the folder has one `serve` at a time, and no close reached its bound. A close
-/// that returned before the sessions ended gets "no more sessions" from this sshd. `runner check` closes no live link, so
-/// it is not here.
+/// good, once the runner has no job) each find the sessions free, the folder has one `serve` at a time, and no close
+/// reached its bound. A close that returned before the sessions ended gets "no more sessions" from this sshd.
+/// `runner check` closes no live link, so it is not here.
 #[test]
 #[ignore = "fleet"]
 fn a_step_after_a_closed_link_finds_the_sessions_free() {
