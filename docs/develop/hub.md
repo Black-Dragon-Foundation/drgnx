@@ -4496,6 +4496,15 @@ Transport`):
   **The hub never sends `-O exit`**, and dropping an `OpensshTransport` detaches its masters, which stay up for
   `ControlPersist 10m` so the next hub resumes them. Sessions are opened from a handle that owns nothing (dropping it
   never touches the master); one owner per master stops or detaches it.
+- `lost_because(r)`: ssh's words when the last `open` of R counted its link as lost. `LinkError::Lost` itself has none,
+  because nothing decides by them. Each loss that ssh reports is a line of the hub's log (`ssh lost the link`, with the
+  crate's `kind`: `Connect`, `Disconnected`, `RemoteProcessTerminated`, `SshMux`, `ChildIo`, or `Deadline`). A step of
+  the registry (`registry/step.rs`: the host key, a script, the probe of `serve`) that meets a lost link names itself and
+  these words to the person and in a warning of the log.
+- sshd counts a session until its command has ended, not until the hub has dropped it. So the probe of `serve` (`add`,
+  the update's gate) ends the input of its sessions and waits for their commands (`step::ended`, at most 10 s, then an
+  error that names `serve`; an `add` then keeps no record). The link's own close does not wait for the old `serve`: up to
+  six sessions are open for that moment, below sshd's default `MaxSessions` of 10.
 
 `OpensshTransport` and `effective` are `cfg(all(unix, not(target_os = "android")))`: the `openssh` crate (native mux
 only, no process mux) with `config_file`, `KnownHosts::Strict` and `ControlPersist::IdleFor(600)` on the master's
@@ -4761,7 +4770,11 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
   A late attempt whose rows the next attempt reruns gets a `cancel` after each `hello-ok` that lists it. Only the state
   `requeued` in the attempt's own record says that it is late: a refused offer was no start, so the next offer has the same
   attempt number, and a mark by number would stop the attempt that runs. An end by a `cancelled` verdict with no stop in
-  the store reads as `stopped` by the runner that said it, never as a failed step.
+  the store reads as `stopped` by the runner that said it, never as a failed step. The rule reads the job's record, so it
+  holds after the job has ended, also by the user's stop. The log route and the redactor read the same record: the log of a
+  late attempt keeps its redaction after the job's end. With the record pruned nobody knows if the log holds keys, so none
+  of it is taken in: the late attempt gets a `cancel` and no `attach`, and the hub forgets it, so its next `named` list
+  lets the runner remove the attempt's folder.
   The label `shared` (it keeps a result out of a gate) comes from the machines of the rows that count, not only from the
   last runner: one row of a shared runner, or of a runner that was removed, gives it (`Queue::shared_of`). When the rows
   are done while another runner has the offer, the end names the attempt and the runner that gave the latest row.
@@ -5630,7 +5643,8 @@ dial that fails while the old `serve` still holds the runner folder) counts noth
 2026-12-22: the lost link and the next dial's were two losses, and benched it).
 **The check** runs every 300 s per runner (`CHECK_EVERY_S`; `Queue::check_now` makes it due), on a ready or benched one:
 a `probe` frame (its `probe-result`: the contract's missing items, `check_limits`, the free disk), a canary attempt
-offered straight to the runner (job `health<runner><at>`, letters and digits as a runner takes a job id, `true` in
+offered straight to the runner (job `health<runner><at><8 hex digits of the attempt's nonce>`, so two checks in one
+second have two ids: a runner refuses an id that another placement holds; letters and digits as a runner takes a job id, `true` in
 `RemoteRunner.image`, of `forseti::Kind::Canary`, the hub's own kind that only the check makes: a submitted job of that
 kind is refused, "canary is the hub's own kind" (`CANARY_IS_THE_HUBS`, `Queue::check_kind`), priority 1, no grace;
 the machine's own runner has no image, and its `serve` runs this one job, kind canary and command `true`, on the host
@@ -6042,7 +6056,7 @@ all debug runs keep at most 4 GB, and a project's own cap is its child key `disk
 Tests: `runners::disk::` [D] (reports, reclaim orders, pins, every eviction recorded, a source item removed only
 through its source after `live`, a report-only item never ordered); `runners::queue::tests::disk_pins` [D] (pins at a
 commit, an entry and an end; a report makes no order); `runners::local::` [D] (light jobs only, the 2 GiB, the local pass never removing what is in use); `runner_cli::runner_disk_prints_classes_sizes_and_states`
-[D]; conformance `runners/disk-user-only` [B]; `fleet_drills::drill::fleet_guard_evicts_an_idle_build_dir_on_order` [C].
+[D]; conformance `runners/disk-user-only` [B]; `fleet_drills::drill::fleet_guard_evicts_an_idle_mirror_on_order` [C].
 
 ## Streams (`ratatoskr::streams`)
 

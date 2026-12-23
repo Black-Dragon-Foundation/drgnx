@@ -716,9 +716,20 @@ pub struct Locks {
     git_dir: PathBuf,
 }
 
-/// A held lock, released when dropped.
+/// A held lock, let go when dropped, by an unlock and not by the close alone: a child that another thread starts has a
+/// copy of the descriptor until its `exec`, and a close leaves the lock with that copy. Nothing keeps a slot by such a
+/// copy: a job's job-exec takes a lock on a descriptor of its own ([`hold_for_job`]).
 pub struct Held {
-    _file: fs::File,
+    file: fs::File,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // the close that follows lets it go too, once no child has a copy
+        if let Err(e) = rustix::fs::flock(&self.file, FlockOperation::Unlock) {
+            tracing::warn!(error = %e, "a checkout slot's lock was not unlocked: it goes with its descriptor");
+        }
+    }
 }
 
 impl Locks {
@@ -758,7 +769,7 @@ impl Locks {
         eitri::fs::create_dir_all(b, &self.git_dir)?;
         let file = eitri::open_lock(b, std::path::Path::new(&self.git_dir.join(name)), 0o666)?;
         match rustix::fs::flock(&file, op) {
-            Ok(()) => Ok(Some(Held { _file: file })),
+            Ok(()) => Ok(Some(Held { file })),
             Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
             Err(e) => Err(io::Error::from(e).into()),
         }
@@ -1608,6 +1619,47 @@ mod tests {
             .unwrap()
             .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
             .unwrap();
+    }
+
+    // [D] (the desktop, 2026-12-22: "every slot of its family is in use by jobs at other inputs" ended attempts; one way
+    // to it): a child that another thread starts has a copy of the lock's descriptor until its `exec`. A read lock that
+    // `serve` let go in that time holds the slot from no move. The copy here is that child's, held as long as the test needs
+    #[test]
+    fn a_lock_let_go_is_free_while_a_child_still_has_its_descriptor() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let locks = Locks::of(&paths(t.path(), &key("w"), 0));
+            let read = locks.read(b).unwrap();
+            let childs = read.file.try_clone().unwrap();
+            drop(read);
+            assert!(
+                locks.try_update(b).unwrap().is_some(),
+                "a lock that was let go still holds the slot"
+            );
+            drop(childs);
+        })
+        .unwrap();
+    }
+
+    // [D] pure (a folder): the job's own lock is on a descriptor of its own, so it stays when `serve` lets its lock go
+    #[test]
+    fn the_jobs_lock_stays_when_serve_lets_its_own_go() {
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let dir = t.path().join("a.1");
+            eitri::fs::create_dir_all(b, &dir).unwrap();
+            let serves = lease_at(b, t.path(), &key("w"), "i1", None, 4).unwrap();
+            write_job_hold(b, &dir, &serves.paths, "i1").unwrap();
+            let jobs = hold_for_job(b, &dir).unwrap().expect("the slot is at i1");
+            let locks = Locks::of(&serves.paths);
+            drop(serves);
+            assert!(
+                locks.try_update(b).unwrap().is_none(),
+                "the end of serve's lock freed the slot under its job"
+            );
+            drop(jobs);
+        })
+        .unwrap();
     }
 
     // [D] pure (a folder): jobs at one tree's inputs share one instance, each with its own read lock

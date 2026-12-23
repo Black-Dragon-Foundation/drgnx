@@ -1,11 +1,11 @@
 //! The real path end to end (`#[ignore = "fleet"]`, a row of the `fleet` binary): the real `ratatoskr` hub binary,
 //! a real runner (a fake fleet's `r1`: sshd, systemd, rootless podman) and one small check submitted through the CLI
 //! (`ratatoskr jobs check`). Nothing in it is a mock: no outside service is reached. It runs in a fleet's harness only,
-//! through `drgnx-check.sh WT fleet` (the stage builds the binaries, brings the fleet up and down; docs/develop/ci.md):
+//! through the `fleet` stage (`ratatoskr jobs check WT fleet=fleet::fleet_real_path::`; docs/develop/ci.md):
 //!
 //! ```text
 //! cargo test -p ratatoskr --features fleet,test-hooks --test fleet --no-run   # and target/debug/ratatoskr beside it
-//! cargo build -p sleipnir --features test-hooks --bin sleipnir --bin drgnx-key
+//! # the runner bundle in the fleet's share (`fleet.sh put`): the programs of tests/support/fleet_root.rs
 //! fleet.sh up --runners 1
 //! DRGNX_FLEET_TEST_BIN=<the test binary> fleet.sh test --test-threads=1 --exact fleet_real_path::<row>
 //! ```
@@ -15,7 +15,7 @@
 #![cfg(target_os = "linux")]
 
 use crate::support::{BIN, Hub, Root};
-use ratatoskr::runners::job::{Phase, Site, Store};
+use ratatoskr::runners::job::{Kind, Phase, Site, Store};
 use std::path::{Path, PathBuf};
 
 /// `ssh -F <harness config> r1 SCRIPT`'s stdout; panics when it fails.
@@ -92,6 +92,22 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     );
 }
 
+/// The end of the log of ROOT's hub (`hub-DAY.jsonl`), for a failure's words: its stderr has only the warnings.
+fn hub_log(b: &saman::Blocking, root: &Root) -> String {
+    let dir = root.dir.path().join("s/drgnx/hub/log");
+    let mut lines: Vec<String> = eitri::fs::read_dir(b, &dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .filter_map(|p| eitri::fs::read_to_string(b, p).ok())
+        .flat_map(|t| t.lines().map(String::from).collect::<Vec<_>>())
+        .collect();
+    let shown = lines.split_off(lines.len().saturating_sub(120));
+    format!("the hub's log in {}:\n{}", dir.display(), shown.join("\n"))
+}
+
 /// What the row's stage prints on the runner.
 const RAN: &str = "the real path ran on r1";
 
@@ -104,8 +120,7 @@ const RAN: &str = "the real path ran on r1";
 #[ignore = "fleet"]
 fn a_check_runs_on_a_real_runner_through_the_cli() {
     saman::entry(|b| {
-    let share =
-        stig::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
+    let share = crate::fleet_root::share(b);
     let mut root = Root::new(b);
     // the fleet's hub and r1 are containers on one kernel (one boot id): the hub stands for another machine, or it
     // refuses r1 as its own
@@ -119,15 +134,16 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
         eitri::fs::copy(b, harness_ssh.join(f), ssh.join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
     }
     // the hub binary in a folder of its own, with the runner bundle where the hub looks for it (`bundle/` beside its
-    // build folder): the shared test-hooks `sleipnir`
+    // build folder): the shared test-hooks build, whole
     let hub_dir = root.dir.path().join("b");
     let bin = hub_dir.join("debug/ratatoskr");
     let bundle = hub_dir.join("bundle").join(std::env::consts::ARCH);
     eitri::fs::create_dir_all(b, bin.parent().unwrap()).unwrap();
     eitri::fs::create_dir_all(b, &bundle).unwrap();
     eitri::fs::copy(b, hub_binary(b), &bin).expect("the hub binary beside the test's deps/");
-    eitri::fs::copy(b, Path::new(&share).join("sleipnir"), bundle.join("sleipnir"))
-        .expect("fleet.sh test puts sleipnir in the share");
+    for p in crate::fleet_root::programs() {
+        eitri::fs::copy(b, share.join(&p), bundle.join(&p)).unwrap_or_else(|e| panic!("{p}: {e}"));
+    }
     let digest =
         on_r1(b, "podman image inspect registry.fedoraproject.org/fedora:45 --format '{{.Digest}}'");
     let image = format!("registry.fedoraproject.org/fedora@{digest}");
@@ -147,8 +163,13 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
             "user",
         ],
     );
-    let runner_root = format!("{}/real-path", on_r1(b, "echo $HOME"));
-    ok(b,
+    // a folder of this run's own: a run after another on the same fleet copies its bundle again
+    let runner_root = format!(
+        "{}/real-path-{}",
+        on_r1(b, crate::fleet_root::BASE),
+        std::process::id()
+    );
+    let (rc, text) = cli(b,
         &root,
         &bin,
         top,
@@ -163,6 +184,13 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
             "--root",
             &runner_root,
         ],
+    );
+    assert_eq!(
+        rc,
+        0,
+        "runner add: {text}\n{}\n{}",
+        hub.stderr_text(b),
+        hub_log(b, &root)
     );
     // the project: one stage that needs no tool, in the runner's base image
     let wt = top.join("p");
@@ -224,7 +252,9 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
         "jobs check: {text}\n{summary}\n{}",
         hub.stderr_text(b)
     );
-    assert_eq!(summary.trim(), "ok rc=0", "{text}");
+    // the stages' results come first, then the lines of their phases' times
+    let results: Vec<&str> = summary.lines().filter(|l| !l.starts_with("phase ")).collect();
+    assert_eq!(results, ["ok rc=0"], "{text}");
     // the line the stage printed on r1 came back in its log
     let log = eitri::fs::read_to_string(b, out.join("ok.log")).unwrap_or_default();
     assert!(
@@ -232,11 +262,14 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
         "the stage's log in {}: {log:?}\n{text}",
         out.display()
     );
-    // the store: the stage's job ended as a pass, and it ran on the runner
-    let store = Store::open(b, &root.dir.path().join("s/drgnx/hub/runtime.db")).unwrap();
+    // the store, once its one writer has gone: the stage's job ended as a pass, and it ran on the runner (the canary of
+    // the runner's health check is a job of the store too, and ran there before it)
+    hub.end(b);
+    let store = Store::open(b, &root.dir.path().join("s/drgnx/hub/jobs.db")).unwrap();
     let ran: Vec<_> = store
         .jobs()
         .into_iter()
+        .filter(|j| j.kind == Kind::Stage)
         .filter(|j| {
             store.events(&j.id).iter().any(|e| {
                 matches!(e.phase, Phase::Running { .. })
@@ -247,6 +280,5 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
     assert_eq!(ran.len(), 1, "one job ran on rone: {:?}", store.jobs());
     let end = ran[0].phase.ended().expect("the job ended");
     assert_eq!(end.verdict, forseti::Verdict::Pass, "{:?}", ran[0].phase);
-    hub.end(b);
 }).unwrap();
 }

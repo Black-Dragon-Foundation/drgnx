@@ -10,7 +10,8 @@
 //!
 //! ```text
 //! cargo test -p ratatoskr --features fleet,test-hooks --test fleet_drills --no-run
-//! cargo build -p sleipnir --features test-hooks --bin sleipnir --bin drgnx-key   # fleet.sh test shares these
+//! cargo build -p sleipnir --features test-hooks --bins                        # fleet.sh test shares these
+//!                                                                  # (the programs of tests/support/fleet_root.rs)
 //! cargo build -p ferja --target x86_64-unknown-linux-musl                     # the job's relay sidecar, copied to
 //!                                                                  # target/debug/drgnx-px-x86_64-linux-musl
 //! fleet.sh up --runners 2 --max-sessions 3
@@ -23,6 +24,9 @@
 //! `infra` verdict from the link, the attempt reattached by its nonce with the job's own verdict, the hub's log equal
 //! to the runner's byte for byte, and at most 3 sessions on any one connection to the runner.
 #![cfg(target_os = "linux")]
+
+#[path = "support/fleet_root.rs"]
+mod fleet_root;
 
 use forseti::{
     Expect, JobSpec, JobTrust, Kind, Lane, Priority, Range, RunnerTrust, WaitReason, Weight,
@@ -56,13 +60,6 @@ const QUIET_MACHINE: &str = r#"{
 /// A job's log of several 1 MiB chunks, then `parked`, then it waits for the row (a FIFO), then `released`.
 const PARK: &str = "head -c 2500000 /dev/zero | tr '\\0' x; echo; echo parked; mkfifo /tmp/gate; \
                     read x < /tmp/gate; echo released";
-
-/// The relay sidecar's static binary in the runner bundle (the runners run this machine's architecture).
-const PX: &str = if cfg!(target_arch = "aarch64") {
-    "drgnx-px-aarch64-linux-musl"
-} else {
-    "drgnx-px-x86_64-linux-musl"
-};
 
 /// The name of the key the keyed rows give their job.
 const KEY: &str = "DRILL_KEY";
@@ -221,28 +218,9 @@ fn write_own_ssh_config(b: &saman::Blocking, known_hosts: &Path) {
     eitri::fs::write(b, ssh.join("config"), format!("{text}{base}")).unwrap();
 }
 
-/// A fresh runner root at ~/NAME on RUNNER: the shared `sleipnir`, `drgnx-key` and relay sidecar as bundle `test`,
-/// and the quiet machine.
-fn root(b2: &saman::Blocking, runner: &str, name: &str) -> String {
-    let share =
-        stig::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
-    for b in ["sleipnir", "drgnx-key", PX] {
-        assert!(
-            eitri::fs::present(b2, PathBuf::from(&share).join(b)),
-            "fleet.sh test puts {b} in the share"
-        );
-    }
-    let home = sh(b2, runner, "echo $HOME");
-    let root = format!("{home}/{name}");
-    sh(
-        b2,
-        runner,
-        &format!(
-            "rm -rf {root} && mkdir -p {root}/bin/test && cp /fleet/share/sleipnir /fleet/share/drgnx-key \
-             /fleet/share/{PX} {root}/bin/test/ && printf %s '{QUIET_MACHINE}' > {root}/test-machine.json"
-        ),
-    );
-    root
+/// A fresh runner root NAME on RUNNER, with the quiet machine.
+fn root(b: &saman::Blocking, runner: &str, name: &str) -> String {
+    crate::fleet_root::install(b, name, QUIET_MACHINE, |script| sh(b, runner, script))
 }
 
 /// The fake runner's base image, by digest.
@@ -629,13 +607,13 @@ impl Drill {
         .await;
     }
 
-    /// Lets ID's job go on from its FIFO.
+    /// Lets ID's job go on from its FIFO: its one running container, `PREFIX-ID_ATTEMPT`.
     fn release(&self, b: &saman::Blocking, id: &str) {
         sh(
             b,
             &self.runner,
             &format!(
-                "podman exec {}-{id} sh -c 'echo go > /tmp/gate'",
+                "podman exec $(podman ps -q --filter 'name=^{}-{id}_') sh -c 'echo go > /tmp/gate'",
                 self.prefix
             ),
         );
@@ -1264,7 +1242,8 @@ mod drill {
                     &[],
                 ));
                 d.parked(b, "xdisk").await;
-                let full = QUIET_MACHINE.replace("\"disk_free_gb\": 100", "\"disk_free_gb\": 5");
+                // under the stop floor, 2 % of the 200 GB that the folder's figures give
+                let full = QUIET_MACHINE.replace("\"disk_free_gb\": 100", "\"disk_free_gb\": 1");
                 sh(
                     b,
                     "r1",
@@ -1285,12 +1264,12 @@ mod drill {
         .unwrap()
     }
 
-    /// [C] §4.8 on a real runner: two idle build dirs past their age in the runner's register, reported at hello. On
+    /// [C] §4.8 on a real runner: two idle mirrors past their `max-age` in the runner's register, reported at hello. On
     /// the user's `reclaim` the hub orders the one not pinned removed; the runner re-checks it, removes it and answers,
     /// and it leaves the hub's register. The one the user pinned stays, and so does a folder the register doesn't hold.
     #[test]
     #[ignore = "fleet"]
-    fn fleet_guard_evicts_an_idle_build_dir_on_order() {
+    fn fleet_guard_evicts_an_idle_mirror_on_order() {
         if !row_in_own_home!() {
             return;
         }
@@ -1298,7 +1277,7 @@ mod drill {
             let mut d = Drill::new(b, "guard", "r1", "dedicated");
             let item = |sid: &str| {
                 format!(
-                    r#"{{"item": {{"id": "build:{sid}", "kind": "build-dir", "owner": "p", "machine": "", "bytes": 1000000, "last_used": 1, "created": 1, "name": null, "budget_bytes": null, "trust": "Private"}}, "rel": "slots-target/{sid}", "measured": 0}}"#
+                    r#"{{"item": {{"id": "mirror:{sid}", "kind": "mirror", "owner": "p", "machine": "", "bytes": 1000000, "last_used": 1, "created": 1, "name": null, "budget_bytes": null, "trust": "Private"}}, "rel": "git/{sid}", "measured": 0}}"#
                 )
             };
             let reg = format!(
@@ -1310,8 +1289,8 @@ mod drill {
                 b,
                 "r1",
                 &format!(
-                    "mkdir -p {r}/slots-target/sx {r}/slots-target/sy {r}/stray && echo x > {r}/slots-target/sx/f \
-                     && echo y > {r}/slots-target/sy/f && printf %s '{reg}' > {r}/register.json",
+                    "mkdir -p {r}/git/sx {r}/git/sy {r}/stray && echo x > {r}/git/sx/f \
+                     && echo y > {r}/git/sy/f && printf %s '{reg}' > {r}/register.json",
                     r = d.root
                 ),
             );
@@ -1323,26 +1302,29 @@ mod drill {
                     .map(|_| ())
             })
             .await;
-            d.q.disk_pin_on_owner("r1", "build:sy", true).unwrap();
-            let rx = d.q.disk_reclaim_on_owner("r1", false).unwrap();
-            let plan = stund::timeout(std::time::Duration::from_secs(30), rx)
-                .await
-                .expect("the runner answered the reclaim")
-                .expect("the link stayed up");
+            d.q.disk_pin_on_owner("r1", "mirror:sy", true).unwrap();
+            let mut rx = d.q.disk_reclaim_on_owner("r1", false).unwrap();
+            // the answer is a frame of the link, and the row feeds the link's frames to the queue
+            let plan = d
+                .drive("the runner's answer to the reclaim", |_, _, lost| {
+                    assert!(lost.is_empty(), "{lost:?}");
+                    rx.try_recv().ok()
+                })
+                .await;
             assert_eq!(
                 plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
-                vec!["build:sx"]
+                vec!["mirror:sx"]
             );
-            d.drive("build:sx evicted", |q, _, _| {
+            d.drive("mirror:sx evicted", |q, _, _| {
                 let v = q.disk_view_on_owner(Some("r1"), 0);
-                (!v[0].items.iter().any(|(i, _)| i.id == "build:sx")).then_some(())
+                (!v[0].items.iter().any(|(i, _)| i.id == "mirror:sx")).then_some(())
             })
             .await;
             let left = sh(
                 b,
                 "r1",
                 &format!(
-                    "ls {r}/slots-target; test -d {r}/stray && echo stray",
+                    "ls {r}/git; test -d {r}/stray && echo stray",
                     r = d.root
                 ),
             );
@@ -1369,6 +1351,10 @@ mod drill {
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
                 let mut d = Drill::new(b, "hostkey", "r1", "dedicated");
+                // restored, as the hub's queue is: the owner takes what a dial tells it only then
+                d.q.restore_owned(Default::default(), ["xbusy".to_string()].into())
+                    .await
+                    .unwrap();
                 d.link().await;
                 d.submit(d.job("xhost", PARK, &[]));
                 d.parked(b, "xhost").await;
@@ -1551,7 +1537,7 @@ mod drill {
                     b,
                     "r1",
                     &format!(
-                        "podman rm -f -t 0 {}-xnolinger >/dev/null 2>&1; true",
+                        "podman rm -f -t 0 {}-xnolinger_1 >/dev/null 2>&1; true",
                         d.prefix
                     ),
                 );
@@ -1681,8 +1667,9 @@ mod drill {
     }
 
     /// [C] (design §5.2 item 2, the repin deadlock of 2026-11-17): a runner with room for two, an image job and four
-    /// jobs that need it, the four submitted first. Without `needs` the four took both places and waited on an image
-    /// that never got one; with it, the image job starts first, every consumer starts after it passed, and all pass.
+    /// jobs of a higher priority that need it. Without `needs` the four took both places and waited on an image that
+    /// never got one; with it, the image job starts first, every consumer starts after it passed, and all pass. The image
+    /// job is submitted first: the hub refuses a job that needs one it does not know.
     #[test]
     #[ignore = "fleet"]
     fn the_repin_deadlock_cannot_happen() {
@@ -1698,15 +1685,16 @@ mod drill {
                     min: (cores / 2).max(1),
                     max: (cores / 2).max(1),
                 };
+                let mut img = d.job("img", "sleep 20; echo built", &[]);
+                img.spec.cores = half;
+                d.submit(img);
                 for i in 0..4 {
                     let mut consumer = d.job(&format!("use{i}"), "echo used", &[]);
+                    consumer.own = Priority::P2;
                     consumer.spec.cores = half;
                     consumer.spec.needs = vec![forseti::JobId("img".into())];
                     d.submit(consumer);
                 }
-                let mut img = d.job("img", "sleep 20; echo built", &[]);
-                img.spec.cores = half;
-                d.submit(img);
                 let ended: Vec<String> = d
                     .drive("every verdict", |_, o, _| {
                         let ended: Vec<String> = o
@@ -1817,15 +1805,13 @@ mod net {
                 let mut d = Drill::new(b, "nets", "r1", "dedicated");
                 d.link().await;
                 let (during, _) = run_parked(b, &mut d, "xnets", "true").await;
-                let job = format!("{}-xnets", d.prefix);
+                let job = format!("{}-xnets_1", d.prefix);
                 assert!(during.contains(&job), "{during:?}");
                 assert!(
-                    during
-                        .iter()
-                        .any(|n| n.contains("-px-") && n.ends_with("xnets")),
+                    during.iter().any(|n| n.contains("-px-xnets")),
                     "the sidecar ran beside the job: {during:?}"
                 );
-                let mine = |n: &String| n.ends_with("xnets");
+                let mine = |n: &String| n.contains("xnets");
                 skuld::wait_until("the job's containers are gone", 60, || {
                     (!names(b, &d.runner).iter().any(mine)).then_some(())
                 });
@@ -1999,15 +1985,22 @@ mod artifact_rows {
         if !row_in_own_home!() {
             return;
         }
-        saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+        saman::entry(|b| {
+        // frozen outside the runtime: the freeze runs its own
+        let dir = tempfile::tempdir().unwrap();
+        let frozen = tree(b, dir.path(), &[("README", "a tree\n")]);
+        saman::block_on_current(async move {
             let mut d = Drill::new(b, "artc", "r1", "dedicated");
+            d.sends_trees = true;
             d.link().await;
             let k = key('c');
-            let build = command_build(&d, &k, "gen", "echo hello > {out}/f");
-            let mut s = d.job(
+            let mut build = command_build(&d, &k, "gen", "echo hello > {out}/f");
+            build.tree = frozen.0.worktree.clone();
+            let mut s = on_tree(
+                &d,
                 "xart1",
                 "cat {art:gen}/f; if sh -c 'echo x > {art:gen}/g' 2>/dev/null; then echo wrote; else echo readonly; fi",
-                &[],
+                frozen,
             );
             s.spec.derived.expand = true;
             s.spec.artifacts = vec![uses("gen", "command", "ro", &k, build)].into();
@@ -2017,13 +2010,19 @@ mod artifact_rows {
             assert!(log.lines().any(|l| l == "readonly"), "{log}");
             assert!(!log.contains("wrote"), "{log}");
             d.end(b).await;
-        }))
-        .unwrap()
+        })
+    }).unwrap();
     }
 
-    /// A job of ROLE using the cache `cc` (shared), running SCRIPT.
-    fn cache_job(d: &Drill, id: &str, role: Role, script: &str) -> Submit {
-        let mut s = d.job(id, script, &[]);
+    /// A job of ROLE in the tree FROZEN using the cache `cc` (shared), running SCRIPT.
+    fn cache_job(
+        d: &Drill,
+        id: &str,
+        role: Role,
+        script: &str,
+        frozen: &(Frozen, JobTrust),
+    ) -> Submit {
+        let mut s = on_tree(d, id, script, frozen.clone());
         s.spec.role = role;
         s.spec.derived.expand = true;
         s.spec.derived.caches = vec![CacheSpec {
@@ -2048,10 +2047,15 @@ mod artifact_rows {
         if !row_in_own_home!() {
             return;
         }
-        saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+        saman::entry(|b| {
+        // frozen outside the runtime: the freeze runs its own
+        let dir = tempfile::tempdir().unwrap();
+        let frozen = tree(b, dir.path(), &[("README", "a tree\n")]);
+        saman::block_on_current(async move {
             let mut d = Drill::new(b, "artk", "r1", "dedicated");
+            d.sends_trees = true;
             d.link().await;
-            let g1 = cache_job(&d, "xg1", Role::Gate, "echo gate > {cache:cc}/g");
+            let g1 = cache_job(&d, "xg1", Role::Gate, "echo gate > {cache:cc}/g", &frozen);
             let (r, log) = run(b, &mut d, g1).await;
             passed(&r, &log);
             let a1 = cache_job(
@@ -2060,18 +2064,26 @@ mod artifact_rows {
                 Role::Author,
                 "echo planted > {cache:cc}/planted; echo seen $(ls {gate:cc}); \
                  if sh -c 'echo x > {gate:cc}/z' 2>/dev/null; then echo wrote-gate; else echo gate-readonly; fi",
+                &frozen,
             );
             let (r, log) = run(b, &mut d, a1).await;
             passed(&r, &log);
             assert!(log.lines().any(|l| l == "seen g"), "{log}");
             assert!(log.lines().any(|l| l == "gate-readonly"), "{log}");
-            let g2 = cache_job(&d, "xg2", Role::Gate, "echo has $(ls {cache:cc})");
+            let g2 = cache_job(&d, "xg2", Role::Gate, "echo has $(ls {cache:cc})", &frozen);
             let (r, log) = run(b, &mut d, g2).await;
             passed(&r, &log);
             assert!(log.lines().any(|l| l == "has g"), "{log}");
             d.end(b).await;
-        }))
-        .unwrap()
+        })
+    }).unwrap();
+    }
+
+    /// The consent to build an image from the tree, for the row's project in the row's own job store: test data, no grant
+    /// of a real project or runner.
+    fn allow_image_builds(d: &Drill) {
+        d.q.set_allow_on_owner(&"p".into(), "build-net", "mine", true)
+            .unwrap();
     }
 
     /// [C] An `image` artifact is built from the tree once for two consumers, who run in it by its id: the one image
@@ -2092,6 +2104,7 @@ mod artifact_rows {
             let mut d = Drill::new(b, "arti", "r1", "dedicated");
             d.sends_trees = true;
             d.link().await;
+            allow_image_builds(&d);
             let k = key('1');
             let art = |d: &Drill| {
                 let mut spec = d.job("xbuild", "true", &[]).spec;
@@ -2149,6 +2162,7 @@ mod artifact_rows {
             let mut d = Drill::new(b, "artr", "r1", "dedicated");
             d.sends_trees = true;
             d.link().await;
+            allow_image_builds(&d);
             let mut seen = vec![];
             for (n, (k, frozen)) in trees.into_iter().enumerate() {
                 let mut spec = d.job("xbuild", "true", &[]).spec;
@@ -2189,12 +2203,13 @@ mod artifact_rows {
     }).unwrap();
     }
 
-    /// [C] An image digest the project's allow-list lacks waits `not allowed`, with the command that allows it, and
-    /// holds nothing; once the user allows it the runner pulls by that digest (here the registry is a name that does
-    /// not resolve, so the pull fails and the consumer ends as infra naming the artifact).
+    /// [C] A job whose image digest the project's allow-list lacks may run on no machine: it ends at once as infra, with
+    /// the command that allows the digest, and no build of the image is entered. Once the user allows it, the next job's
+    /// image is pulled by that digest on the runner (here the registry is a name that does not resolve, so the pull fails
+    /// and the job ends as infra naming the artifact).
     #[test]
     #[ignore = "fleet"]
-    fn an_image_digest_waits_not_allowed_until_the_user_allows_it() {
+    fn an_image_digest_is_pulled_only_once_the_user_allows_it() {
         if !row_in_own_home!() {
             return;
         }
@@ -2204,32 +2219,41 @@ mod artifact_rows {
                 d.link().await;
                 let digest = format!("sha256:{}", "d".repeat(64));
                 let k = key('4');
-                let mut spec = d.job("xbuild", "true", &[]).spec;
-                spec.derived.build = Some(image_build(&k, Some(&digest)));
-                let mut c = d.job("xal1", "true", &[]);
-                c.spec.artifacts = vec![uses("ci", "image", "image", &k, spec)].into();
+                let consumer = |d: &Drill, id: &str| {
+                    let mut spec = d.job("xbuild", "true", &[]).spec;
+                    spec.derived.build = Some(image_build(&k, Some(&digest)));
+                    let mut c = d.job(id, "true", &[]);
+                    c.spec.artifacts = vec![uses("ci", "image", "image", &k, spec)].into();
+                    c
+                };
+                let c = consumer(&d, "xal1");
                 let project = c.spec.project.clone();
                 d.submit(c);
-                // the consumer is held on r1, the one runner, and its image is made there
+                // the image would be made on r1, the one runner
                 let build = ratatoskr::runners::queue::artifact_build_id(
                     &project.0,
                     &k.0,
                     forseti::artifact::variant_of("image", Role::Author),
                     "r1",
                 );
-                let why = d
-                    .drive("the build job waits not allowed", |q, _, _| {
-                        q.row_on_owner(&build)
-                            .and_then(|r| r.waiting)
-                            .filter(|w| w.contains("jobs allow p image"))
-                    })
-                    .await;
-                assert!(why.contains(&digest), "{why}");
-                assert_eq!(d.q.row_on_owner(&build).unwrap().machine, None);
+                let (_, refused) = d.done("xal1").await;
+                let why = refused["verdict"]["Infra"].as_str().unwrap_or_default();
+                let command = format!("ratatoskr jobs allow p image {digest}");
+                assert!(why.contains(&command), "{refused}");
+                assert!(
+                    d.q.job_on_owner(&build).is_none(),
+                    "a build is entered for a digest that is not allowed"
+                );
                 d.q.set_allow_on_owner(&"p".into(), "image", &digest, true)
                     .unwrap();
-                let (_, result) = d.done("xal1").await;
-                assert!(result["verdict"].get("Infra").is_some(), "{result}");
+                let again = consumer(&d, "xal2");
+                d.submit(again);
+                let (_, result) = d.done("xal2").await;
+                let why = result["verdict"]["Infra"].as_str().unwrap_or_default();
+                assert!(
+                    !why.is_empty() && !why.contains(&command),
+                    "the pull fails, not the allow: {result}"
+                );
                 d.end(b).await;
             })
         })

@@ -1712,14 +1712,21 @@ fn tier2_over(evs: Vec<T2Ev>) {
                         (asked, asked_down, down) = (true, true, true);
                     }
                     T2Ev::StopDuringNow => {
+                        // only an ask turns it on, so an ask that finds it off writes, and waits for the store; one that finds
+                        // it on writes nothing, and may end before the store is free
+                        let on = now_is_kept(&p).await;
                         let store = HeldStore::of(&p).await;
                         {
                             let mut now = Box::pin(p.index_now());
-                            begin(now.as_mut(), "index now").await;
+                            let ended = polled_once(now.as_mut()).await;
+                            assert!(on || ended.is_none(), "index now waits");
                             let mut stop = Box::pin(p.stop());
                             begin(stop.as_mut(), "the stop").await;
                             store.release().await;
-                            now.await.unwrap();
+                            match ended {
+                                Some(ended) => ended.unwrap(),
+                                None => now.await.unwrap(),
+                            }
                             stop.await.unwrap();
                         }
                         assert_eq!(p.state(), RootState::Stopped, "the stop was lost");
@@ -1843,6 +1850,27 @@ fn a_stop_right_after_index_now_holds_in_the_cases_that_lost_it() {
     ]);
 }
 
+/// A stop during an `index now` that is on already, and the input that failed a gate there (2026-12-23): the ask had
+/// nothing to write, so it ended in its first poll while the store was held.
+#[test]
+fn a_stop_during_an_index_now_that_is_on_already_holds() {
+    use T2Ev::{Edit, Hold, IndexNow, Install, NowWhileDown, Pause, StopDuringNow, Up};
+    tier2_over(vec![NowWhileDown, StopDuringNow]);
+    tier2_over(vec![
+        Install,
+        IndexNow,
+        NowWhileDown,
+        Install,
+        Up,
+        Hold,
+        StopDuringNow,
+        NowWhileDown,
+        Edit,
+        Pause,
+        IndexNow,
+    ]);
+}
+
 /// A project's store thread, held by a read until [`HeldStore::release`]: what is asked of the store meanwhile waits, in
 /// the order it was asked.
 struct HeldStore {
@@ -1876,13 +1904,20 @@ impl HeldStore {
     }
 }
 
-/// FUT begins: it is polled once, waits, and is not polled again until the test awaits it.
-async fn begin<F: std::future::Future>(mut fut: std::pin::Pin<&mut F>, what: &str) {
+/// FUT polled once: its output when it ended there (it is not polled again then).
+async fn polled_once<F: std::future::Future>(mut fut: std::pin::Pin<&mut F>) -> Option<F::Output> {
     std::future::poll_fn(|cx| {
-        assert!(fut.as_mut().poll(cx).is_pending(), "{what} waits");
-        std::task::Poll::Ready(())
+        std::task::Poll::Ready(match fut.as_mut().poll(cx) {
+            std::task::Poll::Ready(out) => Some(out),
+            std::task::Poll::Pending => None,
+        })
     })
-    .await;
+    .await
+}
+
+/// FUT begins: it is polled once, waits, and is not polled again until the test awaits it.
+async fn begin<F: std::future::Future>(fut: std::pin::Pin<&mut F>, what: &str) {
+    assert!(polled_once(fut).await.is_none(), "{what} waits");
 }
 
 /// What P's store keeps of the user's state.
@@ -1934,6 +1969,21 @@ fn a_stop_during_a_change_of_index_now_holds() {
         now.await.unwrap();
         assert_eq!(p.state(), RootState::Stopped, "the stop was lost");
         assert_eq!(kept(p).await.as_deref(), Some("stopped now"));
+    });
+}
+
+/// An `index now` that is on already has nothing to write: the ask ends while the store is held, and says nothing that the
+/// store does not have.
+#[test]
+fn index_now_that_is_on_already_does_not_wait_for_the_store() {
+    with_a_quiet_project(async |p, _| {
+        p.index_now().await.unwrap();
+        assert_eq!(kept(p).await.as_deref(), Some("on now"));
+        let store = HeldStore::of(p).await;
+        let again = stund::real::timeout(LIMIT, p.index_now()).await;
+        store.release().await;
+        again.expect("the ask waits for the store").unwrap();
+        assert_eq!(kept(p).await.as_deref(), Some("on now"));
     });
 }
 
