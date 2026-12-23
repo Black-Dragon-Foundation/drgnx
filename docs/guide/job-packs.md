@@ -353,6 +353,12 @@ that such a stage uses. The other stages of the pack work as before.
 
 ## Recorded keys: `trace` and `facts` (format 2)
 
+**Off until after v1.** A stage or an artifact with `trace = true` is an error of `jobs pack lint`, "recorded keys are off
+until after v1: remove `trace = true`". A check that uses it is refused with the same words; the other stages of the pack
+work. `trace = false` and `facts` stay valid. Remove the line, and give the stage its declared keys if it needs any. An
+older branch whose pack still has the line is refused too: merge the newer pack into the branch, then check it again. This
+section says how recorded keys will work when they are on.
+
 A pack of format 2 (`jobs = 2`) may set two keys on a stage.
 
 - `trace = true`: the runner records the files each unit of the stage reads, and the hub keeps a manifest for each unit

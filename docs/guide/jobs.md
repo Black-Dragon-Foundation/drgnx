@@ -418,6 +418,9 @@ green asks for this machine's, and a record a runner of another architecture wro
 
 ## Recorded keys: what a traced stage caches
 
+Recorded keys are off until after v1: a check that uses a stage with `trace = true` is refused (job packs, "Recorded
+keys"). This section says how they will work.
+
 A stage with `trace = true` (job packs, "Recorded keys") has its reads recorded: the runner notes each file that each
 unit of the stage reads, and the hub keeps the manifest of a unit's reads. For such a stage the manifest is the unit's
 pass record, and nothing else is: it has no declared key. Before a job, the hub asks the runner for the units of the
