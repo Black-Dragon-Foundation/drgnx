@@ -1,6 +1,6 @@
 {
   "name": "fs-importer",
   "version": "0.1.0",
-  "abilities": [{"name": "probe", "description": "Tries to open files and list directories.",
+  "abilities": [{"name": "probe", "description": "Lists the directories that the host opened for it.",
                  "input_schema": {"type": "object"}}]
 }
