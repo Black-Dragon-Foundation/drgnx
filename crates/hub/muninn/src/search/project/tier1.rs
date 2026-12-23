@@ -229,7 +229,7 @@ impl Inner {
     pub(super) async fn refresh_locked(
         self: &Arc<Self>,
         cause: Option<Cause>,
-        listed: Option<Vec<Listed>>,
+        listed: Option<(i64, Vec<Listed>)>,
     ) -> Result<Refresh, ProjectError> {
         let me = self.clone();
         self.tier1
@@ -241,10 +241,15 @@ impl Inner {
     pub(super) async fn refreshed_once(
         self: &Arc<Self>,
         cause: Option<Cause>,
-        listed: Option<Vec<Listed>>,
+        listed: Option<(i64, Vec<Listed>)>,
     ) -> Result<Refresh, ProjectError> {
         // a row a save wrote after this point is the save's: the pass lists the tree after it
         let mark = self.save_seq.load(std::sync::atomic::Ordering::SeqCst);
+        // the ticket is older than the listing: what is marked while the listing runs is the next pass's
+        let (served, listed) = match listed {
+            Some((ticket, l)) => (ticket, Some(l)),
+            None => (hrafn::state::ticket(&self.store).await?, None),
+        };
         // the token steps (git and the listing) on a blocking thread of their own: they may start a runtime of their
         // own, which they cannot inside the `block_on` that drives the pass below
         let lister = self.clone();
@@ -267,7 +272,12 @@ impl Inner {
         }
         let job = self.clone();
         let rt = tokio::runtime::Handle::current();
-        let seen = Seen { mark, head, listed };
+        let seen = Seen {
+            mark,
+            served,
+            head,
+            listed,
+        };
         let begun = clock::now();
         let r = crate::clock::blocking(move |_b| rt.block_on(job.refresh(cause, seen)))
             .await
@@ -380,7 +390,12 @@ impl Inner {
         cause: Option<Cause>,
         seen: Seen,
     ) -> Result<Refresh, ProjectError> {
-        let Seen { mark, head, listed } = seen;
+        let Seen {
+            mark,
+            served,
+            head,
+            listed,
+        } = seen;
         let built = self.store.meta_get(hrafn::index::META_BUILT_FROM).await?;
         let cause = cause.unwrap_or(match &built {
             None => Cause::Startup,
@@ -412,6 +427,7 @@ impl Inner {
             head,
             at: now_ms(),
             mark,
+            served,
         };
         let r = hrafn::state::apply(&self.store, listed, &read, &refs, &pass).await?;
         // the rows the pass wrote are stamped with their files' status once the racy window has passed (git's racy-clean

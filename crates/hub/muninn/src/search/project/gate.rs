@@ -149,6 +149,7 @@ impl Project {
     /// One listing of the base, diffed against the store.
     async fn diff_pass_once(&self) -> Result<Option<Refresh>, ProjectError> {
         let inner = self.inner.clone();
+        let ticket = hrafn::state::ticket(&inner.store).await?;
         let listed = clock::blocking(move |b| inner.list(b))
             .await
             .map_err(io::Error::other)??;
@@ -156,7 +157,7 @@ impl Project {
         if d.is_empty() && !hrafn::index::langs_stale(&self.inner.store).await? {
             return Ok(None);
         }
-        Ok(Some(self.refresh_as(None, Some(listed)).await?))
+        Ok(Some(self.refresh_as(None, Some((ticket, listed))).await?))
     }
 }
 

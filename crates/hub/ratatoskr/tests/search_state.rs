@@ -104,6 +104,7 @@ async fn apply(s: &CodeStore, m: &Model, cause: Cause) {
         head: Some("head".into()),
         at: m.now,
         mark: u64::MAX,
+        served: state::ticket(s).await.unwrap(),
     };
     state::apply(s, Ok(m.listed()), &m.reader(), &[], &p)
         .await
@@ -208,6 +209,7 @@ async fn run(b: &saman::Blocking, events: Vec<Ev>) {
                         head: Some("head".into()),
                         at: m.now,
                         mark: u64::MAX,
+                        served: state::ticket(&s).await.unwrap(),
                     };
                     let read = m.reader();
                     let fut = state::apply(&s, Ok(m.listed()), &read, &[], &p);

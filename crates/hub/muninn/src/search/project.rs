@@ -900,11 +900,12 @@ impl Project {
         self.refresh_as(None, None).await
     }
 
-    /// A pass for CAUSE (none: [`refresh_now`](Self::refresh_now)'s), over LISTED when the caller listed already.
+    /// A pass for CAUSE (none: [`refresh_now`](Self::refresh_now)'s), over LISTED when the caller listed already: the list,
+    /// and the ticket ([`hrafn::state::ticket`]) taken before it.
     async fn refresh_as(
         &self,
         cause: Option<Cause>,
-        listed: Option<Vec<Listed>>,
+        listed: Option<(i64, Vec<Listed>)>,
     ) -> Result<Refresh, ProjectError> {
         let held = self.inner.user() == UserState::Stopped;
         let r = self.inner.refresh_locked(cause, listed).await?;
@@ -1523,10 +1524,11 @@ async fn same_path(a: &Path, b: &Path) -> bool {
         )
 }
 
-/// What tier 1's pass saw before it runs ([`Inner::refresh_locked`]'s token steps): the save MARK, the HEAD commit and
-/// the file list, LISTED.
+/// What tier 1's pass saw before it runs ([`Inner::refresh_locked`]'s token steps): the save MARK, the ticket SERVED
+/// ([`hrafn::state::ticket`]), the HEAD commit and the file list, LISTED.
 struct Seen {
     mark: u64,
+    served: i64,
     head: Option<String>,
     listed: io::Result<Vec<Listed>>,
 }

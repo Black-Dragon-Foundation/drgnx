@@ -173,6 +173,11 @@ listing fails, a pass over everything is due.
 refused, and a pass carries the sequence its listing began at (`Pass::mark`, `Change::Guard`): a row whose save is
 newer is left as the save wrote it. A row whose parse is owed keeps its dirty row until the pass writes it.
 
+**A pass takes away only what it can have seen.** Each mark (a dirty row, or a pass over everything that is due) has an
+edit stamp from one count in the store that only grows (`tier1_stamp`). A pass reads the count before its listing begins
+(`state::ticket`) and at its end removes the marks up to that ticket. A mark that came during the listing or the writes
+stays for the next pass, also when it is due for everything. No clock takes part in the order.
+
 ## Merges
 
 Size-tiered, in steps (`ngram::merge::step`), each one transaction: `begin` picks eight segments of one tier and makes a
