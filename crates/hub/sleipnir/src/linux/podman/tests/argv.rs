@@ -170,9 +170,10 @@ fn a_keyed_job_reads_its_keys_through_its_own_sidecar() {
 }
 
 /// [D] lint: no container job's keys go through a key socket file (they go over the sidecar's `@drgnx-key`): no
-/// write to the thread's socket-create attribute anywhere, and no key socket file in the sources of the runner, the
-/// hub, the relay or the sandbox but the hub's own key server for command jobs on its machine (`exec/keys.rs` and
-/// its rows), which no container mounts.
+/// write to the thread's socket-create attribute, and no key socket file, in the sources of any crate of the hub but
+/// the hub's own key server for command jobs on its machine (`exec/keys.rs` and its rows), which no container mounts.
+/// Every crate under `crates/hub` is read, so code that moves to another crate is still read, and each file that is
+/// allowed a needle must be there and hold it, so a name that went stale fails.
 #[test]
 fn no_source_makes_or_mounts_a_key_socket() {
     saman::entry(|b| {
@@ -189,27 +190,42 @@ fn no_source_makes_or_mounts_a_key_socket() {
         let needles = [concat!("sock", "create"), concat!("key", ".sock")];
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let mut files = vec![];
-        for c in ["sleipnir", "ratatoskr", "ferja", "gleipnir"] {
-            walk(b, &crates.join(c).join("src"), &mut files);
-            walk(b, &crates.join(c).join("tests"), &mut files);
+        for e in eitri::fs::read_dir(b, crates).unwrap().flatten() {
+            for sub in ["src", "tests"] {
+                let dir = e.path().join(sub);
+                if eitri::fs::is_dir(b, &dir) {
+                    walk(b, &dir, &mut files);
+                }
+            }
         }
-        // the hub's crate has no `tests` folder: its tests run the binary, in `ratatoskr`
-        walk(b, &crates.join("holl").join("src"), &mut files);
         assert!(files.len() > 20, "the sources: {}", files.len());
-        let local_key_server = ["ratatoskr/src/exec/keys.rs", "ratatoskr/src/exec/tests.rs"];
+        // the files that may name a needle, by their path from `crates/hub`
+        let local_key_server = ["leidangr/src/exec/keys.rs", "leidangr/src/exec/tests.rs"];
         // the one writer of the socket-create attribute: the recorder's helper labels the njosn socket for the traced
         // container (`helper/label.rs`, its tests); no other file names the attribute
         let label_writer = [
             "sleipnir/src/helper/label.rs",
             "sleipnir/src/helper/label/tests/rk.rs",
         ];
+        let allowed = local_key_server
+            .iter()
+            .map(|f| (*f, needles[1]))
+            .chain(label_writer.iter().map(|f| (*f, needles[0])));
+        for (name, needle) in allowed {
+            let text = eitri::read_string(b, &crates.join(name), eitri::SMALL_FILE);
+            assert!(
+                text.is_ok_and(|t| t.contains(needle)),
+                "`{name}` is allowed `{needle}` and is not there or does not hold it"
+            );
+        }
         let call = concat!("with_socket", "_label(");
         let mut hits = vec![];
         let mut calls = vec![];
         for f in files {
             let text = eitri::read_string(b, std::path::Path::new(&f), eitri::SMALL_FILE).unwrap();
-            let local = local_key_server.iter().any(|s| f.ends_with(s));
-            let writer = label_writer.iter().any(|s| f.ends_with(s));
+            let rel = f.strip_prefix(crates).unwrap();
+            let local = local_key_server.iter().any(|s| rel == Path::new(s));
+            let writer = label_writer.iter().any(|s| rel == Path::new(s));
             let lines: Vec<&str> = text.lines().collect();
             for (i, l) in lines.iter().enumerate() {
                 if needles.iter().any(|n| {
