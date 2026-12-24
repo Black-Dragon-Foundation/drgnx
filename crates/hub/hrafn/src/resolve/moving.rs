@@ -296,17 +296,19 @@ fn with_line(p: &Parsed, vis: &str, item: &str) -> String {
     format!("{}{vis} use {item};\n{}", &p.text[..at], &p.text[at..])
 }
 
-/// The move of DEF, the item whose name begins at LINE, to the file TO of VIEW. SITES are the uses that the move applies
-/// to, by file, line and column.
-pub fn move_item(
-    b: &saman::Blocking,
+fn text_of(view: &impl ResolveView, path: &str) -> villa::Result<String> {
+    view.text(path)?
+        .ok_or_else(|| invalid(format!("{path}: no such file (`change edit` creates one)")))
+}
+
+/// Whether the item of DEF can go to the file TO at all, whatever its uses are: the refusals that come before any
+/// question about a use.
+pub fn can_move(
     set: &ParserSet,
     view: &impl ResolveView,
     def: &DefRef,
-    line: u32,
     to: &str,
-    sites: &BTreeMap<String, BTreeSet<(u32, u32)>>,
-) -> villa::Result<Moved> {
+) -> villa::Result<()> {
     let from = def.path.as_str();
     if def.definer.is_some() {
         return Err(invalid("a method goes with its type: move the type"));
@@ -319,12 +321,8 @@ pub fn move_item(
             "{to}: an item moves between the files of one crate"
         )));
     }
-    let read = |path: &str| -> villa::Result<String> {
-        view.text(path)?
-            .ok_or_else(|| invalid(format!("{path}: no such file (`change edit` creates one)")))
-    };
-    let (old_text, new_text) = (read(from)?, read(to)?);
-    let (old, new) = (parsed(set, from, &old_text)?, parsed(set, to, &new_text)?);
+    let new_text = text_of(view, to)?;
+    let new = parsed(set, to, &new_text)?;
     let name = def.name.as_str();
     let mut target = module_of(from);
     target.push(name.to_owned());
@@ -335,6 +333,27 @@ pub fn move_item(
     if another || declared(&new).iter().any(|(n, _)| *n == name) {
         return Err(invalid(format!("{to} has a `{name}`")));
     }
+    Ok(())
+}
+
+/// The move of DEF, the item whose name begins at LINE, to the file TO of VIEW. SITES are the uses that the move applies
+/// to, by file, line and column.
+pub fn move_item(
+    b: &saman::Blocking,
+    set: &ParserSet,
+    view: &impl ResolveView,
+    def: &DefRef,
+    line: u32,
+    to: &str,
+    sites: &BTreeMap<String, BTreeSet<(u32, u32)>>,
+) -> villa::Result<Moved> {
+    can_move(set, view, def, to)?;
+    let from = def.path.as_str();
+    let (old_text, new_text) = (text_of(view, from)?, text_of(view, to)?);
+    let old = parsed(set, from, &old_text)?;
+    let name = def.name.as_str();
+    let mut target = module_of(from);
+    target.push(name.to_owned());
     let (old_module, new_module) = (module_of(from), module_of(to).join("::"));
     let new_path = format!("{new_module}::{name}");
     let item_at = |p: &Parsed| {
@@ -360,7 +379,7 @@ pub fn move_item(
         let mut text = if path == from {
             old_text.clone()
         } else {
-            read(path)?
+            text_of(view, path)?
         };
         let mut again = Vec::new();
         for &spot in sites.get(path).unwrap_or(&empty).iter().rev() {

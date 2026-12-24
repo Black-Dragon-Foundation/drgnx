@@ -28,7 +28,7 @@ impl Tool<Ctx> for Change {
     }
 
     fn description(&self) -> &str {
-        "Change files in your overlay."
+        "Change files in your overlay: edit, patch, replace, rename, imports, signature, move."
     }
 
     fn input_schema(&self) -> Value {

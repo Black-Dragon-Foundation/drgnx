@@ -145,8 +145,9 @@ impl Rig {
     /// The answer in which the overlay's text of `a.txt` is ranked, and its hit. A query does not wait for the step that
     /// makes the vectors, so it is asked until that step is done.
     async fn ranked(&self) -> (w::QueryAnswer, w::Hit) {
+        // `a.txt` is documentation, and a query with no scope answers from code alone
         let q: w::QueryParams = serde_json::from_value(
-            json!({"root": self.root, "text": "zulu", "mode": "meaning", "session": "s1"}),
+            json!({"root": self.root, "text": "zulu", "mode": "meaning", "session": "s1", "scope": "all"}),
         )
         .unwrap();
         let mut last = None;

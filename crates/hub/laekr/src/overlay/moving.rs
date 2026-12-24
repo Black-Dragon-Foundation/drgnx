@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use hefill::apply::Change;
 use hefill::ledger::Sent;
 use hrafn::chunk::ParserSet;
-use hrafn::resolve::{ResolveView, Site, def_at, move_item, uses_of};
+use hrafn::resolve::{ResolveView, Site, can_move, def_at, move_item, uses_of};
 use serde_json::Value;
 
 use super::imports::change_of;
@@ -110,6 +110,8 @@ pub(super) fn plan(
     File::new(path, &text).resolve(&[&moving.def.lines], seen)?;
     let line = line_of(&moving.def)?;
     let (def, _) = def_at(b, set, path, &text, line)?;
+    // a move that cannot be made is refused for that, before any question about a use
+    can_move(set, view, &def, &moving.to)?;
 
     let sites = uses_of(b, set, view, &def)?;
     let mut texts: BTreeMap<String, String> = BTreeMap::new();

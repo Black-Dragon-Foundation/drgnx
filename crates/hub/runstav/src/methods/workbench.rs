@@ -56,7 +56,7 @@ pub struct WorkbenchParams {
     pub skip: Option<Vec<String>>,
     /// `change/signature`: the edits of the parameters, in order (`add`, `remove` or `move`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub edits: Option<Vec<serde_json::Value>>,
+    pub edits: Option<Vec<ParamChange>>,
     /// `change/imports`: the imports to add.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub add: Option<Vec<ImportSpec>>,
@@ -94,6 +94,25 @@ pub struct ChangeSpec {
     pub create: Option<bool>,
     /// The new text.
     pub new: String,
+}
+
+/// One edit of a parameter list, for `change/signature`. Positions count from 0 and leave out `self`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "lowercase")]
+pub enum ParamChange {
+    /// A new parameter `decl` (`name: Type`) at `at`; every call gets `value` there.
+    Add {
+        at: u32,
+        decl: String,
+        value: String,
+    },
+    Remove {
+        at: u32,
+    },
+    Move {
+        from: u32,
+        to: u32,
+    },
 }
 
 /// One import of one file, for `change/imports`.

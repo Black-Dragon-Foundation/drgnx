@@ -102,8 +102,9 @@ fn listing(mut all: Vec<Box<dyn Tool<Ctx>>>) -> Value {
 /// (its ops with their main arguments and the rules of use, about 1,000 bytes: Hrafn repair B1, agent reach) and its
 /// `search` took `path`: measured 20,259 (run h2-meas2), and the budget is that plus a margin of 141 bytes (0.7 %). The
 /// 18 alone stay at 10,676 (`code` is not among them). Task 4 folds the whole list into seven tools.
-/// 21,100 when `change` and `tx` joined it: measured 21,073, with each description cut to one line.
-const BUDGET_BYTES: usize = 21_100;
+/// 21,100 when `change` and `tx` joined it: measured 21,073, with each description cut to one line. 21,291 (measured, no
+/// margin) when `change` got the ops `imports`, `signature` and `move`, with their arguments.
+const BUDGET_BYTES: usize = 21_291;
 /// Re-measured 10,047 when `work_status` took its paging arguments (224 bytes over 9,823); raised by the whole list's
 /// growth, 124 bytes, when `work_status` named its counts and `report_edit` took `claim` (work tracking, Tasks 5 and 7);
 /// 10,489 when `report_edit` took `tool` and the sources the user's words (Tasks 16 and 17: 318 bytes, measured).
@@ -155,8 +156,8 @@ const BUDGET_OUTSIDE: usize = 23_500;
 
 /// What a bound outside agent's whole list (the base tools and the outside tools) may weigh: 40,000 up to Wave 5; 42,900
 /// since the stream tools joined it (editing model Task 14: measured 41,666 bytes, 18,809 base and 22,857 outside, in
-/// the line `the base tools: N bytes; ...`; 3 % over).
-const BUDGET_OUTSIDE_LIST: usize = 42_900;
+/// the line `the base tools: N bytes; ...`; 3 % over). 42,912 (measured) with the three new ops of `change`.
+const BUDGET_OUTSIDE_LIST: usize = 42_912;
 
 /// What the full tier's whole `tools/list` may weigh: the process tier's (at most 40,000) and the debugger's six
 /// (`BUDGET_DEBUG`) and the two record-conflict tools (under 1,000).  Set before its first measurement (Task 36): the
