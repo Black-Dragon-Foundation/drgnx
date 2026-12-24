@@ -707,6 +707,16 @@ pub fn uses_of(
                     let mut cursor = n.walk();
                     for c in n.children(&mut cursor) {
                         if c.kind() == "identifier" && p.src(c) == def.name {
+                            // a method is reached by a receiver or a path, in the tokens of a macro too
+                            let before = c.prev_sibling().map(|x| x.kind());
+                            let called = c.next_sibling().is_some_and(|x| {
+                                x.kind() == "token_tree" && p.src(x).starts_with('(')
+                            });
+                            let method = before == Some("::") || (before == Some(".") && called);
+                            let item = before != Some(".");
+                            if !(if def.definer.is_some() { method } else { item }) {
+                                continue;
+                            }
                             sites.insert((
                                 path.clone(),
                                 c.start_position().row as u32 + 1,

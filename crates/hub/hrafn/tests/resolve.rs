@@ -217,7 +217,7 @@ fn a_field_of_the_methods_name_is_not_a_use() {
             ),
             (
                 "src/b.rs",
-                "struct B {\n    size: u8,\n}\n\nfn run(b: B, a: crate::a::A) {\n    let B { size } = B { size: 1 };\n    let _ = b.size + size;\n    a.size::<u8>();\n}\n",
+                "struct B {\n    size: u8,\n}\n\nfn run(b: B, a: crate::a::A) {\n    let B { size } = B { size: 1 };\n    let _ = b.size + size;\n    a.size::<u8>();\n    assert!(a.size() > size);\n    debug!(size, b.size, A::size);\n    debug!(size, b.size);\n}\n",
             ),
         ]);
         let def = DefRef {
@@ -227,7 +227,8 @@ fn a_field_of_the_methods_name_is_not_a_use() {
         };
         let sites = uses_of(b, crate::set(b), &v, &def).unwrap();
         let lines: Vec<u32> = spots(&sites).iter().map(|s| s.1).collect();
-        assert_eq!(lines, [8], "{sites:?}");
+        // in a macro too: only `.size(` and `::size` can be the method
+        assert_eq!(lines, [8, 9, 10], "{sites:?}");
     })
     .unwrap();
 }
