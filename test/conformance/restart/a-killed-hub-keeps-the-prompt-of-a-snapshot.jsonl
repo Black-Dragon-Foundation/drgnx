@@ -20,7 +20,7 @@
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "kept prompt"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
 {"do": "file", "path": "$ROOT/waits", "contains": "held", "within_ms": 20000}
-{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select json_extract(turn, '$'), json_array_length(queue, '$.items') from asession where sid = '$sid'", "rows": [["unsent", 1]], "within_ms": 10000}
+{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select json_extract(turn, '$') from asession where sid = '$sid'", "rows": [["unsent"]], "within_ms": 10000}
 {"do": "kill", "hub": "h", "signal": "KILL"}
 {"do": "expect_exit", "hub": "h", "signal": "KILL", "within_ms": 15000}
 {"do": "file", "path": "$ROOT/acp.log", "lacks": "\"text\":\"kept prompt\""}

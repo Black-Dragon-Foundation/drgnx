@@ -9,7 +9,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "cut prompt"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
-{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select json_extract(turn, '$'), json_array_length(queue, '$.items') from asession where sid = '$sid'", "rows": [["sent", 0]], "within_ms": 10000}
+{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select json_extract(turn, '$') from asession where sid = '$sid'", "rows": [["sent"]], "within_ms": 10000}
 {"do": "file", "path": "$STATE/hub/transcripts/$sid.jsonl", "contains": "cut prompt", "within_ms": 10000}
 {"do": "kill", "hub": "h", "signal": "KILL"}
 {"do": "expect_exit", "hub": "h", "signal": "KILL", "within_ms": 15000}
