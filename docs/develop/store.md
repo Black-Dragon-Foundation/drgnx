@@ -332,7 +332,7 @@ schema table, before its own code), `Deadline`, `TooManyStatements`, or `Sql(tex
 
 ### The nightly copy and compaction (Task 17)
 
-- **Schedule.** `ratatoskr::backup_timer` (pure `due(now, last_ok, since_attempt)`, the clock injected): a copy
+- **Schedule.** `holl::backup_timer` (pure `due(now, last_ok, since_attempt)`, the clock injected): a copy
   is due when the local time is 03:00 or later, no good copy was made today, and the last try is over an hour old (a
   failure is retried hourly). The hub's task `server:watch-schema` asks it at each look and then waits once for the time
   that it says (no tick). A look comes from a change in work.db's folder or in the config folder; a config folder that is

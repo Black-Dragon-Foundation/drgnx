@@ -7,7 +7,7 @@
 //! was measured) for the plan's ledger; the `*_probe_cost` tests print `T10-PROBES` (a probe's cost and value text).
 //!
 //! Run alone, in the adapter image (`test/container/Containerfile.debug`) with ptrace (`ctr.sh --ptrace`):
-//! `nextest run -p ratatoskr --lib --features test-hooks --run-ignored only debug::tests_live_adapters`.
+//! `nextest run -p holl --lib --features test-hooks --run-ignored only debug::tests_live_adapters`.
 //! `DRGNX_DEBUG_LIVE_PYTHON` (default `python3`, with debugpy), `DRGNX_DEBUG_LIVE_JS_DEBUG` (default
 //! `/opt/js-debug/src/dapDebugServer.js`) and `DRGNX_DEBUG_LIVE_CODELLDB` (default
 //! `/opt/codelldb/extension/adapter/codelldb`) say where those adapters are; delve (`dlv`) and `lldb-dap` are found on

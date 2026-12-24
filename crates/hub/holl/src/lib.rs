@@ -1,9 +1,10 @@
-//! Ratatoskr, drgnx's agent runtime: the hub protocol's server (docs/develop/hub.md, docs/develop/runtime.md).
+//! Holl (*höll*, the hall): the hub itself, drgnx's agent runtime and the hub protocol's server (docs/develop/hub.md,
+//! docs/develop/runtime.md). The binary `ratatoskr` is above it and re-exports it under its own name.
 //!
-//! **What stays here** after the split (docs/develop/hub.md, "Crates of the hub"): the server and its connections
+//! **What is here** (docs/develop/hub.md, "Crates of the hub"): the server and its connections
 //! (`server`, `conn`, `hello`, `dispatch`, `sequencer`, `stall`), the front (`front`, with `front/hosts.rs`: the
 //! `Host` of `stjorn`, `starf` and `einherjar` and their ports) and every method handler that takes it, the command
-//! lines that still need the hub (`doctor`, `idle`'s watch, and in `main` `serve`, `status`, `restart`), the sessions' MCP sockets
+//! lines that still need the hub (`doctor`, `idle`'s watch, and in the binary's `main` `serve`, `status`, `restart`), the sessions' MCP sockets
 //! (`sessions`) and `mcp-bridge`, the streams the edit history is (`streams`), the work facts that read them
 //! (`work::{edits, changes, target}`), the hubs of search, extensions, debug and notebooks, the
 //! settings the hub serves, and the tests that build a front. Every other module lives in a split crate (`stofn`,

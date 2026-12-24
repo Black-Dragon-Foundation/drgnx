@@ -1,6 +1,6 @@
 # The Work space: how the map is built
 
-> Switched off in the ratatoskr split (Wave 0b): the map, trail and schedule row builders are reference code (`crates/hub/ratatoskr/src/work/REPLACED.md`) until the Living Document UI replaces them.
+> Switched off in the ratatoskr split (Wave 0b): the map, trail and schedule row builders are reference code (`crates/hub/holl/src/work/REPLACED.md`) until the Living Document UI replaces them.
 
 The Work space's map shows every live piece of a workspace's agent work in eight fixed layers: you asked, specs, plans,
 tasks, agents, branches, files and machines ("Runs on"). `Kind::Task` is layer 4 and `Model::task_state` gives its
@@ -250,7 +250,7 @@ navigation is gone, the links from this crate (a layout metric moved); a frame t
 
 ## The hub's facts
 
-The hub's code for the Work space lives in `crates/hub/ratatoskr/src/work/`. The pure parts take no clock and
+The hub's code for the Work space lives in `crates/hub/holl/src/work/`. The pure parts take no clock and
 no I/O, so tests run them in every order or directly.
 
 ### Worktree bases

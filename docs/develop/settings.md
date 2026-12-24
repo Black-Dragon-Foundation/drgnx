@@ -92,4 +92,4 @@ evaluated. The scanner rule `no-lisp-data` (`cargo xtask standards`, a full run)
 | language pack manifests | `skald::manifest` | `packs/*/pack.toml` |
 | the pack lock, the active packs | `skald::lock`, `skald::registry` | `<config>/drgnx.lock.toml`, `<state>/packs/active.toml` |
 | debug adapters | `skyggna::adapters` | `etc/debug-adapters.toml` |
-| file icons | kept for the file view (`ratatoskr/src/view/icons.rs`, not compiled) | `etc/icons/files.toml` |
+| file icons | kept for the file view (`holl/src/view/icons.rs`, not compiled) | `etc/icons/files.toml` |
