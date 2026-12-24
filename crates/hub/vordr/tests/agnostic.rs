@@ -12,7 +12,7 @@ const TREES: [&str; 6] = [
     "vordr/src",
     "leidangr/src/runners",
     "leidangr/src/exec",
-    "ratatoskr/src/runners",
+    "holl/src/runners",
 ];
 
 /// What product code must not hold: a tool's name, its variable prefixes and its build folder.
@@ -134,6 +134,10 @@ fn hits(b: &saman::Blocking) -> Vec<String> {
     for tree in TREES {
         let mut files = vec![];
         rs_files(b, &root.join(tree), &mut files);
+        assert!(
+            !files.is_empty(),
+            "`{tree}` is listed and holds no source file: the list is stale"
+        );
         for f in files {
             let rel = f
                 .strip_prefix(&root)
