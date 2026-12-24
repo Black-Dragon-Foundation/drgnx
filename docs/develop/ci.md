@@ -94,13 +94,14 @@ changes nothing there (the pack test `drgnx_dev_profile_has_no_debug_for_depende
 
 ## Build scope
 
-A filter that names its packages builds only those packages (the user, 2026-12-17: a check of one test built 23 crates in
-six minutes). The stage `nextest`, the stage `build` it needs and the stage `clippy` carry `scope-from = "nextest"`, so a
-re-check `clippy nextest=package(a) | package(b)` type-checks a and b only (`--all-features` still holds: clippy has no
-`{scope-features}`). When the check's
-`nextest=FILTER` says which packages it can select, `{scope}` in their `run` is `-p A -p B` and `{scope-features}` holds the
-`scope-features` of those packages only (`cargo -p X --features ratatoskr/test-hooks` fails when `ratatoskr` is not
-selected). Otherwise `{scope}` is `--workspace`.
+A filter that names its packages type-checks only those packages. Of drgnx's stages, only `clippy` carries
+`scope-from = "nextest"`: a re-check `clippy nextest=package(a) | package(b)` type-checks a and b only, each with every
+feature (`--all-features`). The stages `build` and `nextest` have no scope: with each filter they build every test program of
+the workspace, and the filter only selects the tests that run.
+
+A pack may give a scope to any stage that compiles. When the check's `nextest=FILTER` says which packages it can select,
+`{scope}` in the stage's `run` is `-p A -p B`, and `{scope-features}` holds the `scope-features` of those packages only
+(`cargo -p X --features Y/f` fails when `Y` is not selected). Otherwise `{scope}` is `--workspace`.
 
 The rule (`forseti::filterset::packages`) never guesses:
 - `package(X)` and `package(=X)` select exactly X.
@@ -110,14 +111,14 @@ The rule (`forseti::filterset::packages`) never guesses:
 - A negation, `package(~X)`, a glob or a regex, `deps()` and `rdeps()` give no scope. The hub reads no `Cargo.toml`, so it
   cannot list the dependents of a package. Name them: `package(a) | package(b)`.
 
-No scope builds the workspace and the reply of `jobs check` says "add package(…) to the filter to build less". A gate
-(`--role gate`, `jobs green`) and a check with no filter always build the workspace.
+With no scope such a stage compiles the workspace, and the reply of `jobs check` says "add package(…) to the filter to
+build less". A gate (`--role gate`, `jobs green`) and a check with no filter always compile the workspace.
 
-A scoped build has the stage identity of its packages (the scope is in the entry hash), so a pass or a join of the
-workspace build never answers it, and the reverse. Its pool folder is its own (`outputs-share` gets a suffix from the set),
+A scoped stage has the stage identity of its packages (the scope is in the entry hash), so a pass or a join of the
+workspace stage never answers it, and the reverse. Its pool folder is its own (`outputs-share` gets a suffix from the set),
 because it unifies features its own way: each package set costs one more folder in the pool, and the normal eviction
-removes the old ones. Only a package that has a `scope-features` entry gets its features; a dependency that is not in the
-filter builds with its own default features, so name a package whose test hooks a test needs.
+removes the old ones. Where a stage has `scope-features`, only a package with an entry there gets its features; a
+dependency that is not in the filter builds with the features that the selected packages ask of it.
 
 ## The macOS type-check
 
