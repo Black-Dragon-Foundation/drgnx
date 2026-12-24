@@ -13,6 +13,7 @@ mod rebuild;
 mod restart_faults;
 mod start_params;
 mod start_request;
+mod work_ends;
 
 /// F with a blocking token: these rows run their sync helpers from inside their runtime, whose thread gets no token
 /// ([`crate::blocking`], a step on a thread of its own).

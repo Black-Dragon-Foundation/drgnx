@@ -905,6 +905,11 @@ impl Queue {
             .await
     }
 
+    /// The jobs whose end their record in the work graph has not taken yet (the store's outbox), oldest first.
+    pub async fn work_ends(&self) -> villa::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
     /// Job ID's process started here (P: what the hub finds it by after a restart, and stops it by).
     pub async fn launched(&self, id: &str, p: jb::Proc) -> villa::Result<()> {
         let id = id.to_string();

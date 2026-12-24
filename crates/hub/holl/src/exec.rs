@@ -68,7 +68,7 @@ impl ReturnedHistory for Histories {
         session: Option<&str>,
         runner: &str,
         _at: f64,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::runners::returned::Unrecorded> {
         // a tree the streams do not follow has nothing to record
         let Some(svc) = self.front().and_then(|f| laekr::streams::service_of(&f)) else {
             return Ok(());
@@ -94,7 +94,7 @@ impl ReturnedHistory for Histories {
         })
         .and_then(|r| r)
         .map(|_| ())
-        .map_err(|e| e.to_string())
+        .map_err(|e| crate::runners::returned::Unrecorded::Failed(e.to_string()))
     }
 
     fn patch_returned(&self, b: &saman::Blocking, sid: &str, job: &str) -> bool {

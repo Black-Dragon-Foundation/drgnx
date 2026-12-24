@@ -100,7 +100,7 @@ fn an_applied_patch_is_one_history_version() {
             })
             .and_then(|r| r)
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| crate::runners::returned::Unrecorded::Failed(e.to_string()))
         };
         let lines = take_back(b, &job, &back(&tree), false, &record);
         assert_eq!(lines, vec!["runner desk's changes were applied to 2 files"]);
