@@ -60,6 +60,9 @@ struct Probe {
     /// Lets the lines before `Running` be answered.
     let_first: Notify,
     hold_first: bool,
+    /// The answer to `link/prepare-stop` waits for `let_prepare`.
+    hold_prepare: std::sync::atomic::AtomicBool,
+    let_prepare: Notify,
 }
 
 impl Handler for Probe {
@@ -88,6 +91,15 @@ impl Handler for Probe {
         if event == SETTINGS || event == DENY {
             saman::lock(&self.asked).push(format!("{event} {}", data["generation"]));
         }
+    }
+
+    fn prepare_stop(self: Arc<Self>) -> Boxed<'static, ()> {
+        saman::lock(&self.asked).push("prepare-stop".into());
+        Box::pin(async move {
+            if self.hold_prepare.load(std::sync::atomic::Ordering::SeqCst) {
+                self.let_prepare.notified().await;
+            }
+        })
     }
 
     fn linked(&self, link: Arc<Link>) {
@@ -179,6 +191,7 @@ struct Rig {
     /// The generation of the second feed, when the service has one.
     deny: watch::Sender<u64>,
     hub: Arc<HubSide>,
+    groups: Groups,
 }
 
 /// A feed whose data holds its generation.
@@ -207,6 +220,7 @@ fn rig_fed(build: &'static str, hello: bool, hold_first: bool, denied: bool) -> 
         feeds.push((DENY, deny_feed));
     }
     let hub = Arc::new(HubSide::default());
+    let groups: Groups = watch::channel(Default::default()).0;
     services.keep(
         &tree,
         Spec {
@@ -224,6 +238,7 @@ fn rig_fed(build: &'static str, hello: bool, hold_first: bool, denied: bool) -> 
             }),
             feeds,
             hub: hub.clone(),
+            groups: groups.clone(),
             first: Arc::new(Vec::new),
         },
     );
@@ -235,6 +250,7 @@ fn rig_fed(build: &'static str, hello: bool, hold_first: bool, denied: bool) -> 
         settings,
         deny,
         hub,
+        groups,
     }
 }
 
@@ -394,7 +410,8 @@ fn an_ended_link_fails_the_calls_in_flight_as_sent_and_restarts() {
 fn a_service_with_no_hello_in_time_is_ended() {
     test(BUILD, false, false, async |r| {
         let _first = r.start().await;
-        crate::clock::advance(Duration::from_secs(31)).await;
+        // the limit and no more: the backoff that follows it is 1 s, which one advance would pass too
+        crate::clock::advance(Duration::from_secs(30)).await;
         r.until("backoff", |r| r.state() == ServiceState::Backoff)
             .await;
         let why = r.services.list().services[0]
@@ -479,6 +496,7 @@ fn a_service_gets_only_the_variables_it_declares() {
         env: &["SSH_AUTH_SOCK"],
         env_prefixes: &["CUDA_"],
         settings: &[],
+        secrets: &[],
     };
     assert_eq!(got(declared), want);
 }
@@ -763,4 +781,76 @@ fn the_notice_of_a_down_service_names_the_restart() {
         "service:index: it stays down until `ratatoskr services restart index`"
     );
     assert_eq!(down_notice("runners", text), format!("runners: {text}"));
+}
+
+/// Asks the hub to stop its services, in a task of its own, once PROBE is told to hold the answer to prepare.
+fn stop_held(r: &Rig, probe: &Probe) -> saman::Task<()> {
+    probe
+        .hold_prepare
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let services = r.services.clone();
+    saman::spawn("test:stop", async move { services.stop().await })
+}
+
+fn asked_to_prepare(probe: &Probe) -> bool {
+    saman::lock(&probe.asked)
+        .iter()
+        .any(|a| a == "prepare-stop")
+}
+
+// before the link ends the hub asks the service to prepare, and the link stands until it answered
+#[test]
+fn the_hub_asks_a_service_to_prepare_before_it_ends_the_link() {
+    test(BUILD, true, false, async |r| {
+        let (probe, _end) = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        let stopping = stop_held(r, &probe);
+        r.until("asked to prepare", |_| asked_to_prepare(&probe))
+            .await;
+        assert!(probe.link().event("e", json!({})), "the link stands");
+        probe.let_prepare.notify_one();
+        soon("the stop", stopping).await.expect("stopped");
+        assert_eq!(r.state(), ServiceState::Down);
+    });
+}
+
+#[test]
+fn a_service_that_does_not_prepare_is_ended_after_the_bound() {
+    test(BUILD, true, false, async |r| {
+        let (probe, _end) = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        let stopping = stop_held(r, &probe);
+        r.until("asked to prepare", |_| asked_to_prepare(&probe))
+            .await;
+        crate::clock::advance(PREPARE_WITHIN + Duration::from_secs(1)).await;
+        crate::clock::real_timeout(WITHIN, stopping)
+            .await
+            .expect("in time")
+            .expect("stopped");
+        assert_eq!(r.state(), ServiceState::Down);
+    });
+}
+
+// the service names its groups, the hub records them under its name, and none is left when its run has ended
+#[test]
+fn the_groups_a_service_names_are_recorded_until_its_run_ends() {
+    test(BUILD, true, false, async |r| {
+        let (probe, end) = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        // no process has this pid or boot: nothing is signalled when its run ends
+        let group = json!({"pid": 999_999_999, "start_time": 1, "boot_id": "none"});
+        assert!(
+            probe
+                .link()
+                .event(runstav::service::GROUPS, json!({"groups": [group]}))
+        );
+        let named = |r: &Rig| r.groups.borrow().get("service:index").map_or(0, Vec::len);
+        r.until("recorded", |r| named(r) == 1).await;
+        drop(end);
+        let _second = r.restarted().await;
+        assert_eq!(named(r), 0);
+    });
 }

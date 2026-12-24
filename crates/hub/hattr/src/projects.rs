@@ -386,6 +386,29 @@ fn the_view_refuses_what_a_refused_project_file_may_say() {
     .unwrap();
 }
 
+#[test]
+fn the_view_names_the_place_of_a_refused_value() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = h.dir.path().join("p");
+        repo(b, &work);
+        project_file(b, &work, "[search]\noff = \"hunter2\"\n");
+        let (id, _) = h.s.serve(b, &work).unwrap();
+        on(&h.s, h.s.refresh());
+        let data = h.s.view_data(&["search.off"]);
+        let view = crate::View::new(&data).unwrap();
+        let place = view.unread_place("search.off", &id);
+        assert!(
+            place
+                .as_ref()
+                .is_some_and(|(path, line)| path.ends_with("settings.toml") && *line == Some(2)),
+            "{place:?}"
+        );
+        assert!(!data.to_string().contains("hunter2"), "{data}");
+    })
+    .unwrap();
+}
+
 /// The rows of the one project identity, as the settings see them: a moved checkout keeps its project-local file, and
 /// two clones of one origin share it.
 #[test]

@@ -30,8 +30,12 @@ impl SettingsSnapshot {
         self.unread
             .iter()
             .map(|((level, tag), unread)| match unread {
-                Unread::File(why) => json!({"level": level.name(), "tag": tag, "file": why}),
-                Unread::Keys(keys) => json!({"level": level.name(), "tag": tag, "keys": keys}),
+                Unread::File { why, path } => {
+                    json!({"level": level.name(), "tag": tag, "file": why, "path": path})
+                }
+                Unread::Keys { keys, lines, path } => json!(
+                    {"level": level.name(), "tag": tag, "keys": keys, "lines": lines, "path": path}
+                ),
             })
             .collect()
     }
@@ -64,9 +68,17 @@ impl SettingsSnapshot {
             let bad = || villa::Error::invalid("a refused file's note that is no note");
             let text = |name: &str| r[name].as_str().ok_or_else(bad);
             let level = Level::from_name(text("level")?).ok_or_else(bad)?;
+            let path = r["path"].as_str().map(str::to_string);
             let note = match r["file"].as_str() {
-                Some(why) => Unread::File(why.to_string()),
-                None => Unread::Keys(serde_json::from_value(r["keys"].clone()).map_err(|_| bad())?),
+                Some(why) => Unread::File {
+                    why: why.to_string(),
+                    path,
+                },
+                None => Unread::Keys {
+                    keys: serde_json::from_value(r["keys"].clone()).map_err(|_| bad())?,
+                    lines: serde_json::from_value(r["lines"].clone()).map_err(|_| bad())?,
+                    path,
+                },
             };
             unread.insert((level, text("tag")?.to_string()), note);
         }

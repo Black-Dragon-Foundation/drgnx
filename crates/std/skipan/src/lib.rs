@@ -344,9 +344,13 @@ struct Entry {
 #[derive(Clone, PartialEq, Eq)]
 enum Unread {
     /// The whole file, and why: its level stays as it was.
-    File(String),
-    /// These keys, each with its problem; the rest of the file stands.
-    Keys(BTreeMap<String, String>),
+    File { why: String, path: Option<String> },
+    /// These keys, each with its problem and the line of its entry; the rest of the file stands.
+    Keys {
+        keys: BTreeMap<String, String>,
+        lines: BTreeMap<String, u32>,
+        path: Option<String>,
+    },
 }
 
 /// One consistent view of every setting: it never changes after it is made.
@@ -481,6 +485,21 @@ impl SettingsSnapshot {
     /// the file, or its entry of KEY. None when no such file can change the value (a more specific level holds it, or
     /// every file was read). For a reader that must not go on with a fallback.
     pub fn unread_in(&self, key: &str, scope: &Scope) -> Option<(Level, &str)> {
+        self.unread_note(key, scope)
+            .map(|(level, why, _, _)| (level, why))
+    }
+
+    /// Where the file of [`SettingsSnapshot::unread_in`] is, and the line of KEY's entry, each when it is known.
+    pub fn unread_place(&self, key: &str, scope: &Scope) -> Option<(Level, &str, Option<u32>)> {
+        let (level, _, path, line) = self.unread_note(key, scope)?;
+        Some((level, path?, line))
+    }
+
+    fn unread_note(
+        &self,
+        key: &str,
+        scope: &Scope,
+    ) -> Option<(Level, &str, Option<&str>, Option<u32>)> {
         let def = self.defs.get(key)?;
         for level in Level::ALL.into_iter().rev() {
             if level == Level::BuiltIn {
@@ -488,12 +507,14 @@ impl SettingsSnapshot {
             }
             for tag in scope.tags(level).into_iter().flatten() {
                 let problem = match self.unread.get(&(level, tag.to_string())) {
-                    Some(Unread::File(why)) => Some(why),
-                    Some(Unread::Keys(keys)) => keys.get(key),
+                    Some(Unread::File { why, path }) => Some((why, path, None)),
+                    Some(Unread::Keys { keys, lines, path }) => keys
+                        .get(key)
+                        .map(|why| (why, path, lines.get(key).copied())),
                     None => None,
                 };
-                if let Some(why) = problem {
-                    return Some((level, why));
+                if let Some((why, path, line)) = problem {
+                    return Some((level, why, path.as_deref(), line));
                 }
                 // this value holds, whatever a file below says; a union takes every level
                 if def.merge == Merge::Replace && self.entry(key, level, tag).is_some() {
@@ -507,7 +528,7 @@ impl SettingsSnapshot {
     /// Note what the read of the file of LEVEL and TAG refused, in place of what an earlier read did.
     fn note_unread(&mut self, level: Level, tag: &str, unread: Unread) {
         let at = (level, tag.to_string());
-        if matches!(&unread, Unread::Keys(k) if k.is_empty()) {
+        if matches!(&unread, Unread::Keys { keys, .. } if keys.is_empty()) {
             self.unread.remove(&at);
         } else {
             self.unread.insert(at, unread);
@@ -1085,15 +1106,24 @@ impl Settings {
                 .map_err(|p| {
                     villa::Error::invalid(format!("The file was written but reads back wrong: {p}"))
                 })?;
-                Some((parsed.entries, parsed.bad))
+                Some((parsed.entries, parsed.bad, parsed.lines, &spec.path))
             }
             None => None,
         };
         // the commit, in one short lock, onto the settings as they are now (a define or a clear since the copy stays)
         let mut g = self.lock();
         let mut next = (*g.cur).clone();
-        if let Some((entries, bad)) = fresh {
-            next.note_unread(level, tag, Unread::Keys(bad));
+        if let Some((entries, bad, lines, path)) = fresh {
+            let path = Some(path.display().to_string());
+            next.note_unread(
+                level,
+                tag,
+                Unread::Keys {
+                    keys: bad,
+                    lines,
+                    path,
+                },
+            );
             next.entries
                 .retain(|(_, l, t), _| !(*l == level && t == tag));
             for (k, e) in entries {
@@ -1142,7 +1172,7 @@ impl Settings {
                 Err(e) => {
                     let problem = format!("{}: {e}", spec.path.display());
                     problems.push(problem.clone());
-                    refused.push((level, tag, problem));
+                    refused.push((level, tag, problem, spec.path.display().to_string()));
                     continue;
                 }
             };
@@ -1161,21 +1191,28 @@ impl Settings {
                 Ok(p) => p,
                 Err(problem) => {
                     problems.push(problem.clone());
-                    refused.push((level, tag, problem));
+                    refused.push((level, tag, problem, spec.path.display().to_string()));
                     continue;
                 }
             };
             problems.extend(parsed.problems);
-            read.push((level, tag, parsed.entries, parsed.bad));
+            let path = spec.path.display().to_string();
+            read.push((level, tag, parsed.entries, parsed.bad, parsed.lines, path));
         }
         // the commit, in one short lock, onto the settings as they are now
         let mut g = self.lock();
         let mut next = (*g.cur).clone();
-        for (level, tag, problem) in refused {
-            next.note_unread(level, &tag, Unread::File(problem));
+        for (level, tag, why, path) in refused {
+            let path = Some(path);
+            next.note_unread(level, &tag, Unread::File { why, path });
         }
-        for (level, tag, entries, bad) in read {
-            next.note_unread(level, &tag, Unread::Keys(bad.clone()));
+        for (level, tag, entries, bad, lines, path) in read {
+            let note = Unread::Keys {
+                keys: bad.clone(),
+                lines,
+                path: Some(path),
+            };
+            next.note_unread(level, &tag, note);
             let mut fresh: BTreeMap<(String, Level, String), Entry> = entries
                 .into_iter()
                 .map(|(k, e)| ((k, level, tag.clone()), e))

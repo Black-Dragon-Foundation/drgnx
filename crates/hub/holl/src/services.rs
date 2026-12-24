@@ -15,7 +15,8 @@ use crate::link::{Incoming, Link, LinkAnswer, NotSent};
 use crate::service_child::Handler;
 use kall::Outbox;
 use runstav::service::{
-    CHANGE, HELLO, Hello, LinkCaller, REGISTER, RESYNC, Register, Service, ServiceState,
+    CHANGE, GROUPS, HELLO, Hello, LinkCaller, LinkGroups, PREPARE_STOP, REGISTER, RESYNC, Register,
+    Service, ServiceState,
 };
 use runstav::wire;
 use saman::supervise::{ChildState, DownReason, Event, How, Policy, Supervised};
@@ -93,7 +94,28 @@ pub struct Needs {
     pub env_prefixes: &'static [&'static str],
     /// The settings it reads ([`hattr::View`]).
     pub settings: &'static [&'static str],
+    /// Variables of the hub's environment that can hold a secret (a proxy URL can): they cross as typed secrets on the
+    /// link, never in the process's environment.
+    pub secrets: &'static [&'static str],
 }
+
+/// The feed of the secrets NAMES: those of the hub's environment that are set, as `link/secrets`. A secret never
+/// crosses in the environment of a service's process.
+pub fn secrets_feed(names: &'static [&'static str]) -> (&'static str, Feed) {
+    // the hub's environment does not change while it runs
+    let moved = watch::channel(0).1;
+    let data = Arc::new(move || {
+        let set = names
+            .iter()
+            .filter_map(|name| stig::var(name).map(|value| ((*name).to_string(), value.into())));
+        Value::Object(set.collect())
+    });
+    (runstav::service::SECRETS, Feed { moved, data })
+}
+
+/// The process groups of each service's children, by the name that its rows have: the supervisor writes it, the hub's
+/// one writer of the process rows reads it ([`crate::proc_record`]).
+pub type Groups = watch::Sender<BTreeMap<&'static str, Vec<draugr::Record>>>;
 
 struct Child(draugr::Child);
 
@@ -175,6 +197,8 @@ pub struct Spec {
     pub feeds: Vec<(&'static str, Feed)>,
     /// Serves what the service asks or tells the hub.
     pub hub: Arc<dyn Handler>,
+    /// Where the groups of this service's children go.
+    pub groups: Groups,
     /// The lines after the settings that must be answered before `Running`, in their order.
     pub first: First,
 }
@@ -183,6 +207,8 @@ pub struct Spec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     AnotherBuild,
+    /// A process that the last run started could not be ended.
+    Groups,
 }
 
 impl std::fmt::Display for Refusal {
@@ -191,12 +217,18 @@ impl std::fmt::Display for Refusal {
             Refusal::AnotherBuild => f.write_str(
                 "it is of another build than the hub: it stays down until the hub restarts",
             ),
+            Refusal::Groups => f.write_str(
+                "a process of its last run could not be ended: it stays down until the hub restarts",
+            ),
         }
     }
 }
 
 /// How long a service's process has to end after its link, before it is killed.
 const END_WITHIN: Duration = Duration::from_secs(1);
+
+/// How long a service has to answer `link/prepare-stop` before its link is ended.
+pub const PREPARE_WITHIN: Duration = Duration::from_secs(5);
 
 /// What a route and `services/list` read of one service: written by its task only.
 struct Row {
@@ -367,6 +399,13 @@ impl Services {
             // a running service refuses only for its calls in flight
             Err(NotSent::Full) => refused(ServiceState::Running),
             Err(NotSent::Ended) => refused(ServiceState::Backoff),
+            Err(NotSent::TooLong) => {
+                let error = wire::Error::new(
+                    wire::ErrorCode::TooLarge,
+                    "the call is over the line limit of a service's link",
+                );
+                Box::pin(async move { Err(error) })
+            }
         }
     }
 
@@ -513,6 +552,12 @@ impl Services {
         // a deadline and not a span, taken before the launch: it holds the launch too
         let hello_by = child.hello_within().map(|d| crate::clock::now() + d);
         self.step(service, StartStep::Hello);
+        // the last run's processes are gone before the next one is launched
+        if !end_groups(spec).await {
+            child.handle(Event::Refused(Refusal::Groups));
+            self.show(service, child, None);
+            return;
+        }
         let started = tokio::select! {
             started = spec.launch.launch() => started,
             () = stopped(stopping) => return,
@@ -535,6 +580,8 @@ impl Services {
             sent: Vec::new(),
             hub: spec.hub.clone(),
             calls: Vec::new(),
+            name: beat_name(service),
+            groups: spec.groups.clone(),
         };
         let hello = tokio::select! {
             hello = self.hello(spec, &mut run, &mut incoming) => hello,
@@ -573,7 +620,7 @@ impl Services {
                 // before it is published: the handler holds the link before a client's call can reach the service
                 spec.hub.linked(link.clone());
                 self.show(service, child, Some(link.clone()));
-                loop {
+                let asked = loop {
                     tokio::select! {
                         () = any_moved(&mut moved) => {
                             if let Some(row) = saman::lock(&self.rows).get_mut(&service) {
@@ -582,11 +629,16 @@ impl Services {
                         }
                         message = incoming.recv() => match message {
                             Some(message) => self.take(&mut run, message),
-                            None => break,
+                            None => break false,
                         },
-                        () = stopped(stopping) => break,
-                        () = restarts.wanted() => break,
+                        () = stopped(stopping) => break true,
+                        () = restarts.wanted() => break true,
                     }
+                };
+                if asked {
+                    // no client's call reaches it from here
+                    self.show(service, child, None);
+                    self.prepare(&mut run, &mut incoming).await;
                 }
             }
             Start::Refused(why) => {
@@ -602,6 +654,8 @@ impl Services {
         // once for each run with a link, after its last line and before the next process is launched
         spec.hub.ended();
         let how = process.end(END_WITHIN).await;
+        // a group that outlives this is tried again before the next launch
+        end_groups(spec).await;
         // an end that the user asked for counts for nothing
         if !*stopping.borrow() && !restarts.pending() {
             match outcome {
@@ -694,6 +748,29 @@ impl Services {
     }
 
     /// What a service asks or tells the hub.
+    /// Asks the service to finish what it must before its link ends, serving what it says until it answers or
+    /// [`PREPARE_WITHIN`] passes.
+    async fn prepare(&self, run: &mut Run, incoming: &mut mpsc::Receiver<Incoming>) {
+        let Ok(mut answer) = run.link.call(PREPARE_STOP, Value::Null, None) else {
+            return;
+        };
+        let by = crate::clock::now() + PREPARE_WITHIN;
+        loop {
+            tokio::select! {
+                _ = &mut answer => return,
+                message = incoming.recv() => match message {
+                    Some(message) => self.take(run, message),
+                    None => return,
+                },
+                // timer: deadline — a service that hangs gives no event, and its hub must still stop it
+                () = crate::clock::sleep_until(by) => {
+                    tracing::warn!("a service did not prepare for its stop in time");
+                    return;
+                }
+            }
+        }
+    }
+
     fn take(&self, run: &mut Run, message: Incoming) {
         match message {
             Incoming::Request(r) if r.method == REGISTER => {
@@ -739,6 +816,26 @@ impl Services {
                     Err(e) => tracing::warn!("a service's change that is no change: {e}"),
                 }
             }
+            Incoming::Event(e) if e.event == GROUPS => {
+                match serde_json::from_value::<LinkGroups>(e.data) {
+                    Ok(named) => {
+                        let records = named
+                            .groups
+                            .into_iter()
+                            .map(|g| draugr::Record {
+                                pid: Some(g.pid),
+                                start_time: Some(g.start_time),
+                                pgid: Some(g.pid),
+                                boot_id: Some(g.boot_id),
+                            })
+                            .collect();
+                        run.groups.send_modify(|all| {
+                            all.insert(run.name, records);
+                        });
+                    }
+                    Err(error) => tracing::warn!("a service's groups do not read: {error}"),
+                }
+            }
             Incoming::Event(e) => run.hub.event(&e.event, e.data),
         }
     }
@@ -767,6 +864,42 @@ struct Run {
     hub: Arc<dyn Handler>,
     /// Those in flight; they end with the run.
     calls: Vec<saman::Task<()>>,
+    /// The name that its groups are recorded under, and where.
+    name: &'static str,
+    groups: Groups,
+}
+
+/// Ends the process groups that the service's last run named, and forgets those that are gone: false when one lives on.
+async fn end_groups(spec: &Spec) -> bool {
+    let name = beat_name(spec.service);
+    let named = spec.groups.borrow().get(name).cloned().unwrap_or_default();
+    if named.is_empty() {
+        return true;
+    }
+    let outcomes = draugr::reap(&named, &draugr::RealSignaller).await;
+    let left: Vec<_> = named
+        .into_iter()
+        .zip(outcomes)
+        .filter_map(|(record, outcome)| {
+            matches!(outcome, draugr::ReapOutcome::Failed(_)).then_some(record)
+        })
+        .collect();
+    let ended = left.is_empty();
+    if !ended {
+        tracing::warn!(
+            service = name,
+            ?left,
+            "a service's processes could not be ended"
+        );
+    }
+    spec.groups.send_modify(|all| {
+        if ended {
+            all.remove(name);
+        } else {
+            all.insert(name, left);
+        }
+    });
+    ended
 }
 
 /// The user's restarts of one service, as its task sees them.

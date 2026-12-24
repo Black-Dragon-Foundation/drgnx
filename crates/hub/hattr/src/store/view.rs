@@ -135,6 +135,17 @@ impl View {
         }
     }
 
+    /// Where the file is that [`View::unread_in`] names, and the line of the entry when it is known.
+    pub fn unread_place(&self, name: &str, project: &str) -> Option<(String, Option<u32>)> {
+        let key = self.project_key(Some(project));
+        match self.stack.unread_place(name, &super::scope(key.as_deref())) {
+            Some((Level::Project | Level::ProjectLocal, path, line)) => {
+                Some((path.to_string(), line))
+            }
+            _ => None,
+        }
+    }
+
     fn project_key(&self, project: Option<&str>) -> Option<String> {
         let served = self
             .served
@@ -183,6 +194,9 @@ fn hide(note: &mut Value, declared: &impl Fn(&str) -> bool) {
         "the hub refused settings.toml of this level; its log and `ratatoskr doctor` say why";
     if note.get("file").is_some() {
         note["file"] = Value::from(WHY);
+    }
+    if let Some(lines) = note.get_mut("lines").and_then(Value::as_object_mut) {
+        lines.retain(|key, _| declared(key));
     }
     if let Some(keys) = note.get_mut("keys").and_then(Value::as_object_mut) {
         keys.retain(|key, _| declared(key));

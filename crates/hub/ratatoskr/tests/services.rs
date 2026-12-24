@@ -72,8 +72,20 @@ fn with_probe(
     settings: Option<&str>,
     check: impl FnOnce(&Root, &std::path::Path, &mut Client, &mut u64, Value),
 ) {
+    with_probe_env(b, &[], settings, check);
+}
+
+/// [`with_probe`], with the variables EXTRA in the hub's environment.
+fn with_probe_env(
+    b: &saman::Blocking,
+    extra: &[(&str, &str)],
+    settings: Option<&str>,
+    check: impl FnOnce(&Root, &std::path::Path, &mut Client, &mut u64, Value),
+) {
     let mut root = Root::new(b);
     root.extra.push(("DRGNX_TEST_PROBE".into(), "index".into()));
+    root.extra
+        .extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     if let Some(settings) = settings {
         use std::os::unix::fs::PermissionsExt;
         let config = root.dir.path().join("h/c");
@@ -205,6 +217,110 @@ fn the_user_restarts_a_service_from_the_command_line() {
             assert!(out.status.success(), "{out:?}");
             let old = first["pid"].as_u64().expect("a pid");
             running(c, ids, old);
+        });
+    })
+    .unwrap();
+}
+
+/// What the probe's METHOD answers to PARAMS.
+fn asked(c: &mut Client, id: u64, method: &str, params: Value) -> Value {
+    c.send(json!({"id": id, "method": "__test_probe",
+        "params": {"service": "index", "method": method, "params": params}}));
+    let (answer, _) = c.answer(id);
+    answer["result"].clone()
+}
+
+/// The `oom_score_adj` of the process PID.
+fn oom(b: &saman::Blocking, pid: &str) -> String {
+    let path = format!("/proc/{pid}/oom_score_adj");
+    let text = eitri::read_file(b, std::path::Path::new(&path), 32).unwrap_or_default();
+    String::from_utf8_lossy(&text).trim().to_string()
+}
+
+/// Whether the process PID runs (one that ended and was not waited for does not).
+fn runs(b: &saman::Blocking, pid: u64) -> bool {
+    let path = format!("/proc/{pid}/stat");
+    let text = eitri::read_file(b, std::path::Path::new(&path), 4096).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    text.rsplit_once(')')
+        .is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z'))
+}
+
+// the children of a killed service end before the next one starts; a job's process stays
+#[test]
+fn the_children_of_a_killed_service_end_and_a_jobs_process_stays() {
+    saman::entry(|b| {
+        // a low value for the hub to inherit, where this machine lets a process lower its own (nextest runs each test
+        // in its own process)
+        let me = std::process::id().to_string();
+        if let Err(e) = eitri::fs::write(b, format!("/proc/{me}/oom_score_adj"), "100") {
+            tracing::info!("oom_score_adj stays: {e}");
+        }
+        let hub: i32 = oom(b, &me).parse().expect("a value");
+        with_probe(b, None, |_, _, c, ids, first| {
+            let own = asked(c, 1, "probe/child", json!({"job": false}));
+            let job = asked(c, 2, "probe/child", json!({"job": true}));
+            let (own, job) = (own.as_u64().expect("a pid"), job.as_u64().expect("a pid"));
+            let pid = first["pid"].as_u64().expect("a pid");
+            // the service is the one to go when memory runs out, its children are not
+            assert_eq!(oom(b, &pid.to_string()), hub.max(500).to_string());
+            assert_eq!(oom(b, &own.to_string()), hub.to_string());
+            let signal = |pid: u64| {
+                let pid = i32::try_from(pid).expect("a pid");
+                // SAFETY: a signal to a process that this test's hub started; no memory is touched
+                assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+            };
+            signal(pid);
+            running(c, ids, pid);
+            let (own_runs, job_runs) = (runs(b, own), runs(b, job));
+            signal(job);
+            assert!(!own_runs, "the service's child outlived it");
+            assert!(job_runs, "the job's process was ended");
+        });
+    })
+    .unwrap();
+}
+
+/// Whether a file under DIR holds TEXT.
+fn written(b: &saman::Blocking, dir: &std::path::Path, text: &str) -> Option<std::path::PathBuf> {
+    for entry in eitri::fs::read_dir(b, dir).ok()?.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            if let Some(found) = written(b, &path, text) {
+                return Some(found);
+            }
+        } else if kind.is_file() {
+            let bytes = eitri::read_file(b, &path, 16 << 20).unwrap_or_default();
+            if bytes.windows(text.len()).any(|w| w == text.as_bytes()) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+// a proxy's URL can hold a password: it crosses to a service that declares it as a secret of the link, is not in the
+// service's environment, and no file of the hub holds it
+#[test]
+fn a_proxy_with_a_password_reaches_only_the_link_of_a_service_that_declares_it() {
+    saman::entry(|b| {
+        const URL: &str = "http://someone:hunter2@proxy.invalid:3128";
+        with_probe_env(b, &[("HTTPS_PROXY", URL)], None, |root, _, c, _, _| {
+            assert_eq!(
+                asked(c, 1, "probe/secrets", json!({})),
+                json!({"HTTPS_PROXY": URL})
+            );
+            assert_eq!(
+                asked(c, 2, "probe/env", json!({"name": "HTTPS_PROXY"})),
+                Value::Null
+            );
+            c.send(json!({"id": 3, "method": "status"}));
+            let (status, _) = c.answer(3);
+            assert!(!status.to_string().contains("hunter2"), "{status}");
+            assert_eq!(written(b, root.dir.path(), "hunter2"), None);
         });
     })
     .unwrap();
