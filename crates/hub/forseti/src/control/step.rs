@@ -29,6 +29,7 @@ pub fn step(c: &Ctl, f: &Facts, e: &Event, t: &Targets, s: &SizingSettings) -> (
     let mut acts = Vec::new();
     let window = matches!(e, Event::Window | Event::ReRead);
     n.slowed.retain(|j| f.running.iter().any(|r| r.job == *j));
+    n.unended.retain(|j| f.running.iter().any(|r| r.job == *j));
     if matches!(e, Event::ReRead) {
         n.reread_at_ms = None;
     }
@@ -86,6 +87,9 @@ pub fn step(c: &Ctl, f: &Facts, e: &Event, t: &Targets, s: &SizingSettings) -> (
     cx.frame(&mut n, &mut acts);
     (n, acts)
 }
+
+/// The windows a job asked to end for critical memory is waited for, as many as the slow rule waits before it sheds.
+pub const UNENDED_WINDOWS: u32 = 4; // fixed: unit — the windows of the slow rule, counted, not timed
 
 /// The reason a state carries (a `Fill` has none: it is the quiet state).
 fn reason_of(state: &State) -> Reason {
@@ -536,7 +540,7 @@ impl Cx<'_> {
         let thawed = self.prio_thaw(n, acts, hold.is_none()) || self.thaw(n, acts, hold.is_none());
         let mut quiet = false;
         // at critical memory the job asked to end is still here: its memory is not back, and no second job goes
-        let ending = matches!(&n.state, State::Shed {
+        let mut ending = matches!(&n.state, State::Shed {
             reason: Reason::Over { signal: Signal::MemCritical, .. },
             job,
             ..
@@ -546,9 +550,24 @@ impl Cx<'_> {
                 // one window after a kill: the window of the kill said nothing of its effect yet (at critical memory,
                 // the window in which the job is first gone)
                 quiet = true;
+                let r = reason.clone();
                 if !ending {
-                    let r = reason.clone();
                     n.state = after(n, r);
+                } else if let State::Shed { job, windows, .. } = &mut n.state {
+                    // it is asked again, as long as it may still end; then it is named, and another may go
+                    *windows += 1;
+                    let job = job.clone();
+                    if *windows < UNENDED_WINDOWS {
+                        acts.push(match self.mode {
+                            Mode::Away => Action::Shed { job },
+                            Mode::Present => Action::KillPresent { job },
+                        });
+                    } else {
+                        acts.push(Action::Unended { job: job.clone() });
+                        n.unended.push(job);
+                        n.state = after(n, r);
+                        (quiet, ending) = (false, false);
+                    }
                 }
             } else if let State::Slow { windows, .. } | State::Freeze { windows, .. } = &mut n.state
             {
@@ -694,7 +713,7 @@ impl Cx<'_> {
         let f = self.f;
         match self.mode {
             Mode::Away => {
-                let list = rank::order(f, &self.k, &[], true);
+                let list = rank::order(f, &self.k, &n.unended, true);
                 let Some(r) = list.first() else { return false };
                 acts.push(Action::Shed { job: r.job.clone() });
                 n.slowed.retain(|x| *x != r.job);
@@ -729,7 +748,7 @@ impl Cx<'_> {
 
     /// The one-job kill of a present machine: the first job of the rank.
     fn kill_present(&self, n: &mut Ctl, acts: &mut Vec<Action>, reason: Reason) -> bool {
-        let list = rank::order(self.f, &self.k, &[], true);
+        let list = rank::order(self.f, &self.k, &n.unended, true);
         let Some(r) = list.first() else { return false };
         acts.push(Action::KillPresent { job: r.job.clone() });
         n.slowed.retain(|x| *x != r.job);

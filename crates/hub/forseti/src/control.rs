@@ -132,6 +132,8 @@ pub struct Ctl {
     pub slowed: Vec<JobId>,
     /// The jobserver token total: the free cores (5.3.4).
     pub tokens: u32,
+    /// The jobs that were asked to end for critical memory and did not: none of them is asked again.
+    pub unended: Vec<JobId>,
     /// The last frame sent: a frame goes out only when it differs.
     pub sent: Option<StateFrame>,
     /// The head that waits for room here, from the hub's last `job waiting` (`Event::Head`); not stored: after a restart
@@ -290,6 +292,10 @@ pub enum Action {
         job: JobId,
     },
     Shed {
+        job: JobId,
+    },
+    /// JOB was asked to end for critical memory, window after window, and still runs: said once, then another may go.
+    Unended {
         job: JobId,
     },
     Freeze {
@@ -638,6 +644,7 @@ impl Ctl {
             reread_at_ms: None,
             slowed,
             tokens: f.cores,
+            unended: vec![],
             sent: None,
             room_head: None,
             room: None,

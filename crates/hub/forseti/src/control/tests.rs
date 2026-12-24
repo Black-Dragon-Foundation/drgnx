@@ -1242,16 +1242,17 @@ fn critical_memory_ends_one_job_each_window_and_no_protected_one() {
 }
 
 /// [D] The system needs time to take a stopped job's memory back and to say its new level: while the job that was ended
-/// for critical memory still runs (10 s here), no other is, however many windows pass; then one window after it is gone.
+/// for critical memory still runs, it is asked again each window and no other is; one window after it is gone the next
+/// may go.
 #[test]
 fn critical_memory_waits_for_the_ended_job_to_be_gone() {
     let mut f = critical(MachineRole::Shared, Mode::Away);
     let (mut n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
     assert_eq!(ends_a_job(&a), [&Action::Shed { job: id("c") }]);
-    for _ in 0..5 {
+    for _ in 0..3 {
         f.now_ms += WINDOW_MS;
         let (next, a) = run(&n, &f, Event::Window);
-        assert!(ends_a_job(&a).is_empty(), "{a:?}");
+        assert_eq!(ends_a_job(&a), [&Action::Shed { job: id("c") }], "{a:?}");
         n = next;
     }
     f.running.retain(|r| r.job != id("c"));
@@ -1261,6 +1262,28 @@ fn critical_memory_waits_for_the_ended_job_to_be_gone() {
     f.now_ms += WINDOW_MS;
     let (_, a) = run(&n, &f, Event::Window);
     assert_eq!(ends_a_job(&a), [&Action::Shed { job: id("b") }], "{a:?}");
+}
+
+/// [D] A job that does not end after four windows is named once, and the next job is ended though the first still runs;
+/// the first is not asked again.
+#[test]
+fn critical_memory_goes_on_past_a_job_that_does_not_end() {
+    let mut f = critical(MachineRole::Shared, Mode::Away);
+    let (mut n, _) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    for _ in 0..3 {
+        f.now_ms += WINDOW_MS;
+        n = run(&n, &f, Event::Window).0;
+    }
+    f.now_ms += WINDOW_MS;
+    let (mut n, a) = run(&n, &f, Event::Window);
+    assert!(a.contains(&Action::Unended { job: id("c") }), "{a:?}");
+    assert_eq!(ends_a_job(&a), [&Action::Shed { job: id("b") }], "{a:?}");
+    for _ in 0..3 {
+        f.now_ms += WINDOW_MS;
+        let (next, a) = run(&n, &f, Event::Window);
+        assert_eq!(ends_a_job(&a), [&Action::Shed { job: id("b") }], "{a:?}");
+        n = next;
+    }
 }
 
 #[test]

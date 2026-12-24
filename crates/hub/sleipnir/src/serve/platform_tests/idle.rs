@@ -508,6 +508,7 @@ fn an_armed_re_read_is_the_one_wake_of_an_acting_controller() {
             under_windows: 0,
             reread_at_ms: Some(super::super::control_link::ctl_ms() + 1000),
             slowed: vec![],
+            unended: vec![],
             tokens: 1,
             sent: None,
             room_head: None,

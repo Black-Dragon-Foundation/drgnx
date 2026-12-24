@@ -213,7 +213,8 @@ kernel's own event instead (a `DISPATCH_SOURCE_TYPE_MEMORYPRESSURE` source, the 
 and the controller's look takes it in place of PSI, as memory `some` of the system: *warn* is 3 %, *pressure* 6 % and
 *critical* 20 %, so the controller's targets hold starts on it. A Mac can neither slow nor freeze a job, so *critical*
 has a rule of its own (`Signal::MemCritical`): each window it ends one job, the first of the rank and never a
-protected one, and it asks for no other until that job is gone and one full window more has passed. Linux's platform
+protected one, and it asks for no other until that job is gone and one full window more has passed. While the job stays,
+each window asks it again; after four windows the log names it as not ended, and another job may be ended. Linux's platform
 answers none and keeps PSI (`the_platforms_pressure_event_holds_the_offers`).
 
 ## The podman argv
