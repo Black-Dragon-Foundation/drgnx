@@ -154,11 +154,18 @@ impl Io {
         self.shared.bytes.release(d.bytes);
         let result = match d.outcome {
             Outcome::Answer(v) => Ok(v),
-            Outcome::Error { code, message } => Err(villa::Error::new(
-                villa::Kind::from_wire(&code).unwrap_or(villa::Kind::Internal),
+            Outcome::Error {
+                code,
                 message,
-            )
-            .with_detail(code)),
+                data,
+            } => {
+                let kind = villa::Kind::from_wire(&code).unwrap_or(villa::Kind::Internal);
+                let error = villa::Error::new(kind, message).with_detail(code);
+                Err(match data {
+                    Some(data) => error.with_source(crate::HubData(data)),
+                    None => error,
+                })
+            }
             Outcome::Timeout => Err(villa::Error::timeout("the hub did not answer in time")),
             Outcome::Lost => Err(villa::Error::unavailable(
                 "the hub connection ended before the answer",
@@ -413,6 +420,7 @@ impl Io {
                 Some(e) => Outcome::Error {
                     code: e["code"].as_str().unwrap_or("internal").to_owned(),
                     message: e["message"].as_str().unwrap_or_default().to_owned(),
+                    data: e.get("data").cloned(),
                 },
                 None => Outcome::Answer(v["result"].clone()),
             };

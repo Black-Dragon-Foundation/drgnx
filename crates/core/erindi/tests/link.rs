@@ -306,6 +306,35 @@ async fn eof_without_newline() {
     .await;
 }
 
+// The error of a call keeps the hub's `data`, so that the caller knows whether a write may have run. An error with no
+// `data`, or with a shape this build does not know, is still the hub's error.
+async fn an_unavailable_answer_says_whether_the_call_was_sent() {
+    let clock = Manual::default();
+    let _on = clock.on_this_thread();
+    let stub = Stub::start(false).await;
+    let hub = open(&stub, opts());
+    for (params, sent) in [
+        (
+            json!({"data": {"kind": "service", "service": "index", "state": "backoff", "sent": true}}),
+            Some(true),
+        ),
+        (
+            json!({"data": {"kind": "service", "service": "index", "state": "down", "sent": false}}),
+            Some(false),
+        ),
+        (json!({}), None),
+        (json!({"data": ["of another build"]}), None),
+    ] {
+        let e = hub
+            .call::<_, Value>("away", &params, LONG)
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind(), villa::Kind::Unavailable, "{e}");
+        assert_eq!(e.message(), "the service is away");
+        assert_eq!(erindi::sent(&e), sent, "{params}");
+    }
+}
+
 async fn an_answer_decodes_into_runstav_types_and_an_unknown_key_is_a_typed_error() {
     let clock = Manual::default();
     let _on = clock.on_this_thread();

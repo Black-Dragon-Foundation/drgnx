@@ -360,6 +360,32 @@ restarts, with one WARN in the log and one `notice` event
   is down answers its requests with the supervisor's reason (it names the 60 s window), and starts nothing.
 - **Nothing is persisted.** Every child is `Starting` at the hub's start; a hub restart gives each its restarts again.
 
+### Services
+
+A service is a part of the hub that runs as a process of its own: `ratatoskr service NAME`, started by the hub
+(`holl::services`). No product service is a process yet; `runners`, `index` and `sessions` are the names that the
+registry knows. In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the place of that service.
+
+- **The link.** The hub and the service have the two ends of a socket pair; the service's end is its descriptor 3. It
+  carries one JSON value per line (`runstav::service`), with the line limit of the wire and at most 256 calls in flight
+  each way. No client sees these lines. The `Debug` text of a line shows its id and size, never its params or result,
+  which can hold a key; a line that cannot be read is reported by its size and column only, and ends the link.
+- **The start.** The service says `link/hello` with its build, its name and the bus stores that it follows. A service
+  of another build is `down` until the hub restarts. Then the hub sends the lines that come first, and each of them must
+  be answered before the service is `running`. No client call goes to a service before that.
+- **A call.** A row of the registry that a service serves is not decoded by the hub: after the checks of class and
+  protocol, the client's params cross as they came (`dispatch`, step 3). No code of the hub may read the params of such a
+  row; a test holds this. The connection does not wait for the answer.
+- **`unavailable`.** A service that is not `running` answers `unavailable` with `data.sent: false`. A link that ends with
+  a call in flight gives `data.sent: true`: the call may have run. A link that has ended gives no more answers. The CLI's
+  client keeps it as an `unavailable` error, not a wrong command, and the editor's client keeps `data` (`erindi::sent`).
+- **The bus.** A service registers each store that it owns (`link/register`) and sends its changes as `bus/change`
+  events; the hub publishes only the changes of registered stores. A service that starts again registers a new instance,
+  so each subscriber gets a `bus/resync`.
+- **State.** Each service is `starting`, `running`, `backoff` or `down` under `saman::supervise` (permanent; 30 s for the
+  hello). `services/list` gives the states, and the bus store `services` announces each change.
+- **The end.** The hub closes the link, gives the process 1 s, then kills its process group.
+
 ### Debug: the hub's own state (`ratatoskr debug stacks`)
 
 A hub that has stopped answering cannot say why through its socket, so it can write its state on request.

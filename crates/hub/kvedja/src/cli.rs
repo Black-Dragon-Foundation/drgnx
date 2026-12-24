@@ -214,6 +214,11 @@ pub enum Command {
     /// `embed-worker …`: Hrafn's embed worker, a child of the hub (`muninn::search::worker`). `main` runs it before
     /// any tokio runtime.
     EmbedWorker(muninn::search::worker::WorkerArgs),
+    /// `service NAME`: a service of the hub as a process of its own (`holl::service_child`), started by the hub with
+    /// its link as descriptor 3. `main` runs it before any tokio runtime.
+    Service {
+        name: String,
+    },
     /// `hrafn-parse --lib FILE --grammar NAME --sha256 HASH`: a fetched pack's parse worker (`hrafn::chunk::worker`),
     /// framed JSON on stdin and stdout, started by the hub under Gleipnir.
     HrafnParse {
@@ -619,6 +624,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         }
         "embed-worker" => embed_worker(&mut p).map(Command::EmbedWorker),
         "hrafn-parse" => hrafn_parse(&mut p),
+        "service" => {
+            let name = p.value().map_err(e)?.to_string_lossy().into_owned();
+            Ok(Command::Service { name })
+        }
         "recording" => {
             crate::recording_cli::parse(p.raw_args().map_err(e)?).map(Command::Recording)
         }

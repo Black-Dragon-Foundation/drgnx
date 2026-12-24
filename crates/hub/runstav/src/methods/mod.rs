@@ -44,6 +44,7 @@ pub mod runners;
 pub mod say;
 pub mod scm;
 pub mod search;
+pub mod services;
 pub mod settings;
 pub mod streams;
 pub mod tasks;
@@ -464,6 +465,7 @@ params! {
     EmbedServeStart(search::ServeStartParams),
     EmbedServeStop(Empty),
     EmbedServeToken(Empty),
+    ServicesList(Empty),
     RunnersList(Empty),
     RunnersProbeHost(runners::ProbeParams),
     RunnersAdd(runners::AddParams),
@@ -620,6 +622,7 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(search::methods());
     v.extend(scm::methods());
     v.extend(runners::methods());
+    v.extend(services::methods());
     v.extend(jobs_q::methods());
     v.extend(extensions::methods());
     v.extend(plugins::methods());

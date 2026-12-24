@@ -50,6 +50,39 @@ pub const SQLITE_FLOOR: i32 = 3_051_003;
 /// The hub's runtime has this many workers (`ratatoskr serve`): the watchdog runs one canary on each.
 const RUNTIME_WORKERS: usize = 2;
 
+/// `DRGNX_TEST_PROBE` (test-hooks): the test probe runs as the service it names, in that service's place.
+#[cfg(feature = "test-hooks")]
+fn keep_probe(front: &Arc<Front>) {
+    let Some(name) = stig::var("DRGNX_TEST_PROBE") else {
+        return;
+    };
+    let service = serde_json::from_value(serde_json::Value::String(name.clone()));
+    let (Ok(service), Ok(program)) = (service, std::env::current_exe()) else {
+        tracing::warn!("DRGNX_TEST_PROBE: no service {name}");
+        return;
+    };
+    front.services.keep(
+        &front.tree,
+        crate::services::Spec {
+            service,
+            policy: saman::supervise::Policy::on_hello(
+                saman::supervise::Restart::Permanent,
+                std::time::Duration::from_secs(30),
+            ),
+            launch: Arc::new(crate::services::Exe {
+                program,
+                args: vec!["service".into(), name.into()],
+            }),
+            first: Arc::new(|| {
+                vec![(
+                    runstav::service::SETTINGS.to_string(),
+                    serde_json::json!({}),
+                )]
+            }),
+        },
+    );
+}
+
 /// The hub's run. Its stop tree (docs/develop/hub.md, "The stop") is made here, and ended here whatever way `serve`
 /// returns: a start that fails halfway ends the owners it began, the same way a stop does.
 pub async fn run(args: ServeArgs) -> Exit {
@@ -621,6 +654,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the parts' owners of turns (the gateway's registrations, the settings' and records' reads), before anything calls
     // them; the hub's stop ends them after the tasks that call them
     front.start_owners();
+    #[cfg(feature = "test-hooks")]
+    keep_probe(&front);
     // the sessions' sockets: those of live owners bound again (a bridge redials the same path), before serving
     front
         .mcp

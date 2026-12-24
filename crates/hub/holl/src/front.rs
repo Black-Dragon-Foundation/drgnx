@@ -124,6 +124,8 @@ pub struct Front {
     /// The hub's stop tree: every long-lived owner the hub starts is started through it and ends with the hub's stop, last
     /// started first (`docs/develop/hub.md`, "The stop"). It ends only through [`Front::end`].
     pub tree: saman::tree::Tree,
+    /// The services the hub runs as processes ([`crate::services`]).
+    pub services: Arc<crate::services::Services>,
     /// Whether [`Front::end`] ran: a front dropped before it is a leak ([`Drop for Front`](Front)).
     ended: AtomicBool,
     refusals: Mutex<Refusals>,
@@ -231,6 +233,11 @@ impl Front {
             tracing::warn!("the signals follow a bus already");
         }
         let bus = crate::bus::Hub::over(bus);
+        let services = crate::services::Services::new(
+            bus.bus(),
+            urdr::new_instance(),
+            crate::version::build_id().to_string(),
+        );
         let matrix = crate::matrix_gate::MatrixGate::default();
         matrix.publish_to(bus.bus(), urdr::new_instance());
         matrix.announce_to(editors.clone());
@@ -295,6 +302,7 @@ impl Front {
             tools,
             tool_hub,
             ref_watches: stjorn::refs::RefWatches::default(),
+            services,
             tree,
             ended: AtomicBool::new(false),
             refusals: Mutex::new(Refusals::default()),
@@ -982,6 +990,7 @@ impl Front {
                 r
             }
             Params::Ping(_) => Ok(json!({"pid": self.pid})),
+            Params::ServicesList(_) => Ok(json!(self.services.list())),
             Params::Status(_) => Ok(json!(self.status_async().await)),
             Params::StallsList(_) => Ok(json!(self.stalls.list())),
             Params::Subscribe(_) => {

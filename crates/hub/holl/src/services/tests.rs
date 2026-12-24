@@ -1,0 +1,395 @@
+use super::*;
+use crate::service_child::{Handler, serve};
+use runstav::service::{Hello, Register, SETTINGS};
+use serde_json::json;
+use std::sync::Mutex;
+use std::time::Duration;
+use straumr::{Cursor, Delivery, Delta, StoreId};
+use stund::Manual;
+use tokio::sync::{Notify, mpsc};
+
+const BUILD: &str = "test-build";
+
+/// What one started service was asked, and what it may do to its hub.
+#[derive(Default)]
+struct Probe {
+    asked: Mutex<Vec<String>>,
+    link: Mutex<Option<Arc<Link>>>,
+    /// Lets the lines before `Running` be answered.
+    let_first: Notify,
+    hold_first: bool,
+}
+
+impl Handler for Probe {
+    fn call(
+        &self,
+        method: String,
+        params: Value,
+        _: Option<LinkCaller>,
+    ) -> Boxed<'_, Result<Value, wire::Error>> {
+        saman::lock(&self.asked).push(method.clone());
+        Box::pin(async move {
+            match method.as_str() {
+                SETTINGS if self.hold_first => self.let_first.notified().await,
+                "probe/hold" => std::future::pending().await,
+                _ => {}
+            }
+            Ok(json!({"echo": params}))
+        })
+    }
+
+    fn linked(&self, link: Arc<Link>) {
+        *saman::lock(&self.link) = Some(link);
+    }
+}
+
+impl Probe {
+    fn link(&self) -> Arc<Link> {
+        saman::lock(&self.link).clone().expect("a linked service")
+    }
+}
+
+/// A service as a task of the test: ending it aborts the task.
+struct InTask {
+    task: Option<saman::Task<()>>,
+}
+
+impl Process for InTask {
+    fn pid(&self) -> u32 {
+        41
+    }
+
+    fn end(&mut self, _: Duration) -> Boxed<'_, How> {
+        self.task = None;
+        Box::pin(async { How::Signal(9) })
+    }
+}
+
+/// Starts a service in a task for each launch, and tells the test of it.
+struct Fake {
+    build: &'static str,
+    hello: bool,
+    hold_first: bool,
+    started: mpsc::UnboundedSender<(Arc<Probe>, tokio::sync::oneshot::Sender<()>)>,
+}
+
+impl Launch for Fake {
+    fn launch(&self) -> Boxed<'_, std::io::Result<(UnixStream, Box<dyn Process>)>> {
+        Box::pin(async move {
+            let (hub, service) = UnixStream::pair()?;
+            let probe = Arc::new(Probe {
+                hold_first: self.hold_first,
+                ..Probe::default()
+            });
+            let (end, ended) = tokio::sync::oneshot::channel::<()>();
+            let (build, hello, handler) = (self.build.to_string(), self.hello, probe.clone());
+            let ours = probe.clone();
+            let task = saman::spawn("test:service", async move {
+                let run = async {
+                    if hello {
+                        let hello = Hello {
+                            build,
+                            service: Service::Index,
+                            follows: vec!["hub-store".into()],
+                        };
+                        drop(serve(service, hello, handler).await);
+                    } else {
+                        let _open = service;
+                        std::future::pending::<()>().await;
+                    }
+                };
+                // the test ends the service (its link with it) by sending, or by dropping the sender
+                tokio::select! {
+                    () = run => {}
+                    _ = ended => {
+                        if let Some(link) = saman::lock(&ours.link).take() {
+                            link.close();
+                        }
+                    }
+                }
+            });
+            saman::delivered(self.started.send((probe, end)), "test: a start");
+            let process: Box<dyn Process> = Box::new(InTask { task: Some(task) });
+            Ok((hub, process))
+        })
+    }
+}
+
+struct Rig {
+    services: Arc<Services>,
+    bus: straumr::Bus,
+    tree: saman::tree::Tree,
+    started: mpsc::UnboundedReceiver<(Arc<Probe>, tokio::sync::oneshot::Sender<()>)>,
+    clock: Manual,
+}
+
+fn rig(build: &'static str, hello: bool, hold_first: bool, clock: Manual) -> Rig {
+    let bus = straumr::Bus::new(straumr::Limits::default());
+    bus.register(StoreId::from("hub-store"), "h1", 0);
+    let services = Services::new(&bus, "run-1".into(), BUILD.into());
+    let tree = saman::tree::Tree::strict("test-services", saman::tree::Mode::InOrder);
+    let (tx, started) = mpsc::unbounded_channel();
+    services.keep(
+        &tree,
+        Spec {
+            service: Service::Index,
+            policy: Policy::on_hello(
+                saman::supervise::Restart::Permanent,
+                Duration::from_secs(30),
+            ),
+            launch: Arc::new(Fake {
+                build,
+                hello,
+                hold_first,
+                started: tx,
+            }),
+            first: Arc::new(|| vec![(SETTINGS.to_string(), json!({"generation": 1}))]),
+        },
+    );
+    Rig {
+        services,
+        bus,
+        tree,
+        started,
+        clock,
+    }
+}
+
+impl Rig {
+    fn state(&self) -> ServiceState {
+        self.services.list().services[0].state
+    }
+
+    /// Runs the tasks until DONE, moving the clock to the next timer when nothing else can run; fails after a bound.
+    async fn until(&self, what: &str, mut done: impl FnMut(&Rig) -> bool) {
+        for turn in 0..2000 {
+            if done(self) {
+                return;
+            }
+            tokio::task::yield_now().await;
+            if turn % 100 == 99
+                && let Some(due) = self.clock.next_due()
+            {
+                self.clock.advance(due);
+            }
+        }
+        panic!("never: {what}; {:?}", self.services.list());
+    }
+
+    async fn start(&mut self) -> (Arc<Probe>, tokio::sync::oneshot::Sender<()>) {
+        let mut got = None;
+        for turn in 0..2000 {
+            if let Ok(s) = self.started.try_recv() {
+                got = Some(s);
+                break;
+            }
+            tokio::task::yield_now().await;
+            if turn % 100 == 99
+                && let Some(due) = self.clock.next_due()
+            {
+                self.clock.advance(due);
+            }
+        }
+        got.expect("a service was started")
+    }
+
+    fn ask(&self, method: &str) -> Boxed<'static, Result<LinkAnswer, wire::Error>> {
+        self.services
+            .call(Service::Index, method, json!({"n": 1}), None)
+    }
+
+    async fn end(self) {
+        self.services.stop().await;
+        self.tree.stop(&saman::Cancel::new()).await;
+    }
+}
+
+fn test(build: &'static str, hello: bool, hold_first: bool, body: impl AsyncFnOnce(&mut Rig)) {
+    let clock = Manual::default();
+    let _on = clock.on_this_thread();
+    saman::block_on_current(async {
+        let mut r = rig(build, hello, hold_first, clock.clone());
+        body(&mut r).await;
+        r.end().await;
+    });
+}
+
+/// F's value, when it comes with no timer: what is published or queued already.
+async fn soon<F: Future>(what: &str, f: F) -> F::Output {
+    let mut f = std::pin::pin!(f);
+    for _ in 0..1000 {
+        tokio::select! {
+            biased;
+            v = &mut f => return v,
+            () = tokio::task::yield_now() => {}
+        }
+    }
+    panic!("never: {what}")
+}
+
+fn data(e: &wire::Error) -> (Value, Value) {
+    let d = e.data.as_deref().expect("data");
+    (d["state"].clone(), d["sent"].clone())
+}
+
+// no call is routed before the lines that come first are answered; then it is, with its params
+#[test]
+fn a_service_runs_only_after_its_hello_and_the_lines_before_it() {
+    test(BUILD, true, true, async |r| {
+        let (probe, _end) = r.start().await;
+        r.until("the settings are asked", |_| {
+            saman::lock(&probe.asked).as_slice() == [SETTINGS]
+        })
+        .await;
+        assert_eq!(r.state(), ServiceState::Starting);
+        let e = r.ask("probe/echo").await.expect_err("not running");
+        assert_eq!(e.code, wire::ErrorCode::Unavailable);
+        assert_eq!(data(&e), (json!("starting"), json!(false)));
+        probe.let_first.notify_one();
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        assert_eq!(r.services.list().services[0].pid, Some(41));
+        let got = r.ask("probe/echo").await.expect("answered");
+        assert_eq!(got.result, json!({"echo": {"n": 1}}));
+        assert_eq!(*saman::lock(&probe.asked), [SETTINGS, "probe/echo"]);
+    });
+}
+
+#[test]
+fn a_service_of_another_build_is_refused() {
+    test("another-build", true, false, async |r| {
+        let (probe, _end) = r.start().await;
+        r.until("down", |r| r.state() == ServiceState::Down).await;
+        let why = r.services.list().services[0]
+            .why
+            .clone()
+            .unwrap_or_default();
+        assert!(why.contains("another build"), "{why}");
+        assert!(saman::lock(&probe.asked).is_empty());
+        let e = r.ask("probe/echo").await.expect_err("down");
+        assert_eq!(data(&e), (json!("down"), json!(false)));
+        assert!(r.started.try_recv().is_err(), "not started again");
+    });
+}
+
+// a call in flight at the end of the link is `sent: true`; the service is started again after its backoff
+#[test]
+fn an_ended_link_fails_the_calls_in_flight_as_sent_and_restarts() {
+    test(BUILD, true, false, async |r| {
+        let (probe, end) = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        let waiting = r.ask("probe/hold");
+        r.until("asked", |_| saman::lock(&probe.asked).len() == 2)
+            .await;
+        drop(end);
+        let e = waiting.await.expect_err("the link ended");
+        assert_eq!(e.code, wire::ErrorCode::Unavailable);
+        assert_eq!(e.data.as_deref().expect("data")["sent"], json!(true));
+        let _second = r.start().await;
+        r.until("running again", |r| r.state() == ServiceState::Running)
+            .await;
+    });
+}
+
+#[test]
+fn a_service_with_no_hello_in_time_is_ended() {
+    test(BUILD, false, false, async |r| {
+        let _first = r.start().await;
+        r.until("backoff", |r| r.state() == ServiceState::Backoff)
+            .await;
+        let why = r.services.list().services[0]
+            .why
+            .clone()
+            .unwrap_or_default();
+        assert!(why.contains("hello"), "{why}");
+    });
+}
+
+// the service's store is on the hub's bus; a restarted service that published nothing still resyncs its subscribers
+#[test]
+fn a_restarted_service_that_published_nothing_resyncs_its_subscribers() {
+    test(BUILD, true, false, async |r| {
+        let (probe, end) = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        let store = StoreId::from("probe-store");
+        let register = |probe: &Probe, instance: &str| {
+            let params = Register {
+                store: store.clone(),
+                instance_id: instance.into(),
+                version: 0,
+            };
+            probe
+                .link()
+                .call(
+                    runstav::service::REGISTER,
+                    serde_json::to_value(params).expect("plain data"),
+                    None,
+                )
+                .expect("sent")
+        };
+        register(&probe, "a")
+            .await
+            .expect("answered")
+            .expect("taken");
+        let cursor = r.bus.head(&store).expect("registered");
+        let mut follow = r.bus.subscribe([cursor]);
+        drop(end);
+        let (second, _end) = r.start().await;
+        r.until("running again", |r| r.state() == ServiceState::Running)
+            .await;
+        register(&second, "b")
+            .await
+            .expect("answered")
+            .expect("taken");
+        let got = soon("a delivery", follow.next()).await;
+        assert!(matches!(got, Delivery::Resync(_)), "{got:?}");
+    });
+}
+
+// each change of a state is a change of the store `services` that names the service
+#[test]
+fn each_state_of_a_service_is_published() {
+    test(BUILD, true, false, async |r| {
+        let store = StoreId::from(STORE);
+        let mut follow = r.bus.subscribe([Cursor {
+            store: store.clone(),
+            instance_id: "run-1".into(),
+            version: 0,
+        }]);
+        let _service = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        let got = soon("a delivery", follow.next()).await;
+        let Delivery::Change(c) = got else {
+            panic!("no change: {got:?}");
+        };
+        assert_eq!(c.store, store);
+        assert_eq!(
+            c.delta,
+            Delta::Services {
+                names: ["index".to_string()].into()
+            }
+        );
+        let list = r.services.list();
+        assert!(list.cursor.expect("a cursor").version >= 1);
+    });
+}
+
+// the stop ends the service's process, and no call is routed after it
+#[test]
+fn stop_ends_each_service() {
+    test(BUILD, true, false, async |r| {
+        let (probe, _end) = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        let link = probe.link();
+        r.services.stop().await;
+        r.until("the service read the end", |_| !link.event("e", json!({})))
+            .await;
+        assert_eq!(r.state(), ServiceState::Down);
+        let e = r.ask("probe/echo").await.expect_err("stopped");
+        assert_eq!(data(&e), (json!("down"), json!(false)));
+    });
+}

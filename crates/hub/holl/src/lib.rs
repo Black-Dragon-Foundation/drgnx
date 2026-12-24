@@ -138,6 +138,8 @@ pub use kvedja::jobs_log;
 pub use kvedja::lock;
 pub use kvedja::machines_cli;
 pub use stjorn::manager;
+/// One end of the link to a service process.
+pub mod link;
 pub mod matrix_gate;
 pub mod memory;
 mod models_disk;
@@ -171,6 +173,10 @@ mod search_mcp;
 #[cfg(feature = "test-hooks")]
 pub mod sequencer;
 pub mod server;
+/// The side of a service process, and the test probe.
+pub mod service_child;
+/// The services the hub runs as processes.
+pub mod services;
 pub mod sessions;
 pub mod settings;
 pub use kvedja::settings_cli;
