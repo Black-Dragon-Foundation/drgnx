@@ -12,7 +12,7 @@ use runstav::wire::Error;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 
-async fn start(fx: &Fx) -> String {
+pub(super) async fn start(fx: &Fx) -> String {
     let p: StartParams =
         serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()})).unwrap();
     fx.front
@@ -25,7 +25,7 @@ async fn start(fx: &Fx) -> String {
 }
 
 /// Until session SID's status is STATUS.
-async fn until_status(fx: &Fx, sid: &str, status: SessionStatus) {
+pub(super) async fn until_status(fx: &Fx, sid: &str, status: SessionStatus) {
     let s = fx.front.core.agents.find_process(sid).unwrap();
     crate::clock::blocking(move |_b| {
         skuld::wait_until("the session's status", 60, || {
@@ -150,7 +150,7 @@ fn a_kill_leaves_a_tombstone_and_no_live_session() {
 /// is told of a project here; no search opens one.)
 #[test]
 fn a_session_that_ends_holds_no_checkout() {
-    use crate::projects::{Asker, Event, Holder, State};
+    use crate::projects::{Asker, Event, Holder};
     saman::block_on_current(async move {
         let fx = Fx::open().await;
         let sid = start(&fx).await;
@@ -167,12 +167,7 @@ fn a_session_that_ends_holds_no_checkout() {
             checkout,
         };
         assert!(opens.hold("p", holder, || agents.find_cell(&sid).is_ok()));
-        let holders = || {
-            opens.read(|l| match &l.get("p")?.state {
-                State::Opening { holders, .. } => Some(holders.len()),
-                _ => None,
-            })
-        };
+        let holders = || opens.read(|l| Some(l.get("p")?.holders.len()));
         assert_eq!(holders(), Some(1), "the session holds it");
         agents.kill(&sid).await.unwrap();
         assert_eq!(holders(), Some(0), "the session ended");
@@ -202,11 +197,9 @@ fn a_resumed_session_holds_its_checkout_again() {
             .await;
             let held = || {
                 fx.front.opens.read(|l| {
-                    l.iter().any(|(_, p)| match &p.state {
-                        State::Open { holders, .. } => holders
-                            .iter()
-                            .any(|h| matches!(h, Holder::Session { id, .. } if *id == sid)),
-                        _ => false,
+                    let ours = |h: &Holder| matches!(h, Holder::Session { id, .. } if *id == sid);
+                    l.iter().any(|(_, p)| {
+                        matches!(p.state, State::Open { .. }) && p.holders.iter().any(ours)
                     })
                 })
             };
@@ -263,15 +256,24 @@ async fn until_resuming(s: &std::sync::Arc<Session>) {
     }
 }
 
-/// Whether a process of a fixture's mock agent still runs (its command line names the fixture's folder DIR).
-fn mock_runs_in(b: &saman::Blocking, dir: &std::path::Path) -> bool {
+/// The processes of a fixture's mock agent that still run (their command line names the fixture's folder DIR).
+pub(super) fn mocks_in(b: &saman::Blocking, dir: &std::path::Path) -> Vec<i32> {
     let mark = dir.to_string_lossy().into_owned();
     eitri::fs::read_dir(b, "/proc")
         .unwrap()
         .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_string_lossy().parse::<u32>().is_ok())
-        .filter_map(|e| eitri::fs::read(b, e.path().join("cmdline")).ok())
-        .any(|c| String::from_utf8_lossy(&c).contains(&mark))
+        .filter_map(|e| Some((e.file_name().to_string_lossy().parse().ok()?, e.path())))
+        .filter(|(_, at)| {
+            eitri::fs::read(b, at.join("cmdline"))
+                .is_ok_and(|c| String::from_utf8_lossy(&c).contains(&mark))
+        })
+        .map(|(pid, _)| pid)
+        .collect()
+}
+
+/// Whether a process of a fixture's mock agent still runs.
+fn mock_runs_in(b: &saman::Blocking, dir: &std::path::Path) -> bool {
+    !mocks_in(b, dir).is_empty()
 }
 
 /// A closed session resumed, and EV done to it once its launch is under way (its object as the hub's table has it,
@@ -390,7 +392,7 @@ async fn resumes(fx: &Fx) -> usize {
 }
 
 /// Until the mock's log says TEXT (a prompt it was given).
-async fn until_said(fx: &Fx, text: &'static str) {
+pub(super) async fn until_said(fx: &Fx, text: &'static str) {
     let path = fx.dir.path().join("a.log");
     let got = crate::clock::blocking(move |b| {
         skuld::wait_until(&format!("the mock is prompted {text:?}"), 30, || {

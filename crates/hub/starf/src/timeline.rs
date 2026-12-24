@@ -3,7 +3,7 @@
 //! `step` table with its anchors (message id, turn id, decision log version, step snapshot: a tree in the worktree's
 //! shadow repository, `refs/drgnx/s/<sid>/<seq>`), the `agent-step` event, and `timeline/get`.
 //!
-//! The classifier itself is in `ratatoskr::agents::session` (it sees the updates as they arrive: text between tool
+//! The classifier itself is in `einherjar::session` (it sees the updates as they arrive: text between tool
 //! calls is `think`, a tool call runs from `in_progress` to `completed`, a permission request is `user-wait` because
 //! the hub answers it, a paused session is `paused`); this module reads the table back and takes the snapshots.
 

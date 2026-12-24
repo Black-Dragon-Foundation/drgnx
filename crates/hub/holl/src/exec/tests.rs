@@ -1,7 +1,12 @@
 //! The `exec/*` handlers' rows that need a front (the rest are `leidangr`'s, in `leidangr::exec`).
 
 use super::*;
+use crate::dispatch::Caller;
+use crate::runners::queue::{Machine, Placement};
+use runstav::methods::exec::StartParams;
 use serde_json::json;
+use std::path::Path;
+use std::time::Duration;
 
 fn params(extra: serde_json::Value) -> Ask {
     let mut v = json!({"argv": ["true"], "cwd": "/"});
@@ -65,10 +70,17 @@ fn a_projects_own_runner_settings_reach_its_jobs_only() {
         let overlay = async |p: &str| {
             let cwd = d.path().join(p).join("");
             let p = params(json!({"cwd": cwd.to_str().unwrap()}));
-            placement(&f, &c, &p, Machine::Auto, false)
-                .await
-                .unwrap()
-                .shared_overlay
+            placement(
+                &f,
+                &crate::call::Open::new(&c),
+                &c,
+                &p,
+                Machine::Auto,
+                false,
+            )
+            .await
+            .unwrap()
+            .shared_overlay
         };
         assert!(overlay("alpha").await);
         assert!(!overlay("beta").await);
@@ -118,8 +130,10 @@ fn a_mac_job_needs_its_projects_homebrew_packages() {
             conn_id: 0,
         };
         let cwd = at.join("");
+        let call = crate::call::Open::new(&c);
         let mac = placement(
             &f,
+            &call,
             &c,
             &params(json!({"cwd": cwd.to_str().unwrap(), "os": "macos"})),
             Machine::Auto,
@@ -144,6 +158,7 @@ fn a_mac_job_needs_its_projects_homebrew_packages() {
 
         let linux = placement(
             &f,
+            &call,
             &c,
             &params(json!({"cwd": cwd.to_str().unwrap()})),
             Machine::Auto,
@@ -155,72 +170,5 @@ fn a_mac_job_needs_its_projects_homebrew_packages() {
         assert!(linux.features.is_empty());
         assert!(!linux.heavy);
         f.end_now().await;
-    })
-}
-
-/// [14a] an `exec/log` answer stays inside the reply budget after JSON escaping: bytes of log that escape to six bytes
-/// each (a control byte) are read again for half as many until the line fits, and the answer's `next_at` is where the
-/// next read starts (a cut loses nothing)
-#[test]
-fn an_exec_log_answer_stays_inside_the_budget_after_escaping() {
-    saman::block_on_current(async move {
-        let asked = std::cell::RefCell::new(Vec::new());
-        let slice = within_budget(runstav::methods::exec::LOG_TAIL_MAX, |max| {
-            asked.borrow_mut().push(max);
-            async move {
-                LogSlice {
-                    id: "j".into(),
-                    from: None,
-                    lines: vec![],
-                    next: None,
-                    running: false,
-                    at: Some(0),
-                    next_at: Some(max),
-                    first: Some(0),
-                    text: Some("\u{1}".repeat(max as usize)),
-                    times: vec![],
-                }
-            }
-        })
-        .await;
-        let line = serde_json::to_string(&slice).unwrap();
-        assert!(
-            line.len() <= runstav::line::REPLY_BUDGET,
-            "{} bytes of line",
-            line.len()
-        );
-        let text = slice.text.as_deref().unwrap();
-        assert!(
-            text.len() * 6 > runstav::line::REPLY_BUDGET / 4,
-            "cut once too far: {} bytes",
-            text.len()
-        );
-        assert_eq!(
-            slice.next_at,
-            Some(text.len() as u64),
-            "the next read starts after what was read"
-        );
-        // a read that fits at once is asked once
-        let asked_small = std::cell::Cell::new(0);
-        let small = within_budget(1000, |max| {
-            asked_small.set(asked_small.get() + 1);
-            async move {
-                LogSlice {
-                    id: "j".into(),
-                    from: None,
-                    lines: vec![],
-                    next: None,
-                    running: false,
-                    at: Some(0),
-                    next_at: Some(max),
-                    first: Some(0),
-                    text: Some("a".repeat(max as usize)),
-                    times: vec![],
-                }
-            }
-        })
-        .await;
-        assert_eq!(asked_small.get(), 1);
-        assert_eq!(small.text.as_deref().map(str::len), Some(1000));
     })
 }

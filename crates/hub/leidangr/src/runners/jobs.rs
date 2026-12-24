@@ -2,8 +2,7 @@
 //! the live jobs and machines, why a job waits, a name's history, pins, artifacts and a retired worktree. All are the
 //! user's connections' (the registry's classes); `role: gate` and the pins are refused to an agent's session even there.
 
-use crate::dispatch::Caller;
-use crate::front::Front;
+use crate::host::{Host, unanswered};
 use runstav::methods::Empty;
 use runstav::methods::exec::{ById, ExecStatus};
 use runstav::methods::runners::{
@@ -15,6 +14,7 @@ use runstav::methods::runners::{
 };
 use runstav::page::{Multi, Page, PageInfo, page_offset};
 use runstav::wire::{Error, ErrorCode};
+use stofn::caller::Caller;
 
 pub(super) fn error(code: ErrorCode, message: impl ToString) -> Error {
     Error::new(code, message.to_string())
@@ -64,17 +64,22 @@ pub fn user_only(c: &Caller, what: &str) -> Result<(), Error> {
 }
 
 /// `jobs/check`.
-pub async fn check(f: &Front, c: &Caller, p: CheckParams) -> Result<CheckStarted, Error> {
+pub async fn check<H: Host>(
+    f: &H,
+    call: &H::Call,
+    c: &Caller,
+    p: CheckParams,
+) -> Result<CheckStarted, Error> {
     authorize_role(c, p.role.unwrap_or_default())?;
     if urgent_asked(&p) {
-        super::controls::gate_control(f, c, norn::matrix::Action::JobUrgent).await?;
+        super::controls::gate_control(f, call, norn::matrix::Action::JobUrgent).await?;
     }
     // the check's start is a large future (the freeze, the pack, the graph): on the heap, so the arm's own stays small
-    Box::pin(crate::exec::check::start(f, c, p)).await
+    Box::pin(crate::exec::check::start(f, call, c, p)).await
 }
 
 /// `jobs/check-state`.
-pub async fn check_state(f: &Front, _: &Caller, p: CheckRef) -> Result<CheckState, Error> {
+pub async fn check_state<H: Host>(f: &H, _: &Caller, p: CheckRef) -> Result<CheckState, Error> {
     let q = crate::exec::queue(f)?;
     q.check_state(p.check.as_str())
         .await
@@ -88,13 +93,13 @@ pub async fn check_state(f: &Front, _: &Caller, p: CheckRef) -> Result<CheckStat
 }
 
 /// `jobs/checks`: the open checks and the last ended ones.
-pub async fn checks(f: &Front, _: &Caller, p: ChecksParams) -> Result<Checks, Error> {
+pub async fn checks<H: Host>(f: &H, _: &Caller, p: ChecksParams) -> Result<Checks, Error> {
     let q = crate::exec::queue(f)?;
     // how many ended checks: the ask's limit, else the setting as it is now
-    let limit = p.limit.map_or_else(
-        || f.settings.current().loaded.values.jobs_checks_shown as usize,
-        |n| n as usize,
-    );
+    let limit = match p.limit {
+        Some(n) => n as usize,
+        None => f.checks_shown().await.map_err(unanswered)?,
+    };
     // the cursor is read before the rows, as for `jobs/status`
     let at = q.jobs_cursor().await.map_err(owner_error)?;
     let checks = q.checks(limit).await.map_err(owner_error)?;
@@ -102,7 +107,7 @@ pub async fn checks(f: &Front, _: &Caller, p: ChecksParams) -> Result<Checks, Er
 }
 
 /// `jobs/status`: the jobs waiting or running, and the machines.
-pub async fn status(f: &Front, c: &Caller, p: JobsStatusParams) -> Result<JobsStatus, Error> {
+pub async fn status<H: Host>(f: &H, c: &Caller, p: JobsStatusParams) -> Result<JobsStatus, Error> {
     let scope = "jobs/status";
     let page = Page::resolve(
         p.limit,
@@ -119,8 +124,7 @@ pub async fn status(f: &Front, c: &Caller, p: JobsStatusParams) -> Result<JobsSt
     // only the jobs that have not ended are read (the store holds thousands of ended ones, each 0.5 MB)
     // the user sees every job; a session only its own (the others hold the user's argv and folders)
     let jobs: Vec<_> = f
-        .core
-        .exec
+        .exec()
         .list(None, true)
         .await?
         .into_iter()
@@ -153,12 +157,12 @@ pub async fn status(f: &Front, c: &Caller, p: JobsStatusParams) -> Result<JobsSt
 }
 
 /// `jobs/why`.
-pub async fn why(f: &Front, _: &Caller, p: ById) -> Result<Why, Error> {
+pub async fn why<H: Host>(f: &H, _: &Caller, p: ById) -> Result<Why, Error> {
     let q = crate::exec::queue(f)?;
     let now = crate::clock::wall_secs() as u64;
     Ok(Why {
         steps: q.why(p.id.as_str()).await.map_err(owner_error)?,
-        end: f.core.exec.job_end(p.id.as_str()).await,
+        end: f.exec().job_end(p.id.as_str()).await,
         quiet_since: q
             .live_row(p.id.as_str(), now)
             .await
@@ -168,8 +172,8 @@ pub async fn why(f: &Front, _: &Caller, p: ById) -> Result<Why, Error> {
 }
 
 /// `jobs/reads`: what job ID's recording gave for each passed unit: a record, or why it has none.
-pub async fn reads(
-    f: &Front,
+pub async fn reads<H: Host>(
+    f: &H,
     _: &Caller,
     p: runstav::methods::runners::ReadsParams,
 ) -> Result<runstav::methods::runners::Reads, Error> {
@@ -189,7 +193,7 @@ pub async fn reads(
 
 /// The answer of `jobs/reads` from the rows of a job's recording `(unit, body)`, for the unit ONLY when given.
 fn reads_of(rows: Vec<(String, String)>, only: Option<&str>) -> runstav::methods::runners::Reads {
-    use leidangr::runners::job::recorded::{STAGE_ROW, StageStats};
+    use crate::runners::job::recorded::{STAGE_ROW, StageStats};
     use runstav::methods::runners::{Reads, UnitReadsRow};
     let mut out = Reads {
         outcome: None,
@@ -285,7 +289,7 @@ mod reads_tests {
 }
 
 /// `jobs/tests`: how far job ID's tests are, as its runner last told.
-pub async fn tests(f: &Front, _: &Caller, p: TestsParams) -> Result<TestsAnswer, Error> {
+pub async fn tests<H: Host>(f: &H, _: &Caller, p: TestsParams) -> Result<TestsAnswer, Error> {
     let q = crate::exec::queue(f)?;
     Ok(TestsAnswer {
         progress: q.tests_of(p.id.as_str()).await.map_err(owner_error)?,
@@ -293,24 +297,20 @@ pub async fn tests(f: &Front, _: &Caller, p: TestsParams) -> Result<TestsAnswer,
 }
 
 /// `jobs/tests/subscribe`: the caller's connection hears the named jobs' test progress (`jobs/tests` events).
-pub async fn tests_subscribe(
-    f: &Front,
+pub async fn tests_subscribe<H: Host>(
+    f: &H,
     c: &Caller,
     p: TestsSubscribe,
 ) -> Result<TestsSubscribed, Error> {
     let q = crate::exec::queue(f)?;
-    let editors = f.editors.clone();
+    let teller = f.teller();
     let conn = c.conn_id;
-    let sink: leidangr::runners::queue::TestsSink = Box::new(move |e| {
-        use leidangr::exec::feed::Delivery;
+    let sink: crate::runners::queue::TestsSink = Box::new(move |e| {
+        use crate::exec::feed::Delivery;
         let Ok(data) = serde_json::to_value(e) else {
             return Delivery::Sent;
         };
-        match editors.send_to_lossy(conn, "jobs/tests", data) {
-            kall::Delivery::Sent => Delivery::Sent,
-            kall::Delivery::Dropped => Delivery::Backed,
-            kall::Delivery::Gone => Delivery::Gone,
-        }
+        teller.tell(conn, "jobs/tests", data, true)
     });
     let ids: Vec<String> = p.ids.iter().map(|i| i.as_str().to_string()).collect();
     q.tests_feed().subscribe(conn, &ids, sink);
@@ -318,8 +318,8 @@ pub async fn tests_subscribe(
 }
 
 /// `jobs/tests/unsubscribe`: the caller's connection no longer hears them.
-pub async fn tests_unsubscribe(
-    f: &Front,
+pub async fn tests_unsubscribe<H: Host>(
+    f: &H,
     c: &Caller,
     p: TestsSubscribe,
 ) -> Result<TestsUnsubscribed, Error> {
@@ -331,7 +331,7 @@ pub async fn tests_unsubscribe(
 }
 
 /// `jobs/history`.
-pub async fn history(f: &Front, _: &Caller, p: HistoryParams) -> Result<History, Error> {
+pub async fn history<H: Host>(f: &H, _: &Caller, p: HistoryParams) -> Result<History, Error> {
     let q = crate::exec::queue(f)?;
     Ok(History {
         lines: q
@@ -342,12 +342,11 @@ pub async fn history(f: &Front, _: &Caller, p: HistoryParams) -> Result<History,
 }
 
 /// `jobs/peaks`: the memory peaks of one job, or of every job here (a session sees its own), biggest first.
-pub async fn peaks(f: &Front, c: &Caller, p: PeaksParams) -> Result<Peaks, Error> {
+pub async fn peaks<H: Host>(f: &H, c: &Caller, p: PeaksParams) -> Result<Peaks, Error> {
     let ids: Vec<String> = match &p.job {
         Some(j) => vec![j.as_str().to_string()],
         None => f
-            .core
-            .exec
+            .exec()
             .list(None, false)
             .await?
             .into_iter()
@@ -355,7 +354,7 @@ pub async fn peaks(f: &Front, c: &Caller, p: PeaksParams) -> Result<Peaks, Error
             .map(|r| r.id)
             .collect(),
     };
-    let (lines, info) = pick_peaks(f.core.exec.peaks_of(ids).await, &p)?;
+    let (lines, info) = pick_peaks(f.exec().peaks_of(ids).await, &p)?;
     Ok(Peaks {
         lines,
         next: info.next,
@@ -396,7 +395,7 @@ pub fn pick_peaks(
 }
 
 /// `jobs/pin`: the user's pin on an artifact key (or a disk item) added or let go; with no id, the pins listed.
-pub async fn pin(f: &Front, c: &Caller, p: JobsPinParams) -> Result<Pins, Error> {
+pub async fn pin<H: Host>(f: &H, c: &Caller, p: JobsPinParams) -> Result<Pins, Error> {
     let q = crate::exec::queue(f)?;
     let Some(id) = p.id else {
         return Ok(Pins {
@@ -438,7 +437,7 @@ pub async fn pin(f: &Front, c: &Caller, p: JobsPinParams) -> Result<Pins, Error>
 }
 
 /// `jobs/artifacts`.
-pub async fn artifacts(f: &Front, _: &Caller, p: ArtifactsParams) -> Result<Artifacts, Error> {
+pub async fn artifacts<H: Host>(f: &H, _: &Caller, p: ArtifactsParams) -> Result<Artifacts, Error> {
     let q = crate::exec::queue(f)?;
     Ok(Artifacts {
         artifacts: q
@@ -452,8 +451,9 @@ pub async fn artifacts(f: &Front, _: &Caller, p: ArtifactsParams) -> Result<Arti
 /// a unit's key needs the units of each stage: the runner lists them when a stage runs, and the hub keeps the list of
 /// the stage's last run with that tree's key ([`crate::exec::check::green`]). A tree no run listed has no answer, and
 /// `jobs green` exits 2 (never assumed green).
-pub async fn green(
-    f: &Front,
+pub async fn green<H: Host>(
+    f: &H,
+    call: &H::Call,
     c: &Caller,
     p: runstav::methods::runners::GreenParams,
 ) -> Result<runstav::methods::runners::GreenAnswer, Error> {
@@ -464,12 +464,12 @@ pub async fn green(
         ));
     }
     crate::exec::queue(f)?;
-    crate::exec::check::green(f, c, p).await
+    crate::exec::check::green(f, call, c, p).await
 }
 
 /// `jobs/output`: the files a stage returned in the job whose pass answers it at a tree's key ([`crate::exec::check::output`]).
-pub async fn output(
-    f: &Front,
+pub async fn output<H: Host>(
+    f: &H,
     _: &Caller,
     p: runstav::methods::runners::OutputParams,
 ) -> Result<runstav::methods::runners::OutputAnswer, Error> {
@@ -478,8 +478,8 @@ pub async fn output(
 }
 
 /// `jobs/records-prune`: the pass records unused for 14 days go now.
-pub async fn records_prune(
-    f: &Front,
+pub async fn records_prune<H: Host>(
+    f: &H,
     c: &Caller,
     _: Empty,
 ) -> Result<runstav::methods::runners::RecordsPruned, Error> {
@@ -493,8 +493,8 @@ pub async fn records_prune(
 
 /// `jobs/records-forget`: the passes and recorded manifests of the stages of one name go. No job of that name is an
 /// error, so a wrong name is never an answer of zero.
-pub async fn records_forget(
-    f: &Front,
+pub async fn records_forget<H: Host>(
+    f: &H,
     c: &Caller,
     p: runstav::methods::runners::RecordsForgetParams,
 ) -> Result<runstav::methods::runners::RecordsForgotten, Error> {
@@ -525,12 +525,12 @@ pub async fn records_forget(
 }
 
 /// `runners/graph`: the resource graph now or at a past time, or the subgraph around a node.
-pub async fn graph(
-    f: &Front,
+pub async fn graph<H: Host>(
+    f: &H,
     _: &Caller,
     p: runstav::methods::runners::GraphParams,
 ) -> Result<runstav::methods::runners::GraphAnswer, Error> {
-    use leidangr::runners::graph as g;
+    use crate::runners::graph as g;
     let q = crate::exec::queue(f)?;
     let whole = q.graph_at(p.at).await.map_err(owner_error)?;
     let shown = match &p.around {
@@ -574,14 +574,14 @@ pub async fn graph(
 }
 
 /// `runners/why`: a job's wait chain to its root.
-pub async fn runner_why(
-    f: &Front,
+pub async fn runner_why<H: Host>(
+    f: &H,
     _: &Caller,
     p: runstav::methods::runners::RunnerWhyParams,
 ) -> Result<runstav::methods::runners::RunnerWhy, Error> {
     let q = crate::exec::queue(f)?;
     Ok(runstav::methods::runners::RunnerWhy {
-        lines: leidangr::runners::graph::why(
+        lines: crate::runners::graph::why(
             &q.graph_at(p.at).await.map_err(owner_error)?,
             p.job.as_str(),
         ),
@@ -589,14 +589,14 @@ pub async fn runner_why(
 }
 
 /// `runners/uses`: who holds or uses an item.
-pub async fn runner_uses(
-    f: &Front,
+pub async fn runner_uses<H: Host>(
+    f: &H,
     _: &Caller,
     p: runstav::methods::runners::RunnerUsesParams,
 ) -> Result<runstav::methods::runners::RunnerUses, Error> {
     let q = crate::exec::queue(f)?;
     Ok(runstav::methods::runners::RunnerUses {
-        holders: leidangr::runners::graph::uses(
+        holders: crate::runners::graph::uses(
             &q.graph_at(None).await.map_err(owner_error)?,
             p.item.as_str(),
         ),
@@ -610,14 +610,15 @@ fn switch_sets(p: &runstav::methods::runners::SwitchParams) -> bool {
 
 /// `runners/switch`: this machine's switches. A set is the user's connection's, or an agent's session the matrix's
 /// `runner.switch` lets through (never, by default); a call that sets none only reads.
-pub async fn switch(
-    f: &Front,
-    c: &Caller,
+pub async fn switch<H: Host>(
+    f: &H,
+    call: &H::Call,
+    _: &Caller,
     p: runstav::methods::runners::SwitchParams,
 ) -> Result<runstav::methods::runners::Switches, Error> {
     let mut by = String::new();
     if switch_sets(&p) {
-        by = super::controls::gate_control(f, c, norn::matrix::Action::RunnerSwitch).await?;
+        by = super::controls::gate_control(f, call, norn::matrix::Action::RunnerSwitch).await?;
         tracing::warn!("runners: this machine's switches set by {by}");
     }
     if p.heavy_for_min.is_some_and(|m| m > 24 * 60) {
@@ -632,7 +633,7 @@ pub async fn switch(
 }
 
 /// `jobs/retire`: the queue lets go of what the retired worktrees held.
-pub async fn retire(f: &Front, c: &Caller, p: RetireParams) -> Result<Retired, Error> {
+pub async fn retire<H: Host>(f: &H, c: &Caller, p: RetireParams) -> Result<Retired, Error> {
     user_only(c, "retire")?;
     let q = crate::exec::queue(f)?;
     let paths: Vec<String> = p

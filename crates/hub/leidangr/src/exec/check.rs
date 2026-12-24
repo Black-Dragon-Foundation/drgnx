@@ -3,6 +3,7 @@
 //! by the author's pass of the last day when its identity says so.
 
 use super::*;
+use crate::host::{HandlerSetting, Host, unanswered};
 use crate::runners::check::{self as graph, TreeFacts, Word};
 use crate::runners::check_priority;
 use crate::runners::checks::{CheckRec, JobEnd, StageRec};
@@ -10,11 +11,17 @@ use crate::runners::frozen::FrozenFiles;
 use crate::runners::images::{Registry, TagDigests};
 use crate::runners::jobpack::{self, Source};
 use crate::runners::sync;
+use runstav::methods::exec::ExecKind;
 use runstav::methods::runners::{
     CheckParams, CheckPriority, CheckRefusedData, CheckRole, CheckStarted, StageStarted,
 };
+use runstav::wire::{Error, ErrorCode};
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use stofn::caller::Caller;
 
 /// The registry route of an `image` artifact is not built: a tag is never found there.
 struct NoRegistry;
@@ -77,27 +84,24 @@ fn villa_err(e: villa::Error) -> Error {
     invalid(e.message())
 }
 
-/// SETTING of the project whose tree holds CWD, else the global one.
-async fn setting(f: &Front, cwd: &Path, name: &str) -> Option<serde_json::Value> {
-    let projects: Vec<String> = f.project_names(cwd).await.unwrap_or_default();
-    projects
-        .iter()
-        .find_map(|pr| {
-            f.settings
-                .effective(name, Some(pr))
-                .filter(|(_, seen)| *seen)
-        })
-        .or_else(|| f.settings.effective(name, None))
-        .map(|(v, _)| v)
+/// KEY of the project whose tree holds CWD, else the global one. A hub that cannot name the project refuses: the global
+/// settings are never used in its project's place.
+async fn setting<H: Host>(
+    f: &H,
+    cwd: &Path,
+    key: HandlerSetting,
+) -> Result<Option<serde_json::Value>, Error> {
+    let projects = f.project_names(cwd).await.map_err(unanswered)?;
+    f.setting(&projects, key).await.map_err(unanswered)
 }
 
 /// The runners' own image for the project of CWD (`runners.image`): a check, `jobs green` and the start key by the same.
 /// What a check's Mac stages need of their machine, by the settings of CWD's project.
-async fn mac_needs_at(f: &Front, cwd: &Path) -> Vec<String> {
-    graph::mac_features(
-        setting(f, cwd, "runners.mac-tools").await,
-        setting(f, cwd, "runners.mac-toolchains").await,
-    )
+async fn mac_needs_at<H: Host>(f: &H, cwd: &Path) -> Result<Vec<String>, Error> {
+    Ok(graph::mac_features(
+        setting(f, cwd, HandlerSetting::MacTools).await?,
+        setting(f, cwd, HandlerSetting::MacToolchains).await?,
+    ))
 }
 
 /// Whether a check of NAMED stages (none: the gate's) reads a Mac stage. A pack that does not read says no: the plan
@@ -121,10 +125,10 @@ async fn asks_mac(
     .map_err(|e| error(ErrorCode::Internal, e.to_string()))
 }
 
-async fn runners_image(f: &Front, cwd: &Path) -> Option<String> {
-    setting(f, cwd, "runners.image")
-        .await
-        .and_then(|v| v.as_str().map(String::from))
+async fn runners_image<H: Host>(f: &H, cwd: &Path) -> Result<Option<String>, Error> {
+    Ok(setting(f, cwd, HandlerSetting::Image)
+        .await?
+        .and_then(|v| v.as_str().map(String::from)))
 }
 
 /// The commit a gate's pack is read at: where the worktree's history meets the remote's default branch, else the
@@ -174,8 +178,9 @@ fn default_words(words: &mut Vec<Word>, default: Option<&str>) -> Result<(), &'s
 /// `jobs/green`: the gate's stages of the worktree's tree, each with the keys of its units, against the pass records.
 /// The gate is read from the base commit's project file. A unit-listing stage's units are the list its last run kept
 /// at this very tree; with none the tree's keys cannot be built, and the answer is an error (exit 2), never green.
-pub(crate) async fn green(
-    f: &Front,
+pub async fn green<H: Host>(
+    f: &H,
+    call: &H::Call,
     c: &Caller,
     p: runstav::methods::runners::GreenParams,
 ) -> Result<runstav::methods::runners::GreenAnswer, Error> {
@@ -241,6 +246,7 @@ pub(crate) async fn green(
         // on the heap: `start`'s future (48 KB) inline would more than double green's (stofn::arm::ARM_MAX)
         let started = Box::pin(start(
             f,
+            call,
             c,
             CheckParams {
                 worktree,
@@ -282,7 +288,7 @@ fn green_answer(
 
 /// A tree frozen and its stages planned, as `jobs/green` and `jobs/output` ask the pass index about them.
 struct Asked {
-    q: std::sync::Arc<leidangr::runners::queue::Queue>,
+    q: std::sync::Arc<crate::runners::queue::Queue>,
     files: std::sync::Arc<FrozenFiles>,
     now: u64,
     /// The stages asked, each with its `max-age`: the project file's gate, or the one stage named.
@@ -291,8 +297,8 @@ struct Asked {
 }
 
 /// The tree of WORKTREE frozen and planned for the gate's stages, or for the one stage ONLY names (`jobs/output`).
-async fn ask_tree(
-    f: &Front,
+async fn ask_tree<H: Host>(
+    f: &H,
     worktree: &str,
     role: Option<CheckRole>,
     only: Option<&str>,
@@ -334,10 +340,10 @@ async fn ask_tree(
     let who = inner.who(&probe).await;
     let project = who.0.0.clone();
     let store = inner.root.with_file_name("runner-store");
-    let own_image = runners_image(f, &cwd).await;
+    let own_image = runners_image(f, &cwd).await?;
     // the same overlay a check reads (`runners.jobs-overlay`): green keys what the checks keyed
-    let overlay_dir = setting(f, &cwd, "runners.jobs-overlay")
-        .await
+    let overlay_dir = setting(f, &cwd, HandlerSetting::JobsOverlay)
+        .await?
         .and_then(|v| v.as_str().map(PathBuf::from))
         .filter(|d| !d.as_os_str().is_empty());
     let (frozen, overlay_text) = {
@@ -397,7 +403,7 @@ async fn ask_tree(
     let texts = gate_texts(project_file, base, overlay_text, presets_base);
     let env = format!(
         "{}\n{}",
-        leidangr::exec::env_stamp_ready().await,
+        crate::exec::env_stamp_ready().await,
         local_platform()
     );
     let tree_key = format!("{}:{}", frozen.tree, frozen.input_key);
@@ -406,11 +412,10 @@ async fn ask_tree(
     // only a check with a Mac stage waits for the Macs' first answers
     let gate_words = only.map(|s| vec![graph::parse_word(s)]);
     if asks_mac(role, texts.clone(), gate_words).await? {
-        q.macs_answered(leidangr::runners::queue::HELLO_SETTLE)
-            .await;
+        q.macs_answered(crate::runners::queue::HELLO_SETTLE).await;
     }
     let mac = q.mac_id().await.map_err(villa_err)?;
-    let mac_needs = mac_needs_at(f, &cwd).await;
+    let mac_needs = mac_needs_at(f, &cwd).await?;
     let image_allow = q.allow_list(&who.0, "image").await.map_err(villa_err)?;
     // the pack and the graph read the frozen tree (git): one blocking hop, no await while they do
     let (gate, planned) = {
@@ -454,7 +459,7 @@ async fn ask_tree(
                     image: own_image.as_deref(),
                     project: project.as_str(),
                     arch: &|declared, host| {
-                        leidangr::runners::queue::Queue::target_arch_with(declared, host, &fleet)
+                        crate::runners::queue::Queue::target_arch_with(declared, host, &fleet)
                     },
                     tree: &*files,
                 },
@@ -478,11 +483,11 @@ async fn ask_tree(
 }
 
 /// `jobs/output`: the folder of the files STAGE returned in the job whose pass answers it at the worktree's tree key (the
-/// author's own pass unless the role says gate). The pass index decides ([`leidangr::runners::queue::Queue::reusable`]:
+/// author's own pass unless the role says gate). The pass index decides ([`crate::runners::queue::Queue::reusable`]:
 /// the same answer a check reuses); a tree with no pass, or a pass whose job folder is gone, answers with the command that
 /// makes one.
-pub(crate) async fn output(
-    f: &Front,
+pub async fn output<H: Host>(
+    f: &H,
     p: runstav::methods::runners::OutputParams,
 ) -> Result<runstav::methods::runners::OutputAnswer, Error> {
     use runstav::methods::runners::OutputAnswer;
@@ -529,7 +534,12 @@ pub(crate) async fn output(
     })
 }
 
-pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<CheckStarted, Error> {
+pub async fn start<H: Host>(
+    f: &H,
+    call: &H::Call,
+    c: &Caller,
+    p: CheckParams,
+) -> Result<CheckStarted, Error> {
     let r = runner(f)?;
     let inner = r
         .inner()
@@ -544,7 +554,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     // a session's check is in its own worktree
     let mut cwd = PathBuf::from(p.worktree.as_str());
     if let Some(sid) = &c.sid {
-        let wt = f.core.agents.worktree(sid).ok_or_else(|| {
+        let wt = f.worktree(call).await.map_err(unanswered)?.ok_or_else(|| {
             error(
                 ErrorCode::NotAllowed,
                 format!("session {sid} is not held by this hub"),
@@ -597,17 +607,17 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     };
     let who = inner.who(&probe).await;
     let project = who.0.0.clone();
-    let own_image = runners_image(f, &cwd).await;
-    let visibility = setting(f, &cwd, "runners.project-visibility")
-        .await
+    let own_image = runners_image(f, &cwd).await?;
+    let visibility = setting(f, &cwd, HandlerSetting::ProjectVisibility)
+        .await?
         .and_then(|v| v.as_str().map(crate::runners::sync::Visibility::parse))
         .unwrap_or_default();
-    let shared_overlay = setting(f, &cwd, "runners.shared-overlay")
-        .await
+    let shared_overlay = setting(f, &cwd, HandlerSetting::SharedOverlay)
+        .await?
         .and_then(|v| v.as_bool())
         == Some(true);
-    let overlay_dir = setting(f, &cwd, "runners.jobs-overlay")
-        .await
+    let overlay_dir = setting(f, &cwd, HandlerSetting::JobsOverlay)
+        .await?
         .and_then(|v| v.as_str().map(PathBuf::from))
         .filter(|d| !d.as_os_str().is_empty());
     // one freeze of the tree for the whole check, and the pack overlay's files beside it
@@ -685,18 +695,17 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     let tree_key = frozen.input_key.clone();
     let env = format!(
         "{}\n{}",
-        leidangr::exec::env_stamp_ready().await,
+        crate::exec::env_stamp_ready().await,
         local_platform()
     );
     let allow = q.allow_list(&who.0, "image").await.map_err(villa_err)?;
     let fleet = q.fleet_arch().await.map_err(villa_err)?;
     // only a check with a Mac stage waits for the Macs' first answers
     if asks_mac(role, texts.clone(), Some(words.clone())).await? {
-        q.macs_answered(leidangr::runners::queue::HELLO_SETTLE)
-            .await;
+        q.macs_answered(crate::runners::queue::HELLO_SETTLE).await;
     }
     let mac = q.mac_id().await.map_err(villa_err)?;
-    let mac_needs = mac_needs_at(f, &cwd).await;
+    let mac_needs = mac_needs_at(f, &cwd).await?;
     // the pack and the graph read the frozen tree (git) and nothing else: one blocking hop, no await while they do
     let planned = {
         let (files, frozen, project, top, base_listing, check) = (
@@ -741,7 +750,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
                 image: own_image.as_deref(),
                 project: project.as_str(),
                 arch: &|declared, host| {
-                    leidangr::runners::queue::Queue::target_arch_with(declared, host, &fleet)
+                    crate::runners::queue::Queue::target_arch_with(declared, host, &fleet)
                 },
                 tree: &*files,
             };
@@ -947,17 +956,17 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             CheckKind::Other
         };
         let user = user_job(&c.sid, kind, &ask)?;
-        if let Some(sid) = &c.sid {
+        if c.sid.is_some() {
             let action = if kind == CheckKind::Container {
                 norn::matrix::Action::JobContainer
             } else {
                 norn::matrix::Action::CodeEdit
             };
-            gate_session_job(f, sid, &dir, &pl.argv, action).await?;
+            gate_session_job(f, call, &dir, &pl.argv, action).await?;
         }
-        job_keys(f, c, &ask, &dir).await?;
+        job_keys(f, call, c, &ask, &dir).await?;
         // the stage's `machine` pins it; the project file named it, not the user
-        let mut place = placement(f, c, &ask, job.pinned(), runners).await?;
+        let mut place = placement(f, call, c, &ask, job.pinned(), runners).await?;
         place.by_user = false;
         // the stage's priority (a check's job takes it, from whoever started it: the request was authorized), and the
         // worktree and the tag that `jobs --once` shows with it
@@ -975,16 +984,16 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         place.writes.extend(job.writes.iter().cloned());
         // the plan's architecture is a constraint: placement takes a machine of it and no other
         place.arch = Some(job.stage_id.arch.clone()).filter(|a| !a.is_empty());
-        let caps = || crate::settings::containers::caps(&f.settings.current().loaded.values);
+        let caps = f.container_caps().await.map_err(unanswered)?;
         let container = match (&pl.image, artifact) {
             (Some(image), _) => Some(ContainerJob {
                 image: image.clone(),
-                caps: caps(),
+                caps: caps.clone(),
                 net: None,
             }),
             (None, Some(b)) => Some(ContainerJob {
                 image: b.name.clone(),
-                caps: caps(),
+                caps: caps.clone(),
                 net: None,
             }),
             (None, None) => None,
@@ -1090,7 +1099,7 @@ mod keep_tests {
 
     /// A use of the artifact built by a job that keeps KEEP.
     fn fetch_use(key: &str, keep: forseti::FetchKeep) -> forseti::ArtifactUse {
-        let mut spec = leidangr::runners::queue::blank_spec("deps");
+        let mut spec = crate::runners::queue::blank_spec("deps");
         spec.derived.fetch = Some(keep);
         forseti::ArtifactUse {
             name: "deps".into(),

@@ -16,6 +16,19 @@ use straumr::{Cursor, Delivery, Delta, Reason};
 /// A front with its settings and the search hub bound to its folders under DIR, and a repository there.  The stores stay
 /// open as long as the caller holds them.
 async fn rig(dir: &Path) -> (Arc<Front>, PathBuf, (urdr::Store, urdr::Store)) {
+    let (front, root, stores, _deny) = rig_with_deny(dir).await;
+    (front, root, stores)
+}
+
+/// [`rig`], and the deny list that its search follows.
+async fn rig_with_deny(
+    dir: &Path,
+) -> (
+    Arc<Front>,
+    PathBuf,
+    (urdr::Store, urdr::Store),
+    norn::deny::SharedDeny,
+) {
     let at = dir.to_owned();
     let (runtime_store, db, front) = crate::clock::blocking(move |b| {
         let (store, db) = crate::runtime_db::open(b, &at).unwrap();
@@ -33,8 +46,8 @@ async fn rig(dir: &Path) -> (Arc<Front>, PathBuf, (urdr::Store, urdr::Store)) {
     front.settings.open(dir.to_path_buf(), db.clone());
     front.settings.refresh().await;
     let root = dir.join("proj");
-    let kept_store = with_search(&front, dir, &db, &root).await;
-    (front, root, (runtime_store, kept_store))
+    let (kept_store, deny) = searching(&front, dir, &db, &root).await;
+    (front, root, (runtime_store, kept_store), deny)
 }
 
 /// The search hub of FRONT bound to its folders under DIR, on the hub's runtime.db DB, and a repository at ROOT.  The
@@ -45,6 +58,16 @@ pub(crate) async fn with_search(
     db: &urdr::Handle,
     root: &Path,
 ) -> urdr::Store {
+    searching(front, dir, db, root).await.0
+}
+
+/// [`with_search`], and the deny list that the search follows.
+async fn searching(
+    front: &Arc<Front>,
+    dir: &Path,
+    db: &urdr::Handle,
+    root: &Path,
+) -> (urdr::Store, norn::deny::SharedDeny) {
     let (kept_store, kept) = muninn::search::kept::open(dir, db, &urdr::disk::Disks::default())
         .await
         .unwrap();
@@ -64,12 +87,12 @@ pub(crate) async fn with_search(
     front.search.bind(std::sync::Arc::<Front>::downgrade(front));
     front.search.configure(
         &env,
-        deny,
+        deny.clone(),
         kept,
         Arc::new(hrafn::chunk::Parsers::text_only()),
         urdr::disk::Disks::default(),
     );
-    kept_store
+    (kept_store, deny)
 }
 
 /// A repository at ROOT.  Its first commit names the folder: two repositories with the same first commit are one project.
@@ -93,9 +116,9 @@ fn repo(b: &saman::Blocking, root: &Path) {
 
 /// How many hold the project ID, which is open (none: it is not).
 fn holders(front: &Front, id: &str) -> Option<usize> {
-    front.opens.read(|l| match &l.get(id)?.state {
-        State::Open { holders, .. } => Some(holders.len()),
-        _ => None,
+    front.opens.read(|l| {
+        let p = l.get(id)?;
+        matches!(p.state, State::Open { .. }).then_some(p.holders.len())
     })
 }
 
@@ -186,7 +209,7 @@ fn nothing_opens_after_the_stop() {
             let id = project.id().to_owned();
             drop(project);
             front.close_projects().await;
-            let closed = front.opens.read(|l| l.get(&id).map(|p| p.state.clone()));
+            let closed = front.opens.read(|l| l.get(&id).map(|p| p.state));
             let why = ClosedWhy::HubStop;
             assert_eq!(closed, Some(State::Closed { why }));
             let again = front.search.project(&*front, &root).await;
@@ -195,6 +218,55 @@ fn nothing_opens_after_the_stop() {
                 panic!("a project opened after the stop");
             };
             assert!(e.message.contains("the hub stops"), "{e:?}");
+            front.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// Catches: a holder that comes while its project cannot be opened (the user's deny file has a problem for a moment) and is
+/// not known when the project opens later, so its checkout is never followed.
+#[test]
+fn a_hold_of_a_project_that_does_not_open_now_counts_when_it_opens() {
+    hold_while_the_deny_file_is_broken(true);
+}
+
+/// Catches: the same with a deny file that has the problem from the hub's start, when the sessions resume: nobody opened the
+/// project before, and the hold is lost.
+#[test]
+fn a_hold_of_a_project_that_never_opened_counts_when_it_opens() {
+    hold_while_the_deny_file_is_broken(false);
+}
+
+/// A hold comes while the user's deny file has a problem, and the user repairs it. OPENED: the project was open before.
+fn hold_while_the_deny_file_is_broken(opened: bool) {
+    saman::entry(|_b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (front, root, _stores, deny) = rig_with_deny(dir.path()).await;
+            if opened {
+                drop(front.search.project(&*front, &root).await.unwrap());
+            }
+            front.serving(7, &Arc::new(Outbox::new(7)));
+            let at = dir.path().join("deny");
+            let list = |text: &'static str| {
+                let at = at.clone();
+                crate::clock::blocking(move |b| {
+                    eitri::fs::create_dir_all(b, &at).unwrap();
+                    let file = at.join(norn::deny::DENY_FILE);
+                    eitri::replace_file(b, &file, text.as_bytes()).unwrap();
+                    Arc::new(norn::deny::DenyList::load(b, &at, &at))
+                })
+            };
+            deny.set(list("{not json").await.unwrap());
+            assert!(front.search.project(&*front, &root).await.is_err());
+            front.hold(&root, HeldBy::Conn(7)).await;
+
+            deny.set(list(r#"{"version": 1, "entries": []}"#).await.unwrap());
+            let project = front.search.project(&*front, &root).await.unwrap();
+            assert_eq!(holders(&front, project.id()), Some(1));
+            drop(project);
+            front.close_projects().await;
             front.end_now().await;
         })
     })

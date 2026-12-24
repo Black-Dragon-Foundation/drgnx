@@ -2,9 +2,12 @@
 //! of the store [`straumr::PROJECTS`], published before the next event is taken. A follower reads the list on it.
 
 use super::Front;
-use crate::projects::{Again, Asker, Event, FailKind, Holder, OpenProjects, Refused, State};
+use crate::projects::{
+    Again, Asker, CloseWhy, Event, FailKind, Holder, OpenProjects, Refused, State,
+};
 use hattr::host::Boxed;
 use muninn::host::{OpenFail, ProjectMove, Reopen};
+use runstav::wire::ErrorCode;
 use std::path::Path;
 use std::sync::Mutex;
 use stjorn::host::{HeldBy, OpenProject, Projects};
@@ -103,8 +106,9 @@ impl Opens {
         })
     }
 
-    /// HOLDER holds a checkout of the project ID as long as it LIVES. False: it does not, the project is not open or the
-    /// holder ended. Its end releases what it holds, so a holder that ended before the hold is looked for after it.
+    /// HOLDER holds a checkout of the project ID as long as it LIVES, also while the project is closed. True: it holds, and
+    /// the project is open or opens. Its end releases what it holds, so a holder that ended before the hold is looked for
+    /// after it.
     pub(crate) fn hold(&self, id: &str, holder: Holder, lives: impl FnOnce() -> bool) -> bool {
         let held = Event::Hold {
             id: id.to_owned(),
@@ -115,7 +119,17 @@ impl Opens {
             return false;
         }
         if lives() {
-            return true;
+            return self.read(|l| {
+                l.get(id).is_some_and(|p| match p.state {
+                    State::Opening { .. }
+                    | State::Open { .. }
+                    | State::Closing {
+                        why: CloseWhy::Again(_),
+                        ..
+                    } => true,
+                    State::Closing { .. } | State::Closed { .. } => false,
+                })
+            });
         }
         let ended = Event::Release {
             id: id.to_owned(),
@@ -193,14 +207,31 @@ impl Projects for Front {
     fn hold<'a>(&'a self, checkout: &'a Path, by: HeldBy) -> Boxed<'a, bool> {
         Box::pin(async move {
             let project = match self.search.project(self, checkout).await {
-                Ok(project) => project,
+                Ok(project) => project.id().to_owned(),
                 Err(e) => {
                     tracing::debug!(
-                        "search: {} is not followed: {}",
+                        "search: {} is not followed now: {}",
                         checkout.display(),
                         e.message
                     );
-                    return false;
+                    // it is followed when its project opens, so the hold is known from now on
+                    let named = muninn::search::project::project_id(&self.door(), checkout).await;
+                    let Ok((root, id)) = named else {
+                        return false;
+                    };
+                    // a project whose opening never began (a deny file that is broken from the hub's start) gets its
+                    // entry here
+                    let unopened = Event::Unopened {
+                        id: id.clone(),
+                        root,
+                        kind: if e.code == ErrorCode::NotAllowed {
+                            FailKind::Denied
+                        } else {
+                            FailKind::Index
+                        },
+                    };
+                    annall::done(self.opens.apply(unopened), "a project that did not open");
+                    id
                 }
             };
             let checkout = checkout.to_path_buf();
@@ -211,12 +242,12 @@ impl Projects for Front {
                         checkout,
                     };
                     let lives = || self.core.agents.find_cell(&id).is_ok();
-                    self.opens.hold(project.id(), holder, lives)
+                    self.opens.hold(&project, holder, lives)
                 }
                 HeldBy::Conn(conn) => {
                     let holder = Holder::Editor { conn, checkout };
                     let lives = || super::lock_conns(&self.conns).contains_key(&conn);
-                    self.opens.hold(project.id(), holder, lives)
+                    self.opens.hold(&project, holder, lives)
                 }
             }
         })

@@ -983,6 +983,186 @@ fn a_start_at_its_limit_ends_the_worker_and_its_shell_only() {
     .unwrap();
 }
 
+/// A program that serves nothing, in a group of its own, and its record in DIR as terminal ID of session `s1`, with the
+/// shell's pid SHELL (none: no hub finished its start).
+fn held(
+    b: &saman::Blocking,
+    dir: &Path,
+    id: &str,
+    shell: Option<u32>,
+) -> (crate::proc::Child, Record) {
+    let mut cmd = crate::proc::Command::new("sleep");
+    cmd.arg("1000").new_session();
+    let null = || crate::proc::Io::Null;
+    let child = cmd.spawn(b, null(), null(), null()).unwrap();
+    let mut rec = record(b, dir, id, "s1");
+    rec.pid = child.id() as i32;
+    rec.start_time = draugr::start_time(b, rec.pid).unwrap();
+    rec.shell_pid = shell;
+    rec.write(b, dir).unwrap();
+    (child, rec)
+}
+
+/// A hub's terminals in DIR, where a start that no hub finished has LIMIT.
+async fn open_within(dir: &Path, limit: Duration) -> Terms {
+    let t = Terms::default();
+    t.open_within(dir.to_path_buf(), Arc::new(Events::default()), 7, limit)
+        .await;
+    t
+}
+
+/// The ids of the records in DIR.
+fn ids(b: &saman::Blocking, dir: &Path) -> Vec<String> {
+    registry::read_all(b, dir)
+        .into_iter()
+        .map(|r| r.id)
+        .collect()
+}
+
+// Catches: a worker that runs on for ever and that no hub knows, after the hub stopped in the middle of its start. One
+// whose start was finished is not touched, also when it does not answer now
+#[test]
+fn a_start_that_no_hub_finished_ends_at_the_limit() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let tmp = tempfile::tempdir().unwrap();
+            let (mut half, rec) = held(b, tmp.path(), "aa", None);
+            let (mut whole, _) = held(b, tmp.path(), "bb", Some(4242));
+            let t = open_within(tmp.path(), Duration::from_secs(1)).await;
+            gone("the worker that never served", rec.pid).await;
+            annall::done(half.wait(), "the worker that never served");
+            skuld::wait_until_async("its record goes", 20, || async {
+                (ids(b, tmp.path()) == ["bb"]).then_some(())
+            })
+            .await;
+            assert!(
+                whole.try_wait().unwrap().is_none(),
+                "a terminal whose start was finished still runs"
+            );
+            assert!(t.record("aa").is_none() && t.record("bb").is_none());
+            whole.kill().unwrap();
+            annall::done(whole.wait(), "the other worker");
+        })
+    })
+    .unwrap();
+}
+
+// Catches: a healthy worker that is ended, or lost, because the hub restarted before it served: it is adopted when it
+// says its hello. Its editor session is back before that, so it is not detached as one of a session that is gone. The
+// other terminals do not wait for it
+#[test]
+fn a_worker_that_serves_after_the_hubs_restart_is_adopted() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let (mut late, rec) = held(b, dir, "aa", None);
+            let other = record(b, dir, "bb", "s1");
+            let _other = fake_worker(&other.socket, PROTO);
+            let t = open_within(dir, Duration::from_secs(60)).await;
+            assert!(t.record("bb").is_some(), "the other terminal is adopted");
+            assert!(t.record("aa").is_none(), "this one does not serve yet");
+            t.hello(b, 3, "s1");
+            let _rx = fake_worker(&rec.socket, PROTO);
+            // as the real worker: the mode after the bind, so the folder's last word comes when it listens
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::Permissions::from_mode(0o600);
+            eitri::fs::set_permissions_async(&rec.socket, mode)
+                .await
+                .unwrap();
+            let adopted = skuld::wait_until_async("the late worker is adopted", 20, || async {
+                t.record("aa")
+            })
+            .await;
+            assert_eq!(adopted.shell_pid, Some(4242));
+            skuld::wait_until_async("its record says that it started", 20, || async {
+                registry::read_all(b, dir)
+                    .into_iter()
+                    .find(|r| r.id == "aa" && r.shell_pid == Some(4242))
+            })
+            .await;
+            t.tick(b, mono_ms() + 10 * life::GRACE_MS);
+            assert_eq!(
+                t.record("aa").and_then(|r| r.detached_at),
+                None,
+                "its session lives"
+            );
+            assert!(late.try_wait().unwrap().is_none(), "nothing ended it");
+            late.kill().unwrap();
+            annall::done(late.wait(), "the late worker");
+        })
+    })
+    .unwrap();
+}
+
+// Catches: a hub that waits to the limit for a worker that has ended
+#[test]
+fn a_start_that_no_hub_finished_goes_with_its_worker() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let tmp = tempfile::tempdir().unwrap();
+            let (mut half, _) = held(b, tmp.path(), "aa", None);
+            let _t = open_within(tmp.path(), Duration::from_secs(1000)).await;
+            half.kill().unwrap();
+            annall::done(half.wait(), "the worker");
+            no_record(tmp.path()).await;
+        })
+    })
+    .unwrap();
+}
+
+// Catches: a worker whose scope is not registered yet that counts as dead, so its record goes and no hub knows it
+#[test]
+fn a_scope_speaks_for_a_worker_only_after_its_start() {
+    let mut rec = Record {
+        unit: Some("drgnx-term-aa".into()),
+        ..Record::default()
+    };
+    assert_eq!(adopt::scope_of(&rec), None, "its start is not finished");
+    rec.shell_pid = Some(4242);
+    assert_eq!(adopt::scope_of(&rec), Some("drgnx-term-aa"));
+}
+
+// Catches: a worker with no record, when the hub drops the start between the process and its record. The call is dropped
+// after the step that starts the process began
+#[test]
+fn a_start_that_is_dropped_leaves_a_record_of_its_worker() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let tmp = tempfile::tempdir().unwrap();
+            let bin = script(b, tmp.path(), "exec sleep 1000");
+            let dir = tmp.path().join("term");
+            let (t, _ev) = open(&dir).await;
+            let how = start(&bin, Duration::from_secs(20), Duration::from_secs(60));
+            let mut asked =
+                Box::pin(t.spawn_from(1, Some("s1".into()), ask(&["/bin/sh"], &[]), false, &how));
+            // the worker's log is made in the step before its start: once the step after that one wakes the call, the
+            // process is there
+            let log = || {
+                eitri::fs::read_dir(b, &dir)
+                    .unwrap()
+                    .filter_map(Result::ok)
+                    .any(|e| e.path().extension().is_some_and(|x| x == "log"))
+            };
+            let mut logged = false;
+            std::future::poll_fn(|cx| {
+                if logged {
+                    return std::task::Poll::Ready(());
+                }
+                logged = log();
+                assert!(asked.as_mut().poll(cx).is_pending(), "nothing serves");
+                std::task::Poll::Pending
+            })
+            .await;
+            drop(asked);
+            let rec = one_record(&dir).await;
+            draugr::kill_group(rec.pid, Duration::ZERO, &draugr::RealSignaller).await;
+            assert!(rec.start_time > 0 && rec.shell_pid.is_none(), "{rec:?}");
+        })
+    })
+    .unwrap();
+}
+
 // the time of a slow start is in the log, once; a start that is not slow says nothing
 #[test]
 fn a_slow_start_is_told_once_with_its_time() {

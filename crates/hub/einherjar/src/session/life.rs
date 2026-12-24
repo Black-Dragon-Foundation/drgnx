@@ -218,6 +218,8 @@ pub enum ErrorKind {
     Prompt,
     /// The turn was cancelled (a pause landed, the agent cancelled it).
     Cancelled,
+    /// The prompt could not go to the agent ([`TurnEvent::NotSent`]): it is at the front of the queue.
+    NotSent,
 }
 
 /// Who asked a pause (stofn's [`HoldSource`], ordered for the set), or the user's Stop.
