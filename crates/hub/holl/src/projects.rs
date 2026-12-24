@@ -8,8 +8,10 @@
 //! Each opening has an epoch, a number that no other opening has. A report names the epoch it is about, so a late one (of
 //! an open that was given up) is refused and changes nothing.
 //!
-//! A holder says who needs which checkout of a project; the hub follows a checkout while it has a holder, and the main
-//! checkout while the project is open. The last release does not close the project.
+//! A holder says who needs which checkout of a project. It is one from its hold until it ends or releases, whatever state
+//! the project is in: nobody holds a second time, so a project that closes and is opened later has the holders that live.
+//! While the project is open, the hub follows its main checkout and each one that has a holder. The last release does not
+//! close the project, and a hold does not open it.
 //!
 //! A start of the hub begins with an empty list: each client asks and holds again when it connects. When the index
 //! process ends on its own, each project it had is opened again ([`Event::IndexEnded`]).
@@ -132,24 +134,21 @@ impl fmt::Display for ClosedWhy {
 }
 
 /// The state of one project. One that is not in the list was never asked for since the hub started.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     /// SENT: the index process was told to open it.
     Opening {
         why: OpenWhy,
         epoch: u64,
         sent: bool,
-        holders: BTreeSet<Holder>,
     },
     Open {
         epoch: u64,
-        holders: BTreeSet<Holder>,
     },
     /// EPOCH is the opening that ends.
     Closing {
         why: CloseWhy,
         epoch: u64,
-        holders: BTreeSet<Holder>,
     },
     Closed {
         why: ClosedWhy,
@@ -164,13 +163,16 @@ pub struct Project {
     pub state: State,
     /// The index process ended while it opened this project, which was not open since.
     pub suspect: bool,
+    /// Who needs which of its checkouts, in every state.
+    pub holders: BTreeSet<Holder>,
 }
 
 impl Project {
     /// The checkouts to follow: the main one and each one held, while the project is open; else none.
     pub fn followed(&self) -> BTreeSet<&Path> {
-        match &self.state {
-            State::Open { holders, .. } => holders
+        match self.state {
+            State::Open { .. } => self
+                .holders
                 .iter()
                 .map(Holder::checkout)
                 .chain([self.root.as_path()])
@@ -228,8 +230,8 @@ pub enum Refused {
     Stopping,
     /// The project closes for good; it can be asked for when it is closed.
     Closing,
-    /// A hold of a project that is not open.
-    NotOpen,
+    /// A hold of a project that is not in the list.
+    NotAsked,
     /// A report about an opening that is over.
     Late,
     /// The opening cannot be sent now ([`OpenProjects::to_send`]).
@@ -246,7 +248,7 @@ impl fmt::Display for Refused {
         f.write_str(match self {
             Refused::Stopping => "the hub stops",
             Refused::Closing => "the project is being closed; ask again when it is closed",
-            Refused::NotOpen => "the project is not open",
+            Refused::NotAsked => "nobody asked for the project since the hub started",
             Refused::Late => "the report is about an opening that is over",
             Refused::NotNow => "another project is opened first",
             Refused::EndedIndex => {
@@ -313,7 +315,6 @@ impl OpenProjects {
                         why,
                         epoch,
                         sent: false,
-                        holders,
                     } if epoch == of => {
                         if !now {
                             return Err(Refused::NotNow);
@@ -322,7 +323,6 @@ impl OpenProjects {
                             why,
                             epoch,
                             sent: true,
-                            holders,
                         })
                     }
                     _ => Err(Refused::Late),
@@ -331,11 +331,8 @@ impl OpenProjects {
             Event::Opened { id, epoch: of } => {
                 let changed = self.one(&id, Refused::Late, |s, _| match s {
                     State::Opening {
-                        epoch,
-                        sent: true,
-                        holders,
-                        ..
-                    } if epoch == of => Ok(State::Open { epoch, holders }),
+                        epoch, sent: true, ..
+                    } if epoch == of => Ok(State::Open { epoch }),
                     _ => Err(Refused::Late),
                 })?;
                 // the process can open a project: the ends before this one were not its own fault
@@ -355,15 +352,11 @@ impl OpenProjects {
             // an opening that was not sent opens with what is true when it is sent
             Event::Reopen { id, why } => self.known(&id, |s| match s {
                 State::Opening {
-                    epoch,
-                    sent: true,
-                    holders,
-                    ..
+                    epoch, sent: true, ..
                 }
-                | State::Open { epoch, holders } => State::Closing {
+                | State::Open { epoch } => State::Closing {
                     why: CloseWhy::Again(why),
                     epoch,
-                    holders,
                 },
                 same => same,
             }),
@@ -377,20 +370,21 @@ impl OpenProjects {
                 State::Closing { epoch, .. } if epoch == of => Ok(closed(s, newest)),
                 _ => Err(Refused::Late),
             }),
-            Event::Hold { id, holder } => self.one(&id, Refused::NotOpen, |mut s, _| {
-                match &mut s {
-                    State::Opening { holders, .. }
-                    | State::Open { holders, .. }
-                    | State::Closing {
-                        why: CloseWhy::Again(_),
-                        holders,
-                        ..
-                    } => holders.insert(holder),
-                    State::Closing { .. } | State::Closed { .. } => return Err(Refused::NotOpen),
-                };
-                Ok(s)
-            }),
-            Event::Release { id, holder } => self.known(&id, |s| keep(s, |h| *h != holder)),
+            Event::Hold { id, holder } => {
+                if !self.list.contains_key(&id) {
+                    return Err(Refused::NotAsked);
+                }
+                Ok(self.each_named(|at, p, _| {
+                    if at == id {
+                        p.holders.insert(holder.clone());
+                    }
+                }))
+            }
+            Event::Release { id, holder } => Ok(self.each_named(|at, p, _| {
+                if at == id {
+                    p.holders.remove(&holder);
+                }
+            })),
             Event::ConnGone { conn } => {
                 Ok(self.gone(|h| matches!(h, Holder::Editor { conn: c, .. } if *c == conn)))
             }
@@ -400,24 +394,18 @@ impl OpenProjects {
             Event::IndexEnded => {
                 let mut ended = Vec::new();
                 let changed = self.each_named(|id, p, newest| {
-                    p.state = match p.state.clone() {
+                    p.state = match p.state {
                         State::Opening { sent: true, .. } if p.suspect => {
                             ended.push(id.to_owned());
                             State::Closed {
                                 why: ClosedWhy::OpenFailed(FailKind::EndedIndex),
                             }
                         }
-                        State::Opening {
-                            sent: true,
-                            holders,
-                            ..
-                        } => {
+                        State::Opening { sent: true, .. } => {
                             p.suspect = true;
-                            opening(newest, OpenWhy::Again(Again::IndexEnded), holders)
+                            opening(newest, OpenWhy::Again(Again::IndexEnded))
                         }
-                        State::Open { holders, .. } => {
-                            opening(newest, OpenWhy::Again(Again::IndexEnded), holders)
-                        }
+                        State::Open { .. } => opening(newest, OpenWhy::Again(Again::IndexEnded)),
                         s @ State::Closing { .. } => closed(s, newest),
                         same @ (State::Opening { sent: false, .. } | State::Closed { .. }) => same,
                     };
@@ -430,7 +418,7 @@ impl OpenProjects {
                 let series = std::mem::take(&mut self.series);
                 Ok(self.each_named(|id, p, newest| {
                     let why = ClosedWhy::OpenFailed(FailKind::EndedIndex);
-                    p.state = match p.state.clone() {
+                    p.state = match p.state {
                         s @ State::Closing {
                             why: CloseWhy::Deleted | CloseWhy::HubStop,
                             ..
@@ -444,7 +432,7 @@ impl OpenProjects {
             }
             Event::Stop => {
                 self.stopping = true;
-                Ok(self.each(|p, _| p.state = close(p.state.clone(), CloseWhy::HubStop)))
+                Ok(self.each(|p, _| p.state = close(p.state, CloseWhy::HubStop)))
             }
         }
     }
@@ -469,11 +457,13 @@ impl OpenProjects {
                 return Ok(Vec::new());
             }
         }
-        let state = opening(&mut self.epoch, OpenWhy::Asked, BTreeSet::new());
+        // who held a checkout before the project closed holds it still
+        let holders = self.list.remove(&id).map(|p| p.holders);
         let project = Project {
             root,
-            state,
+            state: opening(&mut self.epoch, OpenWhy::Asked),
             suspect: false,
+            holders: holders.unwrap_or_default(),
         };
         self.list.insert(id.clone(), project);
         Ok(vec![id])
@@ -487,10 +477,10 @@ impl OpenProjects {
         f: impl FnOnce(State, &mut u64) -> Result<State, Refused>,
     ) -> Result<Vec<String>, Refused> {
         let p = self.list.get(id).ok_or(absent)?;
-        let state = f(p.state.clone(), &mut self.epoch)?;
+        let state = f(p.state, &mut self.epoch)?;
         Ok(self.each_named(|at, p, _| {
             if at == id {
-                p.state = state.clone();
+                p.state = state;
             }
         }))
     }
@@ -500,12 +490,12 @@ impl OpenProjects {
         if !self.list.contains_key(id) {
             return Ok(Vec::new());
         }
-        self.one(id, Refused::NotOpen, |s, _| Ok(f(s)))
+        self.one(id, Refused::NotAsked, |s, _| Ok(f(s)))
     }
 
     /// The holders that ENDED says it of hold nothing any more.
     fn gone(&mut self, ended: impl Fn(&Holder) -> bool) -> Vec<String> {
-        self.each(|p, _| p.state = keep(p.state.clone(), |h| !ended(h)))
+        self.each(|p, _| p.holders.retain(|h| !ended(h)))
     }
 
     fn each(&mut self, mut f: impl FnMut(&mut Project, &mut u64)) -> Vec<String> {
@@ -531,30 +521,24 @@ impl OpenProjects {
 }
 
 /// A new opening: NEWEST is the newest epoch, and one more after it.
-fn opening(newest: &mut u64, why: OpenWhy, holders: BTreeSet<Holder>) -> State {
+fn opening(newest: &mut u64, why: OpenWhy) -> State {
     *newest += 1;
     State::Opening {
         why,
         epoch: *newest,
         sent: false,
-        holders,
     }
 }
 
 /// S closes for good, for WHY; one that does already, or is closed, stays as it is.
 fn close(s: State, why: CloseWhy) -> State {
     match s {
-        State::Opening { epoch, holders, .. }
-        | State::Open { epoch, holders }
+        State::Opening { epoch, .. }
+        | State::Open { epoch }
         | State::Closing {
             why: CloseWhy::Again(_),
             epoch,
-            holders,
-        } => State::Closing {
-            why,
-            epoch,
-            holders,
-        },
+        } => State::Closing { why, epoch },
         same @ (State::Closing { .. } | State::Closed { .. }) => same,
     }
 }
@@ -562,8 +546,8 @@ fn close(s: State, why: CloseWhy) -> State {
 /// What follows the end of the close S: a new opening, or closed with its reason. Another state stays.
 fn closed(s: State, newest: &mut u64) -> State {
     match s {
-        State::Closing { why, holders, .. } => match why {
-            CloseWhy::Again(again) => opening(newest, OpenWhy::Again(again), holders),
+        State::Closing { why, .. } => match why {
+            CloseWhy::Again(again) => opening(newest, OpenWhy::Again(again)),
             CloseWhy::Deleted => State::Closed {
                 why: ClosedWhy::Deleted,
             },
@@ -573,17 +557,6 @@ fn closed(s: State, newest: &mut u64) -> State {
         },
         same => same,
     }
-}
-
-/// S with the holders that F keeps.
-fn keep(mut s: State, f: impl FnMut(&Holder) -> bool) -> State {
-    match &mut s {
-        State::Opening { holders, .. }
-        | State::Open { holders, .. }
-        | State::Closing { holders, .. } => holders.retain(f),
-        State::Closed { .. } => {}
-    }
-    s
 }
 
 #[cfg(test)]

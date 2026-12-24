@@ -69,7 +69,7 @@ fn epoch(p: &OpenProjects, id: &str) -> u64 {
 }
 
 fn state(p: &OpenProjects, id: &str) -> Option<State> {
-    p.get(id).map(|p| p.state.clone())
+    p.get(id).map(|p| p.state)
 }
 
 fn followed(p: &OpenProjects, id: &str) -> Vec<String> {
@@ -128,9 +128,9 @@ fn a_project_that_opens_again_is_a_new_opening_with_its_holders() {
             why: OpenWhy::Again(why),
             epoch: second,
             sent: false,
-            holders: [s.clone()].into()
         })
     );
+    assert_eq!(holders(&p, "a"), [s].into());
     // a report of the opening that is over, and one of an opening that nobody sent
     assert_eq!(p.transition(opened("a", first)), Err(Refused::Late));
     assert_eq!(p.transition(closed("a", first)), Err(Refused::Late));
@@ -180,9 +180,15 @@ fn a_project_that_closes_for_good_stays_closed() {
     let delete = Event::Delete { id: "a".into() };
     assert_eq!(p.transition(delete), Ok(vec!["a".into()]));
     assert_eq!(p.transition(asked("a")), Err(Refused::Closing));
+    // a hold is known in each state, and opens nothing
     assert_eq!(
         p.transition(hold("a", &session("/w/a"))),
-        Err(Refused::NotOpen)
+        Ok(vec!["a".into()])
+    );
+    assert_eq!(
+        p.transition(hold("b", &session("/w/b"))),
+        Err(Refused::NotAsked),
+        "a project that nobody asked for"
     );
     assert_eq!(p.transition(reopen("a", Again::BaseMoved)), Ok(vec![]));
     assert_eq!(p.transition(closed("a", e)), Ok(vec!["a".into()]));
@@ -241,6 +247,69 @@ fn a_project_that_ends_the_index_two_times_in_a_row_is_the_users_to_open() {
     );
     assert!(!suspect(&p, "a"), "the user's ask is a new start");
     assert_eq!(send(&mut p), ["a"]);
+}
+
+/// Catches: a holder that lives and is forgotten when its project closes: the project opens again later, for a question or
+/// for the user, and nobody follows the checkout for the rest of the session. One that ends while the project is closed is
+/// no holder of the next opening.
+#[test]
+fn a_holder_that_lives_holds_again_when_its_project_opens() {
+    let failed = |p: &mut OpenProjects| {
+        p.transition(reopen("a", Again::DenyListMoved)).unwrap();
+        let e = epoch(p, "a");
+        p.transition(closed("a", e)).unwrap();
+        assert_eq!(send(p), ["a"]);
+        let (id, epoch, kind) = ("a".into(), epoch(p, "a"), FailKind::Denied);
+        p.transition(Event::OpenFailed { id, epoch, kind }).unwrap();
+    };
+    let ended_index = |p: &mut OpenProjects| {
+        for _ in 0..3 {
+            p.transition(Event::IndexEnded).unwrap();
+            send(p);
+        }
+    };
+    let deleted = |p: &mut OpenProjects| {
+        let e = epoch(p, "a");
+        p.transition(Event::Delete { id: "a".into() }).unwrap();
+        p.transition(closed("a", e)).unwrap();
+    };
+    type Close<'a> = (&'a str, &'a dyn Fn(&mut OpenProjects));
+    let closes: [Close; 3] = [
+        ("the open failed", &failed),
+        ("it ended the index process", &ended_index),
+        ("its index was deleted", &deleted),
+    ];
+    let editor = Holder::Editor {
+        conn: 1,
+        checkout: "/w/a-ed".into(),
+    };
+    for (what, close) in closes {
+        for gone in [false, true] {
+            let mut p = open_a();
+            for h in [&session("/w/a-wt"), &editor] {
+                p.transition(hold("a", h)).unwrap();
+            }
+            close(&mut p);
+            assert!(
+                matches!(state(&p, "a"), Some(State::Closed { .. })),
+                "{what}: {p:?}"
+            );
+            if gone {
+                let session = "s1".into();
+                p.transition(Event::SessionGone { session }).unwrap();
+            }
+            p.transition(asked_by("a", Asker::User)).unwrap();
+            assert_eq!(send(&mut p), ["a"]);
+            let e = epoch(&p, "a");
+            p.transition(opened("a", e)).unwrap();
+            let want: &[&str] = if gone {
+                &["/w/a", "/w/a-ed"]
+            } else {
+                &["/w/a", "/w/a-ed", "/w/a-wt"]
+            };
+            assert_eq!(followed(&p, "a"), want, "{what}, the session gone: {gone}");
+        }
+    }
 }
 
 /// A small generator: the same events on every run.
@@ -360,13 +429,8 @@ fn a_process_that_is_down_blames_no_project_of_its_last_ends() {
 
 const IDS: [&str; 3] = ["a", "b", "c"];
 
-fn holders(s: &State) -> BTreeSet<Holder> {
-    match s {
-        State::Opening { holders, .. }
-        | State::Open { holders, .. }
-        | State::Closing { holders, .. } => holders.clone(),
-        State::Closed { .. } => BTreeSet::new(),
-    }
+fn holders(p: &OpenProjects, id: &str) -> BTreeSet<Holder> {
+    p.get(id).map(|p| p.holders.clone()).unwrap_or_default()
 }
 
 fn random(rng: &mut Rng, p: &OpenProjects) -> Event {
@@ -420,7 +484,8 @@ fn random(rng: &mut Rng, p: &OpenProjects) -> Event {
 }
 
 /// Random events, ends of the index process and stops included. After each: the answer names exactly the entries that
-/// changed, and a refusal changes nothing; no epoch is used twice; the holders are those of a simple model; a suspect is
+/// changed, and a refusal changes nothing; no epoch is used twice; the holders are those of a simple model, which only a
+/// release or the end of the holder makes smaller, and an open project follows the checkout of each; a suspect is
 /// opened alone; an end of the process leaves nothing open, sent or closing, and a second one changes nothing. At the
 /// end, the reports that the list waits for bring each project to `Open` or `Closed`, and after a stop to `Closed`;
 /// nothing opens after a stop.
@@ -477,16 +542,14 @@ fn the_list_over_random_events() {
                 _ => {}
             }
             for (id, e) in p.iter() {
-                if matches!(e.state, State::Closed { .. }) {
-                    model.remove(id);
-                }
-                assert_eq!(
-                    holders(&e.state),
-                    model.get(id).cloned().unwrap_or_default(),
-                    "{ev:?}: the holders of {id}"
-                );
+                let held = model.get(id).cloned().unwrap_or_default();
+                assert_eq!(e.holders, held, "{ev:?}: the holders of {id}");
                 if matches!(e.state, State::Open { .. }) {
                     seen_open += 1;
+                    // a holder that lives is a holder again when the project opens, whatever came between
+                    let mut want: BTreeSet<&Path> = held.iter().map(Holder::checkout).collect();
+                    want.insert(&e.root);
+                    assert_eq!(e.followed(), want, "{ev:?}: the checkouts of {id}");
                 }
                 if stopped {
                     assert!(
