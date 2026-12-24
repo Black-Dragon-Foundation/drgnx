@@ -613,6 +613,53 @@ fn a_job_runs_in_its_own_slice_with_its_containers() {
     .unwrap();
 }
 
+/// [C] (the desktop, 2026-12-24: jobs that a slow held at their use of 2 MiB did not end for minutes after their kill) A
+/// job with a memory limit far under what it uses, as an older `serve` left it, spends its time in the kernel's reclaim.
+/// The kernel's kill of its container's cgroup ends it, and job-exec, which is in the same slice but not in the
+/// container, writes the verdict `shed`.
+#[test]
+#[ignore = "runner-host"]
+fn fleet_a_job_held_at_a_small_memory_limit_ends_at_once_when_it_is_shed() {
+    saman::entry(|b| {
+        let j = job_dir(b);
+        slices::ensure_tree(b, ROOT).unwrap();
+        // it keeps 64 MiB in memory and reads them again and again
+        let script = "dd if=/dev/zero of=/tmp/held bs=1M count=64 2>/dev/null; echo holds; \
+                      while :; do cat /tmp/held > /dev/null; done";
+        let s = spec(
+            "h1",
+            &j,
+            podman_run(b, "h1", &j.source, &j.target, "256M", &["sh", "-c", script]),
+        );
+        start_job(b, "sltest-h1-1", &s, &j);
+        running_pid(b, "sltest-run-h1");
+        skuld::wait_until("the job holds its memory", 60, || {
+            eitri::read_string(b, &s.log, eitri::SMALL_FILE)
+                .ok()?
+                .contains("holds")
+                .then_some(())
+        });
+        let slice = slices::job_slice(ROOT, "h1").unwrap();
+        slices::set(b, &slice, &[("MemoryHigh", "2M".to_string())]).unwrap();
+        sleipnir::linux::jobexec::kill_reason(b, &j.dir, sleipnir::linux::jobexec::EVICTED)
+            .unwrap();
+        let found =
+            sleipnir::linux::resize::kill_scopes(b, &probe(b).slice_dir(&slice), "cgroup.kill")
+                .unwrap();
+        if !found {
+            // nothing of this test stays behind when it fails
+            slices::stop(b, &slice).unwrap();
+        }
+        assert!(found, "the container's cgroup is in the job's slice");
+        let r = skuld::wait_until("result.json (shed)", 60, || {
+            ResultJson::read(b, &j.dir).ok()
+        });
+        assert_eq!(r.verdict, forseti::Verdict::Shed, "{r:?}");
+        skuld::wait_until("the container gone", 60, || gone(b, "sltest-run-h1"));
+    })
+    .unwrap();
+}
+
 /// [C] A container that runs out of its memory is the job's `oom`, never a crash, and the rest of the job's slice
 /// goes with it.
 #[test]

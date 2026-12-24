@@ -124,7 +124,7 @@ pub struct Ctl {
     pub state: State,
     /// A job with no rows started: no other such start before this time (`SettleDone`).
     pub settle_until_ms: Option<u64>,
-    /// Consecutive windows with no claimant of a slow (the design, 5.3.5): two of them undo the last slow.
+    /// Consecutive windows in which the others were not at a slow target (the design, 5.3.5): two undo the last slow.
     pub under_windows: u32,
     /// The armed re-read (5.3.8).
     pub reread_at_ms: Option<u64>,
@@ -282,11 +282,9 @@ pub enum Action {
         at_ms: u64,
     },
     DisarmReRead,
-    /// `memory.high` of the job's slice to MEMORY_HIGH_MIB (its `memory.current`, never lower), `cpu.weight` 1, its
-    /// free tokens back.
+    /// `cpu.weight` of the job's slice to 1. Its memory gets no limit: the controller never sets one on a running job.
     Slow {
         job: JobId,
-        memory_high_mib: u64,
     },
     Unslow {
         job: JobId,
