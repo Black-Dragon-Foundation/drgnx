@@ -59,15 +59,18 @@ that drgnx runs): commit or discard first.
   an edit in that overlay. A handle of text that your editor holds and has not saved is refused by that name: save the
   file first.
 - **`change replace`** makes one replacement in a list of places. `handles` names them: each entry is a handle, a
-  `path:line` as a search answer gives it, `path:12-40` (at most 50 lines), or `path:all` for a whole file. Give `old` and
+  `path:line@hash` as a search answer gives it, a `path:line`, `path:12-40` (at most 50 lines), or `path:all` for a
+  whole file. An exact line of a `code search` answer to an agent reads `path:line@hash: text`; the hash is of that line.
+  When the line has another text now, `replace` refuses the place: search again. A ranked hit ends in a handle, which
+  does the same for all its lines. Give `old` and
   `new` (literal text; with `word`, only whole words), or a structural `pattern` and its `rewrite` (only for a language
   with a grammar; a match belongs to a place when it begins in its lines).
   - All places are found on the text before the call. So a place that adds lines does not move the next one. Two places
     with different lines that share a line are refused.
   - When one place has no match, nothing changes and the answer names each such place. With `partial: true`, the other
     places change.
-  - A handle of other text is refused. A `path:line` place is refused when the session read other text at one of its
-    lines: read the file again, or give a handle. A `path:line` place proves less than a handle: the lines can move
+  - A handle of other text is refused. A `path:line` place with no hash is refused when the session read other text at
+    one of its lines: read the file again, or give a handle. It proves less than a handle or a hash: the lines can move
     after the search, so look at the lines that the answer shows.
   - The answer shows each changed line before and after, in short form (at most 30), and names each file that changed
     since the session read it.

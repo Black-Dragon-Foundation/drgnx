@@ -6147,8 +6147,9 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   `einherjar::host::Host::overlay_holds`.
   - **Replace** (`laekr::overlay::replace`): the places are resolved on the overlay's texts in the same store job that
     applies the changes, and the matches on shared lines become one change of those lines, so it goes through the same
-    `hefill::apply` as an edit. A handle carries the hash of its text. A `path:line` place has none; the only other proof
-    is the seen ledger (`laekr::host::Host::seen`), which records what `code read` sent and not what a search showed.
+    `hefill::apply` as an edit. A handle carries the hash of its text, and a `path:line@hash` place the hash of its line
+    (`hefill::handle::line_hash`, which the `search` tool writes on each exact line). A `path:line` place has none; the
+    only other proof is the seen ledger (`laekr::host::Host::seen`), which records what `code read` sent and not what a search showed.
   - **One door for each write for an agent** (`laekr::overlay::door`): a path that the hub never writes (`.git` in any
     case form, the overlay's base folder, `las::restorable`, also after links are followed), the deny list
     (`laekr::host::Host::denied`, the check of `code read`) before a text is read and again at `check` and `commit`, and

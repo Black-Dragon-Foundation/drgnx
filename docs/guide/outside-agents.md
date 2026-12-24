@@ -325,6 +325,9 @@ ratatoskr graph settings only-user-closes on          # "only I close my tasks" 
 
 ## Known limits
 
+- An outside agent is a plain process of yours, and so is a session of drgnx that runs with
+  `agents.allow-unsandboxed`: what such an agent may do is decided by its own permission settings, not by the class that
+  the hub gives its connection.
 - The card names the tool and the record, not the whole change; read the record (or ask the agent) before you say
   yes. A yes is used up by the retry even when the write is then refused for another reason (marking a task done,
   say).

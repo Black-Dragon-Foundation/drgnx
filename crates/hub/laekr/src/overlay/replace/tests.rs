@@ -216,3 +216,42 @@ fn the_answer_shows_each_changed_line_and_no_other() {
     );
     assert!(!text.contains("secret_value"), "{text}");
 }
+
+/// `PATH:LINE@HASH` is what a search shows: the hash of the line without its line end. When the line still has it, the
+/// place is taken, whatever the session read before (the search is newer).
+#[test]
+fn a_place_with_the_hash_of_the_shown_line_is_taken() {
+    let was = "x\nsomething else\n";
+    let seen = [Sent {
+        handle: Handle::of("a.rs", None, was, 1, 2),
+        call: 1,
+        text: Some(was.to_owned()),
+    }];
+    let (got, _) = run_seen(
+        &[
+            ("a.rs", "x\nold_name();\n"),
+            ("p@1/b.rs", "old_name();\r\n"),
+        ],
+        json!({"handles": ["a.rs:2@356d22", "p@1/b.rs:1@356d22"], "old": "old_name", "new": "n"}),
+        &seen,
+    )
+    .unwrap();
+    assert_eq!(got["a.rs"], "x\nn();\n");
+    assert_eq!(got["p@1/b.rs"], "n();\r\n");
+}
+
+/// The lines moved after the search and the same word stands at the named line: the hash does not agree.
+#[test]
+fn a_place_whose_line_moved_is_refused_and_says_search_again() {
+    let files = [("a.rs", "    old_name();\nold_name();\n")];
+    let e = refused(
+        &files,
+        json!({"handles": ["a.rs:1@356d22"], "old": "old_name", "new": "n"}),
+    );
+    assert!(e.contains("a.rs:1") && e.contains("search again"), "{e}");
+    let e = refused(
+        &files,
+        json!({"handles": ["a.rs:2@35"], "old": "old_name", "new": "n"}),
+    );
+    assert!(e.contains("not a handle or a place"), "{e}");
+}

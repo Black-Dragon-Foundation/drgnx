@@ -636,6 +636,29 @@ fn an_outline_entry_a_usage_and_a_ranked_hit_end_with_their_handles() {
     assert_eq!(render_at(&answer, &Hashes::new()), render(&answer));
 }
 
+/// An exact line of a `search` answer for an agent carries the hash of the line, so that `change replace` can tell a
+/// line that moved. A client with no handles (a person) gets the line as it was.
+#[test]
+fn an_exact_line_of_an_agents_search_carries_the_hash_of_the_line() {
+    let answer: w::QueryAnswer = serde_json::from_value(json!({
+        "hits": [],
+        "exact": [
+            {"path": "a.rs", "line": 1, "start": 0, "end": 3, "text": "one"},
+            {"path": "b.rs", "line": 2, "start": 0, "end": 3, "text": "two", "source": "overlay"}
+        ],
+        "lag": {"chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0, "built_from": "x"},
+        "lag_line": "vectors: none", "view": view(), "epoch": 1, "complete": true
+    }))
+    .unwrap();
+    let t = render_marked(&answer, &Hashes::new(), true);
+    assert!(
+        t.starts_with("a.rs:1@7692c3: one\nb.rs:2@3fc4cc: two  [overlay]\n"),
+        "{t}"
+    );
+    let t = render(&answer);
+    assert!(t.starts_with("a.rs:1: one\n"), "{t}");
+}
+
 /// A line of an answer whose text is not the disk's says which text it is: the agent's own overlay, or text that the
 /// user's editor holds and has not saved.
 #[test]

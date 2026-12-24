@@ -413,13 +413,25 @@ fn a_replace_renames_five_places_in_four_calls_and_leaves_the_decoy() {
             .map(|(path, line, _)| format!("{path}:{line}"))
             .collect();
         assert_eq!(wanted.len(), 5);
-        for place in &wanted {
-            assert!(lines.contains(place), "{place}: {lines}");
+        // each place as the search shows it, with the hash of its line
+        let shown: Vec<&str> = wanted
+            .iter()
+            .map(|place| {
+                lines
+                    .lines()
+                    .find(|l| l.starts_with(&format!("{place}@")))
+                    .and_then(|l| l.split_once(": "))
+                    .unwrap_or_else(|| panic!("{place}: {lines}"))
+                    .0
+            })
+            .collect();
+        for (place, shown) in wanted.iter().zip(&shown) {
+            assert_eq!(shown.len(), place.len() + 7, "{shown}");
         }
         let replaced = agent.ask(
             b,
             "change",
-            json!({"op": "replace", "args": {"handles": wanted, "old": OLD, "new": NEW, "word": true}}),
+            json!({"op": "replace", "args": {"handles": shown, "old": OLD, "new": NEW, "word": true}}),
         );
         assert!(
             replaced.starts_with("replaced 5 matches in 3 files"),
@@ -471,8 +483,8 @@ fn a_replace_renames_five_places_in_four_calls_and_leaves_the_decoy() {
 
         let figures = format!("ours {ours:?}; sed {sed:?}");
         assert_eq!((ours.calls, sed.calls), (4, 5), "{figures}");
-        // measured: ours 387 bytes sent and 1163 answered; sed 277 sent and 1922 answered. The shell changed the comment
-        // too, and only its diff showed it.
+        // measured: ours 422 bytes sent and 1205 answered, of which the line hashes are 35 and 42 (7 for each place and
+        // each hit); sed 277 sent and 1922 answered. The shell changed the comment too, and only its diff showed it.
         assert!(ours.answered < sed.answered, "{figures}");
         assert!(
             ours.sent + ours.answered < sed.sent + sed.answered,

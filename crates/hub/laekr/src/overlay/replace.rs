@@ -1,12 +1,12 @@
 //! `change replace`: one matcher over the places that a list names, as changes of the overlay.
 //!
 //! The list is the answer of a search, so the agent names the places with no text of them. An entry is a handle, whose hash
-//! proves its lines; `PATH:LINE` or `PATH:A-B` (at most [`PLACE_LINES`] lines), which the matcher alone proves; or
-//! `PATH:all`, the whole file. The matcher is a literal text (`old` and `new`) or a structural pattern with `$A` holes
+//! proves its lines; `PATH:LINE@HASH`, a line as a search showed it, whose hash proves that line; `PATH:LINE` or
+//! `PATH:A-B` (at most [`PLACE_LINES`] lines), which the matcher alone proves; or `PATH:all`, the whole file. The matcher is a literal text (`old` and `new`) or a structural pattern with `$A` holes
 //! (`pattern` and `rewrite`), parsed in the language of each file; only a match that begins in a named line changes.
 //!
 //! Every place is resolved on the text before the call, so a change never moves the next one. It is all or nothing: a
-//! handle whose lines are not the text that it names, a place that the session read with other text, two places that share
+//! hash that the text does not agree with, a place that the session read with other text, two places that share
 //! a line, a place outside its file, a language with no grammar, or a place with no match (unless `partial`) changes
 //! nothing. The answer shows each changed line before and after, so that a place that moved is seen.
 
@@ -40,12 +40,19 @@ pub enum Matcher {
 pub enum Lines {
     /// The whole file.
     All,
-    /// The lines START to END (1-based, both in), with the hash that a handle gives for them.
-    Range {
-        start: u32,
-        end: u32,
-        hash: Option<String>,
-    },
+    /// The lines START to END (1-based, both in).
+    Range { start: u32, end: u32, proof: Proof },
+}
+
+/// What a place says about the text that its lines had.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Proof {
+    /// Nothing: only the read ledger and the matcher can speak against the place.
+    None,
+    /// The hash of a handle: of all its lines.
+    Handle(String),
+    /// The hash of one line as a search showed it (`PATH:LINE@HASH`).
+    Shown(String),
 }
 
 /// One entry of the list.
@@ -58,14 +65,18 @@ pub struct Place {
 impl Place {
     /// The place that S names: a handle, `PATH:LINE`, `PATH:A-B` or `PATH:all`.
     fn parse(s: &str) -> Result<Place, String> {
-        let bad = || format!("not a handle or a place (path:line, path:A-B, path:all): {s:?}");
+        let bad = || {
+            format!(
+                "not a handle or a place (path:line, path:line@hash, path:A-B, path:all): {s:?}"
+            )
+        };
         if let Some(h) = Handle::parse(s) {
             return Ok(Place {
                 path: h.path,
                 lines: Lines::Range {
                     start: h.start,
                     end: h.end,
-                    hash: Some(h.hash),
+                    proof: Proof::Handle(h.hash),
                 },
             });
         }
@@ -82,6 +93,13 @@ impl Place {
                 lines: Lines::All,
             });
         }
+        let (lines, proof) = match lines.split_once('@') {
+            Some((line, hash)) if is_line_hash(hash) && !line.contains('-') => {
+                (line, Proof::Shown(hash.to_owned()))
+            }
+            Some(_) => return Err(bad()),
+            None => (lines, Proof::None),
+        };
         let (start, end) = lines.split_once('-').unwrap_or((lines, lines));
         let (start, end) = match (start.parse::<u32>(), end.parse::<u32>()) {
             (Ok(s), Ok(e)) if s > 0 && e >= s => (s, e),
@@ -94,11 +112,7 @@ impl Place {
         }
         Ok(Place {
             path: path.to_owned(),
-            lines: Lines::Range {
-                start,
-                end,
-                hash: None,
-            },
+            lines: Lines::Range { start, end, proof },
         })
     }
 }
@@ -176,6 +190,12 @@ impl Replaced {
         }
         out
     }
+}
+
+/// Whether S has the form of [`hefill::handle::line_hash`].
+fn is_line_hash(s: &str) -> bool {
+    s.len() == hefill::handle::LINE_HASH_HEX
+        && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The replacement that ARGS ask for: `handles`; `old` with `new` (and `word`), or `pattern` with `rewrite`; and
@@ -363,12 +383,10 @@ impl<'a> File<'a> {
         let refuse = |m: String| Err(villa::Error::invalid(format!("{m}. Nothing is changed")));
         let mut ranges = Vec::with_capacity(places.len());
         for place in places {
-            let (start, end, hash) = match place {
+            let (start, end, proof) = match place {
                 Lines::All if self.count() == 0 => continue,
                 Lines::All => (1, self.count(), None),
-                Lines::Range { start, end, hash } => {
-                    (*start as usize, *end as usize, hash.as_deref())
-                }
+                Lines::Range { start, end, proof } => (*start as usize, *end as usize, Some(proof)),
             };
             let name = label(self.path, start, end);
             if end > self.count() {
@@ -377,17 +395,25 @@ impl<'a> File<'a> {
                     self.count()
                 ));
             }
-            match (hash, place) {
-                (Some(hash), _) => {
-                    if hefill::handle::hash_of(&self.text[self.at[start - 1]..self.at[end]]) != hash
-                    {
+            match proof {
+                // the whole file: no line number to be wrong
+                None => {}
+                Some(Proof::Handle(hash)) => {
+                    let lines = &self.text[self.at[start - 1]..self.at[end]];
+                    if hefill::handle::hash_of(lines) != *hash {
                         return refuse(format!(
                             "{name}: not the lines of its handle now: read them again"
                         ));
                     }
                 }
-                (None, Lines::All) => {}
-                (None, Lines::Range { .. }) => {
+                Some(Proof::Shown(hash)) => {
+                    if hefill::handle::line_hash(self.line(start)) != *hash {
+                        return refuse(format!(
+                            "{name}: not the line that the search showed: search again"
+                        ));
+                    }
+                }
+                Some(Proof::None) => {
                     let other = (start..=end)
                         .find(|&n| self.as_read(seen, n).is_some_and(|was| was != self.line(n)));
                     if let Some(n) = other {

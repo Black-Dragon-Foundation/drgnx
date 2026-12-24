@@ -30,7 +30,7 @@ impl Tool<Ctx> for Change {
                 "op": {"type": "string", "enum": OPS},
                 "args": {
                     "type": "object",
-                    "description": "edit: changes (handle or path+lines/after/create, new). patch: patch. replace: handles (path:line), old,new,word or pattern,rewrite."
+                    "description": "edit: changes (handle or path+lines/after/create, new). patch: patch. replace: handles (path:line@hex), old,new,word or pattern,rewrite."
                 }
             },
             "required": ["op"],

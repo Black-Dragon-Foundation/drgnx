@@ -527,13 +527,24 @@ pub fn notice_line(notice: Option<&str>) -> String {
 
 /// [`render`] with each ranked hit ending in its handle, where HASHES has the hash of its lines.
 pub fn render_at(a: &w::QueryAnswer, hashes: &Hashes) -> String {
+    render_marked(a, hashes, false)
+}
+
+/// [`render_at`]; with LINE_HASHES, each exact line carries the hash of its text (`path:line@hash: text`), which `change
+/// replace` takes as the proof that the line is still the one shown.
+fn render_marked(a: &w::QueryAnswer, hashes: &Hashes, line_hashes: bool) -> String {
     let mut out = String::new();
     if a.hits.is_empty() && a.exact.is_empty() {
         out.push_str("no results\n");
     }
     for e in a.exact.iter().take(EXACT_SHOWN) {
+        let hash = if line_hashes {
+            format!("@{}", hefill::handle::line_hash(&e.text))
+        } else {
+            String::new()
+        };
         out.push_str(&format!(
-            "{}:{}: {}{}\n",
+            "{}:{}{hash}: {}{}\n",
             e.path,
             e.line,
             e.text,
@@ -687,7 +698,7 @@ impl Tool<SearchCtx> for Search {
                         .collect();
                     let hashes = hashes_for(ctx, &root, ranges).await;
                     ToolResult::Ok {
-                        text: render_at(&answer, &hashes),
+                        text: render_marked(&answer, &hashes, ctx.handles),
                         structured: serde_json::to_value(&answer).ok(),
                     }
                 }
