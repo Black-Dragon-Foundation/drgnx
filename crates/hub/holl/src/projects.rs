@@ -264,14 +264,302 @@ impl OpenProjects {
 
     /// The openings that the index process can be told now, with their epochs. A suspect goes alone, after the others.
     pub fn to_send(&self) -> Vec<(String, u64)> {
-        Vec::new()
+        let (mut others, mut suspect, mut busy) = (Vec::new(), None, false);
+        for (id, p) in &self.list {
+            match p.state {
+                State::Opening { sent: true, .. } if p.suspect => return Vec::new(),
+                State::Opening { sent: true, .. } | State::Closing { .. } => busy = true,
+                State::Opening { epoch, .. } if p.suspect => {
+                    suspect = suspect.or(Some((id.clone(), epoch)));
+                }
+                State::Opening { epoch, .. } => others.push((id.clone(), epoch)),
+                State::Open { .. } | State::Closed { .. } => {}
+            }
+        }
+        if others.is_empty() && !busy {
+            suspect.into_iter().collect()
+        } else {
+            others
+        }
     }
 
     /// The one writer: takes EV and answers the ids of the projects whose entry changed, in their order.
     pub fn transition(&mut self, ev: Event) -> Result<Vec<String>, Refused> {
-        drop(ev);
-        Ok(Vec::new())
+        match ev {
+            Event::Asked { id, root, by } => self.asked(id, root, by),
+            Event::Sent { id, epoch: of } => {
+                let now = self.to_send().contains(&(id.clone(), of));
+                self.one(&id, Refused::Late, |s, _| match s {
+                    State::Opening {
+                        why,
+                        epoch,
+                        sent: false,
+                        holders,
+                    } if epoch == of => {
+                        if !now {
+                            return Err(Refused::NotNow);
+                        }
+                        Ok(State::Opening {
+                            why,
+                            epoch,
+                            sent: true,
+                            holders,
+                        })
+                    }
+                    _ => Err(Refused::Late),
+                })
+            }
+            Event::Opened { id, epoch: of } => {
+                let changed = self.one(&id, Refused::Late, |s, _| match s {
+                    State::Opening {
+                        epoch,
+                        sent: true,
+                        holders,
+                        ..
+                    } if epoch == of => Ok(State::Open { epoch, holders }),
+                    _ => Err(Refused::Late),
+                })?;
+                // the process can open a project: the ends before this one were not its own fault
+                self.series.clear();
+                Ok(changed)
+            }
+            Event::OpenFailed {
+                id,
+                epoch: of,
+                kind,
+            } => self.one(&id, Refused::Late, |s, _| match s {
+                State::Opening { epoch, .. } if epoch == of => Ok(State::Closed {
+                    why: ClosedWhy::OpenFailed(kind),
+                }),
+                _ => Err(Refused::Late),
+            }),
+            // an opening that was not sent opens with what is true when it is sent
+            Event::Reopen { id, why } => self.known(&id, |s| match s {
+                State::Opening {
+                    epoch,
+                    sent: true,
+                    holders,
+                    ..
+                }
+                | State::Open { epoch, holders } => State::Closing {
+                    why: CloseWhy::Again(why),
+                    epoch,
+                    holders,
+                },
+                same => same,
+            }),
+            Event::Delete { id } => self.known(&id, |s| match s {
+                State::Closed { .. } => State::Closed {
+                    why: ClosedWhy::Deleted,
+                },
+                s => close(s, CloseWhy::Deleted),
+            }),
+            Event::Closed { id, epoch: of } => self.one(&id, Refused::Late, |s, newest| match s {
+                State::Closing { epoch, .. } if epoch == of => Ok(closed(s, newest)),
+                _ => Err(Refused::Late),
+            }),
+            Event::Hold { id, holder } => self.one(&id, Refused::NotOpen, |mut s, _| {
+                match &mut s {
+                    State::Opening { holders, .. }
+                    | State::Open { holders, .. }
+                    | State::Closing {
+                        why: CloseWhy::Again(_),
+                        holders,
+                        ..
+                    } => holders.insert(holder),
+                    State::Closing { .. } | State::Closed { .. } => return Err(Refused::NotOpen),
+                };
+                Ok(s)
+            }),
+            Event::Release { id, holder } => self.known(&id, |s| keep(s, |h| *h != holder)),
+            Event::ConnGone { conn } => Ok(self.each(|p, _| {
+                p.state = keep(
+                    p.state.clone(),
+                    |h| !matches!(h, Holder::Editor { conn: c, .. } if *c == conn),
+                );
+            })),
+            Event::IndexEnded => {
+                let mut ended = Vec::new();
+                let changed = self.each_named(|id, p, newest| {
+                    p.state = match p.state.clone() {
+                        State::Opening { sent: true, .. } if p.suspect => {
+                            ended.push(id.to_owned());
+                            State::Closed {
+                                why: ClosedWhy::OpenFailed(FailKind::EndedIndex),
+                            }
+                        }
+                        State::Opening {
+                            sent: true,
+                            holders,
+                            ..
+                        } => {
+                            p.suspect = true;
+                            opening(newest, OpenWhy::Again(Again::IndexEnded), holders)
+                        }
+                        State::Open { holders, .. } => {
+                            opening(newest, OpenWhy::Again(Again::IndexEnded), holders)
+                        }
+                        s @ State::Closing { .. } => closed(s, newest),
+                        same @ (State::Opening { sent: false, .. } | State::Closed { .. }) => same,
+                    };
+                });
+                self.series.extend(ended);
+                Ok(changed)
+            }
+            Event::IndexDown => {
+                self.down = true;
+                let series = std::mem::take(&mut self.series);
+                Ok(self.each_named(|id, p, newest| {
+                    let why = ClosedWhy::OpenFailed(FailKind::EndedIndex);
+                    p.state = match p.state.clone() {
+                        s @ State::Closing {
+                            why: CloseWhy::Deleted | CloseWhy::HubStop,
+                            ..
+                        } => closed(s, newest),
+                        State::Closed { why: w } if w != why || !series.contains(id) => return,
+                        _ => State::Closed {
+                            why: ClosedWhy::IndexDown,
+                        },
+                    };
+                }))
+            }
+            Event::Stop => {
+                self.stopping = true;
+                Ok(self.each(|p, _| p.state = close(p.state.clone(), CloseWhy::HubStop)))
+            }
+        }
     }
+
+    fn asked(&mut self, id: String, root: PathBuf, by: Asker) -> Result<Vec<String>, Refused> {
+        if self.stopping {
+            return Err(Refused::Stopping);
+        }
+        if self.down {
+            return Err(Refused::IndexDown);
+        }
+        match self.list.get(&id).map(|p| &p.state) {
+            Some(State::Closed {
+                why: ClosedWhy::OpenFailed(FailKind::EndedIndex),
+            }) if by == Asker::Need => return Err(Refused::EndedIndex),
+            None | Some(State::Closed { .. }) => {}
+            Some(State::Closing {
+                why: CloseWhy::Deleted | CloseWhy::HubStop,
+                ..
+            }) => return Err(Refused::Closing),
+            Some(State::Opening { .. } | State::Open { .. } | State::Closing { .. }) => {
+                return Ok(Vec::new());
+            }
+        }
+        let state = opening(&mut self.epoch, OpenWhy::Asked, BTreeSet::new());
+        let project = Project {
+            root,
+            state,
+            suspect: false,
+        };
+        self.list.insert(id.clone(), project);
+        Ok(vec![id])
+    }
+
+    /// The state of ID as F says, from the one it has; ABSENT when it is not in the list. F gets the newest epoch too.
+    fn one(
+        &mut self,
+        id: &str,
+        absent: Refused,
+        f: impl FnOnce(State, &mut u64) -> Result<State, Refused>,
+    ) -> Result<Vec<String>, Refused> {
+        let p = self.list.get(id).ok_or(absent)?;
+        let state = f(p.state.clone(), &mut self.epoch)?;
+        Ok(self.each_named(|at, p, _| {
+            if at == id {
+                p.state = state.clone();
+            }
+        }))
+    }
+
+    /// [`one`](Self::one) for an event that every state takes, and that is nothing for a project not in the list.
+    fn known(&mut self, id: &str, f: impl FnOnce(State) -> State) -> Result<Vec<String>, Refused> {
+        if !self.list.contains_key(id) {
+            return Ok(Vec::new());
+        }
+        self.one(id, Refused::NotOpen, |s, _| Ok(f(s)))
+    }
+
+    fn each(&mut self, mut f: impl FnMut(&mut Project, &mut u64)) -> Vec<String> {
+        self.each_named(|_, p, newest| f(p, newest))
+    }
+
+    /// F on every project, with its id and the newest epoch: the ids of those that changed. One that opened or closed is
+    /// no suspect any more.
+    fn each_named(&mut self, mut f: impl FnMut(&str, &mut Project, &mut u64)) -> Vec<String> {
+        let mut changed = Vec::new();
+        for (id, p) in &mut self.list {
+            let was = p.clone();
+            f(id, p, &mut self.epoch);
+            if matches!(p.state, State::Open { .. } | State::Closed { .. }) {
+                p.suspect = false;
+            }
+            if *p != was {
+                changed.push(id.clone());
+            }
+        }
+        changed
+    }
+}
+
+/// A new opening: NEWEST is the newest epoch, and one more after it.
+fn opening(newest: &mut u64, why: OpenWhy, holders: BTreeSet<Holder>) -> State {
+    *newest += 1;
+    State::Opening {
+        why,
+        epoch: *newest,
+        sent: false,
+        holders,
+    }
+}
+
+/// S closes for good, for WHY; one that does already, or is closed, stays as it is.
+fn close(s: State, why: CloseWhy) -> State {
+    match s {
+        State::Opening { epoch, holders, .. }
+        | State::Open { epoch, holders }
+        | State::Closing {
+            why: CloseWhy::Again(_),
+            epoch,
+            holders,
+        } => State::Closing {
+            why,
+            epoch,
+            holders,
+        },
+        same @ (State::Closing { .. } | State::Closed { .. }) => same,
+    }
+}
+
+/// What follows the end of the close S: a new opening, or closed with its reason. Another state stays.
+fn closed(s: State, newest: &mut u64) -> State {
+    match s {
+        State::Closing { why, holders, .. } => match why {
+            CloseWhy::Again(again) => opening(newest, OpenWhy::Again(again), holders),
+            CloseWhy::Deleted => State::Closed {
+                why: ClosedWhy::Deleted,
+            },
+            CloseWhy::HubStop => State::Closed {
+                why: ClosedWhy::HubStop,
+            },
+        },
+        same => same,
+    }
+}
+
+/// S with the holders that F keeps.
+fn keep(mut s: State, f: impl FnMut(&Holder) -> bool) -> State {
+    match &mut s {
+        State::Opening { holders, .. }
+        | State::Open { holders, .. }
+        | State::Closing { holders, .. } => holders.retain(f),
+        State::Closed { .. } => {}
+    }
+    s
 }
 
 #[cfg(test)]

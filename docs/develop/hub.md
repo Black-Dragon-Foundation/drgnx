@@ -68,7 +68,27 @@ connection too, but not a `Host`: the rule does not check it.
 | `hlid` | the hub's model gateway: the provider table, the keys in memory, the registrations, the listeners and the spend. It is above `stjorn` and `muninn` and names no crate above itself; it asks the hub through `host::Host` (its gate, whether a session is live, a session's `gateway.sock`, a clear of its tool results, its input count), which the front implements in `front/hosts.rs`. The front serves the `gateway/*` methods and `ratatoskr` re-exports it as `gateway` | `annall`, `bifrost`, `draugr`, `eykt`, `hattr`, `hulda`, `muninn`, `norn`, `runstav`, `saman`, `spegill`, `stjorn`, `stofn`, `urdr`, `verk`, `villa`, `vitni` |
 | `laekr` | the hub's edit history: the streams service, the undo of agents' work and the git actions. It is above `einherjar` (an undo stops, prompts and rewinds sessions); no crate below names it. Its code takes a `host::Host` (einherjar's, plus `ref_watches`, `disks` and `index_project`) | `einherjar`, `hattr`, `muninn`, `runstav`, `stjorn`, `straumr`, `urdr` |
 | `kvedja` | the command-line client of the hub (Task 6 of the CLI registry plan moves it in steps): the one hub per data dir (`lock`), the blocking client (`client`), the control socket's client and the bridge's two local tools (`control::{client, mcp}`), `ensure` and `stop` (`supervise`), the file the idle watch looks at (`idle`), the MCP search tools and their `Backend` trait (`mcp`; the hub's `HubBackend` stays in `ratatoskr::search_mcp`), the numbers `version` prints (`version`; the build id is `ratatoskr`'s, passed in), `update`, and the command files (`agents_cli`, `agents_kit`, `agents_run`, `door_cli`, `embed_serve::run`, `graph_cli`, `job_cli`, `jobs_log`, `machines_cli`, `outside_cli`, `packs_cli`, `plugins_cli`, `recording_cli`, `runner_cli`, `search_cli`, `settings_cli`, `setups_cli`, `stacks_cli`, `jobs_cli`, `store_cli`), the token benchmark (`eval`, `ratatoskr eval tokens`), `bridge` (`mcp-bridge`) and the command line (`cli`, with `run`: `kvedja::run_client` runs every command it owns and gives the hub-side ones back to the binary: `serve`, `status`, `doctor`, `restart`, the sandbox helpers, Hrafn's workers and the test-hooks mocks); `ratatoskr` re-exports each under its old path | `annall`, `draugr`, `eitri`, `eykt`, `hattr`, `hlaup`, `kanna`, `leidangr`, `mimir`, `muninn`, `norn`, `runstav`, `skald`, `sleipnir`, `spurn`, `stig`, `stjorn`, `stofn`, `stund`, `urdr`, `verk`, `villa`, `vitni` |
-| `holl` | the hub itself (server, front, connections, sessions): above every hub crate and below the binary `ratatoskr`. It holds no code yet; the next step of the split moves it in from `ratatoskr`, which depends on it already | none |
+| `holl` | the hub itself (server, front, connections, sessions): above every hub crate and below the binary `ratatoskr`. It holds only the state type of the [open projects](#open-projects); the next step of the split moves the rest in from `ratatoskr`, which depends on it already | none |
+
+## Open projects
+
+`holl::projects::OpenProjects` is the state type of the projects that the hub has open: one entry for each project id,
+and one writer, `transition`. Nothing in the hub calls it yet; the search and the followers of a project come next.
+
+| State | Carries | Leaves by |
+|---|---|---|
+| `Opening` | why (asked for, or again and for what), the epoch, whether the index process was told, the holders | open, failed, a reason to open again, a delete, a stop |
+| `Open` | the epoch, the holders | a reason to open again, a delete, a stop, the end of the index process |
+| `Closing` | why (deleted, the hub stops, or again), the epoch that ends, the holders | the end of the close |
+| `Closed` | why (deleted, the hub stopped, the open failed and how, the index process is down) | somebody asks for it |
+
+- **An epoch** is the number of one opening. A report names its epoch, so a late one is refused and changes nothing.
+- **A holder** is an agent's session or an editor, with the checkout it needs. A checkout is followed while it has a
+  holder. The last release does not close the project.
+- **A project that ends the index process.** An opening that was sent when the process ended is a suspect, and is sent
+  again alone. A second end closes only that project, until the user asks for its index. When the process is given up
+  (`IndexDown`), the projects closed that way since the last one that opened are no longer blamed.
+- **A restart.** The hub starts with an empty list. An end of the index process opens again what was open.
 
 ## Processes
 

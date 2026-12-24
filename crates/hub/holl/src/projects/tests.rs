@@ -388,7 +388,15 @@ fn random(rng: &mut Rng, p: &OpenProjects) -> Event {
         Again::EngineInstalled,
         Again::BaseMoved,
     ][rng.below(3) as usize];
-    match rng.below(49) {
+    // nothing opens after a stop or a `Down`, so both are rare
+    if rng.below(100) == 0 {
+        return if rng.below(2) == 0 {
+            Event::IndexDown
+        } else {
+            Event::Stop
+        };
+    }
+    match rng.below(47) {
         0..=5 => asked(&id),
         6 => asked_by(&id, Asker::User),
         7..=14 => sent(&id, epoch),
@@ -404,9 +412,7 @@ fn random(rng: &mut Rng, p: &OpenProjects) -> Event {
         35..=39 => Event::Hold { id, holder },
         40..=41 => Event::Release { id, holder },
         42..=43 => Event::ConnGone { conn },
-        44..=46 => Event::IndexEnded,
-        47 => Event::IndexDown,
-        _ => Event::Stop,
+        _ => Event::IndexEnded,
     }
 }
 
@@ -424,7 +430,7 @@ fn the_list_over_random_events() {
         let mut model: BTreeMap<String, BTreeSet<Holder>> = BTreeMap::new();
         let mut epochs: BTreeSet<u64> = BTreeSet::new();
         let mut stopped = false;
-        for _ in 0..60 {
+        for _ in 0..120 {
             let ev = random(&mut rng, &p);
             let before: BTreeMap<String, Project> =
                 p.iter().map(|(id, e)| (id.to_owned(), e.clone())).collect();
