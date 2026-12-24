@@ -108,3 +108,35 @@ fn a_move_that_would_lose_sight_of_a_private_name_is_refused() {
     .to_string();
     assert!(why.contains("`low`, which is private"), "{why}");
 }
+
+#[test]
+fn a_use_in_another_crate_stops_a_move() {
+    let why = run(
+        &[
+            ("a/Cargo.toml", "[package]\nname = \"one\"\n"),
+            ("a/src/a.rs", "pub fn helper() {}\n"),
+            ("a/src/b.rs", ""),
+            (
+                "b/Cargo.toml",
+                "[package]\nname = \"two\"\n[dependencies]\none = { path = \"../a\" }\n",
+            ),
+            ("b/src/lib.rs", "fn go() {\n    one::a::helper();\n}\n"),
+        ],
+        json!({"def": "a/src/a.rs:1", "to": "a/src/b.rs"}),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(why.contains("b/src/lib.rs is of another crate"), "{why}");
+}
+
+#[test]
+fn an_item_with_a_super_path_stays_where_it_is() {
+    let a = "pub fn helper() {\n    super::other();\n}\n";
+    let why = run(
+        &[("src/a.rs", a), ("src/b.rs", "")],
+        json!({"def": "src/a.rs:1", "to": "src/b.rs"}),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(why.contains("`self::` or `super::` path"), "{why}");
+}
