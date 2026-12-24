@@ -13,8 +13,8 @@
 //! `summary.json` (what it read of the log: the summary and the rows).  A folder without `summary.json` has no recorded
 //! end; the hub's monitor (or, after a restart, the re-attached one) writes it once.
 //!
-//! The `exec/*` method handlers, `check` (`jobs check`) and `hostgrants` (a session's host-port cards) stay in
-//! `ratatoskr`'s `exec`; they reach this module through its re-export.
+//! The `exec/*` method handlers, `check` (`jobs check`) and the hub's half of [`hostgrants`] (`hostcards`) stay in
+//! `holl`'s `exec`; they reach this module through its re-export.
 
 pub mod ask;
 pub mod check;
@@ -24,6 +24,7 @@ pub mod ends;
 pub mod feed;
 mod finish;
 mod freeze;
+pub mod hostgrants;
 pub mod keys;
 pub mod kind;
 pub mod logbytes;
@@ -331,7 +332,7 @@ pub struct Hooks {
     /// The hub's host addresses and never-set (the browser's watches), which a networked job's proxy judges
     /// `host.drgnx.internal` by; none: fresh empty sets (tests).
     pub nevers: Option<crate::browser::nevers::Nevers>,
-    /// What a session's networked job asks the user through (a host port on a card, `ratatoskr::exec::hostgrants`);
+    /// What a session's networked job asks the user through (a host port on a card, [`hostgrants`]);
     /// none: its proxy's refusals ask nothing.
     pub cards: Option<Cards>,
     /// The job keys the hub holds and their audit: the hub's one, with its event and audit sinks set. The queue reads
@@ -416,19 +417,8 @@ pub type ScopeOf = Arc<dyn Fn(&str) -> Option<(i32, u64)> + Send + Sync>;
 #[cfg(any(test, feature = "test-support"))]
 pub type Freezer = Arc<dyn Fn(&Path) -> villa::Result<sync::Frozen> + Send + Sync>;
 
-/// [`Hooks::cards`]: for job JOB of session SID, the loop that turns its proxy's EVENTS into cards, the session's
-/// grants set on WEB first; answers the loop's task (abort it when the job ends).
-pub type Cards = Arc<
-    dyn Fn(
-            String,
-            String,
-            Arc<gleipnir::net::proxy::WebState>,
-            tokio::sync::mpsc::Receiver<gleipnir::net::proxy::ProxyEvent>,
-        )
-            -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::clock::Spawned<()>> + Send>>
-        + Send
-        + Sync,
->;
+/// [`Hooks::cards`]: the hub's half of the host-port cards ([`hostgrants`]).
+pub type Cards = Arc<dyn hostgrants::CardHub>;
 
 /// [`Hooks::history`]: the projects' edit histories, where a runner's applied changes are one version.
 pub trait ReturnedHistory: Send + Sync {

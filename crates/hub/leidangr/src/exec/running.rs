@@ -186,7 +186,10 @@ impl Inner {
             if let (Some(_), Starter::Session(sid), Some(cards), Some(events)) =
                 (n, &spec.starter, &self.hooks.cards, jn.take_events())
             {
-                let task = cards(id.to_string(), sid.clone(), jn.web().clone(), events).await;
+                let web = jn.web().clone();
+                let task = super::hostgrants::start(cards.as_ref(), id, sid, web, events)
+                    .await
+                    .0;
                 jn.set_asker(task);
             }
             relay = Some(jn);

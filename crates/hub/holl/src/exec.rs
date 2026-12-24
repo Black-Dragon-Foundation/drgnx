@@ -1,11 +1,11 @@
 //! Jobs: the execution layer lives in `leidangr` (`leidangr::exec`); this module re-exports it, so every
 //! `crate::exec::…` path still holds.  What stays in the hub: the `exec/*` method handlers below (they read the front:
-//! its settings, its sessions' worktrees, the matrix), [`check`] (`jobs check`) and [`hostgrants`] (a session's
-//! networked job's host-port cards).
+//! its settings, its sessions' worktrees, the matrix), [`check`] (`jobs check`) and [`hostcards`] (the hub's half of
+//! a session's networked job's host-port cards; the loop is `leidangr::exec::hostgrants`).
 
 pub use leidangr::exec::*;
 
-pub(crate) mod hostgrants;
+pub(crate) mod hostcards;
 pub(crate) mod log_watch;
 
 use crate::front::Front;
@@ -102,17 +102,6 @@ impl ReturnedHistory for Histories {
     }
 }
 
-/// [`Hooks::cards`]' loop for job JOB of session SID (an `async fn`: the task it answers is itself awaitable).
-async fn cards_loop(
-    cards: hostgrants::Hub,
-    job: String,
-    sid: String,
-    web: Arc<gleipnir::net::proxy::WebState>,
-    events: tokio::sync::mpsc::Receiver<gleipnir::net::proxy::ProxyEvent>,
-) -> crate::clock::Spawned<()> {
-    hostgrants::start(cards, &job, &sid, web, events).await.0
-}
-
 /// Opens the runner from the front's folders, store and subscribers ([`ensure_open`]); an open runner is kept.
 fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a Runner, Error> {
     let r = &f.core.exec;
@@ -122,7 +111,7 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a
             .get()
             .ok_or_else(|| error(ErrorCode::Internal, "exec: the store is not open yet"))?;
         let settings = f.settings.clone();
-        let cards = hostgrants::Hub {
+        let cards = hostcards::Hub {
             settings: f.settings.clone(),
             writer: f.writer.clone(),
             gate: f.core.matrix.clone(),
@@ -145,10 +134,7 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a
             editors: Some(f.editors.clone()),
             shell_env: f.shell_env.clone(),
             nevers: Some(f.browser_nevers.clone()),
-            cards: Some(Arc::new(move |job: String, sid: String, web, events| {
-                let cards = cards.clone();
-                Box::pin(cards_loop(cards, job, sid, web, events))
-            })),
+            cards: Some(Arc::new(cards)),
             // read at each start, so a provider added since is left out too (as `Front::provider_key_envs`)
             key_envs: Arc::new(move || {
                 crate::settings::providers::effective(
