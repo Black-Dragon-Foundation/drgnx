@@ -5,10 +5,12 @@
 use glugg::proto::{Out, PROTO};
 use glugg::registry::Record;
 use std::io;
+use std::process::ExitStatus;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::sync::oneshot;
 
 /// What a worker said when connected.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,17 +60,48 @@ pub async fn connect(
     socket: &std::path::Path,
     within: Duration,
 ) -> io::Result<(BufReader<OwnedReadHalf>, OwnedWriteHalf, Hello)> {
-    hello(UnixStream::connect(socket).await?, within).await
+    let s = UnixStream::connect(socket).await?;
+    crate::clock::timeout(within, hello(s))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no hello from the worker"))?
 }
 
-/// A connection to the worker just started on SOCKET: tried when its folder says a file of that name came (the OS's
-/// word, opened before the first try so a bind in between is never missed), for at most BIND_WITHIN of real time, and its
-/// hello (read within WITHIN).  The worker is a process outside the hub, and `term/open` waits for it inside its serving
-/// step, under which the test clock stands still: the one bound cannot wait on the hub's clock.
+/// Why the start of a worker gave no connection.
+#[derive(Debug)]
+pub enum Failed {
+    /// The worker's process ended first, with this status (none: it could not be read).
+    Ended(Option<ExitStatus>),
+    /// The wait ran out: the worker neither said its hello nor ended, and what it does is not known.
+    TooLong(crate::clock::Elapsed),
+    Io(io::Error),
+}
+
+/// A connection to the worker just started on SOCKET, and its hello; or the end of its process, which ENDED tells; or
+/// WITHIN of real time.  The worker is a process outside the hub, and `term/open` waits for it inside its serving step,
+/// under which the test clock stands still: the one bound cannot wait on the hub's clock.
 pub async fn connect_started(
     socket: &std::path::Path,
-    bind_within: Duration,
+    ended: oneshot::Receiver<Option<ExitStatus>>,
     within: Duration,
+) -> Result<(BufReader<OwnedReadHalf>, OwnedWriteHalf, Hello), Failed> {
+    let first = async {
+        tokio::select! {
+            biased;
+            c = connected(socket) => c.map_err(Failed::Io),
+            status = ended => Err(Failed::Ended(status.unwrap_or(None))),
+        }
+    };
+    // timer: deadline — a worker that hangs sends no event; its hello or its end comes sooner
+    crate::clock::real_timeout(within, first)
+        .await
+        .map_err(Failed::TooLong)?
+}
+
+/// A connection to the worker that will serve on SOCKET: tried when its folder says a file of that name came or
+/// changed (the OS's word, opened before the first try so a bind in between is never missed).  It waits for as long as
+/// the worker takes: [`connect_started`] has the bound.
+async fn connected(
+    socket: &std::path::Path,
 ) -> io::Result<(BufReader<OwnedReadHalf>, OwnedWriteHalf, Hello)> {
     let (Some(dir), Some(name)) = (socket.parent(), socket.file_name().map(|n| n.to_owned()))
     else {
@@ -80,7 +113,6 @@ pub async fn connect_started(
     let mut watch =
         crate::dirwatch::DirWatch::of(&[dir.to_path_buf()], move |n| n == name.as_os_str())
             .map_err(|e| io::Error::other(e.to_string()))?;
-    let begun = crate::clock::real_now();
     let s = loop {
         let path = socket.to_owned();
         let tried = crate::clock::blocking(move |b| eitri::socket::connect_unix(b, &path))
@@ -88,31 +120,46 @@ pub async fn connect_started(
             .map_err(io::Error::other)?;
         match tried {
             Ok(s) => break s,
-            Err(e) => {
-                let left = bind_within.saturating_sub(begun.elapsed());
-                // timer: deadline — the one real bound on the worker's bind; the folder's word ends the wait sooner
-                let word = crate::clock::real_timeout(left, watch.changed()).await;
-                if !matches!(word, Ok(true)) {
-                    return Err(e);
+            // no socket yet, or one that is bound and does not listen yet
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                if !watch.changed().await {
+                    return Err(io::Error::other("the watch on the terminals' folder ended"));
                 }
             }
+            Err(e) => return Err(e),
         }
     };
     s.set_nonblocking(true)?;
-    hello(UnixStream::from_std(s)?, within).await
+    match hello(UnixStream::from_std(s)?).await {
+        // a worker that dies here closes the connection with no hello: the end of its process says why
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+            ) =>
+        {
+            std::future::pending().await
+        }
+        said => said,
+    }
 }
 
-/// The hello the worker on S says first, read within WITHIN.
-async fn hello(
-    s: UnixStream,
-    within: Duration,
-) -> io::Result<(BufReader<OwnedReadHalf>, OwnedWriteHalf, Hello)> {
+/// The hello the worker on S says first.
+async fn hello(s: UnixStream) -> io::Result<(BufReader<OwnedReadHalf>, OwnedWriteHalf, Hello)> {
     let (r, w) = s.into_split();
     let mut r = BufReader::new(r);
     let mut line = String::new();
-    crate::clock::timeout(within, r.read_line(&mut line))
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no hello from the worker"))??;
+    if r.read_line(&mut line).await? == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "the worker closed the connection before its hello",
+        ));
+    }
     match serde_json::from_str::<Out>(&line) {
         Ok(Out::Hello {
             proto,
