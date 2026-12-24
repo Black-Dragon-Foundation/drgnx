@@ -50,6 +50,19 @@ fn the_peaks_of_an_admitted_job_stay_until_it_ends() {
     .unwrap();
 }
 
+/// [D] The kill's writes are the ones that the rows on a real cgroup prove (`tests/linux/runner_host.rs`, `KILL`; that
+/// program is built without `serve`, so it cannot read this constant).
+#[test]
+fn the_kill_writes_what_its_real_rows_prove() {
+    assert_eq!(
+        super::super::pool::KILL,
+        crate::linux::resize::KillWrites {
+            free: ("memory.high", "max"),
+            end: "cgroup.kill",
+        }
+    );
+}
+
 /// [D] (L3 of the 2026-12-21 utilization audit; the allocator design 5.4: no `memory.low`) the runner's two slices get
 /// `MemoryLow` 0 with their first write, so a drop-in that set `MemoryLow=infinity` protects nothing.
 #[test]
@@ -59,33 +72,7 @@ fn the_runner_slices_get_no_memory_low() {
         Order::WorkMax { mib: 1000 },
         Order::RunnerWeights { cpu: 100, io: 100 },
     ] {
-        let (_, props) = o
-            .order()
-            .expect("an order of the runner's slices is always written");
+        let (_, props) = o.order();
         assert!(props.contains(&("MemoryLow", "0".to_string())), "{props:?}");
     }
-}
-
-/// [D] (desktop serve log, 2026-12-21: 102 refused writes of `MemoryHigh=0M`) a slow at 0 MiB is refused before any
-/// write, with a typed reason (`invalid`): it frees nothing, and systemd refuses it out of range. A slow at a use above 0
-/// is written.
-#[test]
-fn a_slow_at_zero_mib_is_refused_with_a_typed_reason() {
-    use super::super::pool::Order;
-    let zero = Order::JobSlow {
-        slice: "j.slice".into(),
-        mib: Some(0),
-    }
-    .order();
-    assert_eq!(zero.map_err(|e| e.kind()).err(), Some(villa::Kind::Invalid));
-    let (_, props) = Order::JobSlow {
-        slice: "j.slice".into(),
-        mib: Some(4000),
-    }
-    .order()
-    .expect("a slow above 0 is written");
-    assert!(
-        props.contains(&("MemoryHigh", "4000M".to_string())),
-        "{props:?}"
-    );
 }

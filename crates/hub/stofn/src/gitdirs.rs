@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 /// P with its `.` and `..` components taken away by name (no link is read): a linked worktree's `commondir` (`../..`)
 /// names its project's common folder as the main worktree's `.git` is named, so both share one history.
-fn tidy(p: &Path) -> PathBuf {
+pub fn tidy(p: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
     for c in p.components() {

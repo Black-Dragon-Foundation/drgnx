@@ -50,6 +50,7 @@ use sleipnir::linux::podman::{
     self, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
 };
 use sleipnir::linux::probe::Probe;
+use sleipnir::linux::resize::{self, KillWrites};
 use sleipnir::linux::{slices, unit};
 
 /// The fake runner's base image, preloaded in its store.
@@ -609,6 +610,149 @@ fn a_job_runs_in_its_own_slice_with_its_containers() {
         );
         assert!(r.wall_s > 0.0 && r.machine == "runner");
         skuld::wait_until("the container gone", 120, || gone(b, "sltest-run-j1"));
+    })
+    .unwrap();
+}
+
+/// The writes of the product's kill (`serve::pool::KILL`; a unit test there holds the two equal).
+const KILL: KillWrites = KillWrites {
+    free: ("memory.high", "max"),
+    end: "cgroup.kill",
+};
+
+/// The job of a kill row. When the row ends, also by a panic, nothing of the job stays: its limit goes, its slice stops
+/// and its container is removed. A panic says first what the slice holds.
+struct KillRow<'a> {
+    b: &'a saman::Blocking,
+    id: &'static str,
+}
+
+impl KillRow<'_> {
+    fn slice(&self) -> String {
+        slices::job_slice(ROOT, self.id).unwrap()
+    }
+
+    fn container(&self) -> String {
+        format!("{PREFIX}-{}", self.id)
+    }
+
+    /// The slice's limit, use and events, and each of its processes with where the kernel holds it.
+    fn state(&self, dir: &Path) -> String {
+        let read = |p: &Path| eitri::read_string(self.b, p, eitri::SMALL_FILE).unwrap_or_default();
+        let mut out = String::new();
+        for f in ["memory.high", "memory.current", "memory.events"] {
+            out += &format!("{f}: {}\n", read(&dir.join(f)).trim().replace('\n', ", "));
+        }
+        let children = eitri::fs::read_dir(self.b, dir);
+        for e in children.into_iter().flatten().flatten() {
+            for pid in read(&e.path().join("cgroup.procs")).lines() {
+                let proc = Path::new("/proc").join(pid);
+                out += &format!(
+                    "{}: {pid} {} in {}\n",
+                    e.file_name().to_string_lossy(),
+                    read(&proc.join("comm")).trim(),
+                    read(&proc.join("wchan"))
+                );
+            }
+        }
+        out
+    }
+}
+
+impl Drop for KillRow<'_> {
+    fn drop(&mut self) {
+        let (slice, dir) = (self.slice(), probe(self.b).slice_dir(&self.slice()));
+        if std::thread::panicking() {
+            annall::eline!("{}: at the panic:\n{}", self.id, self.state(&dir));
+        }
+        // each of these fails when the job has ended as it must, and then there is nothing to do
+        drop(resize::free_slice(self.b, &dir, &KILL));
+        drop(slices::stop(self.b, &slice));
+        drop(podman(self.b, &["rm", "-f", "-t", "0", &self.container()]));
+        drop(slices::revert(self.b, &slice));
+    }
+}
+
+/// Starts the job of ROW in J's folder and waits until it holds its memory: 64 MiB that it reads again and again.
+fn start_holder(row: &KillRow<'_>, j: &JobDir) -> u32 {
+    let (b, id) = (row.b, row.id);
+    slices::ensure_tree(b, ROOT).unwrap();
+    let script = "dd if=/dev/zero of=/tmp/held bs=1M count=64 2>/dev/null; echo holds; \
+                  while :; do cat /tmp/held > /dev/null; done";
+    let argv = podman_run(b, id, &j.source, &j.target, "256M", &["sh", "-c", script]);
+    let s = spec(id, j, argv);
+    start_job(b, &format!("sltest-{id}-1"), &s, j);
+    let pid = running_pid(b, &row.container());
+    skuld::wait_until("the job holds its memory", 60, || {
+        eitri::read_string(b, &s.log, eitri::SMALL_FILE)
+            .ok()?
+            .contains("holds")
+            .then_some(())
+    });
+    pid
+}
+
+/// The shed of ROW's job as `serve` does it: the reason, then the kill.
+fn shed(row: &KillRow<'_>, j: &JobDir) {
+    sleipnir::linux::jobexec::kill_reason(row.b, &j.dir, sleipnir::linux::jobexec::EVICTED)
+        .unwrap();
+    let dir = probe(row.b).slice_dir(&row.slice());
+    let found = resize::kill_job(row.b, &dir, &KILL).unwrap();
+    assert!(found, "the container's cgroup is in the job's slice");
+}
+
+/// The verdict of ROW's job is `shed`, and its container ended. job-exec stops the slice of a shed job, so podman's monitor
+/// can go before it removes the container: that is the runner's cleanup then.
+fn ended_shed(row: &KillRow<'_>, j: &JobDir) {
+    let lap = stund::Lap::start();
+    let r = skuld::wait_until("result.json (shed)", 60, || {
+        ResultJson::read(row.b, &j.dir).ok()
+    });
+    annall::eline!("{}: the verdict after {:.2} s", row.id, lap.secs());
+    assert_eq!(r.verdict, forseti::Verdict::Shed, "{r:?}");
+    stopped_with_its_slice(row.b, &row.container());
+}
+
+/// [C] The kill of a job with no memory limit. job-exec stands still while the kill is written, so only the kernel's kill
+/// of the container's cgroup can end the container; then job-exec goes on and writes the verdict `shed`.
+#[test]
+#[ignore = "runner-host"]
+fn fleet_a_killed_job_ends_through_its_cgroup_and_is_shed() {
+    saman::entry(|b| {
+        let j = job_dir(b);
+        let row = KillRow { b, id: "k1" };
+        let inside = start_holder(&row, &j);
+        let job_exec = main_pid(b, "sltest-k1-1.service").to_string();
+        run(b, "kill", &["-STOP", &job_exec]);
+        shed(&row, &j);
+        skuld::wait_until("the container's process ended", 60, || {
+            let state = status_field(b, inside, "State");
+            (state.is_empty() || state.starts_with('Z')).then_some(())
+        });
+        assert!(
+            ResultJson::read(b, &j.dir).is_err(),
+            "job-exec wrote its verdict while it was stopped"
+        );
+        run(b, "kill", &["-CONT", &job_exec]);
+        ended_shed(&row, &j);
+    })
+    .unwrap();
+}
+
+/// [C] (the desktop, 2026-12-24: jobs that a slow held at their use of 2 MiB did not end for minutes after their kill) A
+/// job with a memory limit far under what it uses, as an older `serve` left it, spends its time in the kernel's reclaim,
+/// and so does job-exec, which is in the same slice. The kill takes the limit off first, so the verdict `shed` comes at
+/// once.
+#[test]
+#[ignore = "runner-host"]
+fn fleet_a_job_held_at_a_small_memory_limit_ends_at_once_when_it_is_shed() {
+    saman::entry(|b| {
+        let j = job_dir(b);
+        let row = KillRow { b, id: "h1" };
+        start_holder(&row, &j);
+        slices::set(b, &row.slice(), &[("MemoryHigh", "2M".to_string())]).unwrap();
+        shed(&row, &j);
+        ended_shed(&row, &j);
     })
     .unwrap();
 }
