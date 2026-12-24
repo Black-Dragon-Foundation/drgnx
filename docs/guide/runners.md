@@ -378,6 +378,14 @@ Feature opt-ins (`sandbox`, `udmabuf`, `render`, `kvm`, `build-net`, `ptrace`, `
 or run; an image digest not on the list makes its job wait and say the command that allows it) name a project by its
 id. Budgets, caches and fairness do too. This machine is the runner `local`, a program of its own (`sleipnir serve`) that the hub keeps: if it stops, the hub starts it again, and after 4 stops inside 60 seconds it stays down until the hub restarts, with a notice (see [When the hub stops answering](hub-stops-answering.md)). 
 
+**A job on this machine when the hub stops.** A job that the hub itself started here goes on, and the next hub start
+takes it over with its time box and its stall limit. If the job ended before that, it keeps its own result; only a job
+that left no whole result, or one from before a restart of the machine, ends as `infra`. (A power cut can lose files
+that the job wrote, so a result from before it is not safe to keep.) If the time box ends while no
+hub runs, systemd ends the job (and podman its container) one minute later, and `ratatoskr jobs why J` says that the time box ended while the hub was down.
+A Mac has no systemd: there the job goes on until the hub starts again, and is then ended at once. A job that was only
+about to start when the hub stopped has not run any of its command, and starts again from the queue.
+
 **Building images with the network: one consent per project.** An image built from the tree (a stage's toolchain
 image) reaches the network while it builds. `ratatoskr jobs allow P build-net mine` lets every `mine` machine (this one
 and your own runners) build P's images so; `mine` is the class's one value. A `my-cloud` or `shared` runner needs its

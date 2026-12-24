@@ -974,9 +974,10 @@ proptest! {
                 };
             }
             let found = |j: &Job| {
-                super::adopt::of_job(j, &|p| {
+                let kernel = |p: &super::phase::Proc| {
                     super::adopt::found(p, Some(boot), &|pid| live.get(&pid).copied())
-                })
+                };
+                super::adopt::of_job(j, &kernel, &|_| false)
             };
             drop(store);
             let mut back = reload(b, t.path());

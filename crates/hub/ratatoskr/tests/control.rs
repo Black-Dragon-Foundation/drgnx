@@ -246,6 +246,27 @@ impl Bridge {
         }
     }
 
+    /// [`Bridge::answer`] that must come within WITHIN from HUB, of ROOT. A late one fails the test with what names the
+    /// cause: the hub's evidence as it was at the bound, and how long the answer then took.
+    pub(crate) fn answer_in_time(
+        &mut self,
+        b: &saman::Blocking,
+        (hub, root): (&Hub, &Root),
+        id: u64,
+        within: Duration,
+    ) -> Value {
+        let asked = stund::real::instant();
+        if let Ok(answer) = self.answer(b, id, within) {
+            return answer;
+        }
+        hub.say_evidence(b, root);
+        let late = self.answer(b, id, FAILED_AFTER);
+        panic!(
+            "no answer {id} within {within:?}; after {:?}: {late:?}",
+            asked.elapsed()
+        );
+    }
+
     pub(crate) fn handshake(&mut self, b: &saman::Blocking) -> Vec<String> {
         self.send(
             json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
@@ -294,9 +315,8 @@ fn hub_status_answers_while_every_worker_is_blocked() {
         stale_status(b, &ctl);
         bridge.send(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
         "params": {"name": "hub", "arguments": {"op": "status"}}}));
-        let answer = bridge
-            .answer(b, 3, Duration::from_secs(1))
-            .expect("hub op=status answers within a second of real time");
+        // within a second of real time
+        let answer = bridge.answer_in_time(b, (&hub, &root), 3, Duration::from_secs(1));
         let text = tool_text(&answer);
         let status: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
         assert_eq!(status["stalled"], json!(true), "{text}");
@@ -317,9 +337,7 @@ fn hub_stacks_returns_a_dump_path_during_a_stall() {
         stale_status(b, &ctl);
         bridge.send(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
         "params": {"name": "hub", "arguments": {"op": "stacks"}}}));
-        let answer = bridge
-            .answer(b, 4, Duration::from_secs(15))
-            .expect("hub op=stacks answers");
+        let answer = bridge.answer_in_time(b, (&hub, &root), 4, Duration::from_secs(15));
         let text = tool_text(&answer);
         let path = text.lines().next().unwrap_or_default();
         assert!(

@@ -10,6 +10,7 @@
 use draugr::Spec;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// What a job is, as the job store says (its `pending`, its process): built at each read ([`super::Inner::meta`]), kept
 /// nowhere. Where it is, its priority and whether it waits are the store's too (`runners::job`).
@@ -42,12 +43,13 @@ pub struct Meta {
     pub keyed: bool,
 }
 
-/// The shell that wraps the command: `sh -c SCRIPT sh DIR PROGRAM ARGS…`.
-const SCRIPT: &str = r#"d=$1; shift; exec >"$d/log" 2>&1; "$@"; c=$?; echo "$c" > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"; exit "$c""#;
+/// The shell that wraps the command: `sh -c SCRIPT sh DIR PROGRAM ARGS…`.  It waits for the hub's line first ([`go`]);
+/// the end of its input means that the hub is gone or gave the start up: it exits, and nothing of the job has run.
+const SCRIPT: &str = r#"read -r p || exit 125; exec </dev/null; d=$1; shift; exec >"$d/log" 2>&1; "$@"; c=$?; echo "$c $p" > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"; exit "$c""#;
 
 /// [`SCRIPT`] for a keyed job: its output stays on the stdout pipe the hub reads, redacted into the log by the hub
 /// (`exec::keys`), never written by the shell.
-const SCRIPT_TO_HUB: &str = r#"d=$1; shift; exec 2>&1; "$@"; c=$?; echo "$c" > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"; exit "$c""#;
+const SCRIPT_TO_HUB: &str = r#"read -r p || exit 125; exec </dev/null; d=$1; shift; exec 2>&1; "$@"; c=$?; echo "$c $p" > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"; exit "$c""#;
 
 /// Whether a user systemd answers here: its runtime dir exists and `systemd-run` is on the PATH.
 pub fn systemd_user(b: &saman::Blocking) -> bool {
@@ -76,13 +78,51 @@ pub fn job_slice_name(id: &str) -> String {
     format!("drgnx-job-{plain}.slice")
 }
 
-/// Wrap INNER (the starter's launch, or the bare command) in the logging shell and, with `unit` (name, memory,
-/// slice), in a transient scope with `MemoryMax=MEMORY` inside SLICE.  The child leads a session of its own either way.
+/// The transient scope a job runs in.
+#[derive(Clone, Copy, Debug)]
+pub struct Scope<'a> {
+    /// [`unit_name`].
+    pub name: &'a str,
+    /// Its `MemoryMax`.
+    pub memory: &'a str,
+    /// [`job_slice_name`].
+    pub slice: &'a str,
+    /// The job's time box; none: it has none.
+    pub time_box: Option<Duration>,
+}
+
+/// How long after a job's time box what outlives the hub ends the job (its scope, its container): the hub's own timer
+/// ends it first and writes the verdict.
+pub const BOX_SLACK_S: u64 = jord::linux::unit::UNIT_SLACK_S;
+
+/// The seconds after its start at which what outlives the hub ends a job with TIME_BOX ([`BOX_SLACK_S`]).
+pub fn box_limit_s(time_box: Duration) -> u64 {
+    time_box.as_secs_f64().ceil() as u64 + BOX_SLACK_S
+}
+
+/// Tells the wrapper of CHILD, which [`wrap`] made, to start its command. The hub does it when the job store holds the
+/// process, so a job whose process no store holds has never run, on every system. The line is TOKEN ([`token`]), which
+/// the wrapper writes beside the exit code: the exit file says whose it is ([`left_exit`]).
+pub async fn go(child: &mut draugr::Child, token: &str) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut line = child
+        .take_stdin()
+        .ok_or_else(|| std::io::Error::other("the job's wrapper has no input"))?;
+    line.write_all(format!("{token}\n").as_bytes()).await
+}
+
+/// The process PID that started at START_TIME, as its exit file names it.
+pub fn token(pid: i32, start_time: u64) -> String {
+    format!("{pid}.{start_time}")
+}
+
+/// Wrap INNER (the starter's launch, or the bare command) in the logging shell and, with `unit`, in that transient
+/// scope.  The child leads a session of its own either way, and starts the command when it is told to ([`go`]).
 /// NICE runs the command under `nice -n` (a scope takes no `Nice=`; the same line works with and without a unit).
 pub fn wrap(
     inner: Spec,
     dir: &Path,
-    unit: Option<(&str, &str, &str)>,
+    unit: Option<Scope<'_>>,
     nice: Option<i8>,
     shell: &crate::shell_env::ShellEnv,
 ) -> Spec {
@@ -94,7 +134,7 @@ pub fn wrap(
 pub fn wrap_to_hub(
     inner: Spec,
     dir: &Path,
-    unit: Option<(&str, &str, &str)>,
+    unit: Option<Scope<'_>>,
     nice: Option<i8>,
     shell: &crate::shell_env::ShellEnv,
 ) -> Spec {
@@ -105,28 +145,31 @@ fn wrap_with(
     script: &str,
     inner: Spec,
     dir: &Path,
-    unit: Option<(&str, &str, &str)>,
+    unit: Option<Scope<'_>>,
     nice: Option<i8>,
     shell: &crate::shell_env::ShellEnv,
 ) -> Spec {
     let mut args: Vec<OsString> = Vec::new();
     let program = match unit {
-        Some((name, memory, slice)) => {
+        Some(s) => {
             for a in [
                 "--user",
                 "--scope",
                 "--quiet",
                 "--collect",
                 "--unit",
-                name,
-                &format!("--slice={slice}"),
+                s.name,
+                &format!("--slice={}", s.slice),
                 "-p",
-                &format!("MemoryMax={memory}"),
-                "--",
-                "sh",
+                &format!("MemoryMax={}", s.memory),
             ] {
                 args.push(a.into());
             }
+            if let Some(t) = s.time_box {
+                args.push("-p".into());
+                args.push(format!("RuntimeMaxSec={}", box_limit_s(t)).into());
+            }
+            args.extend(["--", "sh"].map(OsString::from));
             PathBuf::from("systemd-run")
         }
         None => PathBuf::from("sh"),
@@ -162,7 +205,8 @@ fn wrap_with(
         args,
         env,
         cwd: inner.cwd,
-        stdin_null: true,
+        // the pipe that the wrapper waits on ([`go`]); the command itself reads `/dev/null`
+        stdin_null: false,
         pass_fds: inner.pass_fds,
         new_session: true,
     }
@@ -265,13 +309,35 @@ pub async fn same_process_async(pid: i32, start_time: u64) -> bool {
         .unwrap_or(false)
 }
 
-/// The exit code the wrapper wrote, if it got that far.
+/// Whether PID still runs as the process that started at START_TIME. A zombie does not run; [`same_process`] counts it,
+/// for its group is still its own. A failed hand-off is "runs": nothing is taken as ended that may not be.
+pub async fn runs_async(pid: i32, start_time: u64) -> bool {
+    saman::blocking::FS
+        .run("leidangr-runs", move |b| {
+            draugr::running_start_time(b, pid) == Some(start_time)
+        })
+        .await
+        .unwrap_or(true)
+}
+
+/// The exit code the wrapper wrote, if it got that far (`CODE TOKEN`; an older hub's wrapper wrote the code alone).
 pub fn read_exit(b: &saman::Blocking, dir: &Path) -> Option<i32> {
     eitri::fs::read_to_string(b, dir.join("exit"))
         .ok()?
-        .trim()
+        .split_whitespace()
+        .next()?
         .parse()
         .ok()
+}
+
+/// The exit code in DIR's exit file, when the file is whole and the wrapper with the pid PID of START_TIME wrote it: what
+/// a hub that did not see the job end takes as its result. Any other file says nothing of the job.
+pub fn left_exit(b: &saman::Blocking, dir: &Path, pid: i32, start_time: u64) -> Option<i32> {
+    let text = eitri::fs::read_to_string(b, dir.join("exit")).ok()?;
+    let (code, of) = text.strip_suffix('\n')?.split_once(' ')?;
+    (of == token(pid, start_time))
+        .then(|| code.parse().ok())
+        .flatten()
 }
 
 #[cfg(test)]
@@ -300,7 +366,12 @@ mod tests {
         let s = wrap(
             bare(&["a"]),
             Path::new("/d"),
-            Some(("drgnx-exec-x", "4G", "drgnx-job-x.slice")),
+            Some(Scope {
+                name: "drgnx-exec-x",
+                memory: "4G",
+                slice: "drgnx-job-x.slice",
+                time_box: None,
+            }),
             None,
             &shell,
         );
@@ -315,6 +386,39 @@ mod tests {
         );
         assert_eq!(unit_name("x"), "drgnx-exec-x");
         assert_eq!(job_slice_name("x1a"), "drgnx-job-x1a.slice");
+    }
+
+    /// Nobody ends a job at its time box while no hub runs, so its scope does, a little later than the hub would; a job
+    /// with no time box has no such end.
+    #[test]
+    fn a_scope_ends_by_itself_a_little_after_the_time_box() {
+        let limits = |time_box: Option<Duration>| -> Vec<String> {
+            let s = wrap(
+                bare(&["a"]),
+                Path::new("/d"),
+                Some(Scope {
+                    name: "drgnx-exec-x",
+                    memory: "4G",
+                    slice: "drgnx-job-x.slice",
+                    time_box,
+                }),
+                None,
+                &crate::shell_env::ShellEnv::default(),
+            );
+            let args: Vec<_> = s.args.iter().map(|a| a.to_string_lossy()).collect();
+            // systemd-run's own words only
+            let own = args.iter().position(|a| a == "--").unwrap();
+            args[..own]
+                .windows(2)
+                .filter(|w| w[0] == "-p")
+                .map(|w| w[1].to_string())
+                .collect()
+        };
+        assert_eq!(
+            limits(Some(Duration::from_secs(600))),
+            ["MemoryMax=4G", "RuntimeMaxSec=660"]
+        );
+        assert_eq!(limits(None), ["MemoryMax=4G"]);
     }
 
     #[test]
@@ -374,6 +478,41 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             assert_eq!(read_exit(b, d.path()), None);
             eitri::fs::write(b, d.path().join("exit"), "3\n").unwrap();
+            assert_eq!(read_exit(b, d.path()), Some(3));
+        })
+        .unwrap();
+    }
+
+    /// A hub that was not there when a job ended takes the job's own exit only: a file with no process in it (cut off,
+    /// or an older wrapper's), with another one, or with no code is no exit.
+    #[test]
+    fn a_left_exit_is_its_own_process_s() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let of = |text: &str| {
+                eitri::fs::write(b, d.path().join("exit"), text).unwrap();
+                left_exit(b, d.path(), 42, 7)
+            };
+            let own = token(42, 7);
+            assert_eq!(of(&format!("0 {own}\n")), Some(0));
+            assert_eq!(of(&format!("3 {own}\n")), Some(3));
+            for not in [
+                String::new(),
+                "0".into(),
+                "0\n".into(),
+                "0 42".into(),
+                "0 42.\n".into(),
+                format!("0 {}\n", token(42, 8)),
+                format!("0 {}\n", token(41, 7)),
+                format!(" {own}\n"),
+            ] {
+                assert_eq!(of(&not), None, "{not:?}");
+            }
+            // cut off inside the process: the whole line only
+            let long = token(42, 77);
+            assert_eq!(of(&format!("0 {}", &long[..long.len() - 1])), None);
+            // the live hub reads the code of the same file
+            assert_eq!(of(&format!("3 {own}\n")), Some(3));
             assert_eq!(read_exit(b, d.path()), Some(3));
         })
         .unwrap();

@@ -220,8 +220,9 @@ impl JobNetwork {
 }
 
 /// Where a job's relay runs: the SHELL environment, PODMAN, the relay's binaries in PX_DIR and the OWNER_TAG of its
-/// containers.
+/// containers, for the job's attempt ATTEMPT.
 pub struct RelayHost<'a> {
+    pub attempt: u32,
     pub shell: &'a ShellEnv,
     pub podman: &'a Path,
     pub px_dir: &'a Path,
@@ -251,6 +252,7 @@ pub async fn prepare_net(
 ) -> Result<(JobNetwork, container::JobNet), Refusal> {
     use gleipnir::net::{host, proxy};
     let RelayHost {
+        attempt,
         shell,
         podman,
         px_dir,
@@ -271,7 +273,8 @@ pub async fn prepare_net(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| setup(format!("the allow-list: {e:?}")))?;
     let ra = container::placement(owner_tag, None);
-    let names = container::net_names(&ra, id).map_err(|r| setup(r.message))?;
+    let mut names = container::net_names(&ra, id).map_err(|r| setup(r.message))?;
+    names.labels.push(container::attempt_label(attempt));
     let env = container::podman_env(shell);
     let binary = ferja::image::binary_for(px_dir, podman_arch());
     let (p, e) = (podman.to_path_buf(), env.clone());

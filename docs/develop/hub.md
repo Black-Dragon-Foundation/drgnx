@@ -4582,7 +4582,7 @@ command stays the hub's child. `Runner::open` re-attaches every folder without a
 job's (its meta names a `relay`): its relay died with the old hub, so the job's container is removed and the job
 recorded `infra` ("the hub restarted, and a networked job can't keep its relay"); a graceful stop ends the running
 ones the same way first (`Runner::end_networked`, "the hub stopped"). Then it sweeps: the containers labelled `drgnx.owner=<this hub's
-tag>` whose `drgnx.job` isn't running, job containers before sidecars (`sleipnir::jobs::sweep::leftovers`, shared with
+tag>` that are no live attempt's (`drgnx.job` and `drgnx.attempt`, against the job store), job containers before sidecars (`sleipnir::jobs::sweep::leftovers`, shared with
 the runners), and relay images (`localhost/drgnx-px:<tag>`) other than the current binary's. A sibling hub's
 containers carry its own tag and stay; unlabelled ones (made before the labels) are left. Every job but the editor's
 servers (a user's `no_timebox` job, up for days, started at once) goes through the queue ("Runners: the queue"), whose
@@ -5262,20 +5262,35 @@ the reason names the table, the key, the value and the ways back.
   - a batch that was not acknowledged is not on the file: the job is as before it, and no effect of it left;
   - `Starting` on a runner becomes `Detached` (its grace): the runner's `hello` lists the attempt (it runs) or not
     (lost, and back to the queue when it may run again);
-  - `Starting` here with no process kept (the hub stopped between the launch and its record): the job layer looks the
-    unit up by its fixed name (`drgnx-exec-<id>.scope` in the job's slice, `exec::unit::scope_leader`). A live unit is
-    adopted: its first process is kept in the store (`Queue::found_unit`, a setup message, so before the restore). What
-    kind of job it is comes from the job's row (its `pending`: keys, a container's network), never from the OS: a plain
-    job is `Running` like any adopted job; a keyed or networked one ends with the restart reason of its kind, as one that
-    ran does. No unit: the job goes back to the queue (`Requeue::NotStarted`), as it never ran; a user's server, which
-    never queues, ends `infra` ("the server never started"). A second unit of one job never starts beside a live one.
-    This look by the unit's name is the only way an unnamed group is found;
+  - `Starting` here with no process kept (the hub stopped between the launch and its record): the command never ran. The
+    job's wrapper waits for one line on its input, which the hub sends only when the store holds the process
+    (`exec::unit::go`); a hub that ends closes the pipe, and the wrapper exits with no command, no log and no exit file.
+    So the job goes back to the queue (`Requeue::NotStarted`) and runs once, with or without systemd; a user's server,
+    which never queues, ends `infra` ("the server never started"). A wrapper that still lives in the job's unit (found
+    by its fixed name, `drgnx-exec-<id>.scope` in the job's slice, `exec::unit::scope_leader`) is ended before the
+    store's restart, so a second unit of one job never starts beside a live one;
   - `Running`, `Frozen` or `Stopping` here: the store's restart takes the kernel's word on the job's `Proc`
     (`job::adopt::found`, through `queue::Alive::Kernel`): its pid with its recorded start time in this boot is alive,
     and the job runs on (a frozen one is asked to freeze again, a stopping one to be killed again). Another boot is
     `Lost::Rebooted`; no process, or the pid with another start time, is `Lost::ProcessGone`, and nothing is signalled.
     A lost job ends `How::ProcessLost(..)` (a restartable frozen one runs again; a stopping one ends cancelled). The
-    restore answers the jobs it adopted, and the job layer watches only those (`Inner::reattach`);
+    restore answers the jobs it adopted, and the job layer watches only those (`Inner::reattach`), each with the time box
+    and the progress guard of its start request;
+  - a plain `Running` job here that ended by itself while no hub ran takes its own result (`Found::Exited`): its wrapper
+    wrote `CODE PID.START_TIME` to the job's `exit` file, and the restart takes it only when the line is whole and names
+    the process that the store holds (`exec::unit::left_exit`). The store leaves the job `Running`, and the job layer
+    ends it at once, as any end, with the file's time as its end. No such file, another process's file or a cut line:
+    `infra`, never a pass. After a reboot it is `infra` too, also with a whole file: a power cut can keep that file and
+    lose files that the job wrote before it. A pass whose files can be lost is a wrong pass, and a second run costs
+    less. A stop stays a stop, and a keyed or networked job ends with its hub;
+  - the sweep of the containers that the last hub left (`container::remove_leftovers`) runs beside the queue. It lists
+    this hub's containers, then asks the store which attempts are live here, and removes the others by their ids. A job
+    is in the store before its container is made, and each container and sidecar carries its attempt
+    (`drgnx.attempt`), so a job that starts meanwhile keeps its container and an earlier attempt's goes;
+  - a job whose time box ends while no hub runs: its scope has `RuntimeMaxSec`, its container `--timeout`, each the time
+    box and 60 seconds (`exec::unit::BOX_SLACK_S`), so a hub that lives always ends the job first and writes the verdict.
+    The restart that finds such a process gone after that moment says so (`Lost::TimeBoxOver`). Without systemd nothing
+    ends the job until the next hub start, whose watch finds the time box over;
   - the other phases are as before.
 - **File work** (`queue/files.rs`): the renames of a job's log, the end of a redacted log, a late result's file and the
   rows read back from a requeued attempt's log run on one thread of the queue, `queue-files`, in order, each after the
