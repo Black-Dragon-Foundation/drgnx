@@ -942,6 +942,17 @@ impl Front {
     pub async fn line(&self, s: &mut Session, out: &Arc<Outbox>, text: &str) {
         let call = match dispatch::prelude(s.class, s.proto, text) {
             Ok(c) => c,
+            Err(ErrorAnswerOrDrop::Elsewhere(r)) => {
+                let caller = s.caller();
+                let caller = runstav::service::LinkCaller {
+                    class: caller.class,
+                    sid: caller.sid,
+                    job: caller.job,
+                    conn_id: caller.conn_id,
+                };
+                self.services.forward(*r, Some(caller), s.conn, out);
+                return;
+            }
             Err(ErrorAnswerOrDrop::Drop(why)) => {
                 tracing::info!(conn = s.conn, "dropped {why}");
                 return;

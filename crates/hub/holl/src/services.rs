@@ -9,7 +9,9 @@
 //! - **End.** The end of its link ends the run: each call in flight is `unavailable` with `sent: true`, the process is
 //!   waited for and killed when it does not end, and the supervisor starts it again after its backoff.
 
+use crate::dispatch::Routed;
 use crate::link::{Incoming, Link, LinkAnswer, NotSent};
+use kall::Outbox;
 use runstav::service::{
     CHANGE, HELLO, Hello, LinkCaller, REGISTER, RESYNC, Register, Service, ServiceState,
 };
@@ -196,6 +198,33 @@ impl Services {
                 })
             },
         );
+    }
+
+    /// Sends the call R of a client's connection (CALLER, answered on OUT) to its service, in the order of these calls.
+    /// The connection does not wait for the answer.
+    pub fn forward(
+        self: &Arc<Self>,
+        r: Routed,
+        caller: Option<LinkCaller>,
+        conn: u64,
+        out: &Arc<Outbox>,
+    ) {
+        let answer = self.call(r.service, r.method, r.params, caller);
+        let Some(id) = r.id else {
+            return;
+        };
+        let (out, method, mut ignored) = (out.clone(), r.method, r.ignored);
+        saman::spawn("service:answer", async move {
+            let result = match answer.await {
+                Ok(answer) => {
+                    ignored.extend(answer.ignored);
+                    Ok(answer.result)
+                }
+                Err(e) => Err(e),
+            };
+            out.push(crate::front::answer_line_off(conn, Some(method), id, result, ignored).await);
+        })
+        .detach("ends with its call: an answer or the end of the service's link");
     }
 
     /// `services/list`: each service and its state.
