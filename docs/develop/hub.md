@@ -172,7 +172,8 @@ test of `muninn` reads the two traits and refuses any other call.
   list --json`: `from`; the text form says `answered by: the hub`). A hub that runs and gives no answer (too slow, or a
   refusal) is a `fix` that says so, never a guess from the command's `PATH`. Only when no hub runs do they look in the
   process's own `PATH` (`ShellEnv::default()`), and the output says `no hub: from this shell's PATH`.
-- **Ratatoskr** (`crates/hub/ratatoskr`, binary `ratatoskr`; [runtime.md](runtime.md)), the hub: the only
+- **Ratatoskr** (binary `ratatoskr`, package `crates/hub/ratatoskr`; its code is `crates/hub/holl`;
+  [runtime.md](runtime.md)), the hub: the only
   server, the only writer of `work.db` and the owner of every agent session and job.
   `ratatoskr serve [--foreground] [--parent-pid PID] [--supervisor none|self|launchd]`,
   `ensure`, `stop`, `status`, `doctor --json`, `restart` ([below](#starting-stopping-and-restarting-ratatoskr)) and

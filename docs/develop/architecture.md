@@ -7,7 +7,7 @@ downward:
    concurrency, secrets, commands, keys, settings, UI tokens, test harness). The owner crate is the only way to do its
    concern; `cargo xtask standards` refuses any other way ([standards](standards/README.md)).
 2. **`crates/core/`**: text and models (`hlidskjalf`, `rodd`): the buffer model, row fitting and the face table.
-3. **`crates/hub/`**: the hub and its services. The hub (`ratatoskr`) is the one owner of the state that outlives a
+3. **`crates/hub/`**: the hub and its services. The hub (crate `holl`, run by the binary `ratatoskr`) is the one owner of the state that outlives a
    window: projects, sessions, search ([Hrafn](hrafn-index.md)), the stores, the job runners, the agents and the
    sandbox. Clients talk to it over the wire methods that `runstav` registers ([the hub](hub.md)).
 4. **`crates/ui/`**: drawing, the windowing shell, views and the UI kit (`glitnir`, `skel`, `sja`, `ritari`, `smidja`,

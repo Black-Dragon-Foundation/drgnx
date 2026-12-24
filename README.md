@@ -222,7 +222,7 @@ the hub.
       |                     |                          |
       +---------------------+--------------------------+
                             |
-                  ratatoskr  (the hub, one per user)
+            holl  (the hub, one per user, run as ratatoskr)
       +-----------+-----------+-----------+-----------+
       | agents    | jobs and  | code      | records   |
       | + sandbox | runners   | search    | + memory  |
@@ -288,7 +288,8 @@ All crate names are Old Norse, in ASCII and lower case. This table lists the mai
 
 | Crate | Role |
 |---|---|
-| `ratatoskr` | The hub: drgnx's agent runtime and the server of the hub protocol |
+| `holl` | The hub: drgnx's agent runtime and the server of the hub protocol |
+| `ratatoskr` | The hub's binary, and the tests that run it |
 | `runstav` | The hub protocol's contract: wire types, strict lines and HMAC proofs |
 | `gleipnir` | The sandbox: a spec and the bwrap, Landlock, seccomp and Seatbelt layers that enforce it |
 | `njosn` | The one seccomp reader: the listener, the call table, the task table, live path resolution and nesting |
