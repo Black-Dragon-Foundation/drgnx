@@ -80,6 +80,11 @@ pub fn exchange(_b: &Blocking, a: &Path, b: &Path) -> Result<(), FsError> {
     crate::write::exchange(a, b)
 }
 
+/// Renames the regular file FROM to TO only when nothing has that name (see the module `write`): whether it did.
+pub fn rename_new(_b: &Blocking, from: &Path, to: &Path) -> Result<bool, FsError> {
+    crate::write::rename_new(from, to)
+}
+
 /// [`exchange`] for an async caller.
 pub async fn exchange_async(a: &Path, b: &Path) -> Result<(), FsError> {
     let (a, b) = (a.to_path_buf(), b.to_path_buf());

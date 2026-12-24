@@ -472,6 +472,65 @@ pub(crate) fn exchange(a: &Path, b: &Path) -> Result<(), FsError> {
     sync_dir(a_fd)
 }
 
+/// Renames the regular file `from` to `to` only when nothing has that name, a link included (absolute paths, each parent
+/// opened with `open_path`): `renameat2(RENAME_NOREPLACE)` on Linux, `renameatx_np(RENAME_EXCL)` on macOS. `Ok(true)` when
+/// it did, `Ok(false)` when the name is taken: then nothing moved. A file system without that call gets a hard link and the
+/// removal of `from`, which refuses a taken name too; where it has no hard links either, `Unsupported` says so. There is
+/// no plain rename, which would replace what another program made in that moment. Both parents are synced.
+pub(crate) fn rename_new(from: &Path, to: &Path) -> Result<bool, FsError> {
+    let (Some(from_parent), Some(from_name), Some(to_parent), Some(to_name)) =
+        (from.parent(), from.file_name(), to.parent(), to.file_name())
+    else {
+        return Err(invalid("a path names nothing to rename"));
+    };
+    let from_dir = open_path(from_parent, Kind::Dir)?;
+    let to_dir = open_path(to_parent, Kind::Dir)?;
+    let (from_fd, to_fd) = (from_dir.fd.as_fd(), to_dir.fd.as_fd());
+    match FileType::from_raw_mode(statat(from_fd, from_name, AtFlags::SYMLINK_NOFOLLOW)?.st_mode) {
+        FileType::RegularFile => {}
+        FileType::Symlink => {
+            return Err(FsError::Link {
+                path: from.to_path_buf(),
+            });
+        }
+        _ => return Err(FsError::NotRegular),
+    }
+    let flags = rustix::fs::RenameFlags::NOREPLACE;
+    match rustix::fs::renameat_with(from_fd, from_name, to_fd, to_name, flags) {
+        Ok(()) => {}
+        Err(Errno::EXIST) => return Ok(false),
+        Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {
+            if !rename_by_link(from_fd, from_name, to_fd, to_name)? {
+                return Ok(false);
+            }
+        }
+        Err(e) => return Err(e.into()),
+    }
+    sync_dir(to_fd)?;
+    sync_dir(from_fd)?;
+    Ok(true)
+}
+
+/// [`rename_new`] on a file system without that rename: a hard link, which takes only a free name, then the old name gone.
+fn rename_by_link(
+    from_dir: BorrowedFd<'_>,
+    from: &OsStr,
+    to_dir: BorrowedFd<'_>,
+    to: &OsStr,
+) -> Result<bool, FsError> {
+    match rustix::fs::linkat(from_dir, from, to_dir, to, AtFlags::empty()) {
+        Ok(()) => {
+            unlinkat(from_dir, from, AtFlags::empty())?;
+            Ok(true)
+        }
+        Err(Errno::EXIST) => Ok(false),
+        Err(Errno::PERM | Errno::NOSYS | Errno::NOTSUP) => {
+            Err(FsError::Unsupported("a rename that replaces nothing"))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// The call [`exchange`] makes, as an `Unsupported` error names it.
 #[cfg(target_os = "linux")]
 const EXCHANGE_CALL: &str = "renameat2(RENAME_EXCHANGE)";
@@ -841,6 +900,22 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let fd = fs::File::open(root.path()).unwrap().into();
         (root, fd)
+    }
+
+    /// A file system without a rename that replaces nothing: the way by a link takes only a free name too.
+    #[test]
+    fn a_rename_by_a_link_takes_only_a_free_name() {
+        let (root, fd) = root();
+        let [from, taken, free] = ["from", "taken", "free"].map(|n| root.path().join(n));
+        fs::write(&from, "the hub's render").unwrap();
+        fs::write(&taken, "the user's save").unwrap();
+        let to =
+            |name: &str| rename_by_link(fd.as_fd(), "from".as_ref(), fd.as_fd(), name.as_ref());
+        assert!(!to("taken").unwrap());
+        assert_eq!(fs::read_to_string(&taken).unwrap(), "the user's save");
+        assert!(to("free").unwrap());
+        assert_eq!(fs::read_to_string(&free).unwrap(), "the hub's render");
+        assert!(!from.exists());
     }
 
     #[test]

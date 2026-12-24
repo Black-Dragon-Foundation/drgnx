@@ -22,8 +22,8 @@
 //! - `tree`: the one walk that sizes a tree (`tree_blocks`, `st_blocks`, a stop for its time budget) and the one
 //!   removal of a whole tree beneath a root (`remove_tree`): every cleanup uses these two (runner disk spec §12).
 //! - `socket`: the plain socket calls, `listen_unix` and the connects (the sockets standard's one owner).
-//! - `token`: `open_path`, `read_regular`, `remove_beneath` and `exchange`, with their async forms. The `fs` module's
-//!   calls (the `io::Result` shape) take the token too.
+//! - `token`: `open_path`, `read_regular`, `remove_beneath` and `exchange`, with their async forms, and `rename_new`. The
+//!   `fs` module's calls (the `io::Result` shape) take the token too.
 //! - `trusted`: a program that only root can change, found by fixed candidates and never through `PATH`; and
 //!   `root_only_file`, the same checks for a data file without the execute bit.
 
@@ -57,7 +57,7 @@ pub use lock::LockFile;
 pub use open::{Kind, Meta, Pinned};
 pub use token::{
     exchange, exchange_async, open_path, open_path_async, read_regular, read_regular_async,
-    remove_beneath, remove_beneath_async,
+    remove_beneath, remove_beneath_async, rename_new,
 };
 pub use tree::{Slice, TreeSize};
 pub use trusted::TrustedProgram;
