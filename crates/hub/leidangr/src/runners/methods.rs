@@ -998,6 +998,9 @@ pub async fn project_send<H: Host>(
     _: &Caller,
     p: ProjectSendParams,
 ) -> Result<ProjectSend, Error> {
+    // the hub judges first, so a refused caller learns nothing, not even which projects exist; the write below judges
+    // again in its own call
+    super::controls::gate_control(f, call, norn::matrix::Action::JobSendMode).await?;
     let mode = p.mode.into_inner();
     if super::queue::SendMode::parse(&mode).is_none() {
         return Err(invalid_at(

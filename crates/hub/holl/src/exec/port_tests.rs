@@ -293,3 +293,27 @@ fn a_hub_that_does_not_answer_starts_no_job() {
         h.front.end_now().await;
     })
 }
+
+/// [D] The matrix is judged before anything about a project is answered: a refused agent gets the same answer for any
+/// name, so it cannot learn which projects the hub knows.
+#[test]
+fn a_refused_agent_learns_nothing_of_the_projects_from_project_send() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let f = crate::runner::graph_plan_tests::front(d.path()).await;
+        let c = agent_with_no_session();
+        let ask = async |project: &str| {
+            let p = serde_json::from_value(json!({"project": project, "mode": "all"})).unwrap();
+            crate::runners::methods::project_send(&f, &Open::new(&c), &c, p)
+                .await
+                .expect_err("the agent is refused")
+        };
+        let (one, other) = (ask("alpha").await, ask("no-such-project").await);
+        assert_eq!(one.code, ErrorCode::NotAllowed, "{}", one.message);
+        assert_eq!(
+            (one.code, &one.message, &one.path),
+            (other.code, &other.message, &other.path)
+        );
+        f.end_now().await;
+    })
+}
