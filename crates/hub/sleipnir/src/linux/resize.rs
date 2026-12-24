@@ -41,6 +41,13 @@ pub fn container_cgroup(b: &saman::Blocking, name: &str) -> villa::Result<PathBu
     Ok(Path::new("/sys/fs/cgroup").join(rel.trim().trim_start_matches('/')))
 }
 
+/// Kills every process of the containers in the slice at SLICE_DIR, with a `1` in FILE of each container's scope (the
+/// kernel's own kill of a whole cgroup). Whether it found a container.
+pub fn kill_scopes(b: &saman::Blocking, slice_dir: &Path, file: &str) -> villa::Result<bool> {
+    // red: finds none
+    Ok(eitri::fs::present(b, slice_dir.join(file)) && file.is_empty())
+}
+
 /// Pauses container NAME (`podman pause`: the cgroup freezer).
 pub fn pause(b: &saman::Blocking, name: &str) -> villa::Result<()> {
     podman(b, &["pause", name]).map(|_| ())

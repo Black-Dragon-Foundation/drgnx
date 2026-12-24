@@ -522,6 +522,142 @@ fn a_shed_job_is_never_shed_again_while_it_ends() {
     .unwrap();
 }
 
+/// The value of each `MemoryHigh` that `serve` wrote on a job's slice.
+fn memory_highs(calls: &Shared<Calls>) -> Vec<String> {
+    saman::lock(calls)
+        .props
+        .iter()
+        .filter(|(unit, _)| unit.contains("job"))
+        .flat_map(|(_, p)| p.iter())
+        .filter(|(k, _)| k == "MemoryHigh")
+        .map(|(_, v)| v.clone())
+        .collect()
+}
+
+/// [D] (the desktop, 2026-12-24: a slow at the job's use made the kernel take its page cache back again and again, which
+/// was the pressure that slowed the next job) A slow lowers the job's CPU weight and sets no memory limit on it.
+#[test]
+fn a_slow_sets_the_cpu_weight_and_no_memory_limit() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _, dir) =
+            running_j1(b, d.path(), MachineRole::Shared, false, false);
+        saman::lock(&calls).used_mib = Some(4000);
+        set_avail(&calls, 900);
+        saman::lock(&calls).props.clear();
+        window(b, (&mut s, &out), &clock, &calls, |r| {
+            r.mem_some_system_slice_us += 200_000;
+        });
+        assert!(Control::read(b, &dir).slowed, "slowed");
+        assert!(
+            saman::lock(&calls)
+                .props
+                .iter()
+                .any(|(_, p)| p.iter().any(|(k, v)| k == "CPUWeight" && v == "1")),
+            "its CPU weight is 1"
+        );
+        assert!(
+            memory_highs(&calls).iter().all(|v| v == "infinity"),
+            "no memory limit: {:?}",
+            memory_highs(&calls)
+        );
+    })
+    .unwrap();
+}
+
+/// [D] A `serve` that starts beside a job whose record says that an older one slowed it (with a memory limit on its slice)
+/// takes that limit off at once, before any look, and the record says that the job is not slowed.
+#[test]
+fn a_start_takes_an_older_slow_off() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, _out, _, up, dir) = running_j1(b, d.path(), MachineRole::Shared, false, false);
+        s.end(b);
+        Control {
+            slowed: true,
+            acted: 1,
+            ..Control::default()
+        }
+        .write(b, &dir)
+        .unwrap();
+        let (_s2, _, calls2, _) = serve_up(
+            b,
+            d.path(),
+            MachineRole::Shared,
+            Arc::new(Mutex::new(None)),
+            None,
+            None,
+            up,
+        );
+        assert_eq!(memory_highs(&calls2), vec!["infinity".to_string()]);
+        assert!(!Control::read(b, &dir).slowed, "its record");
+    })
+    .unwrap();
+}
+
+/// [D] (the desktop, 2026-12-24: one attempt was shed 45 times and the attempt that held the memory never) The hub gave
+/// up on attempt 1 and sent attempt 2 of the job, and attempt 1 has not ended here. The controller's act is for the job's
+/// newest live attempt: that one is killed, once, and its record says so; the older one is not touched.
+#[test]
+fn an_act_goes_to_the_newest_live_attempt_of_a_job() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _, first) =
+            running_j1(b, d.path(), MachineRole::Shared, false, false);
+        let second = JobRef { attempt: 2, ..jr() };
+        s.handle(
+            b,
+            Frame::Job {
+                r: second.clone(),
+                spec: Box::new(crate::serve::tests_spec()),
+                priority: forseti::Priority::P3,
+                expected: None,
+                input_key: String::new(),
+                head: None,
+                est: crate::serve::warm_est(1024),
+            },
+        );
+        let answer = out.take();
+        assert!(
+            answer.iter().any(|f| matches!(f, Frame::Admit { .. })),
+            "admitted: {answer:?}"
+        );
+        s.handle(
+            b,
+            Frame::Start {
+                r: second,
+                image: Some(TESTS_IMAGE.into()),
+                env: vec![],
+                net_hosts: vec![],
+                net: vec![],
+                pins: vec![],
+                parser: String::new(),
+            },
+        );
+        let dir = attempts::dir(&d.path().join("root"), "j1", 2);
+        eitri::fs::remove_file(b, dir.join(RESULT)).unwrap();
+        out.take();
+        saman::lock(&calls).used_mib = Some(4000);
+        set_avail(&calls, 900);
+        for _ in 0..8 {
+            window(b, (&mut s, &out), &clock, &calls, |r| {
+                r.mem_full_work_us += 600_000
+            });
+        }
+        assert_eq!(saman::lock(&calls).killed, vec!["j1_2".to_string()]);
+        let rec = Control::read(b, &dir);
+        assert!(rec.killed && rec.acted == 1, "{rec:?}");
+        assert!(!Control::read(b, &first).killed, "the older attempt");
+    })
+    .unwrap();
+}
+
 /// [D] The sampler's free for jobs is the controller's one figure: each push tells the telemetry thread the last `state`
 /// frame's `free_for_jobs_mib`, the figure the hub shows.
 #[test]

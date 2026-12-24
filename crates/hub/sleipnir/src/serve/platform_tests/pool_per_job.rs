@@ -19,6 +19,18 @@ fn start_job(
     job: &str,
     priority: forseti::Priority,
 ) {
+    start_measured(b, s, out, job, priority, None);
+}
+
+/// [`start_job`] of a job whose key has a measured parallelism of PAR.
+fn start_measured(
+    b: &saman::Blocking,
+    s: &mut Serve<Out>,
+    out: &Out,
+    job: &str,
+    priority: forseti::Priority,
+    par: Option<u32>,
+) {
     let mut spec = super::super::tests_spec();
     spec.derived.jobserver = true;
     // a stage writes no maximum: the machine's room is its ceiling
@@ -37,7 +49,10 @@ fn start_job(
             expected: None,
             input_key: String::new(),
             head: None,
-            est: crate::serve::warm_est(512),
+            est: forseti::estimate::KeyEstimate {
+                par_peak: par,
+                ..crate::serve::warm_est(512)
+            },
         },
     );
     let frames = out.take();
@@ -143,6 +158,40 @@ fn the_fifos_follow_the_controller_total() {
             s.ready(b);
         }
         assert_eq!(s.pool_jobs["j1"].parallelism(), 8);
+    })
+    .unwrap();
+}
+
+/// [D] A lone build whose key was measured at one compiler gets every token of the machine (8). When a second job wants
+/// tokens, the build keeps what its compilers hold and gives them back as they end: a token it returns goes, and is not
+/// there for its next compiler.
+#[test]
+fn a_lone_build_holds_every_token_and_gives_them_back_as_its_compilers_end() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, _, _) = serve(b, d.path());
+        hello(b, &mut s);
+        out.take();
+        start_measured(b, &mut s, &out, "j1", forseti::Priority::P4, Some(1));
+        s.ready(b);
+        assert_eq!(s.pool_jobs["j1"].parallelism(), 8, "alone");
+        // the build's own end of its fifo, with a compiler on each of its 7 tokens
+        let job = rustix::fs::open(
+            fifo_of(d.path(), "j1"),
+            rustix::fs::OFlags::RDWR | rustix::fs::OFlags::NONBLOCK,
+            rustix::fs::Mode::empty(),
+        )
+        .unwrap();
+        assert_eq!(rustix::io::read(&job, &mut [0u8; 7]), Ok(7));
+        start_measured(b, &mut s, &out, "j2", forseti::Priority::P2, None);
+        s.ready(b);
+        assert_eq!(s.pool_jobs["j2"].parallelism(), 7, "the second job's share");
+        for left in 0..7 {
+            // a compiler ends: its token comes back, and the pool takes it
+            assert_eq!(rustix::io::write(&job, b"+"), Ok(1));
+            s.ready(b);
+            assert_eq!(rustix::io::ioctl_fionread(&job), Ok(0), "compiler {left}");
+        }
     })
     .unwrap();
 }

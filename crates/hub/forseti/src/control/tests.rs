@@ -1999,3 +1999,83 @@ fn the_largest_admitted_estimate_fits_an_empty_machine_and_one_more_does_not() {
         assert!(room(most + 1).is_err(), "{ceiling}: {most}");
     }
 }
+
+/// Whether an action slows, sheds, freezes or kills a job.
+fn acts_on_a_job(a: &[Action]) -> bool {
+    a.iter()
+        .any(|x| matches!(x, Action::Slow { .. }) || ends_or_freezes(x))
+}
+
+fn ends_or_freezes(a: &Action) -> bool {
+    matches!(
+        a,
+        Action::Shed { .. } | Action::Freeze { .. } | Action::KillPresent { .. }
+    )
+}
+
+/// [D] (the desktop, 2026-12-24: 312 of 318 sheds came while the machine had memory free for jobs) Memory pressure is
+/// mostly page cache read again from the disk: while the machine has memory free for jobs it acts on no job, whatever
+/// the pressure says and however long it lasts. The job that just started (2 MiB) is the one an act would name.
+#[test]
+fn memory_pressure_acts_on_no_job_while_memory_is_free() {
+    let mut f = facts(MachineRole::Dedicated, Mode::Away);
+    f.running = vec![
+        job("old", Priority::P3, 5000, 9000, 5000, 100.0),
+        job("new", Priority::P3, 2, 2, 5000, 1.0),
+    ];
+    press(&mut f, Signal::MemFullWork, 30.0);
+    press(&mut f, Signal::MemSomeSystem, 60.0);
+    f.pressure.per_job_mem_some.insert(id("old"), 60.0);
+    let mut c = ctl_in(&f, State::Fill);
+    for _ in 0..10 {
+        let (n, a) = run(&c, &f, Event::Window);
+        assert!(!acts_on_a_job(&a), "{a:?}");
+        c = n;
+        f.now_ms += WINDOW_MS;
+    }
+}
+
+/// [D] The other side: free for jobs under the cache margin is a real shortage. The work slice's pressure over the shed
+/// target ends one job, the first in the rank, and the next window ends no second one: it waits for the effect.
+#[test]
+fn a_real_shortage_sheds_one_job_in_one_window() {
+    let mut f = facts(MachineRole::Dedicated, Mode::Away);
+    f.avail_mib = 900;
+    f.running = vec![
+        job("old", Priority::P3, 9000, 9000, 9000, 100.0),
+        job("young", Priority::P3, 9000, 9000, 9000, 10.0),
+        job("mid", Priority::P3, 9000, 9000, 9000, 50.0),
+    ];
+    for r in &mut f.running {
+        r.est.wall_p50_s = Some(600.0);
+    }
+    press(&mut f, Signal::MemFullWork, 40.0);
+    let sheds = |a: &[Action]| -> Vec<Action> {
+        a.iter().filter(|x| ends_or_freezes(x)).cloned().collect()
+    };
+    let (n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert_eq!(sheds(&a), vec![Action::Shed { job: id("young") }], "{a:?}");
+    // `serve` marks the job it ended: it is not named again while it ends
+    f.running[1].est.protected = true;
+    f.now_ms += WINDOW_MS;
+    let (_, a) = run(&n, &f, Event::Window);
+    assert_eq!(sheds(&a), vec![], "{a:?}");
+}
+
+/// [D] A job that holds no memory (admitted, its inputs still on their way) gives none back: at a real shortage the shed
+/// names a job that holds memory, and with no such job it names none.
+#[test]
+fn a_job_that_holds_no_memory_is_never_shed() {
+    let mut f = facts(MachineRole::Dedicated, Mode::Away);
+    f.avail_mib = 900;
+    f.running = vec![
+        job("runs", Priority::P3, 9000, 9000, 9000, 10.0),
+        job("starts", Priority::P3, 0, 0, 5000, 0.0),
+    ];
+    press(&mut f, Signal::MemFullWork, 40.0);
+    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert!(a.contains(&Action::Shed { job: id("runs") }), "{a:?}");
+    f.running.remove(0);
+    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
+    assert!(!acts_on_a_job(&a), "{a:?}");
+}

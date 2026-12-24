@@ -65,6 +65,29 @@ fn an_unbounded_job_takes_the_whole_total() {
     assert_eq!(share(std::slice::from_ref(&build), 24).tokens, vec![24]);
 }
 
+/// [D] pure (the desktop, 2026-12-24: a build ran on one token of 24 for hours, because the passes before it had one): the
+/// measured parallelism is a job's first share and no limit. A build measured at 1, alone, holds the whole total, so its
+/// next pass can show more.
+#[test]
+fn a_lone_job_holds_every_token_whatever_its_measured_parallelism() {
+    let build = job("build", Priority::P4, 2, 600.0, Some(1.0));
+    let s = share(std::slice::from_ref(&build), 24);
+    assert_eq!(s.tokens, vec![24]);
+    assert_eq!(s.spare_cores, 0);
+}
+
+/// [D] pure: the tokens past the measured parallelism go to the jobs evenly, so one high-priority job that cannot use
+/// them does not keep them from a build; and a job that can use them all takes them back.
+#[test]
+fn the_tokens_past_the_measures_are_spread_and_given_back() {
+    let build = job("build", Priority::P4, 2, 600.0, Some(1.0));
+    let lint = job("lint", Priority::P2, 0, 60.0, Some(2.0));
+    let s = share(&[build.clone(), lint], 13);
+    assert_eq!(s.tokens, vec![6, 7]);
+    let wide = job("wide", Priority::P4, 0, 600.0, None);
+    assert_eq!(share(&[build, wide], 24).tokens, vec![1, 23]);
+}
+
 /// [D] pure: every job keeps its own first process even when the total is smaller than the jobs.
 #[test]
 fn every_job_keeps_one_token() {
