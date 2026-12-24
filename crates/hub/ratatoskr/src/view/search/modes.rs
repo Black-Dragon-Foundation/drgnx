@@ -336,6 +336,7 @@ mod tests {
             at: None,
             base: None,
             lags: Vec::new(),
+            unplaced: 0,
         }
     }
 

@@ -39,6 +39,16 @@ its bytes as they are on disk at that moment, so its definitions are in the answ
 32 such files and 150 ms of parsing go into one answer; a file past that is left out of the answer, and the lag
 `saved files are not parsed yet` names it.
 
+### Text that you have not saved
+
+A search reads the text of your editor as you see it, before you save it. Your agents see that text too, and each hit in
+it ends in `[not saved]`, so an agent knows that the file on disk is different. An agent's own model reads the hits that the agent gets. Hrafn
+gives the text to no embedding provider and to no reranker, so a ranked answer names these files as `not ranked`.
+
+- `lags: the editor's unsaved text could not be read, the saved text answers`: the search looked only at the files on disk.
+- `the editor has 2 unsaved texts with no known file (a new file, or one that is gone)`: the search cannot show them. Save
+  a new file, and the search has it. The text of a file that you deleted stays in the editor's history, and does no harm.
+
 ## Narrowing a search: globs and git scopes
 
 `search` takes `include` and `exclude`, lists of up to 20 globs. A glob without a `/` matches at any depth (`*.rs`), one

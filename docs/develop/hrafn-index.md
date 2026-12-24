@@ -156,6 +156,14 @@ store file also goes out on the change bus as `store-pressure/<folder>/<file>`; 
 files as text, so `symbols`, `outline`, `map` and `usages` find no definitions in them. Such an answer is never `exact`:
 its lag carries `no-grammar` (`LagWhy::NoGrammar`) and names the packs whose grammar is missing.
 
+**The editor's unsaved text and the answer.** A query asks the host for the texts that the editor holds and has not saved
+(`muninn::host::Host::unsaved_texts`; see [hub.md](hub.md), "Texts that are not on disk"). A read that fails, or that does
+not end in a second (`EDITOR_WAIT`), never fails the query: the saved text answers, and the lag `editor-unread`
+(`LagWhy::EditorUnread`) says so. The answer does not repeat the error, because the error names a file, which the deny-list
+can keep out; the hub's log has it. A document that has unsaved text and no file that the hub knows cannot be shown:
+`view.unplaced` is the number of them. It is no lag, because the journal of a file that is gone stays, and each answer of
+that checkout would else never be exact again.
+
 ## The read lane and one version per query
 
 A planned read (`CodeStore::snapshot_planned`) runs on the store's read lane (`reads.rs`, `urdr::Handle::read_tx`: a

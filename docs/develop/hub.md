@@ -6154,7 +6154,8 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
     share: the editors' journals of that checkout, taken into the branch's trunk. It answers `muninn::host::EditorTexts`:
     the texts by path, and `unplaced`, the journal ids of the documents that the trunk gives no path (`tx commit` refuses
     a file whose `skra::doc_id_of` is one of them). A journal of a placed file that cannot be taken in full is an error
-    that names the file. `stjorn::manager::gate_all` asks the matrix for all actions of a commit in one call and keeps
+    that names the file: `tx` then refuses, and a search answers from the saved text and says so
+    ([hrafn-index.md](hrafn-index.md), "The editor's unsaved text and the answer"). `stjorn::manager::gate_all` asks the matrix for all actions of a commit in one call and keeps
     each yes while another card waits.
 - **Texts that are not on disk.** A query takes one `hrafn::aside::Asides` value at its start (the asking session's
   overlay, then the editor's unsaved texts, through `muninn::host::Host`) and reads these texts in place of the stored rows

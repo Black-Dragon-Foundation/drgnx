@@ -1392,8 +1392,9 @@ small reads and one `stat`).
   the others, and its record has a doubt until a listing after that.
 - `Freshness` (`hrafn::freshness`) is the value every answer carries: `at` (the tree's commit), `base` (the base's
   commit), and `lags`: typed (`LagWhy`: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`,
-  `owed`, `budget`, `unreadable`, `no-grammar`) with the first 8 paths and how many more. `QueryView::line()` (runstav) is
-  the one text of it; every tool prints that line, and no text says "current" without having looked. No lag: exact.
+  `owed`, `budget`, `unreadable`, `no-grammar`, `editor-unread`) with the first 8 paths and how many more.
+  `QueryView::line()` (runstav) is the one text of it; every tool prints that line, and no text says "current" without
+  having looked. No lag: exact. `unplaced` counts the unsaved texts of the editor with no known file, and is no lag.
 - The exact modes read a file that changed after the snapshot in its newer bytes, up to `newer_max` (64) files; its hits
   carry the blob of those bytes. The rest are `moved` and the answer is incomplete.
 

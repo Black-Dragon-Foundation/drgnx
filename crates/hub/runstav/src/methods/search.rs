@@ -161,6 +161,10 @@ pub struct QueryView {
     /// was brought up to the checkout's git state when it was asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lags: Vec<QueryViewLag>,
+    /// How many documents of the user's editor have unsaved text and no file that the hub knows, so the answer cannot
+    /// show it: a new file, or the old journal of one that is gone. It does not make the answer less than exact.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unplaced: u32,
 }
 
 /// One thing that lags in an answer.
@@ -169,8 +173,8 @@ pub struct QueryView {
 #[schemars(transform = crate::cap::lists_256)]
 pub struct QueryViewLag {
     /// Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed`, `budget`,
-    /// `unreadable` (the `files` are there and cannot be read) or `no-grammar` (the packs whose grammar is not built are
-    /// the `files`).
+    /// `unreadable` (the `files` are there and cannot be read), `no-grammar` (the packs whose grammar is not built are
+    /// the `files`) or `editor-unread` (the unsaved text of the user's editor could not be read: the saved text answers).
     pub why: String,
     /// The first paths it concerns (none where they are not known).
     pub files: Vec<String>,
@@ -205,6 +209,13 @@ impl QueryView {
             out.push_str("; lags: ");
             out.push_str(&lags.join("; "));
         }
+        if self.unplaced > 0 {
+            out.push_str(&format!(
+                "; the editor has {} unsaved text{} with no known file (a new file, or one that is gone)",
+                self.unplaced,
+                if self.unplaced == 1 { "" } else { "s" }
+            ));
+        }
         out
     }
 }
@@ -225,6 +236,9 @@ impl QueryViewLag {
             "no-grammar" => "these packs' grammars are not built, their files read as text",
             "budget" => "files changed since the last pass and not read in time",
             "unreadable" => "these files cannot be read now, what the index has of them can be old",
+            "editor-unread" => {
+                "the editor's unsaved text could not be read, the saved text answers"
+            }
             other => other,
         };
         if self.files.is_empty() && self.more == 0 {
@@ -2730,7 +2744,35 @@ mod tests {
             at: worktree.map(|_| "9f863b648aa0".into()),
             base: Some("a96363f2d11e".into()),
             lags,
+            unplaced: 0,
         }
+    }
+
+    /// The line says that the editor's unsaved text was not read, and how many unsaved texts have no known file: that
+    /// number leaves an exact answer exact.
+    #[test]
+    fn the_view_line_tells_what_it_could_not_show_of_the_editor() {
+        let unread = QueryViewLag {
+            why: "editor-unread".into(),
+            files: vec![],
+            more: 0,
+        };
+        assert_eq!(
+            view_of(None, vec![unread]).line(),
+            "base at a96363f; lags: the editor's unsaved text could not be read, the saved text answers"
+        );
+        let of = |unplaced| QueryView {
+            unplaced,
+            ..view_of(None, vec![])
+        };
+        assert_eq!(
+            of(1).line(),
+            "base at a96363f; exact; the editor has 1 unsaved text with no known file (a new file, or one that is gone)"
+        );
+        assert_eq!(
+            of(2).line(),
+            "base at a96363f; exact; the editor has 2 unsaved texts with no known file (a new file, or one that is gone)"
+        );
     }
 
     /// The line says the commits the view was made at, and `exact` only when nothing lags; a lag is named with its

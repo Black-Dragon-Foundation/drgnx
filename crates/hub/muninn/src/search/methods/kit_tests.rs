@@ -18,6 +18,8 @@ pub(super) struct FakeHost {
     runtime: urdr::Handle,
     /// Each broadcast, in order: its event and its data.
     pub said: Mutex<Vec<(String, Value)>>,
+    /// What the user's editor holds and has not saved, or why nobody can say it.
+    pub editor: Mutex<Result<crate::host::EditorTexts, String>>,
     /// The owner of the settings' turns.
     tree: saman::tree::Tree,
 }
@@ -108,7 +110,8 @@ impl Host for FakeHost {
         &'a self,
         _root: &'a Path,
     ) -> Boxed<'a, villa::Result<crate::host::EditorTexts>> {
-        Box::pin(async { Ok(Default::default()) })
+        let said = saman::lock(&self.editor).clone();
+        Box::pin(async move { said.map_err(villa::Error::invalid) })
     }
 }
 
@@ -156,6 +159,7 @@ pub(super) async fn rig(dir: &Path) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, ur
         door,
         runtime: db,
         said: Mutex::default(),
+        editor: Mutex::new(Ok(Default::default())),
         tree: tree.clone(),
     });
     let hub = Hub::new(&tree);

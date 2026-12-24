@@ -32,6 +32,8 @@ pub enum LagWhy {
     /// A built-in pack's grammar is not built in this hub: the files of its language read as text, so a structural answer
     /// (symbols, outline, map, usages) has no definitions from them. The paths of the lag are the packs.
     NoGrammar,
+    /// The unsaved text of the user's editor could not be read, or not in time: the saved text answers.
+    EditorUnread,
 }
 
 impl LagWhy {
@@ -48,6 +50,7 @@ impl LagWhy {
             LagWhy::Unreadable => "unreadable",
             LagWhy::StoreBusy => "store-busy",
             LagWhy::NoGrammar => "no-grammar",
+            LagWhy::EditorUnread => "editor-unread",
         }
     }
 }
@@ -112,6 +115,9 @@ pub struct Freshness {
     /// The base's commit its rows were built from.
     pub base: Option<String>,
     pub lags: Vec<Lagging>,
+    /// How many documents of the user's editor have unsaved text and no file that the hub knows: a new file, or the old
+    /// journal of one that is gone. It is no lag: nobody can say that the answer misses anything.
+    pub unplaced: u32,
 }
 
 impl Freshness {

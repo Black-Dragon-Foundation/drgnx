@@ -152,6 +152,7 @@ impl Project {
                 at: None,
                 base: built,
                 lags,
+                unplaced: 0,
             },
         ))
     }
@@ -347,6 +348,7 @@ impl Inner {
                 at: row.and_then(|r| r.head),
                 base: base.base,
                 lags,
+                unplaced: 0,
             },
         ))
     }

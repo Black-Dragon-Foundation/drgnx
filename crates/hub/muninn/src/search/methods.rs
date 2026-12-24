@@ -284,6 +284,7 @@ fn wire_view(of: &ViewOf, a: &hrafn::Answer) -> w::QueryView {
         at: of.fresh.at.clone(),
         base: of.fresh.base.clone(),
         lags: wire_lags(&of.fresh),
+        unplaced: of.fresh.unplaced,
     }
 }
 
@@ -1223,10 +1224,12 @@ impl Hub {
     ) -> Result<w::QueryAnswer, Error> {
         let mode = q.mode.unwrap_or_default();
         let narrow = Arc::new(narrow_of(q).await?);
-        let (p, of) = self
+        let (p, mut of) = self
             .view_of(host, Path::new(q.root.as_str()), q.base == Some(true))
             .await?;
-        let asides = self.asides_for(host, &p, &of, q.session.as_deref()).await?;
+        let asides = self
+            .asides_for(host, &p, &mut of, q.session.as_deref())
+            .await?;
         if matches!(
             mode,
             w::QueryMode::Text | w::QueryMode::Regex | w::QueryMode::Pattern
@@ -1665,6 +1668,7 @@ impl Hub {
                 at: of.fresh.at.clone(),
                 base: of.fresh.base.clone(),
                 lags: wire_lags(&view_fresh),
+                unplaced: of.fresh.unplaced,
             },
             overlay_files: u32::try_from(
                 live.files
@@ -1706,7 +1710,7 @@ impl Hub {
         if let Some(g) = &a.path {
             check_rel(g, "path")?;
         }
-        let (p, of) = self
+        let (p, mut of) = self
             .view_of(host, Path::new(a.root.as_str()), a.base == Some(true))
             .await?;
         let matched = |m: hrafn::symbols::Match| match m {
@@ -1733,7 +1737,9 @@ impl Hub {
             scope: a.scope.map_or(Scope::All, |s| scope_of(Some(s))),
             k: a.k.unwrap_or(20) as usize,
         };
-        let live = self.live_for(host, &p, &of, a.session.as_deref()).await?;
+        let live = self
+            .live_for(host, &p, &mut of, a.session.as_deref())
+            .await?;
         let mut groups = Vec::new();
         for name in asked {
             f.name = name.clone();
@@ -1777,10 +1783,12 @@ impl Hub {
         a: w::OutlineParams,
     ) -> Result<w::OutlineAnswer, Error> {
         check_rel(&a.path, "path")?;
-        let (p, of) = self
+        let (p, mut of) = self
             .view_of(host, Path::new(a.root.as_str()), a.base == Some(true))
             .await?;
-        let live = self.live_for(host, &p, &of, a.session.as_deref()).await?;
+        let live = self
+            .live_for(host, &p, &mut of, a.session.as_deref())
+            .await?;
         let o = hrafn::symbols::outline_in(p.store(), of.view, &a.path, &live)
             .await
             .map_err(symbols_error)?;
@@ -1936,7 +1944,7 @@ impl Hub {
             w::USAGES_MAX_LIMIT,
             &scope,
         )?;
-        let (p, of) = self
+        let (p, mut of) = self
             .view_of(host, Path::new(a.root.as_str()), a.base == Some(true))
             .await?;
         // a page goes on where the one before it ended, at the epoch that one was read at: the key is `[epoch, offset]`
@@ -1960,7 +1968,9 @@ impl Hub {
         } else {
             USAGES_READ_ALL
         };
-        let live = self.live_for(host, &p, &of, a.session.as_deref()).await?;
+        let live = self
+            .live_for(host, &p, &mut of, a.session.as_deref())
+            .await?;
         let mut next = None;
         let mut groups = Vec::new();
         for name in asked {
