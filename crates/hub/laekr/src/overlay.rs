@@ -15,6 +15,7 @@
 pub mod check;
 pub mod commit;
 pub mod door;
+pub mod rename;
 pub mod replace;
 pub mod serve;
 

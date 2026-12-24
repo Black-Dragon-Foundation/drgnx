@@ -312,6 +312,17 @@ fn definer_of(p: &Parsed, n: Node<'_>) -> Option<String> {
     None
 }
 
+/// The definition whose name begins on LINE of TEXT, the file PATH, and the column of the name (from 1, in bytes).
+pub fn def_at(
+    _b: &saman::Blocking,
+    _set: &ParserSet,
+    _path: &str,
+    _text: &str,
+    _line: u32,
+) -> villa::Result<(DefRef, u32)> {
+    Err(villa::Error::invalid("no definition"))
+}
+
 /// The uses of DEF in the files of VIEW, parsed with SET, in path and line order.
 pub fn uses_of(
     _b: &saman::Blocking,

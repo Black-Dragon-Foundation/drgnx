@@ -2,7 +2,7 @@
 //!
 //! test-pattern: pure (D): texts in a view that the test holds, the tests' grammars parse them, nothing waits.
 
-use hrafn::resolve::{AmbiguousWhy, DefRef, Site, Texts, unresolved, uses_of};
+use hrafn::resolve::{AmbiguousWhy, DefRef, Site, Texts, def_at, unresolved, uses_of};
 use std::collections::BTreeMap;
 
 fn view(files: &[(&str, &str)]) -> Texts {
@@ -41,6 +41,129 @@ fn a_use_through_an_import_is_proven() {
             .collect();
         assert_eq!(proven, [("src/b.rs", 1), ("src/b.rs", 4)], "{sites:?}");
         assert_eq!(sites.len(), 2, "no other site: {sites:?}");
+    })
+    .unwrap();
+}
+
+fn free(path: &str, name: &str) -> DefRef {
+    DefRef {
+        path: path.into(),
+        name: name.into(),
+        definer: None,
+    }
+}
+
+fn spots(sites: &[Site]) -> Vec<(&str, u32, bool)> {
+    sites
+        .iter()
+        .map(|s| match s {
+            Site::Proven { path, line, .. } => (path.as_str(), *line, true),
+            Site::Ambiguous { path, line, .. } => (path.as_str(), *line, false),
+        })
+        .collect()
+}
+
+/// A function that is handed on as a value, or named by its path with no call, is a use: none is left out.
+#[test]
+fn a_function_used_as_a_value_or_through_a_path_is_a_site() {
+    saman::entry(|b| {
+        let v = view(&[
+            ("src/a.rs", "pub fn helper(_: u8) {}\n"),
+            (
+                "src/b.rs",
+                "use crate::a::helper;\n\npub fn run() {\n    [1].into_iter().for_each(helper);\n    let f = crate::a::helper;\n    f(1);\n}\n",
+            ),
+        ]);
+        let sites = uses_of(b, crate::set(b), &v, &free("src/a.rs", "helper")).unwrap();
+        assert_eq!(
+            spots(&sites),
+            [("src/b.rs", 1, true), ("src/b.rs", 4, true), ("src/b.rs", 5, true)],
+            "{sites:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// A type in a signature and before `::` is a use of the type.
+#[test]
+fn a_type_in_a_signature_is_a_site() {
+    saman::entry(|b| {
+        let v = view(&[
+            ("src/a.rs", "pub struct Job;\n"),
+            (
+                "src/b.rs",
+                "use crate::a::Job;\n\npub fn run(j: Job) -> Vec<Job> {\n    let _ = Job::default();\n    vec_of(j)\n}\n",
+            ),
+        ]);
+        let sites = uses_of(b, crate::set(b), &v, &free("src/a.rs", "Job")).unwrap();
+        assert_eq!(
+            spots(&sites),
+            [
+                ("src/b.rs", 1, true),
+                ("src/b.rs", 3, true),
+                ("src/b.rs", 3, true),
+                ("src/b.rs", 4, true)
+            ],
+            "{sites:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// A local of the same name may hide the function: its uses in that file are not proven.
+#[test]
+fn a_local_of_the_same_name_makes_a_use_ambiguous() {
+    saman::entry(|b| {
+        let v = view(&[(
+            "src/a.rs",
+            "pub fn helper() {}\n\npub fn run(helper: fn()) {\n    helper();\n}\n",
+        )]);
+        let sites = uses_of(b, crate::set(b), &v, &free("src/a.rs", "helper")).unwrap();
+        assert!(!sites.is_empty(), "the call is listed");
+        assert!(
+            sites.iter().all(|s| matches!(s, Site::Ambiguous { .. })),
+            "{sites:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// An import under another name: the name in its path is the use; the calls of the other name are not.
+#[test]
+fn an_aliased_import_is_a_site_at_its_path_only() {
+    saman::entry(|b| {
+        let v = view(&[
+            ("src/a.rs", "pub fn helper() {}\n"),
+            (
+                "src/b.rs",
+                "use crate::a::helper as aid;\n\npub fn run() {\n    aid();\n}\n",
+            ),
+        ]);
+        let sites = uses_of(b, crate::set(b), &v, &free("src/a.rs", "helper")).unwrap();
+        assert_eq!(
+            sites,
+            vec![Site::Proven {
+                path: "src/b.rs".into(),
+                line: 1,
+                col: 15
+            }]
+        );
+    })
+    .unwrap();
+}
+
+/// The line of a definition names it, with the type that holds it; a definition in an inline module is refused.
+#[test]
+fn the_line_of_a_definition_names_it() {
+    saman::entry(|b| {
+        let text = "pub struct A;\nimpl A {\n    pub fn go(&self) {}\n}\nmod inner {\n    pub fn deep() {}\n}\n";
+        let (def, col) = def_at(b, crate::set(b), "src/a.rs", text, 3).unwrap();
+        assert_eq!(
+            (def.name.as_str(), def.definer.as_deref(), col),
+            ("go", Some("A"), 12)
+        );
+        assert!(def_at(b, crate::set(b), "src/a.rs", text, 4).is_err(), "no definition");
+        assert!(def_at(b, crate::set(b), "src/a.rs", text, 6).is_err(), "inline module");
     })
     .unwrap();
 }
