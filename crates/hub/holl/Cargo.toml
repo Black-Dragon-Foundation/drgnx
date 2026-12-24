@@ -1,0 +1,17 @@
+[package]
+name = "holl"
+description = "Holl, the hub's hall: the server, the front, the connections and the sessions; empty until the split moves them in"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# The hub's test-only surfaces; `ratatoskr`'s `test-hooks` turns it on.
+test-hooks = []
+
+[dependencies]
+
+[lints]
+workspace = true

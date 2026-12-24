@@ -193,6 +193,8 @@ fn no_source_makes_or_mounts_a_key_socket() {
             walk(b, &crates.join(c).join("src"), &mut files);
             walk(b, &crates.join(c).join("tests"), &mut files);
         }
+        // the hub's crate has no `tests` folder: its tests run the binary, in `ratatoskr`
+        walk(b, &crates.join("holl").join("src"), &mut files);
         assert!(files.len() > 20, "the sources: {}", files.len());
         let local_key_server = ["ratatoskr/src/exec/keys.rs", "ratatoskr/src/exec/tests.rs"];
         // the one writer of the socket-create attribute: the recorder's helper labels the njosn socket for the traced

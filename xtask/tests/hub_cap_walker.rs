@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 /// The hub crates whose code writes to a connection.
-const CRATES: [&str; 4] = ["kvedja", "mimir", "ratatoskr", "kall"];
+const CRATES: [&str; 5] = ["kvedja", "mimir", "ratatoskr", "holl", "kall"];
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>, b: &saman::Blocking) {
     for e in eitri::fs::read_dir(b, dir).unwrap().flatten() {

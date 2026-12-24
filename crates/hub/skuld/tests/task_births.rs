@@ -21,7 +21,7 @@
 use std::path::{Path, PathBuf};
 
 /// The crates scanned, under `crates/hub/`.
-const CRATES: &[&str] = &["norn", "stjorn", "ratatoskr"];
+const CRATES: &[&str] = &["norn", "stjorn", "ratatoskr", "holl"];
 
 /// The one writer of each kind: (kind, file under `crates/hub/`, fn).
 const WRITERS: &[(&str, &str, &str)] = &[

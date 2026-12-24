@@ -71,6 +71,7 @@ stund = { clean = true, state = true }
 eitri = { clean = true, state = true }
 draugr = { clean = true, state = true, state_later = ["no-poll"] }
 ratatoskr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
+holl = { clean = true, state = true, lean = true }
 stofn = { clean = true, state = true }
 kvedja = { clean = true, state = true, lean = true }
 vaka = { clean = true, state = true, lean = true }
@@ -1203,7 +1204,7 @@ may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 # which is the CLI's.
 [[layer]]
 crate = "erindi"
-may_not_depend = ["ratatoskr"]
+may_not_depend = ["ratatoskr", "holl"]
 dev = true
 
 [[layer]]
@@ -1219,12 +1220,12 @@ may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 # dev-dependency back-edge is one too. Each wave adds its crate's row.
 [[layer]]
 crate = "stofn"
-may_not_depend = ["ratatoskr", "vaka", "eykt", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
+may_not_depend = ["ratatoskr", "holl", "vaka", "eykt", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "eykt"
-may_not_depend = ["ratatoskr", "vaka", "norn", "verk", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
+may_not_depend = ["ratatoskr", "holl", "vaka", "norn", "verk", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 # vaka (the control thread, the watchdog, the forced end, the dump) answers while the hub's services do not, so it names
@@ -1232,121 +1233,128 @@ dev = true
 # so the row does not count dev-dependencies.
 [[layer]]
 crate = "vaka"
-may_not_depend = ["ratatoskr", "norn", "verk", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "hefill", "einherjar", "laekr", "kvedja", "hlid"]
+may_not_depend = ["ratatoskr", "holl", "norn", "verk", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "hefill", "einherjar", "laekr", "kvedja", "hlid"]
 
 # norn and eykt are apart (the project of a folder is `norn::project::folder`, beside its door): norn never depends on a
 # split crate, and eykt never on norn.
 [[layer]]
 crate = "norn"
-may_not_depend = ["ratatoskr", "verk", "stofn", "eykt", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
+may_not_depend = ["ratatoskr", "holl", "verk", "stofn", "eykt", "vitni", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 
 [[layer]]
 crate = "vitni"
-may_not_depend = ["ratatoskr", "verk", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
+may_not_depend = ["ratatoskr", "holl", "verk", "hattr", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "hattr"
-may_not_depend = ["ratatoskr", "verk", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
+may_not_depend = ["ratatoskr", "holl", "verk", "kall", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 # kall (the editors' feed) and safn (the extensions catalog) went together (one branch); safn uses none of the crates
 # between them, so its row names only the later ones.
 [[layer]]
 crate = "kall"
-may_not_depend = ["ratatoskr", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
+may_not_depend = ["ratatoskr", "holl", "spegill", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "safn"
-may_not_depend = ["ratatoskr", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
+may_not_depend = ["ratatoskr", "holl", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 # spegill went before kall (the hub settings' rewrite goes first): its row does not name kall.
 [[layer]]
 crate = "spegill"
-may_not_depend = ["ratatoskr", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
+may_not_depend = ["ratatoskr", "holl", "las", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "las"
-may_not_depend = ["ratatoskr", "verk", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
+may_not_depend = ["ratatoskr", "holl", "verk", "kanna", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "kanna"
-may_not_depend = ["ratatoskr", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
+may_not_depend = ["ratatoskr", "holl", "dromi", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "dromi"
-may_not_depend = ["ratatoskr", "verk", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
+may_not_depend = ["ratatoskr", "holl", "verk", "safn", "muninn", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "bok"
-may_not_depend = ["ratatoskr", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
+may_not_depend = ["ratatoskr", "holl", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 # The rest of the split (one branch): each crate may use only the crates above it in the split's layer order
 # (stofn ... bok, then muninn, skyggna, leidangr, stjorn, starf, fylgja, einherjar), never ratatoskr.
 [[layer]]
 crate = "muninn"
-may_not_depend = ["ratatoskr", "verk", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
+may_not_depend = ["ratatoskr", "holl", "verk", "skyggna", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "skyggna"
-may_not_depend = ["ratatoskr", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
+may_not_depend = ["ratatoskr", "holl", "bok", "leidangr", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "leidangr"
-may_not_depend = ["ratatoskr", "verk", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
+may_not_depend = ["ratatoskr", "holl", "verk", "stjorn", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "stjorn"
-may_not_depend = ["ratatoskr", "starf", "fylgja", "einherjar", "laekr", "hlid"]
+may_not_depend = ["ratatoskr", "holl", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
 crate = "starf"
-may_not_depend = ["ratatoskr", "fylgja", "einherjar", "laekr"]
+may_not_depend = ["ratatoskr", "holl", "fylgja", "einherjar", "laekr"]
 dev = true
 
 [[layer]]
 crate = "fylgja"
-may_not_depend = ["ratatoskr", "einherjar", "laekr"]
+may_not_depend = ["ratatoskr", "holl", "einherjar", "laekr"]
 dev = true
 
 [[layer]]
 crate = "einherjar"
-may_not_depend = ["ratatoskr", "laekr"]
+may_not_depend = ["ratatoskr", "holl", "laekr"]
 dev = true
 
 # laekr (the streams, the undo and the git actions) is above einherjar: an undo stops, prompts and rewinds sessions.
 [[layer]]
 crate = "laekr"
-may_not_depend = ["ratatoskr", "kvedja"]
+may_not_depend = ["ratatoskr", "holl", "kvedja"]
 dev = true
 
 # hlid (the model gateway) is above stjorn, muninn and the crates below them, and names no crate above itself.
 [[layer]]
 crate = "hlid"
-may_not_depend = ["ratatoskr", "einherjar", "laekr", "vaka", "kvedja"]
+may_not_depend = ["ratatoskr", "holl", "einherjar", "laekr", "vaka", "kvedja"]
 dev = true
 
 # hefill (the agent workbench's core, plan 2026-12-13-agent-workbench) sits under vitni, which makes its table: it uses
 # urdr and the standards only, and never a crate above them.
 [[layer]]
 crate = "hefill"
-may_not_depend = ["ratatoskr", "vitni", "norn", "kvedja", "stjorn", "starf", "fylgja", "einherjar", "laekr"]
+may_not_depend = ["ratatoskr", "holl", "vitni", "norn", "kvedja", "stjorn", "starf", "fylgja", "einherjar", "laekr"]
 dev = true
 
 # kvedja (the command-line client, docs/plans/drgnx/2026-12-08-cli-registry.md Task 6) sits under ratatoskr and beside
 # the hub's own layers: it reaches the clock, the foundation and (later) the crates the commands read, never the sessions.
 [[layer]]
 crate = "kvedja"
-may_not_depend = ["ratatoskr", "starf", "fylgja", "einherjar", "laekr"]
+may_not_depend = ["ratatoskr", "holl", "starf", "fylgja", "einherjar", "laekr"]
+dev = true
+
+# holl (the hub: server, front, connections and sessions, plan 2026-12-22-hub-split-phase-c, 6.6) is above every hub
+# crate and below the binary, which it never names.
+[[layer]]
+crate = "holl"
+may_not_depend = ["ratatoskr"]
 dev = true
