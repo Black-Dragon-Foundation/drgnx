@@ -1218,7 +1218,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
 
         // a runner's health canary is worth no reattach, from any phase: the runner's next check makes a new one
         (_, Event::HubRestarted { .. }) if job.kind == Kind::Canary => Ok(end(
-            Verdict::Infra("hub restarted".into()),
+            Verdict::Infra("the jobs service restarted".into()),
             How::HubRestarted,
         )),
         // a start on a runner that may have left is the runner's to tell: its `hello` lists it (reattached) or not (lost)
@@ -1258,9 +1258,9 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             },
         ) => Ok(end(
             Verdict::Infra(if job.kind == Kind::Server {
-                format!("hub restarted: the server {} was gone", job.id)
+                format!("the jobs service restarted: the server {} was gone", job.id)
             } else {
-                "hub restarted".into()
+                "the jobs service restarted".into()
             }),
             How::ProcessLost(match lost {
                 Lost::ProcessGone if box_over(job, now) => Lost::TimeBoxOver,
@@ -1291,7 +1291,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             requeue(Requeue::Rebooted)
         } else {
             end(
-                Verdict::Infra("hub restarted".into()),
+                Verdict::Infra("the jobs service restarted".into()),
                 How::ProcessLost(*lost),
             )
         }),
@@ -1324,7 +1324,7 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             },
         ) if job.kind == Kind::Server => Ok(end(
             Verdict::Infra(format!(
-                "hub restarted: the server {} never started",
+                "the jobs service restarted: the server {} never started",
                 job.id
             )),
             How::HubRestarted,

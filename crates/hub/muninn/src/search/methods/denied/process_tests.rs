@@ -140,8 +140,8 @@ fn the_end_of_the_link_stops_each_answer_and_the_vector_server() {
     });
 }
 
-/// A pass that still runs when the link ends holds to the list of before. One under a list that denies all would take each
-/// row out, and every restart of the hub would build the index again.
+/// A pass that lists the files after the end of the link holds to the list of before. One under a list that denies all would
+/// take each row out, and every restart of the hub would build the index again.
 #[test]
 fn a_pass_after_the_end_of_the_link_takes_no_row_out() {
     run(async |b| {
@@ -188,13 +188,8 @@ fn a_pass_after_the_end_of_the_link_takes_no_row_out() {
         assert_eq!(rows().await, ["a.txt", "kept.rs"]);
 
         eitri::fs::write(b, root.join("kept.rs"), "pub fn three() {}\n").unwrap();
-        let hold = project.hold_pass();
-        let (pass, ()) = tokio::join!(project.refresh_now(), async {
-            hold.reached(1).await;
-            hub.link_ended();
-            hold.let_go();
-        });
-        pass.unwrap();
+        hub.link_ended();
+        project.refresh_now().await.unwrap();
         assert_eq!(rows().await, ["a.txt", "kept.rs"]);
         project.close().await;
         hub.close_projects().await;

@@ -4,7 +4,7 @@
 //! events on the way are skipped.  Each one first checks the socket's directory ([`trusted`]), as the Lisp client
 //! does, and reads the cap through it.
 
-use runstav::methods::services::ServicesList;
+use runstav::methods::services::{ServiceEntry, ServicesList};
 use runstav::paths::{self, Env};
 use runstav::proof::{self, Cap};
 use runstav::service::{Service, ServiceState};
@@ -104,6 +104,11 @@ pub(crate) fn read_line_within(
 /// Whether the event NAME says that a followed store has moved.
 fn is_change(name: &str) -> bool {
     matches!(name, "bus/change" | "bus/resync")
+}
+
+/// The service of the hub that answers METHOD; none for one of the hub's own.
+fn service_of(method: &str) -> Option<Service> {
+    runstav::registry::find(method).and_then(|m| m.served_by)
 }
 
 /// The hub's error E (the `error` member of an answer) as the CLI's.
@@ -354,40 +359,45 @@ impl Client {
         params: Value,
         within: Duration,
     ) -> villa::Result<Value> {
-        if let Some(service) = runstav::registry::find(method).and_then(|m| m.served_by) {
-            self.while_it_starts(service, STARTS_IN)?;
+        if let Some(service) = service_of(method) {
+            let mut wait = Wait::Until(eykt::clock::real_now() + STARTS_IN);
+            match self.while_it_starts(service, &mut wait) {
+                Err(e) if e.kind() != villa::Kind::Timeout => return Err(e),
+                // it judges nothing: a service that is down, or that does not come in that time, gives its own error to the call
+                _ => {}
+            }
         }
         self.call(method, params, within)
     }
 
-    /// Waits while SERVICE starts, WITHIN at most. It judges nothing: a service that is down, or that does not come in that
-    /// time, gives its own error to the call that needs it.
-    fn while_it_starts(&mut self, service: Service, within: Duration) -> villa::Result<()> {
-        let deadline = eykt::clock::real_now() + within;
-        let left = || deadline.saturating_duration_since(eykt::clock::real_now());
+    /// Waits as WAIT says while SERVICE starts: its row then, or none when the hub keeps no such service.
+    fn while_it_starts(
+        &mut self,
+        service: Service,
+        wait: &mut Wait<'_>,
+    ) -> villa::Result<Option<ServiceEntry>> {
         let mut follows = false;
         loop {
             // a change that comes before an answer is a change too
             let mut moved = false;
             let mut keep = |name: String, _: Value| moved |= is_change(&name);
-            let listed = self.call_keeping("services/list", json!({}), left(), &mut keep)?;
+            let listed = self.call_waiting("services/list", json!({}), wait, &mut keep)?;
             let listed: ServicesList =
                 serde_json::from_value(listed).map_err(|e| villa::Error::invalid(e.to_string()))?;
-            let state = listed.services.iter().find(|s| s.service == service);
+            let entry = listed.services.into_iter().find(|s| s.service == service);
             let comes = |state| matches!(state, ServiceState::Starting | ServiceState::Backoff);
-            if !state.is_some_and(|s| comes(s.state)) {
-                return Ok(());
+            if !entry.as_ref().is_some_and(|s| comes(s.state)) {
+                return Ok(entry);
             }
             if !follows {
                 let from = json!({"cursors": listed.cursor.into_iter().collect::<Vec<_>>()});
-                self.call_keeping("bus/subscribe", from, left(), &mut keep)?;
+                self.call_waiting("bus/subscribe", from, wait, &mut keep)?;
                 follows = true;
             }
             while !moved {
-                let Some((name, _)) = self.event(left())? else {
-                    return Ok(());
-                };
-                moved = is_change(&name);
+                let v: Value = serde_json::from_str(&wait.line(&mut self.reader)?)
+                    .map_err(|e| villa::Error::invalid(e.to_string()))?;
+                moved = v["event"].as_str().is_some_and(is_change);
             }
         }
     }
@@ -498,6 +508,32 @@ impl<'a> Patient<'a> {
         self.client.call_waiting(method, params, &mut wait, keep)
     }
 
+    /// Waits until the service that answers METHOD runs, for as long as it comes back by itself. Unavailable, with its reason,
+    /// when it is down: then only the user starts it again. Nothing to wait for when the hub itself answers METHOD.
+    pub fn until_it_runs(&mut self, method: &str) -> villa::Result<()> {
+        match service_of(method) {
+            Some(service) => self.until_runs(service),
+            None => Ok(()),
+        }
+    }
+
+    fn until_runs(&mut self, service: Service) -> villa::Result<()> {
+        let mut wait = Wait::While {
+            slice: self.slice,
+            alive: &mut *self.alive,
+        };
+        match self.client.while_it_starts(service, &mut wait)? {
+            Some(s) if s.state == ServiceState::Down => {
+                let why = s.why.unwrap_or_default();
+                Err(villa::Error::unavailable(format!(
+                    "the {} service is down: {why}",
+                    service.name()
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The next event the hub sends; none when WITHIN passes without one (that is not a verdict on the hub: the next
     /// call asks its watchdog).
     pub fn event(&mut self, within: Duration) -> villa::Result<Option<(String, Value)>> {
@@ -546,6 +582,18 @@ mod tests {
         proof: Option<&'static str>,
         delay: Duration,
     ) -> (PathBuf, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        stub_with(b, dir, proof, delay, |_| None)
+    }
+
+    /// [`stub_late`] that sends the lines of ANSWERS for a request that it knows.
+    fn stub_with(
+        b: &saman::Blocking,
+        dir: &Path,
+        proof: Option<&'static str>,
+        delay: Duration,
+        answers: impl Fn(&Value) -> Option<Vec<Value>> + Send + Sync + 'static,
+    ) -> (PathBuf, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let answers = std::sync::Arc::new(answers);
         let socket = dir.join("hub-x.sock");
         let cap = "ab".repeat(32);
         eitri::fs::write(b, dir.join("hub-x.cap"), &cap).unwrap();
@@ -557,6 +605,7 @@ mod tests {
                 count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 // a thread per connection: one that stays open must not hold up the accepts behind it
                 let cap = cap.clone();
+                let answers = answers.clone();
                 saman::spawn_thread("ratatoskr:client", move |_b| {
                     let mut w = s.try_clone().unwrap();
                     let hub_nonce = "c".repeat(32);
@@ -570,6 +619,12 @@ mod tests {
                     );
                     for line in BufReader::new(s).lines().map_while(Result::ok) {
                         let v: Value = serde_json::from_str(&line).unwrap();
+                        if let Some(lines) = answers(&v) {
+                            for line in lines {
+                                annall::done(writeln!(w, "{line}"), "writeln");
+                            }
+                            continue;
+                        }
                         let answer = match v["method"].as_str() {
                             Some("hello") => {
                                 let theirs = v["params"]["nonce"].as_str().unwrap();
@@ -756,6 +811,74 @@ mod tests {
             assert!(looks >= 1, "the watchdog was asked while the call waited");
         })
         .unwrap();
+    }
+
+    /// What [`Patient::until_runs`] says of a jobs service that is in each of STATES in turn, and how often it was listed. The
+    /// hub tells of a move only once it is followed, or later than a slice of the wait.
+    fn waited_for(
+        states: &'static [(&'static str, Option<&'static str>)],
+    ) -> (villa::Result<()>, usize) {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("drgnx");
+            eitri::fs::create_dir(b, &dir).unwrap();
+            private(b, &dir);
+            let listed = std::sync::Arc::new(AtomicUsize::new(0));
+            let asked = listed.clone();
+            let (socket, _) = stub_with(b, &dir, None, Duration::ZERO, move |v| {
+                let moved = json!({"event": "bus/change", "data": {}});
+                match v["method"].as_str()? {
+                    "services/list" => {
+                        let at = asked.fetch_add(1, SeqCst);
+                        let (state, why) = states[at.min(states.len() - 1)];
+                        let mut entry = json!({"service": "runners", "state": state});
+                        if let Some(why) = why {
+                            entry["why"] = json!(why);
+                        }
+                        let answer =
+                            json!({"id": v["id"], "result": {"services": [entry], "cursor": null}});
+                        // it is followed from the first list on: each later list is before one more move
+                        Some(if at == 0 {
+                            vec![answer]
+                        } else {
+                            vec![answer, moved]
+                        })
+                    }
+                    "bus/subscribe" => Some(vec![json!({"id": v["id"], "result": {}}), moved]),
+                    _ => None,
+                }
+            });
+            let client = Client::user_at(b, &socket, Duration::from_secs(5)).unwrap();
+            let mut alive = || true;
+            let mut patient = Patient::new(client, Duration::from_millis(50), &mut alive);
+            (patient.until_runs(Service::Runners), listed.load(SeqCst))
+        })
+        .unwrap()
+    }
+
+    /// [C] the command that follows a check when the jobs service ends: it waits on the hub's events while the service comes
+    /// back. A service that is down does not come back, so the wait ends with the reason and what the user does
+    #[test]
+    fn a_patient_command_waits_for_a_service_that_comes_back_and_not_for_one_that_is_down() {
+        let (got, listed) = waited_for(&[("backoff", None), ("starting", None), ("running", None)]);
+        got.unwrap();
+        assert_eq!(listed, 3, "it read the list after each move");
+
+        let why = "it ended too often, and stays down until `ratatoskr services restart runners`";
+        let (got, listed) = waited_for(&[
+            ("backoff", None),
+            (
+                "down",
+                Some(
+                    "it ended too often, and stays down until `ratatoskr services restart runners`",
+                ),
+            ),
+        ]);
+        let e = got.expect_err("nothing starts it but the user");
+        assert_eq!(e.kind(), villa::Kind::Unavailable, "{e:?}");
+        assert!(e.message().contains(why), "{e:?}");
+        assert_eq!(listed, 2);
     }
 
     /// [D] a call of a [`Patient`] on a hub that answers later than any slice (the switch proof run: the hub made

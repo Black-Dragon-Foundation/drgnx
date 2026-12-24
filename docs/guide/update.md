@@ -108,7 +108,7 @@ The steps, in order:
    queue, and a job that runs on a runner that lingers, are not waited for.** A gate or a build that you started with
    `jobs check` keeps running on its runner while the hub restarts: the new hub links to the runner again, takes the
    attempt back, and a build that ended while the hub was down is committed once. A job that waited in the queue is
-   still queued, and `jobs why` says "the hub restarted" until the next placement reads the machines again. A runner's
+   still queued, and `jobs why` says "the jobs service restarted" until the next placement reads the machines again. A runner's
    own health canary is no work of anyone's. The update waits on the hub's events (the change bus of the job store, and the hub's session
    events): it reads `status` once, and again after each event, and never on a tick. `--wait` is its one deadline. If
    something is still busy at the deadline, the update exits with 4 and names it (`job:ID` for a job). Until here the

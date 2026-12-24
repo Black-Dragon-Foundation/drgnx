@@ -781,6 +781,8 @@ struct FakeHub {
     /// Some: a hub serves again once the client asks to reconnect; none: none ever does.
     back_after: Option<()>,
     reconnects: usize,
+    /// Some: the jobs service is down, with this reason, and each call ends as unavailable though the hub is there.
+    down: Option<&'static str>,
     /// The methods called, in order (`bus/subscribe` again after a reconnect).
     log: Vec<String>,
 }
@@ -793,6 +795,7 @@ impl FakeHub {
             calls: 0,
             back_after: None,
             reconnects: 0,
+            down: None,
             log: vec![],
         }
     }
@@ -830,6 +833,13 @@ impl CheckHub for FakeHub {
                 Ok(())
             }
             None => Err(villa::Error::unavailable("no hub came back")),
+        }
+    }
+
+    fn jobs_run(&mut self) -> villa::Result<()> {
+        match self.down {
+            Some(why) => Err(villa::Error::unavailable(why)),
+            None => Ok(()),
         }
     }
 }
@@ -878,6 +888,10 @@ impl CheckHub for GreenHub {
 
     fn reconnect(&mut self) -> villa::Result<()> {
         Err(villa::Error::unavailable("no hub"))
+    }
+
+    fn jobs_run(&mut self) -> villa::Result<()> {
+        Ok(())
     }
 }
 
@@ -1014,6 +1028,28 @@ fn a_followed_check_follows_the_same_check_across_a_hub_restart() {
         // the check is the same one: its state is asked again by its id, after a new subscription
         let subs = hub.log.iter().filter(|m| *m == "bus/subscribe").count();
         assert_eq!(subs, 2, "{:?}", hub.log);
+    })
+    .unwrap();
+}
+
+/// [D] the jobs service ends too often and is down while the hub goes on: the follow ends, says what the user does and gives
+/// the code of a check with no result. It does not ask the live hub again and again
+#[test]
+fn a_followed_check_ends_when_the_jobs_service_is_down() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut running = state(&[("fmt", "running on desktop", None)]);
+        running.done = false;
+        let done = state(&[("fmt", "pass", Some("0"))]);
+        let mut hub = FakeHub::new([running, done].into(), 2);
+        hub.back_after = Some(());
+        hub.down = Some("it stays down until `ratatoskr services restart runners`");
+        let got = follow_check(b, &mut hub, &started(), "t", &d.path().join("out"));
+        let e = got.expect_err("nobody answers for the check");
+        assert_eq!(e.kind(), villa::Kind::Unavailable, "{e:?}");
+        assert!(e.message().contains("services restart runners"), "{e:?}");
+        assert_eq!(fail_following("c1", e), 75);
+        assert_eq!(hub.reconnects, 1);
     })
     .unwrap();
 }

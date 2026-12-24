@@ -1387,7 +1387,7 @@ fn top(b: &saman::Blocking, env: &Env, name: Option<String>, every_ms: u64) -> i
     let name = match name {
         Some(n) => n,
         None => {
-            let list = match c.call("runners/list", json!({}), CALL) {
+            let list = match c.call_of_command("runners/list", json!({}), CALL) {
                 Ok(l) => l,
                 Err(e) => return fail(e),
             };
@@ -1472,7 +1472,7 @@ fn unconfirmed_text(host: &str, keys: &[(String, String)], command: &str) -> Str
 fn confirm_host_key(b: &saman::Blocking, env: &Env, params: &mut Value) -> Option<i32> {
     let host = params["host"].as_str()?.to_string();
     let probed = Client::user(b, env, Duration::from_secs(5))
-        .and_then(|mut c| c.call("runners/probe-host", json!({"host": host}), ADD));
+        .and_then(|mut c| c.call_of_command("runners/probe-host", json!({"host": host}), ADD));
     // a probe that fails is the add's to report: it hits the same wall and says it in its own words
     let probed = probed.ok()?;
     if probed["host_key"].as_str() != Some("unconfirmed") {
@@ -1640,7 +1640,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: RunnerCommand) -> i32 {
     }
     let asked = params.clone();
     match Client::user(b, env, Duration::from_secs(5))
-        .and_then(|mut c| c.call(method, params, within))
+        .and_then(|mut c| c.call_of_command(method, params, within))
     {
         Ok(a) if method == "runners/reclaim" => reclaim_answer(b, env, &asked, &a),
         Ok(a) => {

@@ -140,8 +140,8 @@ controller says (its state, or the memory the job needs and the memory free for 
 
 Your servers (a job you start with no time box, as the editor's language servers are) run on this machine at once and
 take none of its job slots. They are jobs like any other: they show in the jobs list as running, waiting on you ("the
-user stops it"), and `stop` ends them. After a hub restart a server whose process still runs is watched again; one
-whose process is gone ends as infra (`hub restarted: the server … was gone`), so you know to start it again.
+user stops it"), and `stop` ends them. After a restart of the hub or of its jobs service, a server whose process still runs is watched again; one
+whose process is gone ends as infra (`the jobs service restarted: the server … was gone`), so you know to start it again.
 
 A job that ended always says how. `jobs why J` names the reason and prints the last lines of the job's log, for a job
 that failed on a step (`ended red: step 2 of 3 failed, exit 7`), a fetch artifact's download that did not reach its

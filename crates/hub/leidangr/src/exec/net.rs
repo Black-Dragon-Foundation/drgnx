@@ -20,10 +20,10 @@ use std::time::Duration;
 
 /// What a job's `why` file starts with when the hub's relay, not the job, ended it.
 pub const INFRA: &str = "infra: proxy";
-/// The reason of a networked job a graceful hub stop ends (channel review S9).
-pub const HUB_STOPPED: &str = "the hub stopped";
-/// The reason of a networked job a restarted hub finds (relay review B3).
-pub const HUB_RESTARTED: &str = "the hub restarted, and a networked job can't keep its relay";
+/// The reason of a networked job a graceful stop of the jobs service ends (channel review S9).
+pub const HUB_STOPPED: &str = "the jobs service stopped. Its work can be half done: look at what it wrote, then start it again";
+/// The reason of a networked job that a restarted jobs service finds (relay review B3).
+pub const HUB_RESTARTED: &str = "the jobs service restarted, and a networked job can't keep its relay. Its work can be half done: look at what it wrote, then start it again";
 /// Where the sidecar listens inside the job's namespace (its `READY` names it).
 pub const LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 3128);
 /// How long the sidecar's image check or import may take.

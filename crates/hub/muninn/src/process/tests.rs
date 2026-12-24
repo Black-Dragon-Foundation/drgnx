@@ -23,10 +23,15 @@ const LIMIT: Duration = Duration::from_secs(30);
 struct HubEnd {
     host: Arc<dyn Host>,
     bus: straumr::Bus,
+    said: Lines,
 }
+
+/// The names of the lines that the process sent, in their order.
+type Lines = Arc<Mutex<Vec<&'static str>>>;
 
 impl Wire for HubEnd {
     fn call(&self, method: &'static str, params: Value) -> Result<Reply, Error> {
+        saman::lock(&self.said).push(method);
         if method == REGISTER {
             let said: Register = serde_json::from_value(params).unwrap();
             self.bus
@@ -38,6 +43,7 @@ impl Wire for HubEnd {
     }
 
     fn tell(&self, event: &'static str, data: Value) -> bool {
+        saman::lock(&self.said).push(event);
         if event == CHANGE {
             self.bus.publish(serde_json::from_value(data).unwrap());
         } else {
@@ -52,6 +58,8 @@ struct Rig {
     host: Arc<FakeHost>,
     /// The hub's bus.
     bus: straumr::Bus,
+    /// What the process says to the hub.
+    said: Lines,
     /// The hub's folder.
     folder: PathBuf,
     deny: SharedDeny,
@@ -65,14 +73,17 @@ impl Rig {
         eitri::fs::create_dir_all(b, &folder).unwrap();
         let (host, _runtime, _) = host_in(dir).await;
         let bus = straumr::Bus::new(straumr::Limits::default());
+        let said = Lines::default();
         let wire = HubEnd {
             host: host.clone(),
             bus: bus.clone(),
+            said: said.clone(),
         };
         Rig {
             process: Process::new(env, Arc::new(wire)),
             host,
             bus,
+            said,
             folder,
             deny: SharedDeny::load(b, &dir.join("home"), &dir.join("config")),
             _runtime,
@@ -85,6 +96,7 @@ impl Rig {
         let wire = HubEnd {
             host: self.host.clone(),
             bus: self.bus.clone(),
+            said: self.said.clone(),
         };
         self.process = Process::new(env_of(dir), Arc::new(wire));
     }
@@ -327,4 +339,69 @@ fn after_the_end_of_the_link_the_search_answers_nothing() {
         r.process.prepare_stop().await;
         r.host.end().await;
     });
+}
+
+/// The timers of an idle search that no event can replace: (the task that wakes, why). None now.
+const WAKES: &[(&str, &str)] = &[];
+
+/// Each file under DIR with its size and its last write. The shared memory of a store is no file of its own: who reads the
+/// store writes there too.
+fn files(
+    b: &saman::Blocking,
+    dir: &Path,
+    out: &mut BTreeMap<PathBuf, (u64, std::time::SystemTime)>,
+) {
+    for entry in eitri::fs::read_dir(b, dir).unwrap() {
+        let path = entry.unwrap().path();
+        if eitri::fs::is_dir(b, &path) {
+            files(b, &path, out);
+        } else if !path.to_string_lossy().ends_with("-shm") {
+            let is = eitri::fs::metadata(b, &path).unwrap();
+            out.insert(path, (is.len(), is.modified().unwrap()));
+        }
+    }
+}
+
+/// Catches: a tick of the search in its own process, which the idle minute of the hub does not see (the hub's clock is not
+/// the clock of its services). With an open project and nothing asked, a minute wakes only what [`WAKES`] names, says
+/// nothing to the hub and writes no file.
+#[test]
+fn an_idle_minute_of_the_search_wakes_says_and_writes_nothing() {
+    saman::entry(|b| {
+        crate::clock::on_virtual(async {
+            let dir = tempfile::tempdir().unwrap();
+            let r = Rig::new(b, dir.path()).await;
+            r.starts().await;
+            let root = repo(b, dir.path());
+            r.open(&root).await.unwrap();
+            // the work that the open leaves ends before the minute begins: the first pass, its quiet periods, and the one
+            // deadline that a store arms at a read (it wakes once, also when the read ended long before)
+            assert_eq!(crate::clock::barrier().await, Vec::<String>::new());
+            for _ in 0..=urdr::readers::READER_LIMIT.as_secs() {
+                crate::clock::advance(Duration::from_secs(1)).await;
+            }
+            assert_eq!(crate::clock::barrier().await, Vec::<String>::new());
+
+            saman::lock(&r.said).clear();
+            let (mut before, mut after) = (BTreeMap::new(), BTreeMap::new());
+            files(b, dir.path(), &mut before);
+            let mut woke: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+            for second in 1..=60 {
+                let step = crate::clock::advance(Duration::from_secs(1)).await;
+                assert_eq!((step.busy.len(), step.unnamed), (0, 0), "{step:?}");
+                for task in step.origins {
+                    woke.entry(task).or_default().push(second);
+                }
+            }
+            files(b, dir.path(), &mut after);
+            let named: Vec<&str> = WAKES.iter().map(|(task, _)| *task).collect();
+            let tasks: Vec<&str> = woke.keys().map(String::as_str).collect();
+            assert_eq!(tasks, named, "each woke at these seconds: {woke:?}");
+            assert_eq!(*saman::lock(&r.said), Vec::<&str>::new());
+            assert_eq!(before, after);
+            r.process.prepare_stop().await;
+            r.host.end().await;
+        });
+    })
+    .unwrap();
 }
