@@ -387,13 +387,17 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   `repo`, `ratatoskr queue list|add [--repo DIR]|order|refuse`), and the outside tools `queue op=read`, `queue op=write` (a
   bound manager; `repo` defaults to the agent's home folder). A merge into a target that is not one of
   `work.integration-branches` is refused at once (target not watched).
-- **The ref watcher** (`stjorn::refs`): a reader of the project's watcher; on a git event it checks each open merge
-  of that repository into one of `work.integration-branches` (`git merge-base --is-ancestor HEAD TARGET`), lands it
-  at the target's head, moves it to its branch's new head, or refuses it when its branch is gone or its target is no
+- **The ref watcher** (`stjorn::refs`): it follows each [open project](hub.md#open-projects) as a reader of the
+  project's watcher. When the project opens, when its integration branches change and on a git event it checks each
+  open merge of that repository into one of `work.integration-branches` (`git merge-base --is-ancestor HEAD TARGET`),
+  lands it at the target's head, moves it to its branch's new head, or refuses it when its branch is gone or its target is no
   longer watched. A landed merge whose head left its target stays landed with one `rule` note.
   It watches the integration branches' refs themselves (`refs/heads/<branch>` in the repository's git dir, the
   watcher's `Ref` event), so a merge made in a worktree the hub does not watch lands at once too.
   A ledger's branch counts as merged once it is in one of the same branches.
+  The branches are those of the repository's own project. While its settings file cannot be read, no merge is queued,
+  landed or refused, and what a plan says of its branch stays as it was. When the file is right again, the waiting
+  merges are judged at once.
 - **The notice** (`norn::tracker::notices::wait_cleared`): when a wait clears, "B2 landed in rel/0.1.0 at SHA; A3 is
   ready" (or "B2 is now in-review; …") goes to each attached outside agent the user bound as manager and to the
   waiting task's assignee, and a `wait-cleared` note on the waiting task wakes a hub-run manager through its digest.

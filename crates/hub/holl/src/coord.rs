@@ -765,6 +765,18 @@ impl Hub for ToolHub {
             })
             .collect()
     }
+
+    fn integration_branches(
+        &self,
+        folder: std::path::PathBuf,
+    ) -> BoxFuture<'_, Result<Vec<String>, String>> {
+        Box::pin(async move {
+            self.settings
+                .integration_branches_in(&folder)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
 }
 
 #[cfg(test)]
@@ -954,6 +966,23 @@ mod tests {
             })
         })
         .unwrap();
+    }
+
+    /// Catches: the queue's tool judging a merge by the shipped branches, because its hub never asks the settings. (These
+    /// settings have no table of projects, so they cannot answer.)
+    #[test]
+    fn the_tools_ask_the_settings_for_a_projects_branches() {
+        saman::block_on_current(async move {
+            let hub = ToolHub {
+                signals: Arc::new(Signals::default()),
+                editors: Arc::new(Default::default()),
+                settings: Arc::new(crate::settings::Settings::new()),
+                front: Default::default(),
+                cell: Default::default(),
+            };
+            let e = hub.integration_branches("/w/p".into()).await.unwrap_err();
+            assert!(e.contains("work.integration-branches"), "{e}");
+        })
     }
 
     #[test]

@@ -1240,36 +1240,80 @@ fn a_worktree_named_through_a_link_is_seeded() {
     .unwrap()
 }
 
-/// Pattern D. A feed subscriber that lagged past the channel's 256 versions marks the trees stale and re-diffs them:
-/// the version it missed reaches the overlay.
+/// Pattern D. The watcher lost events (the kernel's queue overflowed): every worktree is read again as a whole, so an edit
+/// that no event named reaches its overlay.
 #[test]
-fn lagged_feed_rediffs() {
+fn a_lost_queue_reads_the_worktrees_again() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().drive(async move {
             let (_f, p, trees) = with_trees(b, 1).await;
+            let q = quiet_watch(b, &p);
             let key = seeded(&p, &trees[0]).await;
             assert!(tree_rows(&p, &key).await.is_empty());
             edit(b, &trees[0], "core/f1.el", "missed-fn");
-            let (tx, rx) = tokio::sync::broadcast::channel(256);
-            let version = |path: &str| laekr::streams::tap::Touched {
-                worktree: key.clone(),
-                path: path.into(),
-            };
-            // the version of f1 is the first of 300: the subscriber never sees it
-            tx.send(version("core/f1.el")).unwrap();
-            for _ in 0..299 {
-                tx.send(version("core/f0.el")).unwrap();
-            }
-            drop(tx);
             let checks = tree_live(&p, &key).await.checks;
-            p.feed(rx).expect("the first feed is taken").await.unwrap();
+            q.send(hrafn::WatchEvent::Overflow);
+            p.view_for(&trees[0], false).await.unwrap();
             p.settle_trees().await;
-            let rows = tree_rows(&p, &key).await;
-            assert_eq!(
-                rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
-                ["core/f1.el"]
+            assert_eq!(row_paths(&p, &key).await, ["core/f1.el"]);
+            assert!(
+                tree_live(&p, &key).await.checks > checks,
+                "the whole tree was read"
             );
-            assert!(tree_live(&p, &key).await.checks > checks, "a lag re-diffs");
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern B: tier 2 takes each request on a permit that the test gives. An event of the project's own watcher names a file
+/// of a worktree: that file is embedded before the rest, though it is the last one in every other order. Nothing but the
+/// watcher tells the index of it.
+#[test]
+fn a_file_that_changed_in_a_worktree_is_embedded_before_the_rest() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (cache, ac) = (tempfile::tempdir().unwrap(), power(b, true));
+            let f = fixture(b, &lisp_files(20));
+            let wt = f.home.path().join("src/wt-0");
+            let at = wt.to_str().unwrap();
+            git(b, &f.root, &["worktree", "add", "-q", "-b", "topic", at]);
+            let embedder = Arc::new(WorkerEmbedder::new(spec(
+                cache.path(),
+                ac.path(),
+                &["--device", "cpu"],
+            )));
+            let permits = Arc::new(Semaphore::new(0));
+            let mut s = project_spec(b, &f, vec![embedder], ac.path());
+            s.test_permits = Some(permits.clone());
+            let p = Project::open(s).await.unwrap();
+            p.set_gate_wait(BOUND);
+            p.refresh_now().await.unwrap();
+            let q = quiet_watch(b, &p);
+            let key = seeded(&p, &wt).await;
+            edit(b, &wt, "core/f9.el", "edited-in-the-worktree");
+            let mut arrived = p.arrivals();
+            q.send(hrafn::WatchEvent::File {
+                tree: key,
+                rel: "core/f9.el".into(),
+            });
+            // the project's reader has the event: no driver runs here, so only the question below takes it
+            clock::timeout(Duration::from_secs(10), arrived.changed())
+                .await
+                .expect("the event arrives")
+                .unwrap();
+            p.view_for(&wt, false).await.unwrap();
+            p.settle_trees().await;
+            p.start_tier2();
+            // a request holds the chunks of 4 files: `f9` is the last of 20 by its name
+            permits.add_permits(2);
+            status_until(&p, "the first files", |s| s.embedded >= 4).await;
+            let vectors = p.cache(&model_id()).await.unwrap();
+            let left = hrafn::missing(p.store(), &vectors, 1000).await.unwrap();
+            assert!(!left.is_empty(), "the rest waits");
+            assert!(
+                left.iter().all(|(_, _, t)| !t.contains("Run number 9.")),
+                "the changed file is embedded first"
+            );
         })
     })
     .unwrap()

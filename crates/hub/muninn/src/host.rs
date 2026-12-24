@@ -40,8 +40,53 @@ pub struct Anchored {
     pub anchors: Vec<FileAnchor>,
 }
 
+/// What the search service does to a project: the hub keeps the list of the projects that are open, and the service, which
+/// opens and closes them, tells it each step. An epoch names one opening ([`Host::project_moved`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProjectMove {
+    /// It is being opened; its main checkout is ROOT.
+    Opens { root: PathBuf },
+    /// The opening EPOCH ended well.
+    Opened { epoch: u64 },
+    /// The opening EPOCH failed.
+    OpenFailed { epoch: u64, why: OpenFail },
+    /// It was closed to be opened again, and the open did not begin.
+    NotOpened { why: OpenFail },
+    /// It is being closed, to be opened again.
+    Reopens { why: Reopen },
+    /// The user deletes its index.
+    Deletes,
+    /// The opening EPOCH is closed.
+    Closed { epoch: u64 },
+}
+
+/// Why a project is not open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenFail {
+    /// Its folder is not there.
+    Gone,
+    /// The deny-list, or the rule for a root, refuses its folder.
+    Denied,
+    /// Its index cannot be opened.
+    Index,
+}
+
+/// Why a project is closed and opened again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reopen {
+    /// The deny-list moved and touches it.
+    DenyListMoved,
+    /// The engine or a model was installed.
+    EngineInstalled,
+    /// Its base is another checkout.
+    BaseMoved,
+}
+
 /// What the search service asks of the hub.
 pub trait Host: Base {
+    /// The search does M to the project ID. The answer is the epoch of the opening that the hub's list has for it now (none:
+    /// it has none), or the hub's refusal in words: a project whose [`ProjectMove::Opens`] is refused is not opened.
+    fn project_moved(&self, id: &str, m: ProjectMove) -> Result<Option<u64>, String>;
     fn door(&self) -> norn::project::Door;
     /// The names under which the settings of the project of AT are kept; an error is never "no project".
     fn project_names<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>>;
@@ -79,6 +124,9 @@ pub trait Host: Base {
 }
 
 impl<H: Host + ?Sized> Host for Arc<H> {
+    fn project_moved(&self, id: &str, m: ProjectMove) -> Result<Option<u64>, String> {
+        (**self).project_moved(id, m)
+    }
     fn door(&self) -> norn::project::Door {
         (**self).door()
     }

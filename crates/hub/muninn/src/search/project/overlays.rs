@@ -315,31 +315,7 @@ impl Inner {
         match job {
             // each reads the whole tree
             Job::Seed | Job::Check => self.tracks.listed(&row.key, at),
-            Job::Recheck {
-                step: Some(step), ..
-            } => self.tracks.paid(&row.key, *step),
-            Job::Recheck { step: None, .. } => {}
-        }
-        Ok(())
-    }
-
-    /// The edit history's hints, by tree key: PATHS re-checked; LAGGED (hints were dropped): every tree is in doubt and
-    /// re-diffed. Keys of trees not registered are not this project's overlays (yet).
-    async fn hints(
-        self: &Arc<Self>,
-        paths: &HashMap<String, BTreeSet<String>>,
-        lagged: bool,
-    ) -> Result<(), ProjectError> {
-        if lagged {
-            self.tracks.doubt_worktrees(track::Doubt::Overflow);
-        }
-        for r in self.store.trees().await? {
-            if lagged {
-                self.start(r.id, &r.key, Job::Check);
-            } else if let Some(p) = paths.get(&r.key) {
-                let paths = p.iter().cloned().collect();
-                self.start(r.id, &r.key, Job::Recheck { paths, step: None });
-            }
+            Job::Recheck { step, .. } => self.tracks.paid(&row.key, *step),
         }
         Ok(())
     }
@@ -395,9 +371,8 @@ impl Project {
         let Some((given_root, given_git)) = found else {
             return self.base_view().await;
         };
-        // the key is of the paths as given: the watcher tags the tree's events with it, and the feed names it. The
-        // overlay reads and watches the true names: `eitri` refuses a link in a path, and a watcher reports true names
-        // (macOS's temporary folders are under /var, a link to /private/var)
+        // the key is of the paths as given: the watcher tags the tree's events with it. The overlay reads and watches the
+        // true names: `eitri` refuses a link in a path, and a watcher reports true names (macOS's temporary folders are under /var, a link to /private/var)
         let key = crate::search::key::worktree_key(&given_root, &given_git);
         let (troot, git_dir) = clock::blocking(move |b| {
             Ok::<_, io::Error>((
@@ -535,59 +510,6 @@ impl Project {
                 annall::done(j.await, "project");
             }
         }
-    }
-
-    /// The history's `file-version` feed reaches the overlays (once per project): the versions waiting are taken
-    /// together, and each tree re-checks its paths; a lag (the channel dropped versions) is a doubt of every tree, and each
-    /// one is re-diffed. The task ends when the feed closes. None: the project has its feed already.
-    pub fn feed<V: FileVersion>(
-        &self,
-        mut rx: tokio::sync::broadcast::Receiver<V>,
-    ) -> Option<crate::clock::Spawned<()>> {
-        use tokio::sync::broadcast::error::{RecvError, TryRecvError};
-        if self
-            .inner
-            .fed
-            .swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
-            return None;
-        }
-        // the project is not kept open by its feed: a closed project's feed ends at its next version
-        let weak = Arc::downgrade(&self.inner);
-        Some(clock::spawn("search:feed", async move {
-            loop {
-                let mut hints: HashMap<String, BTreeSet<String>> = HashMap::new();
-                let (mut lagged, mut closed) = (false, false);
-                match rx.recv().await {
-                    Ok(v) => {
-                        let (worktree, path) = v.worktree_path();
-                        hints.entry(worktree).or_default().insert(path);
-                    }
-                    Err(RecvError::Lagged(_)) => lagged = true,
-                    Err(RecvError::Closed) => closed = true,
-                }
-                while !closed {
-                    match rx.try_recv() {
-                        Ok(v) => {
-                            let (worktree, path) = v.worktree_path();
-                            hints.entry(worktree).or_default().insert(path);
-                        }
-                        Err(TryRecvError::Lagged(_)) => lagged = true,
-                        Err(TryRecvError::Empty) => break,
-                        Err(TryRecvError::Closed) => closed = true,
-                    }
-                }
-                let Some(inner) = weak.upgrade() else { return };
-                // an edited file is embedded before the rest (MP-14)
-                inner.note_recent(hints.values().flatten());
-                if let Err(e) = inner.hints(&hints, lagged).await {
-                    tracing::warn!("search: the history feed of {}: {e}", inner.root.display());
-                }
-                if closed {
-                    return;
-                }
-            }
-        }))
     }
 
     /// Drops the overlays of removed worktrees (not those `git worktree list` shows `locked`) and of trees unused

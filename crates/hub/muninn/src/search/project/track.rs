@@ -529,15 +529,6 @@ impl Tracks {
         s.apply(key, Event::Doubt { why, at });
     }
 
-    /// Hints of every worktree were missed (the feed of the edit history dropped versions).
-    pub fn doubt_worktrees(&self, why: Doubt) {
-        let mut s = saman::lock(&self.0);
-        let at = s.next();
-        for (_, t) in s.tracks.iter_mut().filter(|(k, _)| *k != MAIN_TREE) {
-            t.apply(Event::Doubt { why, at });
-        }
-    }
-
     /// What a query needs of the tree KEY now. PROVED: the watcher has proved that every event up to now is in the queue. A
     /// proof of a tree that is not watched is none, and with no proof only a listing from now on answers.
     pub fn need(&self, key: &str, proved: bool) -> Need {

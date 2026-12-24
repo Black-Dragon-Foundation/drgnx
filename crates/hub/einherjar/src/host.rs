@@ -44,8 +44,8 @@ pub trait Host: starf::host::Host {
     fn edit_history(&self) -> Option<Arc<dyn crate::history::EditHistory>>;
     /// Whether the overlay of the session KEY holds the file at the absolute PATH.
     fn overlay_holds<'a>(&'a self, key: &'a str, path: &'a Path) -> Boxed<'a, bool>;
-    /// The watcher's events for the git worktree ROOT a session works in reach its project's history.
-    fn watch_folder<'a>(&'a self, root: &'a Path) -> Boxed<'a, ()>;
+    /// The session SID works in the git worktree ROOT: the hub follows that checkout until the session ends.
+    fn watch_folder<'a>(&'a self, root: &'a Path, sid: &'a str) -> Boxed<'a, ()>;
     /// A revert a crash cut short is finished.
     fn finish_pending_reverts(&self) -> Boxed<'_, ()>;
     /// A gateway registration for a session's profile: CHAIN, booked under JOB, as AGENT in SCOPE, with the
@@ -108,8 +108,8 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     fn overlay_holds<'a>(&'a self, key: &'a str, path: &'a Path) -> Boxed<'a, bool> {
         (**self).overlay_holds(key, path)
     }
-    fn watch_folder<'a>(&'a self, root: &'a Path) -> Boxed<'a, ()> {
-        (**self).watch_folder(root)
+    fn watch_folder<'a>(&'a self, root: &'a Path, sid: &'a str) -> Boxed<'a, ()> {
+        (**self).watch_folder(root, sid)
     }
     fn finish_pending_reverts(&self) -> Boxed<'_, ()> {
         (**self).finish_pending_reverts()

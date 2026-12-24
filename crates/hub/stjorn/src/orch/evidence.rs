@@ -19,9 +19,9 @@ pub async fn record(front: &dyn Host, e: Evidence) -> Result<(), Error> {
         .write(tx, move |tx| norn::write::evidence::record(tx, &e, None))
         .await
         .map_err(crate::coord::fail)?;
-    let proof_runs = front.settings().values_for(None).work_flake_proof_runs;
     // the evidence is kept whatever the register makes of it
-    if let Err(err) = crate::flakes::on_evidence(&front.writer().db, &rows, proof_runs).await {
+    if let Err(err) = crate::flakes::on_evidence(&front.writer().db, &rows, front.settings()).await
+    {
         tracing::warn!("the flake register: {err}");
     }
     Ok(())

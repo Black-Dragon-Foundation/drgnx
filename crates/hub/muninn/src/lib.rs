@@ -9,8 +9,8 @@
 //! - [`host`]: what the search service asks of the hub.
 //!
 //! The `search/*` and `embed/*` method handlers are here too ([`search::methods`]); the MCP backend and the calls to the
-//! running hub (`search`, `embed serve`) stay in `ratatoskr`. What the index reads of the edit history comes in through
-//! [`search::project::FileVersion`].
+//! running hub (`search`, `embed serve`) stay in `ratatoskr`. The index reads nothing of the edit history: the project's
+//! own watcher tells it of each change.
 
 // the hub's paths the moved files use
 use dromi as sandbox;

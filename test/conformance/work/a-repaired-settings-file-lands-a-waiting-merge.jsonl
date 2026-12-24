@@ -1,0 +1,22 @@
+{"scenario": "work/a-repaired-settings-file-lands-a-waiting-merge", "requires": ["v1", "test-hooks"], "doc": "A merge of the queue waits while its project's settings file cannot be read: no other branches judge it. The merge of task/x into develop is queued while the project file of $ROOT/work names develop. With the hub down, task/x is merged into develop and the file is broken; the hub that starts then leaves the merge queued. When the file is right again the merge lands, though no ref moves after that. The commits are made at fixed dates, so task/x's head is known ahead."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=2026-01-01T00:00:00Z && mkdir -p $ROOT/work && cd $ROOT/work && git init -q -b main && echo base > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init && git branch develop && git checkout -q -b task/x && echo x > b.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m x && git checkout -q develop && test \"$(git rev-parse task/x)\" = 4958c6dec518dedffca8035d5892bbe1c5ab1856"], "expect_code": 0}
+{"do": "write_file", "path": "$ROOT/work/.drgnx/settings.toml", "text": "work.integration-branches = [\"develop\"]\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "queue/write", "params": {"op": "add", "repo": "$ROOT/work", "branch": "task/x", "head": "4958c6dec518dedffca8035d5892bbe1c5ab1856", "target": "develop"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:m"}}, "within_ms": 15000}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/work && git merge -q --ff-only task/x"], "expect_code": 0}
+{"do": "write_file", "path": "$ROOT/work/.drgnx/settings.toml", "text": "work.integration-branches = [\"develop\"\n"}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "connect", "conn": "d", "hub": "h2"}
+{"do": "send", "conn": "d", "json": {"id": 1, "method": "streams/open", "params": {"root": "$ROOT/work", "branch": "develop"}}}
+{"do": "expect", "conn": "d", "json": {"id": 1, "result": {"trunk": "$number"}}, "within_ms": 15000}
+{"do": "send", "conn": "d", "json": {"id": 2, "method": "queue/write", "params": {"op": "add", "repo": "$ROOT/work", "branch": "task/x", "head": "4958c6dec518dedffca8035d5892bbe1c5ab1856", "target": "develop"}}}
+{"do": "expect", "conn": "d", "json": {"id": 2, "error": {"code": "not-allowed", "message": {"$text": "settings.toml"}}}, "within_ms": 15000}
+{"do": "send", "conn": "d", "json": {"id": 3, "method": "queue/list", "params": {}}}
+{"do": "expect", "conn": "d", "json": {"id": 3, "result": {"merges": [{"id": "$m", "state": "queued"}]}}}
+{"do": "write_file", "path": "$ROOT/work/.drgnx/settings.toml", "text": "work.integration-branches = [\"develop\"]\n"}
+{"do": "poll", "conn": "d", "json": {"id": 4, "method": "queue/list", "params": {}}, "expect": {"id": 4, "result": {"merges": [{"id": "$m", "state": "landed"}]}}, "within_ms": 15000, "every_ms": 200}

@@ -466,6 +466,16 @@ impl Settings {
     /// files.
     pub fn serve(&self, b: &saman::Blocking, root: &Path) -> std::io::Result<(String, Vec<Value>)> {
         let who = self.identify(b, root)?;
+        self.serve_as(b, who, root)
+    }
+
+    /// [`Settings::serve`] of ROOT, a checkout of the project WHO.
+    fn serve_as(
+        &self,
+        b: &saman::Blocking,
+        who: norn::project::Identity,
+        root: &Path,
+    ) -> std::io::Result<(String, Vec<Value>)> {
         let (main, id) = (who.root, who.id);
         let served = Served {
             worktree: eitri::fs::canonicalize(b, root)?,
@@ -1021,6 +1031,71 @@ impl Settings {
     pub fn values_for(&self, project: Option<&str>) -> RuntimeValues {
         let key = self.project_key(project);
         load::values_in(&self.stack.snapshot(), &scope(key.as_deref()))
+    }
+
+    /// The branches that a merge of FOLDER's project lands in (`work.integration-branches`), or why they are not known
+    /// ([`Settings::values_in`]).
+    pub async fn integration_branches_in(
+        self: &Arc<Self>,
+        folder: &Path,
+    ) -> villa::Result<Vec<String>> {
+        let v = self.values_in(folder, "work.integration-branches").await?;
+        Ok(v.work_integration_branches)
+    }
+
+    /// The green runs that prove a flake of FOLDER's project fixed (`work.flake-proof-runs`), or why they are not known
+    /// ([`Settings::values_in`]).
+    pub async fn flake_proof_runs_in(self: &Arc<Self>, folder: &Path) -> villa::Result<u32> {
+        let v = self.values_in(folder, "work.flake-proof-runs").await?;
+        Ok(v.work_flake_proof_runs)
+    }
+
+    /// The runtime values of the project that FOLDER is in, for a reader of KEY. The project is served when it was not,
+    /// so that its files count. A folder that is no repository and no project of its own has the values of no project.
+    ///
+    /// An error is never answered with the values of no project, because a merge would then be judged by the branches of
+    /// another project: a folder that matches two projects, a new folder that git cannot say anything about, and a
+    /// project's file that is refused or whose entry of KEY is.
+    async fn values_in(self: &Arc<Self>, folder: &Path, key: &str) -> villa::Result<RuntimeValues> {
+        let unknown = |why: &str| {
+            villa::Error::invalid(format!(
+                "`{key}` of the project of {} is not known: {why}",
+                folder.display()
+            ))
+        };
+        let Some(door) = self.door.get() else {
+            return Err(unknown("the hub has no table of projects"));
+        };
+        let Some(who) = door.identify_repo(folder).await? else {
+            return Ok(self.values_for(None));
+        };
+        if let (Some(why), norn::project::State::Provisional(_)) = (&who.git_error, &who.state) {
+            return Err(unknown(why));
+        }
+        let id = who.id.clone();
+        if !saman::lock(&self.served).contains_key(&id) {
+            let me = self.clone();
+            let read = saman::blocking::FS
+                .run("settings-serve", move |b| {
+                    let root = who.root.clone();
+                    me.serve_as(b, who, &root)
+                })
+                .await;
+            let (_, problems) = read
+                .map_err(|e| unknown(&e.to_string()))?
+                .map_err(|e| unknown(&e.to_string()))?;
+            for p in problems {
+                tracing::warn!(project = %id, "settings: {p}");
+            }
+        }
+        // the value and whether a file can say another one are read from one snapshot
+        let snap = self.stack.snapshot();
+        let at = scope(Some(&id));
+        match snap.unread_in(key, &at) {
+            Some((skipan::Level::Project | skipan::Level::ProjectLocal, why)) => Err(unknown(why)),
+            // a file of the user or the machine keeps its last good value, for every project alike
+            _ => Ok(load::values_in(&snap, &at)),
+        }
     }
 
     /// NAME's value in effect for PROJECT (none: global), as JSON of its runtime type, and whether PROJECT has ever

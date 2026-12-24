@@ -339,12 +339,23 @@ struct Entry {
     remove: Vec<Value>,
 }
 
+/// What the last read of one file did not take in.
+#[derive(Clone, PartialEq, Eq)]
+enum Unread {
+    /// The whole file, and why: its level stays as it was.
+    File(String),
+    /// These keys, each with its problem; the rest of the file stands.
+    Keys(BTreeMap<String, String>),
+}
+
 /// One consistent view of every setting: it never changes after it is made.
 #[derive(Clone, Default)]
 pub struct SettingsSnapshot {
     defs: BTreeMap<String, Def>,
     /// (key, level, tag): the tag is the id of a scoped or project level (`*` for a global override), else empty
     entries: BTreeMap<(String, Level, String), Entry>,
+    /// (level, tag) of each file that the last read did not take in whole.
+    unread: BTreeMap<(Level, String), Unread>,
     generation: u64,
 }
 
@@ -463,6 +474,43 @@ impl SettingsSnapshot {
 
     pub fn provenance_in(&self, key: &str, scope: &Scope) -> villa::Result<Provenance> {
         Ok(self.resolve(key, scope)?.1)
+    }
+
+    /// The level whose file can say another value of KEY for SCOPE than the value here, and why: the last read refused
+    /// the file, or its entry of KEY. None when no such file can change the value (a more specific level holds it, or
+    /// every file was read). For a reader that must not go on with a fallback.
+    pub fn unread_in(&self, key: &str, scope: &Scope) -> Option<(Level, &str)> {
+        let def = self.defs.get(key)?;
+        for level in Level::ALL.into_iter().rev() {
+            if level == Level::BuiltIn {
+                break;
+            }
+            for tag in scope.tags(level).into_iter().flatten() {
+                let problem = match self.unread.get(&(level, tag.to_string())) {
+                    Some(Unread::File(why)) => Some(why),
+                    Some(Unread::Keys(keys)) => keys.get(key),
+                    None => None,
+                };
+                if let Some(why) = problem {
+                    return Some((level, why));
+                }
+                // this value holds, whatever a file below says; a union takes every level
+                if def.merge == Merge::Replace && self.entry(key, level, tag).is_some() {
+                    return None;
+                }
+            }
+        }
+        None
+    }
+
+    /// Note what the read of the file of LEVEL and TAG refused, in place of what an earlier read did.
+    fn note_unread(&mut self, level: Level, tag: &str, unread: Unread) {
+        let at = (level, tag.to_string());
+        if matches!(&unread, Unread::Keys(k) if k.is_empty()) {
+            self.unread.remove(&at);
+        } else {
+            self.unread.insert(at, unread);
+        }
     }
 
     /// What a bad entry of the setting does (the hub keeps the last good value of a [`OnError::LastGood`] key).
@@ -1036,14 +1084,15 @@ impl Settings {
                 .map_err(|p| {
                     villa::Error::invalid(format!("The file was written but reads back wrong: {p}"))
                 })?;
-                Some(parsed.entries)
+                Some((parsed.entries, parsed.bad))
             }
             None => None,
         };
         // the commit, in one short lock, onto the settings as they are now (a define or a clear since the copy stays)
         let mut g = self.lock();
         let mut next = (*g.cur).clone();
-        if let Some(entries) = fresh {
+        if let Some((entries, bad)) = fresh {
+            next.note_unread(level, tag, Unread::Keys(bad));
             next.entries
                 .retain(|(_, l, t), _| !(*l == level && t == tag));
             for (k, e) in entries {
@@ -1085,11 +1134,14 @@ impl Settings {
         };
         let mut problems = Vec::new();
         let mut read = Vec::new();
+        let mut refused = Vec::new();
         for ((level, tag), spec) in files {
             let text = match read_text(b, readers.get(&level), &spec.path) {
                 Ok(t) => t,
                 Err(e) => {
-                    problems.push(format!("{}: {e}", spec.path.display()));
+                    let problem = format!("{}: {e}", spec.path.display());
+                    problems.push(problem.clone());
+                    refused.push((level, tag, problem));
                     continue;
                 }
             };
@@ -1107,7 +1159,8 @@ impl Settings {
             ) {
                 Ok(p) => p,
                 Err(problem) => {
-                    problems.push(problem);
+                    problems.push(problem.clone());
+                    refused.push((level, tag, problem));
                     continue;
                 }
             };
@@ -1117,12 +1170,16 @@ impl Settings {
         // the commit, in one short lock, onto the settings as they are now
         let mut g = self.lock();
         let mut next = (*g.cur).clone();
+        for (level, tag, problem) in refused {
+            next.note_unread(level, &tag, Unread::File(problem));
+        }
         for (level, tag, entries, bad) in read {
+            next.note_unread(level, &tag, Unread::Keys(bad.clone()));
             let mut fresh: BTreeMap<(String, Level, String), Entry> = entries
                 .into_iter()
                 .map(|(k, e)| ((k, level, tag.clone()), e))
                 .collect();
-            for key in bad {
+            for key in bad.into_keys() {
                 let id = (key.clone(), level, tag.clone());
                 if next
                     .defs
@@ -1164,6 +1221,9 @@ impl Settings {
             let generation = next.generation;
             g.cur = Arc::new(next);
             Self::announce(&mut g, changed, generation);
+        } else if next.unread != g.cur.unread {
+            // no value moved, but whether the files say the same did: no new generation, and nobody is told
+            g.cur = Arc::new(next);
         }
         Ok(problems)
     }

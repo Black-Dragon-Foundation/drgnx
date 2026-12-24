@@ -48,6 +48,7 @@
 //! - [`runner_cli`]: `ratatoskr runner …`, the runners from a terminal, a client of the running hub.
 //! - [`plugins`]: the installed plugins, the user's approval of their files by hash, which run for a project, and the
 //!   approval cards; [`plugins_cli`]: `ratatoskr plugins …`, installing them from a terminal.
+//! - [`projects`]: the list of the open projects, each with its state and who holds it.
 //! - [`work`]: the Work space's hub side (machines, shell reads).
 //! - [`workbench`]: the agent workbench in the hub: the agent session that joins an agent CLI's hooks to its bridge
 //!   (`hefill`).
@@ -165,6 +166,7 @@ pub use kvedja::store_cli;
 pub use leidangr::jobs_db;
 pub use vitni::runtime_db;
 pub mod proc_record;
+pub mod projects;
 pub mod say;
 pub use kvedja::search_cli;
 mod search_mcp;

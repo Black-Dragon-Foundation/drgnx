@@ -80,8 +80,8 @@ pub struct Core {
     pub huddles: std::sync::Arc<crate::runner::huddle::Huddles>,
     /// The worktrees a revert, a redo or a take runs in, one at a time each ([`laekr::undo`]).
     pub reverts: laekr::undo::revert::Reverts,
-    /// The watchers of the trees sessions work in, served once each ([`laekr::streams::tap`]).
-    pub taps: laekr::streams::tap::Taps,
+    /// How far the task is that keeps the held checkouts in their projects' watchers ([`laekr::streams::tap`]).
+    pub followed: laekr::streams::tap::Followed,
     /// The planning sessions of Say it and the channel to their shell ([`crate::say`]).
     pub say: crate::say::Say,
     /// The terminals' workers and where their patches go ([`crate::term`]).

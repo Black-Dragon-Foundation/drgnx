@@ -1,7 +1,7 @@
 //! The whole path of one change by an outside agent, through the bridge that the agent's client starts: it finds the code
 //! by meaning, changes five places in three files in one call, checks, commits, and finds the new text with both searches.
 //! The row counts its calls and bytes beside the same change with plain reads and edits.
-
+//! The bridge is that of [`crate::control`], so the row needs the test hooks.
 #![cfg(feature = "test-hooks")]
 
 use crate::control::{Bridge, tool_text};

@@ -43,7 +43,8 @@ pub(crate) use hosts::DumpedQueue;
 #[cfg(test)]
 mod index_host_tests;
 #[cfg(test)]
-mod streams_host_tests;
+pub(crate) mod open_projects_tests;
+mod opens;
 
 /// What `status` and the doctor say of agents: every session starts in the job sandbox (`agents::launch`), and a host
 /// that cannot give one refuses to start the session.
@@ -78,8 +79,8 @@ pub struct Front {
     pub tools: Arc<verk::Coord>,
     /// The tools' view of the hub; [`ToolHub::bind`] gives it the front once that is in its `Arc`.
     pub tool_hub: Arc<ToolHub>,
-    /// The repositories whose refs the merge queue's watcher follows ([`stjorn::refs`]).
-    pub ref_watches: stjorn::refs::RefWatches,
+    /// The projects that are open, and who holds each ([`crate::projects`]).
+    pub(crate) opens: opens::Opens,
     /// The tools on the sessions' sockets and for outside bridges ([`crate::sessions`]).
     pub mcp: crate::sessions::McpHandle,
     /// The gateway ([`crate::gateway`]).
@@ -289,12 +290,12 @@ impl Front {
                 },
                 ..Default::default()
             },
+            opens: opens::Opens::new(bus.bus()),
             bus,
             streams: laekr::streams::Hub::default(),
             browser_nevers: crate::browser::nevers::Nevers::default(),
             tools,
             tool_hub,
-            ref_watches: stjorn::refs::RefWatches::default(),
             tree,
             ended: AtomicBool::new(false),
             refusals: Mutex::new(Refusals::default()),
@@ -327,6 +328,24 @@ impl Front {
             self.core.records.start(&self.tree, graph.deny.clone());
         }
         self.core.predict.start(&self.tree);
+    }
+
+    /// The tasks that follow the open projects, until the hub's stop: the merge queue's refs, and the checkouts that
+    /// somebody works in. The stop ends them before the projects close ([`Front::close_projects`]).
+    pub fn start_followers(self: &Arc<Self>) {
+        let refs = stjorn::refs::follow(Arc::<Front>::downgrade(self));
+        crate::clock::spawn_in(&self.tree, "refs:follow", refs);
+        let checkouts = laekr::streams::tap::follow(Arc::<Front>::downgrade(self));
+        crate::clock::spawn_in(&self.tree, "search:follow", checkouts);
+    }
+
+    /// The search ends at the hub's stop: no project opens from now on, and each open one closes.
+    pub async fn close_projects(&self) {
+        annall::done(
+            self.opens.apply(crate::projects::Event::Stop),
+            "the stop of the open projects",
+        );
+        self.search.close_projects().await;
     }
 
     pub fn next_conn(&self) -> u64 {
@@ -447,6 +466,11 @@ impl Front {
     /// The connection CONN is gone: no more events for it.
     pub fn gone(&self, conn: u64) {
         lock_conns(&self.conns).remove(&conn);
+        // after the connection left the registry: a hold that is made from now on finds no connection, and is not kept
+        annall::done(
+            self.opens.apply(crate::projects::Event::ConnGone { conn }),
+            "the holds of a connection that ended",
+        );
         self.editors.gone(conn);
         self.bus.gone(conn);
         self.pair.editor_gone(conn);

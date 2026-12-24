@@ -136,22 +136,25 @@ impl CoordTool for QueueWriteTool {
                 _ => None,
             };
             let args = change(args, home.as_deref())?;
-            // an add's folder as its repository's common git dir, read before the write (git never runs under it)
-            let repo = match &args {
+            // read before an add's write (git never runs under it): its folder as its repository's common git dir, and the
+            // branches that the project of that folder lands merges in
+            let (repo, watched) = match &args {
                 QueueWrite::Add { repo, .. } => {
-                    let dir = std::path::PathBuf::from(repo);
+                    let folder = std::path::PathBuf::from(repo);
+                    let dir = folder.clone();
                     let found = saman::spawn_blocking("queue-repo", move |b| {
                         norn::project::repo_of(b, &dir)
                     })
                     .await
                     .map_err(|e| format!("git: {e}"))?
                     .map_err(|e| format!("git: {e}"))?;
-                    Some(found.ok_or_else(|| format!("{repo} is not in a git repository"))?)
+                    let common =
+                        found.ok_or_else(|| format!("{repo} is not in a git repository"))?;
+                    (common, coord.hub().integration_branches(folder).await?)
                 }
-                _ => None,
+                _ => Default::default(),
             };
             // only a manager gets here: the guard read the role (the tool table's `Manager` row)
-            let watched = integration_branches(coord);
             let caller =
                 norn::scope::Caller::from_identity(who, &norn::project::ProjectCache::default());
             let id = coord
@@ -169,7 +172,7 @@ impl CoordTool for QueueWriteTool {
                             tx,
                             &caller,
                             NewMerge {
-                                repo: repo.unwrap_or_default(),
+                                repo,
                                 branch,
                                 head,
                                 target,
@@ -202,23 +205,6 @@ impl CoordTool for QueueWriteTool {
             Ok(json!({ "id": id }).to_string())
         })
     }
-}
-
-/// The integration branches (`work.integration-branches`) as the hub read them; a hub that names none (no settings)
-/// gives the shipped default, `main` and `master`, as the records' ledger reader does.
-fn integration_branches(coord: &Coord) -> Vec<String> {
-    let names = ["work.integration-branches".to_owned()];
-    let rows = coord.hub().known_settings(Some(names.as_slice()));
-    rows.iter()
-        .find(|r| r["name"] == "work.integration-branches")
-        .and_then(|r| r["value"].as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(serde_json::Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_else(|| vec!["main".to_owned(), "master".to_owned()])
 }
 
 /// This file's tools.
@@ -296,6 +282,118 @@ mod tests {
             // the manager passes the check: what it asked for (a merge that is not there) is what fails
             let manager = call("m1").await;
             assert!(manager.is_err() && !refused(&manager), "{manager:?}");
+        })
+    }
+
+    /// A hub whose every session is a manager; the project of FOLDER has the branches BRANCHES, or settings that cannot be
+    /// read.
+    struct OneProject {
+        folder: PathBuf,
+        branches: Result<Vec<String>, String>,
+    }
+
+    impl crate::Hub for OneProject {
+        fn sessions(&self) -> BoxFuture<'_, Option<Vec<crate::SessionRow>>> {
+            Box::pin(async { None })
+        }
+        fn notify(&self) {}
+        fn session_role<'a>(&'a self, _sid: &'a str) -> BoxFuture<'a, Option<Role>> {
+            Box::pin(async { Some(Role::Manager) })
+        }
+        fn integration_branches(
+            &self,
+            folder: PathBuf,
+        ) -> BoxFuture<'_, Result<Vec<String>, String>> {
+            Box::pin(async move {
+                if folder == self.folder {
+                    self.branches.clone()
+                } else {
+                    Err(format!("asked about {}", folder.display()))
+                }
+            })
+        }
+    }
+
+    /// `queue_write` as a manager's session in DIR, of a hub whose project at DIR has BRANCHES: the state of each merge
+    /// then, or its error's text.
+    async fn as_manager(
+        dir: &std::path::Path,
+        branches: Result<&[&str], &str>,
+        args: serde_json::Value,
+    ) -> Result<Vec<&'static str>, String> {
+        let hub = OneProject {
+            folder: dir.to_path_buf(),
+            branches: branches
+                .map(|l| l.iter().map(|b| (*b).to_owned()).collect())
+                .map_err(str::to_owned),
+        };
+        let coord = std::sync::Arc::new(Coord::new(
+            norn::scope::testkit::coord_at(dir.join("work.db")).await,
+            std::sync::Arc::new(hub),
+        ));
+        let who = Identity::Session {
+            agent: "ada".into(),
+            sid: "m1".into(),
+            profile: None,
+            job: None,
+            task: None,
+            home: dir.to_path_buf(),
+        };
+        let ctx = (coord.clone(), who);
+        if let mimir::ToolResult::Err(text) = guarded(QueueWriteTool).call(&ctx, args).await {
+            return Err(text);
+        }
+        let queue = coord.db().read(|c| Ok(merges::list(c)?)).await.unwrap();
+        Ok(queue.iter().map(|m| m.state.word()).collect())
+    }
+
+    /// A folder that git takes for a repository with no commit.
+    async fn bare_repository() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for d in [".git/objects", ".git/refs/heads"] {
+            eitri::fs::create_dir_all_async(dir.path().join(d))
+                .await
+                .unwrap();
+        }
+        eitri::fs::write_async(dir.path().join(".git/HEAD"), "ref: refs/heads/main\n")
+            .await
+            .unwrap();
+        dir
+    }
+
+    /// Catches: a merge judged by the branches of no project. The project of the merge's repository names `develop` only,
+    /// so a merge into it is queued and one into `main`, a shipped branch, is refused.
+    #[test]
+    fn an_add_is_judged_by_the_branches_of_its_own_project() {
+        saman::block_on_current(async {
+            let add = |dir: &std::path::Path, target: &str| json!({"op": "add", "repo": dir, "branch": "task/x", "head": "0123abcd", "target": target});
+            let dir = bare_repository().await;
+            let taken = as_manager(dir.path(), Ok(&["develop"]), add(dir.path(), "develop")).await;
+            assert_eq!(taken, Ok(vec!["queued"]));
+            let dir = bare_repository().await;
+            let refused = as_manager(dir.path(), Ok(&["develop"]), add(dir.path(), "main")).await;
+            assert_eq!(
+                refused,
+                Ok(vec!["refused"]),
+                "main is no branch of this project"
+            );
+        })
+    }
+
+    /// Catches: settings that cannot be read taken for the shipped ones, and an op that names no repository stopped by
+    /// them.
+    #[test]
+    fn unread_settings_stop_an_add_and_no_other_op() {
+        saman::block_on_current(async {
+            let dir = bare_repository().await;
+            let unread = Err("settings.toml: line 1");
+            let add = json!({"op": "add", "repo": dir.path(), "branch": "task/x", "head": "0123abcd", "target": "main"});
+            let e = as_manager(dir.path(), unread, add).await.unwrap_err();
+            assert!(e.contains("settings.toml"), "{e}");
+            let dir = bare_repository().await;
+            let order = json!({"op": "order", "id": "merge:none", "position": 1});
+            let e = as_manager(dir.path(), unread, order).await.unwrap_err();
+            assert!(!e.contains("settings.toml"), "{e}");
         })
     }
 

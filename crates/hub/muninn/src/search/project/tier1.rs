@@ -199,6 +199,9 @@ impl Inner {
         taken: &events::Taken,
         at: u64,
     ) -> Result<(), ProjectError> {
+        // the files that just changed are embedded before the rest; a step that is tried again notes them again
+        self.note_recent(taken.hints.values().flatten());
+        self.note_recent(taken.saves.iter());
         #[cfg(feature = "test-hooks")]
         self.events_hook().await?;
         let trees = self.store.trees().await?;
@@ -258,8 +261,7 @@ impl Inner {
                     return Some((r, Job::Check));
                 }
                 let paths = taken.hints.get(&r.key)?.iter().cloned().collect();
-                let step = Some(at);
-                Some((r, Job::Recheck { paths, step }))
+                Some((r, Job::Recheck { paths, step: at }))
             })
             .collect();
         // before the step counts as written, or a query could take a tree for current whose job has only begun
