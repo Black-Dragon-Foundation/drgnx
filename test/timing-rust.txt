@@ -29,6 +29,8 @@ holl lib regroup_ten_thousand_time release
 holl lib debug_fork_start
 holl lib a_python_fork_to_a_late_pass_is_quick
 holl lib a_js_fork_to_a_late_pass_is_quick
+# live: needs the pack-built grammars (DRGNX_PACK_GRAMMARS), so it reads red where a run has none
+ratatoskr it the_time_of_a_question release
 # the perf lane's budgets (perf-exclusive.sh, release, pinned): timing rows since they read real time
 holl lib forecast_plan_perf release
 holl lib forecast_remaining_perf release
