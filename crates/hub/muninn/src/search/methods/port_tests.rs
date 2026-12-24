@@ -10,6 +10,7 @@ use crate::host::{EditorTexts, ProjectIs, Unknown, WhichProject};
 use crate::search::project::{Project, ProjectSpec};
 use hattr::host::Boxed;
 use hrafn::aside::Body;
+use runstav::methods::Params;
 use runstav::paths;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt as _;
@@ -141,19 +142,80 @@ fn a_text_that_is_not_on_disk_goes_to_the_search_once() {
         assert_eq!(sent(&host), ["a.txt"]);
         assert_eq!(hits(&hub, &host, &root, "xray", of).await, ["a.txt"]);
         assert_eq!(sent(&host), Vec::<String>::new());
+
+        // the project ends: nothing of it is kept
+        super::opens::close_all(&hub.projects, None, None).await;
+        assert_eq!(hits(&hub, &host, &root, "xray", of).await, ["a.txt"]);
+        assert_eq!(sent(&host), ["a.txt"], "a text outlives its project");
         hub.close_projects().await;
         host.end().await;
     });
 }
 
+/// A text that is larger than all that the search keeps is searched as every other one, and sent with each answer.
+#[test]
+fn a_text_larger_than_the_limit_is_searched_and_not_kept() {
+    run(async |b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, host, _runtime, _kept) = rig(dir.path()).await;
+        let root = repo(b, dir.path());
+        let mut large = "a line of a large text\n".repeat(crate::search::held::KEPT_LIMIT / 23 + 1);
+        large.push_str("zulu\n");
+        assert!(large.len() > crate::search::held::KEPT_LIMIT);
+        *saman::lock(&host.overlay) = vec![("a.txt".into(), Body::Text(text(&large)))];
+        for _ in 0..2 {
+            let found = hits(&hub, &host, &root, "zulu", Some("s1")).await;
+            assert_eq!(found, ["a.txt"]);
+            assert_eq!(sent(&host), ["a.txt"]);
+        }
+        hub.close_projects().await;
+        host.end().await;
+    });
+}
+
+/// Each question about ROOT, whose folder the user keeps out, is answered with no name of a file and no text of one.
+async fn shows_nothing(hub: &Arc<Hub>, host: &FakeHost, root: &Path) {
+    fn of<T: serde::de::DeserializeOwned>(v: &serde_json::Value) -> T {
+        serde_json::from_value(v.clone()).unwrap()
+    }
+    let word = |mode: &str| json!({"root": root, "text": "quebec", "mode": mode, "scope": "all"});
+    let named = json!({"root": root, "name": "quebec"});
+    let asked = [
+        Params::SearchQuery(of(&word("text"))),
+        Params::SearchQuery(of(&word("auto"))),
+        Params::SearchSymbols(of(&named)),
+        Params::SearchUsages(of(&named)),
+        Params::SearchMap(of(&json!({"root": root}))),
+        Params::SearchStatus(of(&json!({"root": root}))),
+        Params::SearchFiles(of(&json!({"root": root, "query": ""}))),
+    ];
+    for question in asked {
+        let Ok(answer) = super::answer(hub, host, question).await else {
+            panic!("a question of the search is not answered");
+        };
+        let said = match answer {
+            Ok(v) => v.to_string(),
+            Err(e) => e.message,
+        };
+        assert!(!said.contains("plain.txt"), "a name: {said}");
+        assert!(!said.contains("quebec one"), "a text: {said}");
+    }
+}
+
 /// The index of a project whose folder the user's list refuses is deleted, but not while nobody knows whether the folder is
-/// that project's root: it can be a checkout of a project whose root is allowed.
+/// that project's root: it can be a checkout of a project whose root is allowed. The index that stays answers nothing: no
+/// hit, no name of a file and no text.
 #[test]
 fn an_index_stays_while_the_project_of_its_folder_is_not_known() {
     run(async |b| {
         let dir = tempfile::tempdir().unwrap();
         let (hub, host, _runtime, _kept) = rig(dir.path()).await;
         let root = repo(b, dir.path());
+        eitri::fs::write(b, root.join("plain.txt"), "quebec one\n").unwrap();
+        assert_eq!(
+            hits(&hub, &host, &root, "quebec", None).await,
+            ["plain.txt"]
+        );
         let id = hub.project(&*host, &root).await.unwrap().id().to_owned();
         let dirs = hub.dirs().unwrap();
         let store = hrafn::CodeStore::path_of(&paths::state_dir(&dirs.env), &id);
@@ -175,7 +237,10 @@ fn an_index_stays_while_the_project_of_its_folder_is_not_known() {
             eitri::fs::present_async(&store).await,
             "the index is deleted on a guess"
         );
+        shows_nothing(&hub, &host, &root).await;
+        // known again, and the index not deleted yet
         *saman::lock(&host.unknown) = None;
+        shows_nothing(&hub, &host, &root).await;
         hub.delete_refused(&*host).await;
         assert!(!eitri::fs::present_async(&store).await, "the index stays");
         hub.close_projects().await;

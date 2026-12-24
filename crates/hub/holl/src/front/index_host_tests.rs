@@ -3,7 +3,6 @@
 //! test-pattern: plain (A): each row sets the state through the front and asks the port once.
 
 use super::Front;
-use crate::projects::State;
 use crate::store::WorkDb;
 use hattr::overrides::Override;
 use muninn::host::{Host, OpenFail, ProjectMove};
@@ -179,65 +178,56 @@ fn the_index_port_changes_its_stamp_when_a_vector_key_changes() {
     })
 }
 
-/// The state of the project `p1` in the hub's list, in words that a row can compare.
-fn listed(front: &Front) -> String {
-    front
-        .opens
-        .read(|list| match list.get("p1").unwrap().state {
-            State::Opening { epoch, .. } => format!("opening {epoch}"),
-            State::Open { epoch, .. } => format!("open {epoch}"),
-            State::Closing { epoch, .. } => format!("closing {epoch}"),
-            State::Closed { .. } => "closed".into(),
-        })
+/// The steps of one project through PORT, in the order of their calls, whoever awaits an answer and when. It reads only what
+/// PORT answers, so it holds for each port to the hub, in this process or over a link. An `Opens` of a project that opens
+/// or is open answers the epoch that it has, and one of a closed project the next epoch.
+async fn steps_count_from_their_calls(port: &dyn Host, root: &Path) {
+    let opens = || ProjectMove::Opens { root: root.into() };
+    let fails = |epoch| ProjectMove::OpenFailed {
+        epoch,
+        why: OpenFail::Index,
+    };
+    assert_eq!(port.project_moved("p1", opens()).await, Ok(Some(1)));
+    // as a drop tells it: nobody waits for the answer
+    drop(port.project_moved("p1", fails(1)));
+    let after = port.project_moved("p1", opens()).await;
+    assert_eq!(after, Ok(Some(2)), "the step that was dropped is lost");
+
+    // two calls, the answers awaited the other way round
+    let failed = port.project_moved("p1", fails(2));
+    let next = port.project_moved("p1", opens());
+    assert_eq!(next.await, Ok(Some(3)));
+    assert_eq!(failed.await, Ok(None));
+    assert_eq!(port.project_moved("p1", opens()).await, Ok(Some(3)));
 }
 
-/// A step that the search tells with no answer awaited, as a drop does, counts from its call, and so before each step that
-/// is told after it.
+/// A step of an opening that has ended does nothing to the opening that came after it. As
+/// [`steps_count_from_their_calls`], it reads only what PORT answers.
+async fn late_steps_change_nothing(port: &dyn Host, root: &Path) {
+    let opens = || ProjectMove::Opens { root: root.into() };
+    let why = OpenFail::Index;
+    let tell = async |m| annall::done(port.project_moved("p1", m).await, "a step");
+    assert_eq!(port.project_moved("p1", opens()).await, Ok(Some(1)));
+    tell(ProjectMove::OpenFailed { epoch: 1, why }).await;
+    assert_eq!(port.project_moved("p1", opens()).await, Ok(Some(2)));
+    tell(ProjectMove::Opened { epoch: 1 }).await;
+    tell(ProjectMove::Closed { epoch: 1 }).await;
+    // it still opens: it can end well
+    let opened = port.project_moved("p1", ProjectMove::Opened { epoch: 2 });
+    assert_eq!(opened.await, Ok(Some(2)));
+    tell(ProjectMove::OpenFailed { epoch: 1, why }).await;
+    tell(ProjectMove::Closed { epoch: 1 }).await;
+    assert_eq!(port.project_moved("p1", opens()).await, Ok(Some(2)));
+}
+
 #[test]
 fn a_step_of_a_project_counts_from_its_call() {
-    with_front(async |front, dir| {
-        let opens = || ProjectMove::Opens {
-            root: dir.join("p"),
-        };
-        let first = Host::project_moved(&*front, "p1", opens()).await;
-        assert_eq!(first, Ok(Some(1)));
-        let why = OpenFail::Index;
-        let fails = Host::project_moved(&*front, "p1", ProjectMove::OpenFailed { epoch: 1, why });
-        drop(fails);
-        assert_eq!(listed(&front), "closed", "nobody waited for the answer");
-
-        // two calls, the answers awaited the other way round
-        let again = Host::project_moved(&*front, "p1", opens()).await;
-        assert_eq!(again, Ok(Some(2)));
-        let fails = Host::project_moved(&*front, "p1", ProjectMove::OpenFailed { epoch: 2, why });
-        let next = Host::project_moved(&*front, "p1", opens());
-        assert_eq!(next.await, Ok(Some(3)));
-        annall::done(fails.await, "the second opening failed");
-        assert_eq!(listed(&front), "opening 3");
-    })
+    with_front(async |front, dir| steps_count_from_their_calls(&*front, &dir.join("p")).await)
 }
 
-/// The end of an opening that the list has no more does nothing to the opening that came after it.
 #[test]
 fn a_late_step_of_an_earlier_opening_does_not_pass_a_later_one() {
-    with_front(async |front, dir| {
-        let tell = async |m| annall::done(Host::project_moved(&*front, "p1", m).await, "a step");
-        let opens = || ProjectMove::Opens {
-            root: dir.join("p"),
-        };
-        tell(opens()).await;
-        let why = OpenFail::Index;
-        tell(ProjectMove::OpenFailed { epoch: 1, why }).await;
-        tell(opens()).await;
-        tell(ProjectMove::Opened { epoch: 1 }).await;
-        assert_eq!(listed(&front), "opening 2");
-        tell(ProjectMove::Closed { epoch: 1 }).await;
-        assert_eq!(listed(&front), "opening 2");
-        tell(ProjectMove::Opened { epoch: 2 }).await;
-        assert_eq!(listed(&front), "open 2");
-        tell(ProjectMove::OpenFailed { epoch: 1, why }).await;
-        assert_eq!(listed(&front), "open 2");
-    })
+    with_front(async |front, dir| late_steps_change_nothing(&*front, &dir.join("p")).await)
 }
 
 /// The user's other settings stay when the search sets its own, and a second answer replaces the first.

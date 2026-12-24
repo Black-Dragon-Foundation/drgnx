@@ -281,9 +281,17 @@ impl Hub {
                 continue;
             }
             // the base can be another checkout than the project's root, which is the one that an open asks about
-            if let Ok((root, _)) = project_id(host, &base).await
-                && !refuses(&list, &root).await
-            {
+            let root = match project_id(host, &base).await {
+                Ok((root, _)) => root,
+                Err(e) => {
+                    let base = base.display();
+                    tracing::warn!(
+                        "search: the index of {base} stays, its project is not known: {e}"
+                    );
+                    continue;
+                }
+            };
+            if !refuses(&list, &root).await {
                 continue;
             }
             let gone = self

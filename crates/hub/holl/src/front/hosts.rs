@@ -703,7 +703,9 @@ impl muninn::host::Host for Front {
         id: &'a str,
         m: muninn::host::ProjectMove,
     ) -> Boxed<'a, Result<Option<u64>, String>> {
-        Box::pin(async move { self.opens.moved(id, m).map_err(|why| why.to_string()) })
+        // now, not when the answer is awaited: the steps of a project count in the order of the calls
+        let answer = self.opens.moved(id, m).map_err(|why| why.to_string());
+        Box::pin(std::future::ready(answer))
     }
     fn project_names<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
         Box::pin(Front::project_names(self, at))

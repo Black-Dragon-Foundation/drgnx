@@ -100,6 +100,8 @@ struct Open {
     deny: Arc<norn::deny::DenyList>,
     _watch: Arc<hrafn::ProjectWatch>,
     /// Keeps the entry of `Hub::watches` alive as long as the project is open.
+    /// The texts that are kept for its questions go with it.
+    _texts: super::held::TextsOf,
     _watch_state: Arc<Mutex<hrafn::WatchState>>,
 }
 
@@ -138,7 +140,7 @@ pub struct Hub {
     /// The vectors of the agents' overlay texts ([`super::meaning`]).
     meaning: Arc<Meaning>,
     /// The texts of the last answers that are not on disk ([`super::held`]).
-    held: super::held::HeldTexts,
+    held: Arc<super::held::HeldTexts>,
     /// The task that drops the vectors of an overlay that ended was started ([`Hub::follow_overlays`]).
     following_overlays: OnceLock<()>,
     /// The hub's stop tree: the search's owners of turns start in it ([`Hub::configure`]).
@@ -454,7 +456,7 @@ impl Hub {
             following: OnceLock::new(),
             following_deny: OnceLock::new(),
             meaning: Arc::new(Meaning::new(MEMORY_LIMIT)),
-            held: super::held::HeldTexts::new(super::held::KEPT_LIMIT),
+            held: Arc::new(super::held::HeldTexts::new(super::held::KEPT_LIMIT)),
             following_overlays: OnceLock::new(),
             owners: tree.clone(),
         })
@@ -954,7 +956,9 @@ impl Hub {
                 embedders.push(e.clone());
             }
         }
-        for (i, s) in self.servers(host).await.into_iter().enumerate() {
+        // one question for all that the gateway has: its servers, and below its `vectors` providers with their stamp
+        let had = Self::providers(host).await;
+        for (i, s) in had.embedders.unwrap_or_default().into_iter().enumerate() {
             fingerprints.push(
                 self.probed(&s)
                     .await
@@ -970,9 +974,6 @@ impl Hub {
             embedders.push(b);
         }
         // the `vectors` providers (another machine's `embed serve`): lookup sources, embedders when trusted (MP-18)
-        // the stamp first: a key that lands between the two is in the sources and not yet in the stamp, so the next
-        // call opens the project once more, never the reverse
-        let had = Self::providers(host).await;
         fingerprints.extend(had.vectors_stamp);
         let remotes = had.vectors;
         // a project that cannot be read is an error the user sees (the Search view's state line), never a search
@@ -1175,6 +1176,7 @@ impl Hub {
             sources: sources_sig,
             deny,
             _watch: watch,
+            _texts: self.held.texts_of(project.id()),
             _watch_state: state,
         });
         // the longest turn of the slot: every other call on this project waited for it

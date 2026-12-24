@@ -740,11 +740,14 @@ impl Project {
                     .ok()
                     .flatten();
                 let same = match real {
-                    Some(real) => project_id(&*spec.door, &real)
-                        .await
-                        .ok()
-                        .filter(|(r, _)| *r == root)
-                        .map(|_| real),
+                    Some(real) => {
+                        // not known now: no open on another base, which would build the whole index again
+                        let (of, _) = project_id(&*spec.door, &real).await.map_err(|e| {
+                            let base = b.display();
+                            io::Error::other(format!("the project of search.base {base}: {e}"))
+                        })?;
+                        (of == root).then_some(real)
+                    }
                     None => None,
                 };
                 if same.is_none() {
@@ -1309,6 +1312,11 @@ impl Project {
         tasks.append(&mut saman::lock(&self.inner.jobs));
         tasks.append(&mut saman::lock(&self.inner.owned));
         tasks
+    }
+
+    /// Whether [`Project::close`] was called.
+    pub(super) fn is_ending(&self) -> bool {
+        self.inner.ending.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// The project ends, and it is the one place that ends it: tier 2, the trees' running work and the project's own tasks

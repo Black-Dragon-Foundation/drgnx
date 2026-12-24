@@ -1407,7 +1407,8 @@ small reads and one `stat`).
   carry the blob of those bytes. The rest are `moved` and the answer is incomplete.
 
 **The base checkout** is the main checkout unless the project's `drgnx-search-base` names another checkout of it
-(a folder that is not one is warned about and ignored). Tier 1 lists, reads and diffs that checkout, `.drgnx/search.toml`
+(a folder that is not one is warned about and ignored; when the project table cannot say it, the project does not open and
+the next question asks again). Tier 1 lists, reads and diffs that checkout, `.drgnx/search.toml`
 is read there at every listing, and it is the watcher's main tree; the main checkout is then a worktree like any other. The store keeps
 the base's folder in `meta.base_root`: a different one at open resets the index (the trees with it), so the base is
 built again and every tree re-seeds against it. The setting is part of the project's signature, so changing it opens

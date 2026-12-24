@@ -207,11 +207,16 @@ impl Hub {
         }
     }
 
-    /// What the user's editor holds under ROOT and has not saved.
-    async fn unsaved_texts(&self, host: &dyn Host, root: &Path) -> villa::Result<EditorTexts> {
-        let ask = self.held.ask(Asker::editor(root));
+    /// What the user's editor holds under ROOT, a checkout of P, and has not saved.
+    async fn unsaved_texts(
+        &self,
+        host: &dyn Host,
+        p: &Project,
+        root: &Path,
+    ) -> villa::Result<EditorTexts> {
+        let ask = self.held.ask(Asker::editor(p.id(), root));
         let EditorHeld { texts, unplaced } = host.unsaved_texts(root, ask.known()).await?;
-        let texts = ask.texts(texts)?.into_iter();
+        let texts = ask.texts(texts, || !p.is_ending())?.into_iter();
         Ok(EditorTexts {
             // the editor holds texts only: a path without one is not of it
             texts: texts
@@ -235,13 +240,14 @@ impl Hub {
     ) -> Result<Asides, Error> {
         let overlay = match session {
             Some(key) => {
-                let ask = self.held.ask(Asker::overlay(key, &of.root));
+                let ask = self.held.ask(Asker::overlay(p.id(), key, &of.root));
                 let told = host.overlay_texts(key, &of.root, ask.known()).await;
-                told.and_then(|told| ask.texts(told)).map_err(internal)?
+                told.and_then(|told| ask.texts(told, || !p.is_ending()))
+                    .map_err(internal)?
             }
             None => Vec::new(),
         };
-        let editor = editor_texts(self.unsaved_texts(host, &of.root)).await;
+        let editor = editor_texts(self.unsaved_texts(host, p, &of.root)).await;
         if editor.is_none() {
             of.fresh
                 .lags

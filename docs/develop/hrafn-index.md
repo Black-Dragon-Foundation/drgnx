@@ -131,6 +131,13 @@ other questions wait. `Project::open` first takes out what the list names (`proj
 of each worktree, the hunks of the history, then the vectors that no other holder has. A mark in the store
 (`deny.forget-vectors`), set in the same transaction as the rows, lets an open that was cut end the work the next time.
 
+The index of a project whose root the list refuses is deleted (`Hub::delete_refused`), at each change of the list and at the
+hub's start. The folder of an index can be another checkout than the root of its project, so the hub is asked which project
+it is of. When it cannot say (`muninn::host::Unknown`), the index stays, the log says so, and the next change of the list or
+the next start tries again: nothing is deleted on a guess. An index that stays answers nothing, because each question asks
+for the project first and a refused root does not open. In the same way, a project does not open while the hub cannot say
+whether `search.base` names a checkout of it; the question is an error, and the next one asks again.
+
 While the user's deny file has a problem, `SharedDeny::search` is an error, so the door answers nothing and no project
 opens. The task that follows the list ends each open project, keeps their roots in memory, and opens them again when the
 file is right. A pass that still runs before that end holds to the last list that had no problem
