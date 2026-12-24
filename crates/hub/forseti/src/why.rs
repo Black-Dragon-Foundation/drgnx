@@ -136,6 +136,7 @@ pub fn oom_lines(grants: &[OomGrant], end: Option<&OomEnd>) -> Vec<String> {
             need_mib,
             ceiling_mib,
             jobs: n,
+            ..
         }) => out.push(format!(
             "oom end: it needs {} at {}, and the ceiling is {}",
             mib(*need_mib),
@@ -268,6 +269,7 @@ mod tests {
             need_mib: 30_000,
             ceiling_mib: 22_528,
             jobs: 1,
+            peak_mib: None,
         };
         assert_eq!(
             oom_lines(&grants[..1], Some(&end))

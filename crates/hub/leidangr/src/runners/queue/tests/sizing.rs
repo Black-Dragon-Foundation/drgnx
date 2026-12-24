@@ -75,6 +75,7 @@ fn an_automatic_jobs_oom_rerun_reaches_the_machines_room() {
             s.oom_rerun_max,
             &prior,
             forseti::ceiling::hard(auto, Some(16_000)),
+            None,
         ),
         forseti::rerun::Rerun::Again
     );
@@ -152,7 +153,7 @@ fn the_need_line_and_the_grant_read_the_same_estimate() {
             let s2 = spec.clone();
             q.hand(move |_, q, st| q.record_run(st, &s2, LOCAL, &ran, 150));
             let s3 = spec.clone();
-            let est = q.core(move |st| st.estimate_on(&s3, None, LOCAL, 0));
+            let est = q.core(move |st| st.estimate_on(&s3, None, LOCAL, 0, false));
             let est_mib = forseti::grant::reserve_mib(&est, spec.mem_mib.min);
             let (grant, _) = forseti::grant::grant_for(&spec, est_mib, 8192, 8);
             assert_eq!(grant.reserve_mib, 4000);
@@ -251,7 +252,7 @@ fn a_stage_on_a_tree_of_another_size_bucket_reads_its_siblings_rows() {
             let g2 = grown.clone();
             let (estimate, basis) = q.core(move |st| {
                 (
-                    st.estimate_on(&g2, None, LOCAL, 0),
+                    st.estimate_on(&g2, None, LOCAL, 0, false),
                     st.basis_on(&g2, None, LOCAL, 0).estimate,
                 )
             });
@@ -262,6 +263,44 @@ fn a_stage_on_a_tree_of_another_size_bucket_reads_its_siblings_rows() {
             assert_eq!(
                 grant.reserve_mib, 3730,
                 "the nearest bucket's figure binds the grant"
+            );
+        })
+    })
+    .unwrap();
+}
+
+/// [D] the OOM re-run rule's machines: the most a machine gives a job is its ceiling less the runaway margin, over every
+/// machine that may take the job, one that is away too
+#[test]
+fn the_largest_cap_counts_a_machine_that_is_away() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            for (runner, ceiling_mib) in [("r1", 2_304), ("r2", 16_000)] {
+                add(&q, runner, 600);
+                let hello = Frame::HelloOk {
+                    version: PROTO_VERSION,
+                    bundle: String::new(),
+                    hub_id: "h".into(),
+                    runner_id: String::new(),
+                    boot_id: String::new(),
+                    linger: true,
+                    attempts: vec![],
+                    missing: vec![],
+                    ceiling_mib,
+                };
+                frame(&q, runner, hello, 100);
+                settle_room(&q, runner, 1_000, 100);
+            }
+            let mut x = job("x1", Priority::P3, 512);
+            x.spec.mem_mib.max = forseti::ceiling::AUTO;
+            q.submit_on_owner(x, 100);
+            lost(&q, "r2", 110);
+            let q2 = q.clone();
+            assert_eq!(
+                q.core(move |st| q2.most_cap(st, "x1", 256)),
+                Some(16_000 - 256)
             );
         })
     })

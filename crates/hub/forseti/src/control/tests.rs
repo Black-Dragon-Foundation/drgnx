@@ -1972,3 +1972,30 @@ fn the_io_hold_holds_a_new_job_within_its_band_and_never_an_idle_machine() {
     assert_eq!(pulls(&a), 1, "an idle machine is never held for IO: {a:?}");
     assert_eq!(n.state, State::Fill);
 }
+
+// [D] the estimate that an `oom` re-run is cut to is the largest that the room formula admits on an empty machine: one
+// MiB more does not fit
+#[test]
+fn the_largest_admitted_estimate_fits_an_empty_machine_and_one_more_does_not() {
+    for (ceiling, margin) in [(2_304_u64, 512_u64), (16_000, 512), (400_000, 512)] {
+        let most = largest_admitted(ceiling, margin);
+        let frame = StateFrame {
+            state: State::Fill,
+            free_for_jobs_mib: ceiling as i64,
+            mode: Mode::Away,
+            role: MachineRole::Dedicated,
+            ceiling_mib: ceiling,
+            need_mib: 0,
+            terms: FreeTerms::default(),
+            cache_margin_mib: margin,
+            backfill: None,
+        };
+        let est = |m| KeyEstimate {
+            mem_p95_mib: Some(m),
+            ..KeyEstimate::default()
+        };
+        let room = |m| fits(&est(m), 0, &frame, frame.free_for_jobs_mib);
+        assert_eq!(room(most), Ok(()), "{ceiling}: {most}");
+        assert!(room(most + 1).is_err(), "{ceiling}: {most}");
+    }
+}

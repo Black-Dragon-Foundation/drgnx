@@ -2389,6 +2389,7 @@ impl Queue {
     /// design, 5.3.7: a count only): the attempt's cap and `{jobs}`, and the job's own ceiling. None for any other
     /// verdict, and for a job the store no longer holds.
     fn oom_run(
+        &self,
         st: &Core,
         id: &str,
         verdict: &forseti::Verdict,
@@ -2403,7 +2404,13 @@ impl Queue {
         let basis = st.basis_on(&j.spec, j.place.sizing.as_ref(), machine, j.evictions);
         let jobs = result["jobs"].as_u64().unwrap_or(1).max(1) as u32;
         let cap_mib = result["grant"]["mem_cap_mib"].as_u64().unwrap_or(0);
+        let peak_mib = result["mem_peak_mib"].as_u64().unwrap_or(0);
+        let most_mib = forseti::rerun::reached(peak_mib, cap_mib)
+            .then(|| self.most_cap(st, id, basis.settings.runaway_margin_mib))
+            .flatten();
         Some(jb::OomRun {
+            peak_mib,
+            most_mib,
             grant: forseti::OomGrant { cap_mib, jobs },
             ceiling_mib: forseti::ceiling::hard(
                 j.spec.mem_mib.max,
@@ -2711,7 +2718,7 @@ impl Queue {
                     steps.step("failure and lend");
                     let back = self.back_of(st, &job, attempt, runner.as_deref());
                     steps.step("back of");
-                    let oom = Self::oom_run(st, &job, &verdict, &result, runner.as_deref());
+                    let oom = self.oom_run(st, &job, &verdict, &result, runner.as_deref());
                     steps.step("oom run");
                     let ran = Ran {
                         attempt,

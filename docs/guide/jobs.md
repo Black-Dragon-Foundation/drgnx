@@ -224,8 +224,10 @@ A job is given the memory, the cores and the `{jobs}` its own earlier runs showe
 "Memory, cores and `{jobs}`"). A stage whose key has no runs at all starts under the settle rule: on a machine that is
 away or dedicated, at most one such start goes in each settle window, so the controller sees what the first one does
 before the next; on a machine that is present its estimate is half the machine's ceiling (`jobs why` says `no rows`).
-Nothing is reserved for it. A run that ends `oom` goes back to the queue with a larger cap, or fewer `{jobs}`; it ends `oom` for good when the machine
-cannot give more (`needs more than the machine gives`) or the re-runs the setting allows are used. An end the kernel
+Nothing is reserved for it. A run that ends `oom` goes back to the queue; its estimate is cut to the largest one that a machine admits when it is
+empty, so it can still start there. It ends `oom` for good when the re-runs the setting allows are used, or, with `smart`,
+when the run held its own cap and no machine that may take the job (one that is busy, away or paused too) gives more
+(`needs more than the machine gives`, with the cap, the ceiling and what the run held). An end the kernel
 caused for a crowd of jobs, not for this job's own limit, is `contention-oom`: it goes back to the queue against
 `evict-max` and teaches no cap. A job a runner stopped to make room for another (it was `evicted` before) is `shed`.
 

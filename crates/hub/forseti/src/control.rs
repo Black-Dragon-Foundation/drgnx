@@ -549,6 +549,13 @@ pub fn fits(est: &KeyEstimate, min_mib: u64, frame: &StateFrame, free_mib: i64) 
     }
 }
 
+/// The largest estimate that [`fits`] admits on an empty machine with CEILING_MIB and the cache margin MARGIN_MIB: what
+/// an `oom` re-run's estimate is cut to, so a job that used one machine's whole cap still starts on the next.
+pub fn largest_admitted(ceiling_mib: u64, margin_mib: u64) -> u64 {
+    let room = ceiling_mib.saturating_sub(1);
+    (room.saturating_mul(10) / 11).min(room.saturating_sub(margin_mib))
+}
+
 /// The one room check of a runner's admission: whether a job with estimate EST, which declares at least MIN_MIB, fits
 /// the room that the controller's last state FRAME says (`free for jobs` and the ceiling). The runner's admission, the
 /// controller's start rule and the hub's placement hint read this one formula, so they never disagree (the manager's

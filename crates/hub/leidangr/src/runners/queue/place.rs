@@ -474,7 +474,13 @@ impl Queue {
                 }
                 can.insert(c.name.clone());
                 if room.get(&c.name).is_none_or(|h| *prio > h.prio) {
-                    let est = st.estimate_on(&job.spec, q.place.sizing.as_ref(), &c.name, 0);
+                    let est = st.estimate_on(
+                        &job.spec,
+                        q.place.sizing.as_ref(),
+                        &c.name,
+                        0,
+                        !q.oom_grants.is_empty(),
+                    );
                     room.insert(
                         c.name.clone(),
                         forseti::control::RoomHead {
@@ -514,6 +520,7 @@ impl Queue {
                                 .as_ref(),
                             &name,
                             0,
+                            st.job(&h.id.0).is_some_and(|q| !q.oom_grants.is_empty()),
                         ),
                         drain_here: true,
                     })
@@ -583,7 +590,13 @@ impl Queue {
             });
         };
         let disk_mib = u64::from(job.spec.disk_gib) * 1024;
-        let est = st.estimate_on(&job.spec, q.place.sizing.as_ref(), name, q.evictions);
+        let est = st.estimate_on(
+            &job.spec,
+            q.place.sizing.as_ref(),
+            name,
+            q.evictions,
+            !q.oom_grants.is_empty(),
+        );
         if let Some(why) = Self::hint_refusal(Some(rd), Some((job, &est)), disk_mib) {
             return Some(why);
         }
@@ -629,7 +642,13 @@ impl Queue {
         if let Some(why) = rd.disk.and_then(|d| d.hold(disk_mib)) {
             return Err(why);
         }
-        let est = st.estimate_on(spec, q.place.sizing.as_ref(), LOCAL, q.evictions);
+        let est = st.estimate_on(
+            spec,
+            q.place.sizing.as_ref(),
+            LOCAL,
+            q.evictions,
+            !q.oom_grants.is_empty(),
+        );
         let pulling = r.is_some_and(|r| r.pull.is_some());
         // the machine's cores from its last probe (none yet: the job's own range stands)
         let cores = r
@@ -1046,6 +1065,31 @@ impl Queue {
             Some(why) => refusal(name, why, Class::Never, None),
             None => row,
         }
+    }
+
+    /// The largest cap that any machine that may take job ID (ready, busy, away or paused) gives it: its ceiling less
+    /// the runaway margin MARGIN_MIB, or the job's own maximum. None: one of them has not told its ceiling, or none may.
+    pub(super) fn most_cap(&self, st: &Core, id: &str, margin_mib: u64) -> Option<u64> {
+        let q = st.job(id)?;
+        let job = Self::forseti_job(&q);
+        let send = q.place.send.forseti(self.local_takes_jobs(st));
+        let ahead = st
+            .frozen(&q)
+            .as_deref()
+            .map_or(0, Frozen::commits_not_on_origin);
+        let mut most = None;
+        for (name, r) in &st.runners {
+            let row = refusal(name, WaitReason::DrainWaits, Class::Transient, None);
+            if Self::for_job(st, &job, &q, row, send, ahead).class == Class::Never {
+                continue;
+            }
+            let machine = r.ceiling_mib?.saturating_sub(margin_mib);
+            most = most.max(Some(forseti::ceiling::hard(
+                job.spec.mem_mib.max,
+                Some(machine),
+            )));
+        }
+        most
     }
 
     /// Every machine, this one first, with why it doesn't take JOB (QJOB in the store) now and how that ends: what kept
@@ -1487,7 +1531,13 @@ impl Queue {
                 input_key: q.input.clone().unwrap_or_default(),
                 // the runner sizes the grant and its start gap from the job's history there
                 expected: Some(st.expected_on(&job.spec, name)).filter(Expected::known),
-                est: st.estimate_on(&job.spec, q.place.sizing.as_ref(), name, q.evictions),
+                est: st.estimate_on(
+                    &job.spec,
+                    q.place.sizing.as_ref(),
+                    name,
+                    q.evictions,
+                    !q.oom_grants.is_empty(),
+                ),
                 // the head's word goes with `no-job`, and with a job that answers the head's own pull
                 head: None,
             });
