@@ -28,7 +28,8 @@ kanna = { path = "../kanna", version = "0.1.0" }  # `browser install|list`
 leidangr = { path = "../leidangr", version = "0.1.0" }  # the runners' commands
 muninn = { path = "../muninn", version = "0.1.0" }  # Hrafn's commands: search, embed, eval
 stjorn = { path = "../stjorn", version = "0.1.0" }  # plugins, records
-sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync"] }  # `version`: the runner protocol
+sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync"] }  # a job's end without a timer (`supervise`)
+hofr = { path = "../hofr", version = "0.1.0" }  # `version`: the runner protocol
 urdr = { path = "../urdr", version = "0.1.0" }  # `version`: the schema numbers; `store`
 saman.workspace = true
 lexopt.workspace = true  # until the commands read `heiti`

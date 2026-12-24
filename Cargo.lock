@@ -3695,6 +3695,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hofr"
+version = "0.1.0"
+dependencies = [
+ "forseti",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "holl"
 version = "0.1.0"
 
@@ -4424,6 +4435,7 @@ dependencies = [
  "hattr",
  "hefill",
  "hlaup",
+ "hofr",
  "hulda",
  "kanna",
  "leidangr",
@@ -4572,6 +4584,7 @@ dependencies = [
  "gleipnir",
  "hattr",
  "hlaup",
+ "hofr",
  "http",
  "http-body-util",
  "inventory",
@@ -6139,6 +6152,7 @@ dependencies = [
  "hermod",
  "hlaup",
  "hlid",
+ "hofr",
  "holl",
  "hrafn",
  "hrafn-embed",
@@ -7485,6 +7499,7 @@ dependencies = [
  "forseti",
  "gleipnir",
  "hlaup",
+ "hofr",
  "libc",
  "libloading",
  "njosn",
@@ -7804,7 +7819,6 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "skuld",
- "sleipnir",
  "spegill",
  "spor",
  "stig",

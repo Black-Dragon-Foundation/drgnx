@@ -86,6 +86,7 @@ vegvisir = { path = "../vegvisir", version = "0.1.0", features = ["render"] }  #
 vordr = { path = "../vordr", version = "0.1.0" }  # the orchestration gates' pure core: job rows and failure classes (exec)
 pulldown-cmark.workspace = true  # agent messages as Markdown blocks (agents::markdown)
 forseti = { path = "../forseti", version = "0.1.0" }  # the scheduler core: the queue's order, placement and admission
+hofr = { path = "../hofr", version = "0.1.0" }  # the runners' frames: the telemetry's levels and ranges
 hrafn-embed = { path = "../hrafn-embed", version = "0.1.0" }  # the model table, the cache's checks, the embed worker's engine
 hrafn = { path = "../hrafn", version = "0.1.0" }  # each project's code store, tier 1 and the store side of tier 2
 spor = { path = "../spor", version = "0.1.0" }  # the streams' store: the hub's one log of every writer's events (`streams`)

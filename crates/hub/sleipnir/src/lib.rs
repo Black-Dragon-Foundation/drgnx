@@ -8,7 +8,6 @@
 //! - `sync`: a job's inputs frozen at submit, the hardened git (the only way sleipnir runs git), and the checkout
 //!   slots, whose git dirs live outside anything a job can write; the runner's mirrors, the origin's credential,
 //!   resumable bundles and the blob store; caches by trust and the disk guard. Blocking, never tokio.
-//! - `proto`: the hub–runner protocol: the frames and their wire. Pure.
 //! - the job helper (`helper`, Linux): a job's keys in locked memory behind its key socket, and its disk watch, with
 //!   `linux`; its network proxy (Gleipnir's, on tokio) with `runner`.
 //! - `keyline`, always: the key socket's request and answers, shared with the hub's key socket for its own machine.
@@ -36,8 +35,6 @@ pub mod net;
 #[cfg(feature = "linux")]
 pub mod ownvar;
 pub mod platform;
-#[cfg(feature = "proto")]
-pub mod proto;
 #[cfg(any(feature = "linux", feature = "sync"))]
 #[cfg(all(feature = "runner", any(target_os = "linux", target_os = "macos")))]
 pub mod serve;
@@ -49,7 +46,7 @@ pub mod sync;
 pub mod tool;
 #[cfg(all(feature = "linux", target_os = "linux"))]
 pub mod view;
-#[cfg(all(feature = "proto", feature = "sync"))]
+#[cfg(feature = "linux")]
 pub mod viewtable;
 #[cfg(all(feature = "runner", any(target_os = "linux", target_os = "macos")))]
 pub mod watchdog;

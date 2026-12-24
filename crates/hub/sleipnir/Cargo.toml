@@ -1,6 +1,6 @@
 [package]
 name = "sleipnir"
-description = "The runner: the machine probe and executor on Linux, the shared podman argv, the reservation files, sync and the wire protocol"
+description = "The runner: the machine probe and executor on Linux, the shared podman argv, the reservation files and sync"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,19 +10,17 @@ autotests = false  # tests/main.rs is the one program of the test files; the fak
 
 [features]
 default = ["runner"]
-# the wire protocol: pure (serde, and `secrecy` for a key's value)
-proto = ["dep:forseti", "dep:serde_json", "dep:secrecy", "dep:zeroize"]
 # input capture, the hardened git and slots: blocking, no tokio
 sync = ["dep:forseti", "dep:serde_json", "dep:sha2", "dep:sha1", "dep:tar", "dep:similar", "dep:rustix", "dep:secrecy", "dep:regex", "std-owners"]
 # the probe, the reservation files and the executor: blocking, std, rustix and serde only, no tokio; the probe's
-# facts are the protocol's. It needs `sync`: the disk guard's stop floor reads the runner's register, and a job's git dir
-# (`gitro`) is made by `sync` and mounted by the podman argv here
-linux = ["proto", "sync", "dep:forseti", "dep:serde_json", "dep:rustix", "dep:libc", "dep:regex", "dep:quick-xml", "dep:libloading", "dep:njosn", "std-owners"]  # (libloading: not on musl, see below)
+# facts are the protocol's (`hofr`). It needs `sync`: the disk guard's stop floor reads the runner's register, and a job's
+# git dir (`gitro`) is made by `sync` and mounted by the podman argv here
+linux = ["sync", "dep:hofr", "dep:zeroize", "dep:forseti", "dep:serde_json", "dep:rustix", "dep:libc", "dep:regex", "dep:quick-xml", "dep:libloading", "dep:njosn", "std-owners"]  # (libloading: not on musl, see below)
 # the standards' owner crates (errors, files, processes, time, threads, output, paths): every blocking module reaches
-# them; the wire protocol and the key line stay pure
+# them; the key line stays pure
 std-owners = ["dep:villa", "dep:eitri", "dep:draugr", "dep:stund", "dep:saman", "dep:annall", "dep:stig", "dep:tracing"]
 # the binary's modes; the job helper's proxy is Gleipnir's, on tokio
-runner = ["proto", "sync", "linux", "dep:gleipnir", "dep:tokio", "dep:ferja", "dep:hlaup", "dep:bifrost"]
+runner = ["sync", "linux", "dep:gleipnir", "dep:tokio", "dep:ferja", "dep:hlaup", "dep:bifrost"]
 # test-only entry points; compiled away otherwise
 test-hooks = []
 # `serve::platform::fake`: a double of the OS under `serve` (no systemd, no podman), for another crate's tests of the
@@ -33,6 +31,7 @@ fake-platform = []
 serde.workspace = true
 serde_json = { workspace = true, optional = true }
 forseti = { path = "../forseti", version = "0.1.0", optional = true }
+hofr = { path = "../hofr", version = "0.1.0", optional = true }  # the protocol with the hub
 rustix = { workspace = true, features = ["event"], optional = true }
 libc = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
