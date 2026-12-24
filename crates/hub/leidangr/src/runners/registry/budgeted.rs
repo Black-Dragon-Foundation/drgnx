@@ -15,6 +15,8 @@ pub(super) struct Budgeted {
     pub(super) budget: Arc<tokio::sync::Semaphore>,
     /// Each command it opened, in order (`serve`'s argv, or `sh -c SCRIPT`).
     pub(super) opened: Arc<Mutex<Vec<Vec<String>>>>,
+    /// Told after each command in [`Budgeted::opened`]; one that comes while nobody waits is kept for the next wait.
+    pub(super) opens: Arc<tokio::sync::Notify>,
     /// What every `sh -c` prints before it fails (exit 1); none: each one passes. A test may change it meanwhile.
     pub(super) sh_fail: Arc<Mutex<Option<String>>>,
     /// Each copy's `sh -c` answers only once it takes a place here (a copy that is still running): none: at once. A
@@ -92,6 +94,7 @@ impl Transport for Budgeted {
                 LinkError::Refused(format!("{}'s sessions are open already", r.name))
             })?;
             saman::lock(&self.opened).push(r.remote.control.clone());
+            self.opens.notify_one();
             let (p1, p2) = (p.split(1).unwrap(), p.split(1).unwrap());
             let (hub_tx, mut serve_rx) = tokio::io::duplex(1 << 16);
             let (mut serve_tx, hub_rx) = tokio::io::duplex(1 << 16);
