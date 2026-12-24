@@ -273,8 +273,8 @@ pub struct ProjectSpec {
 pub enum ProjectError {
     /// The deny-list refuses the root.
     Denied(String),
-    /// The user's deny file has a problem: no project opens until it is right.
-    NoDenyList(norn::deny::Broken),
+    /// The user's deny file has a problem, or this process has no list from its hub: no project opens until there is one.
+    NoDenyList(norn::deny::NoList),
     Io(io::Error),
     Store(StoreError),
 }
@@ -1709,8 +1709,9 @@ impl Inner {
         self.allowed_at(b, &self.base, rel)
     }
 
-    /// Whether the deny-list in force lets REL under ROOT in. A pass that still runs when the user's file gets a problem
-    /// holds to the last list that had none, until the hub ends the project.
+    /// Whether the deny-list in force lets REL under ROOT in. A pass that still runs when the user's file gets a problem, or
+    /// when the link to the hub ends, holds to the last list that had none, until the project ends: with no list it would
+    /// take every row out of the index.
     fn allowed_at(&self, b: &saman::Blocking, root: &Path, rel: &str) -> bool {
         self.deny.last_whole().check(b, &root.join(rel)) == Verdict::Allowed
     }

@@ -194,6 +194,30 @@ impl Host for FakeHost {
 /// The real search hub with its folders under DIR, bound to a host with its settings. The stores stay open as long as
 /// the caller holds them.
 pub(super) async fn rig(dir: &Path) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, urdr::Store) {
+    let (home, config) = (dir.join("home"), paths::config_dir(&env_of(dir)));
+    let deny = crate::clock::blocking(move |b| {
+        eitri::fs::create_dir_all(b, &home).unwrap();
+        norn::deny::SharedDeny::load(b, &home, &config)
+    })
+    .await
+    .unwrap();
+    rig_under(dir, deny).await
+}
+
+/// The environment of a search whose folders are under DIR.
+pub(super) fn env_of(dir: &Path) -> Env {
+    let home = dir.join("home");
+    Env::new(
+        &[(stig::HOME_VAR, home.to_str().unwrap())],
+        rustix::process::geteuid().as_raw(),
+    )
+}
+
+/// [`rig`] under the deny-list DENY.
+pub(super) async fn rig_under(
+    dir: &Path,
+    deny: norn::deny::SharedDeny,
+) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, urdr::Store) {
     let at = dir.to_owned();
     let (runtime_store, db, coord) = crate::clock::blocking(move |b| {
         let (store, db) = vitni::runtime_db::open(b, &at).unwrap();
@@ -217,18 +241,7 @@ pub(super) async fn rig(dir: &Path) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, ur
     let (kept_store, kept) = crate::search::kept::open(dir, &db, &urdr::disk::Disks::default())
         .await
         .unwrap();
-    let home = dir.join("home");
-    let env = Env::new(
-        &[(stig::HOME_VAR, home.to_str().unwrap())],
-        rustix::process::geteuid().as_raw(),
-    );
-    let (at, config) = (home.clone(), paths::config_dir(&env));
-    let deny = crate::clock::blocking(move |b| {
-        eitri::fs::create_dir_all(b, &at).unwrap();
-        norn::deny::SharedDeny::load(b, &at, &config)
-    })
-    .await
-    .unwrap();
+    let env = env_of(dir);
     let host = Arc::new(FakeHost {
         settings,
         bus,

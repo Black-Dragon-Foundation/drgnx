@@ -136,8 +136,9 @@ pub struct Hub {
     shots: clock::Shots,
     /// The task that follows the engine owner's snapshots was started ([`Hub::follow_engine`]).
     following: OnceLock<()>,
-    /// The task that follows the deny-list was started ([`Hub::follow_deny`]).
-    following_deny: OnceLock<()>,
+    /// The generation of the deny-list that the open projects follow, told by the one task that makes them follow it
+    /// ([`Hub::follow_deny`]); none before that task started.
+    following_deny: OnceLock<tokio::sync::watch::Receiver<u64>>,
     /// The vectors of the agents' overlay texts ([`super::meaning`]).
     meaning: Arc<Meaning>,
     /// The texts of the last answers that are not on disk ([`super::held`]).
@@ -220,7 +221,7 @@ fn project_error(e: ProjectError) -> Error {
             format!("the project root is refused: {why}"),
             Some("root"),
         ),
-        ProjectError::NoDenyList(why) => denied::stopped(&why),
+        ProjectError::NoDenyList(why) => denied::no_list(&why),
         other => internal(other),
     }
 }
@@ -904,7 +905,14 @@ impl Hub {
                 },
             )) as Arc<dyn super::sources::Source>
         });
-        docs.chain(remote).collect()
+        let sources = docs.chain(remote);
+        match self.dirs() {
+            Ok(dirs) => sources
+                .map(|s| Arc::new(super::sources::ByTheList::new(s, dirs.deny.clone())) as _)
+                .collect(),
+            // no project opens without its folders
+            Err(_) => Vec::new(),
+        }
     }
 
     /// The open project whose id is ID, without opening one (a reader of its watcher, `search/files`). None when it is
@@ -2759,7 +2767,7 @@ pub(crate) async fn answer(
         Params::SearchForgetPin(p) => arm!(hub.forget_pin(host, p).await.map(|a| json!(a))),
         Params::SearchPacksReload(_) => arm!(hub.packs_reload().await.map(|a| json!(a))),
         Params::EmbedServeStart(p) => arm!(hub.serve_start(host, p).await.map(|a| json!(a))),
-        Params::EmbedServeStop(_) => arm!(Ok(json!(hub.serve_stop().await))),
+        Params::EmbedServeStop(_) => Ok(json!(hub.serve_end())),
         Params::EmbedServeToken(_) => arm!(hub.serve_token().await.map(|a| json!(a))),
         other => return Err(Box::new(other)),
     })

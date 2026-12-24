@@ -65,10 +65,16 @@ impl Hub {
         if let Some(r) = raced {
             r.stop();
         }
+        // the link to the hub ended meanwhile: its step found no server to end
+        if let Err(e) = self.may_answer() {
+            self.serve_end();
+            return Err(e);
+        }
         Ok(answer)
     }
 
-    pub(super) async fn serve_stop(&self) -> bool {
+    /// The vector server ends; false when none ran.
+    pub(super) fn serve_end(&self) -> bool {
         let running = saman::lock(&self.serve).take();
         match running {
             Some(r) => {

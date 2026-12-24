@@ -93,6 +93,9 @@ pub trait Index: Send + Sync {
     fn local_models(&self) -> Boxed<'_, LocalModels>;
     /// The vectors of ASK's texts, in their order.
     fn embed(&self, ask: EmbedAsk) -> Boxed<'_, Result<Vec<Vec<f32>>, EmbedError>>;
+    /// Until the open projects have followed the deny-list of GENERATION (`norn::deny::SharedDeny::changes`): what it keeps
+    /// out is out of them. For the answer to a user who changed the list.
+    fn deny_followed(&self, generation: u64) -> Boxed<'_, ()>;
     /// The end of the search: each open project is closed, and its store with it.
     fn end(&self) -> Boxed<'_, ()>;
 }
@@ -101,7 +104,9 @@ pub trait Index: Send + Sync {
 pub struct Here(pub Arc<Hub>);
 
 impl Here {
+    /// The hub's side for a question; an error while no question may be answered ([`Hub::may_answer`]).
     fn host(&self) -> Result<Arc<dyn Host>, Error> {
+        self.0.may_answer()?;
         self.0.host().ok_or_else(|| {
             Error::new(
                 ErrorCode::Internal,
@@ -129,11 +134,11 @@ impl Here {
 
     /// The model BY as it is now, with the name of its vectors.
     async fn local(&self, by: LocalModel) -> Option<Arc<dyn Embedder>> {
+        let host = self.host().ok()?;
         match by {
             LocalModel::Builtin => self.0.builtin().await.map(|b| b as Arc<dyn Embedder>),
             // whether bulk work may use it is said once, by `local_models`: a round that began goes on to its end
             LocalModel::Engine => {
-                let host = self.0.host()?;
                 let (_, engine) = self.0.engine(&*host).await?;
                 Some(engine)
             }
@@ -221,11 +226,12 @@ impl Index for Here {
 
     fn local_models(&self) -> Boxed<'_, LocalModels> {
         Box::pin(async move {
-            let builtin = self.0.builtin().await.map(|b| b.model());
-            let engine = match self.0.host() {
-                Some(host) => self.0.engine_bulk(&*host).await,
-                None => None,
+            // one that refuses each text is no model that can embed now
+            let Ok(host) = self.host() else {
+                return LocalModels::default();
             };
+            let builtin = self.0.builtin().await.map(|b| b.model());
+            let engine = self.0.engine_bulk(&*host).await;
             LocalModels {
                 engine: engine.map(|(id, e)| (id, e.model())),
                 builtin,
@@ -256,6 +262,10 @@ impl Index for Here {
                 }
             }
         }))
+    }
+
+    fn deny_followed(&self, generation: u64) -> Boxed<'_, ()> {
+        Box::pin(self.0.deny_followed(generation))
     }
 
     fn end(&self) -> Boxed<'_, ()> {
