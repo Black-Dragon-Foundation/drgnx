@@ -93,9 +93,10 @@ fn the_rules_of_the_files_hold_for_the_first_answer() {
     .unwrap();
 }
 
-/// Pattern C. A path that becomes ignored while its project is indexed is in no answer after that, and its lines leave the
-/// change history. A repository's file cannot take in again what the user ignores; the user's own file for the project can.
-/// A search that is turned off shows nothing.
+/// Pattern C. A path that becomes ignored while its project is indexed is in no answer of the index after that. The commit
+/// history still finds its lines by their words (docs/guide/search.md, "Asking about the history"). A repository's file
+/// cannot take in again what the user ignores; the user's own file for the project can. A search that is turned off shows
+/// nothing.
 #[test]
 fn a_change_of_the_rules_holds_for_the_next_answer() {
     saman::entry(|b| {
@@ -116,7 +117,7 @@ fn a_change_of_the_rules_holds_for_the_next_answer() {
         );
         ignored(&mut asks, &proj, &["den/burrow.rs"]);
         assert_eq!(burrow(&mut asks), NONE);
-        assert!(!asks.line_in_history(&proj, &sha, "quokka_twice"));
+        assert!(asks.line_in_history(&proj, &sha, "quokka_twice"));
         assert_eq!(
             shown(&mut asks, &proj, "den/nest.rs", "wombat_rest"),
             OF_THE_INDEX

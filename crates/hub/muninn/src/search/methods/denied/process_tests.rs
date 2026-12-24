@@ -9,11 +9,13 @@ use super::super::{Hub, w};
 use super::deny_status;
 use crate::host::ProjectMove;
 use crate::index::{EmbedAsk, EmbedTexts, Here, Index as _, LocalModel, LocalModels};
+use crate::search::project::{Project, ProjectSpec};
 use crate::search::sources::{ByTheList, Item, Source, SourceKind};
 use crate::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use hrafn::{KeyKind, QuantRow};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use norn::deny::{DENY_FILE, DenyList, SharedDeny};
+use runstav::paths;
 use runstav::wire::{Error, ErrorCode};
 use serde_json::json;
 use std::path::Path;
@@ -151,7 +153,26 @@ fn a_pass_after_the_end_of_the_link_takes_no_row_out() {
         let denied = denies(&root.join("denied.rs"));
         let deny = SharedDeny::new(list(b, dir.path(), &denied));
         let (hub, host, _runtime, _kept) = rig_under(dir.path(), deny).await;
-        let project = hub.project(&*host, &root).await.unwrap();
+        // the project alone: the search closes its own ones at the end of the link, and then there is no store to read
+        let dirs = hub.dirs().unwrap();
+        let project = Project::open(ProjectSpec {
+            root: root.clone(),
+            state: paths::state_dir(&dirs.env),
+            caches: dirs.caches.clone(),
+            deny: dirs.deny.clone(),
+            parsers: dirs.parsers.clone(),
+            door: host.clone(),
+            config: hrafn::Config::default(),
+            embedders: Vec::new(),
+            power_root: "/nonexistent".into(),
+            base: None,
+            #[cfg(feature = "test-hooks")]
+            test_permits: None,
+            #[cfg(feature = "test-hooks")]
+            test_pressure: None,
+        })
+        .await
+        .unwrap();
         let rows = async || {
             let read = project.store().handle().read(|c| {
                 let mut st =
@@ -166,11 +187,16 @@ fn a_pass_after_the_end_of_the_link_takes_no_row_out() {
         project.refresh_now().await.unwrap();
         assert_eq!(rows().await, ["a.txt", "kept.rs"]);
 
-        hub.link_ended();
         eitri::fs::write(b, root.join("kept.rs"), "pub fn three() {}\n").unwrap();
-        project.refresh_now().await.unwrap();
+        let hold = project.hold_pass();
+        let (pass, ()) = tokio::join!(project.refresh_now(), async {
+            hold.reached(1).await;
+            hub.link_ended();
+            hold.let_go();
+        });
+        pass.unwrap();
         assert_eq!(rows().await, ["a.txt", "kept.rs"]);
-        drop(project);
+        project.close().await;
         hub.close_projects().await;
         host.end().await;
     });

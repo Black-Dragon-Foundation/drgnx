@@ -8,7 +8,8 @@ use super::super::engine::tests::repo;
 use super::super::kit_tests::{FakeHost, rig};
 use crate::host::{OpenFail, ProjectMove, Reopen};
 use runstav::registry;
-use serde_json::json;
+use serde_json::{Value, json};
+use std::path::Path;
 
 /// The steps told since the last look.
 fn told(host: &FakeHost) -> Vec<ProjectMove> {
@@ -75,29 +76,30 @@ fn each_step_of_a_project_is_told_in_order() {
 fn the_hub_is_told_when_the_user_asks_for_the_index() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let (hub, host, _runtime, _kept) = rig(dir.path()).await;
-            let root = repo(b, dir.path());
-            let real = eitri::fs::canonicalize(b, &root).unwrap();
-            let opens = |by_name| ProjectMove::Opens {
-                root: real.clone(),
-                by_name,
-            };
             for (method, params, by_name) in [
                 (
                     "search/symbols",
-                    json!({"root": root, "name": "one"}),
+                    (|root| json!({"root": root, "name": "one"})) as fn(&Path) -> Value,
                     false,
                 ),
-                ("search/index", json!({"root": root}), true),
+                ("search/index", |root| json!({"root": root}), true),
             ] {
+                // a search of its own for each: one that closed its projects opens none again
+                let dir = tempfile::tempdir().unwrap();
+                let (hub, host, _runtime, _kept) = rig(dir.path()).await;
+                let root = repo(b, dir.path());
+                let opens = ProjectMove::Opens {
+                    root: eitri::fs::canonicalize(b, &root).unwrap(),
+                    by_name,
+                };
+                let params = params(&root);
                 let (p, _) = (registry::find(method).unwrap().decode)(&params).unwrap();
                 let answer = answer(&hub, &*host, p).await;
                 answer.ok().expect("a row of the search").unwrap();
                 hub.close_projects().await;
-                assert_eq!(told(&host)[0], opens(by_name), "{method}");
+                assert_eq!(told(&host)[0], opens, "{method}");
+                host.end().await;
             }
-            host.end().await;
         })
     })
     .unwrap();

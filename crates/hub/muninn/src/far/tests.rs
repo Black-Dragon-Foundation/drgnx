@@ -744,13 +744,17 @@ fn a_step_that_cannot_be_a_call_is_told_as_an_event() {
             // the step counts from the call: nobody waits here
             drop(far.project_moved("p1", m));
         }
-        let steps = all[1..].iter().map(|m| {
+        // the two openings, asked for by name or not, need an answer: the epoch
+        let (opens, steps) = all.split_at(2);
+        let steps = steps.iter().map(|m| {
             let step = ("project_moved", "p1", m);
             format!("{step:?}")
         });
         assert_eq!(side.asked(), steps.collect::<Vec<_>>());
-        let opens = far.project_moved("p1", all[0].clone()).await;
-        assert_eq!(opens, Err("not sent".to_owned()));
+        for m in opens {
+            let told = far.project_moved("p1", m.clone()).await;
+            assert_eq!(told, Err("not sent".to_owned()));
+        }
         assert_eq!(side.asked(), Vec::<String>::new());
     });
 }

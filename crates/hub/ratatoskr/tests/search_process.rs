@@ -181,6 +181,9 @@ fn the_user_starts_a_search_that_is_down_again() {
         // the hub starts it again this many times within a minute, and the end after them is one too many
         let ends = saman::supervise::INTENSITY + 1;
         for n in 1..=ends {
+            // the project is open: an end during its open would be the project's, and those do not put the search down
+            let a = first_answer(&mut asks, &proj, "quokka_dig");
+            assert!(a.get("error").is_none(), "{a}");
             kill(pid);
             if n < ends {
                 pid = running(&mut asks, pid);
@@ -206,6 +209,8 @@ fn the_user_starts_a_search_that_is_down_again() {
         for _ in 1..ends {
             kill(pid);
             pid = running(&mut asks, pid);
+            let a = first_answer(&mut asks, &proj, "quokka_dig");
+            assert!(a.get("error").is_none(), "{a}");
         }
         hub.end(b);
     })
