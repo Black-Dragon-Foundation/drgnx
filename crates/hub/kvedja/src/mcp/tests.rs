@@ -683,6 +683,40 @@ fn an_answer_marks_the_lines_of_a_text_that_is_not_the_disk() {
     assert!(t.contains("[lines 2]  [overlay]\n"), "{t}");
 }
 
+/// The text of a status never lets a coverage that is not known pass for a complete one: it gives the first line of what is
+/// wrong and counts the others. A complete coverage has no line.
+#[test]
+fn the_status_text_says_that_the_coverage_is_not_known() {
+    let of = |errors: Value| {
+        let status = json!({
+            "id": "abc", "files": 1, "chunks": 3, "per_class": [], "coverage_errors": errors,
+            "lag": {"model": null, "chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0, "built_from": "x"},
+            "models": [], "sources": [],
+            "worker": {"device": null, "fallback": null, "spawns": 0, "crashes": 0},
+            "tier2": "idle", "state": {"kind": "idle"}, "embedded": 0, "trees": [],
+            "watch": {"used": 0, "budget": null, "limit": null, "unwatched": 0}
+        });
+        render_status(&serde_json::from_value(status).unwrap())
+    };
+    let unknown = of(json!([
+        "it is not known, because the files cannot be listed: git"
+    ]));
+    assert!(
+        unknown.contains("the coverage is not complete: it is not known, because the files cannot be listed: git\n"),
+        "{unknown}"
+    );
+    let three = of(json!([
+        "a.rs has no chunk",
+        "b.rs has no chunk",
+        "c.rs has no chunk"
+    ]));
+    assert!(
+        three.contains("the coverage is not complete: a.rs has no chunk (+2 more)\n"),
+        "{three}"
+    );
+    assert!(!of(json!([])).contains("coverage"));
+}
+
 /// B1. `index_status` and `why` take `worktree` as every question tool does (its shape is checked here; whether the
 /// project has that worktree is `view_root`'s question, asked of git).
 #[test]

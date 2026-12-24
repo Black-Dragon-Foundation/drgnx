@@ -373,7 +373,8 @@ pub struct StatusAnswer {
     pub files: u64,
     pub chunks: u64,
     pub per_class: Vec<ClassCount>,
-    /// Classes with listed files and no chunks, and non-empty files with none (storage design §12A.3 item 9).
+    /// Classes with listed files and no chunks, and non-empty files with none (storage design §12A.3 item 9); or that the
+    /// files cannot be listed now.
     pub coverage_errors: Vec<String>,
     pub lag: Lag,
     /// The last pass over the files failed, so what is indexed can be old (none: it did not fail).

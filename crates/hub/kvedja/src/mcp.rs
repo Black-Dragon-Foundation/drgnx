@@ -116,7 +116,8 @@ pub fn render_roots(roots: &[w::RootInfo]) -> String {
     out
 }
 
-/// `search/status`'s text answer: the state and why, the counts, tier 2, the lag, the sources.
+/// `search/status`'s text answer: the state and why, the counts, tier 2, a pass that failed, what is wrong with the
+/// coverage or that it is not known, the models and the sources.
 pub fn render_status(s: &w::StatusAnswer) -> String {
     let why = s
         .state
@@ -135,6 +136,13 @@ pub fn render_status(s: &w::StatusAnswer) -> String {
             "the last pass over the files failed ({} in a row): {}; the next try is in {} s at the latest\n",
             f.failures, f.why, f.retry_in_s
         ));
+    }
+    if let [first, rest @ ..] = s.coverage_errors.as_slice() {
+        let more = match rest.len() {
+            0 => String::new(),
+            n => format!(" (+{n} more)"),
+        };
+        out.push_str(&format!("the coverage is not complete: {first}{more}\n"));
     }
     for m in &s.models {
         out.push_str(&format!(

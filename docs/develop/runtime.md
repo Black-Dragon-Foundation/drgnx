@@ -1579,6 +1579,8 @@ cost of `ls-files`, a `stat` per file and `check-attr` (at 25,000 files 266 ms, 
 through `hash-object`).
 
 `coverage(listed, chunks_per_file)` reports a class with files but no chunks, and any non-empty file with no chunk.
+`search/status` has these lines in `coverage_errors`. When the files cannot be listed, its one line says that the coverage
+is not known: the status still answers, and an empty list always means that the coverage is complete.
 
 ### The git door per tree
 
