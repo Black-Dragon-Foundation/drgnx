@@ -122,6 +122,9 @@ pub struct Opts {
     /// harness that tests a helper which must make its own session, since a group leader cannot. Its pid is then not its
     /// group's: never end it with `kill_group`.
     pub inherit_group: bool,
+    /// A test's holds on the jobs of this start, in order; it releases one by dropping its sender.
+    #[cfg(test)]
+    holds: Arc<Mutex<std::collections::VecDeque<mpsc::Receiver<()>>>>,
     /// Keep all of the child's stderr, not its tail ([`StderrTail::get_all`]): for a check that must see every byte.
     pub stderr_all: bool,
     /// The `pass_fds` may hold listening sockets: a networked job's own proxy listeners, which its job-exec serves. Off,
@@ -244,8 +247,10 @@ async fn spawn_launch(
     let started_opts = opts.clone();
     let (reply, answer) = oneshot::channel();
     let started = async {
+        let hold = held(opts);
         saman::blocking::PROC
             .run("draugr-spawn", move |b| {
+                hold(b);
                 let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     start_with(b, spec, &started_opts, after_move)
                 }))
@@ -299,7 +304,9 @@ async fn registered(
 ) -> io::Result<Child> {
     if let Some(pid) = child.pid().filter(|_| !opts.inherit_group) {
         let owner = opts.owner;
+        let hold = held(opts);
         let register = saman::blocking::FS.run("draugr-register", move |b| {
+            hold(b);
             crate::groups::register(b, pid, owner)
         });
         within(register, program, "the registration of its group", deadline)
@@ -429,9 +436,11 @@ async fn spawn_pinned_within(spec: Spec, opts: &Opts, deadline: Duration) -> io:
     let job_opts = opts.clone();
     let runtime = Handle::current();
     let (reply, answer) = oneshot::channel();
+    let hold = held(opts);
     on_spawner(
         opts.nice,
         Box::new(move |b, nice_failed| {
+            hold(b);
             let _rt = runtime.enter();
             let started = match nice_failed {
                 Some(errno) => Err(io::Error::from_raw_os_error(errno)),
@@ -452,6 +461,28 @@ async fn spawn_pinned_within(spec: Spec, opts: &Opts, deadline: Duration) -> io:
         .await?
         .map_err(|_| io::Error::other("the draugr-spawner thread is gone"))?
         .and_then(Unowned::hand_over)
+}
+
+/// What a job of a start runs first: nothing.
+#[cfg(not(test))]
+fn held(_opts: &Opts) -> impl FnOnce(&saman::Blocking) + Send + 'static + use<> {
+    |_| {}
+}
+
+/// What a job of a start runs first: in a test, the wait for the test to release it (the next of `Opts::holds`).
+#[cfg(test)]
+fn held(opts: &Opts) -> impl FnOnce(&saman::Blocking) + Send + 'static + use<> {
+    let hold = saman::lock(&opts.holds).pop_front();
+    move |b: &saman::Blocking| {
+        if let Some(rx) = hold {
+            // the test releases by the drop of its sender; the bound ends a test that never does
+            assert_eq!(
+                saman::recv_timeout(b, &rx, START_DEADLINE),
+                Err(mpsc::RecvTimeoutError::Disconnected),
+                "the test did not release this step"
+            );
+        }
+    }
 }
 
 /// A start for a spawner thread. The second argument is the error number when the thread could not take its
@@ -513,14 +544,14 @@ fn set_thread_nice(nice: i32) -> io::Result<()> {
 /// leader, so its pid names the group: a negative `target`).
 fn kill_cancelled(target: i32) {
     #[cfg(test)]
-    saman::lock(&CANCELLED).push(target);
+    saman::lock(&CANCELLED).push((std::thread::current().id(), target));
     // SAFETY: kill(2) has no memory effects; `target` is a child this thread just started.
     unsafe { libc::kill(target, libc::SIGKILL) };
 }
 
-/// The targets `kill_cancelled` was given, for the test.
+/// The targets `kill_cancelled` was given, each with the thread that dropped the child, for the tests.
 #[cfg(test)]
-static CANCELLED: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+static CANCELLED: Mutex<Vec<(std::thread::ThreadId, i32)>> = Mutex::new(Vec::new());
 
 fn start(b: &saman::Blocking, spec: Spec) -> io::Result<Child> {
     start_with(b, spec, &Opts::default(), |_| {})
@@ -1449,7 +1480,10 @@ mod tests {
             drop(stall);
             let sent =
                 skuld::wait_until_async("the spawner killed the cancelled child", 10, || async {
-                    let fresh: Vec<i32> = saman::lock(&CANCELLED)[before..].to_vec();
+                    let fresh: Vec<i32> = saman::lock(&CANCELLED)[before..]
+                        .iter()
+                        .map(|&(_, target)| target)
+                        .collect();
                     (!fresh.is_empty()).then_some(fresh)
                 })
                 .await;
@@ -1460,9 +1494,14 @@ mod tests {
         })
     }
 
-    /// START polled until its waker rang STEPS times, then dropped with no other poll: what that last step gave is ready
-    /// and nobody took it. The targets that the drop killed.
-    async fn dropped_after(steps: u32, start: impl Future<Output = io::Result<Child>>) -> Vec<i32> {
+    /// START taken through STEPS of its jobs, then dropped with no other poll: what that last step gave is ready and
+    /// nobody took it. Each job is held until the start waits for it, so no poll can find it done. The targets that the
+    /// drop killed, on this thread.
+    async fn dropped_after(
+        opts: &Opts,
+        steps: u32,
+        start: impl Future<Output = io::Result<Child>>,
+    ) -> Vec<i32> {
         struct Ring(tokio::sync::Notify);
         impl std::task::Wake for Ring {
             fn wake(self: Arc<Self>) {
@@ -1471,20 +1510,33 @@ mod tests {
         }
         let ring = Arc::new(Ring(tokio::sync::Notify::new()));
         let waker = std::task::Waker::from(ring.clone());
+        let holds: Vec<mpsc::Sender<()>> = (0..steps)
+            .map(|_| {
+                let (release, held) = mpsc::channel();
+                saman::lock(&opts.holds).push_back(held);
+                release
+            })
+            .collect();
         let before = saman::lock(&CANCELLED).len();
         let mut start = Box::pin(start);
-        for step in 1..=steps {
+        for (release, step) in holds.into_iter().zip(1..) {
             let mut cx = std::task::Context::from_waker(&waker);
             assert!(
                 start.as_mut().poll(&mut cx).is_pending(),
                 "the start ended before step {step}"
             );
+            drop(release);
             stund::real::timeout(Duration::from_secs(30), ring.0.notified())
                 .await
                 .expect("the step ended within 30 s");
         }
         drop(start);
-        saman::lock(&CANCELLED)[before..].to_vec()
+        let here = std::thread::current().id();
+        saman::lock(&CANCELLED)[before..]
+            .iter()
+            .filter(|(thread, _)| *thread == here)
+            .map(|&(_, target)| target)
+            .collect()
     }
 
     /// The caller of a start may stop waiting when the child runs already: its reply is sent and not taken (step 1), or
@@ -1492,10 +1544,10 @@ mod tests {
     #[test]
     fn a_start_dropped_at_any_step_ends_the_group() {
         saman::block_on_current(async {
-            let opts = Opts::default();
             for steps in [1, 2] {
+                let opts = Opts::default();
                 let start = spawn_launch(sh("sleep 600", true), &opts, |_| {}, START_DEADLINE);
-                let killed = dropped_after(steps, start).await;
+                let killed = dropped_after(&opts, steps, start).await;
                 assert_eq!(killed.len(), 1, "a drop after step {steps}: {killed:?}");
                 assert!(killed[0] < -1, "the group, not the leader: {killed:?}");
                 skuld::wait_until_async("the child's group to go", 30, || async {
@@ -1511,7 +1563,9 @@ mod tests {
     #[test]
     fn a_pinned_start_dropped_with_its_reply_sent_ends_the_group() {
         saman::block_on_current(async {
-            let killed = dropped_after(1, spawn_pinned(sh("sleep 600", true))).await;
+            let opts = Opts::default();
+            let start = spawn_pinned_with(sh("sleep 600", true), &opts);
+            let killed = dropped_after(&opts, 1, start).await;
             assert_eq!(killed.len(), 1, "{killed:?}");
             assert!(killed[0] < -1, "the group, not the leader: {killed:?}");
         })

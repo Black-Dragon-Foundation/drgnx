@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "Repository tasks: cargo xtask crate-alone, measure, standards, test-sandbox and wit-check"
+description = "Repository tasks: cargo xtask crate-alone, doc-summary, measure, standards, test-sandbox and wit-check"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

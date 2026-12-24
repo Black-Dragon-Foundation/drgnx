@@ -66,6 +66,18 @@ fn insert(i: i64) -> impl FnOnce(&crate::Connection) -> crate::Result<()> + Send
     }
 }
 
+/// Until the acks reach N. A write's answer comes before the acks move (`serve.rs`: the answers, then the acks), so a
+/// test that has the answer waits here for the number.
+async fn acked(h: &Handle, n: u64) {
+    stund::real::timeout(
+        std::time::Duration::from_secs(30),
+        h.acks().wait_for(|a| *a == n),
+    )
+    .await
+    .expect("the acks move within 30 s")
+    .expect("the store's acks are open");
+}
+
 async fn rows(h: &Handle) -> Vec<i64> {
     h.read(|c| {
         let mut s = c.prepare("select x from t order by x")?;
@@ -164,11 +176,6 @@ fn end_store_acks_none_of_a_failed_group() {
                 "{:?}",
                 h.state()
             );
-            assert_eq!(
-                *h.acks().borrow(),
-                0,
-                "no write of the failed group is acked"
-            );
             assert!(
                 rows(&h).await.is_empty(),
                 "nothing of the group was written"
@@ -176,6 +183,12 @@ fn end_store_acks_none_of_a_failed_group() {
             let later = h.write(insert(4)).await;
             assert!(matches!(later, Err(Error::Ended(_))), "{later:?}");
             end(store).await;
+            // the store's thread is gone: nothing moves the acks from here on
+            assert_eq!(
+                *h.acks().borrow(),
+                0,
+                "no write of the failed group is acked"
+            );
         })
     })
     .unwrap();
@@ -244,7 +257,8 @@ fn isolate_answers_each_write_its_own_outcome_and_acks_the_group() {
             assert!(ok.await.unwrap().is_ok());
             assert!(matches!(bad.await.unwrap(), Err(Error::Aborted)));
             assert_eq!(rows(&h).await, vec![1]);
-            assert_eq!(*h.acks().borrow(), 2, "both writes have their final answer");
+            // both writes have their final answer
+            acked(&h, 2).await;
             assert_eq!(h.state(), StoreState::Ready);
             end(store).await;
         })
@@ -503,6 +517,7 @@ fn a_read_after_commit_then_a_moved_file_is_made_again_and_read() {
         let (store, h) = open(b, &path, Writes::default()).unwrap();
         saman::block_on_current(async {
             h.write(insert(1)).await.unwrap();
+            acked(&h, 1).await;
             let seq = *h.acks().borrow();
             let n = h
                 .after_commit(seq, |c| {
@@ -633,8 +648,9 @@ fn a_moved_file_ends_an_end_store_store_and_is_whole_when_put_back() {
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
             "the read behind the write is dropped unrun"
         );
-        assert_eq!(*h.acks().borrow(), 1, "the refused write is not acked");
         store.shutdown();
+        // the store's thread is gone: nothing moves the acks from here on
+        assert_eq!(*h.acks().borrow(), 1, "the refused write is not acked");
         assert!(!eitri::fs::present(b, &path), "no file is made at the path");
         eitri::rename_file(b, &away, &path).unwrap();
         let (store, h) = open(b, &path, writes()).unwrap();
