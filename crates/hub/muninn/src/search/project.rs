@@ -74,6 +74,8 @@ use std::io;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
+#[cfg(feature = "test-hooks")]
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Notify, watch};
@@ -572,6 +574,9 @@ struct Inner {
     /// ([`Project::fail_events_once`]).
     #[cfg(feature = "test-hooks")]
     events_fail: std::sync::atomic::AtomicBool,
+    /// Test-hooks: holds the watcher's reader between the next event it has and the wake for it ([`Project::hold_wake`]).
+    #[cfg(feature = "test-hooks")]
+    wake_hold: Mutex<Option<(Sender<()>, Receiver<()>)>>,
     /// Test-hooks: holds the next pass of tier 1 between its listing and the rest ([`Project::hold_pass`]).
     #[cfg(feature = "test-hooks")]
     pass_hold: Mutex<Option<Arc<RoundHold>>>,
@@ -584,6 +589,21 @@ struct Inner {
     /// Test-hooks: the next job of a worktree fails ([`Project::fail_tree_job_once`]).
     #[cfg(feature = "test-hooks")]
     tree_fail: std::sync::atomic::AtomicBool,
+    /// Test-hooks: holds the next job of a worktree at its begin ([`Project::hold_tree_job`]).
+    #[cfg(feature = "test-hooks")]
+    tree_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: the last thing that a stop or the close of the project had to wait for ([`Project::end_waits`]).
+    #[cfg(feature = "test-hooks")]
+    end_waits: watch::Sender<Option<EndWait>>,
+}
+
+/// What a stop or the close of a project waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndWait {
+    /// The tasks that were asked to end: tier 2, the worktrees' jobs, the project's own tasks.
+    Tasks,
+    /// Tier 1's owner and the user state's, each with the job that runs.
+    Owners,
 }
 
 /// Test-hooks: a hold at one place of the project's work: where a round of tier 2 has said its state and does not wait yet
@@ -616,6 +636,52 @@ impl RoundHold {
         if let Ok(permit) = self.go.acquire().await {
             permit.forget();
         }
+    }
+}
+
+impl Inner {
+    /// TASKS asked to end, all of them first, then waited for together: when this returns, each future is dropped, and with
+    /// it all it held of the project.
+    ///
+    /// The wait ends by itself: a task that was asked to end is dropped at its next await, and none of these tasks closes a
+    /// project, so none waits for the caller.
+    async fn end_tasks(&self, tasks: Vec<crate::clock::Spawned<()>>) {
+        // the first poll of each `stop` asks its task to end
+        let mut ends: Vec<_> = tasks.iter().map(|t| Box::pin(t.stop())).collect();
+        let all = std::future::poll_fn(|cx| {
+            ends.retain_mut(|end| match end.as_mut().poll(cx) {
+                std::task::Poll::Pending => true,
+                std::task::Poll::Ready(r) => {
+                    // a cancelled task is the end asked for
+                    if r.as_ref()
+                        .is_err_and(|e| e.kind() != villa::Kind::Cancelled)
+                    {
+                        annall::done(r, "project");
+                    }
+                    false
+                }
+            });
+            match ends.is_empty() {
+                true => std::task::Poll::Ready(()),
+                false => std::task::Poll::Pending,
+            }
+        });
+        self.waited(EndWait::Tasks, all).await;
+    }
+
+    /// END, awaited by a stop or the close of the project. Test-hooks: WHAT is told when END is not over at the first look.
+    async fn waited<F: Future>(&self, what: EndWait, end: F) -> F::Output {
+        tracing::trace!("search: the end of {}: {what:?}", self.root.display());
+        let mut end = std::pin::pin!(end);
+        #[cfg(feature = "test-hooks")]
+        {
+            let first = std::future::poll_fn(|cx| std::task::Poll::Ready(end.as_mut().poll(cx)));
+            if let std::task::Poll::Ready(out) = first.await {
+                return out;
+            }
+            self.end_waits.send_replace(Some(what));
+        }
+        end.await
     }
 }
 
@@ -812,6 +878,8 @@ impl Project {
                 #[cfg(feature = "test-hooks")]
                 events_fail: false.into(),
                 #[cfg(feature = "test-hooks")]
+                wake_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
                 pass_hold: Mutex::new(None),
                 #[cfg(feature = "test-hooks")]
                 listing_hold: Mutex::new(None),
@@ -819,6 +887,10 @@ impl Project {
                 drop_hold: Mutex::new(None),
                 #[cfg(feature = "test-hooks")]
                 tree_fail: false.into(),
+                #[cfg(feature = "test-hooks")]
+                tree_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                end_waits: watch::channel(None).0,
             }),
             tier2: Mutex::new(None),
         };
@@ -1232,24 +1304,28 @@ impl Project {
     }
 
     /// `search/stop`: the running build is cancelled now; what it finished stays. The watcher stays on: the next change
-    /// or `search/index` goes on from there.
+    /// or `search/index` goes on from there. Tier 2 has ended when this returns: it finishes the step it is in, and asks
+    /// nothing of a source after that.
     pub async fn stop(&self) -> Result<(), ProjectError> {
         self.inner.set_user(UserState::Stopped).await?;
-        let running = {
-            let mut t = saman::lock(&self.tier2);
-            t.take()
-        };
-        if let Some(h) = running {
-            h.abort();
-            annall::done(h.await, "project");
-        }
+        let running = saman::lock(&self.tier2).take();
+        self.inner.end_tasks(running.into_iter().collect()).await;
         Ok(())
     }
 
-    /// The project ends, and it is the one place that ends it: tier 2 and the trees' running work stop, and the store's
-    /// thread ends and is joined (on the blocking pool, never on a worker), whoever still holds a clone of this project
-    /// or of its store. When this returns the file is free: a project opened on it next has the only connection. A
-    /// second call finds nothing to do.
+    /// Every task of the project, taken from its owner: tier 2, the worktrees' jobs, and the project's own tasks.
+    fn take_tasks(&self) -> Vec<crate::clock::Spawned<()>> {
+        let mut tasks: Vec<_> = saman::lock(&self.tier2).take().into_iter().collect();
+        tasks.append(&mut saman::lock(&self.inner.jobs));
+        tasks.append(&mut saman::lock(&self.inner.owned));
+        tasks
+    }
+
+    /// The project ends, and it is the one place that ends it: tier 2, the trees' running work and the project's own tasks
+    /// end and are waited for, and the store's thread ends and is joined (on the blocking pool, never on a worker), whoever
+    /// still holds a clone of this project or of its store. When this returns no task and no job of the project is left (a
+    /// caller's own question may still read files, and finds the store closed), and the file is free: a project opened on it
+    /// next has the only connection. A second call finds nothing to do.
     pub async fn close(&self) {
         self.inner
             .ending
@@ -1262,24 +1338,7 @@ impl Project {
         if let Some((name, end)) = ends.iter().find(|(_, e)| !e.is_clean()) {
             tracing::warn!("search: {name} did not end cleanly: {end}");
         }
-        let running = saman::lock(&self.tier2).take();
-        let jobs: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.jobs));
-        let owned: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.owned));
-        for h in jobs.iter().chain(running.iter()).chain(owned.iter()) {
-            h.abort();
-        }
-        if let Some(h) = running {
-            annall::done(h.await, "project");
-        }
-        for h in jobs.into_iter().chain(owned) {
-            // a task ended by its abort is the end asked for
-            let r = h.await;
-            if r.as_ref()
-                .is_err_and(|e| e.kind() != villa::Kind::Cancelled)
-            {
-                annall::done(r, "project");
-            }
-        }
+        self.inner.end_tasks(self.take_tasks()).await;
         // the watcher and the threads that read it: joined on the blocking pool
         let watcher = saman::lock(&self.inner.watcher).take();
         let threads: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.threads));
@@ -1296,11 +1355,16 @@ impl Project {
             "project",
         );
         // tier 1's owner and the user state's: the job each runs finishes (it needs the store, still open), the ones queued
-        // end
-        let ends = self.inner.owners.stop(&saman::Cancel::new()).await;
+        // end. A worktree's job is one of tier 1's, so the blocking thread it runs on, which no abort ends, is waited for
+        // here. The wait ends with that one job: a pass or a check of a tree, which needs the store and git, never this close
+        let cancel = saman::Cancel::new();
+        let owners = self.inner.owners.stop(&cancel);
+        let ends = self.inner.waited(EndWait::Owners, owners).await;
         if let Some((name, end)) = ends.iter().find(|(_, e)| !e.is_clean()) {
             tracing::warn!("search: {name} did not end cleanly: {end}");
         }
+        // the pass that ended there may have started the index's merger, after the first look at the tasks
+        self.inner.end_tasks(self.take_tasks()).await;
         if !self.inner.store.is_closed() {
             self.inner.caches.note_ended();
         }
@@ -1351,6 +1415,17 @@ impl Project {
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Test-hooks: the watcher's reader stops at its next event, and at no later one, after the event is in the project's
+    /// queue and before it wakes anybody. The first channel says that it is there; a message on the second, or its end,
+    /// lets it go. Channels, not a [`RoundHold`]: the reader is a thread.
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_wake(&self) -> (Receiver<()>, Sender<()>) {
+        let (at, reached) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        *saman::lock(&self.inner.wake_hold) = Some((at, wait));
+        (reached, go)
+    }
+
     /// Test-hooks: the next pass of tier 1, and no later one, stops after its listing until the test lets it go
     /// ([`RoundHold`]).
     #[cfg(feature = "test-hooks")]
@@ -1393,6 +1468,31 @@ impl Project {
         self.inner
             .tree_fail
             .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Test-hooks: the next job of a worktree (seed, check or re-check), and no later one, stops on its blocking thread
+    /// before it reads anything until the test lets it go ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_tree_job(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.tree_hold) = Some(hold.clone());
+        hold
+    }
+
+    /// Test-hooks: what a [`Project::stop`] or a [`Project::close`] had to wait for, told when the wait begins: a test lets
+    /// the work it holds go on then, with no clock.
+    #[cfg(feature = "test-hooks")]
+    pub fn end_waits(&self) -> watch::Receiver<Option<EndWait>> {
+        self.inner.end_waits.subscribe()
+    }
+
+    /// Test-hooks: how many hold what the project is made of: this handle, and each task or job that has not ended.
+    #[cfg(feature = "test-hooks")]
+    pub fn holders(&self) -> usize {
+        Arc::strong_count(&self.inner)
     }
 
     /// Starts tier 2 (once; again when it ended), unless the user stopped it.
