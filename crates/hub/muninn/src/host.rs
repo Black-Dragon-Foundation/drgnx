@@ -4,9 +4,10 @@
 use crate::embed::ProviderEmbedder;
 use crate::search::history::graph::CommitLinks;
 use hattr::host::{Base, Boxed};
+use norn::write::memory::anchors::{FileAnchor, Verdict};
 use runstav::wire::Error;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// A `vectors` provider (another machine's `embed serve`), as the gateway has it now.
@@ -28,6 +29,15 @@ pub struct EditorTexts {
     /// know yet, or the old journal of a file that is gone (nothing removes a journal). The id of a new file is
     /// `skra::doc_id_of` of its full path.
     pub unplaced: Vec<u64>,
+}
+
+/// The files that the records' anchors name.
+#[derive(Clone, Debug)]
+pub struct Anchored {
+    /// The folder whose files the records name.
+    pub folder: PathBuf,
+    /// The file anchors of the memories that are current.
+    pub anchors: Vec<FileAnchor>,
 }
 
 /// What the search service asks of the hub.
@@ -62,6 +72,10 @@ pub trait Host: Base {
     ) -> Boxed<'a, villa::Result<hrafn::aside::Overlaid>>;
     /// The texts under ROOT that the user's editor holds and has not saved.
     fn unsaved_texts<'a>(&'a self, root: &'a Path) -> Boxed<'a, villa::Result<EditorTexts>>;
+    /// The anchored files; none when no mirror gives the records' folder.
+    fn file_anchors(&self) -> Boxed<'_, villa::Result<Option<Anchored>>>;
+    /// Writes what a look at the anchored files found.
+    fn settle_anchors(&self, verdicts: Vec<Verdict>) -> Boxed<'_, villa::Result<()>>;
 }
 
 impl<H: Host + ?Sized> Host for Arc<H> {
@@ -107,5 +121,11 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn unsaved_texts<'a>(&'a self, root: &'a Path) -> Boxed<'a, villa::Result<EditorTexts>> {
         (**self).unsaved_texts(root)
+    }
+    fn file_anchors(&self) -> Boxed<'_, villa::Result<Option<Anchored>>> {
+        (**self).file_anchors()
+    }
+    fn settle_anchors(&self, verdicts: Vec<Verdict>) -> Boxed<'_, villa::Result<()>> {
+        (**self).settle_anchors(verdicts)
     }
 }

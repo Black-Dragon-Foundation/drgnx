@@ -299,6 +299,60 @@ fn an_anchor_text_round_trips_with_its_hash() {
     );
 }
 
+/// A pin is written once, a changed file makes the record stale, and a confirm or a write unpins it.
+#[test]
+fn a_look_pins_an_anchor_then_marks_a_change_and_a_confirm_unpins() {
+    use anchors::{FileAnchor, Found, Verdict, anchored, settle};
+
+    let mut fx = Fx::new();
+    let user = fx.user(fx.a);
+    let mut f = fields("a-fact", BODY);
+    f.anchors = vec![Anchor::File {
+        path: "a.rs".into(),
+        hash: Some("0123456789ab".into()),
+    }];
+    let w = as_(&mut fx, &user, |tx| write(tx, f, None, &user)).unwrap();
+    let unpinned = FileAnchor {
+        id: w.id.clone(),
+        path: "a.rs".into(),
+        hash: None,
+    };
+    assert_eq!(
+        anchored(&fx.c).unwrap(),
+        std::slice::from_ref(&unpinned),
+        "a write unpins"
+    );
+
+    let settle_one = |fx: &mut Fx, anchor: FileAnchor, found: Found| {
+        let v = Verdict { anchor, found };
+        as_(fx, &user, |tx| settle(tx, std::slice::from_ref(&v))).unwrap();
+    };
+    // a change seen before the pin does nothing: the anchor is not as that look read it
+    let pinned = FileAnchor {
+        hash: Some("ba9876543210".into()),
+        ..unpinned.clone()
+    };
+    settle_one(&mut fx, pinned.clone(), Found::Changed);
+    assert_eq!(anchored(&fx.c).unwrap(), std::slice::from_ref(&unpinned));
+    settle_one(&mut fx, unpinned.clone(), Found::Pin("ba9876543210".into()));
+    assert_eq!(anchored(&fx.c).unwrap(), std::slice::from_ref(&pinned));
+    settle_one(&mut fx, pinned, Found::Changed);
+    let m = read(&fx.c, &w.id).unwrap().unwrap();
+    assert!(
+        matches!(&m.state, State::Stale { anchor, .. } if anchor == "file:a.rs@ba9876543210"),
+        "{:?}",
+        m.state
+    );
+    assert_eq!(
+        anchored(&fx.c).unwrap(),
+        [],
+        "a stale record is not looked at"
+    );
+
+    as_(&mut fx, &user, |tx| confirm(tx, &w.id, &user)).unwrap();
+    assert_eq!(anchored(&fx.c).unwrap(), [unpinned], "a confirm unpins");
+}
+
 #[test]
 fn an_entity_is_mentioned_by_its_alias() {
     let mut fx = Fx::new();

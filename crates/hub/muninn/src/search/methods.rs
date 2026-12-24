@@ -17,6 +17,7 @@
 //!   with its `Start` and end with `Done` or `Fail`; a second one while one runs joins it (`started: false`) or, for an
 //!   import, is refused.
 
+mod anchors;
 mod commits;
 mod denied;
 mod embedder;
@@ -1180,6 +1181,13 @@ impl Hub {
         project.set_battery_engine(battery_engine);
         project.start_tier2();
         project.start_driver();
+        // after `publish_to`: the check wakes on the index's snapshots
+        if let Some(bound) = self.host.get() {
+            project.own_task(crate::clock::spawn(
+                "search:anchors",
+                anchors::follow(bound.clone(), host.bus().clone(), Arc::downgrade(&project)),
+            ));
+        }
         *open = Some(Open {
             project: project.clone(),
             sig,

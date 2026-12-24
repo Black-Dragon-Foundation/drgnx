@@ -2,8 +2,9 @@
 //! runtime database. What the service broadcasts is kept, and there is no gateway: no server, no vector provider.
 
 use super::Hub;
-use crate::host::{Host, VectorsProvider};
+use crate::host::{Anchored, Host, VectorsProvider};
 use hattr::host::{Base, Boxed};
+use norn::write::memory::anchors::Verdict;
 use runstav::paths::{self, Env};
 use runstav::wire::Error;
 use serde_json::Value;
@@ -22,6 +23,10 @@ pub(super) struct FakeHost {
     pub editor: Mutex<Result<crate::host::EditorTexts, String>>,
     /// What the overlay of each session holds.
     pub overlay: Mutex<hrafn::aside::Overlaid>,
+    /// The records' folder and the anchored files; none when no mirror gives that folder.
+    pub anchors: Mutex<Option<Anchored>>,
+    /// Each verdict that a look handed on, in order.
+    pub settled: Mutex<Vec<Verdict>>,
     /// The owner of the settings' turns.
     tree: saman::tree::Tree,
 }
@@ -116,6 +121,14 @@ impl Host for FakeHost {
         let said = saman::lock(&self.editor).clone();
         Box::pin(async move { said.map_err(villa::Error::invalid) })
     }
+    fn file_anchors(&self) -> Boxed<'_, villa::Result<Option<Anchored>>> {
+        let held = saman::lock(&self.anchors).clone();
+        Box::pin(async move { Ok(held) })
+    }
+    fn settle_anchors(&self, verdicts: Vec<Verdict>) -> Boxed<'_, villa::Result<()>> {
+        saman::lock(&self.settled).extend(verdicts);
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// The real search hub with its folders under DIR, bound to a host with its settings. The stores stay open as long as
@@ -164,6 +177,8 @@ pub(super) async fn rig(dir: &Path) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, ur
         said: Mutex::default(),
         editor: Mutex::new(Ok(Default::default())),
         overlay: Mutex::default(),
+        anchors: Mutex::default(),
+        settled: Mutex::default(),
         tree: tree.clone(),
     });
     let hub = Hub::new(&tree);
