@@ -4,6 +4,8 @@
 //! The bridge is that of [`crate::control`], so the row needs the test hooks.
 #![cfg(feature = "test-hooks")]
 
+#![cfg(feature = "test-hooks")]
+
 use crate::control::{Bridge, tool_text};
 use crate::support::{Client, FAILED_AFTER, Hub, Root, wait_with_hub};
 use serde_json::{Value, json};

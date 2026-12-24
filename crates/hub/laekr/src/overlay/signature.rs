@@ -34,6 +34,8 @@ pub struct Signed {
     pub files: BTreeSet<String>,
     pub shown: Vec<Shown>,
     pub others: String,
+    /// The removed arguments that can do something: the file, the line and the text of each.
+    pub gone: Vec<(String, u32, String)>,
 }
 
 impl Signed {
@@ -45,6 +47,17 @@ impl Signed {
             self.files.len()
         );
         changed_lines(&self.shown, &mut out);
+        if !self.gone.is_empty() {
+            let places: Vec<String> = self
+                .gone
+                .iter()
+                .map(|(path, line, text)| format!("{path}:{line} `{text}`"))
+                .collect();
+            out.push_str(&format!(
+                "Look at these: the removed argument does something, and that is gone now: {}\n",
+                places.join(", ")
+            ));
+        }
         out.push_str(&self.others);
         out.push_str(
             "The resolver reads no types: `tx check`, then your type check, is the proof.\n",
@@ -208,7 +221,11 @@ pub(super) fn plan(
             after = if file == path && spot == (line, col) {
                 rewrite_params(b, set, file, &after, spot, &signature.edits)?.0
             } else {
-                rewrite_call(b, set, file, &after, spot, &signature.edits, receiver)?
+                let (after, gone) =
+                    rewrite_call(b, set, file, &after, spot, &signature.edits, receiver)?;
+                done.gone
+                    .extend(gone.into_iter().map(|text| (file.clone(), spot.0, text)));
+                after
             };
         }
         let errors = |text: &str| {
@@ -227,6 +244,7 @@ pub(super) fn plan(
         done.files.insert(file.clone());
         changes.push(change);
     }
+    done.gone.sort();
     Ok((changes, done))
 }
 

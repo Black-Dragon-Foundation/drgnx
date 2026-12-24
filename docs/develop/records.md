@@ -585,7 +585,14 @@ records replace Claude's auto-memory; they are the one store, and a file in cont
 - **Stale.** The event `anchor_changed` moves an active record to `stale`, which keeps the first changed anchor. A
   stale record is still recalled, its line says which anchor changed, and a list of `active` records holds it. A
   confirm or a plain write of the same memory makes it active again. A `file:` or `symbol:` anchor can end in `@HASH`
-  (12 hex digits); the link's entity has no hash. No part of the hub sends `anchor_changed` yet.
+  (12 hex digits); the link's entity has no hash.
+- **Who sends `anchor_changed`.** Each open project looks at the files that the `file:` anchors of the current memories
+  name (`muninn`, `methods/anchors.rs`): when it opens, when its index publishes a snapshot and when a memory is
+  written. There is no timer. The first look pins the content id of each file as `@HASH`; a write or a confirm takes the
+  hash away, so that the next look pins the files as they are then. A later look that finds another content, or no file,
+  makes the memory stale. A file that the index has not read yet, or has read as it was before the last change, gives no
+  verdict. A `symbol:` anchor is not looked at. A `code` read does not open a project, and a change between a write and
+  the first look is not seen.
 - **Authority.** `rule` (the user's own words are in `source.words`), `fact`, or `observation`. A capture writes only
   observations, as candidates. A rule is rewritten, forgotten or replaced by the user or the hub only.
 - **Writes.** `write::memory::write` checks the name, the secrets (`runstav::secrets::looks_like_secret`) and the

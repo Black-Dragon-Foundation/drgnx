@@ -246,7 +246,7 @@ pub fn rewrite_call(
     (line, col): (u32, u32),
     edits: &[ParamEdit],
     receiver: bool,
-) -> villa::Result<String> {
+) -> villa::Result<(String, Vec<String>)> {
     let p = parsed(set, path, line, text)?;
     let Some((call, method)) = at(&p, line, col).and_then(call_of) else {
         return Err(invalid(
@@ -269,5 +269,30 @@ pub fn rewrite_call(
         Slot::Old(i) => p.src(args[skip + i]),
         Slot::New { value, .. } => value,
     }));
-    Ok(rewritten(&p, list, &items))
+    // an argument that goes with its parameter and can do something (the text of each, for the caller to name)
+    let gone = args[skip..]
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !slots.iter().any(|s| matches!(s, Slot::Old(o) if o == i)))
+        .filter(|(_, a)| does_something(**a))
+        .map(|(_, a)| p.src(*a).to_owned())
+        .collect();
+    Ok((rewritten(&p, list, &items), gone))
+}
+
+/// Whether the expression NODE can have an effect: a call, a macro, a `?`, an `.await` or an assignment in it.
+fn does_something(node: Node<'_>) -> bool {
+    let mut found = false;
+    walk(node, &mut |n| {
+        found |= matches!(
+            n.kind(),
+            "call_expression"
+                | "macro_invocation"
+                | "try_expression"
+                | "await_expression"
+                | "assignment_expression"
+                | "compound_assignment_expr"
+        );
+    });
+    found
 }
