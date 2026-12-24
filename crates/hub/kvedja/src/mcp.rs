@@ -130,8 +130,11 @@ pub fn render_status(s: &w::StatusAnswer) -> String {
     );
     if let Some(f) = &s.failed_pass {
         out.push_str(&format!(
-            "the last pass over the files failed ({} in a row): {}; the next try is in {} s at the latest\n",
-            f.failures, f.why, f.retry_in_s
+            "the last pass over the files failed ({} in a row): {} (the hub's log has the error); the next try is in {} s at \
+             the latest\n",
+            f.failures,
+            f.why.text(),
+            f.retry_in_s
         ));
     }
     if let [first, rest @ ..] = s.coverage_errors.as_slice() {
