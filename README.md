@@ -2,7 +2,8 @@
 
 # drgnx
 
-**A native code editor, written in Rust, with agents at the centre of the work.** By the Black Dragon Foundation.
+**A native code editor, written in Rust, with agents at the centre of the work.** No Electron was harmed, because none
+was used. By the Black Dragon Foundation.
 
 <p align="center"><a href="https://buymeacoffee.com/upmanyu"><img src="docs/assets/buy-me-a-beer.gif" width="220" alt="Buy me a beer"></a></p>
 
@@ -12,7 +13,7 @@
 
 ## Contents
 
-- [Why drgnx](#why-drgnx)
+- [Your editor should not be a web browser](#your-editor-should-not-be-a-web-browser)
 - [Goals](#goals)
 - [What works today](#what-works-today)
 - [Architecture](#architecture)
@@ -25,24 +26,104 @@
 - [Contributing](#contributing)
 - [Security](#security)
 
-## Why drgnx
+## Your editor should not be a web browser
 
-Most editors treat an AI agent as a guest. The agent runs in a side panel or in a terminal. It cannot use the
-editor's commands, it has no cursor of its own, and you cannot see what it did until it finishes. Its search is
-`grep`, its builds run wherever it happens to run, and what it learns is lost when the session ends.
+Somebody looked at a blinking cursor and thought: "This needs Chromium."
 
-drgnx starts from the other side. An agent is a normal user of the editor. It uses the same commands as a person. It
-has its own cursor, its own edit history and its own review. It works in a sandbox, and it can use any model.
+VS Code is an [Electron application](https://code.visualstudio.com/blogs/2022/11/28/vscode-sandbox). It is a web page
+that brings its own web browser, so that it can show you a text file. Then came the age of AI, and with it a wave of
+brave new code editors. Many of them have the same secret recipe:
 
-The work around the agent is part of the product, not an add-on:
+1. Fork VS Code.
+2. Add a chat panel.
+3. Change the icon.
+4. Announce the future of programming.
 
-- **One search engine** for people and agents. It finds exact text, symbols and meaning, and it embeds on your GPU.
-- **Jobs and runners** that run builds and tests on your own machines, with a queue, limits and logs.
+We looked for step 5, where somebody writes an editor. We did not find it.
+
+A fork gets everything for free, the ceiling too. It has the same browser inside, the same process model and the same
+memory appetite. The agent sits in a side panel, like a guest who may talk but must not touch the furniture. It searches
+with `grep`, it builds wherever it stands, and it forgets everything when the session ends.
+
+drgnx takes the unfashionable way: we write the editor.
+
+| | The usual recipe | drgnx |
+|---|---|---|
+| Foundation | A web browser in a trench coat | Native Rust, from the text core to the pixels |
+| Browser engines included | One for each app. Collect them all | Zero. You have a browser already |
+| JavaScript runtime | Naturally | No. Extensions are WebAssembly components and Luau |
+| The agent | A chat panel with ambitions | A user of the editor, with its own commands, history and sandbox |
+| Search for the agent | `grep`, and hope | One engine for exact text, symbols and meaning, on your GPU |
+| Builds and tests | Your laptop, and its fan | Your own machines, with a queue, limits and a memory |
+| "Why is it slow?" | Restart it | `ratatoskr jobs why J` gives the reason |
+
+To be fair: VS Code is a very successful program, and other people write native editors too. Our text core stands on a
+sum tree from Zed, and we say thank you in [THIRD_PARTY.md](THIRD_PARTY.md). Our quarrel is with the idea that a text
+editor needs a browser, and that a fork with a chat panel is a new editor.
+
+To be fair to you: our editor is not ready, and we say so in the box at the top of this page. The parts below are the
+ones that work today.
+
+### Your machines are the build farm
+
+You own computers. They are bored. A **runner** is any machine that you reach through SSH: the desktop under your
+table, a server, a Mac. drgnx sends your builds and tests there and leaves your laptop alone.
+
+- **Type while it builds.** A check freezes your worktree once. Every stage runs on that copy, whatever you break
+  meanwhile.
+- **The fastest build is the one that does not run.** A recent pass on the same tree is reused. If another check already
+  runs the same stage, yours joins it.
+- **It learns.** The runner knows from earlier runs how much memory a job needs, and it fills the machine with that
+  knowledge. You do not have to guess a number in a YAML file.
+- **It is polite.** If memory gets short, it can pause a less important job, move its memory to swap and let it go on
+  later. It does not simply shoot the largest process and call that scheduling.
+- **It explains itself.** `ratatoskr jobs why J` says what a job waits for, and what that waits for. "Pending" is not
+  an answer.
+- **It cleans its room.** A runner removes only what drgnx made there, and nothing that is in use.
+- **It works for any project.** The pack in `.drgnx/jobs.toml` names no language and no tool. Every command in it is
+  yours.
+
+We run this on ourselves: more than 12,000 tests, on one desktop, in under five minutes after the build. No cloud bill,
+no minutes to buy, no spinner with a motivational quote.
+
+### Search that does not lie
+
+Most code search has two moods: fast and out of date, or correct and tomorrow. Hrafn, our search, has one engine for
+exact text, regular expressions, symbols and meaning.
+
+- **It knows your mess.** It reads the git state before it answers. Your uncommitted changes and your worktree are in
+  the answer.
+- **It is exact, or it says that it lags.** It names the reason, and the files where it knows them. We think that a tool
+  that says "I do not know yet" is worth ten that smile and guess.
+- **Your GPU does the work.** The vectors come from an engine on your own graphics card: CUDA, ROCm, Metal or Vulkan. It
+  never sneaks onto your CPU unless you say so.
+- **It keeps your secrets.** A file on your deny-list is in no answer. If that list is broken, the search stops and
+  tells you. It does not shrug and show everything.
+- **Agents use the same engine.** One `symbols` call answers what took several greps. Your agent spends its tokens on
+  the work, not on reading your whole repository aloud.
+
+### Agents with a job, not a chat window
+
+- **A real sandbox.** The operating system enforces it: bwrap, Landlock and seccomp on Linux, Seatbelt on macOS. "Please
+  do not delete my home folder" is not a security model.
+- **A memory that you control.** An agent can propose what it learned. It counts only after you confirm it.
+- **Your choice of agent.** Claude Code, opencode, Zed's agent, Codex and others use the same tools.
+
+### What we do not brag about yet
+
+- **Code edits for agents:** one call that changes many places in many files, checked before it is written. It is built,
+  and we test it on ourselves first.
+- **Files of gigabytes:** the text core maps a huge file and does not read it into memory. You cannot see it in a window
+  yet.
+- **Speed of the editor:** numbers come when the editor comes, on named hardware, beside the others. Until then, a claim
+  would be marketing, and there is enough of that in this business.
+
+### How we build it
+
 - **Records** for tasks, plans, notes and memory, which people and agents read and change through the same tools.
 - **Standards from the first day.** Each cross-cutting concern (errors, time, files, processes, settings, commands)
   has one owning crate, and a lint rejects every other way.
-
-We build the hub first, because the editor must stand on it. We use the hub every day to build drgnx itself.
+- **The hub first,** because the editor must stand on it. We use the hub every day to build drgnx itself.
 
 ## Goals
 
