@@ -142,3 +142,36 @@ fn a_thing_of_the_disk_is_in_use_while_the_hub_does_not_answer() {
         assert!(port.disk_live("streams/a").await);
     })
 }
+
+// the composed service: its runner and queue open at the settings, it answers, and it stops at prepare-stop
+#[test]
+fn the_composed_service_opens_its_queue_at_the_settings() {
+    saman::block_on_current(async {
+        let hub_dir = tempfile::tempdir().unwrap();
+        let front = crate::runner::graph_plan_tests::front(hub_dir.path()).await;
+        let data = front.settings.view_data(NEEDS.settings);
+        let service = composed(&hub_dir.path().join("service").join("runners"));
+        let answered = service
+            .clone()
+            .call(runstav::service::SETTINGS.into(), data, None)
+            .await
+            .expect("the settings are taken");
+        assert_eq!(answered.result, Value::Bool(true));
+        let busy = service
+            .clone()
+            .call(
+                leidangr::port::service::BUSY_IN.into(),
+                json!({"top": hub_dir.path()}),
+                None,
+            )
+            .await
+            .expect("asked");
+        assert_eq!(busy.result, Value::Bool(false), "a queue with no job");
+        assert!(
+            hub_dir.path().join("jobs.db").exists(),
+            "the store of the hub's folder"
+        );
+        service.prepare_stop().await;
+        front.end_now().await;
+    })
+}

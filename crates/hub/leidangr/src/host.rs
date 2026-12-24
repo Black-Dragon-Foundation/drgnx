@@ -1,5 +1,5 @@
 //! What the jobs' method handlers read of the hub they run in (`docs/develop/hub.md`, "Crates of the hub"): [`Host`],
-//! which extends [`Base`].
+//! which extends [`Reader`].
 //!
 //! Each row asks for one answer, never for a store: no database connection, no settings object, no editor table. A row
 //! answers `Err` when the hub does not answer (in the jobs service the hub is at the end of a link), and no handler takes
@@ -8,7 +8,7 @@
 
 use crate::exec::Runner;
 use crate::exec::feed::Delivery;
-use hattr::host::{Base, Boxed};
+use hattr::host::{Boxed, Reader};
 use runstav::wire::Error;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -101,7 +101,7 @@ pub fn unanswered(e: villa::Error) -> Error {
 }
 
 /// The hub as the jobs' handlers see it.
-pub trait Host: Base + 'static {
+pub trait Host: Reader + 'static {
     /// A call that the hub forwarded and that is still open: the hub finds the caller by it. A handler can neither make
     /// one nor read it, and a row refuses the handle of an ended call.
     type Call: Send + Sync + 'static;
