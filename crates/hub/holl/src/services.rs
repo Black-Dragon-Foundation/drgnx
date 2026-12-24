@@ -447,6 +447,11 @@ impl Services {
         self.live.clone()
     }
 
+    /// Whether a call of SERVICE made now has a link to go out on.
+    pub(crate) fn takes_calls(&self, service: Service) -> bool {
+        self.route(service).1.is_some()
+    }
+
     /// SERVICE's state as a caller reads it, and its link when a call may go there.
     fn route(&self, service: Service) -> (ServiceState, Option<Arc<Link>>) {
         let mut rows = saman::lock(&self.rows);

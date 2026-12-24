@@ -14,6 +14,7 @@ use tokio::net::UnixStream;
 enum Does {
     Answers(Value, u64),
     Hangs,
+    EndsTheLink,
 }
 
 /// A jobs service that answers as its test says, and keeps what it was asked.
@@ -50,8 +51,13 @@ impl Handler for Double {
         let n = self.count.fetch_add(1, Ordering::SeqCst);
         let does = (self.does)(&method, n);
         saman::lock(&self.seen).push((method, params));
+        let link = saman::lock(&self.link).clone();
         Box::pin(async move {
             match does {
+                Does::EndsTheLink => {
+                    link.expect("linked").close();
+                    std::future::pending().await
+                }
                 Does::Answers(result, generation) => Ok(Served {
                     result,
                     ignored: Vec::new(),
@@ -227,6 +233,51 @@ fn a_start_whose_answer_is_lost_is_asked_once_more_with_the_same_id() {
         assert_eq!(seen.len(), 2);
         assert_eq!(seen[0].1["req"], seen[1].1["req"]);
         assert!(seen[0].1["req"].as_str().is_some_and(|r| !r.is_empty()));
+        tree.stop(&saman::Cancel::new()).await;
+    });
+}
+
+fn link_ends_then_started(method: &str, n: usize) -> Does {
+    assert_eq!(method, calls::START_SEALED);
+    match n {
+        0 => Does::EndsTheLink,
+        _ => Does::Answers(json!({"id": "7", "text": "started"}), 0),
+    }
+}
+
+// the answer is lost with the link: the second ask waits for the next process, which gives the first ask's outcome. An
+// ask that goes out with no service would say that nothing was done, and nothing knows that
+#[test]
+fn a_start_whose_link_ends_is_asked_again_when_the_service_is_back() {
+    crate::clock::on_virtual(async {
+        let double = Double::new(link_ends_then_started);
+        let (services, tree) = with(&double).await;
+        let jobs = RunnerJobs::new(services.clone());
+        let sealed = Sealed {
+            label: "l".into(),
+            tree: "/w".into(),
+        };
+        let params: StartParams =
+            serde_json::from_value(json!({"argv": ["true"], "cwd": "/w"})).expect("params");
+        let mut asked = std::pin::pin!(jobs.start_sealed(&sealed, params));
+        let backoff = async {
+            while services.list().services[0].state != ServiceState::Backoff {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            a = &mut asked => panic!("answered before the service is back: {a:?}"),
+            r = crate::clock::real_timeout(WITHIN, backoff) => r.expect("the link ends"),
+        }
+        crate::clock::advance(Duration::from_secs(5)).await;
+        let started = crate::clock::real_timeout(WITHIN, asked)
+            .await
+            .expect("an answer")
+            .expect("started");
+        assert_eq!(started.id, "7");
+        let seen = saman::lock(&double.seen).clone();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].1["req"], seen[1].1["req"]);
         tree.stop(&saman::Cancel::new()).await;
     });
 }

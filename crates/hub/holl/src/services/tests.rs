@@ -783,7 +783,9 @@ fn what_a_service_sends_before_its_first_lines_are_answered_is_kept() {
             "{log:?}"
         );
         let live = r.services.live();
-        assert!(!live.away(), "the set of this link was thrown away");
+        // the answer of the line can overtake the event: the set is taken after `running`, and never thrown away
+        r.until("the set of this link is held", |_| !live.away())
+            .await;
         assert!(live.has_jobs("s1"));
         assert!(!live.has_jobs("s2"));
         r.end().await;
