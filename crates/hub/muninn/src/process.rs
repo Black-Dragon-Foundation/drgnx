@@ -118,6 +118,14 @@ impl Process {
                 let ended = serde_json::json!({"ended": self.hub.projects_ended()});
                 answered(std::future::ready(Ok(ended)))
             }
+            // which of the variables NAMES this process has: its environment is closed to other processes
+            #[cfg(feature = "test-hooks")]
+            "__test_env" => {
+                let names = params["names"].as_array().cloned().unwrap_or_default();
+                let has = |n: &Value| n.as_str().is_some_and(|n| stig::var_os(n).is_some());
+                let set: Vec<Value> = names.into_iter().filter(has).collect();
+                answered(std::future::ready(Ok(serde_json::json!({"set": set}))))
+            }
             #[cfg(feature = "test-hooks")]
             "__test_sql" => answered(async move { me.test_sql(&params).await }),
             _ => answer_row(self.index.clone(), method, params),

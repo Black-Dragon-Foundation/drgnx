@@ -133,6 +133,31 @@ fn only_the_users_ask_for_its_index_opens_a_project_that_ended_the_search() {
     })
 }
 
+/// Catches: a model that is installed, or the user's Retry now, of which the hub's entity embedder never hears; and a Retry
+/// now that only reads the chain again, so that an embedder that is down waits on.
+#[test]
+fn the_index_port_wakes_the_entity_embedder_and_shows_its_chain() {
+    with_front(async |front, _dir| {
+        let entities = front.search.entities();
+        for retry in [false, true] {
+            Host::chain_moved(&*front, retry);
+            let mut now = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(std::pin::pin!(entities.told()).poll(&mut now).is_ready());
+            assert_eq!(entities.take_retry(), retry);
+        }
+        assert_eq!(Host::chain_entries(&*front).await.unwrap(), []);
+        let label = muninn::embed::Label {
+            model: "tei:desk".into(),
+            label: "the desk".into(),
+        };
+        let row = (label, muninn::chain::Health::Answering);
+        saman::lock(&entities.view).push(row);
+        let shown = Host::chain_entries(&*front).await.unwrap();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].label, "the desk");
+    })
+}
+
 #[test]
 fn the_index_port_says_that_a_sandboxed_job_touched_the_repository() {
     with_front(async |front, dir| {

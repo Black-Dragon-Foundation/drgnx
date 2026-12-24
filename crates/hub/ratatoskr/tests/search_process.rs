@@ -8,6 +8,7 @@
 use crate::search_deny::{Asks, project, ready};
 use crate::support::{FAILED_AFTER, Root};
 use serde_json::{Value, json};
+use std::io::BufRead as _;
 use std::path::Path;
 
 /// The entry of the search in `services/list`; null when the hub keeps no such process.
@@ -239,8 +240,8 @@ fn a_file_denied_while_the_search_was_gone_is_not_in_its_first_answer() {
 }
 
 /// Pattern C. The process gets the variables that the search reads, by their names, and no other of the hub's: not the
-/// repository of a git hook, not a config that can hold a token, and not the key of a provider.
-#[cfg(target_os = "linux")]
+/// repository of a git hook, not a config that can hold a token, and not the key of a provider. The process says it itself:
+/// its environment is closed to other processes.
 #[test]
 fn the_process_of_the_search_gets_the_variables_that_it_reads() {
     const CROSS: [&str; 6] = [
@@ -282,12 +283,60 @@ fn the_process_of_the_search_gets_the_variables_that_it_reads() {
         }
         let (hub, c) = ready(b, &root);
         let mut asks = Asks::new(c);
-        let pid = running(&mut asks, 0);
-        let env = eitri::fs::read(b, format!("/proc/{pid}/environ")).unwrap();
-        let env = String::from_utf8_lossy(&env);
-        let has = |name: &&str| env.split('\0').any(|v| v.split('=').next() == Some(*name));
-        let crossed: Vec<&str> = CROSS.iter().chain(&STAY).copied().filter(has).collect();
-        assert_eq!(crossed, CROSS);
+        running(&mut asks, 0);
+        let names: Vec<&str> = CROSS.into_iter().chain(STAY).collect();
+        let a = asks.call("__test_env", json!({"names": names}));
+        assert_eq!(a["result"]["set"], json!(CROSS), "{a}");
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// Catches: a search that goes to a model's host past the user's proxy, and a proxy that does not get the user's name and
+/// password. The process has no proxy in its environment: the hub hands it over the link.
+#[test]
+fn a_download_of_the_search_goes_through_the_hubs_proxy() {
+    saman::entry(|b| {
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = proxy.local_addr().unwrap().port();
+        let (asked, heard) = std::sync::mpsc::channel();
+        saman::spawn_thread("test-proxy", move |_b| {
+            let (client, _) = proxy.accept().unwrap();
+            let head: Vec<String> = std::io::BufReader::new(client)
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|l| !l.is_empty())
+                .collect();
+            annall::done(asked.send(head.join("\n")), "test-proxy");
+        })
+        .unwrap();
+        let mut root = Root::new(b);
+        let url = format!("http://someone:hunter2@127.0.0.1:{port}");
+        root.extra.push(("HTTPS_PROXY".into(), url));
+        let config = root.dir.path().join("h/c");
+        eitri::fs::create_dir_all(b, &config).unwrap();
+        eitri::fs::write(
+            b,
+            config.join("settings.toml"),
+            "search.model-mirror = \"https://models.invalid\"\n",
+        )
+        .unwrap();
+        let (hub, c) = ready(b, &root);
+        let mut asks = Asks::new(c);
+        running(&mut asks, 0);
+        let env = asks.call("__test_env", json!({"names": ["HTTPS_PROXY"]}));
+        assert_eq!(env["result"]["set"], json!([]), "{env}");
+        let tiny = &muninn::search::TEST_TINY;
+        let a = asks.call(
+            "search/model-download",
+            json!({"model": tiny.id, "consent": {"bytes": hrafn_embed::download_bytes(tiny)}}),
+        );
+        assert_eq!(a["result"]["started"], true, "{a}");
+        let head =
+            saman::recv_timeout(b, &heard, FAILED_AFTER).expect("the download asks the proxy");
+        assert!(head.starts_with("CONNECT models.invalid:443 "), "{head}");
+        // `someone:hunter2`
+        assert!(head.contains("c29tZW9uZTpodW50ZXIy"), "{head}");
         hub.end(b);
     })
     .unwrap();
