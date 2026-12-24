@@ -12,7 +12,7 @@
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "replace", "args": {"old": "old_name", "new": "new_name", "word": true, "handles": ["src/a.rs:1", "src/a.rs:3", "src/b.rs:1", "src/b.rs:2", "src/c.rs:1", "src/c.rs:2"]}}}}}
-{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["no match", "src/c.rs:2"]}}]}}, "within_ms": 20000}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["no match", "src/c.rs:2", "Nothing is changed"]}}]}}, "within_ms": 20000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "replace", "args": {"old": "old_name", "new": "new_name", "word": true, "handles": ["src/a.rs:1", "src/a.rs:3", "src/b.rs:1", "src/b.rs:2", "src/c.rs:1"]}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["replaced 5 matches in 3 files", "src/a.rs:1 -old_name(); +new_name();", "src/b.rs:2 -fn f() { old_name(); } +fn f() { new_name(); }"]}}]}}, "within_ms": 20000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/p && ! grep -q new_name src/a.rs"], "expect_code": 0}
