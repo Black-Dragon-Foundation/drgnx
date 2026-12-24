@@ -78,6 +78,8 @@ mod tests {
             "/o/.a.md.mirror-save-1b",
             "/o/.mirror-swap",
             "/o/.mirror-save-1",
+            "/o/..mirror-swap",
+            "/o/..mirror-save-1",
             "/",
         ] {
             assert_eq!(file_of(Path::new(other)), None, "{other}");
