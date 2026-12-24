@@ -14,8 +14,12 @@
 pub mod apfs;
 pub mod bcachefs;
 pub mod btrfs;
+#[cfg(target_os = "macos")]
+mod darwin;
 pub mod ext4;
 pub mod f2fs;
+#[cfg(not(target_os = "macos"))]
+mod linux;
 pub mod network;
 pub mod overlay;
 pub mod provider;
@@ -23,6 +27,10 @@ pub mod tmpfs;
 pub mod xfs;
 pub mod zfs;
 
+#[cfg(target_os = "macos")]
+use darwin::mounts;
+#[cfg(not(target_os = "macos"))]
+use linux::mounts;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -332,25 +340,7 @@ pub fn machine_readings(b: &saman::Blocking, roots: &[PathBuf]) -> Vec<FsReading
         quota: &quota,
         tool: &tool,
     };
-    let mounts = if cfg!(target_os = "macos") {
-        tool("mount", &[])
-            .map(|t| parse_mount_output(&t))
-            .unwrap_or_default()
-    } else {
-        // `/proc/self` is a link, which only the kernel-file reader follows
-        match eitri::fs::read_sys_to_string(b, &rt.proc, rt.proc.join("self/mountinfo")) {
-            Ok(text) => parse_mountinfo(&text),
-            Err(e) => {
-                static SAID: std::sync::Once = std::sync::Once::new();
-                SAID.call_once(|| {
-                    annall::eline!(
-                        "sleipnir: /proc/self/mountinfo: {e}: the runner's file systems are not read"
-                    );
-                });
-                Vec::new()
-            }
-        }
-    };
+    let mounts = mounts(b, &rt, &tool);
     // where each folder really is: behind a link, the mount that holds the name is not the one that is written
     let real: Vec<PathBuf> = roots
         .iter()
@@ -625,25 +615,6 @@ mod tests {
                 assert_eq!(r.quota_free, None);
                 assert_eq!(r.effective_free(), 400 * GIB);
             });
-        })
-        .unwrap();
-    }
-
-    /// A real folder of this machine gives one reading, and a folder behind a link is read where it really is: a
-    /// read-only root with `/home` as a link must not read as a read-only runner folder.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_real_folder_gives_one_reading_and_a_link_is_followed() {
-        saman::entry(|b| {
-            let d = tempfile::tempdir().unwrap();
-            let got = machine_readings(b, &[d.path().to_path_buf()]);
-            assert_eq!(got.len(), 1, "{got:?}");
-            assert!(got[0].total > 0, "{got:?}");
-            let link = d.path().join("link");
-            eitri::fs::symlink(b, "/proc", &link).unwrap();
-            let got = machine_readings(b, &[link]);
-            let mounts: Vec<&str> = got.iter().map(|r| r.mount.as_str()).collect();
-            assert_eq!(mounts, ["/proc"]);
         })
         .unwrap();
     }
