@@ -941,7 +941,7 @@ configuration, a live session or a recorded run; [coordination.md](coordination.
 each is a thin `CoordTool` whose call reaches the hub as `Hub::debug(sid, op, args)` with the caller's session (an
 outside agent is refused: "the debugger's tools are for agents drgnx runs"). The hub's half is
 `crates/hub/skyggna/src/agent.rs`: `tool` maps the op to its matrix row (`action_of`) and asks the hub
-(`Host::gate`; the hub's answer is `ratatoskr/src/debug_hub.rs`: it finds the session and gates the call with the
+(`Host::gate`; the hub's answer is `holl/src/debug_hub.rs`: it finds the session and gates the call with the
 manager's gate. An Ask makes a card and the call answers "X needs the user's yes (card N)"; Never answers its reason).
 Only an `Ok` goes on: a session that ended, a question nobody answers and a hub that stops all refuse. Then it
 dispatches:

@@ -172,7 +172,7 @@ worker, never in the golden.
 ## The hub's methods
 
 The editor talks to its terminals through the hub (`runstav/src/methods/term.rs`, routed by
-`ratatoskr/src/term/methods.rs`); ids are values, never object keys.
+`holl/src/term/methods.rs`); ids are values, never object keys.
 
 | Method | Params | Answer |
 |---|---|---|
@@ -220,7 +220,7 @@ test/runners/fleet.sh host <the term_scope binary> worker_survives_hub_restart_u
 
 ## Lifetime
 
-A terminal's worker outlives the hub that started it (`crates/hub/ratatoskr/src/term/`, the worker's
+A terminal's worker outlives the hub that started it (`crates/hub/holl/src/term/`, the worker's
 `src/{scope,registry,child}.rs`).
 
 **Spawn:** with a user systemd, the worker runs in a scope of its own, `systemd-run --user --scope --unit
@@ -269,7 +269,7 @@ hub, so no hub or editor needs to run. A new worker counts from its start until 
 **Program running:** the worker answers `status` from the shell's OSC 133 marks (C: a command's output started, D: it
 ended), else from whether the shell has a child: Linux `/proc/<pid>/task/<pid>/children`, macOS `proc_listchildpids`.
 
-**Tests:** `cargo test -p ratatoskr --lib term::` (fake workers on the socket: adoption by pid and start time,
+**Tests:** `cargo test -p holl --lib term::` (fake workers on the socket: adoption by pid and start time,
 the protocol versions, orphaned at once and detached after the grace with `term/detached`, an attached terminal not
 offered, a detached one surviving a hub restart, a clean exit that keeps some), `drgnx-term`'s `tests/running.rs`
 (both ways of telling a program runs; the socket's mode and another uid's connection dropped, the latter as root, as in

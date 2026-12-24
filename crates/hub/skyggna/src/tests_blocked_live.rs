@@ -3,7 +3,7 @@
 //! spike runs 10 and 11), the breakpoint is in the child, and while it is stopped every TCP listener of the container's
 //! processes in the network namespace is one of the block's ports (a listener nobody here owns, as Docker's embedded
 //! DNS is, is not the debuggee's). Run alone, in the adapter image (`test/container/Containerfile.debug`):
-//! `nextest run -p ratatoskr --lib --features test-hooks --run-ignored only debug::tests_blocked_live`.
+//! `nextest run -p holl --lib --features test-hooks --run-ignored only debug::tests_blocked_live`.
 //! `DRGNX_DEBUG_LIVE_PYTHON` (default `python3`, with debugpy) and `DRGNX_DEBUG_LIVE_JS_DEBUG` (default
 //! `/opt/js-debug/src/dapDebugServer.js`) say where the adapters are.
 use super::adapters::{Env, Found, Table};

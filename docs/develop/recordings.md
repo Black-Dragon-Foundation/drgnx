@@ -348,7 +348,7 @@ milliseconds, the look moves off the reader thread.
 - `crates/hub/conformance/src/bin/ratatoskr-mock.rs`: `llm --replay DIR [--speed N] [--misses FILE] [--parent PID]`;
   `crates/hub/conformance/src/mock_acp/replay.rs`: `acp --replay DIR --as KIND [--speed N] [--misses FILE] [--roots
   JSON] [--strict]`.
-- `crates/hub/ratatoskr/src/recording_cli.rs` (`ratatoskr recording lint`): the commands.
+- `crates/hub/holl/src/recording_cli.rs` (`ratatoskr recording lint`): the commands.
 
 ## Tests
 
@@ -374,7 +374,7 @@ milliseconds, the look moves off the reader thread.
 - `cargo test -p hermod --test conn` (pattern C): `a_tap_sees_both_directions_in_order`.
 - `cargo test -p runstav --lib recording::` (pattern D) also has `normalize_ignores_the_bridge_binary_and_the_socket_dir`
   (one message under two builds, runtime dirs and roots: one text).
-- `cargo test -p ratatoskr --lib` (pattern D): `recording::tests::strict_reaches_the_replayed_agents_command`
+- `cargo test -p holl --lib` (pattern D): `recording::tests::strict_reaches_the_replayed_agents_command`
   (`DRGNX_REPLAY_STRICT=1` puts `--strict` on the replayer's command), `the_replayer_needs_the_recording_and_scratch_dirs`,
   `agents::launch::tests::a_replayed_launch_sees_the_recording_and_its_scratch_dir`, `recording_cli::tests`.
 - `cargo nextest run -p domr --test it -E 'test(/^replay_strict::/)'` (pattern C: the test is the hub): `strict_fails_a_replay_that_left_recorded_lines_unused`,

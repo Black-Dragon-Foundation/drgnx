@@ -313,7 +313,7 @@ by the `wat` crate (a dev-dependency only) for a disabled proposal and for 1 001
 
 ## Plugins in the hub
 
-`stjorn::plugins` (`crates/hub/stjorn/src/plugins.rs`, the hub's `ratatoskr::plugins`) is the hub's side: which plugins are
+`stjorn::plugins` (`crates/hub/stjorn/src/plugins.rs`, the hub's `holl::plugins`) is the hub's side: which plugins are
 installed, which the user approved and with which files, which run for a project, and the I/O the host's calls get.
 It runs nothing; it hands the host the plugins it would run.
 

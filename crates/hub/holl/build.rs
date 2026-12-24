@@ -3,9 +3,16 @@
 //! new commit does not recompile the crates that say them.
 
 fn main() -> villa::Result<()> {
-    // a build id that moves with the sources: the script runs again when any file of the crate changes
-    annall::cli_out("cargo:rerun-if-changed=src")?;
-    annall::cli_out("cargo:rerun-if-changed=Cargo.toml")?;
+    // a build id that moves with the sources: the script runs again when any file of this crate or of the binary's
+    // changes
+    for watched in [
+        "src",
+        "Cargo.toml",
+        "../ratatoskr/src",
+        "../ratatoskr/Cargo.toml",
+    ] {
+        annall::cli_out(&format!("cargo:rerun-if-changed={watched}"))?;
+    }
     let build_id = stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());

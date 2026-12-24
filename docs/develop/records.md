@@ -180,7 +180,7 @@ doors of the work graph"); while the user's deny file has a problem the import i
   keyed) and makes the graph hold the file's text in one transaction (`structure::apply_text`: edited pieces update
   their records, new ones are created, gone ones retired, pieces take the file's order as `seq`). The file is never
   written, and its text wins. A mirror is never read this way (the walker lists it as it is).
-- **When it runs.** The mirrors' task (`ratatoskr::records::watch`) runs a pass (`stjorn::records::pass`) 300 ms after
+- **When it runs.** The mirrors' task (`holl::records::watch`) runs a pass (`stjorn::records::pass`) 300 ms after
   the last write of the front's methods: every imported file is read one way; `records/status` and an import read too.
 - **Resolving.** `records/resolve {id, keep: file|graph}` (the user) or the tool `conflict op=resolve` (a manager
   or worker, under the matrix's `graph.change`, only for files under its own project's root; `conflict op=read` /
@@ -229,7 +229,9 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   pieces' stamps read in one snapshot). The text goes to a swap file beside the mirror, which is exchanged with it
   (`eitri::exchange`), so the bytes it displaced are never lost: bytes other than the ones the row expected are a
   save that raced the render and are seen as an edit. They stay in the swap file until the store has them. Then `clean`,
-  with the last 32 render digests.
+  with the last 32 render digests. The swap file has the permission bits of the file that it replaces, from its making.
+  When there is no file, the swap file is renamed only to a free name (`eitri::rename_new`), so a file that the user makes
+  in that moment is exchanged as any other.
 - **The hidden files of a mirror** are its swap file, `.NAME.mirror-swap`, and its save files, `.NAME.mirror-save-1`, `-2`
   and so on (`norn::hidden` has the names). `mirror::hidden::Hidden` is the only code that writes, moves and removes them.
   - A text in the swap file goes only when the hub knows it: a render, what the row expected in the file, or a stored edit.
@@ -248,7 +250,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
     are no record files.
   - git sees them as untracked, unless the project ignores them.
 - **Who edits a mirror.** The user, by hand; agents never (they use `work op=task_write`, `plans/write`, `records/write`).
-  The mirrors' one task (`ratatoskr::records::watch`) hears the OS (`eitri::watch` on the mirrors' folders, not recursive,
+  The mirrors' one task (`holl::records::watch`) hears the OS (`eitri::watch` on the mirrors' folders, not recursive,
   no poll; an overflow is a rescan of every mirror; when a folder's watch begins, its mirrors are looked at once,
   because the OS tells only of changes after that, and an edit saved in place while the pass after an adoption read it
   half written is otherwise never seen again) and sends each change to the worker as `FileSeen` by the agent of
@@ -296,7 +298,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   file keeps its text. An empty file with no record is no such case.
 - **Outside agents.** The hub writes the mirrors list `<hub state>/records/mirrors.json` (`{mirrors: [PATH…]}`,
   `stjorn::records::worker::write_list`) whenever the set of mirrors changes: the mirrors' task writes it after each
-  pass and each change it sends (`ratatoskr::records::watch`). The harness hooks read it as it is, with no age check:
+  pass and each change it sends (`holl::records::watch`). The harness hooks read it as it is, with no age check:
   one refuses an agent's file edit of a mirror (naming the tool to use); the other claims the mirrors a shell command
   names before it runs (`ratatoskr records claim PATH… --agent ID`, `records/claim {paths, agent?}`, a `mirror_claim`
   row) and releases them after it (`ratatoskr records release PATH… --agent ID`, `records/release`). A change seen
@@ -401,7 +403,7 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
 
 ## The seam: text to structure
 
-`ratatoskr::records::structure` is the step from a record file's text to the graph's structure, with no file I/O and
+`holl::records::structure` is the step from a record file's text to the graph's structure, with no file I/O and
 no merge. The importer and the one-way read use it for the graph side; records kept in the stream log call it on
 each take of a document (and `render` to seed one).
 

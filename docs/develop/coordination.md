@@ -130,7 +130,7 @@ conformance data). Rules:
     (an outside agent), actor `agent:SID` / `ext:KIND:PID-HASH`, its session, profile and job, tool `mcp:<name>`;
   - an editor method (`cards/settle`, `messages/*`, `events/add`, `review/mark`) from the user's connection: actor
     `user`, class `user`, tool `proto:<method>`; a seam method (`coord/*`) and a service connection's write actor
-    `hub`, class `system` (`ratatoskr/src/coord.rs`, `tx_meta`);
+    `hub`, class `system` (`holl/src/coord.rs`, `tx_meta`);
   - the gateway's `spend` rows and the rate card of a held report: actor `hub`, class `system`.
 
   The rows of the kept tables a write made (`event`, `message`, `card`, `review_mark`, `agent`, `job`; `spend` from
@@ -209,7 +209,7 @@ work.db has one writer: the hub (Ratatoskr). Every write below is a transaction 
 
 | Writes | Through | Who calls | `tx` actor |
 |---|---|---|---|
-| a card settled, a message sent or marked, an event, a review mark and its event | the front's `cards/settle`, `messages/send`, `messages/mark`, `events/add`, `review/mark` (`ratatoskr/src/coord.rs` on `norn::write`) | the editor (a user connection) | `user` |
+| a card settled, a message sent or marked, an event, a review mark and its event | the front's `cards/settle`, `messages/send`, `messages/mark`, `events/add`, `review/mark` (`holl/src/coord.rs` on `norn::write`) | the editor (a user connection) | `user` |
 | jobs, tasks, leases, decisions, agents, cards, held counts, the daily prune | the hub's own runner and timers on `norn::write` (no wire method) | the hub itself | `hub` (class `system`) |
 | what the coordination tools write | `verk` on the same `CoordDb` (`Front.tools`) | agents, through the MCP hosting | `agent:SID` (or the outside agent's `ext:…`) |
 
@@ -1138,7 +1138,7 @@ limit (`amount` in a `Unit`).
   browser rows (after `network`): `browser` is Ask in Cautious, Allow for managers and workers in Balanced (Ask for
   chat) and Allow everywhere in Autonomous; `browser.web` is Allow only in Autonomous, Ask otherwise;
   `browser.private` is Ask in every column of every preset. The job and runner controls (after `job.keys`; the user's
-  own connection never reaches the gate, an agent's session does, through `ratatoskr::runners::controls::gate_control`):
+  own connection never reaches the gate, an agent's session does, through `holl::runners::controls::gate_control`):
   `job.move` (`jobs move`), `job.force` (`jobs start --force`) and `job.send-mode` (`jobs project send`) are Allow for
   managers and workers under Balanced and Autonomous, Ask under Cautious, Never for chat; `job.urgent` (the `urgent`
   priority of a check, by the request or a stage word; `exec/bump` stays the user's connection's) is Allow for the manager under Balanced and Autonomous, Never for every

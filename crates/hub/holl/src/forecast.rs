@@ -662,7 +662,7 @@ mod tests {
 
     /// The perf lane's rows `forecast-plan-hit` (5 ms) and `forecast-plan-miss` (300 ms): 12 plans of 20 tasks drawn
     /// together, the first call (a miss) and the repeats (hits).  Ignored in normal runs: release, pinned
-    /// (`perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p ratatoskr --lib -- --ignored
+    /// (`perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo test --release -p holl --lib -- --ignored
     /// --nocapture forecast_plan_perf`).
     #[test]
     #[ignore = "timing: perf lane, the plan forecast's miss and hit budgets"]
@@ -809,7 +809,7 @@ mod tests {
 
     /// The perf lane's row `forecast-remaining` (300 ms): what remains of a 40-task job, half done, asked once (a
     /// miss of the cache).  Ignored in normal runs: release, pinned (`perf-exclusive.sh env DRGNX_PERF_CPUS=4 cargo
-    /// test --release -p ratatoskr --lib -- --ignored --nocapture forecast_remaining_perf`).
+    /// test --release -p holl --lib -- --ignored --nocapture forecast_remaining_perf`).
     #[test]
     #[ignore = "timing: perf lane, what remains of a 40-task job within 300 ms"]
     fn forecast_remaining_perf() {

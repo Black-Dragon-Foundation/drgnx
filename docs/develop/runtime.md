@@ -706,7 +706,7 @@ What a test does instead:
   one. It says what may not happen.
 
 Exempt: `#[ignore = "timing…"]` tests and `tests/timing.rs`, `skuld/src/wait.rs` (where these functions live) and the
-hub clock's module (`ratatoskr/src/clock*`).
+hub clock's module (`holl/src/clock*`).
 
 ## Files written and then run: hlaup
 
@@ -731,7 +731,7 @@ and scripts its scenarios run, the escape harness for its probe's copy, and the 
 
 A timer in a crate (a kill's grace, a deadline, a debounce) waits through `stund::sleep` and `stund::timeout`,
 not through tokio or `std::thread`. With nothing installed they are tokio's own. A test installs a `Provider`: the hub's
-virtual clock (`ratatoskr::clock`, moved by `__test_advance`) installs itself with `serve --test-clock`, and with the
+virtual clock (`holl::clock`, moved by `__test_advance`) installs itself with `serve --test-clock`, and with the
 `test-hooks` feature `stund::Manual` gives a crate's own test a clock it moves by hand (`advance`, `sleepers`) and
 `Manual::scope(future)` runs the code under test on it: only that future's timers read it, so no other test of the process
 sees it (a task it spawns is wrapped in `scope` too). A clock that the test moved and that nothing read or waited on panics

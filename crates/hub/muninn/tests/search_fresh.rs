@@ -1254,6 +1254,82 @@ fn a_save_ends_the_wait_of_a_failed_pass() {
     .unwrap()
 }
 
+/// A save that comes while the driver's third pass fails ends the wait too: that pass listed before the save, so its two
+/// minutes do not count for it. The test holds the pass between its listing and its failure.
+#[test]
+fn a_save_during_a_pass_that_fails_ends_its_wait() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+            let tx = watched_proved(b, &fx.p);
+            joined(&fx.p).await;
+            let away = fx.root.with_file_name("away");
+            eitri::fs::rename(b, &fx.root, &away).unwrap();
+            for _ in 0..2 {
+                assert!(fx.p.refresh_now().await.is_err(), "nothing can be listed");
+            }
+            let second = fx.p.failed_pass().await.unwrap().expect("it failed");
+            assert_eq!(second.failures, 2);
+            fx.p.start_driver();
+            let left = clock::barrier().await;
+            assert!(left.is_empty(), "every task parked: {left:?}");
+            let hold = fx.p.hold_pass();
+            clock::advance(Duration::from_secs(second.retry_in_s)).await;
+            hold.reached(1).await;
+
+            // the listing found nothing; the checkout is back, and the user saves
+            eitri::fs::rename(b, &away, &fx.root).unwrap();
+            append(b, &fx.root, "core/alpha.el", SUITCASE);
+            heard(&fx.p, &tx, saved("core/alpha.el")).await;
+            hold.let_go();
+            let left = clock::barrier().await;
+            assert!(left.is_empty(), "every task parked: {left:?}");
+            let third = fx.p.failed_pass().await.unwrap().expect("it failed");
+            assert_eq!(third.failures, 3, "the held pass");
+            clock::advance(Duration::from_secs(1)).await;
+            let left = clock::barrier().await;
+            assert!(left.is_empty(), "every task parked: {left:?}");
+            assert_eq!(fx.p.failed_pass().await.unwrap(), None, "the pass ran");
+            assert!(has_suitcase(&fx.p).await, "and wrote the save");
+        })
+    })
+    .unwrap()
+}
+
+/// A barrier waits for an event that the project's reader has and the driver was not woken for yet. The reader is a thread
+/// of its own, no task of the clock: a barrier that did not know of it ended with the driver asleep, and a test that then
+/// moved the clock looked before the save's pass. The test holds the reader between the two.
+#[test]
+fn a_barrier_waits_for_an_event_on_its_way_to_the_driver() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+            let tx = watched_proved(b, &fx.p);
+            joined(&fx.p).await;
+            fx.p.start_driver();
+            let left = clock::barrier().await;
+            assert!(left.is_empty(), "every task parked: {left:?}");
+
+            let (reached, go) = fx.p.hold_wake();
+            append(b, &fx.root, "core/alpha.el", SUITCASE);
+            tx.send(saved("core/alpha.el")).unwrap();
+            saman::recv_timeout(b, &reached, Duration::from_secs(10)).expect("the reader has it");
+            // real time, for an end that must not come: a slow machine cannot make this red
+            let early = real_bound(Duration::from_millis(200), clock::barrier()).await;
+            assert_eq!(early, None, "a barrier ended before the driver was woken");
+
+            go.send(()).unwrap();
+            let left = clock::barrier().await;
+            assert!(left.is_empty(), "every task parked: {left:?}");
+            clock::advance(Duration::from_secs(1)).await;
+            let left = clock::barrier().await;
+            assert!(left.is_empty(), "every task parked: {left:?}");
+            assert!(has_suitcase(&fx.p).await, "the save's pass ran");
+        })
+    })
+    .unwrap()
+}
+
 /// The same with a real cause outside the store: the checkout is away while the step reads the save.
 #[test]
 fn a_checkout_that_is_away_during_the_take_loses_no_save() {

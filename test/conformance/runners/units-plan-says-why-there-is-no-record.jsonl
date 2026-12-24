@@ -4,7 +4,7 @@
 {"do": "write_file", "path": "$ROOT/repo/.drgnx/jobs.toml", "text": "jobs = 1\nproject = \"fx\"\n\n[toolchains.rust]\nimage = \"registry.example/rust:1@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n\n[[stage]]\nname = \"t\"\ntoolchain = \"rust\"\npreset = \"cargo\"\nkeys = \"output\"\nbuild = [\"true\"]\nunits = { command = [\"true\"], reader = \"lines\", dialect = \"args:--package={name}\" }\nsplit = \"units\"\nrun = [\"true\", \"{rows}\"]\nparser = \"exit\"\n"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/repo && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m first"], "expect_code": 0}
 {"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
-{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link", "DRGNX_TEST_OUTPUT_KEYS": "1"}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link", "TEST_OUTPUT_KEYS": "1"}}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 9, "method": "subscribe"}}
 {"do": "expect", "conn": "c", "json": {"id": 9, "result": true}}

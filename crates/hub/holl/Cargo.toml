@@ -1,6 +1,6 @@
 [package]
 name = "holl"
-description = "Holl, the hub's hall: the server, the front, the connections and the sessions; empty until the split moves them in"
+description = "Holl, the hub's hall: the server, the front, the connections, the sessions and every method handler"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,10 +8,149 @@ license.workspace = true
 publish = false
 
 [features]
-# The hub's test-only surfaces; `ratatoskr`'s `test-hooks` turns it on.
-test-hooks = []
+# Every test-only surface (the `__test_flood` method, `--agent-socket`, `sandbox run`): off in the binary install.sh
+# builds. The migration's seams too (`DRGNX_TEST_MIGRATE7_FAIL`, `_PAUSE`). `ratatoskr`'s `test-hooks` turns it on.
+test-hooks = ["kvedja/test-hooks", "hlid/test-hooks", "vaka/test-hooks", "eykt/test-hooks", "kall/test-hooks", "spegill/test-hooks", "kanna/test-hooks", "dromi/test-hooks", "bok/test-hooks", "skyggna/test-hooks", "leidangr/test-hooks", "muninn/test-hooks", "stjorn/test-hooks", "starf/test-hooks", "einherjar/test-hooks", "laekr/test-hooks", "gleipnir/test-hooks", "norn/test-hooks", "urdr/test-hooks", "bifrost/test-hooks", "vor/mock", "vegvisir/fixture"]
+# The fuzz crate's entry into the session reducer (`agents::session::fuzz_apply`); off everywhere else.
+fuzzing = ["einherjar/fuzzing"]
 
 [dependencies]
+hulda.workspace = true
+runstav = { path = "../runstav", version = "0.1.0" }
+# background tasks' problem-matcher patterns (already in the tree)
+regex.workspace = true
+# the importer's ignore list (records::ignore): `.drgnx/records.toml`, gitignore syntax
+gix-ignore = { workspace = true }
+# the minimap's density scan of huge files (view::minimap::density)
+memchr.workspace = true
+# hub-built view rows (view): the row and patch types and their diff
+rodd = { path = "../../core/rodd", version = "0.1.0" }
+# the terminals (term): the worker's wire, records and scopes, without the engine
+glugg = { path = "../glugg", version = "0.1.0", default-features = false }
+getrandom.workspace = true   # the hub's instance id on view patches (view)
+bok = { path = "../bok", version = "0.1.0" }  # the Jupyter notebooks (notebook re-exports it)
+draugr = { path = "../draugr", version = "0.1.0" }
+vor = { path = "../vor", version = "0.1.0" }
+urdr = { path = "../urdr", version = "0.1.0" }
+straumr = { path = "../straumr", version = "0.1.0" }   # the change bus the hub owns (`bus`)
+saga = { path = "../saga", version = "0.1.0" }
+minni = { path = "../minni", version = "0.1.0" }  # other CLIs' session files, read for the past sessions
+gleipnir = { path = "../gleipnir", version = "0.1.0" }
+eitri = { path = "../eitri", version = "0.1.0" }
+mimir = { path = "../mimir", version = "0.1.0" }
+norn = { path = "../norn", version = "0.1.0" }
+verk = { path = "../verk", version = "0.1.0" }  # the coordination tools the hub hosts
+brokkr = { path = "../brokkr", version = "0.1.0" }  # plugin manifests, approval hashes and the install scan (plugins)
+hermod = { path = "../hermod", version = "0.1.0" }  # the ACP client of every session (agents::session)
+bifrost = { path = "../bifrost", version = "0.1.0" }
+sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync"] }  # the shared podman argv; inputs frozen at submit
+vegvisir = { path = "../vegvisir", version = "0.1.0", features = ["render"] }  # the Work map's model and layout, and the rows it draws (work::map)
+vordr = { path = "../vordr", version = "0.1.0" }  # the orchestration gates' pure core: job rows and failure classes (exec)
+pulldown-cmark.workspace = true  # agent messages as Markdown blocks (agents::markdown)
+forseti = { path = "../forseti", version = "0.1.0" }  # the scheduler core: the queue's order, placement and admission
+hrafn-embed = { path = "../hrafn-embed", version = "0.1.0" }  # the model table, the cache's checks, the embed worker's engine
+hrafn = { path = "../hrafn", version = "0.1.0" }  # each project's code store, tier 1 and the store side of tier 2
+spor = { path = "../spor", version = "0.1.0" }  # the streams' store: the hub's one log of every writer's events (`streams`)
+skra = { path = "../../core/skra", version = "0.1.0" }  # the events and the editor's journals, which the hub reads (`streams`)
+bru = { path = "../bru", version = "0.1.0" }  # a session's claimed files as edits of its stream (`streams::sessions`)
+# history::capture's disk diffs (a text onto a document), the hooks' diffs of a write, and the pair door's edit lines
+# from a whole-file diff, three-way projection and whole-file writes as line hunks (pair::writes); 3.x is not in the
+# lock file yet
+similar = { workspace = true }
+heimdall = { path = "../heimdall", version = "0.1.0" }  # the CDP broker's routing and codecs (browser::{host,broker})
+fastwebsockets.workspace = true  # the CDP broker's websocket (browser::broker)
+hyper.workspace = true           # the CDP broker's HTTP/1.1 upgrade (already in the tree through bifrost)
+hyper-util.workspace = true
+skald = { path = "../skald", version = "0.1.0" }  # `packs check`: the language pack format
+serde_path_to_error.workspace = true  # where in a setting's value a mistake is
+tokio = { workspace = true, features = ["io-std"] }  # mcp-bridge's stdio (a feature, no new crate)
+tokio-util.workspace = true
+bytes = { workspace = true }             # the read buffer the line codec decodes from (already in the tree through tokio)
+serde.workspace = true
+serde_json.workspace = true
+rustix.workspace = true
+libc.workspace = true
+stund = { path = "../stund", version = "0.1.0" }  # the crates' timers read the hub's virtual clock through it
+saman.workspace = true   # tasks, locks and results the hub means to go on past (saman::spawn, saman::delivered)
+villa.workspace = true   # the error type of every public fallible function
+annall.workspace = true  # a command's lines on stdout and stderr (crate::soft)
+spurn = { path = "../../std/spurn", version = "0.1.0" }  # the terminal's yes or no (`spurn::terminal`)
+stig.workspace = true    # the user's directories, never a HOME read
+hlaup = { path = "../hlaup", version = "0.1.0" }  # files written or copied and then run, never busy (ETXTBSY)
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender.workspace = true
+lexopt.workspace = true
+sha2.workspace = true  # the merge gate's diff hashes
+stofn = { path = "../stofn", version = "0.1.0" }  # the process shim (proc), the shell environment, the unpacker and the helpers that need no clock
+kvedja = { path = "../kvedja", version = "0.1.0" }  # the command-line client: the hub lock, the blocking client, the control socket's client (`lock`, `client` re-export it)
+vaka = { path = "../vaka", version = "0.1.0" }  # the control thread, the watchdog, the forced end, the dump of the hub's state
+eykt = { path = "../eykt", version = "0.1.0" }  # the clock (one virtual clock per process), the stall watchdog, the ordered disk writer, the step snapshots, the project of a folder
+vitni = { path = "../vitni", version = "0.1.0" }  # the hub log, runtime.db (schema and opener) and its kv calls
+hattr = { path = "../hattr", version = "0.1.0" }  # the settings the hub reads itself (`settings` re-exports it)
+kall ={ path = "../kall", version = "0.1.0" }  # the editors' feed: outboxes, `Editors`, entries on the wire (`conn::Outbox`, `settings::agents`, `agents::{wire, markdown, tool_output, attention}`)
+safn = { path = "../safn", version = "0.1.0" }  # the Extensions catalog (`extensions` re-exports it)
+spegill = { path = "../spegill", version = "0.1.0" }  # recording and replaying a run (`recording` re-exports it)
+las = { path = "../las", version = "0.1.0" }  # the agent CLIs' lock (`agents::lock` re-exports it)
+kanna = { path = "../kanna", version = "0.1.0" }  # the browser core (`browser` re-exports it)
+dromi = { path = "../dromi", version = "0.1.0" }  # Gleipnir as the hub uses it (`sandbox` and `sandbox_settings` re-export it)
+skyggna = { path = "../skyggna", version = "0.1.0" }  # the debugger (`debug` re-exports it)
+leidangr = { path = "../leidangr", version = "0.1.0" }  # the jobs and runners (`exec`, `runners` re-export it; the handlers stay here)
+muninn = { path = "../muninn", version = "0.1.0" }  # the search index, the embedder, the vector server (`search`, `embed`, `embed_serve` re-export it; the handlers stay here)
+stjorn = { path = "../stjorn", version = "0.1.0" }  # the control layer: plan runs, records, budgets, the matrix, plugins (`runner`, `records`, … re-export it; `Front` is its `Host`)
+starf = { path = "../starf", version = "0.1.0" }  # the work facts and the timeline (`work::*`, `timeline` re-export it; `Front` is its `Host`)
+fylgja = { path = "../fylgja", version = "0.1.0" }  # what goes with a session: past sessions, identity, trust, grants, the queue, transcripts (`agents::*` re-export it)
+hefill = { path = "../hefill", version = "0.1.0" }  # the agent workbench's core: the agent session (`workbench`)
+hlid = { path = "../hlid", version = "0.1.0" }  # the model gateway (`Front` is its `Host`)
+einherjar = { path = "../einherjar", version = "0.1.0" }  # the agent sessions, the pair door, the follow feed, the web door (`agents::*`, `pair`, `editor::follow`, `browser::web` re-export it; `Front` is its `Host`)
+laekr = { path = "../laekr", version = "0.1.0" }  # the streams, the undo, the git actions (`Front` is its `Host`)
+http-body-util.workspace = true  # a plugin's download body (plugins::hub_io)
+http = { workspace = true }               # the gateway's and a plugin's requests (already in the tree through hyper)
+# a plugin's HTTPS to the address the hub judged (plugins::hub_io); all three already in the tree through bifrost
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+tokio-rustls = { workspace = true }
+secrecy.workspace = true  # the gateway's provider keys held in memory (already in the tree through bifrost and sleipnir)
+# the plugins' digests and keys (plugins::hub_io; already in the tree through rustls)
+ring = { version = "0.17", default-features = false, features = ["alloc"] }
+quick-xml = { workspace = true }  # the heat view's XML reports (view::heat)
+
+[dev-dependencies]
+laekr = { path = "../laekr", version = "0.1.0", features = ["revert-park"] }  # `undo::revert::Park`, in laekr_tests
+skald = { path = "../skald", version = "0.1.0", features = ["test-support"] }  # `plain_launch_for_tests`: stages a fixture grammar without the sandbox
+stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }  # eitri::fs::disk (a slow disk) and exe::pin_exe_for_test
+eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
+annall = { workspace = true, features = ["test-support"] }  # daily::capture, this thread's log lines
+skyggna = { path = "../skyggna", version = "0.1.0", features = ["test-support"] }  # marks::with_limit
+leidangr = { path = "../leidangr", version = "0.1.0", features = ["test-support"] }  # Hooks::plain_sessions, Live::started
+sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["fake-platform"] }  # the in-process runner on a double of the OS, no systemd
+stjorn = { path = "../stjorn", version = "0.1.0", features = ["test-support"] }  # the helpers the tests that build a front reach
+starf = { path = "../starf", version = "0.1.0", features = ["test-support"] }  # timeline::Snap::for_test
+fylgja = { path = "../fylgja", version = "0.1.0", features = ["test-support"] }  # past::fixture
+einherjar = { path = "../einherjar", version = "0.1.0", features = ["test-support"] }  # the unsandboxed test launch
+kall = { path = "../kall", version = "0.1.0", features = ["test-hooks"] }  # `Outbox::take_lines` and `events`: the unit tests read what an outbox was given
+# `test-hooks`: `urdr::graph::Tx::for_test` for the manager's unit tests (a `-p ratatoskr` test build alone has no
+# other crate turning it on); `test-support`: the tests' `open_fixture`
+urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks", "test-support"] }
+norn = { path = "../norn", version = "0.1.0", features = ["test-hooks"] }  # `schema::make_file`: a test puts a work.db in place
+# `fixture`: the 30-agent fixture, for the map model's chain golden (work::map::tests)
+vegvisir = { path = "../vegvisir", version = "0.1.0", features = ["fixture"] }
+tokio = { workspace = true, features = ["test-util"] }  # paused time: the pacer's tests take their instants from it
+saman = { workspace = true, features = ["test-util"] }  # block_on_paused: the tests' runtimes start on a paused clock
+vor = { path = "../vor", version = "0.1.0", features = ["mock"] }  # the mock adapter for the debug sessions' tests
+skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests; every order of a pure core (the connection's, a session's turn)
+raun.workspace = true  # a full blocking class (`raun::hold`): the editor's and the history's waits for git and SQLite
+tempfile.workspace = true
+proptest.workspace = true  # the shell-command parser never panics and is deterministic (work::shell_read)
+# plugins::hub_io's tests: the fixture plugins, and an in-test TLS server with certificates made at run time
+brokkr = { path = "../brokkr", version = "0.1.0", features = ["test-support"] }
+base64 = { workspace = true }  # notebook::views' tests: an output's image bytes
+
+# the build script's output (cargo directives) goes through annall, its errors are villa's, its stamp is stund's
+[build-dependencies]
+annall.workspace = true
+villa.workspace = true
+stund = { path = "../stund", version = "0.1.0" }
 
 [lints]
 workspace = true

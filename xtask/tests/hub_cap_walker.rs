@@ -1,5 +1,5 @@
 //! Every value the hub sends to a connection passes the one cutter of lists (`runstav::cap`): an answer through
-//! `ratatoskr::front::answer_line` (which calls `kall::cut_result`) and an event through `kall::event_line` (which
+//! `holl::front::answer_line` (which calls `kall::cut_result`) and an event through `kall::event_line` (which
 //! calls `kall::cut_event`). A third place that serializes the envelope (`wire::Answer` or `wire::Event`) would send a
 //! list the cutter never saw (Batch 14b).
 
@@ -60,7 +60,7 @@ fn only_the_two_senders_write_an_answer_or_an_event() {
         files.sort_unstable();
         assert_eq!(
             files,
-            ["kall/src/lib.rs", "ratatoskr/src/front.rs"],
+            ["holl/src/front.rs", "kall/src/lib.rs"],
             "a place other than `answer_line` and `event_line` serializes an answer or an event; send the value \
              through them so that `runstav::cap` cuts its lists: {sites:?}"
         );
