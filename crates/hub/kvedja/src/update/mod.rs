@@ -100,6 +100,8 @@ pub struct Args {
     pub from: Option<PathBuf>,
     pub force: bool,
     pub accept_loss: bool,
+    /// `--stop-unread`: a hub that runs and still does not say what is busy when `wait` has passed is stopped all the same.
+    pub stop_unread: bool,
     pub wait: Duration,
     pub runners: RunnersMode,
     pub json: bool,
@@ -114,6 +116,7 @@ impl Default for Args {
             from: None,
             force: false,
             accept_loss: false,
+            stop_unread: false,
             wait: Duration::from_secs(30 * 60),
             runners: RunnersMode::Now,
             json: false,
@@ -122,8 +125,8 @@ impl Default for Args {
     }
 }
 
-/// `update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN] [--runners now|later] [--json]` and
-/// `update --back [--accept-loss] [--wait MIN] [--runners now|later] [--json]`.
+/// `update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN] [--stop-unread] [--runners now|later] [--json]`
+/// and `update --back [--accept-loss] [--wait MIN] [--stop-unread] [--runners now|later] [--json]`.
 pub fn parse(cwd: &Path, args: impl Iterator<Item = std::ffi::OsString>) -> villa::Result<Args> {
     use lexopt::prelude::*;
     let e = |e: lexopt::Error| villa::Error::invalid(e.to_string());
@@ -136,6 +139,7 @@ pub fn parse(cwd: &Path, args: impl Iterator<Item = std::ffi::OsString>) -> vill
             Long("from") => a.from = Some(cwd.join(p.value().map_err(e)?)),
             Long("force") => a.force = true,
             Long("accept-loss") => a.accept_loss = true,
+            Long("stop-unread") => a.stop_unread = true,
             Long("wait") => {
                 let min: u64 = p.value().map_err(e)?.parse().map_err(e)?;
                 a.wait = Duration::from_secs(min * 60);
@@ -779,8 +783,9 @@ fn forward(
     if let Some(end) = early(host, Step::WaitIdle) {
         return end;
     }
-    if let Some(end) = wait_idle(b, host, args.wait) {
-        return end;
+    match wait_idle(b, host, args) {
+        Ok(n) => warnings += n,
+        Err(end) => return end,
     }
     // from here the install changes: no more interrupts are taken
     // step 8: stop
@@ -944,9 +949,10 @@ fn build_ok(c: &Checked, id: &str) -> bool {
 }
 
 /// Wait until the hub is idle (no session in a turn, no job that has not ended), at most WAIT ([`Host::wait_idle`]: on
-/// the hub's events). Some(end) when the wait ran out.
-fn wait_idle(b: &saman::Blocking, host: &dyn Host, wait: Duration) -> Option<UpdateEnd> {
-    let min = wait.as_secs() / 60;
+/// the hub's events): the warnings said, or the end when the wait ran out. `--stop-unread` goes on with a hub that does not
+/// say what is busy, never with one that names it.
+fn wait_idle(b: &saman::Blocking, host: &dyn Host, args: &Args) -> Result<u32, UpdateEnd> {
+    let min = args.wait.as_secs() / 60;
     let mut say = |why: &NotIdle| {
         host.say(&match why {
             NotIdle::Busy(busy) => format!(
@@ -959,17 +965,23 @@ fn wait_idle(b: &saman::Blocking, host: &dyn Host, wait: Duration) -> Option<Upd
             ),
         });
     };
-    let why = match host.wait_idle(b, wait, &mut say) {
-        Ok(()) => return None,
+    let why = match host.wait_idle(b, args.wait, &mut say) {
+        Ok(()) => return Ok(0),
         Err(NotIdle::Busy(busy)) => format!(
             "the hub is not idle after {min} min; busy: {}; nothing changed",
             busy.join(", ")
         ),
+        Err(NotIdle::Unread(why)) if args.stop_unread => {
+            host.say(&format!(
+                "WARNING: the hub does not say whether jobs run ({why}); --stop-unread goes on, and jobs that run can be cut"
+            ));
+            return Ok(1);
+        }
         Err(NotIdle::Unread(why)) => format!(
-            "the hub runs, and after {min} min it still does not say whether jobs run ({why}); nothing changed"
+            "the hub runs, and after {min} min it still does not say whether jobs run ({why}); nothing changed. `--stop-unread` goes on all the same: jobs that run can be cut then"
         ),
     };
-    Some(refused(Step::WaitIdle, 4, why))
+    Err(refused(Step::WaitIdle, 4, why))
 }
 
 /// Take the hub's lock when it comes free ([`Host::hold_lock`]; it stays held until the next `start`): `stop` returns
@@ -1258,9 +1270,10 @@ fn back(
     if let Some(end) = early(host, Step::WaitIdle) {
         return end;
     }
-    if let Some(end) = wait_idle(b, host, args.wait) {
-        return end;
-    }
+    let warnings = match wait_idle(b, host, args) {
+        Ok(n) => n,
+        Err(end) => return end,
+    };
     let was_running = host.hub(b).is_some();
     if was_running && let Err(e) = ph.time(name::HUB_STOP, || host.stop(b)) {
         return refused(Step::Stop, 1, format!("the hub did not stop: {e}"));
@@ -1303,7 +1316,7 @@ fn back(
         }
         Err(e) => return refused(Step::Check, 1, format!("the check failed: {e}")),
     }
-    let end = finish(b, host, env, layout, args, ph, 0);
+    let end = finish(b, host, env, layout, args, ph, warnings);
     said.lost.iter().for_each(|l| host.say(l));
     end
 }

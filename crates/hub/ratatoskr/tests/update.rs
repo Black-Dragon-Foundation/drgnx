@@ -686,12 +686,43 @@ fn a_hub_that_does_not_say_its_jobs_is_not_stopped() {
                 assert_eq!((at, code), (Step::WaitIdle, 4), "{why}");
                 assert!(why.contains("the jobs service is away"), "{why}");
                 assert!(why.contains("nothing changed"), "{why}");
+                assert!(why.contains("--stop-unread"), "{why}");
+                assert!(why.contains("can be cut"), "{why}");
             }
             other => panic!("{other:?}"),
         }
         assert!(fake.running.get());
         assert!(!fake.calls.borrow().iter().any(|c| c == "stop"));
         assert_eq!(fake.layout.current_id(b2), None);
+    })
+    .unwrap();
+}
+
+// [D] pure: `--stop-unread` replaces a hub that does not say whether jobs run, with a warning, and never one that names what
+// it is busy with
+#[test]
+fn stop_unread_goes_on_only_with_a_hub_that_does_not_say_its_jobs() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        fake.unread.set(Some("the jobs service is away"));
+        let b = build(b2, d.path(), "c1");
+        let mut args = fake.from(&b);
+        args.stop_unread = true;
+        let end = fake.update(b2, &args);
+        assert_eq!(end, UpdateEnd::Done { warnings: 1 }, "{}", fake.said());
+        assert!(fake.said().contains("the jobs service is away"));
+        assert_eq!(fake.current_commit(b2), "c1");
+
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        fake.busy_looks.set(u32::MAX);
+        let b = build(b2, d.path(), "c1");
+        let mut args = fake.from(&b);
+        args.stop_unread = true;
+        let end = fake.update(b2, &args);
+        assert_eq!(end.code(), 4, "{end:?}");
+        assert!(fake.running.get());
     })
     .unwrap();
 }

@@ -40,7 +40,7 @@ backups need. It writes nothing. A plan whose backups do not fit exits with 5. A
 ## Update
 
 ```
-ratatoskr update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN] [--runners now|later] [--json]
+ratatoskr update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN] [--stop-unread] [--runners now|later] [--json]
 ```
 
 The steps, in order:
@@ -96,7 +96,8 @@ The steps, in order:
 
    **When the installed hub cannot build or judge the commit** (its pack is refused, or its runner system does not
    answer), the refusal says how to go on without it. On a machine that can build, in a clean worktree at the commit,
-   run `bash xtask/runner-bundle.sh --install DIR`. Then run `ratatoskr update --from DIR --force --runners later`.
+   run `bash xtask/runner-bundle.sh --install DIR`. Then run `ratatoskr update --from DIR --force --runners later`. Add
+   `--stop-unread` when the hub cannot say what is busy (step 5).
    `--from` needs neither the pack nor the runners of the installed hub. `--force` stands for the green record that it
    cannot give, and for nothing else: step 5 still waits until the hub is idle. `--runners later` leaves the runners; run `ratatoskr runner upgrade NAME` for each one when the
    new hub's runner system answers.
@@ -114,7 +115,8 @@ The steps, in order:
    something is still busy at the deadline, the update exits with 4 and names it (`job:ID` for a job). A hub that runs
    and does not say what is busy (its `status` gives an error or no answer, or it cannot read its jobs) is not taken as
    idle, because jobs can be running. It is asked again until the deadline; then the update exits with 4 and gives the
-   reason. A hub of an older build says what is busy too. When no hub runs, there is nothing to wait for. Until here the
+   reason. With `--stop-unread` it then goes on with a warning: jobs that run can be cut. Use it for a broken hub that
+   you must replace. It never cuts a job that the hub names, and `--force` does not include it. A hub of an older build says what is busy too. When no hub runs, there is nothing to wait for. Until here the
    install is as it was.
 6. Stop the hub, and wait for its lock on the stores. A hub runs when its lock is held, whatever its `status` says: a
    hub of an older build, whose `status` this build cannot read, is stopped too.
