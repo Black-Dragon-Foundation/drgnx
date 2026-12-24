@@ -37,6 +37,11 @@ pub enum Put {
 /// The bytes that a held vector costs beyond its values: its key, its scale and its map entry.
 const OVERHEAD: usize = 64;
 
+/// The bytes that ROW takes.
+fn cost(row: &QuantRow) -> usize {
+    row.vec.len() + OVERHEAD
+}
+
 /// The vectors, and the paths that want them.
 #[derive(Debug)]
 pub struct MemVectors {
@@ -59,19 +64,36 @@ impl MemVectors {
 
     /// The text of OWNER's PATH now has the chunks KEYS (embedded by the model FP): the keys that have no vector here,
     /// each once. What the path wanted before and no path wants now is dropped.
-    pub fn want(
-        &mut self,
-        _owner: &Owner,
-        _path: &str,
-        _fp: Fingerprint,
-        _keys: &[Key],
-    ) -> Vec<Key> {
-        Vec::new()
+    pub fn want(&mut self, owner: &Owner, path: &str, fp: Fingerprint, keys: &[Key]) -> Vec<Key> {
+        let at = (owner.clone(), path.to_owned());
+        if keys.is_empty() {
+            self.wanted.remove(&at);
+        } else {
+            self.wanted
+                .insert(at, keys.iter().map(|k| (fp, *k)).collect());
+        }
+        self.drop_unwanted();
+        let mut seen = HashSet::new();
+        keys.iter()
+            .filter(|k| seen.insert(**k) && !self.stored.contains_key(&(fp, **k)))
+            .copied()
+            .collect()
     }
 
     /// Stores ROW, a vector of the model FP, when a path wants it and it fits.
-    pub fn put(&mut self, _fp: Fingerprint, _row: QuantRow) -> Put {
-        Put::Unwanted
+    pub fn put(&mut self, fp: Fingerprint, row: QuantRow) -> Put {
+        let at = (fp, row.key);
+        if !self.wanted.values().any(|w| w.contains(&at)) {
+            return Put::Unwanted;
+        }
+        let old = self.stored.get(&at).map_or(0, cost);
+        let used = self.used - old + cost(&row);
+        if used > self.limit {
+            return Put::Full;
+        }
+        self.used = used;
+        self.stored.insert(at, row);
+        Put::Stored
     }
 
     pub fn get(&self, fp: Fingerprint, key: &Key) -> Option<&QuantRow> {
@@ -80,7 +102,22 @@ impl MemVectors {
 
     /// Keeps only the paths for which KEEP holds: an overlay that ended, a path that left its overlay or that the deny
     /// list denies wants nothing more.
-    pub fn retain(&mut self, _keep: impl Fn(&Owner, &str) -> bool) {}
+    pub fn retain(&mut self, keep: impl Fn(&Owner, &str) -> bool) {
+        self.wanted.retain(|(owner, path), _| keep(owner, path));
+        self.drop_unwanted();
+    }
+
+    fn drop_unwanted(&mut self) {
+        let live: HashSet<&(Fingerprint, Key)> = self.wanted.values().flatten().collect();
+        let used = &mut self.used;
+        self.stored.retain(|at, row| {
+            let kept = live.contains(at);
+            if !kept {
+                *used -= cost(row);
+            }
+            kept
+        });
+    }
 
     /// The bytes of the vectors held.
     pub fn used(&self) -> usize {
