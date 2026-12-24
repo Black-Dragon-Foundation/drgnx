@@ -188,7 +188,7 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
   for it to land are ready (`ratatoskr queue list` shows the queue). A plan's ledger branch counts as merged once it is
   in one of them. Each project has its own value: the hub takes the project of the repository that the merge is in. When
   that project's settings file cannot be read, or its entry of this key is refused, no merge is queued or judged until
-  you repair the file; the message names the file and the line.
+  you repair the file; the message names the file and the line. After the repair, the waiting merges are judged at once.
 
 - **`work.flake-proof-runs`** (default `3`): how many green runs after `ratatoskr flake fixed TEST COMMIT` prove a
   flake fixed. A failure before then opens it again. Each project has its own value. While the project's settings file

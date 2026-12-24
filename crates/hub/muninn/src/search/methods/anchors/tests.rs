@@ -38,6 +38,41 @@ async fn verdict(host: &FakeHost, id: &str, wanted: fn(&Found) -> bool) -> Verdi
     found.unwrap_or_else(|_| panic!("no verdict for {id}: {:?}", saman::lock(&host.settled)))
 }
 
+/// Catches: a project that opens again and whose anchors nobody checks, or whose earlier check still runs beside the new
+/// one. The earlier project is held here, so only its close can end the tasks that follow it.
+#[test]
+fn a_project_that_opens_again_has_one_anchor_check() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            // the project's own tasks that hold it weakly: its driver and the anchor check
+            const FOLLOW: usize = 2;
+            let dir = tempfile::tempdir().unwrap();
+            let records = eitri::fs::canonicalize(b, dir.path()).unwrap();
+            let (hub, host, _runtime, _kept) = rig(&records).await;
+            let root = repo(b, &records);
+            let first = hub.project(&*host, &root).await.unwrap();
+            assert_eq!(std::sync::Arc::weak_count(&first), FOLLOW);
+
+            super::super::reopen(&hub.projects, hub.this.clone()).await;
+            let second = hub.project(&*host, &root).await.unwrap();
+            assert!(!std::sync::Arc::ptr_eq(&first, &second), "it opened again");
+            assert_eq!(std::sync::Arc::weak_count(&first), 0, "its tasks ended");
+            assert_eq!(std::sync::Arc::weak_count(&second), FOLLOW);
+
+            *saman::lock(&host.anchors) = Some(Anchored {
+                folder: records.clone(),
+                anchors: vec![anchor("memory:read", "proj/a.txt", Some("0123456789ab"))],
+            });
+            eitri::fs::write(b, root.join("a.txt"), "another text\n").unwrap();
+            verdict(&host, "memory:read", |f| *f == Found::Changed).await;
+            drop((first, second));
+            hub.close_projects().await;
+            host.end().await;
+        });
+    })
+    .unwrap();
+}
+
 #[test]
 fn an_open_project_pins_an_anchor_then_reports_the_changed_file() {
     saman::entry(|b| {
