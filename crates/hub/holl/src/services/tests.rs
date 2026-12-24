@@ -814,7 +814,11 @@ fn the_hub_asks_a_service_to_prepare_before_it_ends_the_link() {
             .await;
         assert!(probe.link().event("e", json!({})), "the link stands");
         probe.let_prepare.notify_one();
-        soon("the stop", stopping).await.expect("stopped");
+        // the stop's work runs on the other workers, so no count of yields here waits for it
+        crate::clock::real_timeout(WITHIN, stopping)
+            .await
+            .expect("in time")
+            .expect("stopped");
         assert_eq!(r.state(), ServiceState::Down);
     });
 }
@@ -854,7 +858,11 @@ fn what_a_service_says_before_it_answers_prepare_is_taken_before_its_run_ends() 
             assert!(probe.link().event(&format!("e{n}"), json!({})));
         }
         probe.let_prepare.notify_one();
-        soon("the stop", stopping).await.expect("stopped");
+        // the answer crosses the socket, so the stop is not done in a count of yields
+        crate::clock::real_timeout(WITHIN, stopping)
+            .await
+            .expect("in time")
+            .expect("stopped");
         let taken: Vec<String> = r
             .hub
             .log()

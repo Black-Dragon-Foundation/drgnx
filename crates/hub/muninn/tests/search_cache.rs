@@ -91,18 +91,30 @@ fn a_get_dropped_while_the_cache_opens_leaves_one_writer() {
             let state = tempfile::tempdir().unwrap();
             let caches = Caches::new(state.path());
             let id = builtin_identity(&TEST_TINY);
+            // another thread holds the turn of the opens, so no open can end until the test lets it
+            let turn = caches.open_turn();
+            let (held, is_held) = tokio::sync::oneshot::channel();
+            let (release, released) = tokio::sync::oneshot::channel::<()>();
+            saman::spawn_thread("search-cache-test-turn", move |b| {
+                let _turn = turn.enter(b);
+                held.send(()).expect("the test waits for the turn");
+                assert!(released.blocking_recv().is_err(), "the sender is dropped");
+            })
+            .unwrap();
+            is_held.await.unwrap();
             {
                 // one poll starts the open on a blocking thread; the future is dropped before the open ends
                 let mut asked = Box::pin(caches.get(&id));
                 std::future::poll_fn(|cx| {
                     assert!(
                         asked.as_mut().poll(cx).is_pending(),
-                        "the open ended in one poll"
+                        "the open ended while its turn was held"
                     );
                     std::task::Poll::Ready(())
                 })
                 .await;
             }
+            drop(release);
             let c = caches
                 .get(&id)
                 .await

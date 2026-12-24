@@ -194,6 +194,12 @@ impl Caches {
         Ok(c)
     }
 
+    /// The turn of the opens, so that a test can hold an open back and drop its asker before the open ends.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn open_turn(&self) -> Arc<saman::Serial> {
+        Arc::clone(&self.opening)
+    }
+
     /// The caches opened so far.
     pub async fn opened(&self) -> Vec<Arc<VectorCache>> {
         saman::lock(&self.open).values().cloned().collect()
