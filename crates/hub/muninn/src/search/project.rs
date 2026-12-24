@@ -1483,9 +1483,15 @@ impl Project {
         {
             Ok(found) => found.files,
             Err(e) => {
-                return Ok(vec![format!(
-                    "it is not known, because the files cannot be listed: {e}"
-                )]);
+                // the log only: git's text can name a file outside the checkout or one that the user keeps out
+                tracing::warn!(
+                    "search: the coverage of {} is not known: {e}",
+                    self.inner.root.display()
+                );
+                return Ok(vec![
+                    "it is not known, because the files cannot be listed (the hub's log has the error)"
+                        .to_owned(),
+                ]);
             }
         };
         let per_file: std::collections::HashMap<String, u32> = self

@@ -405,13 +405,33 @@ pub struct StatusAnswer {
     pub watch: SearchWatch,
 }
 
+/// What failed a pass. The text of the error is in the hub's log only: it can name a file outside the checkout, or one that
+/// the user keeps out, and an agent can ask for the status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum FailedPassWhy {
+    /// The files could not be listed (git, or the root).
+    List,
+    /// The index could not be written.
+    Store,
+}
+
+impl FailedPassWhy {
+    /// The words for a person.
+    pub fn text(self) -> &'static str {
+        match self {
+            FailedPassWhy::List => "the files cannot be listed",
+            FailedPassWhy::Store => "the index cannot be written",
+        }
+    }
+}
+
 /// A pass over a root's files that failed. A change of a file, of the rules or of git, and `search/index` with `now`, end
 /// the wait for the next try at once.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FailedPass {
-    /// What failed, in words.
-    pub why: String,
+    pub why: FailedPassWhy,
     /// How many passes failed in a row, the last one too.
     pub failures: u32,
     /// Seconds until the next try, at the latest.

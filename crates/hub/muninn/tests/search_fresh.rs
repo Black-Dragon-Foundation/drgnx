@@ -1147,6 +1147,72 @@ fn the_coverage_of_files_that_cannot_be_listed_is_not_known() {
     .unwrap()
 }
 
+/// Git's error can name a file outside the checkout, or one that the user keeps out (here: a broken file that git's config
+/// includes). An agent can ask for the status, so what the status says of the failed pass and of the coverage has no text of
+/// the error.
+#[test]
+fn a_status_never_repeats_the_error_of_a_failed_pass() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+            fx.p.refresh_now().await.unwrap();
+            let outside = fx.root.with_file_name("kept-out.conf");
+            eitri::fs::write(b, &outside, "[broken\n").unwrap();
+            let path = outside.to_string_lossy();
+            git(b, &fx.root, &["config", "include.path", &path]);
+            let error = fx.p.refresh_now().await.unwrap_err().to_string();
+            assert!(error.contains("kept-out"), "git names the file: {error}");
+
+            let failed = fx.p.failed_pass().await.unwrap().expect("it failed");
+            let failed = serde_json::to_string(&failed).unwrap();
+            assert!(failed.contains("list"), "the kind is told: {failed}");
+            assert!(!failed.contains("kept-out"), "{failed}");
+            let coverage = fx.p.coverage_errors().await.unwrap();
+            assert_eq!(coverage.len(), 1, "{coverage:?}");
+            assert!(!coverage[0].contains("kept-out"), "{coverage:?}");
+        })
+    })
+    .unwrap()
+}
+
+/// The same for a pass that could not write the index: the store's error names the hub's own file, and the status gives the
+/// kind only. The error stays in the store's row, which no answer reads.
+#[test]
+fn a_status_never_repeats_the_error_of_an_index_that_cannot_be_written() {
+    use hrafn::snapshot::Change;
+    use hrafn::state::{Cause, FailKind, Pass, index_state};
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+            fx.p.refresh_now().await.unwrap();
+            let pass = Pass {
+                cause: Cause::Edit,
+                head: None,
+                at: 0,
+                mark: u64::MAX,
+                served: 0,
+            };
+            let failed = Change::PassFailed {
+                pass: pass.clone(),
+                kind: FailKind::Store,
+                detail: "/state/hub/kept-out.db: the disk is full".to_owned(),
+            };
+            for change in [Change::BeginPass(pass), failed] {
+                let done = fx.p.store().apply(vec![change]).await.unwrap();
+                done.outcomes().unwrap();
+            }
+            let stored = format!("{:?}", index_state(fx.p.store()).await.unwrap());
+            assert!(stored.contains("kept-out"), "the store has it: {stored}");
+
+            let failed = fx.p.failed_pass().await.unwrap().expect("it failed");
+            assert_eq!(failed.why, runstav::methods::search::FailedPassWhy::Store);
+            let told = serde_json::to_string(&failed).unwrap();
+            assert!(!told.contains("kept-out"), "{told}");
+        })
+    })
+    .unwrap()
+}
+
 /// A pass that failed three times waits two minutes, and the status says so. A save ends the wait: the driver runs the pass
 /// once the save has settled, and the status no longer names a failure.
 #[test]
@@ -1165,7 +1231,7 @@ fn a_save_ends_the_wait_of_a_failed_pass() {
             let failed = fx.p.failed_pass().await.unwrap().expect("it failed");
             assert_eq!(failed.failures, 3);
             assert!((1..=120).contains(&failed.retry_in_s), "{failed:?}");
-            assert!(!failed.why.is_empty());
+            assert_eq!(failed.why, runstav::methods::search::FailedPassWhy::List);
             eitri::fs::rename(b, &away, &fx.root).unwrap();
             fx.p.start_driver();
             let left = clock::barrier().await;
