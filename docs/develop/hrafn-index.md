@@ -4,6 +4,12 @@ How an exact search (`text`, `regex`, `name`, `pattern`) finds its files, and ho
 user-facing side is in [Search](../guide/search.md). The code is `crates/hub/hrafn` (`ngram/`, `snapshot.rs`,
 `snapshot/ngram.rs`, `published.rs`, `reads.rs`, `exact.rs`, `save.rs`).
 
+All of it runs in the process of the search, the service `index` of the hub ([hub.md](hub.md), "The hub and its search").
+Only that process has the stores of the indexes open. What it needs from the hub (the settings, the deny list, the
+projects, the texts that are not on disk) crosses the service's link as values. When the process ends, the hub starts
+another one, which opens the projects of the hub's list again: what is in the stores is there, and what was only in memory
+is made again.
+
 ## The root's state
 
 A root's index has one state the user sees, typed on the wire (`runstav::methods::search::IndexState`, in
@@ -49,12 +55,12 @@ disk now, so tier 2 goes on and its next write measures again. The code store wr
 the background lane (`hrafn::snapshot::lane_of`); a batch of metadata (the user's pause bit) is on the
 interactive lane.
 
-The hub's own type is `muninn::search::manage::RootState`; `From<&RootState>` for the wire's enum is the one mapping (an
+The type inside the search is `muninn::search::manage::RootState`; `From<&RootState>` for the wire's enum is the one mapping (an
 exhaustive `match`). The user's pause or stop comes first, then what tier 2's one state says.
 
-The state is a store on the bus, `hrafn-state/<project id>` (`docs/develop/bus.md`). Its truth is the hub's memory and
+The state is a store on the bus, `hrafn-state/<project id>` (`docs/develop/bus.md`). Its truth is the memory of the search's process and
 the user's bit in the store's `index_state` meta, so its owner is a `straumr::Volatile`, not the store's file: its
-version counts the changes since the hub started. `Inner::announce` is the one place that publishes: `restate` calls it
+version counts the changes since that process started, and a new process is a new instance of the store. `Inner::announce` is the one place that publishes: `restate` calls it
 after each input of the state is written (the user's bit, the sources, tier 2's pass), and it publishes one change, with
 the delta kind `state` naming the root, only when the root's state differs from the one last published. A subscriber
 reads `search/status` for the rest.
@@ -118,8 +124,9 @@ answer, and the answer's `owed` lag names it (an owed file that was read is no l
 read under the worktree's root. `Project::live_of` is the hub's one door (it holds the deny-list); the map and the
 text searches are not closed this way (the map is the index's ranking; text is searched in the newer bytes already).
 
-**The deny-list and an open project.** The hub has one deny-list, `norn::deny::SharedDeny`: the work graph, the memory and
-the search read the same value, and a change of it is an event. The search has one door for its answers
+**The deny-list and an open project.** The hub has one deny-list, `norn::deny::SharedDeny`: the work graph and the memory
+read that value, and a change of it is an event. The search's process has a copy that only the hub's lines write
+(`index/deny`): the first one comes before any question, and each change after it. The search has one door for its answers
 (`Hub::steady`): a question is asked under the list in force, and its answer goes out only when the same list is in force
 at its end; else it is asked again, three times at most, then it is an error. `search/read` looks at the list after it has
 the text, because a read is noted in the agent's ledger and must not run twice. A new method that shows a file goes
@@ -132,7 +139,7 @@ of each worktree, the hunks of the history, then the vectors that no other holde
 (`deny.forget-vectors`), set in the same transaction as the rows, lets an open that was cut end the work the next time.
 
 The index of a project whose root the list refuses is deleted (`Hub::delete_refused`), at each change of the list and at the
-hub's start. The folder of an index can be another checkout than the root of its project, so the hub is asked which project
+start of the search's process. The folder of an index can be another checkout than the root of its project, so the hub is asked which project
 it is of. When it cannot say (`muninn::host::Unknown`), the index stays, the log says so, and the next change of the list or
 the next start tries again: nothing is deleted on a guess. An index that stays answers nothing, because each question asks
 for the project first and a refused root does not open. In the same way, a project does not open while the hub cannot say
@@ -275,5 +282,5 @@ A project's store file has one thread and one handle in the process while it is 
 - `Store::drop` does not join (a drop on an async worker must not block); only `Closer::close` joins.
 
 A start that finds a store file held by another connection gets `urdr::Error::Busy`, which names the store and the wait.
-It is not tried again: the hub lock lets one hub run, and the locks of an ended process are gone, so the start ends with
-that error.
+It is not tried again: the hub lock lets one hub run, the hub waits for the end of the search's process before it starts
+the next one, and the locks of an ended process are gone, so the start ends with that error.
