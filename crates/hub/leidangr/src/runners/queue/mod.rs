@@ -1442,10 +1442,19 @@ impl Queue {
         b: &saman::Blocking,
         cfg: QueueCfg,
     ) -> villa::Result<(QueueOwner, mpsc::UnboundedReceiver<LinkEvent>)> {
+        Self::open_keyed(b, cfg, Arc::default())
+    }
+
+    /// [`Queue::open`] over KEYS, the job keys the hub holds: the queue reads them and records where they went.
+    pub fn open_keyed(
+        b: &saman::Blocking,
+        cfg: QueueCfg,
+        keys: Arc<Keys>,
+    ) -> villa::Result<(QueueOwner, mpsc::UnboundedReceiver<LinkEvent>)> {
         // the hub opened (and migrated) this file before the queue: a store that can't open is no queue at all
         let store = jb::Store::open_writer_on(b, &cfg.store, &cfg.disks)
             .map_err(|e| Self::store_refused(&cfg, &e))?;
-        Self::over(cfg, store)
+        Self::over(cfg, store, keys)
     }
 
     /// [`Queue::open`] on the file of a queue that ENDED ([`Queue::stop`]): the next queue of a file opens with the end of
@@ -1457,7 +1466,7 @@ impl Queue {
     ) -> villa::Result<(QueueOwner, mpsc::UnboundedReceiver<LinkEvent>)> {
         let store = jb::Store::open_writer_after(b, &cfg.store, ended, &cfg.disks)
             .map_err(|e| Self::store_refused(&cfg, &e))?;
-        Self::over(cfg, store)
+        Self::over(cfg, store, Arc::default())
     }
 
     fn store_refused(cfg: &QueueCfg, e: &villa::Error) -> villa::Error {
@@ -1472,6 +1481,7 @@ impl Queue {
     fn over(
         cfg: QueueCfg,
         store: jb::Store,
+        keys: Arc<Keys>,
     ) -> villa::Result<(QueueOwner, mpsc::UnboundedReceiver<LinkEvent>)> {
         // the user's switches are this machine's registry record's: CFG's local runner was given them before this open
         // (`registry::seed_local`)
@@ -1495,7 +1505,7 @@ impl Queue {
             clock: tokio::sync::watch::channel(Clock::default()).0,
             heard: tokio::sync::Notify::new(),
             lost: tokio::sync::Notify::new(),
-            keys: Arc::default(),
+            keys,
             redact: Mutex::default(),
             redact_step: saman::Serial::new(),
             local_use: Mutex::default(),
@@ -1648,9 +1658,7 @@ impl Queue {
         }
     }
 
-    /// `runners/keys`: PAIRS held from now on. Started attempts still waiting for one get it now; a keyed attempt
-    /// whose log waited for its keys (a hub restart) is attached again from where the hub's copy ends. The names now
-    /// held.
+    /// PAIRS held from now on, then [`Queue::keys_came_in`]. The names now held.
     pub(super) fn take_keys_in(
         &self,
         b: &saman::Blocking,
@@ -1659,6 +1667,13 @@ impl Queue {
         now: u64,
     ) -> Vec<String> {
         let held = self.keys.take(pairs);
+        self.keys_came_in(b, st, now);
+        held
+    }
+
+    /// The hub holds keys it did not hold before. Started attempts still waiting for one get it now; a keyed attempt
+    /// whose log waited for its keys (a hub restart) is attached again from where the hub's copy ends.
+    pub(super) fn keys_came_in(&self, b: &saman::Blocking, st: &mut Core, now: u64) {
         let waiting: Vec<(String, u32)> = st.keyed.keys().cloned().collect();
         for (job, attempt) in waiting {
             self.send_keys(st, &job, attempt, now);
@@ -1697,7 +1712,6 @@ impl Queue {
                 });
             }
         }
-        held
     }
 
     /// Sends JOB's started attempt ATTEMPT the keys it hasn't had yet (those the hub holds), and masks each in its log.

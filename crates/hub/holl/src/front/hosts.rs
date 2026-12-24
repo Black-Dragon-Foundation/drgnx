@@ -1040,6 +1040,10 @@ impl leidangr::host::Host for Front {
         &self.core.exec
     }
 
+    fn job_keys(&self) -> &Arc<leidangr::runners::keys::Keys> {
+        &self.core.job_keys
+    }
+
     fn worktree<'a>(&'a self, call: &'a Self::Call) -> Boxed<'a, villa::Result<Option<PathBuf>>> {
         Box::pin(async move {
             let c = call.caller()?;

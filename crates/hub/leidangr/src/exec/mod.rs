@@ -334,6 +334,9 @@ pub struct Hooks {
     /// What a session's networked job asks the user through (a host port on a card, `ratatoskr::exec::hostgrants`);
     /// none: its proxy's refusals ask nothing.
     pub cards: Option<Cards>,
+    /// The job keys the hub holds and their audit: the hub's one, with its event and audit sinks set. The queue reads
+    /// them; none given (tests): an empty set.
+    pub keys: Arc<crate::runners::keys::Keys>,
     /// The providers' key variables (`key_env`) as the settings say now: never in a user's job's environment.
     pub key_envs: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     /// The cgroup folder of a local job's slice, by job id, for the progress guard; none: the job's
@@ -481,6 +484,7 @@ impl Default for Hooks {
             shell_env: crate::shell_env::ShellEnv::default(),
             nevers: None,
             cards: None,
+            keys: Arc::default(),
             key_envs: Arc::new(Vec::new),
             guard_slice: None,
             guard_read: None,
@@ -1116,7 +1120,7 @@ impl Runner {
         let local = LocalRunner::new(b, hooks.admission, &root);
         #[cfg(all(unix, not(target_os = "android")))]
         crate::runners::registry::seed_local(hooks.local.as_ref(), &local);
-        let (owner, links) = match Queue::open(
+        let (owner, links) = match Queue::open_keyed(
             b,
             QueueCfg {
                 hub_id: "hub".into(),
@@ -1125,6 +1129,7 @@ impl Runner {
                 store: crate::runners::job::store::file_beside(&root),
                 disks: hooks.disks.clone(),
             },
+            hooks.keys.clone(),
         ) {
             Ok(q) => q,
             Err(e) => {

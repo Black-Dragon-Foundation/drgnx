@@ -448,6 +448,12 @@ impl Queue {
             .await
     }
 
+    /// The hub's [`Keys`](crate::runners::keys::Keys) took some: the attempts that wait for one get it.
+    pub async fn keys_came(&self, now: u64) -> villa::Result<()> {
+        self.ask_owner(move |b, q, st| q.keys_came_in(b, st, now))
+            .await
+    }
+
     /// VALUE added to (ON) or removed from PROJECT's CLASS allow-list; the list after.
     pub async fn set_allow(
         &self,

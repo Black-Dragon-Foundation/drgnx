@@ -109,6 +109,9 @@ pub trait Host: Base + 'static {
     // this crate's, held by the hub
     fn exec(&self) -> &Runner;
 
+    /// The job keys the hub holds, and their audit.
+    fn job_keys(&self) -> &Arc<crate::runners::keys::Keys>;
+
     /// The runners' registry, once the hub has made it.
     #[cfg(all(unix, not(target_os = "android")))]
     fn registry(&self) -> Option<Arc<crate::runners::registry::Registry>>;

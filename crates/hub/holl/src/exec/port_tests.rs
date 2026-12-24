@@ -151,6 +151,9 @@ impl Host for Silent {
     fn exec(&self) -> &Runner {
         Host::exec(&self.front)
     }
+    fn job_keys(&self) -> &Arc<leidangr::runners::keys::Keys> {
+        Host::job_keys(&self.front)
+    }
     #[cfg(all(unix, not(target_os = "android")))]
     fn registry(&self) -> Option<Arc<leidangr::runners::registry::Registry>> {
         self.front.registry()

@@ -223,15 +223,18 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a
         if let Some(n) = stig::var("DRGNX_TEST_JOB_SLOTS").and_then(|n| n.parse().ok()) {
             hooks.admission = crate::runners::local::Admission::Fixed(n);
         }
+        // the job keys are the hub's: their events go to the user's connections, their audit to the graph
+        let editors = f.editors.clone();
+        f.core
+            .job_keys
+            .set_tell(move |event, data| editors.broadcast(event, data));
+        f.core
+            .job_keys
+            .set_sink(crate::runners::keys::graph_sink(f.writer.db.clone()));
+        hooks.keys = f.core.job_keys.clone();
         // the open's restore asks the kernel about each job's process in jobs.db: it adopts or ends each (store batch 6d)
         r.open(b, dirs.hub.join("exec"), hooks);
-        // the job keys' events go to the user's connections, their audit to the graph
         if let Some(q) = r.queue() {
-            let editors = f.editors.clone();
-            q.keys()
-                .set_tell(move |event, data| editors.broadcast(event, data));
-            q.keys()
-                .set_sink(crate::runners::keys::graph_sink(f.writer.db.clone()));
             // the machine a session is moved to is kept with its row, in the sessions' store
             if let Some(db) = f.core.agents.db().cloned() {
                 // one owner of the hub's tree for every write, ended before the store's thread: none queues behind its stop
