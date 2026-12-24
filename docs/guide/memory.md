@@ -29,6 +29,16 @@ An agent's memory is a fact. A rule needs your own words, and only you can forge
 on outside context ("as noted above", "it works") is refused: a memory must make sense alone. A secret in any field is
 refused.
 
+## Memories about code
+
+A memory can name the files that it is about, as anchors (`file:PATH` or `symbol:PATH#NAME`).
+
+- When an agent reads or outlines such a file with `code`, the answer ends with one line for each memory that anchors it,
+  at most five. A last line says how many more there are.
+- When the content of an anchored file changes, or the file goes away, the memory becomes stale. It is still recalled,
+  and its line says which anchor changed. Confirm it, or write it again, when it is still true. This works for `file:`
+  anchors of a project that is open in the hub.
+
 ## Candidates
 
 When you correct an agent, its stop hook asks it, once for each correction, to propose what lasts as a candidate

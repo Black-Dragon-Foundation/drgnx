@@ -92,12 +92,70 @@ impl Tool<Ctx> for Code {
                     "code is about the folder you work in, and this call has none".to_string(),
                 );
             };
-            ctx.0
+            let paths = read_of(op, &args, &root);
+            let answer = ctx
+                .0
                 .hub()
                 .code(root, session_of(&ctx.1), op.to_string(), args)
-                .await
+                .await;
+            with_memories(ctx, answer, paths).await
         })
     }
+}
+
+/// The paths that an anchor can name for what OP with ARGS reads in the folder ROOT: the file's path below the checkout,
+/// and that path below the checkout's own folder (a record of the folder above names it so). Empty for an op that reads
+/// no one file.
+fn read_of(op: &str, args: &Value, root: &std::path::Path) -> Vec<String> {
+    if !matches!(op, "read" | "outline") {
+        return Vec::new();
+    }
+    let Some(path) = args.get("path").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    let base = args
+        .get("worktree")
+        .and_then(Value::as_str)
+        .map_or(root, std::path::Path::new);
+    let path = std::path::Path::new(path);
+    let Some(below) = path.strip_prefix(base).unwrap_or(path).to_str() else {
+        return Vec::new();
+    };
+    let mut paths = vec![below.to_owned()];
+    if let Some(name) = base.file_name().and_then(std::ffi::OsStr::to_str) {
+        paths.push(format!("{name}/{below}"));
+    }
+    paths
+}
+
+/// ANSWER with a line for each memory that anchors one of PATHS. An answer that failed stays as it is, and so does one
+/// whose memories cannot be read.
+async fn with_memories(ctx: &Ctx, answer: ToolResult, paths: Vec<String>) -> ToolResult {
+    if paths.is_empty() {
+        return answer;
+    }
+    let ToolResult::Ok {
+        mut text,
+        structured,
+    } = answer
+    else {
+        return answer;
+    };
+    let lines = ctx
+        .0
+        .db()
+        .read(move |c| Ok(norn::write::memory::anchors::about(c, &paths)?))
+        .await;
+    match lines {
+        Ok(lines) => {
+            for line in lines {
+                text.push('\n');
+                text.push_str(&line);
+            }
+        }
+        Err(e) => tracing::warn!("code: the memories of a read are not read: {e}"),
+    }
+    ToolResult::Ok { text, structured }
 }
 
 /// The op and the arguments of a call: the op is one of [`OPS`], `args` is an object (none: an empty one).
