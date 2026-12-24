@@ -85,7 +85,10 @@ fn the_rows_of_the_jobs_are_served_by_the_jobs_service() {
 }
 
 /// The service's handler with a hub behind it; CLOSED: the hub's end of the link is gone.
-async fn linked(dir: &Path, closed: bool) -> (Arc<dyn Handler>, Arc<Link>) {
+async fn linked(
+    dir: &Path,
+    closed: bool,
+) -> (Arc<dyn Handler>, Arc<Link>, Arc<crate::front::Front>) {
     let front = Arc::new(crate::runner::graph_plan_tests::front(dir).await);
     let (ours, theirs) = UnixStream::pair().unwrap();
     let (service_end, mut from_hub) = Link::open(ours);
@@ -99,7 +102,7 @@ async fn linked(dir: &Path, closed: bool) -> (Arc<dyn Handler>, Arc<Link>) {
     if closed {
         hub_end.close();
     } else {
-        let hub = crate::runners_port::handler(front, Default::default());
+        let hub = crate::runners_port::handler(front.clone(), Default::default());
         let answers = hub_end.clone();
         saman::spawn("test:hub-end", async move {
             while let Some(message) = from_service.recv().await {
@@ -118,7 +121,7 @@ async fn linked(dir: &Path, closed: bool) -> (Arc<dyn Handler>, Arc<Link>) {
         })
         .detach("ends with the link");
     }
-    (service, hub_end)
+    (service, hub_end, front)
 }
 
 /// An agent with no session: the matrix answers `Never` for each of its actions.
@@ -149,7 +152,7 @@ async fn refused(handler: &Arc<dyn Handler>, name: &str, params: &str) -> Result
 fn no_writing_row_passes_a_hub_that_answers_never() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let (service, _hub) = linked(dir.path(), false).await;
+        let (service, _hub, front) = linked(dir.path(), false).await;
         let mut passed = Vec::new();
         for (name, params) in GATED {
             if let Err(why) = refused(&service, name, params).await {
@@ -157,6 +160,7 @@ fn no_writing_row_passes_a_hub_that_answers_never() {
             }
         }
         assert!(passed.is_empty(), "{passed:#?}");
+        front.end_now().await;
     })
 }
 
@@ -165,7 +169,7 @@ fn no_writing_row_passes_a_hub_that_answers_never() {
 fn no_writing_row_acts_without_the_hub() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let (service, _hub) = linked(dir.path(), true).await;
+        let (service, _hub, front) = linked(dir.path(), true).await;
         for (name, params) in GATED {
             let answer = service
                 .clone()
@@ -177,6 +181,7 @@ fn no_writing_row_acts_without_the_hub() {
                 .await;
             assert!(answer.is_err(), "{name} acted with no hub");
         }
+        front.end_now().await;
     })
 }
 
@@ -186,7 +191,7 @@ fn the_hub_refuses_a_handle_of_no_forwarded_call() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
         let front = Arc::new(crate::runner::graph_plan_tests::front(dir.path()).await);
-        let hub = crate::runners_port::handler(front, Default::default());
+        let hub = crate::runners_port::handler(front.clone(), Default::default());
         let ask =
             json!({"call": 999999, "action": "job.move", "facts": {"command": null, "paths": []}});
         let answer = hub.call(leidangr::port::hub::JUDGE.into(), ask, None).await;
@@ -194,6 +199,7 @@ fn the_hub_refuses_a_handle_of_no_forwarded_call() {
             Err(e) => assert_eq!(e.code, ErrorCode::NotAllowed, "{}", e.message),
             Ok(served) => panic!("judged for no call: {}", served.result),
         }
+        front.end_now().await;
     })
 }
 
@@ -251,6 +257,7 @@ fn with_no_jobs_service_each_row_is_unavailable() {
             let sent = e.data.as_deref().map(|d| d["sent"].clone());
             assert_eq!(sent, Some(json!(false)), "{name}");
         }
+        front.end_now().await;
     })
 }
 
@@ -261,6 +268,7 @@ fn a_tree_is_busy_while_no_service_answers() {
         let dir = tempfile::tempdir().unwrap();
         let front = crate::runner::graph_plan_tests::front(dir.path()).await;
         assert!(crate::runners_port::busy_in(&front.services, dir.path()).await);
+        front.end_now().await;
     })
 }
 
@@ -271,7 +279,7 @@ fn a_handle_is_judged_as_its_caller_until_its_call_ends() {
         let dir = tempfile::tempdir().unwrap();
         let front = Arc::new(crate::runner::graph_plan_tests::front(dir.path()).await);
         let calls: Arc<crate::runners_port::Calls> = Default::default();
-        let hub = crate::runners_port::handler(front, calls.clone());
+        let hub = crate::runners_port::handler(front.clone(), calls.clone());
         let ask = json!({"call": 7, "action": "job.move", "facts": {"command": null, "paths": []}});
         let open = calls.open(7, agent());
         let judged = hub
@@ -287,6 +295,7 @@ fn a_handle_is_judged_as_its_caller_until_its_call_ends() {
         drop(open);
         let after = hub.call(leidangr::port::hub::JUDGE.into(), ask, None).await;
         assert!(after.is_err(), "judged after the call ended");
+        front.end_now().await;
     })
 }
 
@@ -296,12 +305,13 @@ fn a_lease_of_a_key_that_is_not_held_is_refused() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
         let front = Arc::new(crate::runner::graph_plan_tests::front(dir.path()).await);
-        let hub = crate::runners_port::handler(front, Default::default());
+        let hub = crate::runners_port::handler(front.clone(), Default::default());
         let ask = json!({"job": "x1", "name": "NO_SUCH_KEY"});
         let answer = hub
             .call(leidangr::port::hub::SECRET_LEASE.into(), ask, None)
             .await;
         assert!(answer.is_err(), "a lease of a name that is not held");
+        front.end_now().await;
     })
 }
 
@@ -388,16 +398,19 @@ fn a_call_that_the_jobs_service_does_not_answer_ends_at_its_bound() {
         crate::clock::real_timeout(within, running)
             .await
             .expect("the service runs");
-        let asked = saman::spawn(
-            "test:ask",
-            services.call(Service::Runners, "jobs/list", json!({}), None),
-        );
+        let mut asked =
+            std::pin::pin!(services.call(Service::Runners, "jobs/list", json!({}), None));
+        // one poll arms the bound: it is read from the clock as it is now
+        tokio::select! {
+            biased;
+            _ = &mut asked => panic!("answered with no time gone"),
+            () = std::future::ready(()) => {}
+        }
         crate::clock::advance(crate::runners_port::CALL_WITHIN + std::time::Duration::from_secs(1))
             .await;
         let answer = crate::clock::real_timeout(within, asked)
             .await
-            .expect("the call ends at its bound")
-            .expect("the task");
+            .expect("the call ends at its bound");
         let e = answer.expect_err("no answer");
         assert_eq!(e.code, ErrorCode::Unavailable, "{}", e.message);
         assert_eq!(

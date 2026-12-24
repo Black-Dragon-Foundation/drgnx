@@ -70,6 +70,12 @@ pub mod hub_events {
     pub const CARD_CHANGED: &str = "jobs-port/card-changed";
 }
 
+/// Whether a job runs in the folder `top` ([`service::BUSY_IN`]).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BusyIn {
+    pub top: PathBuf,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Of {
     pub call: Handle,
@@ -204,10 +210,11 @@ pub struct SecretLease {
     pub name: String,
 }
 
-/// The value that the hub holds for the name; none: it holds none. It has no `Debug`, and a link line never shows it.
+/// The value that the hub holds for the name; a name that it does not hold is refused. It has no `Debug`, and a link
+/// line never shows it.
 #[derive(Serialize, Deserialize)]
 pub struct Leased {
-    pub value: Option<String>,
+    pub value: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

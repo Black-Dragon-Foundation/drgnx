@@ -66,7 +66,13 @@ struct Waiting {
     writes: bool,
     /// Where its answer goes; none when nobody waits for it.
     answer: Option<oneshot::Sender<Reply>>,
+    /// What [`Link::call_held`] keeps while the call is open: it drops with the call, so at its answer and at the end
+    /// of the link too.
+    held: Held,
 }
+
+/// What a caller of [`Link::call_held`] keeps for as long as its call is open.
+pub type Held = Option<Box<dyn std::any::Any + Send>>;
 
 /// The calls this end made and waits for.
 #[derive(Default)]
@@ -121,6 +127,18 @@ impl Link {
         params: Value,
         caller: Option<LinkCaller>,
     ) -> Result<oneshot::Receiver<Reply>, NotSent> {
+        self.call_held(method, params, caller, |_| None)
+    }
+
+    /// [`Link::call`], with OPENED run on the call's id before its line is queued: what it gives is held until the call
+    /// is over, so the other side can name an open call only.
+    pub fn call_held(
+        &self,
+        method: &str,
+        params: Value,
+        caller: Option<LinkCaller>,
+        opened: impl FnOnce(u64) -> Held,
+    ) -> Result<oneshot::Receiver<Reply>, NotSent> {
         // the line is queued under the lock that gives the id, so the calls cross in the order of their ids
         let mut calls = saman::lock(&self.calls);
         if calls.ended {
@@ -131,6 +149,7 @@ impl Link {
         }
         calls.next += 1;
         let id = calls.next;
+        let held = opened(id);
         let conn = caller.as_ref().map(|c| c.conn_id);
         let line = LinkLine::Request(LinkRequest {
             id,
@@ -155,6 +174,7 @@ impl Link {
                 conn,
                 writes,
                 answer: Some(answer),
+                held,
             },
         );
         Ok(waiting)
@@ -291,8 +311,12 @@ async fn read_lines(
 
 /// Gives the call ID its answer. A late one, after the caller went, is dropped.
 fn answered(calls: &Mutex<Calls>, id: u64, reply: Reply) {
-    let waiting = saman::lock(calls).waiting.remove(&id);
-    if let Some(waiting) = waiting.and_then(|call| call.answer) {
+    let Some(call) = saman::lock(calls).waiting.remove(&id) else {
+        return;
+    };
+    // the call is over before its caller hears of it
+    drop(call.held);
+    if let Some(waiting) = call.answer {
         saman::delivered(waiting.send(reply), "link: a call's answer");
     }
 }

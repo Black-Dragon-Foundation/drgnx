@@ -48,9 +48,9 @@ pub async fn local_record(f: &Front) -> LocalRecord {
 pub async fn local_record(_: &Front) -> LocalRecord {}
 
 /// Where a runner's returned changes are recorded ([`Hooks::history`]): an applied patch is one take of the streams.
-struct Histories {
+pub(crate) struct Histories {
     /// The tools' view of the hub: the front, whose streams hold the takes and the revert a returned patch is kept on.
-    tools: Arc<crate::coord::ToolHub>,
+    pub(crate) tools: Arc<crate::coord::ToolHub>,
 }
 
 impl Histories {
@@ -104,7 +104,7 @@ impl ReturnedHistory for Histories {
 }
 
 /// The hub's work graph as the jobs write it ([`Work`]).
-struct Records(crate::coord::Writer);
+pub(crate) struct Records(pub(crate) crate::coord::Writer);
 
 impl Work for Records {
     fn started(&self, new: norn::write::exec::ExecNew) -> Boxed<'_, villa::Result<String>> {
@@ -148,9 +148,9 @@ impl Events for Told {
 }
 
 /// The sessions' store, for the machine a session is moved to ([`SessionMachines`]).
-struct Sessions {
-    db: urdr::Handle,
-    shots: crate::clock::Shots,
+pub(crate) struct Sessions {
+    pub(crate) db: urdr::Handle,
+    pub(crate) shots: crate::clock::Shots,
 }
 
 impl SessionMachines for Sessions {
@@ -179,6 +179,28 @@ impl SessionMachines for Sessions {
     }
 }
 
+/// The hub's half of the host-port cards of its sessions' jobs.
+pub(crate) fn card_hub(f: &Front) -> hostcards::Hub {
+    hostcards::Hub {
+        settings: f.settings.clone(),
+        writer: f.writer.clone(),
+        gate: f.core.matrix.clone(),
+        // read when the job starts, through the front the tools hold (it outlives the runner's hooks)
+        session: {
+            let tools = f.tool_hub.clone();
+            Arc::new(move |sid: &str| {
+                let f = tools.front.get()?.upgrade()?;
+                // an MCP session's columns are not held: the default (no role); browser.private asks anyway
+                let who = f.core.agents.who(sid).unwrap_or_default();
+                Some((
+                    who,
+                    crate::matrix_gate::ActionCtx::of_session(&f.core.runs.scopes(), sid),
+                ))
+            })
+        },
+    }
+}
+
 /// Opens the runner from the front's folders, store and subscribers ([`ensure_open`]); an open runner is kept.
 fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a Runner, Error> {
     let r = &f.core.exec;
@@ -188,24 +210,7 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a
             .get()
             .ok_or_else(|| error(ErrorCode::Internal, "exec: the store is not open yet"))?;
         let settings = f.settings.clone();
-        let cards = hostcards::Hub {
-            settings: f.settings.clone(),
-            writer: f.writer.clone(),
-            gate: f.core.matrix.clone(),
-            // read when the job starts, through the front the tools hold (it outlives the runner's hooks)
-            session: {
-                let tools = f.tool_hub.clone();
-                Arc::new(move |sid: &str| {
-                    let f = tools.front.get()?.upgrade()?;
-                    // an MCP session's columns are not held: the default (no role); browser.private asks anyway
-                    let who = f.core.agents.who(sid).unwrap_or_default();
-                    Some((
-                        who,
-                        crate::matrix_gate::ActionCtx::of_session(&f.core.runs.scopes(), sid),
-                    ))
-                })
-            },
-        };
+        let cards = card_hub(f);
         let mut hooks = Hooks {
             projects: Some(norn::project::Door::new(f.writer.db.clone())),
             work: Some(Arc::new(Records(f.writer.clone()))),

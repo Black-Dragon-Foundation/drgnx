@@ -152,6 +152,12 @@ pub trait Handler: Send + Sync + 'static {
 
     /// The link, once, before any call: for what the service tells the hub on its own.
     fn linked(&self, _link: Arc<Link>) {}
+
+    /// This side sends the other the call ID, made by CALLER: what it gives is held until that call is over, so a call
+    /// that comes back can name it ([`leidangr::port::Handle`]).
+    fn opened(&self, _id: u64, _caller: &LinkCaller) -> crate::link::Held {
+        None
+    }
 }
 
 /// Serves HANDLER on STREAM as the service HELLO says, until the link ends. Each call runs on its own, and ends with the

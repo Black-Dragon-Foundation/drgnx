@@ -236,6 +236,8 @@ struct Row {
     /// The link of a running one.
     link: Option<Arc<Link>>,
     feeds: Vec<(&'static str, Feed)>,
+    /// The hub's handler for this service, told of each call to it ([`Handler::opened`]).
+    hub: Arc<dyn Handler>,
     /// The generation of each feed that the running one has.
     sent: Vec<u64>,
     /// The step of the start it is at, and since when.
@@ -291,6 +293,7 @@ impl Services {
                 state: ChildState::Starting,
                 link: None,
                 feeds: spec.feeds.clone(),
+                hub: spec.hub.clone(),
                 sent: Vec::new(),
                 starting: None,
                 restart: watch::channel(0).0,
@@ -383,17 +386,33 @@ impl Services {
         let Some(link) = link else {
             return refused(state);
         };
-        match link.call(method, params, caller) {
+        let hub = saman::lock(&self.rows).get(&service).map(|r| r.hub.clone());
+        let told = caller.clone();
+        let sent = link.call_held(method, params, caller, |id| {
+            hub.zip(told)
+                .and_then(|(hub, caller)| hub.opened(id, &caller))
+        });
+        // the calls that may wait long: each installs or looks over a machine
+        let within = (service == Service::Runners
+            && !matches!(method, "runners/add" | "runners/check" | "runners/upgrade"))
+        .then_some(crate::runners_port::CALL_WITHIN);
+        match sent {
             Ok(answer) => {
                 let services = self.clone();
                 Box::pin(async move {
-                    match answer.await {
-                        Ok(reply) => reply,
-                        Err(_) => {
-                            let (state, _) = services.route(service);
-                            Err(wire::Error::unavailable(service, state, true, None))
-                        }
-                    }
+                    // the bound passes on as what it is: `unavailable`, sent, the outcome not known
+                    let lost = || {
+                        let (state, _) = services.route(service);
+                        wire::Error::unavailable(service, state, true, None)
+                    };
+                    let reply = match within {
+                        Some(within) => match crate::clock::timeout(within, answer).await {
+                            Ok(reply) => reply,
+                            Err(_elapsed) => return Err(lost()),
+                        },
+                        None => answer.await,
+                    };
+                    reply.unwrap_or_else(|_| Err(lost()))
                 })
             }
             // a running service refuses only for its calls in flight
