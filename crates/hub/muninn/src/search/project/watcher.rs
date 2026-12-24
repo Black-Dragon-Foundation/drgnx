@@ -3,6 +3,34 @@
 
 use super::*;
 
+/// Test-hooks: an event that a reader has from its watcher, until everybody who waits for it is woken. The reader is a
+/// thread, no task of the clock, and it wakes the waiters one after the other: without this a barrier can end when a test
+/// was woken and the driver was not. One count for every project of the process, as the clock keeps one count for a name.
+#[cfg(feature = "test-hooks")]
+struct OnItsWay;
+
+#[cfg(feature = "test-hooks")]
+static ON_THEIR_WAY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(feature = "test-hooks")]
+impl OnItsWay {
+    fn begin() -> OnItsWay {
+        ON_THEIR_WAY.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        OnItsWay
+    }
+
+    fn count() -> usize {
+        ON_THEIR_WAY.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+impl Drop for OnItsWay {
+    fn drop(&mut self) {
+        ON_THEIR_WAY.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 impl Inner {
     /// The main checkout asks for its watch again when it lost it. With no watcher, or with its watch on, nothing happens.
     pub(super) async fn join_main(&self) {
@@ -20,12 +48,27 @@ impl Inner {
         join.ended(added.is_ok());
         self.arrived.send_modify(|n| *n += 1);
     }
+
+    /// Test-hooks: the place between an event in the project's queue and the wake for it ([`Project::hold_wake`]).
+    #[cfg(feature = "test-hooks")]
+    fn wake_hook(&self, b: &saman::Blocking) {
+        let hold = saman::lock(&self.wake_hold).take();
+        if let Some((at, go)) = hold {
+            saman::delivered(at.send(()), "the reader is at the hold");
+            // a test that ended lets it go too
+            if saman::recv(b, &go).is_err() {
+                tracing::debug!("search: the test let its hold go");
+            }
+        }
+    }
 }
 
 impl Project {
     /// The watcher W serves the project from now on; the caller has joined the main checkout to it (or set its error).
     /// Nothing of before is in its events, so the main checkout's record begins with a doubt, and the driver lists once.
     pub fn watch(&self, b2: &saman::Blocking, w: Arc<hrafn::ProjectWatch>) {
+        #[cfg(feature = "test-hooks")]
+        clock::outside("search:events", OnItsWay::count);
         let rx = hrafn::Watch::events(&*w);
         let runs = saman::lock(&hrafn::Watch::shared_state(&*w))
             .error
@@ -50,6 +93,8 @@ impl Project {
             saman::delivered(started.send(()), "the watcher's reader runs");
             loop {
                 let Ok(ev) = saman::recv(b, &rx) else { return };
+                #[cfg(feature = "test-hooks")]
+                let _on_its_way = OnItsWay::begin();
                 let Some(inner) = weak.upgrade() else { return };
                 if inner.ending.load(std::sync::atomic::Ordering::Acquire) {
                     return;
@@ -67,6 +112,8 @@ impl Project {
                         inner.tracks.push(ev);
                     }
                 }
+                #[cfg(feature = "test-hooks")]
+                inner.wake_hook(b);
                 inner.arrived.send_modify(|n| *n += 1);
             }
         }) {

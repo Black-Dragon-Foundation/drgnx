@@ -74,6 +74,8 @@ use std::io;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
+#[cfg(feature = "test-hooks")]
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Notify, watch};
@@ -572,6 +574,9 @@ struct Inner {
     /// ([`Project::fail_events_once`]).
     #[cfg(feature = "test-hooks")]
     events_fail: std::sync::atomic::AtomicBool,
+    /// Test-hooks: holds the watcher's reader between the next event it has and the wake for it ([`Project::hold_wake`]).
+    #[cfg(feature = "test-hooks")]
+    wake_hold: Mutex<Option<(Sender<()>, Receiver<()>)>>,
     /// Test-hooks: holds the next pass of tier 1 between its listing and the rest ([`Project::hold_pass`]).
     #[cfg(feature = "test-hooks")]
     pass_hold: Mutex<Option<Arc<RoundHold>>>,
@@ -872,6 +877,8 @@ impl Project {
                 events_hold: Mutex::new(None),
                 #[cfg(feature = "test-hooks")]
                 events_fail: false.into(),
+                #[cfg(feature = "test-hooks")]
+                wake_hold: Mutex::new(None),
                 #[cfg(feature = "test-hooks")]
                 pass_hold: Mutex::new(None),
                 #[cfg(feature = "test-hooks")]
@@ -1406,6 +1413,17 @@ impl Project {
         self.inner
             .events_fail
             .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Test-hooks: the watcher's reader stops at its next event, and at no later one, after the event is in the project's
+    /// queue and before it wakes anybody. The first channel says that it is there; a message on the second, or its end,
+    /// lets it go. Channels, not a [`RoundHold`]: the reader is a thread.
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_wake(&self) -> (Receiver<()>, Sender<()>) {
+        let (at, reached) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        *saman::lock(&self.inner.wake_hold) = Some((at, wait));
+        (reached, go)
     }
 
     /// Test-hooks: the next pass of tier 1, and no later one, stops after its listing until the test lets it go
