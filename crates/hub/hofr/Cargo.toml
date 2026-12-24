@@ -1,0 +1,19 @@
+[package]
+name = "hofr"
+description = "Hofr, the hoof of the hub's messenger: the protocol between the hub and its runners (the frames, their wire and its version)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# Pure: no file, process, thread or clock. What the hub's client needs of a runner (`PROTO_VERSION`) builds with no runner.
+[dependencies]
+forseti = { path = "../forseti", version = "0.1.0" }  # a job's spec, priority, grant and wait reason inside the frames
+serde.workspace = true
+serde_json.workspace = true
+secrecy = { workspace = true, features = ["serde"] }  # a key's value
+zeroize.workspace = true  # the line that carried a key
+
+[lints]
+workspace = true

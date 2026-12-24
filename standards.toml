@@ -53,6 +53,7 @@ urdr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 straumr = { clean = true, state = true }
 brokkr = { clean = true, state = true }
 sleipnir = { clean = true, platform = true, state = true, lean = true, state_later = ["no-poll"] }
+hofr = { clean = true, state = true, platform = true }
 gleipnir = { clean = true, state = true, lean = true }
 njosn = { clean = true, state = true }
 gleipnir-escape = { clean = true, state = true, state_later = ["no-poll"] }
