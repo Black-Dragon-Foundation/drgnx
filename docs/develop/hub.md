@@ -460,6 +460,9 @@ restarts, with one WARN in the log and one `notice` event
 A service is a part of the hub that runs as a process of its own: `ratatoskr service NAME DIR SOCKET`, started by the
 hub (`holl::services`). No product service is a process yet; `runners` and `index` are the names that the
 registry knows. In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the place of that service.
+`service runners` composes the jobs' runner and its queue over the link (`holl::runners_service`): the method handlers
+are `leidangr::rows`, and the service answers `leidangr::host::Host` by calls into the hub. The hub does not send it
+rows yet.
 
 - **The link.** The hub and the service have the two ends of a socket pair; the service's end is its descriptor 3. It
   carries one JSON value per line (`runstav::service`), with the line limit of the wire and at most 256 calls in flight

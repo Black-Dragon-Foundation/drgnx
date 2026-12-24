@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod compose;
+mod host;
 #[cfg(test)]
 mod tests;
 

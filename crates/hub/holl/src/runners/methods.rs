@@ -195,7 +195,7 @@ mod on {
     ///
     /// The folder is given by its real path: the files in it are written through no link, and macOS's `/tmp` and `/var`
     /// are links.
-    pub(super) fn link_dir(b: &saman::Blocking, run: Option<PathBuf>) -> Result<PathBuf, Error> {
+    pub(crate) fn link_dir(b: &saman::Blocking, run: Option<PathBuf>) -> Result<PathBuf, Error> {
         link_dir_in(b, run, &std::env::temp_dir())
     }
 
@@ -353,6 +353,8 @@ mod on {
 }
 
 pub use on::{Hub, start};
+#[cfg(all(unix, not(target_os = "android")))]
+pub(crate) use on::{hub_boot_id, link_dir};
 
 /// What the Work map shows of runner R: its icon (a cloud machine, a dedicated host, a machine somebody sits at), its
 /// state as the list says it and its jobs.

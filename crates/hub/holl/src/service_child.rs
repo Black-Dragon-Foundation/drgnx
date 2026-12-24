@@ -136,6 +136,17 @@ pub trait Handler: Send + Sync + 'static {
         caller: Option<LinkCaller>,
     ) -> Boxed<'static, Result<Served, wire::Error>>;
 
+    /// [`Handler::call`] of a request whose id on the link is ID: a call that the hub forwarded is named by it.
+    fn forwarded(
+        self: Arc<Self>,
+        _id: u64,
+        method: String,
+        params: Value,
+        caller: Option<LinkCaller>,
+    ) -> Boxed<'static, Result<Served, wire::Error>> {
+        self.call(method, params, caller)
+    }
+
     /// The link has ended: before the calls in flight are dropped. In the hub, true says that the cause of this end is
     /// removed: the supervisor then counts it as a handled end. A service's side answers nobody.
     fn ended(&self) -> bool {
@@ -212,7 +223,7 @@ pub async fn serve(
                 } else {
                     handler
                         .clone()
-                        .call(request.method, request.params, request.caller)
+                        .forwarded(id, request.method, request.params, request.caller)
                 };
                 let flush = flush.clone();
                 let task = saman::spawn("service:call", async move {

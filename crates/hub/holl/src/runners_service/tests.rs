@@ -15,6 +15,12 @@ type Asked = Arc<Mutex<Vec<(String, Value)>>>;
 
 /// A port whose hub answers each call with `answer(method)`.
 fn port(answer: fn(&str) -> Value) -> (Arc<Port>, Arc<Link>, Asked) {
+    let (service_end, hub_end, asked) = linked(answer);
+    (Arc::new(Port::new(service_end)), hub_end, asked)
+}
+
+/// The two ends of a link whose hub answers each call with `answer(method)`: the service's end first.
+fn linked(answer: fn(&str) -> Value) -> (Arc<Link>, Arc<Link>, Asked) {
     let (ours, theirs) = UnixStream::pair().unwrap();
     let (service_end, mut from_hub) = Link::open(ours);
     let (hub_end, mut from_service) = Link::open(theirs);
@@ -42,7 +48,7 @@ fn port(answer: fn(&str) -> Value) -> (Arc<Port>, Arc<Link>, Asked) {
         }
     })
     .detach("ends with the link");
-    (Arc::new(Port::new(service_end)), hub_end, asked)
+    (service_end, hub_end, asked)
 }
 
 fn set_at_five(method: &str) -> Value {
@@ -150,6 +156,8 @@ fn the_composed_service_opens_its_queue_at_the_settings() {
         let front = crate::runner::graph_plan_tests::front(hub_dir.path()).await;
         let data = front.settings.view_data(NEEDS.settings);
         let service = composed(&hub_dir.path().join("service").join("runners"));
+        let (service_end, _hub, _) = linked(|_| Value::Null);
+        service.linked(service_end);
         let answered = service
             .clone()
             .call(runstav::service::SETTINGS.into(), data, None)
@@ -166,10 +174,11 @@ fn the_composed_service_opens_its_queue_at_the_settings() {
             .await
             .expect("asked");
         assert_eq!(busy.result, Value::Bool(false), "a queue with no job");
-        assert!(
-            hub_dir.path().join("jobs.db").exists(),
-            "the store of the hub's folder"
-        );
+        let store = hub_dir.path().join("jobs.db");
+        let made = crate::clock::blocking(move |b| eitri::fs::exists(b, store).expect("looked"))
+            .await
+            .expect("the look");
+        assert!(made, "the store of the hub's folder");
         service.prepare_stop().await;
         front.end_now().await;
     })
