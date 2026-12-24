@@ -35,6 +35,8 @@ pub enum NotSent {
     Ended,
     /// [`IN_FLIGHT`] calls wait already.
     Full,
+    /// Its line is over the wire's limit.
+    TooLong,
 }
 
 /// What the other side asks or tells.
@@ -130,7 +132,12 @@ impl Link {
             params,
             caller,
         });
-        if !self.push(&line) {
+        let text = encode(&line);
+        // the other side would end the link at such a line
+        if text.len() >= MAX_HUB_LINE {
+            return Err(NotSent::TooLong);
+        }
+        if !self.push_text(text) {
             return Err(NotSent::Ended);
         }
         let (answer, waiting) = oneshot::channel();
@@ -148,7 +155,10 @@ impl Link {
     }
 
     fn push(&self, line: &LinkLine) -> bool {
-        let mut text = encode(line);
+        self.push_text(encode(line))
+    }
+
+    fn push_text(&self, mut text: String) -> bool {
         text.push('\n');
         self.out.push(text.into())
     }
@@ -173,15 +183,16 @@ impl Link {
         self.push(&line);
     }
 
-    /// Tells the other side EVENT. False when the link has ended.
+    /// Tells the other side EVENT. False when the link has ended, or the event is over the line limit.
     pub fn event(&self, event: &str, data: Value) -> bool {
         if saman::lock(&self.calls).ended {
             return false;
         }
-        self.push(&LinkLine::Event(LinkEvent {
+        let text = encode(&LinkLine::Event(LinkEvent {
             event: event.to_string(),
             data,
-        }))
+        }));
+        text.len() < MAX_HUB_LINE && self.push_text(text)
     }
 
     /// The client's connection CONN is gone: nobody waits for its calls any more. A call that only reads gives its
@@ -439,6 +450,22 @@ mod tests {
                 .expect("written");
             assert!(from_service.recv().await.is_none());
             assert!(waiting.await.is_err());
+        })
+    }
+
+    // a line over the wire's limit would end the link at the other side: it is not sent, and the link goes on
+    #[test]
+    fn a_line_over_the_limit_is_not_sent_and_the_link_stays() {
+        saman::block_on_current(async {
+            let ((hub, _from_service), (_service, mut from_hub)) = pair();
+            let big = json!("x".repeat(MAX_HUB_LINE));
+            assert_eq!(
+                hub.call("a/b", big.clone(), None).err(),
+                Some(NotSent::TooLong)
+            );
+            assert!(!hub.event("e", big), "nor is an event");
+            let _waiting = hub.call("a/b", json!({}), None).expect("sent");
+            assert_eq!(request(&mut from_hub).await.method, "a/b");
         })
     }
 }

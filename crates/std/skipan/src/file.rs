@@ -196,6 +196,8 @@ pub(crate) struct Parsed {
     /// Keys whose entry was refused (not restricted), each with its problem: a `LastGood` setting keeps its previous
     /// entry.
     pub bad: BTreeMap<String, String>,
+    /// The line of each bad key's entry.
+    pub lines: BTreeMap<String, u32>,
 }
 
 struct Reader<'a> {
@@ -222,6 +224,7 @@ impl Reader<'_> {
         let problem = format!("{}:{line}: {message}", self.path.display());
         self.out.problems.push(problem.clone());
         self.out.bad.insert(key.to_string(), problem);
+        self.out.lines.insert(key.to_string(), line);
     }
 
     fn walk(&mut self, b: &saman::Blocking, table: &Table, prefix: &str, depth: usize) {
@@ -363,6 +366,7 @@ pub(crate) fn read(b: &saman::Blocking, input: Input<'_>) -> Result<Parsed, Stri
             entries: BTreeMap::new(),
             problems: Vec::new(),
             bad: BTreeMap::new(),
+            lines: BTreeMap::new(),
         },
         removes: BTreeMap::new(),
     };

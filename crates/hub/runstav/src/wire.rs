@@ -161,6 +161,10 @@ impl Error {
                 "The {name} service has {} calls in flight. The call did not reach it: send it again.",
                 crate::service::IN_FLIGHT
             ),
+            // nothing starts it but its user
+            (false, ServiceState::Down) => format!(
+                "The {name} service is down. The call did not reach it: `ratatoskr services restart {name}` starts it again."
+            ),
             (false, state) => {
                 let is = match state {
                     ServiceState::Backoff => "in backoff",

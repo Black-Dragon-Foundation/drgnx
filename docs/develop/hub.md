@@ -472,8 +472,7 @@ registry knows. In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the pla
 - **The process.** It gets `PATH`, the variables of the hub's folders, `LANG`, `LC_*`, `TMPDIR`, `DRGNX_PROFILE`,
   `DRGNX_CONFIG_DIR`, `DRGNX_DATA_DIR`, `DRGNX_RATATOSKR_LOG`, `DRGNX_RATATOSKR_STALL_MS` and
   `DRGNX_RATATOSKR_STALL_FILE`, and what the service declares (`holl::services::Needs`), a closed list in its code
-  beside its registration. It gets no other variable of the hub; a proxy URL can hold a password, so it does not cross
-  as a variable. `DIR` holds its own daily log and its hang records. It has its own runtime, the hub's stall watchdog
+  beside its registration. It gets no other variable of the hub. `DIR` holds its own daily log and its hang records. It has its own runtime, the hub's stall watchdog
   and a control socket beside `SOCKET` with the hub's forced end, so a service that stalls ends and is started again; it
   closes its link and ends on `SIGTERM` or `SIGINT`.
 - **The settings.** A service has no settings files and no store of them. `link/settings` carries the data of a
@@ -483,12 +482,25 @@ registry knows. In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the pla
   parse error, which can quote a line with a secret; a read of a project whose refused file can say another value is an
   error. The hub sends each newer generation to a running service: when the change happens, and always before a call
   that is made after it.
+- **Secrets.** A variable that can hold a secret (a proxy URL can hold a password) does not cross in the environment.
+  A service names it in `Needs.secrets`, and the hub sends those that are set as `link/secrets`, one of the feeds. The
+  service gets them as `hulda::Secret` values (`Handler::secrets`); the text of a line of the link shows no value.
+- **Its children.** The service names the process groups of its own children to the hub (`link/groups`), at each
+  change and before the answer of the call that started one. The hub's one writer of the process rows records them
+  under `service:NAME`, and the supervisor ends them when the service's run ends, before it launches the next one. A
+  group that cannot be ended puts the service `down`. A job's process is never named: it outlives its service. A child
+  that was started just before the service was killed can be unrecorded, as a child of a killed hub can.
+- **Memory.** The service raises its `oom_score_adj` to 500 (it never lowers it), so the kernel ends it before the hub;
+  each child that it starts gets the hub's value back (`draugr::oom`). Linux only.
+- **The stop.** Before the hub ends the link on its own stop or on a restart, it sends no more calls, asks the service
+  `link/prepare-stop` (`Handler::prepare_stop`) and waits for the answer for at most 5 s.
 - **A call.** A row of the registry that a service serves is not decoded by the hub: after the checks of class and
   protocol, the client's params cross as they came (`dispatch`, step 3). No code of the hub may read the params of such a
   row; a test holds this. The connection does not wait for the answer.
   The answer says which params the service did not take (`ignored`). When the client goes, the hub waits no longer
   for its calls: a call that only reads ends in the service too (`link/gone` names it) and gives its place in the 256
-  back. One that may write runs to its end and keeps its place until the service answers it.
+  back. One that may write runs to its end and keeps its place until the service answers it. A line over the limit of
+  the wire is not sent: the call answers `too-large`.
   A forwarded call names no project: the service reads `project` from the params itself, so each row of a service that
   works for one project has that param.
 - **Calls into the hub.** A call of the service (other than `link/register`) goes to the handler that the service's

@@ -56,11 +56,12 @@ const PROBE: crate::services::Needs = crate::services::Needs {
     env: &[],
     env_prefixes: &[],
     settings: &["search.base"],
+    secrets: &["HTTPS_PROXY"],
 };
 
 /// `DRGNX_TEST_PROBE` (test-hooks): the test probe runs as the service it names, in that service's place.
 #[cfg(feature = "test-hooks")]
-fn keep_probe(front: &Arc<Front>, socket: &Path, hub_dir: &Path) {
+fn keep_probe(front: &Arc<Front>, socket: &Path, hub_dir: &Path, groups: &crate::services::Groups) {
     let Some(name) = stig::var("DRGNX_TEST_PROBE") else {
         return;
     };
@@ -87,14 +88,18 @@ fn keep_probe(front: &Arc<Front>, socket: &Path, hub_dir: &Path) {
                 ],
                 needs: PROBE,
             }),
-            feeds: vec![(runstav::service::SETTINGS, {
-                let settings = front.settings.clone();
-                crate::services::Feed {
-                    moved: settings.view_changes(),
-                    data: Arc::new(move || settings.view_data(PROBE.settings)),
-                }
-            })],
+            feeds: vec![
+                (runstav::service::SETTINGS, {
+                    let settings = front.settings.clone();
+                    crate::services::Feed {
+                        moved: settings.view_changes(),
+                        data: Arc::new(move || settings.view_data(PROBE.settings)),
+                    }
+                }),
+                crate::services::secrets_feed(PROBE.secrets),
+            ],
             hub: Arc::new(crate::service_child::NoCalls),
+            groups: groups.clone(),
             first: Arc::new(Vec::new),
         },
     );
@@ -476,6 +481,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // writer is taken before the first child of this hub is spawned, and reads the groups once at its start. The stop
     // path ends it (its last diff) before runtime.db's thread closes; a start that ends early drops it, which ends it
     let proc_rows = crate::proc_record::start(runtime.clone());
+    #[cfg(feature = "test-hooks")]
+    let service_groups = proc_rows.groups.clone();
     tree.add(
         Spec::new("proc-rows", Kind::Task).within(Duration::from_secs(30)),
         move || {
@@ -673,7 +680,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // them; the hub's stop ends them after the tasks that call them
     front.start_owners();
     #[cfg(feature = "test-hooks")]
-    keep_probe(&front, &socket, &hub_dir);
+    keep_probe(&front, &socket, &hub_dir, &service_groups);
     // the sessions' sockets: those of live owners bound again (a bridge redials the same path), before serving
     front
         .mcp

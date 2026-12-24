@@ -285,6 +285,7 @@ pub fn spawn_now(b: &saman::Blocking, spec: Spec) -> io::Result<Child> {
     if !opts.inherit_group {
         crate::groups::register(b, child.pid, opts.owner);
     }
+    crate::oom::write_child(b, child.pid);
     Ok(child)
 }
 
@@ -313,7 +314,9 @@ async fn registered(
             .await?
             .map_err(io::Error::other)?;
     }
-    child.hand_over()
+    let child = child.hand_over()?;
+    crate::oom::child_started(child.id()).await;
+    Ok(child)
 }
 
 /// A child that is started and not handed over yet. Dropped, it ends the child's group: a caller that stops waiting at
@@ -457,10 +460,14 @@ async fn spawn_pinned_within(spec: Spec, opts: &Opts, deadline: Duration) -> io:
             drop(reply.send(started.map(Unowned::new)));
         }),
     )?;
-    within(answer, &program, "the spawner thread", deadline)
+    let started = within(answer, &program, "the spawner thread", deadline)
         .await?
         .map_err(|_| io::Error::other("the draugr-spawner thread is gone"))?
-        .and_then(Unowned::hand_over)
+        .and_then(Unowned::hand_over);
+    if let Ok(child) = &started {
+        crate::oom::child_started(child.id()).await;
+    }
+    started
 }
 
 /// What a job of a start runs first: nothing.
