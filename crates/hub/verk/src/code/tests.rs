@@ -10,14 +10,22 @@ use super::*;
 use crate::{Coord, Hub, SessionRow};
 use serde_json::json;
 
-/// A hub whose index answers each question with one line of code.
-struct OneLine;
+/// A hub whose index answers each question with one line of code, and that names one memory for each read.
+#[derive(Default)]
+struct OneLine {
+    /// The files whose memories were asked for.
+    asked: std::sync::Mutex<Vec<PathBuf>>,
+}
 
 impl Hub for OneLine {
     fn sessions(&self) -> BoxFuture<'_, Option<Vec<SessionRow>>> {
         Box::pin(async { None::<Vec<SessionRow>> })
     }
     fn notify(&self) {}
+    fn read_memories(&self, file: PathBuf) -> BoxFuture<'_, Vec<String>> {
+        saman::lock(&self.asked).push(file);
+        Box::pin(async { vec!["memory memory:1: a fact".to_owned()] })
+    }
     fn code(
         &self,
         _root: PathBuf,
@@ -42,7 +50,7 @@ async fn text_of(tool: &dyn Tool<Ctx>, ctx: &Ctx, args: Value) -> String {
 }
 
 #[test]
-fn a_read_of_anchored_code_adds_one_line_per_record() {
+fn a_read_or_an_outline_ends_with_the_memories_of_its_file() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
         let db = norn::scope::testkit::coord_at(dir.path().join("work.db")).await;
@@ -54,59 +62,28 @@ fn a_read_of_anchored_code_adds_one_line_per_record() {
             task: None,
             home: PathBuf::from("/w/proj"),
         };
-        let ctx: Ctx = (Arc::new(Coord::new(db, Arc::new(OneLine))), who);
-        let read = json!({"op": "read", "args": {"path": "src/a.rs"}});
-        assert_eq!(text_of(&Code, &ctx, read.clone()).await, "fn a() {}");
+        let hub = Arc::new(OneLine::default());
+        let ctx: Ctx = (Arc::new(Coord::new(db, hub.clone())), who);
 
-        let memory = crate::memory::tools();
-        let write = memory
-            .iter()
-            .find(|t| t.name() == "memory_write")
-            .expect("the memory tools write");
-        let bodies = [
-            "The slot queue holds every build run of the desktop.",
-            "A gate records a pass only for a plain stage.",
-            "The pre-commit hook refuses an absolute home path.",
-            "Vectors come from the engine on the graphics card.",
-            "Each worktree of the index is an overlay of the base.",
-            "A deny list that is broken stops every search.",
-        ];
-        for (n, body) in bodies.iter().enumerate() {
-            text_of(
-                write.as_ref(),
-                &ctx,
-                json!({
-                    "name": format!("fact-{n}"),
-                    "description": format!("fact number {n}"),
-                    "body": body,
-                    "type": "project",
-                    "new": true,
-                    "anchors": ["file:src/a.rs"],
-                }),
-            )
-            .await;
-        }
-
-        let said = text_of(&Code, &ctx, read).await;
-        let lines: Vec<&str> = said.lines().collect();
-        assert_eq!(lines.len(), 7, "{said}");
-        assert_eq!(lines[0], "fn a() {}");
-        assert!(
-            lines[1..6].iter().all(|l| l.starts_with("memory memory:")),
-            "{said}"
-        );
-        assert!(
-            lines[6].starts_with("+1 more: memory op=read id=memory:"),
-            "{said}"
-        );
-
-        // a search names no one file, and another file has no memory
         for call in [
-            json!({"op": "search", "args": {"query": "x", "path": "src/a.rs"}}),
-            json!({"op": "outline", "args": {"path": "src/b.rs"}}),
+            json!({"op": "read", "args": {"path": "src/a.rs"}}),
+            json!({"op": "outline", "args": {"path": "src/a.rs", "worktree": "/w/proj-fix"}}),
         ] {
-            assert_eq!(text_of(&Code, &ctx, call).await, "fn a() {}");
+            assert_eq!(
+                text_of(&Code, &ctx, call).await,
+                "fn a() {}\nmemory memory:1: a fact"
+            );
         }
+        // a search names no one file
+        let search = json!({"op": "search", "args": {"query": "x", "path": "src/a.rs"}});
+        assert_eq!(text_of(&Code, &ctx, search).await, "fn a() {}");
+        assert_eq!(
+            *saman::lock(&hub.asked),
+            [
+                PathBuf::from("/w/proj/src/a.rs"),
+                PathBuf::from("/w/proj-fix/src/a.rs")
+            ]
+        );
     });
 }
 

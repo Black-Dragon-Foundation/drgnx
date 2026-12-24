@@ -25,6 +25,7 @@ mod gateway {
     pub use vitni::kv::{kv_get, kv_set};
 }
 
+pub mod anchored;
 pub mod chain;
 pub mod embed;
 pub mod embed_direct;
