@@ -2,7 +2,9 @@
 //!
 //! The list is the answer of a search, so the agent names the places with no text of them. An entry is a handle, whose hash
 //! proves its lines; `PATH:LINE@HASH`, a line as a search showed it, whose hash proves that line; `PATH:LINE` or
-//! `PATH:A-B` (at most [`PLACE_LINES`] lines), which the matcher alone proves; or `PATH:all`, the whole file. The matcher is a literal text (`old` and `new`) or a structural pattern with `$A` holes
+//! `PATH:A-B` (at most [`PLACE_LINES`] lines), which the matcher alone proves; `PATH:all`, the whole file; or `GLOB:all`
+//! (a path with `*`), each file of the worktree that the glob matches and that an agent may read. A file of a glob with no
+//! match is not an error. The matcher is a literal text (`old` and `new`) or a structural pattern with `$A` holes
 //! (`pattern` and `rewrite`), parsed in the language of each file; only a match that begins in a named line changes.
 //!
 //! Every place is resolved on the text before the call, so a change never moves the next one. It is all or nothing: a
@@ -16,6 +18,7 @@ use hefill::apply::{Change, Target};
 use hefill::handle::Handle;
 use hefill::ledger::Sent;
 use hrafn::chunk::ParserSet;
+use hrafn::files::PathGlobs;
 use hrafn::structural::Pattern;
 use serde_json::Value;
 
@@ -63,6 +66,11 @@ pub struct Place {
 }
 
 impl Place {
+    /// Whether the entry names the files that a glob matches.
+    pub(super) fn is_glob(&self) -> bool {
+        self.lines == Lines::All && self.path.contains('*')
+    }
+
     /// The place that S names: a handle, `PATH:LINE`, `PATH:A-B` or `PATH:all`.
     pub(super) fn parse(s: &str) -> Result<Place, String> {
         let bad = || {
@@ -92,6 +100,9 @@ impl Place {
                 path: path.to_owned(),
                 lines: Lines::All,
             });
+        }
+        if path.contains('*') {
+            return Err(format!("{s}: a glob names whole files: write {path}:all"));
         }
         let (lines, proof) = match lines.split_once('@') {
             Some((line, hash)) if is_line_hash(hash) && !line.contains('-') => {
@@ -123,6 +134,43 @@ pub struct Replace {
     pub places: Vec<Place>,
     pub matcher: Matcher,
     pub partial: bool,
+    /// The paths that only a glob names ([`expand`]): one with no match is not named as unmatched.
+    pub globbed: BTreeSet<String>,
+}
+
+/// The most files that the globs of one call name.
+pub const GLOB_FILES: usize = 500;
+
+/// REPLACE with each glob place made into one place for each of FILES that the glob matches. A file that the list also
+/// names by its path keeps only that entry.
+pub(super) fn expand(mut replace: Replace, files: &[String]) -> villa::Result<Replace> {
+    let refuse = |m: String| Err(villa::Error::invalid(format!("{m}. Nothing is changed")));
+    let (globs, mut places): (Vec<Place>, Vec<Place>) = std::mem::take(&mut replace.places)
+        .into_iter()
+        .partition(Place::is_glob);
+    let named: BTreeSet<String> = places.iter().map(|p| p.path.clone()).collect();
+    for glob in &globs {
+        let matcher = PathGlobs::new(std::slice::from_ref(&glob.path), &[]);
+        let mut found = files.iter().filter(|f| matcher.allows(f)).peekable();
+        if found.peek().is_none() {
+            return refuse(format!("{}: no file matches", glob.path));
+        }
+        replace
+            .globbed
+            .extend(found.filter(|f| !named.contains(*f)).cloned());
+    }
+    if replace.globbed.len() > GLOB_FILES {
+        return refuse(format!(
+            "the globs match {} files, over {GLOB_FILES}: make them narrower",
+            replace.globbed.len()
+        ));
+    }
+    places.extend(replace.globbed.iter().map(|path| Place {
+        path: path.clone(),
+        lines: Lines::All,
+    }));
+    replace.places = places;
+    Ok(replace)
 }
 
 /// One changed block: where it begins, and its lines before and after.
@@ -265,6 +313,7 @@ pub fn from_args(args: &Value) -> villa::Result<Replace> {
         places,
         matcher,
         partial,
+        globbed: BTreeSet::new(),
     })
 }
 
@@ -290,7 +339,13 @@ pub(super) fn plan(
         };
         let file = File::new(path, text);
         let ranges = file.resolve(&places, seen)?;
-        let edits = file.matches(&ranges, &replace.matcher, set, &mut done.unmatched)?;
+        let mut silent = Vec::new();
+        let unmatched = if replace.globbed.contains(path) {
+            &mut silent
+        } else {
+            &mut done.unmatched
+        };
+        let edits = file.matches(&ranges, &replace.matcher, set, unmatched)?;
         if edits.is_empty() {
             continue;
         }

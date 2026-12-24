@@ -40,6 +40,46 @@ fn refused(files: &[(&str, &str)], args: Value) -> String {
     run(files, args).unwrap_err().to_string()
 }
 
+/// A glob place is each file that it matches: a file with no match is no error, a file outside it is not touched, and a
+/// file that the list also names by its path keeps that entry alone.
+#[test]
+fn a_glob_names_each_matching_file_and_no_other() {
+    let files = [
+        ("src/a.rs", "old\nold\n"),
+        ("src/b.rs", "none\n"),
+        ("src/c.rs", "old\nold\n"),
+        ("notes.txt", "old\n"),
+    ];
+    let listed: Vec<String> = files.iter().map(|(p, _)| (*p).to_owned()).collect();
+    let args = json!({"handles": ["src/*.rs:all", "src/c.rs:2"], "old": "old", "new": "n"});
+    let replace = expand(from_args(&args).unwrap(), &listed).unwrap();
+    let mut all: BTreeMap<String, String> = files
+        .iter()
+        .map(|(p, t)| ((*p).to_owned(), (*t).to_owned()))
+        .collect();
+    let (changes, done) = plan(&all, &replace, &set(), &[]).unwrap();
+    hefill::apply::apply(&mut all, &changes, &|_| None);
+    assert_eq!(all["src/a.rs"], "n\nn\n");
+    assert_eq!(all["src/c.rs"], "old\nn\n");
+    assert_eq!(all["notes.txt"], "old\n");
+    assert_eq!(done.unmatched, Vec::<String>::new());
+}
+
+#[test]
+fn a_glob_with_no_file_too_many_files_or_lines_is_refused() {
+    let args = |place: &str| json!({"handles": [place], "old": "a", "new": "b"});
+    let why = |place: &str, files: &[String]| {
+        expand(from_args(&args(place)).unwrap(), files)
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(why("*.go:all", &["a.rs".to_owned()]).contains("no file matches"));
+    let many: Vec<String> = (0..=GLOB_FILES).map(|i| format!("f{i}.rs")).collect();
+    assert!(why("*.rs:all", &many).contains("make them narrower"));
+    let lines = from_args(&args("*.rs:3")).unwrap_err().to_string();
+    assert!(lines.contains("a glob names whole files"), "{lines}");
+}
+
 #[test]
 fn a_literal_replace_changes_the_named_places_and_no_other() {
     let a = "old_name();\nkeep old_name\nold_name_2(old_name, old_name);\n";

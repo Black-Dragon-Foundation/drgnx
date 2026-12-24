@@ -60,7 +60,9 @@ that drgnx runs): commit or discard first.
   file first.
 - **`change replace`** makes one replacement in a list of places. `handles` names them: each entry is a handle, a
   `path:line@hash` as a search answer gives it, a `path:line`, `path:12-40` (at most 50 lines), or `path:all` for a
-  whole file. An exact line of a `code search` answer to an agent reads `path:line@hash: text`; the hash is of that line.
+  whole file. A path with `*` and `:all` (`crates/**/*.rs:all`) names each file of the worktree that the glob matches:
+  no file on the deny-list, at most 500 files, and a file with no match is not an error. A glob with no `/` matches at any
+  depth. An exact line of a `code search` answer to an agent reads `path:line@hash: text`; the hash is of that line.
   When the line has another text now, `replace` refuses the place: search again. A ranked hit ends in a handle, which
   does the same for all its lines. Give `old` and
   `new` (literal text; with `word`, only whole words), or a structural `pattern` and its `rewrite` (only for a language

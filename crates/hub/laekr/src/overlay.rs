@@ -418,18 +418,28 @@ impl Service {
     pub(crate) async fn overlay_replace(
         &self,
         seat: &Seat,
-        replace: replace::Replace,
+        mut replace: replace::Replace,
         set: Arc<ParserSet>,
         seen: Vec<hefill::ledger::Sent>,
     ) -> villa::Result<replace::Replaced> {
         let mut disk: BTreeMap<String, Option<String>> = BTreeMap::new();
+        // the files of a glob that are no text to change: binary, or over the limit
+        let mut unreadable: BTreeSet<String> = BTreeSet::new();
         for place in &replace.places {
             if outside(&place.path) || disk.contains_key(&place.path) {
                 continue;
             }
-            let text = read_text(&seat.root.join(&place.path)).await?;
-            disk.insert(place.path.clone(), text);
+            match read_text(&seat.root.join(&place.path)).await {
+                Ok(text) => {
+                    disk.insert(place.path.clone(), text);
+                }
+                Err(_) if replace.globbed.contains(&place.path) => {
+                    unreadable.insert(place.path.clone());
+                }
+                Err(e) => return Err(e),
+            }
         }
+        replace.places.retain(|p| !unreadable.contains(&p.path));
         let (seat, now) = (seat.clone(), now_ms());
         let (_, replaced) = self
             .call(move |b, st| {

@@ -198,7 +198,10 @@ async fn replace(
     seat: &Seat,
     args: &Value,
 ) -> villa::Result<WorkbenchAnswer> {
-    let replace = super::replace::from_args(args)?;
+    let mut replace = super::replace::from_args(args)?;
+    if replace.places.iter().any(super::replace::Place::is_glob) {
+        replace = super::replace::expand(replace, &allowed_files(f, svc, seat).await?)?;
+    }
     let paths: Vec<String> = replace.places.iter().map(|p| p.path.clone()).collect();
     if let Err(why) = super::door::paths(f, &seat.root, paths).await {
         return Ok(refused(why));
@@ -208,6 +211,17 @@ async fn replace(
         .overlay_replace(seat, replace, f.parser_set(), seen)
         .await?;
     Ok(ok(done.text()))
+}
+
+/// The files of SEAT's worktree that an op may read for the agent: a file on the deny list is no part of the project.
+async fn allowed_files(f: &dyn Host, svc: &Service, seat: &Seat) -> villa::Result<Vec<String>> {
+    let mut files = Vec::new();
+    for path in svc.overlay_listing(seat).await? {
+        if f.denied(seat.root.join(&path)).await.is_none() {
+            files.push(path);
+        }
+    }
+    Ok(files)
 }
 
 async fn rename(
@@ -220,13 +234,7 @@ async fn rename(
     if let Err(why) = super::door::paths(f, &seat.root, [rename.def.path.clone()]).await {
         return Ok(refused(why));
     }
-    // a file on the deny list is no part of the project that the resolver reads
-    let mut files = Vec::new();
-    for path in svc.overlay_listing(seat).await? {
-        if f.denied(seat.root.join(&path)).await.is_none() {
-            files.push(path);
-        }
-    }
+    let files = allowed_files(f, svc, seat).await?;
     let seen = f.seen(seat.key.clone()).await?;
     let would = svc
         .overlay_rename(
