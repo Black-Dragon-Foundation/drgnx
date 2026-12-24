@@ -6154,8 +6154,11 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
     lists every occurrence of its name in the project as proven or ambiguous (a file that does not hold the name is not
     parsed). No occurrence is left out: what no rule proves is listed. The resolver reads no types, so a method on a
     value is never proven (`self` in the type's own `impl` of its file excepted), and `crate::` of another crate folder
-    is not this crate. The plan applies only when every ambiguous site is in `include` or `skip`, each by a place with
-    the hash of its line. The files that the resolver reads are those of `git ls-files` and the overlay, less
+    is not this crate. Another crate reaches the definition by the crate's name from the manifests, and a `pub use`
+    gives it another path (`resolve::reach`). `uses_of` is the one finder: another source of sites (a language server)
+    would answer the same proven and ambiguous sites. The plan applies only when every ambiguous site of a Rust file is
+    in `include` or `skip`, each by a place with the hash of its line (at most 40 are listed at once); the other files
+    that hold the name are only counted. The files that the resolver reads are those of `git ls-files` and the overlay, less
     the ones the door refuses and the deny list denies. The call resolves once to learn the files, asks the door, then
     resolves again in the store job that writes, and refuses when the set of files changed in between.
   - **One door for each write for an agent** (`laekr::overlay::door`): a path that the hub never writes (`.git` in any

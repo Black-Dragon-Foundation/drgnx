@@ -81,10 +81,17 @@ that drgnx runs): commit or discard first.
     in the definition's file or in a file that imports it, and `self.name()` or `Self::name` in an `impl` of the type in
     its own file. **A method that is called on a value is never proven**: the resolver reads no types, so `v.len()` can
     be a call on any type.
-  - Every other place that has the name is listed, and nothing changes: a method on a value, the body of a macro, a
-    glob import, a local of the same name, a path of another crate, a file that is not Rust. Each comes as
-    `path:line@hash` with its line. Copy each into `include` (it is a use) or `skip` (it is not) and call again. A place
-    that you left out is named again. A line that changed since the answer is refused.
+  - A path also counts from another crate of the workspace, when it starts with the crate's name in `Cargo.toml`
+    (`[lib] name`, else the package name with `-` as `_`) and that crate depends on it and does not rename it; and
+    through a `pub use` of the definition under its own name (a glob `pub use` does not count).
+  - Every other place in Rust files that has the name is listed, and nothing changes: a method on a value, the body of a
+    macro, a glob import, a local of the same name, another crate's `crate::` path. Each comes as `path:line@hash` with
+    its line. Copy each into `include` (it is a use) or `skip` (it is not) and call again. A place that you left out is
+    named again. A line that changed since the answer is refused. The answer lists at most 40 places, with a count of
+    each reason when there are more: answer these and call again for the next ones, or, for a name that many types
+    have, use `search` and `replace`.
+  - A file that is not Rust has no use that the call changes. The answer says how many of them hold the name and names
+    at most five: a document or a test case can need a change by hand.
   - A string that holds the name is not a use and does not change (an attribute such as `default = "name"` too: your
     type check finds it). A comment is not a use: the name changes in a code span or a doc link written as `` `name` ``
     (for a method only as `` `Type::name` ``), in the files where code changes. A link without backticks stays.

@@ -3,7 +3,8 @@
 //! check` asks [`unresolved`] for the names of a changed file that nothing defines.
 //!
 //! Rust first: a definition and the uses that reach it through `use` items, paths and the module tree (a file's module is its
-//! path under `src`). A code file of another language that holds the name is one ambiguous site for each line (`NoGrammar`).
+//! path under `src`); another crate reaches it by the crate's name in `Cargo.toml`, and a `pub use` gives it another path
+//! (`reach`). A file that is not Rust and holds the name is one ambiguous site for each line (`NoGrammar`).
 //! The resolver reads syntax only: it has no types, so a method called on a value is proven only when no other type of the
 //! view defines a method of that name.
 
@@ -13,6 +14,9 @@ use tree_sitter::{Node, Parser};
 
 use crate::chunk::ParserSet;
 use crate::files::Lang;
+
+mod reach;
+use reach::{Package, Reach};
 
 /// The definition that a resolver asks about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,6 +140,8 @@ struct Import {
     glob: bool,
     line: u32,
     col: u32,
+    /// Whether the `use` item is `pub` in some form.
+    public: bool,
 }
 
 /// The imports under the `use` argument N, with PREFIX before them.
@@ -168,6 +174,7 @@ fn flatten(p: &Parsed, n: Node<'_>, prefix: &[String], out: &mut Vec<Import>) {
                 glob: false,
                 line,
                 col,
+                public: false,
             });
         }
         "scoped_identifier" => {
@@ -182,6 +189,7 @@ fn flatten(p: &Parsed, n: Node<'_>, prefix: &[String], out: &mut Vec<Import>) {
                 glob: false,
                 line,
                 col,
+                public: false,
             });
         }
         "use_as_clause" => {
@@ -199,6 +207,7 @@ fn flatten(p: &Parsed, n: Node<'_>, prefix: &[String], out: &mut Vec<Import>) {
                     glob: false,
                     line,
                     col,
+                    public: false,
                 });
             }
         }
@@ -218,6 +227,7 @@ fn flatten(p: &Parsed, n: Node<'_>, prefix: &[String], out: &mut Vec<Import>) {
                 glob: true,
                 line,
                 col,
+                public: false,
             });
         }
         "scoped_use_list" => {
@@ -246,7 +256,14 @@ fn imports(p: &Parsed) -> Vec<Import> {
         if n.kind() == "use_declaration"
             && let Some(arg) = n.child_by_field_name("argument")
         {
+            let from = out.len();
             flatten(p, arg, &[], &mut out);
+            let public = n
+                .children(&mut n.walk())
+                .any(|c| c.kind() == "visibility_modifier");
+            for import in &mut out[from..] {
+                import.public = public;
+            }
         }
     });
     out
@@ -430,8 +447,9 @@ fn bindings(p: &Parsed) -> BTreeSet<String> {
 
 /// What the file holds of the definition's name, for the occurrences that no rule of [`uses_of`] has listed.
 struct Scope<'a> {
-    /// The module of the file.
-    module: &'a [String],
+    /// The paths of the file that reach the definition, and the definition's paths.
+    reach: Reach<'a>,
+    targets: &'a [Vec<String>],
     imports: &'a [Import],
     /// Whether a bare use of the name reaches the definition: the file is its own, or imports it.
     in_sight: bool,
@@ -448,7 +466,6 @@ fn remaining(
     p: &Parsed,
     scope: &Scope<'_>,
     def: &DefRef,
-    target: &[String],
     is_type: bool,
     mut add: impl FnMut((u32, u32), Option<AmbiguousWhy>),
 ) {
@@ -517,7 +534,7 @@ fn remaining(
                     full = imp.path.clone();
                     full.extend(rest);
                 }
-                names(scope.module, &full, target)
+                scope.reach.hits(&full, scope.targets)
             };
             add(spot(n), (!reached).then_some(AmbiguousWhy::Unproven));
             return;
@@ -539,17 +556,21 @@ pub fn uses_of(
     def: &DefRef,
 ) -> villa::Result<Vec<Site>> {
     let target_module = module_of(&def.path);
-    let mut target = target_module.clone();
-    if let Some(d) = &def.definer {
-        target.push(d.clone());
-    }
-    target.push(def.name.clone());
     let mut files = view.files()?;
     files.sort();
+    // the definition's paths: its own and its re-exports'; a method's are those of its type
+    let item = def.definer.as_deref().unwrap_or(&def.name);
+    let mut targets = reach::paths_of(set, view, &files, &def.path, item)?;
+    if def.definer.is_some() {
+        for t in &mut targets {
+            t.push(def.name.clone());
+        }
+    }
+    let package = Package::of(view, &def.path)?;
     // a method: whether another definer of the same name is in the view
     let mut others = false;
     let mut parsed: Vec<(String, Parsed)> = Vec::new();
-    // the code files of other languages that hold the name: one ambiguous site for each line
+    // the files that are not Rust and hold the name: one ambiguous site for each line
     let mut foreign: Vec<(String, String)> = Vec::new();
     for path in &files {
         let Some(text) = view.text(path)? else {
@@ -564,7 +585,7 @@ pub fn uses_of(
             if let Some(p) = Parsed::of(set, &text) {
                 parsed.push((path.clone(), p));
             }
-        } else if is_code(lang) {
+        } else {
             foreign.push((path.clone(), text));
         }
     }
@@ -619,10 +640,15 @@ pub fn uses_of(
     for (path, p) in &parsed {
         let m = module_of(path);
         let imps = imports(p);
-        // `crate::` of another crate is that crate: from there, no path of this one is seen
-        let same_crate = crate_root(path) == crate_root(&def.path);
-        let target: &[String] = if same_crate { &target } else { &[] };
-        let target_module: &[String] = if same_crate { &target_module } else { &[] };
+        // `crate::` of another crate is that crate: from there, only the crate's name leads here
+        let reach = Reach {
+            module: &m,
+            same_crate: crate_root(path) == crate_root(&def.path),
+            ext: match &package {
+                Some(package) => package.name_in(view, path)?,
+                None => None,
+            },
+        };
         let own_type = inherent.filter(|_| path == &def.path);
         let mut local: BTreeSet<String> = BTreeSet::new();
         let mut other_glob = false;
@@ -630,12 +656,12 @@ pub fn uses_of(
         if def.definer.is_none() {
             for i in &imps {
                 if i.glob {
-                    if names(&m, &i.path, target_module) {
+                    if reach.hits(&i.path, std::slice::from_ref(&target_module)) {
                         module_glob = true;
                     } else {
                         other_glob = true;
                     }
-                } else if names(&m, &i.path, target) {
+                } else if reach.hits(&i.path, &targets) {
                     // under another name, the file's uses are of that name and not of this one
                     if i.local == def.name {
                         local.insert(i.local.clone());
@@ -735,13 +761,14 @@ pub fn uses_of(
             .map(|s| (s.1, s.2))
             .collect();
         let scope = Scope {
-            module: &m,
+            reach,
+            targets: &targets,
             imports: &imps,
             in_sight,
             hidden,
             own_type,
         };
-        remaining(p, &scope, def, target, is_type, |(l, c), why| {
+        remaining(p, &scope, def, is_type, |(l, c), why| {
             if !listed.contains(&(l, c)) {
                 sites.insert((path.clone(), l, c, why));
             }
@@ -784,14 +811,6 @@ pub fn parse_error_lines(set: &ParserSet, lang: Lang, text: &str) -> Option<Vec<
     let mut lines = BTreeSet::new();
     visit(tree.root_node(), &mut lines);
     Some(lines.into_iter().collect())
-}
-
-/// A language that has a grammar and is not a document or plain text.
-fn is_code(lang: Lang) -> bool {
-    !matches!(
-        lang,
-        Lang::Rust | Lang::Org | Lang::Markdown | Lang::Notebook | Lang::Text
-    )
 }
 
 /// Whether TEXT holds NAME as a whole word.

@@ -40,6 +40,8 @@ pub struct Renamed {
     pub files: BTreeMap<String, usize>,
     /// The changed blocks, in file order.
     pub shown: Vec<Shown>,
+    /// What the answer says of the files that are not Rust and hold the old name; empty when none does.
+    pub others: String,
 }
 
 impl Renamed {
@@ -53,6 +55,7 @@ impl Renamed {
             self.files.len()
         );
         changed_lines(&self.shown, &mut out);
+        out.push_str(&self.others);
         out.push_str(
             "The resolver reads no types: `tx check`, then your type check, is the proof.\n",
         );
@@ -207,20 +210,65 @@ fn spans_at(line: &str, def: &DefRef) -> Vec<u32> {
         .collect()
 }
 
+/// The most places that a refusal lists.
+const LISTED: usize = 40;
+
+/// The most files that are not Rust that an answer names.
+const NAMED: usize = 5;
+
+/// What an answer says of FILES, the files that are not Rust and hold NAME: how many, and the first names. No use in
+/// them is proven or asked for, but one in a document or a test case can need a change by hand.
+fn other_files(name: &str, files: &BTreeSet<&str>) -> String {
+    if files.is_empty() {
+        return String::new();
+    }
+    let n = files.len();
+    let are = if n == 1 {
+        "file that is"
+    } else {
+        "files that are"
+    };
+    let names: Vec<&str> = files.iter().take(NAMED).copied().collect();
+    let more = match n - names.len() {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    format!(
+        "`{name}` is also in {n} {are} not Rust (not changed): {}{more}\n",
+        names.join(", ")
+    )
+}
+
 /// The refusal of a rename that has unproven uses that the agent did not answer: each as the place that `include` and
-/// `skip` take, with its line and why.
+/// `skip` take, with its line and why; at most [`LISTED`] of them, with the count of each reason when there are more.
 fn unanswered(
     name: &str,
     proven: usize,
     left: &BTreeMap<(&str, u32), (BTreeSet<u32>, &AmbiguousWhy)>,
     texts: &BTreeMap<String, String>,
+    others: &str,
 ) -> villa::Error {
     let mut out = format!(
         "Nothing is changed: {} uses of `{name}` are not proven ({proven} are). Copy each place below into `include` (it \
          is a use) or `skip` (it is not) and call again:",
         left.len()
     );
-    for ((path, line), (_, why)) in left {
+    let more = left.len().saturating_sub(LISTED);
+    if more > 0 {
+        let mut reasons: BTreeMap<&AmbiguousWhy, usize> = BTreeMap::new();
+        for (_, why) in left.values() {
+            *reasons.entry(why).or_default() += 1;
+        }
+        let reasons: Vec<String> = reasons
+            .iter()
+            .map(|(why, n)| format!("{n} {}", why_of(why)))
+            .collect();
+        out.push_str(&format!(
+            "\nBy reason: {}. The first {LISTED}:",
+            reasons.join("; ")
+        ));
+    }
+    for ((path, line), (_, why)) in left.iter().take(LISTED) {
         let held = texts
             .get(*path)
             .and_then(|t| t.lines().nth(*line as usize - 1))
@@ -231,6 +279,16 @@ fn unanswered(
             short(held),
             why_of(why)
         ));
+    }
+    if more > 0 {
+        out.push_str(&format!(
+            "\n{more} more. Call again with these in `include` or `skip`: the answer lists the next ones. For a name \
+             that many types have, `search` and `replace` are the shorter way."
+        ));
+    }
+    if !others.is_empty() {
+        out.push('\n');
+        out.push_str(others.trim_end());
     }
     villa::Error::invalid(out)
 }
@@ -252,8 +310,16 @@ pub(super) fn plan(
     // the unproven lines, with the columns where the resolver saw the name
     let mut ambiguous: BTreeMap<(&str, u32), (BTreeSet<u32>, &AmbiguousWhy)> = BTreeMap::new();
     let mut proven = 0;
+    let mut foreign: BTreeSet<&str> = BTreeSet::new();
     for site in &found.sites {
         match site {
+            Site::Ambiguous {
+                path,
+                why: AmbiguousWhy::NoGrammar,
+                ..
+            } => {
+                foreign.insert(path);
+            }
             Site::Proven { path, line, col } => {
                 proven += 1;
                 at.entry(path)
@@ -304,13 +370,6 @@ pub(super) fn plan(
             if key == "skip" {
                 continue;
             }
-            let held = text.lines().nth(line as usize - 1).unwrap_or_default();
-            let cols: BTreeSet<u32> = if cols.contains(&0) {
-                // not Rust: every word of the line that is the name
-                words_at(held, name).into_iter().collect()
-            } else {
-                cols
-            };
             at.entry(path)
                 .or_default()
                 .entry(line)
@@ -318,8 +377,9 @@ pub(super) fn plan(
                 .extend(cols);
         }
     }
+    let others = other_files(name, &foreign);
     if !ambiguous.is_empty() {
-        return Err(unanswered(name, proven, &ambiguous, texts));
+        return Err(unanswered(name, proven, &ambiguous, texts, &others));
     }
     let mut changes = Vec::new();
     let mut done = Renamed {
@@ -327,6 +387,7 @@ pub(super) fn plan(
         to: rename.to.clone(),
         files: BTreeMap::new(),
         shown: Vec::new(),
+        others,
     };
     for (path, lines) in &mut at {
         let Some(text) = texts.get(*path) else {
