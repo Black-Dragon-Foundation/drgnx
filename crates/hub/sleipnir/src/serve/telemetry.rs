@@ -240,7 +240,7 @@ fn read<'a>(
     files.text(b, &mut slots[k], dir, name)
 }
 
-// The pressure files' names are the one PSI reader's (`crate::linux::psi`): this sampler is a view of them, for the
+// The pressure files' names are the one PSI reader's (`jord::linux::psi`): this sampler is a view of them, for the
 // wire; no loop decides on what it reads.
 const RUNNER_FILES: [&str; 7] = [
     "meminfo",

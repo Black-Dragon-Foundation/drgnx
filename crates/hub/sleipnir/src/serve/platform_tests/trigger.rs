@@ -3,7 +3,7 @@
 //! test-pattern: [D] `serve` driven by hand over the fake platform, which records the triggers it was asked for.
 
 use super::*;
-use crate::linux::probe::{Stall, Watch, WatchFile};
+use jord::linux::probe::{Stall, Watch, WatchFile};
 
 /// [D] (spec step 0) `serve` arms one trigger for each signal of the controller's hold targets that a file says, as early
 /// as the smallest hold target; every stall is inside the 2 s window (the kernel refuses an unprivileged trigger with

@@ -22,13 +22,13 @@ use super::{Next, Serve, now_ms};
 pub(super) fn ctl_ms() -> u64 {
     u64::try_from(stund::now().as_millis()).unwrap_or(u64::MAX)
 }
-use crate::linux::probe::{JobRead, PressureRead, Stall, Watch, WatchFile};
 use hofr::{Frame, JobRef};
+use jord::linux::probe::{JobRead, PressureRead, Stall, Watch, WatchFile};
 
 /// The file in the runner's root that keeps the epoch of its last start.
 const EPOCH_FILE: &str = "state-epoch";
 
-/// The kernel's window of a pressure trigger, µs ([`crate::linux::probe::PSI_WINDOW_US`]).
+/// The kernel's window of a pressure trigger, µs ([`jord::linux::probe::PSI_WINDOW_US`]).
 // fixed: unit — the look's window (`forseti::control::WINDOW_MS`) in µs
 const WINDOW_US: f64 = (WINDOW_MS * 1000) as f64;
 

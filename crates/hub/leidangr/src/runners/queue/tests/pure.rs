@@ -581,7 +581,7 @@ fn a_local_job_counts_what_its_slice_uses() {
         let dir = tempfile::tempdir().unwrap();
         let manager = dir.path().join("cg");
         let slice = crate::exec::unit::job_slice_name("x1");
-        let at = manager.join(sleipnir::linux::probe::slice_path(&slice));
+        let at = manager.join(jord::linux::probe::slice_path(&slice));
         eitri::fs::create_dir_all(b, &at).unwrap();
         eitri::fs::write(b, at.join("memory.current"), format!("{}\n", 3u64 << 30)).unwrap();
         eitri::fs::write(

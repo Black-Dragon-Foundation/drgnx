@@ -7,10 +7,10 @@
 use super::Pins;
 use super::attempts::Meta;
 use super::cleanup;
-use crate::ownvar::OwnVar;
 use crate::serve::pool;
 use forseti::{Limits, MachineRole, MachineState};
 use hofr::{Facts, Missing};
+use jord::ownvar::OwnVar;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -190,7 +190,7 @@ pub struct LaunchReq {
     pub meta: Meta,
     pub src: PathBuf,
     pub image: Option<String>,
-    /// What the runner itself sets for the job ([`crate::ownvar`]): never a name that a frame brought.
+    /// What the runner itself sets for the job ([`jord::ownvar`]): never a name that a frame brought.
     pub env: Vec<OwnVar>,
     pub net_hosts: Vec<String>,
     pub pins: Pins,
@@ -211,16 +211,16 @@ pub struct LaunchReq {
     pub view: Option<ViewMount>,
 }
 
-/// The view table of an attempt, written before its run ([`crate::viewtable::write_table`]).
+/// The view table of an attempt, written before its run ([`jord::viewtable::write_table`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewMount {
     /// The folder that appears as `/run/drgnx/view.d`.
     pub table: PathBuf,
     /// The folder that appears, writable, as `/run/drgnx/view.f`: the wrapper leaves a record there for a view it could not
-    /// make ([`crate::viewtable::ViewFailure`]).
+    /// make ([`jord::viewtable::ViewFailure`]).
     pub failures: PathBuf,
     /// The folder that appears, writable, as `/run/drgnx/view.s`: the wrapper leaves a record there for each program it
-    /// hashed ([`crate::viewtable::Seen`]), so that a program is hashed once for each attempt.
+    /// hashed ([`jord::viewtable::Seen`]), so that a program is hashed once for each attempt.
     pub seen: PathBuf,
 }
 
@@ -294,7 +294,7 @@ pub enum ArtifactEnd {
 
 /// What a look at an attempt's unit found ([`Platform::unit_state`]); the type is the `linux` module's, which builds
 /// without `serve`.
-pub use crate::linux::unit::UnitState;
+pub use jord::linux::unit::UnitState;
 
 /// The machine under `serve`. A call may block (a busy machine makes a short call long); none prompts. A platform is
 /// `Send + Sync`: its shared state is behind a lock and each call owns its inputs, so a call can run on a worker thread
@@ -350,7 +350,7 @@ pub trait Platform: Send + Sync {
         &self,
         b: &saman::Blocking,
         req: &LaunchReq,
-    ) -> villa::Result<Option<crate::viewtable::MountClasses>>;
+    ) -> villa::Result<Option<jord::viewtable::MountClasses>>;
     /// Whether the attempt running under UNIT is still up.
     fn active(&self, b: &saman::Blocking, unit: &str) -> bool;
     /// [`Platform::active`] with a look that failed told apart: a platform that cannot fail the look answers as it does.
@@ -404,7 +404,7 @@ pub trait Platform: Send + Sync {
     fn arm_pressure(
         &self,
         b: &saman::Blocking,
-        watches: &[crate::linux::probe::Watch],
+        watches: &[jord::linux::probe::Watch],
         wake: Box<dyn Fn() -> bool + Send>,
     ) -> villa::Result<()>;
     /// One look for the controller: the memory figures, the counters of the pressure files and, for each of JOBS, its
@@ -413,7 +413,7 @@ pub trait Platform: Send + Sync {
         &self,
         b: &saman::Blocking,
         jobs: &[String],
-    ) -> Option<crate::linux::probe::PressureRead>;
+    ) -> Option<jord::linux::probe::PressureRead>;
     /// Starts the platform's source of presence: WAKE is called with every session of the machine, once at the start and
     /// at each change (false: the loop is gone, the source ends). An error names why there is no source (a Mac, or a host
     /// with no logind), and the machine is then always away.

@@ -19,9 +19,9 @@ use crate::jobs::parse;
 use crate::jobs::result::{ResultJson, RowResult};
 use crate::linux::disk;
 use crate::linux::jobexec::{HelperSpec, JobExec, KILL_REASON, read_kill_reason};
-use crate::linux::probe::Probe;
 use forseti::Verdict;
 use forseti::classify::{ExitEvidence, infra};
+use jord::linux::probe::Probe;
 use std::fs;
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
@@ -239,7 +239,7 @@ impl Awake {
     fn start(b: &saman::Blocking) -> Option<Awake> {
         let pool = saman::Executor::new(1).ok()?;
         let pid = std::process::id().to_string();
-        let spec = crate::linux::run::spec(
+        let spec = jord::linux::run::spec(
             b,
             Path::new("/usr/bin/caffeinate"),
             &["-i", "-w", &pid],
@@ -377,7 +377,7 @@ fn watch(
 
 fn judge(b: &saman::Blocking, dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f64) -> ResultJson {
     // the stage's report when it names one, else the log
-    let (text, missing) = crate::linux::overlay::report_text(b, spec.report.as_ref(), &spec.log);
+    let (text, missing) = jord::linux::overlay::report_text(b, spec.report.as_ref(), &spec.log);
     if let Some(why) = &missing {
         crate::linux::jobexec::note_in_log(b, &spec.log, why);
     }
@@ -673,7 +673,7 @@ mod tests {
             );
             s.parser = Parser::from_name("junit").unwrap();
             s.expect.min_ran = Some(1);
-            s.report = Some(crate::linux::overlay::ReportFile {
+            s.report = Some(jord::linux::overlay::ReportFile {
                 rel: "junit.xml".into(),
                 host: report.clone(),
             });
@@ -740,7 +740,7 @@ mod tests {
             )
             .unwrap();
             // gone, or a zombie its new parent hasn't reaped yet: either way not running
-            let ps = crate::linux::run::limited(
+            let ps = jord::linux::run::limited(
                 b,
                 Path::new("ps"),
                 &["-o", "stat=", "-p", pid.trim()],
@@ -790,7 +790,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             eitri::replace_file(
                 b,
-                std::path::Path::new(&root.path().join(crate::linux::probe::TEST_MACHINE)),
+                std::path::Path::new(&root.path().join(jord::linux::probe::TEST_MACHINE)),
                 AsRef::<[u8]>::as_ref(
                     &r#"{
                 "disk_free_gb": 1, "disk_total_gb": 475, "mem_available_mib": 8192}"#,

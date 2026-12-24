@@ -22,8 +22,8 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use sys::{NEW_USER_AND_MOUNT, Ns, Sys};
 
-// the table's types are the same on every platform: the runner writes them (`crate::viewtable`)
-pub use crate::viewtable::{
+// the table's types are the same on every platform: the runner writes them (`jord::viewtable`)
+pub use jord::viewtable::{
     ExeEntry, FAILURES_DIR, FileStat, HELPER, MOUNTS_FILE, MountClasses, SEEN_DIR, Seen, TABLE_DIR,
     ViewFailure, entry_name, failure_name,
 };
@@ -351,7 +351,7 @@ pub fn enter(
 
 /// Leaves the record of a view that could not be made in DIR (one file for each unit: the first failure of the unit
 /// stays). A record that cannot be written is said on stderr and the wrapper goes on to refuse as it did.
-pub fn record_failure(sys: &dyn Sys, dir: &Path, f: &crate::viewtable::ViewFailure) {
+pub fn record_failure(sys: &dyn Sys, dir: &Path, f: &jord::viewtable::ViewFailure) {
     let Ok(mut bytes) = serde_json::to_vec(f) else {
         return;
     };

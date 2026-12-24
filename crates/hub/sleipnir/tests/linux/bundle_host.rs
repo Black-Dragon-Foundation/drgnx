@@ -7,7 +7,7 @@
 //! ```
 #![cfg(target_os = "linux")]
 
-use sleipnir::tool::limited;
+use jord::tool::limited;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;

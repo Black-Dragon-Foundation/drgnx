@@ -1,8 +1,8 @@
 //! A networked job's relay on Linux (`net_helper`).
 
 use crate::linux::jobexec::HelperSpec;
-use crate::linux::podman::RunnerArgs;
 use crate::serve::platform::net_helper;
+use jord::linux::podman::RunnerArgs;
 
 /// [D] Under Q8 a networked job's `job.json` names its relay: the sidecar `<prefix>-px-<id>` labelled with the hub
 /// and the job, and the `podman run` that starts it from the relay image, for the helper; it reads back whole.

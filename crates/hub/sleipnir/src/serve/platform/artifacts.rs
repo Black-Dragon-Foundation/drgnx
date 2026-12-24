@@ -18,11 +18,11 @@ use crate::artifact::expand::{self, Ctx};
 use crate::artifact::image::{self, RECORD, Recorded};
 use crate::artifact::store::{Begun, Store};
 use crate::artifact::{command, name_ok};
-use crate::linux::podman::{
+use jord::linux::podman::{
     ART_INSIDE, BUILD_CACHE_INSIDE, CacheMount, GATE_CACHE_INSIDE, ImageRef, OUT_INSIDE,
     OutputMount, RunnerArgs, UseMount, WORK,
 };
-use crate::ownvar::OwnVar;
+use jord::ownvar::OwnVar;
 
 use super::OUTPUTS_DIR;
 /// Where an artifact build sees its build folder (`{build}`).
@@ -154,7 +154,7 @@ fn output_mounts(
 
 /// The output mounts OUTPUTS (`output_mounts`'s: one per declared output of DECLS, in order, then any other) as a stage
 /// with its own layer over its tree mounts them: each declared one at its path under the stage's folder CWD, where the
-/// tool writes it ([`crate::linux::overlay::output_inside`]); the others (an artifact build's folder) as they are.
+/// tool writes it ([`jord::linux::overlay::output_inside`]); the others (an artifact build's folder) as they are.
 fn in_layer(
     outputs: Vec<OutputMount>,
     decls: &[forseti::OutputDecl],
@@ -165,7 +165,7 @@ fn in_layer(
         .enumerate()
         .map(|(i, mut m)| {
             if let Some(d) = decls.get(i) {
-                m.inside = crate::linux::overlay::output_inside(cwd, d);
+                m.inside = jord::linux::overlay::output_inside(cwd, d);
             }
             m
         })
@@ -372,7 +372,7 @@ pub(super) fn prepare(
             .collect(),
         jobs: at.jobs.max(1),
         keys: spec.keys.iter().cloned().collect::<BTreeSet<_>>(),
-        island: crate::ownvar::island(&ra.own).map(String::from),
+        island: jord::ownvar::island(&ra.own).map(String::from),
         ..Ctx::default()
     };
     let using = Using {
@@ -587,7 +587,7 @@ fn host_stage(
     let mut ctx = Ctx {
         src: src.display().to_string(),
         jobs: at.jobs.max(1),
-        island: crate::ownvar::island(own).map(String::from),
+        island: jord::ownvar::island(own).map(String::from),
         ..Ctx::default()
     };
     for (o, m) in spec.derived.outputs.iter().zip(&outputs) {
@@ -1984,7 +1984,7 @@ mod tests {
                 panic!("a container job")
             };
             // what the image runs, run here (no gotestsum on this path either)
-            let ran = crate::tool::limited(
+            let ran = jord::tool::limited(
                 b,
                 Path::new("/bin/sh"),
                 &[

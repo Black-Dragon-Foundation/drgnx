@@ -60,7 +60,7 @@ pub fn main() -> ExitCode {
     if let Some((unit, step, error)) = failed {
         let dir = stig::var_os("DRGNX_VIEW_FAILURES")
             .map_or_else(|| PathBuf::from(FAILURES_DIR), PathBuf::from);
-        let record = sleipnir::viewtable::ViewFailure {
+        let record = jord::viewtable::ViewFailure {
             unit: unit.clone(),
             step,
             error,

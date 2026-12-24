@@ -12,7 +12,7 @@ mod capture {
     const REPO: &str = "SLEIPNIR_TEST_CAPTURE_REPO";
 
     fn user_git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
-        let mut spec = sleipnir::tool::spec(
+        let mut spec = jord::tool::spec(
             b,
             Path::new("git"),
             &[

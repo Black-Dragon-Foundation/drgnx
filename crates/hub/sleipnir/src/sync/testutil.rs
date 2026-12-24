@@ -11,7 +11,7 @@ use super::slot::Blobs;
 
 /// The user's git in a test: plain git in `dir`, with no system or global config and a fixed identity.
 pub fn user_git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> Vec<u8> {
-    let mut spec = crate::tool::spec(
+    let mut spec = jord::tool::spec(
         b,
         Path::new("git"),
         &[

@@ -49,11 +49,11 @@ use crate::runners::queue::{
 use crate::runners::sync;
 use crate::sandbox::SessionShape;
 use gleipnir::{Refusal, Rule};
+use jord::linux::progress::{self as pguard, GuardLimits};
 use runstav::methods::exec::{ExecDone, ExecRow, ExecStatus, ExecSummary};
 use runstav::wire::{Error, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sleipnir::linux::progress::{self as pguard, GuardLimits};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -125,7 +125,7 @@ pub struct UserJob {
     /// The job has no time box: `ExecSpec::timebox` is not used and the timer never ends it.
     #[serde(default)]
     pub no_timebox: bool,
-    /// The progress guard's stall and silent limits in seconds (`sleipnir::linux::progress`); none: the defaults.
+    /// The progress guard's stall and silent limits in seconds (`jord::linux::progress`); none: the defaults.
     #[serde(default)]
     pub stall_s: Option<u64>,
     #[serde(default)]

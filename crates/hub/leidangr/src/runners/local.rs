@@ -104,7 +104,7 @@ pub struct LocalRunner {
     admission: Admission,
     /// The slot count reads it.
     #[cfg(target_os = "linux")]
-    probe: Option<sleipnir::linux::probe::Probe>,
+    probe: Option<jord::linux::probe::Probe>,
     /// The reader of the `jobs.sizing` table, read at every use (never kept): this machine's reserve for the user is the
     /// keys of the machine `local`.
     sizing_read: std::sync::Mutex<Option<super::queue::SizingRead>>,
@@ -215,7 +215,7 @@ impl LocalRunner {
         #[cfg(target_os = "linux")]
         let probe = match admission {
             Admission::Live => {
-                match sleipnir::linux::probe::Probe::system(b, "local", "drgnx-hub", folder) {
+                match jord::linux::probe::Probe::system(b, "local", "drgnx-hub", folder) {
                     Ok(p) => Some(p),
                     Err(e) => {
                         tracing::warn!("runners: this machine's probe (its slot count): {e}");
@@ -264,12 +264,12 @@ impl LocalRunner {
 }
 
 /// What a job here uses, in MiB: its SLICE's non-reclaimable memory (`anon + kernel + shmem`, never the page cache: the
-/// one definition, [`sleipnir::linux::probe::CgroupStat::need_bytes`]), under the user manager's cgroup MANAGER; none
+/// one definition, [`jord::linux::probe::CgroupStat::need_bytes`]), under the user manager's cgroup MANAGER; none
 /// when the slice can't be read (design §0.3 R2).
 #[cfg(target_os = "linux")]
 pub fn slice_used_mib(b: &saman::Blocking, manager: &Path, slice: &str) -> Option<u64> {
-    let dir = manager.join(sleipnir::linux::probe::slice_path(slice));
-    let s = sleipnir::linux::probe::CgroupStat::read(b, &dir).ok()?;
+    let dir = manager.join(jord::linux::probe::slice_path(slice));
+    let s = jord::linux::probe::CgroupStat::read(b, &dir).ok()?;
     Some(s.need_mib())
 }
 
@@ -286,13 +286,13 @@ pub fn local_use(b: &saman::Blocking) -> crate::runners::queue::LocalUse {
 fn own_manager(b: &saman::Blocking) -> std::path::PathBuf {
     let uid = rustix::process::getuid().as_raw();
     let own = eitri::fs::read_to_string(b, "/proc/self/cgroup").unwrap_or_default();
-    Path::new("/sys/fs/cgroup").join(sleipnir::linux::probe::manager_cgroup(&own, uid))
+    Path::new("/sys/fs/cgroup").join(jord::linux::probe::manager_cgroup(&own, uid))
 }
 
 /// The cgroup folder of local job ID's slice (`drgnx-job-<id>.slice`) under this process's user manager.
 #[cfg(target_os = "linux")]
 pub fn job_slice_dir(b: &saman::Blocking, id: &str) -> std::path::PathBuf {
-    own_manager(b).join(sleipnir::linux::probe::slice_path(
+    own_manager(b).join(jord::linux::probe::slice_path(
         &crate::exec::unit::job_slice_name(id),
     ))
 }

@@ -144,7 +144,7 @@ mod tests {
 
     /// Runs ARGV (its first word a program) as the container would, and says how it ended.
     fn run(b: &saman::Blocking, argv: &[String]) -> std::process::ExitStatus {
-        crate::tool::limited(
+        jord::tool::limited(
             b,
             Path::new(&argv[0]),
             &argv[1..],

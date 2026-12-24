@@ -30,7 +30,7 @@ mod git {
     }
 
     fn real_git(b: &saman::Blocking, dir: &Path, git: &Path, args: &[&str]) {
-        let mut spec = sleipnir::tool::spec(
+        let mut spec = jord::tool::spec(
             b,
             git,
             &[

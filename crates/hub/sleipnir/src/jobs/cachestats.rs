@@ -76,12 +76,12 @@ pub fn attach(
     caches: &[forseti::CacheSpec],
     host: &std::path::Path,
     argv: &mut Vec<String>,
-    outputs: &mut Vec<crate::linux::podman::OutputMount>,
+    outputs: &mut Vec<jord::linux::podman::OutputMount>,
 ) -> Option<StatsFile> {
     let s = caches.iter().find_map(|c| c.stats.as_ref())?;
     let dest = format!("{INSIDE}/{FILE}");
     *argv = wrap_argv(&s.command, &dest, std::mem::take(argv));
-    outputs.push(crate::linux::podman::OutputMount {
+    outputs.push(jord::linux::podman::OutputMount {
         layer: None,
         host: host.to_path_buf(),
         inside: INSIDE.into(),
@@ -124,7 +124,7 @@ mod tests {
     /// ARGV run to its end: how it ended.
     fn run(b: &saman::Blocking, argv: &[String]) -> std::process::ExitStatus {
         let rest: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
-        let spec = crate::tool::spec(b, Path::new(&argv[0]), &rest, &[]);
+        let spec = jord::tool::spec(b, Path::new(&argv[0]), &rest, &[]);
         draugr::run(b, spec, Duration::from_secs(30))
             .expect("the command runs")
             .status

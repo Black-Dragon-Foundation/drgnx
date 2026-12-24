@@ -495,7 +495,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> i32 {
                     annall::eline!("sleipnir watchdog: writing the power-off mark: {e}");
                 }
                 annall::eline!("sleipnir watchdog: powering off ({})", why.as_str());
-                match crate::tool::limited(
+                match jord::tool::limited(
                     b,
                     Path::new(&args.poweroff[0]),
                     &args.poweroff[1..],

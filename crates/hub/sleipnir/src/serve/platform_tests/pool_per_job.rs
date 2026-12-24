@@ -4,7 +4,7 @@
 //! test-pattern: [D] `serve` driven by hand on the fake platform (8 cores, 32 GiB).
 
 use super::*;
-use crate::linux::jobserver::FIFO;
+use jord::linux::jobserver::FIFO;
 
 /// The fifo of JOB under the test's runner folder.
 fn fifo_of(d: &Path, job: &str) -> PathBuf {

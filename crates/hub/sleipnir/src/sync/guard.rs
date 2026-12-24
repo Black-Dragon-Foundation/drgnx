@@ -1273,8 +1273,8 @@ const PODMAN_LIMIT: Duration = Duration::from_secs(120);
 const PULL_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 /// `podman ARGS`, stdin closed, its output captured, ended when it outlives LIMIT.
-fn podman(b: &saman::Blocking, args: &[&str], limit: Duration) -> io::Result<crate::tool::Output> {
-    crate::tool::limited(b, Path::new("podman"), args, &[], limit).map_err(io::Error::other)
+fn podman(b: &saman::Blocking, args: &[&str], limit: Duration) -> io::Result<jord::tool::Output> {
+    jord::tool::limited(b, Path::new("podman"), args, &[], limit).map_err(io::Error::other)
 }
 
 /// At the start of `serve` (design decision 4): each podman image with the label of an artifact (`artifact::LABEL`) that

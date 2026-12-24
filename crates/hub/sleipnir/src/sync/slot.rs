@@ -958,7 +958,7 @@ pub fn git_ro(
     })
 }
 
-pub use crate::gitro::{GIT_OBJECTS_INSIDE, GitRo};
+pub use jord::gitro::{GIT_OBJECTS_INSIDE, GitRo};
 
 fn touch(b: &saman::Blocking, path: &Path) -> io::Result<()> {
     let f = eitri::open_lock(b, std::path::Path::new(&path), 0o666)?;

@@ -24,7 +24,7 @@ pub mod infra {
     /// runner's, so never a strike. The same text is the detail of the runner's error that says so.
     pub const PACK: &str = "pack";
     /// The progress guard stopped the job for the `stall` rule: no new output, no CPU and no disk IO for the stall limit
-    /// (`sleipnir::linux::progress`; its `verdict_text` is this text). An artifact build that ends so is run once more.
+    /// (`jord::linux::progress`; its `verdict_text` is this text). An artifact build that ends so is run once more.
     pub const STUCK_STALL: &str = "stuck (stall)";
     /// The job was frozen (by the user or by its runner's controller) when the hub's deadline of the freeze passed: the
     /// machine's, never the job's, and no strike for the runner.

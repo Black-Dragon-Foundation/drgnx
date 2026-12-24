@@ -29,11 +29,11 @@ use forseti::{
     RunnerTrust, RunningJob, WaitReason, Warmth, Weight,
 };
 use hofr::{Frame, JobRef, ManifestEntry, Nonce, PROTO_VERSION, Sha256};
+use jord::linux::podman::Feature;
 use place::{jobs_of, waits};
 use runstav::methods::runners::{TestRow, TestVerdict};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sleipnir::linux::podman::Feature;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};

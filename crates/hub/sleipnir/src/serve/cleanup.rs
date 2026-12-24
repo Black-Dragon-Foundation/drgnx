@@ -10,7 +10,7 @@
 //! ([`register_bundles`]; a job folder's hold is [`super::disk::job_folder_holds`]) and go by the disk plan.
 
 use super::attempts::Found;
-use crate::linux::run;
+use jord::linux::run;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -38,7 +38,7 @@ pub struct Seen {
     pub scopes: Vec<Scope>,
     /// The cgroup folders that exist under each job slice of ours, up or not.
     pub cgroups: Vec<SliceTree>,
-    /// The runner's own layer mounts ([`crate::linux::ownmount`]) that podman's mount namespace holds, by mount point.
+    /// The runner's own layer mounts ([`jord::linux::ownmount`]) that podman's mount namespace holds, by mount point.
     pub mounts: Vec<PathBuf>,
 }
 
@@ -298,7 +298,7 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
     out
 }
 
-/// The runner's own layer mounts ([`crate::linux::ownmount`]) under the runner folder ROOT in MOUNTINFO (podman's mount
+/// The runner's own layer mounts ([`jord::linux::ownmount`]) under the runner folder ROOT in MOUNTINFO (podman's mount
 /// namespace's `/proc/self/mountinfo`): each mount point (the fifth field) that is a work folder's `.mnt`.
 pub fn own_mount_points(mountinfo: &str, root: &Path) -> Vec<PathBuf> {
     mountinfo
@@ -359,7 +359,7 @@ pub fn containers(b: &saman::Blocking, prefix: &str, hub: &str) -> serde_json::V
 /// --no-legend` lines).
 pub fn live_slices(root: &str, kind: &str, list: &str) -> HashSet<String> {
     let pfx = format!("{root}-{kind}-");
-    crate::linux::unit::parse_list(list)
+    jord::linux::unit::parse_list(list)
         .into_iter()
         .filter(|u| u.active == "active")
         .filter_map(|u| {
@@ -399,7 +399,7 @@ pub fn slices(b: &saman::Blocking, root: &str, kind: &str) -> Option<HashSet<Str
 
 /// Our prefix's units, loaded or not.
 pub fn units(b: &saman::Blocking, prefix: &str) -> Vec<Unit> {
-    crate::linux::unit::list(b, &format!("{prefix}-"))
+    jord::linux::unit::list(b, &format!("{prefix}-"))
         .into_iter()
         .map(|u| Unit {
             active: matches!(u.active.as_str(), "active" | "activating" | "reloading"),
@@ -855,13 +855,13 @@ mod tests {
     fn a_run_id_names_one_attempt_as_a_flat_slice() {
         assert_eq!(rid("a3f", 2), "a3f_2");
         assert_eq!(
-            crate::linux::slices::job_slice("drgnx-runner", &rid("a3f", 2))
+            jord::linux::slices::job_slice("drgnx-runner", &rid("a3f", 2))
                 .ok()
                 .as_deref(),
             Some("drgnx-runner-work-a3f_2.slice")
         );
         assert_eq!(
-            crate::linux::slices::timing_job_slice("drgnx-runner", &rid("a3f", 2))
+            jord::linux::slices::timing_job_slice("drgnx-runner", &rid("a3f", 2))
                 .ok()
                 .as_deref(),
             Some("drgnx-runner-timing-a3f_2.slice")

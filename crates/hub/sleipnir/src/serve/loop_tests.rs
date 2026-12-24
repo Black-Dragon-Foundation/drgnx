@@ -1153,8 +1153,8 @@ fn pool_writes_run_off_the_event_thread() {
 /// A unit with one seen program is none (the tool's own filter left the other out). The result says that it had views.
 #[test]
 fn a_unit_that_the_view_program_never_started_is_a_view_failure() {
-    use crate::viewtable::{MountClasses, SEEN_FOLDER, TABLE_FOLDER, entry_name, write_table};
     use forseti::unitkey::{ProgramKind, UnitView};
+    use jord::viewtable::{MountClasses, SEEN_FOLDER, TABLE_FOLDER, entry_name, write_table};
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let classes = MountClasses {
@@ -1224,17 +1224,17 @@ fn the_view_failures_of_an_attempt_reach_its_result() {
             result.get("view_failures").is_none(),
             "no folder, no failures"
         );
-        let folder = d.path().join(crate::viewtable::FAILURES_FOLDER);
+        let folder = d.path().join(jord::viewtable::FAILURES_FOLDER);
         eitri::fs::create_dir_all(b, &folder).unwrap();
         for (unit, step) in [("b", "mount"), ("a", "seal")] {
-            let f = crate::viewtable::ViewFailure {
+            let f = jord::viewtable::ViewFailure {
                 unit: unit.into(),
                 step: step.into(),
                 error: "EPERM".into(),
             };
             eitri::replace_file(
                 b,
-                &folder.join(crate::viewtable::failure_name(unit)),
+                &folder.join(jord::viewtable::failure_name(unit)),
                 serde_json::to_string(&f).unwrap().as_bytes(),
             )
             .unwrap();

@@ -100,7 +100,7 @@ struct Finished {
 /// The wrapper's records are small files in one folder, at most one for each unit; what is not a record is left out. An
 /// attempt with a view table also says `views`: true; one without has no folder of it and says nothing.
 pub(super) fn add_view_failures(b: &saman::Blocking, dir: &Path, result: &mut serde_json::Value) {
-    use crate::viewtable::{
+    use jord::viewtable::{
         FAILURE_BYTES, FAILURES_FOLDER, MOST_FAILURES, TABLE_FOLDER, ViewFailure,
     };
     // the hub keeps a record at an output key only for a run that had its views
@@ -120,7 +120,7 @@ pub(super) fn add_view_failures(b: &saman::Blocking, dir: &Path, result: &mut se
             .collect(),
         Err(_) => vec![],
     };
-    for f in crate::viewtable::never_seen(b, dir) {
+    for f in jord::viewtable::never_seen(b, dir) {
         if !found.iter().any(|x| x.unit == f.unit) {
             found.push(f);
         }

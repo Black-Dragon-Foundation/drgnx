@@ -4,7 +4,7 @@
 //! weight, as a runner's job does (M7 of the 2026-12-21 utilization audit).
 
 use super::RuntimeValues;
-use sleipnir::linux::podman::{Caps, PIDS};
+use jord::linux::podman::{Caps, PIDS};
 
 /// The caps of a container job under VALUES.  The proxy network is the runner's to name.
 pub fn caps(values: &RuntimeValues) -> Caps {

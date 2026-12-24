@@ -871,7 +871,7 @@ impl Core {
     /// None on a Mac (OS): its runner reads no CPU time of a job's processes, so its time box stays the wall maximum.
     /// None for a selection (`STAGE=ROWS`): its runs chose different rows, so they are not one amount of work and give no
     /// budget (gates c51-all2/3). A stage that splits its rows by itself (shards) is held by rows: the guard counts the
-    /// budget from the job's last row (`sleipnir::linux::progress`).
+    /// budget from the job's last row (`jord::linux::progress`).
     pub(super) fn cpu_limit_on(
         &self,
         spec: &JobSpec,

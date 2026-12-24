@@ -177,7 +177,7 @@ fn maker_child(
             std::ffi::OsString::from("-c"),
             std::ffi::OsString::from(body),
         ],
-        env: crate::tool::tool_env(b, &[]),
+        env: jord::tool::tool_env(b, &[]),
         cwd: None,
         stdin_null: true,
         pass_fds: vec![],

@@ -1855,8 +1855,8 @@ mod net {
 mod artifact_rows {
     use super::*;
     use forseti::{ArtifactBuild, ArtifactKey, ArtifactUse, CacheSpec, ImageBuild, Role, Sharing};
+    use jord::linux::podman::Feature;
     use ratatoskr::runners::sync::{self, Frozen, Visibility};
-    use sleipnir::linux::podman::Feature;
     use std::collections::BTreeSet;
 
     fn key(c: char) -> ArtifactKey {

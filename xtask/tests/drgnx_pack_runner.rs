@@ -162,10 +162,10 @@ fn runner_refusal(
     d: &forseti::Derived,
     arts: &[ArtifactUse],
 ) -> Option<String> {
-    use sleipnir::artifact::{art_inside, command, expand};
-    use sleipnir::linux::podman::{
+    use jord::linux::podman::{
         CacheMount, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
     };
+    use sleipnir::artifact::{art_inside, command, expand};
     use sleipnir::linux::{overlay, podman};
     let mut ctx = expand::Ctx {
         src: "/work".into(),
@@ -274,7 +274,7 @@ fn runner_refusal(
 /// does (`cachestats::attach`).
 #[test]
 fn every_stage_of_the_pack_passes_the_runners_setup() {
-    use sleipnir::linux::podman::{
+    use jord::linux::podman::{
         CacheMount, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
     };
     use sleipnir::{

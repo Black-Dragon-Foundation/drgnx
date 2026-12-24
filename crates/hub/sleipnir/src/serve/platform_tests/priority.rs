@@ -6,8 +6,8 @@
 use super::act::{on_clock, running_j1, window};
 use super::*;
 use crate::linux::jobexec::Control;
-use crate::linux::probe::JobRead;
 use forseti::control::RoomHead;
+use jord::linux::probe::JobRead;
 
 /// The head that waits: an urgent job of 12 000 MiB.
 fn urgent_head() -> Option<RoomHead> {

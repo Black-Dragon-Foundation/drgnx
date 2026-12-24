@@ -130,7 +130,7 @@ pub struct Config {
     pub watchdog: Option<PathBuf>,
     /// What `runner add` allowed beyond a Mac's dedicated standard account (`--allow-own-account`, `--allow-admin`);
     /// Linux takes an administrator's account without it, and neither ever takes root.
-    pub allow: crate::darwin::probe::Allow,
+    pub allow: jord::darwin::probe::Allow,
     /// The IO gate's limit, percent (`--io-pct`, 1 to 100); none: the role's.
     pub io_pct: Option<u64>,
     /// The timing island (`--island`, a CPU list of whole L3 groups): timing jobs run on it, work on the rest while one
@@ -167,7 +167,7 @@ impl Config {
         let mut io_pct: Option<u64> = None;
         let (mut name, mut light) = (None, false);
         let mut features: Vec<String> = vec![];
-        let mut allow = crate::darwin::probe::Allow::default();
+        let mut allow = jord::darwin::probe::Allow::default();
         let mut it = args.iter();
         while let Some(a) = it.next() {
             let mut val = || {
@@ -382,7 +382,7 @@ struct Prepared {
     src: villa::Result<PathBuf>,
     image: Option<String>,
     /// What the runner itself sets for the job.
-    env: Vec<crate::ownvar::OwnVar>,
+    env: Vec<jord::ownvar::OwnVar>,
     net_hosts: Vec<String>,
     /// The `start` frame's project `net` entries: what [`crate::net::check_launch_hosts`] checks `net_hosts` against.
     net: Vec<String>,
@@ -941,7 +941,7 @@ impl<W: Write + 'static> Serve<W> {
     /// The machine's island as admission reads it: its CPUs and the timing job on it; none without `--island`.
     fn island_state(&self) -> Option<forseti::Island> {
         let island = self.cfg.island.as_deref()?;
-        let cpus = crate::linux::probe::parse_cpu_list(island).map_or(0, |c| c.len());
+        let cpus = jord::linux::probe::parse_cpu_list(island).map_or(0, |c| c.len());
         Some(forseti::Island {
             cpus: u32::try_from(cpus).unwrap_or(u32::MAX),
             busy: self.island_holder(),

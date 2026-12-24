@@ -1,5 +1,5 @@
 //! Presence: whether a person works at this machine (allocator design 5.5). The owner of the mode is [`Presence`]; its one
-//! input is [`Seen`], the machine's sessions as the platform's event source ([`crate::linux::logind`] on Linux) last
+//! input is [`Seen`], the machine's sessions as the platform's event source ([`jord::linux::logind`] on Linux) last
 //! told them. No timer asks: a change arrives as an event, and the loop sends a `ready` with the new mode at once.
 //!
 //! A person's session has a seat or a terminal. The hub's own SSH session, and a builder's, have neither, so they never

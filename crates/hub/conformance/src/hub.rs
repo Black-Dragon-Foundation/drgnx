@@ -1850,7 +1850,7 @@ mod tests {
     #[test]
     fn a_scenario_hub_reads_a_machine_of_room_whatever_the_hosts_disk_and_memory() {
         saman::entry(|b| {
-            // the local runner's probe (`sleipnir::linux::probe::Probe::machine`) reads the host's memory and disk for
+            // the local runner's probe (`jord::linux::probe::Probe::machine`) reads the host's memory and disk for
             // admission, unless the exec folder holds a `test-machine.json` (`a_test_build_takes_the_machine_from_the_facts_file`);
             // the pressure is the look's, never this file's
             let root = Root::new(b).unwrap();

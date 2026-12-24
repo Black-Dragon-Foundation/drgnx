@@ -129,7 +129,7 @@ pub(crate) fn serve(
             // ssh-agent forks once its socket listens, and its parent prints the agent's pid and exits: that exit
             // is the handshake
             let sock_arg = sock.to_string_lossy().into_owned();
-            let out = crate::tool::limited(
+            let out = jord::tool::limited(
                 b2,
                 Path::new("ssh-agent"),
                 &["-s", "-t", "600", "-a", sock_arg.as_str()],
@@ -163,7 +163,7 @@ pub(crate) fn serve(
             if input.last() != Some(&b'\n') {
                 input.push(b'\n');
             }
-            let mut add = crate::tool::spec(
+            let mut add = jord::tool::spec(
                 b2,
                 Path::new("ssh-add"),
                 &["-q", "-"],
@@ -196,7 +196,7 @@ impl Served {
             }
             End::Agent { sock, pid } => {
                 let at = sock.to_string_lossy().into_owned();
-                let killed = crate::tool::limited(
+                let killed = jord::tool::limited(
                     b,
                     Path::new("ssh-agent"),
                     &["-k"],

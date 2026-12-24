@@ -464,7 +464,7 @@ impl Inner {
         {
             let deadline = (now() + t.as_secs_f64()).ceil() as u64;
             inner.env.push((
-                sleipnir::linux::podman::DEADLINE_ENV.into(),
+                jord::linux::podman::DEADLINE_ENV.into(),
                 deadline.to_string().into(),
             ));
         }
@@ -479,7 +479,7 @@ impl Inner {
         if name.is_some() {
             let (s, m) = (slice.clone(), memory.to_string());
             let set = crate::clock::blocking(move |b| {
-                sleipnir::linux::slices::set(b, &s, &[("MemoryMax", m)])
+                jord::linux::slices::set(b, &s, &[("MemoryMax", m)])
             })
             .await
             .map_err(|e| e.to_string())

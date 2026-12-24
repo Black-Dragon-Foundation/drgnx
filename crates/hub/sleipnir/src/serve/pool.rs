@@ -18,7 +18,7 @@
 //!   platform before the job starts, from this file's list, so a job never runs unguarded.
 
 use super::*;
-use crate::linux::jobserver::Pool;
+use jord::linux::jobserver::Pool;
 use std::sync::{Arc, Mutex};
 
 /// A cgroup the pool writes to.

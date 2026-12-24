@@ -593,7 +593,7 @@ impl Ctx {
                 key: "disk.psi".into(),
                 text: format!(
                     "this machine has no IO pressure stall information (/proc/{} is missing): the guard cannot tell when the disk is busy, so a removal never waits for a quiet disk",
-                    crate::linux::psi::SYSTEM_IO
+                    jord::linux::psi::SYSTEM_IO
                 ),
             });
         }

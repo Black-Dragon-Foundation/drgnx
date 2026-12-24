@@ -321,7 +321,7 @@ mod tests {
         let dir = Path::new("/r/jobs/j1.1");
         let src = Path::new("/r/slots/s1");
         let tools_dir = Path::new("/r/tools");
-        let rec = crate::darwin::tools::Record {
+        let rec = jord::darwin::tools::Record {
             path: vec!["/r/tools/cargo/bin".into()],
             env: vec![("RUSTUP_HOME".into(), "/r/tools/rustup".into())],
         };

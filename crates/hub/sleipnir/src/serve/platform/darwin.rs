@@ -149,7 +149,7 @@ impl DarwinPlatform {
         let records = tools::records_for(b, &self.root, &meta.spec.features)?;
         let tools_dir = self.root.join("tools");
         let bin = self.root.join("bin");
-        let shim = crate::darwin::brew::ensure_shim(b, &self.root, &self.exe)
+        let shim = jord::darwin::brew::ensure_shim(b, &self.root, &self.exe)
             .map_err(|e| villa::Error::unavailable(format!("the brew shim: {e}")))?;
         let mut spec = sandbox::spec(&sandbox::Job {
             dir,
@@ -228,12 +228,12 @@ impl Platform for DarwinPlatform {
         };
         let disk = rustix::fs::statvfs(&self.root).map_err(io::Error::from)?;
         let gb = |blocks: u64| blocks * disk.f_frsize / 1_000_000_000;
-        let batt = crate::linux::run::limited(
+        let batt = jord::linux::run::limited(
             b,
             Path::new("/usr/bin/pmset"),
             &["-g", "batt"],
             &[],
-            crate::linux::run::SYSTEMCTL_LIMIT,
+            jord::linux::run::SYSTEMCTL_LIMIT,
         )
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
@@ -526,7 +526,7 @@ impl Platform for DarwinPlatform {
     fn arm_pressure(
         &self,
         _b: &saman::Blocking,
-        _watches: &[crate::linux::probe::Watch],
+        _watches: &[jord::linux::probe::Watch],
         _wake: Box<dyn Fn() -> bool + Send>,
     ) -> villa::Result<()> {
         Err(villa::Error::unavailable("a Mac has no PSI triggers"))
@@ -537,7 +537,7 @@ impl Platform for DarwinPlatform {
         &self,
         _b: &saman::Blocking,
         _jobs: &[String],
-    ) -> Option<crate::linux::probe::PressureRead> {
+    ) -> Option<jord::linux::probe::PressureRead> {
         None
     }
 
@@ -560,7 +560,7 @@ impl Platform for DarwinPlatform {
         &self,
         _b: &saman::Blocking,
         _req: &LaunchReq,
-    ) -> villa::Result<Option<crate::viewtable::MountClasses>> {
+    ) -> villa::Result<Option<jord::viewtable::MountClasses>> {
         Ok(None)
     }
 

@@ -309,7 +309,7 @@ pub fn parse_mount_output(text: &str) -> Vec<Mount> {
 /// `statvfs`, quotas and tools. Quotas are `statvfs`'s (an xfs project's); a user quota (`quotactl`) is not read.
 pub fn machine_readings(b: &saman::Blocking, roots: &[PathBuf]) -> Vec<FsReading> {
     let tool = |program: &str, args: &[&str]| -> Option<String> {
-        let out = crate::tool::limited(
+        let out = jord::tool::limited(
             b,
             Path::new(program),
             args,

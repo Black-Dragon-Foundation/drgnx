@@ -10,12 +10,12 @@ use super::units::Hashed;
 use super::work::Ctx;
 use super::{Next, Pins, PoolLent, Prepared, Serve, SyncIn, UNITS_WAIT_S, listing, now_s, slot};
 use crate::jobs::phases;
-use crate::ownvar::OwnVar;
 use forseti::Verdict;
 use forseti::classify::infra;
 use forseti::phase_row::name;
 use forseti::unitkey::UnitView;
 use hofr::{Frame, JobRef, OutputSpec, ProgramDigest, Then};
+use jord::ownvar::OwnVar;
 use std::io::Write;
 
 /// The hub's `units-plan` of an attempt, as its frame holds it.
@@ -412,20 +412,20 @@ impl Ctx {
             villa::Error::unavailable("this runner makes no view for the attempt")
         })?;
         classes.skip_args = v.output.view_skip_args.clone();
-        let table = req.dir.join(crate::viewtable::TABLE_FOLDER);
-        crate::viewtable::write_table(b, &table, &classes, &v.views, &v.programs)?;
+        let table = req.dir.join(jord::viewtable::TABLE_FOLDER);
+        jord::viewtable::write_table(b, &table, &classes, &v.views, &v.programs)?;
         if let Some(var) = &v.output.view_hook_env {
             req.env.push(OwnVar::ViewHook {
                 name: var.clone(),
-                wrapper: crate::viewtable::HELPER.into(),
+                wrapper: jord::viewtable::HELPER.into(),
             });
         }
         // the wrapper's records of the views it could not make: a folder of the attempt's own, writable in the container
-        let failures = req.dir.join(crate::viewtable::FAILURES_FOLDER);
+        let failures = req.dir.join(jord::viewtable::FAILURES_FOLDER);
         eitri::fs::create_dir_all(b, &failures)
             .map_err(|e| villa::Error::io(format!("{}: {e}", failures.display())))?;
         // the wrapper's records of the programs it hashed: also a folder of the attempt's own
-        let seen = req.dir.join(crate::viewtable::SEEN_FOLDER);
+        let seen = req.dir.join(jord::viewtable::SEEN_FOLDER);
         eitri::fs::create_dir_all(b, &seen)
             .map_err(|e| villa::Error::io(format!("{}: {e}", seen.display())))?;
         req.view = Some(ViewMount {

@@ -97,7 +97,7 @@ pub(super) struct Sample {
     /// The kernel's own memory-pressure level, on a platform that has one.
     pub pressure: Option<forseti::safety::Level>,
     /// The counters of the pressure files and the jobs' figures, on a platform that reads them (the controller's look).
-    pub read: Option<crate::linux::probe::PressureRead>,
+    pub read: Option<jord::linux::probe::PressureRead>,
     /// What the work disk has for jobs: its free space and the stop floor of the policy (none: `statvfs` failed).
     pub disk: Option<forseti::attempt::DiskRoom>,
 }
@@ -291,7 +291,7 @@ impl Ctx {
                 .spec
                 .features
                 .iter()
-                .any(|f| f == crate::linux::podman::Feature::NestedContainers.name())
+                .any(|f| f == jord::linux::podman::Feature::NestedContainers.name())
             {
                 made.objects = m
                     .fixed_objects(b, &dir.join("git-objects"))

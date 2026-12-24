@@ -21,12 +21,12 @@ use super::transport::{Channels, LinkError, Transport};
 use super::{NAME_MAX, Remote, RunnerCfg};
 use forseti::{Accept as FAccept, ProjectId, RunnerTrust};
 use hofr::{Frame, FrameWriter, PROTO_VERSION};
+use jord::linux::podman::Feature;
 use runstav::methods::runners::{
     self as wire, Accept, AddParams, Effective, HostFacts, Missing, Probed, Role, Trust,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sleipnir::linux::podman::Feature;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};

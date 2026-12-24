@@ -2525,7 +2525,7 @@ fn the_runner_conf_sets_the_storage_kind() {
 #[test]
 fn build_net_off_in_runner_conf_drops_the_grant() {
     use super::platform::build_net_off;
-    use crate::linux::podman::{Feature, allowed_for};
+    use jord::linux::podman::{Feature, allowed_for};
     let off = "[features]\nkvm = [\"a\"]\nbuild-net = \"off\"\n";
     assert!(build_net_off(off));
     for on in [

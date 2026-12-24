@@ -4,10 +4,10 @@
 
 use super::LaunchReq;
 use super::artifacts::{self, Plan, Run};
-use crate::linux::podman::{
+use forseti::JobSpec;
+use jord::linux::podman::{
     self, ContainerReq, Feature, KeyMounts, Overlay, RunnerArgs, RunnerMounts,
 };
-use forseti::JobSpec;
 use std::path::{Path, PathBuf};
 
 /// What a machine gives each container of its attempts, whatever the container runs.
@@ -181,7 +181,7 @@ pub(super) fn dry(
     let mut caps = super::linux::job_caps(req.guard_mib, image(req)?, req.pins.clone());
     let what = match beside {
         Some(_) => What::Beside {
-            overlay: crate::linux::overlay::at(&req.dir, "units"),
+            overlay: jord::linux::overlay::at(&req.dir, "units"),
         },
         None => {
             let keys = (!spec.keys.is_empty()).then(|| KeyMounts {
@@ -196,7 +196,7 @@ pub(super) fn dry(
                     sidecar: names.sidecar,
                 });
             }
-            let overlay = (!spec.writes_tree).then(|| crate::linux::overlay::at(&req.dir, "tree"));
+            let overlay = (!spec.writes_tree).then(|| jord::linux::overlay::at(&req.dir, "tree"));
             What::Job { net, keys, overlay }
         }
     };

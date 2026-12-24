@@ -960,7 +960,7 @@ pub(crate) fn check_max_message(n: u64) -> villa::Result<()> {
 
 /// One entry of `agents.container-images`: a name and its image reference pinned by digest (the shared podman
 /// argv's type).
-pub use sleipnir::linux::podman::ContainerImage;
+pub use jord::linux::podman::ContainerImage;
 
 /// `agents.net-hosts`: the hosts (`host:port`) a granted network reaches, per tier name, in order.
 pub type NetHosts = Vec<(String, Vec<String>)>;

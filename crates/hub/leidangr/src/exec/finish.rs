@@ -258,7 +258,7 @@ impl Inner {
         if self.hooks.systemd && here {
             let slice = unit::job_slice_name(id);
             annall::done(
-                crate::clock::blocking(move |b| sleipnir::linux::slices::forget(b, &slice)).await,
+                crate::clock::blocking(move |b| jord::linux::slices::forget(b, &slice)).await,
                 "crate::clock::blocking",
             );
         }
@@ -711,7 +711,7 @@ impl Inner {
                             let shell = me.hooks.shell_env.clone();
                             annall::done(
                                 crate::clock::blocking(move |b| {
-                                    sleipnir::linux::podman::run_limited(
+                                    jord::linux::podman::run_limited(
                                         b,
                                         &podman,
                                         &["rm", "-f", "-t", "0", &name],

@@ -43,13 +43,13 @@ fn exists(b: &saman::Blocking, p: &Path) -> Option<()> {
 
 // ---- the executor: the slice tree, units, job-exec ----
 
+use jord::linux::podman::{
+    self, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
+};
+use jord::linux::probe::Probe;
 use sleipnir::jobs::parse::Parser;
 use sleipnir::jobs::result::ResultJson;
 use sleipnir::linux::jobexec::{JobExec, OwnStart, container_start};
-use sleipnir::linux::podman::{
-    self, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
-};
-use sleipnir::linux::probe::Probe;
 use sleipnir::linux::{slices, unit};
 
 /// The fake runner's base image, preloaded in its store.
@@ -60,7 +60,7 @@ const PREFIX: &str = "sltest-run";
 
 /// Runs PROGRAM ARGS and answers its stdout; panics with its output when it fails.
 fn run(b: &saman::Blocking, program: &str, args: &[&str]) -> String {
-    let out = sleipnir::tool::limited(b, Path::new(program), args, &[], TOOL_LIMIT).expect("spawn");
+    let out = jord::tool::limited(b, Path::new(program), args, &[], TOOL_LIMIT).expect("spawn");
     assert!(
         out.status.success(),
         "{program} {args:?}: {}{}",
@@ -167,7 +167,7 @@ fn start_layer(
     source: &Path,
     target: &Path,
     cmd: &[&str],
-    layer: &sleipnir::linux::overlay::Overlay,
+    layer: &jord::linux::overlay::Overlay,
 ) -> (Vec<String>, Option<OwnStart>) {
     let req = ContainerReq {
         features: vec![],
@@ -297,8 +297,8 @@ fn stopped_with_its_slice(b: &saman::Blocking, name: &str) {
 const TOOL_LIMIT: Duration = Duration::from_secs(120);
 
 /// `podman ARGS`, its output (none when it could not run).
-fn podman(b: &saman::Blocking, args: &[&str]) -> Option<sleipnir::tool::Output> {
-    sleipnir::tool::limited(b, Path::new("podman"), args, &[], TOOL_LIMIT).ok()
+fn podman(b: &saman::Blocking, args: &[&str]) -> Option<jord::tool::Output> {
+    jord::tool::limited(b, Path::new("podman"), args, &[], TOOL_LIMIT).ok()
 }
 
 fn gone(b: &saman::Blocking, name: &str) -> Option<()> {
@@ -713,13 +713,13 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
     let writes = "test -e before && echo lock > Cargo.lock && mkdir -p packages/app/node_modules/@f && ln -s ../../../util \
                   packages/app/node_modules/@f/util && echo '<testsuites/>' > junit.xml && mkdir build-lint && \
                   echo ok > build-lint/CMakeCache.txt && echo wrote";
-    let first = sleipnir::linux::overlay::make(b, &j.dir, "tree").unwrap();
+    let first = jord::linux::overlay::make(b, &j.dir, "tree").unwrap();
     let (argv, own) = start_layer(b, "w1", &j.source, &j.target, &["touch", "before"], &first);
     let own = own.unwrap();
-    let point = sleipnir::linux::ownmount::point(&first.work);
-    sleipnir::linux::ownmount::before_the_job(b, &own.create, &own.mounts, || {
+    let point = jord::linux::ownmount::point(&first.work);
+    jord::linux::ownmount::before_the_job(b, &own.create, &own.mounts, || {
         assert!(mounted(&point), "the layer is mounted before the start");
-        let out = sleipnir::tool::limited(b, Path::new("podman"), &argv[1..], &[], TOOL_LIMIT)?;
+        let out = jord::tool::limited(b, Path::new("podman"), &argv[1..], &[], TOOL_LIMIT)?;
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         Ok(())
     })
@@ -756,7 +756,7 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
         _d: tempfile::tempdir().unwrap(),
     };
     eitri::fs::create_dir_all(b, &k.dir).unwrap();
-    let second = sleipnir::linux::overlay::make(b, &k.dir, "tree").unwrap();
+    let second = jord::linux::overlay::make(b, &k.dir, "tree").unwrap();
     let (argv, own) = start_layer(
         b,
         "w2",
@@ -779,8 +779,8 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
         "the next stage saw the first's writes, or its exit status is lost: {r:?}"
     );
     skuld::wait_until("the container gone", 120, || gone(b, "sltest-run-w2"));
-    sleipnir::linux::overlay::remove(b, &first);
-    sleipnir::linux::overlay::remove(b, &second);
+    jord::linux::overlay::remove(b, &first);
+    jord::linux::overlay::remove(b, &second);
     assert!(
         !eitri::fs::present(b, &first.upper) && !eitri::fs::present(b, &second.upper),
         "the layers go"
@@ -802,7 +802,7 @@ struct WriteRow<'a> {
     git: &'a Path,
     objects: &'a Path,
     image: &'a str,
-    layer: &'a sleipnir::linux::overlay::Overlay,
+    layer: &'a jord::linux::overlay::Overlay,
     script: &'a str,
 }
 
@@ -811,7 +811,7 @@ impl WriteRow<'_> {
     const INSIDE: [&str; 4] = [
         "/art/shared",
         podman::GIT_DIR_INSIDE,
-        sleipnir::gitro::GIT_OBJECTS_INSIDE,
+        jord::gitro::GIT_OBJECTS_INSIDE,
         "/art/image",
     ];
 
@@ -833,7 +833,7 @@ impl WriteRow<'_> {
                 overlay: Some(self.layer.clone()),
                 outputs: vec![],
                 caches: vec![],
-                git_ro: Some(sleipnir::gitro::GitRo {
+                git_ro: Some(jord::gitro::GitRo {
                     dir: self.git.into(),
                     objects: self.objects.into(),
                 }),
@@ -867,7 +867,7 @@ impl WriteRow<'_> {
 fn the_write_rows_job_is_a_request_the_builder_takes() {
     saman::entry(|b| {
         let j = job_dir(b);
-        let layer = sleipnir::linux::overlay::make(b, &j.dir, "tree").unwrap();
+        let layer = jord::linux::overlay::make(b, &j.dir, "tree").unwrap();
         let hex = "9f".repeat(32);
         let caps = caps_of(
             format!("registry.fedoraproject.org/fedora@sha256:{hex}"),
@@ -942,7 +942,7 @@ fn fleet_a_nested_job_writes_no_read_only_folder() {
                 d
             };
             let (art, git, objects) = (folder("art"), folder("git"), folder("objects"));
-            let layer = sleipnir::linux::overlay::make(b, &j.dir, "tree").unwrap();
+            let layer = jord::linux::overlay::make(b, &j.dir, "tree").unwrap();
             let inside = WriteRow::INSIDE.join(" ");
             // the job's own namespace last: a try there takes the mounts away for the next one
             let script = format!(
@@ -965,7 +965,7 @@ fn fleet_a_nested_job_writes_no_read_only_folder() {
             if !viewed {
                 // the binds of the folders themselves, as every job had them
                 for m in own.mounts.iter().filter(|m| m.upper.is_none()) {
-                    let (from, to) = (sleipnir::linux::ownmount::point(&m.work), &m.lowers[0]);
+                    let (from, to) = (jord::linux::ownmount::point(&m.work), &m.lowers[0]);
                     for a in &mut own.create {
                         *a = a.replace(
                             &format!("{}:", from.display()),
@@ -976,8 +976,8 @@ fn fleet_a_nested_job_writes_no_read_only_folder() {
                 own.mounts.retain(|m| m.upper.is_some());
             }
             let said =
-                sleipnir::linux::ownmount::before_the_job(b, &own.create, &own.mounts, || {
-                    let out = sleipnir::tool::limited(
+                jord::linux::ownmount::before_the_job(b, &own.create, &own.mounts, || {
+                    let out = jord::tool::limited(
                         b,
                         Path::new("podman"),
                         &argv[1..],
@@ -1509,7 +1509,7 @@ fn check_limits_passes_inside_a_fake_runner() {
         .filter_map(|k| Some((k.into(), stig::var_os(k)?)))
         .collect();
         podman::check_limits(b, Path::new("podman"), &env, Duration::from_secs(60)).unwrap();
-        let facts = sleipnir::linux::probe::contract(b, &probe(b), Path::new("podman")).unwrap();
+        let facts = jord::linux::probe::contract(b, &probe(b), Path::new("podman")).unwrap();
         assert!(
             facts.linger
                 && facts
@@ -1687,7 +1687,7 @@ fn bench_runs_capped_and_under_2_minutes() {
 #[ignore = "runner-host"]
 fn sandbox_unmasks_proc_under_the_runners_argv() {
     saman::entry(|b| {
-        use sleipnir::linux::podman::Feature;
+        use jord::linux::podman::Feature;
         let j = job_dir(b);
         slices::ensure_tree(b, ROOT).unwrap();
         let kind = |id: &str, features: Vec<Feature>, allowed: Vec<Feature>| {
@@ -1750,7 +1750,7 @@ fn sandbox_unmasks_proc_under_the_runners_argv() {
 #[ignore = "runner-host"]
 fn fleet_a_git_ro_job_finds_the_pin_through_the_mounted_objects() {
     saman::entry(|b| {
-        use sleipnir::gitro::{GIT_OBJECTS_INSIDE, GitRo};
+        use jord::gitro::{GIT_OBJECTS_INSIDE, GitRo};
         let j = job_dir(b);
         slices::ensure_tree(b, ROOT).unwrap();
         // a repository with one commit, whose objects folder stands for the mirror's
@@ -1854,7 +1854,7 @@ fn fleet_a_git_ro_job_finds_the_pin_through_the_mounted_objects() {
 #[test]
 #[ignore = "runner-host"]
 fn an_unprivileged_trigger_needs_a_2s_window() {
-    use sleipnir::linux::probe::{Stall, psi_trigger};
+    use jord::linux::probe::{Stall, psi_trigger};
     saman::entry(|b| {
         slices::ensure_tree(b, ROOT).unwrap();
         let p = probe(b);
