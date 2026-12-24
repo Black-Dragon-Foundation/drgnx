@@ -192,7 +192,7 @@ fn a_chunk_in_the_cache_is_not_embedded_again() {
 }
 
 #[test]
-fn without_a_model_of_this_machine_every_changed_file_is_named() {
+fn without_a_model_of_this_machine_every_changed_text_is_named() {
     run(|b| {
         let rig = Rig::new(b, Engine::default());
         let asides = rig.asides(
@@ -204,6 +204,7 @@ fn without_a_model_of_this_machine_every_changed_file_is_named() {
             let meaning = Meaning::new(MEMORY_LIMIT);
             let plan = meaning.rank(&owner(), &asides, None).await.unwrap();
             assert_eq!(hidden(&plan), ["a.txt", "gone.txt", "u.txt"]);
+            // A removed file has no text to rank: its base hits are hidden, and it is not named.
             assert_eq!(plan.unranked, ["a.txt", "u.txt"]);
             assert_eq!(plan.missing, Vec::new());
         }

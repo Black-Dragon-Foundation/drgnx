@@ -23,7 +23,7 @@
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "search", "args": {"query": "typed_zulu", "mode": "text"}}}}}
-{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["src/a.rs:1: fn typed_zulu() { yankee_only }  [not saved]"]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["src/a.rs:1@d7d4dc: fn typed_zulu() { yankee_only }  [not saved]"]}}], "isError": "$absent"}}, "within_ms": 20000}
 {"do": "write_file", "path": "$ROOT/p/src/b.rs", "text": "fn saved_bravo() {}\n"}
 {"do": "send", "conn": "c", "json": {"id": 7, "method": "search/query", "params": {"root": "$ROOT/p", "text": "what is saved", "scope": "all"}}}
 {"do": "expect", "conn": "c", "json": {"id": 7, "result": {"lag_line": {"$text": ["1 changed file not ranked", "src/a.rs"]}}}, "within_ms": 20000}
