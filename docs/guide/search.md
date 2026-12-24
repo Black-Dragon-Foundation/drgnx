@@ -111,7 +111,8 @@ you ignore. Your own file for the project (`<config>/projects/<id>/settings.toml
 list and the secret names above are over all of them: no rule takes such a file in.
 
 `search.off = true` in either file puts the search of the project off. When you change a rule, or put the search off, the
-index follows at once: the rows and the vectors of the files that are out go. The search by file name uses the same rules.
+index follows at once: the rows and the vectors of the files that are out go. The search by file name uses the lists 2 to 4:
+it finds a picture or a lock file by its name. It also answers when the search of the project is off.
 
 When a file of the project's settings cannot be read, or one of these values in it is wrong, the search of that project
 stops with an error that names the file and the key. Repair the file and the search goes on.
@@ -415,6 +416,14 @@ the error `unavailable`. The question of an agent waits for the search and is as
 for it too. A change that had reached the search (a build of an index) is not made again by itself: nobody knows whether it was made.
 When it ends again and again within a minute, the hub leaves it down and tells you. `ratatoskr services restart index` then
 starts it again, with no restart of the hub.
+
+One project can be the cause: its index ends the search each time that it opens. A project that was opening at two ends is
+closed for search, and a question about it says so. The other projects go on. `ratatoskr search index ROOT` tries that
+project once more. When three projects in a row end the search and no other one opened between them, the fault is not in the
+projects: the search is then down, as above.
+
+This machine's vector server (`ratatoskr embed serve`) is a part of the search. After a restart of the search it is off, a
+notice tells you, and it stays off until you start it.
 
 A part that is down or reduced is named, never skipped quietly. An answer lists each one as a notice, with its kind and
 reason, at the end of its vectors line: `no-model` (no embedding model answered), `embed-down` (an embedder that was

@@ -129,15 +129,11 @@ impl Handler for HubSide {
     }
 
     /// The process has ended, after its last line: who follows a project hears the end, and each project is to be opened
-    /// again by the next process.
-    fn ended(&self) {
+    /// again by the next process. True: the end closed a project that has ended two processes while it opened, so its cause is
+    /// gone.
+    fn ended(&self) -> bool {
         self.far.ended();
-        if let Some(front) = self.front.upgrade() {
-            annall::done(
-                front.opens.apply(Event::IndexEnded),
-                "the end of the search's process",
-            );
-        }
+        self.front.upgrade().is_some_and(|f| f.opens.index_ended())
     }
 }
 
@@ -223,10 +219,11 @@ impl Handler for InProcess {
         })
     }
 
-    fn ended(&self) {
+    fn ended(&self) -> bool {
         if let Some((search, _)) = self.0.get() {
             search.ended();
         }
+        false
     }
 }
 

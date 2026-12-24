@@ -157,6 +157,11 @@ reads the two traits and refuses any other call.
 - **The projects.** The hub's list says which projects are open ([Open projects](#open-projects)). A task of the hub
   (`linked::follow`) has each new process open the projects of the list. When the search is down, each project is closed
   with that reason, and it opens again after `services/restart`.
+- **A project that ends the process** while it opens is a suspect, and the next process is told to open it alone. When that
+  one ends too, the project is closed (`EndedIndex`) and the end is a handled one: `Handler::ended` of the hub's side says
+  true, and the supervisor does not count it for "too often". Three handled ends in a row are `down`; a project that reaches
+  `Open` sets that count to 0 (`Services::progress`). At that `down` the projects of the row are closed as "the search is
+  down", and open again with the others.
 - **A question during a restart** is `unavailable` at once. For an agent the hub is the client: `for_an_agent`
   (`holl/src/front/index.rs`) waits until the service runs, on the bus store `services` and for at most 40 s, and asks once
   more; a second loss is an error, and a row that writes and had reached the search is not sent again. A command waits

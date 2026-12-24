@@ -714,7 +714,12 @@ impl muninn::host::Host for Front {
         m: muninn::host::ProjectMove,
     ) -> Boxed<'static, Result<Option<u64>, String>> {
         // now, not when the answer is awaited: the steps of a project count in the order of the calls
+        let opened = matches!(m, muninn::host::ProjectMove::Opened { .. });
         let answer = self.opens.moved(id, m).map_err(|why| why.to_string());
+        if opened && answer.is_ok() {
+            // the search works: the projects that ended it before are the fault of their own
+            self.services.progress(runstav::service::Service::Index);
+        }
         Box::pin(std::future::ready(answer))
     }
     fn settings_of<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {

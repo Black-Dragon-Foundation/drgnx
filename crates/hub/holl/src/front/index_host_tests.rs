@@ -6,6 +6,7 @@ use super::Front;
 use super::index::linked::Line;
 use super::index::linked::tests::keep;
 use crate::link::Link;
+use crate::projects::State;
 use crate::service_child::{Handler, NoCalls, Served};
 use crate::services::Boxed;
 use crate::store::WorkDb;
@@ -96,6 +97,39 @@ fn the_index_port_gives_the_names_of_a_projects_settings_with_its_files_read() {
         // no client asked for the project before
         let off = Reader::reads(&*front).read_strict("search.off", &names[0]);
         assert_eq!(off.unwrap(), (json!(true), true));
+    })
+}
+
+/// Catches: a project that ended the search two times and that its user cannot get back, and one that a question gets back.
+#[test]
+fn only_the_users_ask_for_its_index_opens_a_project_that_ended_the_search() {
+    with_front(async |front, dir| {
+        let root = repo(dir, "porch").await;
+        let id = front.door().identify(&root).await.unwrap().id;
+        for handled in [false, true] {
+            let opens = ProjectMove::Opens { root: root.clone() };
+            let begun = Host::project_moved(&*front, &id, opens).await;
+            assert!(begun.is_ok(), "{begun:?}");
+            assert_eq!(front.opens.index_ended(), handled);
+        }
+        let ask = async |method: &str, params: Value| {
+            let (p, _) = (registry::find(method).unwrap().decode)(&params).unwrap();
+            let answer = super::index::serve(&front, p).await;
+            assert!(
+                answer.ok().expect("a row of the search").is_err(),
+                "no search runs"
+            );
+            let state = front.opens.read(|l| l.get(&id).unwrap().state);
+            matches!(state, State::Opening { sent: false, .. })
+        };
+        assert!(!ask("search/symbols", json!({"root": root, "name": "x"})).await);
+        // its words name the way back
+        let state = front.opens.read(|l| l.get(&id).unwrap().state);
+        let State::Closed { why } = state else {
+            panic!("{state:?}");
+        };
+        assert!(why.to_string().contains("`ratatoskr search index ROOT`"));
+        assert!(ask("search/index", json!({"root": root})).await);
     })
 }
 

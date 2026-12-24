@@ -130,8 +130,8 @@ impl fmt::Display for ClosedWhy {
             }
             ClosedWhy::OpenFailed(FailKind::Index) => "the index of the project cannot be opened",
             ClosedWhy::OpenFailed(FailKind::EndedIndex) => {
-                "the search process ended two times while it opened this project, so the project is not searched; index \
-                 it again to try once more"
+                "the search process ended two times while it opened this project, so the project is closed for search. \
+                 `ratatoskr search index ROOT` opens it again"
             }
         })
     }
@@ -289,6 +289,16 @@ impl OpenProjects {
     /// The project ID, when it was asked for since the hub started.
     pub fn get(&self, id: &str) -> Option<&Project> {
         self.list.get(id)
+    }
+
+    /// The projects that ended the index process, and that only the user opens again.
+    pub fn ended_index(&self) -> impl Iterator<Item = &str> {
+        let closed = State::Closed {
+            why: ClosedWhy::OpenFailed(FailKind::EndedIndex),
+        };
+        self.iter()
+            .filter(move |(_, p)| p.state == closed)
+            .map(|(id, _)| id)
     }
 
     /// Every project, by its id.

@@ -186,11 +186,34 @@ impl Rig {
         self.front.opens.apply(asked).unwrap();
     }
 
+    /// The process begins to open the project ID. Its epoch.
+    async fn begins(&self, id: &str) -> u64 {
+        let port: &dyn Host = &*self.front;
+        let opens = port.project_moved(id, ProjectMove::Opens { root: at(id) });
+        opens.await.unwrap().expect("it opens")
+    }
+
+    /// The next process is told to open the projects IDS, and ends when it has begun them. The one after it can start. LATE
+    /// is asked for before that end, when no project can be told any more.
+    async fn ends_while_opening(&mut self, ids: &[&str], late: Option<&str>) {
+        let link = self.runs().await;
+        let roots: Vec<PathBuf> = ids.iter().map(|id| at(id)).collect();
+        assert_eq!(self.told(ids.len()).await, roots);
+        for id in ids {
+            self.begins(id).await;
+        }
+        if let Some(late) = late {
+            self.asked(late);
+        }
+        link.close();
+        self.is("its end", ServiceState::Backoff).await;
+        crate::clock::advance(Duration::from_secs(10)).await;
+    }
+
     /// The process opens the project ID well.
     async fn opened(&self, id: &str) {
         let port: &dyn Host = &*self.front;
-        let opens = port.project_moved(id, ProjectMove::Opens { root: at(id) });
-        let epoch = opens.await.unwrap().expect("it opens");
+        let epoch = self.begins(id).await;
         let opened = port.project_moved(id, ProjectMove::Opened { epoch });
         assert_eq!(opened.await, Ok(Some(epoch)));
     }
@@ -289,6 +312,67 @@ fn a_project_that_the_search_cannot_open_is_closed_with_the_reason() {
         r.becomes("broken", State::Closed { why }).await;
         assert!(r.opens.try_recv().is_err(), "it is told once");
     });
+}
+
+/// Catches: one bad project that ends the search of all the others for good; one that is told again and again; and an end
+/// that has its cause removed and still counts for "too often".
+#[test]
+fn a_project_that_ends_the_search_two_times_is_closed_and_the_others_go_on() {
+    test(async |r| {
+        r.asked("bad");
+        r.ends_while_opening(&["bad"], None).await;
+        r.ends_while_opening(&["bad"], None).await;
+        let why = ClosedWhy::OpenFailed(FailKind::EndedIndex);
+        r.becomes("bad", State::Closed { why }).await;
+
+        // with the first one these are as many as the hub starts again after
+        for _ in 1..INTENSITY {
+            r.runs().await.close();
+            r.is("a start", ServiceState::Backoff).await;
+            crate::clock::advance(Duration::from_secs(10)).await;
+        }
+        r.runs().await;
+        r.asked("good");
+        assert_eq!(r.told(1).await, [at("good")], "the bad one is not told");
+        r.opened("good").await;
+    });
+}
+
+/// Catches: a fault of the search itself that closes each project for a reason of its own, one after the other; and a
+/// search that is down although it has opened a project between.
+#[test]
+fn a_search_that_each_project_ends_is_down_unless_one_opens_between() {
+    for opens in [false, true] {
+        test(async |r| {
+            let bad = ["a", "b", "c"];
+            bad.iter().for_each(|id| r.asked(id));
+            r.ends_while_opening(&bad, None).await;
+            r.ends_while_opening(&["a"], None).await;
+            r.ends_while_opening(&["b"], opens.then_some("good")).await;
+            let link = r.runs().await;
+            if opens {
+                // a suspect goes alone, after the others
+                assert_eq!(r.told(1).await, [at("good")]);
+                r.opened("good").await;
+            }
+            assert_eq!(r.told(1).await, [at("c")]);
+            r.begins("c").await;
+            link.close();
+            let (state, why) = if opens {
+                let ended = ClosedWhy::OpenFailed(FailKind::EndedIndex);
+                (ServiceState::Backoff, ended)
+            } else {
+                (ServiceState::Down, ClosedWhy::IndexDown)
+            };
+            r.is("the third end in a row", state).await;
+            for id in bad {
+                r.becomes(id, State::Closed { why }).await;
+            }
+            let said = r.front.services.list().services[0].why.clone();
+            let said = said.unwrap_or_default();
+            assert_eq!(said.contains("no progress"), !opens, "{said}");
+        });
+    }
 }
 
 /// What an agent is told: its question meets LOST at its first LOSSES tries, then it is answered with the state that the
