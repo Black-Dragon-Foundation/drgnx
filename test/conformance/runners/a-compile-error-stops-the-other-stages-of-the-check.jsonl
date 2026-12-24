@@ -30,7 +30,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"check": "$capture:check", "stages": [{"stage": "lint", "job": "$capture:lint"}, {"stage": "build", "job": "$capture:build"}]}}, "within_ms": 60000}
 {"do": "send", "conn": "r1", "json": {"t": "state", "version": {"epoch": 1, "counter": 1}, "frame": {"state": "fill", "free_for_jobs_mib": 5000, "mode": "away", "role": "dedicated", "ceiling_mib": 0, "need_mib": 0, "terms": {"avail_mib": 7000, "floor_mib": 0, "reserve_mib": 0, "owed_mib": 0}}}}
 {"do": "send", "conn": "r1", "json": {"t": "pull", "version": {"epoch": 1, "counter": 1}, "free_for_jobs_mib": 5000}}
-{"do": "expect", "conn": "r1", "json": {"t": "job", "r": {"job": "$lint", "attempt": "$capture:attempt", "nonce": "$capture:nonce"}, "spec": {"derived": {"compiles": "linux"}}}, "within_ms": 30000}
+{"do": "expect", "conn": "r1", "json": {"t": "job", "r": {"job": "$lint", "attempt": "$capture:attempt", "nonce": "$capture:nonce"}, "spec": {"name": "lint"}}, "within_ms": 30000}
 {"do": "send", "conn": "r1", "json": {"t": "admit", "r": {"job": "$lint", "attempt": "$attempt", "nonce": "$nonce"}, "grant": {"cores": 1, "mem_cap_mib": 1024, "reserve_mib": 512}}}
 {"do": "send", "conn": "r1", "json": {"t": "started", "r": {"job": "$lint", "attempt": "$attempt", "nonce": "$nonce"}, "unit": "u1", "at": 1}}
 {"do": "send", "conn": "r1", "json": {"t": "finished", "r": {"job": "$lint", "attempt": "$attempt", "nonce": "$nonce"}, "result": {"verdict": "Red", "step": {"index": 1, "of": 1, "exit": 101, "signal": null, "tail": ["error[E0432]: unresolved import", "drgnx: this tree does not compile"]}}}}
