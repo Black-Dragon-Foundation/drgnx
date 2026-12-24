@@ -646,6 +646,40 @@ impl Hub for ToolHub {
         })
     }
 
+    /// The workbench tools `change` and `tx`: the overlay of the caller's session in the folder it works in.
+    fn workbench(
+        &self,
+        root: std::path::PathBuf,
+        session: Option<String>,
+        tool: String,
+        op: String,
+        args: serde_json::Value,
+    ) -> BoxFuture<'_, mimir::ToolResult> {
+        let front = self.front();
+        Box::pin(async move {
+            let Some(f) = front else {
+                return mimir::ToolResult::Err("the hub is starting".into());
+            };
+            let done = laekr::overlay::serve::serve(
+                &*f,
+                laekr::overlay::serve::By::Agent,
+                root,
+                session,
+                &tool,
+                &op,
+                args,
+            )
+            .await;
+            match done.refused {
+                true => mimir::ToolResult::Err(done.text),
+                false => mimir::ToolResult::Ok {
+                    text: done.text,
+                    structured: None,
+                },
+            }
+        })
+    }
+
     fn loop_records_need_manager(&self) -> bool {
         self.settings.loop_records_need_manager()
     }

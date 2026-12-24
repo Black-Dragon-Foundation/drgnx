@@ -931,6 +931,18 @@ impl Settings {
         u64::from(self.values_for(None).workbench_seen_max_calls)
     }
 
+    /// The command `tx check` formats the changed files with (`workbench.format-command`): the user's own value, read from
+    /// the settings in memory at each call.
+    pub fn workbench_format_command(&self) -> Option<String> {
+        self.values_for(None).workbench_format_command
+    }
+
+    /// The command `tx check` runs for the project's file rules (`workbench.file-rules-command`): the user's own value, read
+    /// from the settings in memory at each call.
+    pub fn workbench_file_rules_command(&self) -> Option<String> {
+        self.values_for(None).workbench_file_rules_command
+    }
+
     /// Set whether only the user closes tasks: at the `user` level, or in the project-local file of FOLDER's project.
     pub fn set_only_user_closes(
         &self,

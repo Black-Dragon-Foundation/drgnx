@@ -1,0 +1,753 @@
+//! The session overlays on the streams service (agent workbench spec §5.3 and §5.4, plan Tasks 9, 10 and 12): the glue
+//! between the one state table of `spor::overlay`, the fork's texts, the disk and `hefill::apply`.
+//!
+//! - An overlay is a fork of the branch's trunk for one `(key, worktree)`. On the first touch of a path, the fork's text is
+//!   made equal to the disk's text (and a second document, under [`BASE_DIR`], keeps that text as the base of the file);
+//!   `base[path]` in the state is the hash of it. The session's changes are takes of the agent's writer made with
+//!   `whole_text_events`.
+//! - **One writer of the state:** every change of an overlay's state goes through `Store::overlay_event`. This module sends
+//!   events; it keeps no copy of a state.
+//! - [`commit`] writes the files and ends the overlay; it does not merge the fork into the trunk by the CRDT (the trunk
+//!   takes the disk's text through the disk's outside writer, as for any other write).
+//! - No timer: an overlay stays until `commit` or `discard`. The end of its session ([`Service::overlay_session_gone`])
+//!   changes nothing and names what stays, so the hub tells the manager.
+
+pub mod check;
+pub mod commit;
+pub mod door;
+pub mod serve;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use hefill::apply::{Change, Outcome, Target};
+use hrafn::aside::Body;
+use hrafn::chunk::ParserSet;
+use hrafn::resolve::ResolveView;
+use skra::{Event, StreamId};
+use spor::overlay::{ABSENT, OverlayEvent, OverlayState, text_hash};
+use spor::{Cause, Store, TakeFrom};
+
+use self::check::{Changed, Commands, Verdict, check, texts_of};
+use self::commit::{Disk, Refusal, Request, git_commit, unsaved_over, verify, write_all};
+use crate::streams::Service;
+use crate::streams::edit::{Agent, agent_writer, whole_text_events};
+use crate::streams::sessions::DISK_BASE;
+
+/// The folder in the fork where the text of each touched file, as the disk had it at the first touch, is kept.
+const BASE_DIR: &str = ".drgnx-overlay-base";
+
+/// The most bytes of a file that the overlay reads from the disk.
+const FILE_MAX: u64 = 64 << 20;
+
+/// Where a session's overlay is: its key (the agent's bridge identity), the worktree's folder and its branch.
+#[derive(Clone, Debug)]
+pub struct Seat {
+    pub key: String,
+    pub root: PathBuf,
+    pub branch: String,
+}
+
+/// An overlay that stays after its session ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Left {
+    pub key: String,
+    pub root: PathBuf,
+    pub files: Vec<String>,
+}
+
+/// What a rebase left: the files whose changes met a change of the disk on the same lines. Their overlay text is as it was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rebased {
+    pub conflicts: Vec<String>,
+}
+
+/// What a commit wrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Committed {
+    pub files: Vec<String>,
+    /// The git commit, when the call had a message.
+    pub commit: Option<String>,
+}
+
+/// The wall time now, in milliseconds (on the clock of the caller: read it in async code, never on the store's thread).
+fn now_ms() -> u64 {
+    stund::wall()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// A path that is empty, absolute or leaves the worktree.
+fn outside(path: &str) -> bool {
+    let p = Path::new(path);
+    path.is_empty()
+        || p.is_absolute()
+        || p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
+fn target_path(t: &Target) -> &str {
+    match t {
+        Target::Handle(h) => h.path.as_str(),
+        Target::Range { path, .. } | Target::Insert { path, .. } | Target::NewFile { path } => {
+            path.as_str()
+        }
+    }
+}
+
+/// The text of the file at ABS; none when it is not there.
+async fn read_text(abs: &Path) -> villa::Result<Option<String>> {
+    match eitri::read_string_async(abs, FILE_MAX).await {
+        Ok(t) => Ok(Some(t)),
+        Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The base of each touched path, as the state keeps it.
+fn base_of(s: &OverlayState) -> BTreeMap<String, String> {
+    match s {
+        OverlayState::Open { base, .. }
+        | OverlayState::Checked { base, .. }
+        | OverlayState::Committing { base, .. }
+        | OverlayState::Diverged { base, .. } => base.clone(),
+        OverlayState::Empty | OverlayState::Ended { .. } => BTreeMap::new(),
+    }
+}
+
+fn base_path(path: &str) -> PathBuf {
+    Path::new(BASE_DIR).join(path)
+}
+
+/// The text of the file at PATH of stream S now; none when there is no such document.
+fn fork_text(
+    st: &mut Store,
+    b: &saman::Blocking,
+    s: StreamId,
+    path: &Path,
+) -> villa::Result<Option<String>> {
+    match st.text(b, s, path)? {
+        Some(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| {
+            villa::Error::invalid(format!("{} in an overlay is not text", path.display()))
+        }),
+        None => Ok(None),
+    }
+}
+
+fn put(
+    b: &saman::Blocking,
+    st: &mut Store,
+    s: StreamId,
+    evs: Vec<Event>,
+    cause: &Cause,
+) -> villa::Result<()> {
+    if !evs.is_empty() {
+        st.take(b, s, &evs, cause, TakeFrom::Tool)?;
+    }
+    Ok(())
+}
+
+fn find(st: &Store, seat: &Seat) -> villa::Result<Option<StreamId>> {
+    st.overlay_of(&seat.key, &seat.root.to_string_lossy())
+}
+
+/// The three-way merge of the lines: OURS and THEIRS both changed BASE. None when a change of one meets a change of the other.
+fn merge3(base: &str, ours: &str, theirs: &str) -> Option<String> {
+    use similar::{DiffOp, TextDiff};
+    if ours == theirs || base == theirs {
+        return Some(ours.to_owned());
+    }
+    if base == ours {
+        return Some(theirs.to_owned());
+    }
+    let lines = |t: &str| {
+        t.split_inclusive('\n')
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let base_lines = lines(base);
+    let hunks = |other: &str| -> Vec<(usize, usize, String)> {
+        let other_lines = lines(other);
+        TextDiff::from_lines(base, other)
+            .ops()
+            .iter()
+            .filter(|op| !matches!(op, DiffOp::Equal { .. }))
+            .map(|op| {
+                let (old, new) = (op.old_range(), op.new_range());
+                (old.start, old.end, other_lines[new].concat())
+            })
+            .collect()
+    };
+    let (mine, yours) = (hunks(ours), hunks(theirs));
+    for x in &mine {
+        for y in &yours {
+            if (x.0 < y.1 && y.0 < x.1) || x.0 == y.0 {
+                return None;
+            }
+        }
+    }
+    let mut all: Vec<_> = mine.into_iter().chain(yours).collect();
+    all.sort_by_key(|h| (h.0, h.1));
+    let mut out = String::new();
+    let mut at = 0;
+    for (start, end, text) in all {
+        out.push_str(&base_lines[at..start].concat());
+        out.push_str(&text);
+        at = end;
+    }
+    out.push_str(&base_lines[at..].concat());
+    Some(out)
+}
+
+/// The project's files and the overlay's texts over them, for the resolver.
+struct DiskView<'a> {
+    b: &'a saman::Blocking,
+    root: &'a Path,
+    texts: &'a BTreeMap<String, Option<String>>,
+}
+
+impl ResolveView for DiskView<'_> {
+    fn files(&self) -> villa::Result<Vec<String>> {
+        use stofn::git::{As, LOCAL, git};
+        let mut out: BTreeSet<String> = self.texts.keys().cloned().collect();
+        // a folder that git does not know has no more files than the overlay's own
+        if let Ok(listed) = git(
+            self.b,
+            self.root,
+            As::Reader,
+            &["ls-files", "-z"],
+            None,
+            Some(LOCAL),
+            None,
+        ) {
+            for name in String::from_utf8_lossy(&listed).split('\0') {
+                if !name.is_empty() {
+                    out.insert(name.to_owned());
+                }
+            }
+        }
+        for (path, text) in self.texts {
+            if text.is_none() {
+                out.remove(path);
+            }
+        }
+        Ok(out.into_iter().collect())
+    }
+
+    fn text(&self, path: &str) -> villa::Result<Option<String>> {
+        if let Some(t) = self.texts.get(path) {
+            return Ok(t.clone());
+        }
+        if outside(path) {
+            return Ok(None);
+        }
+        // a file that is not text has no text here
+        Ok(eitri::read_string(self.b, &self.root.join(path), FILE_MAX).ok())
+    }
+}
+
+/// The edit of SEAT's overlay, on the store's thread.
+fn edit_in(
+    b: &saman::Blocking,
+    st: &mut Store,
+    seat: &Seat,
+    changes: &[Change],
+    disk: &BTreeMap<String, Option<String>>,
+    now: u64,
+) -> villa::Result<Vec<Outcome>> {
+    let worktree = seat.root.to_string_lossy().into_owned();
+    let s = st.overlay_open(b, &seat.key, &worktree, &seat.branch)?;
+    let state = st.overlay_state(s)?;
+    // refused before a text of the fork is written: the state would refuse the change only after
+    if matches!(state, OverlayState::Committing { .. }) {
+        return Err(villa::Error::conflict(
+            "a commit of this overlay is running: call again when it has answered",
+        ));
+    }
+    let base = base_of(&state);
+    // the texts the call finds: the overlay's for a path it has touched, the disk's for any other
+    let mut before: BTreeMap<String, String> = BTreeMap::new();
+    for (path, on_disk) in disk {
+        if base.contains_key(path) {
+            if let Some(t) = fork_text(st, b, s, Path::new(path))? {
+                before.insert(path.clone(), t);
+            }
+        } else if let Some(t) = on_disk {
+            before.insert(path.clone(), t.clone());
+        }
+    }
+    let mut texts = before.clone();
+    let out = hefill::apply::apply(&mut texts, changes, &|_| None);
+    let cause = Cause {
+        session: Some(seat.key.clone()),
+        turn: Some(now.to_string()),
+        ..Cause::default()
+    };
+    let agent = agent_writer(
+        st,
+        &Agent {
+            sid: seat.key.clone(),
+        },
+    )?;
+    let disk_writer = bru::outside_writer(st, DISK_BASE)?;
+    let mut touched: Vec<(String, String)> = Vec::new();
+    for (path, after) in &texts {
+        if before.get(path) == Some(after) {
+            continue;
+        }
+        let rel = Path::new(path);
+        let hash = match base.get(path) {
+            Some(h) => h.clone(),
+            None => {
+                // the first touch: the fork has the disk's text, and keeps it as the file's base
+                let on_disk = disk.get(path).and_then(|t| t.as_deref());
+                let evs = whole_text_events(b, st, s, disk_writer, None, rel, on_disk)?;
+                put(b, st, s, evs, &cause)?;
+                let evs =
+                    whole_text_events(b, st, s, disk_writer, None, &base_path(path), on_disk)?;
+                put(b, st, s, evs, &cause)?;
+                on_disk.map_or_else(|| ABSENT.to_owned(), text_hash)
+            }
+        };
+        let evs = whole_text_events(b, st, s, agent, None, rel, Some(after))?;
+        put(b, st, s, evs, &cause)?;
+        touched.push((path.clone(), hash));
+    }
+    if !touched.is_empty() {
+        st.overlay_event(s, &OverlayEvent::Changed { paths: touched })?;
+    }
+    Ok(out)
+}
+
+/// What a commit that has begun works from: the overlay's stream, its files and their base.
+type Started = (StreamId, Vec<Changed>, BTreeMap<String, String>);
+
+/// The start of a commit of TOKEN: the overlay's stream, its files and their base, with the overlay marked as being
+/// committed; a refusal when the token is not the one of the last check.
+fn commit_starts(
+    b: &saman::Blocking,
+    st: &mut Store,
+    seat: &Seat,
+    token: &str,
+) -> villa::Result<Result<Started, Refusal>> {
+    let Some(s) = find(st, seat)? else {
+        return Ok(Err(Refusal::StaleToken));
+    };
+    let state = st.overlay_state(s)?;
+    match &state {
+        OverlayState::Checked { token: checked, .. } if checked == token => {}
+        OverlayState::Committing { .. } => return Ok(Err(Refusal::Running)),
+        _ => return Ok(Err(Refusal::StaleToken)),
+    }
+    let files = files_in(b, st, seat)?;
+    st.overlay_event(
+        s,
+        &OverlayEvent::CommitStarted {
+            token: token.to_owned(),
+        },
+    )?;
+    Ok(Ok((s, files, base_of(&state))))
+}
+
+/// Each file that the overlay touched, on the store's thread.
+fn files_in(b: &saman::Blocking, st: &mut Store, seat: &Seat) -> villa::Result<Vec<Changed>> {
+    let Some(s) = find(st, seat)? else {
+        return Ok(Vec::new());
+    };
+    let state = st.overlay_state(s)?;
+    let mut out = Vec::new();
+    for path in base_of(&state).keys() {
+        out.push(Changed {
+            path: path.clone(),
+            before: fork_text(st, b, s, &base_path(path))?,
+            after: fork_text(st, b, s, Path::new(path))?,
+        });
+    }
+    Ok(out)
+}
+
+impl Service {
+    /// CHANGES in order, into the overlay of SEAT (made when it has none): one outcome for each, as `hefill::apply` judges
+    /// them against the texts of the overlay. The disk is not written.
+    pub async fn overlay_edit(
+        &self,
+        seat: &Seat,
+        changes: Vec<Change>,
+    ) -> villa::Result<Vec<Outcome>> {
+        let mut disk: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for c in &changes {
+            let path = target_path(&c.at);
+            if outside(path) || disk.contains_key(path) {
+                continue;
+            }
+            disk.insert(path.to_owned(), read_text(&seat.root.join(path)).await?);
+        }
+        let (seat, now) = (seat.clone(), now_ms());
+        self.call(move |b, st| edit_in(b, st, &seat, &changes, &disk, now))
+            .await?
+    }
+
+    /// Each file that the overlay of SEAT touched: its text on the disk when it was first touched, and its text now.
+    pub async fn overlay_files(&self, seat: &Seat) -> villa::Result<Vec<Changed>> {
+        let seat = seat.clone();
+        self.call(move |b, st| files_in(b, st, &seat)).await?
+    }
+
+    /// The texts of the overlay that the session KEY has in the worktree ROOT, for a read that must see them; none of them
+    /// when the session has no overlay there.
+    pub async fn overlay_texts(
+        &self,
+        key: &str,
+        root: &Path,
+    ) -> villa::Result<Vec<(String, Body)>> {
+        let (key, root) = (key.to_owned(), root.to_string_lossy().into_owned());
+        self.call(move |b, st| -> villa::Result<Vec<(String, Body)>> {
+            let Some(s) = st.overlay_of(&key, &root)? else {
+                return Ok(Vec::new());
+            };
+            let state = st.overlay_state(s)?;
+            let mut texts = Vec::new();
+            for path in base_of(&state).keys() {
+                let body = match fork_text(st, b, s, Path::new(path))? {
+                    Some(t) => Body::Text(Arc::from(t.into_bytes())),
+                    None => Body::Gone,
+                };
+                texts.push((path.clone(), body));
+            }
+            Ok(texts)
+        })
+        .await?
+    }
+
+    /// Whether an overlay that is not over, of a key that KEYS accepts, holds the file at the absolute PATH.
+    pub async fn overlay_holds(
+        &self,
+        path: &Path,
+        keys: impl Fn(&str) -> bool + Send + 'static,
+    ) -> villa::Result<bool> {
+        let path = path.to_owned();
+        self.call(move |_, st| -> villa::Result<bool> {
+            for (key, worktree, s) in st.overlays_live()? {
+                let Ok(rel) = path.strip_prefix(&worktree) else {
+                    continue;
+                };
+                if keys(&key)
+                    && base_of(&st.overlay_state(s)?).contains_key(&*rel.to_string_lossy())
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+        .await?
+    }
+
+    /// The state of the overlay of SEAT (`Empty` when it has none).
+    pub async fn overlay_state(&self, seat: &Seat) -> villa::Result<OverlayState> {
+        let seat = seat.clone();
+        self.call(move |_, st| match find(st, &seat)? {
+            Some(s) => st.overlay_state(s),
+            None => Ok(OverlayState::Empty),
+        })
+        .await?
+    }
+
+    /// `check` over the overlay of SEAT; its token is kept in the state (`Checked`).
+    pub async fn overlay_check(
+        &self,
+        seat: &Seat,
+        set: Arc<ParserSet>,
+        commands: Commands,
+        unsaved: muninn::host::EditorTexts,
+    ) -> villa::Result<Verdict> {
+        let files = self.overlay_files(seat).await?;
+        let root = seat.root.clone();
+        let seen = files.clone();
+        let verdict = crate::clock::blocking(move |b| {
+            let texts = texts_of(&seen);
+            let view = DiskView {
+                b,
+                root: &root,
+                texts: &texts,
+            };
+            let mut verdict = check(b, &set, &view, &seen, &commands)?;
+            verdict.unsaved =
+                unsaved_over(b, &Disk, &root, &texts, &unsaved.texts, &unsaved.unplaced);
+            villa::Result::Ok(verdict)
+        })
+        .await??;
+        let (seat, token, at) = (seat.clone(), verdict.token.clone(), now_ms());
+        self.call(move |_, st| match find(st, &seat)? {
+            Some(s) => st
+                .overlay_event(s, &OverlayEvent::Checked { token, at })
+                .map(|_| ()),
+            None => Ok(()),
+        })
+        .await??;
+        Ok(verdict)
+    }
+
+    /// Whether `commit` with TOKEN would write the files now: the token of the last check, no unsaved editor text and
+    /// each file on the disk as it was. Nothing is written; a disk that differs makes the overlay `Diverged`, as at a
+    /// commit. It comes before the user is asked, so that no card is raised for a commit that is refused anyway.
+    pub(crate) async fn overlay_ready(
+        &self,
+        seat: &Seat,
+        token: &str,
+        unsaved: &muninn::host::EditorTexts,
+    ) -> villa::Result<Result<(), Refusal>> {
+        let state = self.overlay_state(seat).await?;
+        match &state {
+            OverlayState::Checked { token: checked, .. } if checked == token => {}
+            OverlayState::Committing { .. } => return Ok(Err(Refusal::Running)),
+            _ => return Ok(Err(Refusal::StaleToken)),
+        }
+        let files = self.overlay_files(seat).await?;
+        let (texts, base, root) = (texts_of(&files), base_of(&state), seat.root.clone());
+        let (token, unsaved) = (token.to_owned(), unsaved.clone());
+        let ready = crate::clock::blocking(move |b| {
+            verify(
+                b,
+                &Disk,
+                &Request {
+                    root: &root,
+                    token: &token,
+                    texts: &texts,
+                    base: &base,
+                    unsaved: &unsaved.texts,
+                    unplaced: &unsaved.unplaced,
+                },
+            )
+        })
+        .await?;
+        if let Err(Refusal::DiskDiffers { files }) = &ready {
+            let seat = seat.clone();
+            let ev = OverlayEvent::DiskDiffers {
+                files: files.clone(),
+            };
+            self.call(move |_, st| match find(st, &seat)? {
+                Some(s) => st.overlay_event(s, &ev).map(|_| ()),
+                None => Ok(()),
+            })
+            .await??;
+        }
+        Ok(ready)
+    }
+
+    /// `commit` of the overlay of SEAT with TOKEN (and a git commit of the files when MESSAGE is given). A refusal leaves the
+    /// overlay as it was, except that a disk that differs makes it `Diverged`.
+    pub async fn overlay_commit(
+        &self,
+        seat: &Seat,
+        token: String,
+        message: Option<String>,
+        unsaved: muninn::host::EditorTexts,
+    ) -> villa::Result<Result<Committed, Refusal>> {
+        // one step of the store's writer: no change of this session goes in between the check of the token, the texts
+        // that are written and the state that says so
+        let (seat_at, of) = (seat.clone(), token.clone());
+        let started = self
+            .call(move |b, st| commit_starts(b, st, &seat_at, &of))
+            .await??;
+        let (stream, files, base) = match started {
+            Ok(x) => x,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let (texts, root) = (texts_of(&files), seat.root.clone());
+        let done = crate::clock::blocking(move |b| {
+            write_all(
+                b,
+                &Disk,
+                &Request {
+                    root: &root,
+                    token: &token,
+                    texts: &texts,
+                    base: &base,
+                    unsaved: &unsaved.texts,
+                    unplaced: &unsaved.unplaced,
+                },
+            )
+        })
+        .await;
+        let written = match done {
+            Ok(Ok(w)) => w,
+            Ok(Err(refusal)) => {
+                let ev = match &refusal {
+                    Refusal::DiskDiffers { files } => OverlayEvent::DiskDiffers {
+                        files: files.clone(),
+                    },
+                    _ => OverlayEvent::CommitFailed,
+                };
+                self.commit_event(stream, ev).await?;
+                return Ok(Err(refusal));
+            }
+            Err(e) => {
+                self.commit_event(stream, OverlayEvent::CommitFailed)
+                    .await?;
+                return Err(e);
+            }
+        };
+        // the files are on the disk now: the overlay is over, whether or not git takes the commit
+        let committed = match &message {
+            Some(message) => {
+                let (root, paths, message) =
+                    (seat.root.clone(), written.files.clone(), message.clone());
+                crate::clock::blocking(move |b| git_commit(b, &root, &paths, &message))
+                    .await?
+                    .map(Some)
+            }
+            None => Ok(None),
+        };
+        let commit = committed.as_ref().ok().cloned().flatten();
+        self.commit_event(stream, OverlayEvent::Committed { commit })
+            .await?;
+        match committed {
+            Ok(commit) => Ok(Ok(Committed {
+                files: written.files,
+                commit,
+            })),
+            Err(e) => Ok(Err(Refusal::GitFailed {
+                files: written.files,
+                why: e.to_string(),
+            })),
+        }
+    }
+
+    /// EV, the end of the commit of overlay stream STREAM. An overlay that a discard ended meanwhile takes no more events:
+    /// the files are written all the same.
+    async fn commit_event(&self, stream: StreamId, ev: OverlayEvent) -> villa::Result<()> {
+        self.call(move |_, st| {
+            if matches!(st.overlay_state(stream)?, OverlayState::Ended { .. }) {
+                return Ok(());
+            }
+            st.overlay_event(stream, &ev).map(|_| ())
+        })
+        .await?
+    }
+
+    /// `rebase`: the overlay's changes applied again on the disk's text now.
+    pub async fn overlay_rebase(&self, seat: &Seat) -> villa::Result<Rebased> {
+        let files = self.overlay_files(seat).await?;
+        let mut now_disk: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for c in &files {
+            now_disk.insert(c.path.clone(), read_text(&seat.root.join(&c.path)).await?);
+        }
+        let (seat, now) = (seat.clone(), now_ms());
+        self.call(move |b, st| rebase_in(b, st, &seat, &files, &now_disk, now))
+            .await?
+    }
+
+    /// The session KEY ended: each of its overlays that is not over, which stays.
+    pub async fn overlay_session_gone(&self, key: &str) -> villa::Result<Vec<Left>> {
+        let key = key.to_owned();
+        self.call(move |_, st| -> villa::Result<Vec<Left>> {
+            let mut left = Vec::new();
+            for (s, of, worktree, state) in st.overlays()? {
+                if of != key {
+                    continue;
+                }
+                st.overlay_event(s, &OverlayEvent::SessionGone)?;
+                left.push(Left {
+                    key: of,
+                    root: PathBuf::from(worktree),
+                    files: base_of(&state).into_keys().collect(),
+                });
+            }
+            Ok(left)
+        })
+        .await?
+    }
+
+    /// `discard`: the overlay of SEAT ends and its texts go.
+    pub async fn overlay_discard(&self, seat: &Seat) -> villa::Result<()> {
+        let seat2 = seat.clone();
+        self.call(move |_, st| match find(st, &seat2)? {
+            Some(s) => st.overlay_event(s, &OverlayEvent::Discarded).map(|_| ()),
+            None => Ok(()),
+        })
+        .await??;
+        Ok(())
+    }
+}
+
+/// The rebase of SEAT's overlay, on the store's thread. FILES are the overlay's files as they were, NOW_DISK the disk's text now.
+fn rebase_in(
+    b: &saman::Blocking,
+    st: &mut Store,
+    seat: &Seat,
+    files: &[Changed],
+    now_disk: &BTreeMap<String, Option<String>>,
+    now: u64,
+) -> villa::Result<Rebased> {
+    let Some(s) = find(st, seat)? else {
+        return Ok(Rebased {
+            conflicts: Vec::new(),
+        });
+    };
+    let state = st.overlay_state(s)?;
+    let mut base = base_of(&state);
+    if base.is_empty() {
+        return Ok(Rebased {
+            conflicts: Vec::new(),
+        });
+    }
+    let cause = Cause {
+        session: Some(seat.key.clone()),
+        turn: Some(now.to_string()),
+        ..Cause::default()
+    };
+    let agent = agent_writer(
+        st,
+        &Agent {
+            sid: seat.key.clone(),
+        },
+    )?;
+    let disk_writer = bru::outside_writer(st, DISK_BASE)?;
+    let mut conflicts = Vec::new();
+    for c in files {
+        let disk = now_disk.get(&c.path).cloned().flatten();
+        let hash = disk.as_deref().map_or_else(|| ABSENT.to_owned(), text_hash);
+        if base.get(&c.path) == Some(&hash) {
+            continue;
+        }
+        let merged = match (&c.before, &c.after, &disk) {
+            // the user's text and the overlay's are the same already
+            (_, Some(after), Some(disk)) if after == disk => Some(disk.clone()),
+            (Some(before), Some(after), Some(disk)) => merge3(before, after, disk),
+            // a file that the user made or removed under the overlay's change
+            _ => None,
+        };
+        let Some(merged) = merged else {
+            conflicts.push(c.path.clone());
+            continue;
+        };
+        let rel = Path::new(&c.path);
+        let evs = whole_text_events(b, st, s, agent, None, rel, Some(&merged))?;
+        put(b, st, s, evs, &cause)?;
+        let evs = whole_text_events(
+            b,
+            st,
+            s,
+            disk_writer,
+            None,
+            &base_path(&c.path),
+            disk.as_deref(),
+        )?;
+        put(b, st, s, evs, &cause)?;
+        base.insert(c.path.clone(), hash);
+    }
+    st.overlay_event(s, &OverlayEvent::Rebased { base })?;
+    if !conflicts.is_empty() {
+        st.overlay_event(
+            s,
+            &OverlayEvent::DiskDiffers {
+                files: conflicts.clone(),
+            },
+        )?;
+    }
+    Ok(Rebased { conflicts })
+}
+
+#[cfg(test)]
+mod tests;

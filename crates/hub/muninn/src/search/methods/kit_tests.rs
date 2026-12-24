@@ -97,6 +97,19 @@ impl Host for FakeHost {
     fn runtime_db(&self) -> Option<urdr::Handle> {
         Some(self.runtime.clone())
     }
+    fn overlay_texts<'a>(
+        &'a self,
+        _session: &'a str,
+        _root: &'a Path,
+    ) -> Boxed<'a, villa::Result<hrafn::aside::Overlaid>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn unsaved_texts<'a>(
+        &'a self,
+        _root: &'a Path,
+    ) -> Boxed<'a, villa::Result<crate::host::EditorTexts>> {
+        Box::pin(async { Ok(Default::default()) })
+    }
 }
 
 /// The real search hub with its folders under DIR, bound to a host with its settings. The stores stay open as long as

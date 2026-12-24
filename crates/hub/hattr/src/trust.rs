@@ -292,6 +292,16 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "how many calls the hub trusts what it told an agent; a repository's file never sets it",
     ),
     (
+        "workbench.format-command",
+        D,
+        "a command the hub runs on your machine; a repository's file never names it",
+    ),
+    (
+        "workbench.file-rules-command",
+        D,
+        "a command the hub runs on your machine; a repository's file never names it",
+    ),
+    (
         "merge.coarse-above",
         A,
         "a team's choice of the size above which a merge is judged by lines",

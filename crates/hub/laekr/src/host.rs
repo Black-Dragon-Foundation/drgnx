@@ -27,6 +27,15 @@ pub trait Host: einherjar::host::Host {
         &'a self,
         root: &'a Path,
     ) -> Boxed<'a, Result<Arc<muninn::search::project::Project>, Error>>;
+    /// The grammars the index parses with now, for an overlay's `check`.
+    fn parser_set(&self) -> Arc<hrafn::chunk::ParserSet>;
+    /// Why the text of PATH is not shown and the file not written: it is on the deny list in force. `None`: it is not.
+    fn denied<'a>(&'a self, path: std::path::PathBuf) -> Boxed<'a, Option<String>>;
+    /// The texts under ROOT that the user's editor holds and has not saved: `tx` does not write over them.
+    fn editor_unsaved<'a>(
+        &'a self,
+        root: &'a Path,
+    ) -> Boxed<'a, villa::Result<muninn::host::EditorTexts>>;
 }
 
 impl<H: Host + ?Sized> Host for Arc<H> {
@@ -56,5 +65,17 @@ impl<H: Host + ?Sized> Host for Arc<H> {
         root: &'a Path,
     ) -> Boxed<'a, Result<Arc<muninn::search::project::Project>, Error>> {
         (**self).index_project(root)
+    }
+    fn parser_set(&self) -> Arc<hrafn::chunk::ParserSet> {
+        (**self).parser_set()
+    }
+    fn denied<'a>(&'a self, path: std::path::PathBuf) -> Boxed<'a, Option<String>> {
+        (**self).denied(path)
+    }
+    fn editor_unsaved<'a>(
+        &'a self,
+        root: &'a Path,
+    ) -> Boxed<'a, villa::Result<muninn::host::EditorTexts>> {
+        (**self).editor_unsaved(root)
     }
 }

@@ -77,10 +77,13 @@ pub trait Backend: Send + Sync {
     ) -> BoxFuture<'a, Result<Value, String>>;
 
     /// The hash of the text of each of RANGES (a path relative to ROOT, its first and last line) as the files are now:
-    /// a range of a file that cannot be read has none. A backend that does not read files answers none.
+    /// a range of a file that cannot be read has none. A backend that does not read files answers none. SESSION is the
+    /// asking agent: a file that its overlay changed is read as the overlay has it, so that the handle names the text the
+    /// agent sees.
     fn hashes<'a>(
         &'a self,
         _root: &'a Path,
+        _session: Option<&'a str>,
         _ranges: Vec<(String, u32, u32)>,
     ) -> BoxFuture<'a, Hashes> {
         Box::pin(async { Hashes::new() })
@@ -484,7 +487,9 @@ async fn hashes_for(ctx: &SearchCtx, root: &Path, mut ranges: Vec<(String, u32, 
     if ranges.is_empty() {
         return Hashes::new();
     }
-    ctx.backend.hashes(root, ranges).await
+    ctx.backend
+        .hashes(root, ctx.session.as_deref(), ranges)
+        .await
 }
 
 /// The exact lines a text answer shows at most; the rest are counted.
@@ -512,6 +517,15 @@ fn handle_tail(hashes: &Hashes, path: &str, symbol: Option<&str>, start: u32, en
         })
 }
 
+/// What a line of an answer says when its text is not the disk's.
+fn source_mark(source: Option<w::TextSource>) -> &'static str {
+    match source {
+        Some(w::TextSource::Overlay) => "  [overlay]",
+        Some(w::TextSource::Unsaved) => "  [not saved]",
+        None => "",
+    }
+}
+
 /// The last line of an answer that has a NOTICE for the user (a bypass of the deny-list); nothing without one.
 pub fn notice_line(notice: Option<&str>) -> String {
     notice.map_or_else(String::new, |n| format!("notice for the user: {n}\n"))
@@ -524,7 +538,13 @@ pub fn render_at(a: &w::QueryAnswer, hashes: &Hashes) -> String {
         out.push_str("no results\n");
     }
     for e in a.exact.iter().take(EXACT_SHOWN) {
-        out.push_str(&format!("{}:{}: {}\n", e.path, e.line, e.text));
+        out.push_str(&format!(
+            "{}:{}: {}{}\n",
+            e.path,
+            e.line,
+            e.text,
+            source_mark(e.source)
+        ));
     }
     if a.exact.len() > EXACT_SHOWN {
         out.push_str(&format!(
@@ -658,6 +678,7 @@ impl Tool<SearchCtx> for Search {
                 "exclude": a.exclude,
                 "git_scope": a.git_scope,
                 "git_base": a.git_base,
+                "session": ctx.session,
             });
             let params: w::QueryParams = match serde_json::from_value(strip_nulls(params)) {
                 Ok(p) => p,
@@ -686,6 +707,11 @@ impl Tool<SearchCtx> for Search {
 /// still has to index, if any.
 pub fn fresh_line(f: &w::Fresh) -> String {
     let view = f.view.line();
+    let view = match f.overlay_files {
+        0 => view,
+        1 => format!("{view}; 1 overlay file: no vectors"),
+        n => format!("{view}; {n} overlay files: no vectors"),
+    };
     match f.files_pending {
         0 => view,
         n => format!("{view}; index: {n} files waiting to be indexed"),
@@ -738,7 +764,7 @@ pub fn render_symbols_at(a: &w::SymbolsAnswer, hashes: &Hashes) -> String {
 fn symbol_lines(out: &mut String, symbols: &[w::SymbolHit], hashes: &Hashes) {
     for s in symbols {
         out.push_str(&format!(
-            "{}:{}-{}  {}  {}{}{}{}\n",
+            "{}:{}-{}  {}  {}{}{}{}{}\n",
             s.path,
             s.line_start,
             s.line_end,
@@ -750,6 +776,7 @@ fn symbol_lines(out: &mut String, symbols: &[w::SymbolHit], hashes: &Hashes) {
             s.doc1
                 .as_ref()
                 .map_or(String::new(), |d| format!("  — {d}")),
+            source_mark(s.source),
             handle_tail(hashes, &s.path, Some(&s.name), s.line_start, s.line_end)
         ));
         if !s.sig.is_empty() {
@@ -765,7 +792,7 @@ pub fn render_outline(a: &w::OutlineAnswer) -> String {
 
 /// [`render_outline`] with each definition's line ending in its handle.
 pub fn render_outline_at(a: &w::OutlineAnswer, hashes: &Hashes) -> String {
-    let mut out = format!("{} ({})\n", a.path, a.lang);
+    let mut out = format!("{} ({}){}\n", a.path, a.lang, source_mark(a.source));
     if a.entries.is_empty() {
         out.push_str("no definitions\n");
     }
@@ -939,6 +966,7 @@ impl Tool<SearchCtx> for Symbols {
                 ("scope", json!(a.scope)),
                 ("k", json!(a.k)),
                 ("base", json!(a.base)),
+                ("session", json!(ctx.session)),
             ] {
                 if !v.is_null() {
                     params[key] = v;
@@ -1036,6 +1064,9 @@ impl Tool<SearchCtx> for OutlineTool {
             if let Some(b) = a.base {
                 params["base"] = json!(b);
             }
+            if let Some(session) = &ctx.session {
+                params["session"] = json!(session);
+            }
             match ctx.backend.call("search/outline", params).await {
                 Ok(v) => match serde_json::from_value::<w::OutlineAnswer>(v.clone()) {
                     Ok(answer) => {
@@ -1120,12 +1151,13 @@ fn usage_lines(
     for u in usages {
         let lines: Vec<String> = u.lines.iter().map(u32::to_string).collect();
         out.push_str(&format!(
-            "{}:{}  in {}  ×{}  [lines {}]{}\n",
+            "{}:{}  in {}  ×{}  [lines {}]{}{}\n",
             u.path,
             u.line,
             u.enclosing.as_deref().unwrap_or("(top level)"),
             u.n,
             lines.join(", "),
+            source_mark(u.source),
             handle_tail(hashes, &u.path, None, u.line, u.line)
         ));
     }
@@ -1331,6 +1363,7 @@ impl Tool<SearchCtx> for FindUsages {
                 ("base", json!(a.base)),
                 ("include", json!(a.include)),
                 ("exclude", json!(a.exclude)),
+                ("session", json!(ctx.session)),
             ] {
                 if !v.is_null() {
                     params[key] = v;

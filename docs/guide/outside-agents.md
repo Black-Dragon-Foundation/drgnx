@@ -161,6 +161,13 @@ gets an error that names the op and its tier.
 | `code` | core | - | op `at`: the definition around a line |
 | `code` | core | - | op `bases`: the bases of the branch scope |
 | `code` | core | - | op `searches`: the recent and saved searches |
+| `change` | core | bound, not chat | op `edit`: changes by handle go into the caller's overlay, never to the disk; a chat changes no file |
+| `change` | core | bound, not chat | op `patch`: a patch becomes changes by handle in the overlay; a chat changes no file |
+| `tx` | core | - | op `check`: the problems of the changed lines and the token; the overlay is not changed |
+| `tx` | core | bound, not chat | op `commit`: writes the overlay's files to the disk when the token is the one check gave |
+| `tx` | core | bound, not chat | op `discard`: ends the caller's overlay and drops its texts |
+| `tx` | core | bound, not chat | op `rebase`: applies the overlay again on the disk's text now |
+| `tx` | core | - | op `status`: the overlay's state and files |
 | `hello` | core | - | registers the caller and reads its brief |
 | `list_agents` | core | - | every agent sees who works |
 | `read_inbox` | core | - | the caller's own messages |

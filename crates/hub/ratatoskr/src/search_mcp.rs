@@ -49,30 +49,21 @@ impl Backend for HubBackend {
         })
     }
 
-    /// The files are read as they are now: one read for each file, however many of its ranges are asked.
+    /// The files are read as the asking session sees them: its overlay's text of a file it changed, else the disk's now.
     fn hashes<'a>(
         &'a self,
         root: &'a Path,
+        session: Option<&'a str>,
         ranges: Vec<(String, u32, u32)>,
     ) -> BoxFuture<'a, Hashes> {
         Box::pin(async move {
-            let mut out = Hashes::new();
-            let mut files: std::collections::BTreeMap<String, String> =
-                std::collections::BTreeMap::new();
-            for (path, start, end) in ranges {
-                if !files.contains_key(&path) {
-                    let text = muninn::workbench::file_text(root, &path).await.ok();
-                    // a file that cannot be read has no hash, so its range has no handle
-                    let Some(text) = text else { continue };
-                    files.insert(path.clone(), text);
-                }
-                let Some(text) = files.get(&path) else {
-                    continue;
-                };
-                let lines = hefill::ledger::lines(text, start, end);
-                out.insert((path, start, end), hefill::handle::hash_of(&lines));
-            }
-            out
+            let overlay = match (session, self.0.upgrade()) {
+                (Some(key), Some(front)) => muninn::host::Host::overlay_texts(&*front, key, root)
+                    .await
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            muninn::workbench::hashes_of(root, &overlay, ranges).await
         })
     }
 }
@@ -152,7 +143,7 @@ mod tests {
             ("missing.rs".to_owned(), 1, 1),
             ("../a.rs".to_owned(), 1, 1),
         ];
-        let got = rt.block_on(hub.hashes(dir.path(), ranges));
+        let got = rt.block_on(hub.hashes(dir.path(), None, ranges));
         assert_eq!(got.len(), 2, "{got:?}");
         assert_eq!(
             got[&("a.rs".to_owned(), 2, 3)],

@@ -96,6 +96,78 @@ fn transcript(b: &saman::Blocking, s: &Sandbox, name: &str, lines: &[&str]) -> S
     p.to_str().unwrap().to_owned()
 }
 
+/// The `Edit` of FILE in the sandbox, as the hook gets it.
+fn edit_of(s: &Sandbox, file: &Path) -> Value {
+    json!({"tool_name": "Edit", "session_id": "s1", "cwd": s.dir.path(),
+           "tool_input": {"file_path": file, "old_string": "needle", "new_string": "haystack"}})
+}
+
+// [D] a fake hub
+#[test]
+fn an_edit_of_a_rust_file_is_refused_with_change_edit() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let mut hub = serving(&s, &code);
+        let held = code.join("src/held.rs");
+        let d = run(b, &s, &mut hub, HookEvent::PreEdit, edit_of(&s, &held)).unwrap();
+        assert_eq!(d.rule, "deny-edit-file", "{:?}", d.fired);
+        let out = d.out.unwrap();
+        assert!(
+            out.contains("op=edit") && out.contains("src/held.rs"),
+            "{out}"
+        );
+        // a file that Hrafn does not hold: the edit is the agent's
+        let local = code.join("src/local.rs");
+        let d = run(b, &s, &mut hub, HookEvent::PreEdit, edit_of(&s, &local)).unwrap();
+        assert_eq!((d.rule.as_str(), d.out), ("allow", None), "{:?}", d.fired);
+        // relaxed: the edit goes on, and the rule that fired is named
+        let mut hub = serving(&s, &code).answering(
+            "settings/get:agents.hook-search",
+            json!({"value": "relaxed"}),
+        );
+        let d = run(b, &s, &mut hub, HookEvent::PreEdit, edit_of(&s, &held)).unwrap();
+        assert_eq!(d.out, None, "{:?}", d.fired);
+        assert!(
+            d.fired.iter().any(|f| f == "relaxed-deny-edit-file"),
+            "{:?}",
+            d.fired
+        );
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn an_edit_of_a_file_in_the_overlay_is_refused_with_commit_or_discard() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        // a memory file that is in the overlay: the overlay's refusal outranks the record write
+        let file = s.dir.path().join("kb/memory/slot-queue.md");
+        let mut hub = serving(&s, &code)
+            .answering("records/mirror-kind", json!({"kind": "memory"}))
+            .answering("tx/holds", json!({"held": true}));
+        let d = run(b, &s, &mut hub, HookEvent::PreEdit, edit_of(&s, &file)).unwrap();
+        assert_eq!(d.rule, "deny-overlay", "{:?}", d.fired);
+        let out = d.out.unwrap();
+        assert!(
+            out.contains("tx op=commit") && out.contains("tx op=discard"),
+            "{out}"
+        );
+        assert!(hub.of("memory/write").is_empty(), "{:?}", hub.calls);
+        let asked = hub.of("tx/holds");
+        assert_eq!(asked.len(), 1, "{:?}", hub.calls);
+        assert_eq!(asked[0]["path"], file.to_str().unwrap());
+        assert_eq!(asked[0]["kind"], "claude");
+        assert!(
+            asked[0]["pids"].as_array().is_some_and(|p| !p.is_empty()),
+            "{asked:?}"
+        );
+    })
+    .unwrap();
+}
+
 // [D] a fake hub
 #[test]
 fn an_edit_of_a_memory_file_becomes_a_record_write() {

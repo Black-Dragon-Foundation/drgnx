@@ -51,6 +51,7 @@ pub mod term;
 pub mod timeline;
 pub mod view;
 pub mod work;
+pub mod workbench;
 
 use crate::registry::Method;
 use crate::wire::{Error, ErrorCode};
@@ -559,6 +560,14 @@ params! {
     StreamsSettingsSet(streams::SettingSetParams),
     StreamsSettings(streams::StreamRef),
     StreamsEdit(streams::EditParams),
+    ChangeEdit(workbench::WorkbenchParams),
+    ChangePatch(workbench::WorkbenchParams),
+    TxCheck(workbench::WorkbenchParams),
+    TxCommit(workbench::WorkbenchParams),
+    TxDiscard(workbench::WorkbenchParams),
+    TxRebase(workbench::WorkbenchParams),
+    TxStatus(workbench::WorkbenchParams),
+    TxHolds(workbench::HoldsParams),
 }
 
 /// Every method, in no order.
@@ -609,6 +618,7 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(outside::methods());
     v.extend(bus::methods());
     v.extend(streams::methods());
+    v.extend(workbench::methods());
     v
 }
 

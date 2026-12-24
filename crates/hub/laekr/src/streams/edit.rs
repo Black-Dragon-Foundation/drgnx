@@ -17,7 +17,7 @@ pub struct Agent {
 }
 
 /// The agent's own writer in the registry: one writer for each agent session, the same each time.
-pub(super) fn agent_writer(st: &mut Store, who: &Agent) -> villa::Result<WriterId> {
+pub(crate) fn agent_writer(st: &mut Store, who: &Agent) -> villa::Result<WriterId> {
     let kind = if stjorn::outside::is_ext(&who.sid) {
         WriterKind::Outside
     } else {
@@ -88,7 +88,7 @@ impl Maker {
 
 /// The events that make the text of the file at `path` of stream `s` be `text`: a new document, or the old text replaced.
 /// None when the file has that text already, or when `text` is none (the file is to go).
-pub(super) fn whole_text_events(
+pub(crate) fn whole_text_events(
     b: &saman::Blocking,
     st: &mut Store,
     s: StreamId,

@@ -44,3 +44,77 @@ call that sent it and the text). It answers a read with it:
 
 A `clear` or a compaction of the agent's context empties its ledger, and so does the end of the agent process. A hub restart
 keeps the ledger; a power loss may drop the last rows, and the text is then sent in full again.
+
+## The overlay: change, check, commit
+
+An agent does not write to the disk. Its changes go into its **overlay**: one fork of the editing model for each agent
+session and worktree. The files on the disk stay as they are until a commit. While a file is
+in an overlay, the agent's own edit of it is refused (the hook of an outside agent, and the file requests of a session
+that drgnx runs): commit or discard first.
+
+- **`change`** puts changes into the overlay. Op `edit` takes `changes`: each one names a range by `handle`, or by `path`
+  and `lines` (`"3-3"`), or `after` a line, or `create` for a new file, and gives the `new` text. Op `patch` takes a
+  patch with context lines and no line numbers. Each change has its own outcome line (`1. in H:…` or `1. refused (…)`).
+  A handle that a `code` answer gave for a file of the overlay is a handle of the overlay's text, so it is accepted by
+  an edit in that overlay. A handle of text that your editor holds and has not saved is refused by that name: save the
+  file first.
+- **`code` reads the overlay.** `read`, `symbols`, `outline`, `usages`, exact `search` and structural `pattern` search
+  of the agent answer from the overlay text of a changed file (parsed at read time), and from the disk for every other
+  file. Another agent and you do not see the overlay. A structural answer says how many overlay files have no vectors.
+  An exact hit, a definition, a use and an outline of a file whose text is not the disk's say so: `source` is
+  `overlay`, or `unsaved` for text that your editor holds. A ranked search never gives the old text of such a file: its
+  hits are left out, and the lag line says `N changed files not ranked (the index has their old text; search exact or
+  symbols): …` and names them (at most ten).
+- **`tx check`** answers the problems on the changed lines (the parser's errors, the unresolved names, and the
+  problems of the format and rules commands below) and a `token`. The token binds a commit to exactly these texts.
+- **`tx commit`** takes the `token`, and an optional `message`. It writes the files only when the token is the one
+  `check` gave for the overlay as it is now, and each file on the disk is as it was when the overlay first touched it,
+  or has the overlay's text already. Each file is compared again just before its own write. The write is read back.
+  When the overlay is in a git worktree, the files are committed in one git commit. When your editor holds unsaved text
+  of one of these files that differs from the disk, `check` names the file and `commit` writes nothing: save or drop
+  that text first. When the hub cannot read the unsaved text of a file, `check` and `commit` refuse and name it.
+  - While a commit runs, the session's `change` is refused. When the hub stops in the middle, the overlay is open again:
+    `check` and `commit` once more.
+  - A refusal before the first write writes nothing and keeps the overlay. When a write fails or does not read back,
+    the answer names the files that were not written and the files that were written and not committed. Commit again
+    after you repair the cause.
+  - When git does not take the commit after the write, the answer names the files, says that they are written to the
+    disk and NOT committed, and gives git's words; the overlay is over then.
+- **`tx rebase`** applies the overlay again on the disk's text now (a three-way merge by lines). A file that meets a change
+  of the disk on the same lines keeps the overlay text, and the overlay is `diverged` until the agent changes it.
+- **`tx discard`** ends the overlay and drops its texts. **`tx status`** names its state and its files.
+
+### What the hub does not write for an agent
+
+`change` and `tx` ask what the agent's own edit tool asks, before the hub reads or writes a file:
+
+- A path under `.git` (in any case form), the agents' own configuration (`.claude`, `.codex`, `.gemini`, `.envrc`,
+  `mise.toml`), a secret file, and a link that leads to one of these or out of the worktree are refused.
+- A file on your deny list is refused, with the words of a denied `code` read. `commit` asks again, so a list that you
+  change after the edit stops it.
+- `commit` asks the permissions matrix for the agent: `code.edit`, `code.ci-config` when a file is a CI or build file,
+  and `commit` when there is a `message`. It asks only for a commit that can happen (the token is valid and the files
+  are as they were). When the matrix asks you, the commit is refused and names your cards, one for each of these that
+  asks, each with the message and the files. After you allow them, the agent commits again with the same token. A
+  refusal writes nothing.
+- Unsaved editor text of a file that the hub does not know yet stops the commit of that file too.
+
+After a commit, the files are reported as the agent's edit (the same record that a report of edited files makes), so the Work
+cockpit shows them.
+
+The same ops are open to you from a terminal: `ratatoskr change edit|patch --session KEY FILE` and
+`ratatoskr tx check|commit|discard|rebase|status --session KEY` (the methods `change/edit`, `change/patch`, `tx/check`,
+`tx/commit`, `tx/discard`, `tx/rebase`, `tx/status`, user class).
+
+### The format and rules commands
+
+`tx check` runs two commands that you set, each for each changed file, with the file's text on stdin and its path as the
+argument: `workbench.format-command` (its output must equal the text, or the differing line is a problem) and
+`workbench.file-rules-command` (a non-zero exit puts each line of its stderr into the verdict). A command that fails is
+in the verdict; it is never skipped without a word. A repository never sets these commands (a project file cannot choose
+what the hub runs).
+
+### An overlay stays
+
+An overlay has no time limit. It ends with `tx commit` or `tx discard`. When the agent's session ends, the overlay
+stays with its texts.

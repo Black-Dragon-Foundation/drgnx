@@ -191,11 +191,16 @@ pub(crate) struct Bridge {
 
 impl Bridge {
     pub(crate) fn start(b2: &saman::Blocking, root: &Root) -> Bridge {
+        Bridge::start_in(b2, root, root.dir.path())
+    }
+
+    /// The bridge of an outside agent that works in the folder DIR.
+    pub(crate) fn start_in(b2: &saman::Blocking, root: &Root, dir: &std::path::Path) -> Bridge {
         let mut child = Command::new(BIN)
             .args(["mcp-bridge", "--outside", "--kind", "test"])
             .env_clear()
             .envs(root.vars())
-            .current_dir(root.dir.path())
+            .current_dir(dir)
             .spawn(b2, Io::Pipe, Io::Pipe, Io::Inherit)
             .unwrap();
         let stdin = child.stdin.take().unwrap();

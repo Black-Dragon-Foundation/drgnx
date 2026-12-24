@@ -44,6 +44,7 @@ pub mod supervise;
 pub mod trust_cli;
 pub mod update;
 pub mod version;
+pub mod workbench_cli;
 
 pub use cli::parse;
 pub use run::run_client;

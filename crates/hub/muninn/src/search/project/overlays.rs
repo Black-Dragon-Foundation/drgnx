@@ -437,9 +437,31 @@ impl Project {
     /// [`hrafn::live`]. The hub's deny-list decides which paths are read at all. The structural answers (`outline`,
     /// `symbols`, `find_usages`) close their gap with it.
     pub async fn live_of(&self, of: &ViewOf) -> Result<hrafn::live::Live, ProjectError> {
-        let (me, under) = (self.inner.clone(), of.root.clone());
-        let allow = Arc::new(move |b: &saman::Blocking, p: &str| me.allowed_at(b, &under, p));
-        Ok(hrafn::live::read(&self.inner.store, of.view, &of.root, allow).await?)
+        self.live_of_asides(of, None).await
+    }
+
+    /// [`Project::live_of`] with the texts that are not on disk: each is parsed in place of the index's rows of its path
+    /// (`hrafn::live::read_asides`).
+    pub async fn live_of_asides(
+        &self,
+        of: &ViewOf,
+        asides: Option<&hrafn::aside::Asides>,
+    ) -> Result<hrafn::live::Live, ProjectError> {
+        Ok(hrafn::live::read_asides(
+            &self.inner.store,
+            of.view,
+            &of.root,
+            self.allow_under(&of.root),
+            asides,
+            hrafn::live::OWED_BUDGET,
+        )
+        .await?)
+    }
+
+    /// The check of [`Project::allowed_under`] for ROOT, as the value that `hrafn` takes.
+    pub fn allow_under(&self, root: &Path) -> Arc<hrafn::rules::Allow<'static>> {
+        let (me, root) = (self.inner.clone(), root.to_path_buf());
+        Arc::new(move |b: &saman::Blocking, p: &str| me.allowed_at(b, &root, p))
     }
 
     /// Every worktree overlay of the project.

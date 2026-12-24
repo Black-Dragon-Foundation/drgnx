@@ -2097,7 +2097,13 @@ fn a_chat_binding_is_refused_every_write_and_keeps_every_read() {
             let chat = bound(&w, norn::matrix::Role::Chat).await;
             for r in TOOL_TABLE.iter().filter(|r| r.tier.is_some()) {
                 let before = w.written();
-                let (error, text) = call_raw(&coord, &chat, r.name, json!({})).await;
+                // a body with many ops (`change`, `tx`) is called with the op of the row
+                let args = if matches!(r.name, "change" | "tx") {
+                    json!({"op": r.op})
+                } else {
+                    json!({})
+                };
+                let (error, text) = call_raw(&coord, &chat, r.name, args).await;
                 let refused = text.contains(verk::guard::CHAT_CHANGES_NO_RECORD)
                     || text.contains(verk::guard::MANAGERS_ONLY);
                 match r.writes {

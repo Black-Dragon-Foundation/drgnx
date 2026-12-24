@@ -1583,7 +1583,15 @@ impl Front {
             | Params::StreamsJournal(_)
             | Params::StreamsSettingsSet(_)
             | Params::StreamsSettings(_)
-            | Params::StreamsEdit(_)) => arm!(
+            | Params::StreamsEdit(_)
+            | Params::ChangeEdit(_)
+            | Params::ChangePatch(_)
+            | Params::TxCheck(_)
+            | Params::TxCommit(_)
+            | Params::TxDiscard(_)
+            | Params::TxRebase(_)
+            | Params::TxStatus(_)
+            | Params::TxHolds(_)) => arm!(
                 crate::agent_core::serve(self, &caller, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))

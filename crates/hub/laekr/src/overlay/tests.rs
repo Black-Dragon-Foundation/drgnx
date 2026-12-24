@@ -1,0 +1,442 @@
+//! The session overlays on a real streams service in a temporary folder: an edit goes into the fork and not to the disk, two
+//! sessions have two overlays, a rebase applies the overlay on the disk's new text, a commit that the disk refuses keeps the
+//! overlay, and the end of a session keeps its overlay. Nothing is a stand-in: the store and the files are real.
+//!
+//! test-pattern: real store (D). One service for each test; nothing sleeps.
+
+use super::*;
+use hefill::apply::Target;
+use hefill::handle::Handle;
+use spor::overlay::text_hash;
+use std::path::Path;
+use std::sync::Arc;
+
+const A: &str = "one\ntwo\nthree\nfour\nfive\n";
+
+fn run<F: std::future::Future>(f: F) -> F::Output {
+    saman::Executor::new(2).unwrap().block_on(f)
+}
+
+async fn service(dir: &Path) -> Service {
+    let dir = dir.to_owned();
+    crate::clock::blocking(move |b| {
+        Service::open(
+            b,
+            &dir.join("streams"),
+            straumr::Bus::new(straumr::Limits::default()),
+        )
+        .unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+/// A worktree folder with `a.rs` as A, and a seat of the session KEY in it.
+async fn seat(svc: &Service, root: &Path, key: &str) -> Seat {
+    svc.open_project(root, "main").await.unwrap();
+    Seat {
+        key: key.to_owned(),
+        root: root.to_owned(),
+        branch: "main".to_owned(),
+    }
+}
+
+async fn disk(root: &Path, rel: &str, text: &str) {
+    let (p, t) = (root.join(rel), text.to_owned());
+    crate::clock::blocking(move |b| {
+        eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+        eitri::replace_file(b, &p, t.as_bytes()).unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+async fn on_disk(root: &Path, rel: &str) -> Option<String> {
+    let p = root.join(rel);
+    crate::clock::blocking(move |b| eitri::fs::read_to_string(b, p).ok())
+        .await
+        .unwrap()
+}
+
+fn line(path: &str, n: u32, new: &str) -> Change {
+    Change {
+        at: Target::Range {
+            path: path.to_owned(),
+            start: n,
+            end: n,
+        },
+        new: new.to_owned(),
+    }
+}
+
+/// The tests' grammars, loaded on a blocking thread (the test's own thread is a runtime's).
+async fn set() -> Arc<ParserSet> {
+    crate::clock::blocking(|b| Arc::new(muninn::parse_worker::test_set(b)))
+        .await
+        .unwrap()
+}
+
+/// An edit is in the overlay's text, in the state's base, and not on the disk.
+#[test]
+fn an_edit_goes_into_the_fork_and_not_to_the_disk() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", A).await;
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        let out = svc
+            .overlay_edit(&s, vec![line("a.rs", 2, "TWO\n")])
+            .await
+            .unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(matches!(out[0], Outcome::In { .. }), "{out:?}");
+        let files = svc.overlay_files(&s).await.unwrap();
+        assert_eq!(
+            files,
+            [Changed {
+                path: "a.rs".into(),
+                before: Some(A.to_owned()),
+                after: Some("one\nTWO\nthree\nfour\nfive\n".to_owned()),
+            }]
+        );
+        assert_eq!(on_disk(&root, "a.rs").await.as_deref(), Some(A));
+        match svc.overlay_state(&s).await.unwrap() {
+            OverlayState::Open { changes, base } => {
+                assert_eq!(changes, 1);
+                assert_eq!(base.get("a.rs"), Some(&text_hash(A)));
+            }
+            other => panic!("not open: {other:?}"),
+        }
+    });
+}
+
+/// Two sessions in one worktree have two overlays: what one changed, the other does not read.
+#[test]
+fn a_second_session_has_its_own_overlay_of_the_same_file() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", A).await;
+        let mine = seat(&svc, &root, "ext:claude:1-ab").await;
+        let theirs = seat(&svc, &root, "ext:claude:2-cd").await;
+        svc.overlay_edit(&mine, vec![line("a.rs", 1, "ONE\n")])
+            .await
+            .unwrap();
+        assert_eq!(svc.overlay_files(&mine).await.unwrap().len(), 1);
+        assert_eq!(svc.overlay_files(&theirs).await.unwrap(), []);
+        svc.overlay_edit(&theirs, vec![line("a.rs", 5, "FIVE\n")])
+            .await
+            .unwrap();
+        let t = svc.overlay_files(&theirs).await.unwrap();
+        assert_eq!(
+            t[0].after.as_deref(),
+            Some("one\ntwo\nthree\nfour\nFIVE\n"),
+            "the other session's line is not in this overlay"
+        );
+    });
+}
+
+/// The user saved line 5 while the overlay changed line 1: a rebase gives both. A file whose changes meet the user's on one
+/// line is refused, and its overlay text stays.
+#[test]
+fn rebase_applies_the_overlay_on_the_new_disk_text() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", A).await;
+        disk(&root, "b.rs", A).await;
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        svc.overlay_edit(&s, vec![line("a.rs", 1, "ONE\n"), line("b.rs", 1, "ONE\n")])
+            .await
+            .unwrap();
+        let user_a = "one\ntwo\nthree\nfour\nFIVE\n";
+        let user_b = "UNO\ntwo\nthree\nfour\nfive\n";
+        disk(&root, "a.rs", user_a).await;
+        disk(&root, "b.rs", user_b).await;
+        let r = svc.overlay_rebase(&s).await.unwrap();
+        assert_eq!(r.conflicts, ["b.rs"]);
+        let files = svc.overlay_files(&s).await.unwrap();
+        let of = |p: &str| files.iter().find(|c| c.path == p).unwrap().clone();
+        assert_eq!(of("a.rs").before.as_deref(), Some(user_a));
+        assert_eq!(
+            of("a.rs").after.as_deref(),
+            Some("ONE\ntwo\nthree\nfour\nFIVE\n")
+        );
+        assert_eq!(
+            of("b.rs").after.as_deref(),
+            Some("ONE\ntwo\nthree\nfour\nfive\n"),
+            "a refused file keeps its overlay text"
+        );
+        match svc.overlay_state(&s).await.unwrap() {
+            OverlayState::Diverged { files, .. } => assert_eq!(files, ["b.rs"]),
+            other => panic!("a conflict leaves the overlay diverged: {other:?}"),
+        }
+    });
+}
+
+/// The whole path of a change: edit, check, the user's save, a refused commit that keeps the overlay and diverges it, a
+/// rebase, a new check, and the commit that writes the files and ends the overlay.
+#[test]
+fn a_commit_that_the_disk_refuses_keeps_the_overlay_and_a_rebase_lets_it_through() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", "fn a() {}\n\nfn b() {}\n").await;
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        svc.overlay_edit(&s, vec![line("a.rs", 1, "fn a2() {}\n")])
+            .await
+            .unwrap();
+        let v = svc
+            .overlay_check(&s, set().await, Commands::default(), Default::default())
+            .await
+            .unwrap();
+        assert!(!v.token.is_empty());
+        assert!(matches!(
+            svc.overlay_state(&s).await.unwrap(),
+            OverlayState::Checked { .. }
+        ));
+        // the user saves the file between check and commit
+        disk(&root, "a.rs", "fn a() {}\n\nfn b_by_the_user() {}\n").await;
+        let refused = svc
+            .overlay_commit(&s, v.token.clone(), None, Default::default())
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(
+            refused,
+            Refusal::DiskDiffers {
+                files: vec!["a.rs".to_owned()]
+            }
+        );
+        assert_eq!(
+            on_disk(&root, "a.rs").await.as_deref(),
+            Some("fn a() {}\n\nfn b_by_the_user() {}\n")
+        );
+        assert!(matches!(
+            svc.overlay_state(&s).await.unwrap(),
+            OverlayState::Diverged { .. }
+        ));
+        assert_eq!(svc.overlay_files(&s).await.unwrap().len(), 1, "kept");
+        // rebase, check again, commit
+        assert!(svc.overlay_rebase(&s).await.unwrap().conflicts.is_empty());
+        let v = svc
+            .overlay_check(&s, set().await, Commands::default(), Default::default())
+            .await
+            .unwrap();
+        let done = svc
+            .overlay_commit(&s, v.token, None, Default::default())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(done.files, ["a.rs"]);
+        assert_eq!(done.commit, None);
+        assert_eq!(
+            on_disk(&root, "a.rs").await.as_deref(),
+            Some("fn a2() {}\n\nfn b_by_the_user() {}\n")
+        );
+        // the overlay is over: the key has none now (its row keeps `Ended { Committed }`, which no lookup of a live one finds)
+        assert_eq!(svc.overlay_state(&s).await.unwrap(), OverlayState::Empty);
+        assert!(svc.overlay_files(&s).await.unwrap().is_empty());
+    });
+}
+
+/// A git commit that fails after the write: the files are on the disk, the answer names them and says that they are not
+/// committed (a typed reason, not a free text), and the overlay is over. The folder is no git repository, so git refuses.
+#[test]
+fn a_git_commit_that_fails_after_the_write_names_the_files_as_not_committed() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", "fn a() {}\n").await;
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        svc.overlay_edit(&s, vec![line("a.rs", 1, "fn a2() {}\n")])
+            .await
+            .unwrap();
+        let v = svc
+            .overlay_check(&s, set().await, Commands::default(), Default::default())
+            .await
+            .unwrap();
+        let refused = svc
+            .overlay_commit(&s, v.token, Some("message".to_owned()), Default::default())
+            .await
+            .unwrap()
+            .unwrap_err();
+        match &refused {
+            Refusal::GitFailed { files, why } => {
+                assert_eq!(files, &["a.rs".to_owned()]);
+                assert!(!why.is_empty());
+            }
+            other => panic!("not a git failure: {other:?}"),
+        }
+        assert!(
+            refused.to_string().contains("not committed (a.rs)"),
+            "{refused}"
+        );
+        assert_eq!(
+            on_disk(&root, "a.rs").await.as_deref(),
+            Some("fn a2() {}\n")
+        );
+        // the overlay is over: the key has none now
+        assert_eq!(svc.overlay_state(&s).await.unwrap(), OverlayState::Empty);
+    });
+}
+
+/// A session that ends with an open overlay is named with its files, and the overlay stays as it was; a session with no
+/// overlay is named nowhere.
+#[test]
+fn a_session_that_ends_with_an_open_overlay_names_it_and_keeps_it() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", A).await;
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        svc.overlay_edit(&s, vec![line("a.rs", 3, "THREE\n")])
+            .await
+            .unwrap();
+        assert_eq!(
+            svc.overlay_session_gone("ext:claude:2-cd").await.unwrap(),
+            []
+        );
+        let left = svc.overlay_session_gone("ext:claude:1-ab").await.unwrap();
+        assert_eq!(
+            left,
+            [Left {
+                key: "ext:claude:1-ab".to_owned(),
+                root: root.clone(),
+                files: vec!["a.rs".to_owned()],
+            }]
+        );
+        assert!(matches!(
+            svc.overlay_state(&s).await.unwrap(),
+            OverlayState::Open { .. }
+        ));
+        let files = svc.overlay_files(&s).await.unwrap();
+        assert_eq!(
+            files[0].after.as_deref(),
+            Some("one\ntwo\nTHREE\nfour\nfive\n")
+        );
+    });
+}
+
+/// A handle has the hash of the text that the session reads: an edit in the overlay takes it, and refuses the handle of the
+/// disk's lines.
+#[test]
+fn a_handle_given_for_an_overlay_file_is_accepted_by_an_edit_in_that_overlay() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", A).await;
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        // the overlay's lines 2 and 3 are not the disk's
+        svc.overlay_edit(&s, vec![line("a.rs", 2, "TWO\nTWO-B\n")])
+            .await
+            .unwrap();
+        let o = svc.overlay_texts(&s.key, &root).await.unwrap();
+        let ranges = vec![("a.rs".to_owned(), 2, 3)];
+        let given = muninn::workbench::hashes_of(&root, &o, ranges.clone()).await;
+        let from_disk = muninn::workbench::hashes_of(&root, &[], ranges).await;
+        let at = |hash: &String| Handle {
+            path: "a.rs".to_owned(),
+            symbol: None,
+            start: 2,
+            end: 3,
+            hash: hash.clone(),
+        };
+        let key = ("a.rs".to_owned(), 2, 3);
+        assert_ne!(given[&key], from_disk[&key]);
+        let stale = Change {
+            at: Target::Handle(at(&from_disk[&key])),
+            new: "X\n".to_owned(),
+        };
+        let out = svc.overlay_edit(&s, vec![stale]).await.unwrap();
+        assert!(matches!(out[0], Outcome::Refused { .. }), "{out:?}");
+        let fresh = Change {
+            at: Target::Handle(at(&given[&key])),
+            new: "X\n".to_owned(),
+        };
+        let out = svc.overlay_edit(&s, vec![fresh]).await.unwrap();
+        assert!(matches!(out[0], Outcome::In { .. }), "{out:?}");
+    });
+}
+
+/// `check` names a changed file of which the editor has unsaved text, and `commit` writes nothing and keeps the overlay.
+#[test]
+fn unsaved_text_is_named_by_check_and_stops_commit_with_the_overlay_kept() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", A).await;
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        svc.overlay_edit(&s, vec![line("a.rs", 2, "TWO\n")])
+            .await
+            .unwrap();
+        let typed = muninn::host::EditorTexts {
+            texts: vec![("a.rs".to_owned(), Arc::from(&b"typed\n"[..]))],
+            unplaced: Vec::new(),
+        };
+        let v = svc
+            .overlay_check(&s, set().await, Commands::default(), typed.clone())
+            .await
+            .unwrap();
+        assert_eq!(v.unsaved, ["a.rs"]);
+        let out = svc.overlay_commit(&s, v.token, None, typed).await.unwrap();
+        assert!(matches!(out, Err(Refusal::Unsaved { .. })), "{out:?}");
+        assert_eq!(on_disk(&root, "a.rs").await.as_deref(), Some(A));
+        assert_eq!(svc.overlay_files(&s).await.unwrap().len(), 1);
+    });
+}
+
+/// While a commit writes, a change of the same session is refused and says why; a hub that starts again finds the overlay
+/// open, so a new check reads the disk.
+#[test]
+fn a_change_during_a_commit_is_refused_and_a_restart_opens_the_overlay() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", A).await;
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        svc.overlay_edit(&s, vec![line("a.rs", 2, "TWO\n")])
+            .await
+            .unwrap();
+        let v = svc
+            .overlay_check(
+                &s,
+                set().await,
+                check::Commands::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        let (at, token) = (s.clone(), v.token.clone());
+        svc.call(move |_, st| {
+            let stream = find(st, &at)?.expect("the overlay");
+            st.overlay_event(stream, &OverlayEvent::CommitStarted { token })
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let e = svc
+            .overlay_edit(&s, vec![line("a.rs", 3, "THREE\n")])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("a commit of this overlay is running"), "{e}");
+        let again = svc
+            .overlay_commit(&s, v.token, None, Default::default())
+            .await
+            .unwrap();
+        assert_eq!(again, Err(Refusal::Running));
+        crate::clock::blocking(move |b| svc.stop(b)).await.unwrap();
+        let svc = service(d.path()).await;
+        assert_eq!(svc.overlay_state(&s).await.unwrap().word(), "open");
+    })
+}

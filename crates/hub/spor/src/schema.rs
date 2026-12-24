@@ -59,11 +59,18 @@ create table quarantine(\
  root text not null, doc integer not null, segment integer not null, offset integer not null, why text not null,\
  at integer not null, primary key(root, doc, segment, offset)) without rowid;";
 
+/// 4 to 5 (the session overlays, agent workbench Task 9): one row for each overlay stream: the session's key, its worktree,
+/// the state's word and its data (JSON). Written only by `StreamEvent::Overlay`.
+const STEP_5: &str = "\
+create table overlay(\
+ stream integer primary key, key text not null, worktree text not null, state text not null, data text not null);\
+create index overlay_key on overlay(key, worktree);";
+
 /// The tables, then urdr's general ones: the outbox (the effects a transition causes), the version counter (one more for
 /// each commit) and the kept outcomes of `(actor, req)` commands. One chain for the file; the steps' tables are in it too.
 fn create() -> String {
     format!(
-        "{SCHEMA}\n{STEP_2}\n{STEP_3}\n{STEP_4}\n{}\n{}\n{}",
+        "{SCHEMA}\n{STEP_2}\n{STEP_3}\n{STEP_4}\n{STEP_5}\n{}\n{}\n{}",
         urdr::outbox::SCHEMA,
         urdr::version::SCHEMA,
         urdr::req::SCHEMA
@@ -92,6 +99,11 @@ pub static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
         urdr::schema::Step {
             to: 4,
             up: urdr::schema::Up::Sql(STEP_4),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 5,
+            up: urdr::schema::Up::Sql(STEP_5),
             foreign_keys_off: false,
         },
     ],

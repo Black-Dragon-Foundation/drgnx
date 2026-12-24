@@ -94,6 +94,9 @@ pub struct QueryParams {
     /// `branch`'s base (none: the upstream, else `main`, else `master`). Only with `git_scope: branch`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_base: Option<String>,
+    /// The asking agent's key: the files of its overlay are read in place of the index and the disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// The git scopes `search/query` takes (the Search view's `changed`, `staged` and `branch`).
@@ -120,6 +123,19 @@ pub struct ExactHit {
     pub end: u64,
     /// Its first line, without the line end.
     pub text: String,
+    /// As [`SymbolHit::source`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TextSource>,
+}
+
+/// Where a text that is not the disk's comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TextSource {
+    /// The overlay of the session that asks.
+    Overlay,
+    /// Unsaved in the editor.
+    Unsaved,
 }
 
 /// Which view answered: the base, or a linked worktree's rows over it.
@@ -1589,6 +1605,9 @@ pub struct SymbolsParams {
     /// True: the base's rows even when ROOT is a linked worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<bool>,
+    /// The asking agent's key: its overlay's changed files are read in place of the index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// One definition.
@@ -1609,6 +1628,9 @@ pub struct SymbolHit {
     pub container: Option<String>,
     /// `code`, `test` or `docs`.
     pub class: String,
+    /// The text that answered is not the disk's (none: it is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TextSource>,
 }
 
 /// How current a structural answer is: the files tier 1 has still to index, and the view that answered.
@@ -1617,6 +1639,13 @@ pub struct SymbolHit {
 pub struct Fresh {
     pub files_pending: u32,
     pub view: QueryView,
+    /// How many files of the asking agent's overlay the answer read in place of the index (no vectors for them).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub overlay_files: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -1658,6 +1687,9 @@ pub struct OutlineParams {
     pub docs: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<bool>,
+    /// The asking agent's key: its overlay's changed files are read in place of the index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// One definition of an outline; DEPTH counts the definitions around it.
@@ -1686,6 +1718,9 @@ pub struct OutlineAnswer {
     /// As [`SymbolAt::notice`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    /// As [`SymbolHit::source`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TextSource>,
 }
 
 /// `search/why`: which layer and rule decide whether a file is indexed.
@@ -1824,6 +1859,9 @@ pub struct UsagesParams {
     /// Never the usages in files that match one of these globs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclude: Option<Vec<String>>,
+    /// The asking agent's key: its overlay's changed files are read in place of the index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// One file's use of the name.
@@ -1842,6 +1880,9 @@ pub struct Usage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enclosing: Option<String>,
     pub rank: f64,
+    /// As [`SymbolHit::source`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TextSource>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

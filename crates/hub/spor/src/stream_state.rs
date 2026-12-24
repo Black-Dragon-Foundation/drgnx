@@ -110,6 +110,8 @@ pub enum StreamEvent {
     Worktree(WtEvent),
     /// A revert of the stream was planned, or something happened to one ([`crate::RevertState`]).
     Revert(RevertCmd),
+    /// A session's overlay was made, or something happened to one ([`crate::OverlayState`]).
+    Overlay(crate::overlay::OverlayCmd),
 }
 
 /// What a transition asks the outside to do, after its commit.
@@ -269,7 +271,7 @@ pub(crate) fn read_base(c: &Connection, id: StreamId) -> villa::Result<Version> 
         .ok_or_else(|| villa::Error::invalid("a stream's base version in streams.db does not read"))
 }
 
-fn state_of(c: &Connection, id: StreamId) -> villa::Result<StreamState> {
+pub(crate) fn state_of(c: &Connection, id: StreamId) -> villa::Result<StreamState> {
     read_stream(c, id)?
         .map(|s| s.state)
         .ok_or_else(|| villa::Error::not_found(format!("there is no stream {}", id.0)))
@@ -358,7 +360,7 @@ fn set_committed(tx: &Transaction<'_>, s: StreamId, committed: (u32, u64)) -> vi
     Ok(())
 }
 
-fn set_state(tx: &Transaction<'_>, s: StreamId, st: &StreamState) -> villa::Result<()> {
+pub(crate) fn set_state(tx: &Transaction<'_>, s: StreamId, st: &StreamState) -> villa::Result<()> {
     tx.execute(
         "update streams set state_json = ?2 where id = ?1",
         (s.0 as i64, state_json(st)),
@@ -531,6 +533,7 @@ pub fn transition(
             write_revert(tx, s, cmd)?;
             st
         }
+        StreamEvent::Overlay(cmd) => write_overlay(tx, s, cmd)?,
     };
     urdr::version::bump(tx, STORE).map_err(db)?;
     let now = now_ms();
@@ -628,6 +631,68 @@ fn write_revert(tx: &Transaction<'_>, s: StreamId, cmd: &RevertCmd) -> villa::Re
         }
     }
     Ok(())
+}
+
+/// A session's overlay made, or an event of one ([`crate::overlay::step`] is the table): the stream row and the state row. An
+/// overlay that ended closes its stream.
+fn write_overlay(
+    tx: &Transaction<'_>,
+    s: StreamId,
+    cmd: &crate::overlay::OverlayCmd,
+) -> villa::Result<StreamState> {
+    use crate::overlay::{OverlayCmd, OverlayState, read_state, step, to_json};
+    match cmd {
+        OverlayCmd::Open {
+            key,
+            worktree,
+            parent,
+            base,
+        } => {
+            require_open(tx, *parent)?;
+            let st = StreamState::Open { base: base.clone() };
+            tx.execute(
+                "insert into streams(id, parent, base_version, state_json) values (?1, ?2, ?3, ?4)",
+                (
+                    s.0 as i64,
+                    parent.0 as i64,
+                    version_json(base).to_string(),
+                    state_json(&st),
+                ),
+            )
+            .map_err(db)?;
+            tx.execute(
+                "insert into overlay(stream, key, worktree, state, data) values (?1, ?2, ?3, ?4, ?5)",
+                (
+                    s.0 as i64,
+                    key,
+                    worktree,
+                    OverlayState::Empty.word(),
+                    to_json(&OverlayState::Empty).to_string(),
+                ),
+            )
+            .map_err(db)?;
+            Ok(st)
+        }
+        OverlayCmd::Event(ev) => {
+            let st = state_of(tx, s)?;
+            let now = read_state(tx, s)?
+                .ok_or_else(|| villa::Error::conflict(format!("stream {} is no overlay", s.0)))?;
+            let next = step(&now, ev).map_err(|r| villa::Error::conflict(r.to_string()))?;
+            tx.execute(
+                "update overlay set state = ?2, data = ?3 where stream = ?1",
+                (s.0 as i64, next.word(), to_json(&next).to_string()),
+            )
+            .map_err(db)?;
+            if matches!(next, OverlayState::Ended { .. }) {
+                let closed = StreamState::Closed {
+                    why: CloseWhy::User,
+                };
+                set_state(tx, s, &closed)?;
+                return Ok(closed);
+            }
+            Ok(st)
+        }
+    }
 }
 
 fn write_worktree(tx: &Transaction<'_>, s: StreamId, w: &WorktreeState) -> villa::Result<()> {

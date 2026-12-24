@@ -175,6 +175,9 @@ pub enum Command {
     /// `outside bind|unbind|list`: the user's bindings of outside agents, a client of the running hub
     /// (`crate::outside_cli`).
     Outside(crate::outside_cli::OutsideCommand),
+    /// `change edit|patch` and `tx check|commit|discard|rebase|status`: the user's door to an agent session's overlay, a
+    /// client of the running hub (`crate::workbench_cli`).
+    Workbench(crate::workbench_cli::WorkbenchCommand),
     /// `agents hook EVENT|stats` and `agents setup`: the agent kit for agent CLIs outside drgnx
     /// (`crate::agents_cli`).
     Agents(crate::agents_cli::AgentsCommand),
@@ -566,6 +569,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         "mcp-bridge" => mcp_bridge(&mut p).map(Command::McpBridge),
         "graph" => crate::graph_cli::parse(p.raw_args().map_err(e)?).map(Command::Graph),
         "outside" => crate::outside_cli::parse(p.raw_args().map_err(e)?).map(Command::Outside),
+        "change" => {
+            crate::workbench_cli::parse("change", p.raw_args().map_err(e)?).map(Command::Workbench)
+        }
+        "tx" => crate::workbench_cli::parse("tx", p.raw_args().map_err(e)?).map(Command::Workbench),
         "agents" => crate::agents_cli::parse(p.raw_args().map_err(e)?).map(Command::Agents),
         "setups" => crate::setups_cli::parse(p.raw_args().map_err(e)?).map(Command::Setups),
         "settings" => crate::settings_cli::parse(p.raw_args().map_err(e)?).map(Command::Settings),
