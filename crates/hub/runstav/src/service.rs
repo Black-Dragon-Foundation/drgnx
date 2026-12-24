@@ -70,6 +70,9 @@ pub enum Service {
 }
 
 impl Service {
+    /// The registry: each service there is.
+    pub const ALL: [Service; 2] = [Service::Runners, Service::Index];
+
     pub fn name(self) -> &'static str {
         match self {
             Service::Runners => "runners",

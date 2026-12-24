@@ -136,8 +136,11 @@ pub trait Handler: Send + Sync + 'static {
         caller: Option<LinkCaller>,
     ) -> Boxed<'static, Result<Served, wire::Error>>;
 
-    /// The link has ended: before the calls in flight are dropped.
-    fn ended(&self) {}
+    /// The link has ended: before the calls in flight are dropped. In the hub, true says that the cause of this end is
+    /// removed: the supervisor then counts it as a handled end. A service's side answers nobody.
+    fn ended(&self) -> bool {
+        false
+    }
 
     /// An event of the hub.
     fn event(&self, _event: &str, _data: Value) {}
@@ -152,6 +155,12 @@ pub trait Handler: Send + Sync + 'static {
 
     /// The link, once, before any call: for what the service tells the hub on its own.
     fn linked(&self, _link: Arc<Link>) {}
+
+    /// This side sends the other the call ID, made by CALLER: what it gives is held until that call is over, so a call
+    /// that comes back can name it ([`leidangr::port::Handle`]).
+    fn opened(&self, _id: u64, _caller: &LinkCaller) -> crate::link::Held {
+        None
+    }
 }
 
 /// Serves HANDLER on STREAM as the service HELLO says, until the link ends. Each call runs on its own, and ends with the
@@ -270,6 +279,9 @@ pub fn run(name: &str, dir: &Path, socket: &Path) -> villa::Result<()> {
     // the kernel ends a service before the hub, and leaves what the service starts as the hub's own children are
     saman::entry(|b| draugr::oom::raise(b, OOM_SCORE))
         .map_err(|e| villa::Error::io(e.to_string()))?;
+    // after the line above, which writes a file of `/proc` that a hardened process may not write, and before the hello:
+    // the hub sends secrets only to a service that said it. One that cannot be hardened gets none: it does not start
+    crate::server::harden()?;
     let runtime = saman::Executor::tuned(WORKERS, |_| {})?;
     let (dir, socket) = (dir.to_path_buf(), socket.to_path_buf());
     runtime.block_on(async move {
@@ -480,8 +492,9 @@ mod tests {
     }
 
     impl Handler for Holds {
-        fn ended(&self) {
+        fn ended(&self) -> bool {
             self.note_end();
+            false
         }
 
         fn call(
