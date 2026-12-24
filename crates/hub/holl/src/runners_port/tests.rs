@@ -418,6 +418,31 @@ fn a_call_that_the_jobs_service_does_not_answer_ends_at_its_bound() {
             e.data.as_deref().map(|d| d["sent"].clone()),
             Some(json!(true))
         );
+        // a call that works on a machine has no bound
+        for method in [
+            "runners/add",
+            "runners/check",
+            "runners/upgrade",
+            "runners/probe-host",
+            "runners/remove",
+        ] {
+            let mut asked =
+                std::pin::pin!(services.call(Service::Runners, method, json!({}), None));
+            tokio::select! {
+                biased;
+                _ = &mut asked => panic!("{method}: answered with no time gone"),
+                () = std::future::ready(()) => {}
+            }
+            crate::clock::advance(
+                crate::runners_port::CALL_WITHIN + std::time::Duration::from_secs(1),
+            )
+            .await;
+            tokio::select! {
+                biased;
+                _ = &mut asked => panic!("{method}: ended at a bound"),
+                () = std::future::ready(()) => {}
+            }
+        }
         services.stop().await;
         tree.stop(&saman::Cancel::new()).await;
     })
