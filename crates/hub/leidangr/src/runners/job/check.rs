@@ -18,7 +18,7 @@ use super::phase::Job;
 use super::rows::{BadRow, Rows, read};
 use super::store::{Store, attempt_of, db, decode, encode};
 use super::transition::Ctx;
-use runstav::methods::runners::{CheckEnded, TestRow};
+use runstav::methods::runners::{CheckEnded, CheckRole, TestRow};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -113,10 +113,7 @@ pub fn said_in(c: &urdr::Connection, job: &str, stage: &str, filter: Option<&str
 /// Why job JOB is red with no evidence at all, on C: its listing failed (the runner's words), or no test matched FILTER.
 fn no_evidence_in(c: &urdr::Connection, job: &str, filter: Option<&str>) -> Option<String> {
     use forseti::Verdict as V;
-    let body: String = c
-        .query_row("select body from job where id = ?1", [job], |r| r.get(0))
-        .ok()?;
-    let row: Job = super::blobs::decode_job(c, &body, &mut Default::default()).ok()?;
+    let row = job_in(c, job)?;
     let end = row.phase.ended()?;
     if let Some(super::phase::Failure::Step { tail, .. }) = &end.failure
         && tail
@@ -124,6 +121,13 @@ fn no_evidence_in(c: &urdr::Connection, job: &str, filter: Option<&str>) -> Opti
             .is_some_and(|l| l.starts_with(forseti::classify::LISTING))
     {
         return Some(tail.join(": "));
+    }
+    // its own reason says it: no test could run
+    if matches!(
+        end.failure,
+        Some(super::phase::Failure::DoesNotCompile { .. })
+    ) {
+        return None;
     }
     let filter = filter?;
     if row.spec.expect.min_ran.is_none() || !matches!(end.verdict, V::Red | V::Suspect(_)) {
@@ -194,6 +198,74 @@ pub(super) fn ids_in(
     Ok(read(c, &q, &[], bad, |r| r.col(0))?.into_iter().collect())
 }
 
+/// Job ID as the store's row on C has it; none for a row that is gone or cannot be read.
+fn job_in(c: &urdr::Connection, id: &str) -> Option<Job> {
+    let body: String = c
+        .query_row("select body from job where id = ?1", [id], |r| r.get(0))
+        .ok()?;
+    super::blobs::decode_job(c, &body, &mut Default::default()).ok()
+}
+
+/// The jobs to stop because one of ENDED (which ended in transaction TX) says that its tree does not compile: the stages of
+/// its OPEN checks with the same `compiles` ([`crate::runners::check::PackJob::compiles`]) that go on, the last one first (a
+/// stage follows those it needs, so none starts because of a stop). Not of a gate, which shows everything in one run, and
+/// not a job that another open check waits for.
+fn early_stops(
+    tx: &urdr::Connection,
+    ended: &[String],
+    open: &[(Held, Option<CheckEnded>)],
+) -> Vec<(String, super::phase::By)> {
+    fn compiles(j: &Job) -> &str {
+        j.place.pack.as_ref().map_or("", |p| &p.compiles)
+    }
+    let mut out: Vec<(String, super::phase::By)> = vec![];
+    for id in ended {
+        let of: Vec<&Held> = open
+            .iter()
+            .map(|(h, _)| h)
+            .filter(|h| h.rec.stages.iter().any(|s| s.job == *id))
+            .collect();
+        if of.is_empty() {
+            continue;
+        }
+        let Some(red) = job_in(tx, id).filter(|j| {
+            let failure = j.phase.ended().and_then(|e| e.failure.as_ref());
+            matches!(failure, Some(super::phase::Failure::DoesNotCompile { .. }))
+                && !compiles(j).is_empty()
+        }) else {
+            continue;
+        };
+        for h in of.iter().filter(|h| h.rec.role != CheckRole::Gate) {
+            let Some(said) = h.rec.stages.iter().find(|s| s.job == *id) else {
+                continue;
+            };
+            for s in h.rec.stages.iter().rev() {
+                let shared_with = |(o, _): &(Held, Option<CheckEnded>)| {
+                    o.rec.check != h.rec.check && o.rec.stages.iter().any(|x| x.job == s.job)
+                };
+                if h.reused.contains_key(&s.job)
+                    || out.iter().any(|(j, _)| *j == s.job)
+                    || open.iter().any(shared_with)
+                {
+                    continue;
+                }
+                if job_in(tx, &s.job)
+                    .is_some_and(|j| j.phase.ended().is_none() && compiles(&j) == compiles(&red))
+                {
+                    out.push((
+                        s.job.clone(),
+                        super::phase::By::DoesNotCompile {
+                            stage: said.stage.clone(),
+                            job: id.clone(),
+                        },
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The jobs ENDED ended in transaction TX: every open check one of them is a stage of, whose stages have all ended now,
 /// ends in the same transaction, with the effect that tells it (the outbox's `check-ended`).
 ///
@@ -207,7 +279,11 @@ pub(super) fn end_checks(
     if ended.is_empty() {
         return Ok(());
     }
-    for (h, _) in held_rows(tx, OPEN, &[], &mut vec![])? {
+    let open = held_rows(tx, OPEN, &[], &mut vec![])?;
+    for (job, by) in early_stops(tx, ended, &open) {
+        shared.push_stop(job, by);
+    }
+    for (h, _) in open {
         if !h.rec.stages.iter().any(|s| ended.contains(&s.job)) {
             continue;
         }

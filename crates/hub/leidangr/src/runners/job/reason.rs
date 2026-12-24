@@ -1,7 +1,7 @@
 //! A job's end as the wire says it ([`runstav::methods::runners::EndReason`]): the one map from the store's [`End`], its
 //! [`How`] and its [`Failure`]. Text is rendered from it by the readers, never stored.
 
-use super::phase::{End, Failure, How, Site};
+use super::phase::{By, End, Failure, How, Site};
 use super::transition::passed;
 use forseti::Verdict;
 use runstav::methods::runners::{CacheHits, EndReason};
@@ -73,6 +73,10 @@ pub fn end_reason(e: &End) -> EndReason {
                 steps: *steps,
                 exit: *exit,
             },
+            Some(Failure::DoesNotCompile { line, exit, .. }) => EndReason::DoesNotCompile {
+                line: line.clone(),
+                exit: *exit,
+            },
             Some(Failure::Tests { ran, failed, first }) => EndReason::TestsFailed {
                 ran: *ran,
                 failed: *failed,
@@ -99,8 +103,12 @@ pub fn end_reason(e: &End) -> EndReason {
                 },
             },
         },
-        How::Cancelled(stop) => EndReason::Stopped {
-            by: stop.by.clone(),
+        How::Cancelled(stop) => match &stop.by {
+            By::Named(by) => EndReason::Stopped { by: by.clone() },
+            By::DoesNotCompile { stage, job } => EndReason::NotRun {
+                stage: stage.clone(),
+                job: job.clone(),
+            },
         },
         How::Need { job, verdict } => EndReason::NeedFailed {
             job: job.clone(),

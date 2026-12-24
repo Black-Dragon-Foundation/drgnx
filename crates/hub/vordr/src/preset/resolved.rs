@@ -28,6 +28,8 @@ pub struct ResolvedStage {
     /// The preset's report; none with the parser `exit`, which reads none, and with another parser than the preset's, which
     /// reads the log.
     pub report: Option<String>,
+    /// The preset's `compile-errors`: what the last line of a red job's output holds when the tree does not compile.
+    pub compile_errors: Vec<String>,
     /// The programs that the image must have: the pack's, the stage's own or else the preset's, and those of its caches.
     pub tools: Vec<String>,
     /// The variable that sets a cache's own size limit, by the cache's name.
@@ -90,7 +92,11 @@ fn resolve(pack: &JobPack, stage: &Entry, entry: Canon) -> villa::Result<Resolve
         // a check that uses the stage asks for them (`JobPack::refused`)
         refusals: _,
     } = preset;
-    let ResultsDecl { parser, report } = results;
+    let ResultsDecl {
+        parser,
+        report,
+        compile_errors,
+    } = results;
     let Canon::Plist(mut kv) = entry else {
         return Err(villa::Error::invalid(format!(
             "the stage `{}` is no table",
@@ -170,6 +176,7 @@ fn resolve(pack: &JobPack, stage: &Entry, entry: Canon) -> villa::Result<Resolve
         env,
         parser,
         report,
+        compile_errors,
         tools,
         size_env: caches.sizes,
         outputs,

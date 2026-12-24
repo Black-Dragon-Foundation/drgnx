@@ -445,6 +445,10 @@ fn run(
                     core.gate.drop_all();
                     return false;
                 }
+                // a tree does not compile: the other stages of its check stop now, not at the next event
+                if core.store.has_early_stops() {
+                    core.wake = core.wake.or(Wake::BOTH);
+                }
                 // the writer caught up: what its lag held back is placed
                 if core.behind_hold
                     && !core
@@ -482,6 +486,8 @@ fn run(
         let began_tick = crate::clock::real_now();
         // the checks that ended since the last batch are told before this one's own work
         ends = q.untold_ends(b, core, sent);
+        // and the stages of a tree that does not compile stop before this turn could place them
+        q.stop_early(b, core, now);
         let mut t = core.pass(b, q, now);
         fx.starts = std::mem::take(&mut t.starts);
         fx.outcomes.append(&mut t.outcomes);

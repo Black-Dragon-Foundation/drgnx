@@ -22,6 +22,7 @@
 
 pub mod batch;
 pub mod closure;
+mod compiles;
 pub mod contract;
 mod deps;
 pub use deps::{PREPARE, is_resolving_fetch};

@@ -141,19 +141,21 @@ fn new_id() -> String {
 }
 
 /// The `drgnx-term` binary: `DRGNX_TERM_BIN`, else beside the hub's binary (in the hub's own unit tests, in the test
-/// build's profile folder: [`skuld::profile_dir`]).
+/// build's profile folder: [`skuld::workspace_bin`]).
 pub fn worker_bin() -> PathBuf {
-    if let Some(p) = stig::var_os("DRGNX_TERM_BIN") {
-        return PathBuf::from(p);
-    }
     #[cfg(test)]
-    let dir = skuld::profile_dir();
+    return skuld::workspace_bin("drgnx-term", None, Some("DRGNX_TERM_BIN"));
     #[cfg(not(test))]
-    let dir = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(Path::to_path_buf))
-        .unwrap_or_default();
-    dir.join("drgnx-term")
+    {
+        if let Some(p) = stig::var_os("DRGNX_TERM_BIN") {
+            return PathBuf::from(p);
+        }
+        std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(Path::to_path_buf))
+            .unwrap_or_default()
+            .join("drgnx-term")
+    }
 }
 
 impl Terms {

@@ -145,7 +145,9 @@ whose process is gone ends as infra (`hub restarted: the server … was gone`), 
 
 A job that ended always says how. `jobs why J` names the reason and prints the last lines of the job's log, for a job
 that failed on a step (`ended red: step 2 of 3 failed, exit 7`), a fetch artifact's download that did not reach its
-hosts (`ended red: fetch failed (step 1 of 1, exit 6; hosts github.com:443)`), a time out, a stop, a lost runner, an
+hosts (`ended red: fetch failed (step 1 of 1, exit 6; hosts github.com:443)`), a tree that does not compile (`ended red:
+the tree does not compile`), a stage that stopped because another stage of its check found that (`ended stopped: not run:
+the tree does not compile`), a time out, a stop, a lost runner, an
 infra end and the rest. The download of a fetch or an image artifact is a job of its own, kind `input`, in the list and
 for `jobs why` like any job. The list never shows a job as running once the hub has ended it, even in the moment before
 its summary is written, and a hub that starts again writes the summary of every job the last hub left ended without

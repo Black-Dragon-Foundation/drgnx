@@ -2713,8 +2713,12 @@ impl Queue {
                     // store's transition)
                     if let Some(j) = st.job(&job) {
                         let boxed = st.attempts.attempt(&job, attempt).map_or(0, |a| a.box_s);
-                        evidence.failure =
-                            super::failure::failure_of(&j.spec, &verdict, &result, boxed);
+                        let words = j.place.pack.as_ref().map(|p| &p.compile_errors[..]);
+                        evidence.failure = super::failure::or_no_compile(
+                            super::failure::failure_of(&j.spec, &verdict, &result, boxed),
+                            &verdict,
+                            words.unwrap_or_default(),
+                        );
                     }
                     // what its runner did for its outputs is the job's, kept before the attempt's own record is forgotten
                     // (the attempt ends, or goes back to the queue, and `jobs why` still names the folders it got)

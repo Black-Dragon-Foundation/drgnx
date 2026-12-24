@@ -106,6 +106,7 @@ dialect = "args:{name}"
 [results]
 parser = "junit"
 report = "junit.xml"
+compile-errors = ["does not compile"]
 "#;
 
 /// What becomes of a preset's key.
@@ -233,6 +234,11 @@ fn rows() -> Vec<(&'static str, &'static str, Use)> {
             "results",
             "report",
             Job("report = \"junit.xml\"", "report = \"other.xml\""),
+        ),
+        (
+            "results",
+            "compile-errors",
+            Job("[\"does not compile\"]", "[\"other\"]"),
         ),
         (
             "results",

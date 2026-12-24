@@ -1105,7 +1105,15 @@ fn end_text(r: &runstav::methods::runners::EndReason) -> (&'static str, String) 
         ),
         R::Infra { class, detail } => ("infra", format!("{class}: {detail}")),
         R::TimedOut { limit_s } => ("timed out", format!("it ran past its {limit_s} s time box")),
+        R::DoesNotCompile { line, exit: e } => (
+            "red",
+            format!("the tree does not compile{}: {line}", exit(e, &None)),
+        ),
         R::Stopped { by } => ("stopped", format!("{by} stopped it")),
+        R::NotRun { stage, job } => (
+            "stopped",
+            format!("not run: the tree does not compile (`{stage}`, job {job})"),
+        ),
         R::NeedFailed { job, verdict } => {
             ("infra", format!("the job it needs, {job}, ended {verdict}"))
         }

@@ -1,0 +1,39 @@
+{"scenario": "runners/a-compile-error-stops-the-other-stages-of-the-check", "requires": ["v1", "test-hooks"], "doc": "[B] Two stages of one check have the same `compiles`. The job of the first ends red with the preset's word for a tree that does not compile as its last line: jobs/why gives the reason `does-not-compile`. The second waits in the queue: the hub ends it with no other event, and its reason `not-run` names the stage and the job that found it. The runner here is played by the scenario."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/repo/.drgnx && cd $ROOT/repo && git init -q && printf 'fn main() {}\\n' > a.rs"], "expect_code": 0}
+{"do": "write_file", "path": "$ROOT/repo/.drgnx/jobs.toml", "text": "jobs = 1\nproject = \"fx\"\n\n[toolchains.rust]\nimage = \"registry.example/rust:1@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n\n[[stage]]\nname = \"lint\"\ntoolchain = \"rust\"\npreset = \"cargo\"\ncompiles = \"linux\"\nrun = [\"true\"]\nparser = \"exit\"\n\n[[stage]]\nname = \"build\"\ntoolchain = \"rust\"\npreset = \"cargo\"\ncompiles = \"linux\"\nrun = [\"true\"]\nparser = \"exit\"\n"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/repo && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m first"], "expect_code": 0}
+{"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "subscribe"}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "result": true}}
+{"do": "runner_accept", "runner": "r1", "within_ms": 15000}
+{"do": "expect", "conn": "r1", "json": {"t": "hello", "version": "$capture:proto", "hub_id": "hub"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": []}}
+{"do": "expect", "conn": "r1", "json": {"t": "probe"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "probe-result", "facts": {"arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100}, "missing": [], "features": [], "mem_available_mib": 4096}}
+{"do": "expect", "conn": "r1", "json": {"t": "ping", "at": "$capture:at", "ms": "$capture:ms"}, "within_ms": 10000}
+{"do": "send", "conn": "r1", "json": {"t": "pong", "at": "$at", "ms": "$ms", "now_ms": "$ms"}}
+{"do": "expect", "conn": "r1", "json": {"t": "job", "r": "$capture:canary", "spec": {"kind": "Canary"}}, "within_ms": 30000}
+{"do": "send", "conn": "r1", "json": {"t": "admit", "r": "$canary", "grant": {"cores": 1, "mem_cap_mib": 512, "reserve_mib": 256}}}
+{"do": "expect", "conn": "r1", "json": {"t": "start", "r": "$canary"}, "within_ms": 30000}
+{"do": "send", "conn": "r1", "json": {"t": "finished", "r": "$canary", "result": {"verdict": "Pass"}}}
+{"do": "expect", "conn": "c", "json": {"event": "runners/health-ended", "data": {"name": "r1", "verdict": "pass"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/project-add", "params": {"path": "$ROOT/repo", "name": "fx"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:pid", "name": "fx"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "jobs/project-send", "params": {"project": "$pid", "mode": "all"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "jobs/allow", "params": {"project": "fx", "class": "image", "value": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"class": "image"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/check", "params": {"worktree": "$ROOT/repo", "stages": ["lint", "build"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"check": "$capture:check", "stages": [{"stage": "lint", "job": "$capture:lint"}, {"stage": "build", "job": "$capture:build"}]}}, "within_ms": 60000}
+{"do": "send", "conn": "r1", "json": {"t": "state", "version": {"epoch": 1, "counter": 1}, "frame": {"state": "fill", "free_for_jobs_mib": 5000, "mode": "away", "role": "dedicated", "ceiling_mib": 0, "need_mib": 0, "terms": {"avail_mib": 7000, "floor_mib": 0, "reserve_mib": 0, "owed_mib": 0}}}}
+{"do": "send", "conn": "r1", "json": {"t": "pull", "version": {"epoch": 1, "counter": 1}, "free_for_jobs_mib": 5000}}
+{"do": "expect", "conn": "r1", "json": {"t": "job", "r": {"job": "$lint", "attempt": "$capture:attempt", "nonce": "$capture:nonce"}, "spec": {"derived": {"compiles": "linux"}}}, "within_ms": 30000}
+{"do": "send", "conn": "r1", "json": {"t": "admit", "r": {"job": "$lint", "attempt": "$attempt", "nonce": "$nonce"}, "grant": {"cores": 1, "mem_cap_mib": 1024, "reserve_mib": 512}}}
+{"do": "send", "conn": "r1", "json": {"t": "started", "r": {"job": "$lint", "attempt": "$attempt", "nonce": "$nonce"}, "unit": "u1", "at": 1}}
+{"do": "send", "conn": "r1", "json": {"t": "finished", "r": {"job": "$lint", "attempt": "$attempt", "nonce": "$nonce"}, "result": {"verdict": "Red", "step": {"index": 1, "of": 1, "exit": 101, "signal": null, "tail": ["error[E0432]: unresolved import", "drgnx: this tree does not compile"]}}}}
+{"do": "poll", "conn": "c", "json": {"id": 3, "method": "jobs/why", "params": {"id": "$build"}}, "expect": {"id": 3, "result": {"end": {"reason": {"kind": "not-run", "stage": "lint", "job": "$lint"}}}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "jobs/why", "params": {"id": "$lint"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"end": {"reason": {"kind": "does-not-compile", "line": "drgnx: this tree does not compile", "exit": 101}}}}, "within_ms": 10000}

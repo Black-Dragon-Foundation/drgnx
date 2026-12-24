@@ -1052,7 +1052,7 @@ fn guard_limits(spec: &JobExec) -> GuardLimits {
 pub(crate) fn note_in_log(b: &saman::Blocking, log: &Path, line: &str) {
     use std::io::Write;
     if let Ok(mut f) = eitri::open_append(b, std::path::Path::new(&log), None)
-        && let Err(e) = writeln!(f, "sleipnir job-exec: {line}")
+        && let Err(e) = writeln!(f, "{}{line}", forseti::classify::RUNNER_NOTE)
     {
         annall::eline!("sleipnir job-exec: {line}: {e}");
     }

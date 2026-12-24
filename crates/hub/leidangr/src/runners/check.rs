@@ -697,6 +697,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         mut env,
         parser,
         report,
+        compile_errors,
         tools,
         size_env,
         outputs,
@@ -1002,6 +1003,8 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         priority: str_of(&canon, "priority"),
         stage_id,
         tree_key: cx.facts.tree_key.to_string(),
+        compiles: e.compiles.clone(),
+        compile_errors,
         // a timing run measures, so it never skips
         units: if timing || unrecorded {
             None
@@ -2363,11 +2366,13 @@ run = ["true"]
 
     /// Runs the cargo preset's `used-report` over `cargo ARGS` with a fake `cargo` (which prints what the real one prints
     /// with the message format: two units, one fresh, a build script's run, and a line that is no unit) and the real
-    /// `jq`: the exit code, the arguments the fake got, and the lines of `used-units`.
+    /// `jq`: the exit code, the arguments the fake got, the lines of `used-units` and the log. The fake says SAYS last and
+    /// ends with EXIT.
     fn used_report_run(
         b: &saman::Blocking,
         args: &[&str],
         exit: &str,
+        says: &str,
     ) -> (Option<i32>, String, Vec<String>, String) {
         let d = tempfile::tempdir().unwrap();
         let bin = d.path().join("bin");
@@ -2382,7 +2387,7 @@ run = ["true"]
              echo '{\"reason\":\"compiler-artifact\",\"filenames\":[\"/t/debug/deps/liba-0123456789abcdef.rlib\",\"/t/debug/build/c/1111111111111111/out/x\"],\"fresh\":true}'\n\
              echo '{\"reason\":\"build-script-executed\",\"out_dir\":\"/t/debug/build/b-fedcba9876543210/out\"}'\n\
              echo '{\"reason\":\"compiler-message\",\"message\":{}}'\n\
-             exit \"$FAKE_EXIT\"\n",
+             echo \"$FAKE_SAYS\" >&2; exit \"$FAKE_EXIT\"\n",
         )
         .unwrap();
         let script = vordr::preset::builtin("cargo")
@@ -2410,6 +2415,7 @@ run = ["true"]
                         ("CARGO_TARGET_DIR", target.as_os_str()),
                         ("FAKE_SEEN", seen.as_os_str()),
                         ("FAKE_EXIT", exit.as_ref()),
+                        ("FAKE_SAYS", says.as_ref()),
                     ],
                 ),
                 cwd: None,
@@ -2436,7 +2442,7 @@ run = ["true"]
     fn the_cargo_presets_used_report_lists_every_unit_cargo_used_and_keeps_its_exit_code() {
         saman::entry(|b| {
             let (code, seen, used, _) =
-                used_report_run(b, &["build", "-p", "x", "--", "-D", "warnings"], "0");
+                used_report_run(b, &["build", "-p", "x", "--", "-D", "warnings"], "0", "");
             assert_eq!(code, Some(0));
             assert_eq!(
                 seen,
@@ -2444,13 +2450,13 @@ run = ["true"]
             );
             assert_eq!(used.len(), 3, "a name, a layout of units, a run: {used:?}");
             assert!(used.contains(&"-1111111111111111".to_string()), "{used:?}");
-            let (_, seen, _, _) = used_report_run(b, &["check", "--workspace"], "0");
+            let (_, seen, _, _) = used_report_run(b, &["check", "--workspace"], "0", "");
             assert_eq!(
                 seen,
                 "check -v --workspace --message-format json-render-diagnostics"
             );
-            assert_eq!(used_report_run(b, &["build"], "3").0, Some(3));
-            let (code, seen, used, _) = used_report_run(b, &["test", "-p", "x"], "0");
+            assert_eq!(used_report_run(b, &["build"], "3", "").0, Some(3));
+            let (code, seen, used, _) = used_report_run(b, &["test", "-p", "x"], "0", "");
             assert_eq!(code, Some(0));
             assert_eq!(seen, "test -p x");
             assert!(used.is_empty(), "{used:?}");

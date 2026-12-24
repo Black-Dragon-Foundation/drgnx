@@ -180,7 +180,7 @@ const DEBT_RUNNER: &[(&str, &str)] = &[];
 /// where the build has no `sleipnir` beside the hub: a skipped idle minute is no proof.
 fn own_bundle(b: &saman::Blocking, root: &Root) -> String {
     let bin = Path::new(support::BIN);
-    let sleipnir = eitri::fs::canonicalize(b, bin.parent().unwrap().join("sleipnir"))
+    let sleipnir = eitri::fs::canonicalize(b, skuld::workspace_bin("sleipnir", None, None))
         .unwrap_or_else(|e| panic!("no `sleipnir` beside the hub binary {bin:?}: {e}"));
     let dir = root.dir.path().join("bundle");
     let arch = dir.join(std::env::consts::ARCH);

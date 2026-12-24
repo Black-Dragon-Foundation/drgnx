@@ -45,11 +45,13 @@ pub const SCHEDULING_ONLY: &[&str] = &[
     "outputs-mode",
     "after",
     "priority",
+    "compiles",
 ];
 
 /// Every field of a pack's stages, artifacts, toolchains and caches (their TOML names): what `vordr::jobs` accepts, and
 /// what the key's property row walks to show each non-scheduling one changes the key.
 pub const FIELDS: &[&str] = &[
+    "compiles",
     "name",
     "kind",
     "run",
@@ -616,15 +618,16 @@ mod tests {
 
     #[test]
     fn scheduling_only_fields_keep_the_key() {
-        // [D] pure: each of the 24 changed (or added) at the top and inside a cache: the same key (the two that the output
+        // [D] pure: each of the 25 changed (or added) at the top and inside a cache: the same key (the two that the output
         // pool's scratch lease and the artifact's order added: `outputs-mode` and `after`; `net-errors`, which only says
-        // why a fetch failed; `unit-mib` went with the one estimator, which reads the stage's measured rows)
-        for f in ["outputs-mode", "after", "net-errors"] {
+        // why a fetch failed; `compiles`, which the pack reader takes out of the entry; `unit-mib` went with the one
+        // estimator, which reads the stage's measured rows)
+        for f in ["outputs-mode", "after", "net-errors", "compiles"] {
             assert!(SCHEDULING_ONLY.contains(&f), "{f} is not scheduling-only");
             assert!(FIELDS.contains(&f), "{f} is not in FIELDS");
         }
         assert!(!FIELDS.contains(&"unit-mib"), "unit-mib is no field");
-        assert_eq!(SCHEDULING_ONLY.len(), 24);
+        assert_eq!(SCHEDULING_ONLY.len(), 25);
         let entry = |extra: Option<(&str, Canon)>| {
             let mut kv = vec![("steps".to_string(), Canon::List(vec![s("make")]))];
             let mut cache = vec![("env".to_string(), s("A=1"))];
