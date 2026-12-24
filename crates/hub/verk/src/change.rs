@@ -1,6 +1,6 @@
 //! The `change` tool (agent workbench spec §5.3, plan Task 10): changes to files, by handle, kept in the caller's overlay until
-//! `tx commit`. One tool with an `op` (`edit`, `patch`, `replace`, `rename`) and its `args`; the hub applies them to the overlay of the caller's
-//! session. The request has no field for the old text: the hash of a handle proves that the agent saw the lines.
+//! `tx commit`. One tool with an `op` (`edit`, `patch`, `replace`, `rename`, `imports`, `signature`, `move`) and its `args`;
+//! the hub applies them to the overlay of the caller's session. The request has no field for the old text: the hash of a handle proves that the agent saw the lines.
 
 use mimir::{ArgsError, BoxFuture, Tool, ToolResult};
 use serde_json::{Value, json};
@@ -9,7 +9,15 @@ use super::Ctx;
 use super::code::{root_of, session_of};
 
 /// The ops of `change`, in the order the schema lists them.
-pub const OPS: [&str; 4] = ["edit", "patch", "replace", "rename"];
+pub const OPS: [&str; 7] = [
+    "edit",
+    "patch",
+    "replace",
+    "rename",
+    "imports",
+    "signature",
+    "move",
+];
 
 /// The `change` tool.
 struct Change;
@@ -20,7 +28,7 @@ impl Tool<Ctx> for Change {
     }
 
     fn description(&self) -> &str {
-        "Change files in your overlay: edit, patch, replace, rename."
+        "Change files in your overlay."
     }
 
     fn input_schema(&self) -> Value {
@@ -30,7 +38,7 @@ impl Tool<Ctx> for Change {
                 "op": {"type": "string", "enum": OPS},
                 "args": {
                     "type": "object",
-                    "description": "edit: changes (handle or path+lines/after/create, new). patch. replace: handles or glob:all, old,new,word or pattern,rewrite. rename: def (path:line), to, include, skip."
+                    "description": "edit: changes (handle or path+lines/after/create, new). patch. replace: handles|glob:all, old,new,word|pattern,rewrite. rename/move: def (path:line), to (name/file), include, skip. imports: add,remove [{path,item}], prune. signature: def, edits [{add:{at,decl,value}}|{remove:{at}}|{move:{from,to}}]."
                 }
             },
             "required": ["op"],

@@ -450,3 +450,118 @@ fn a_path_through_a_re_export_is_proven() {
         [proven("x/src/b.rs", 2), proven("x/src/lib.rs", 3)]
     );
 }
+
+/// TEXT after one `add_use`, or `-` when nothing changed.
+fn added(b: &saman::Blocking, text: &str, item: &str) -> String {
+    hrafn::resolve::add_use(b, crate::set(b), "src/a.rs", text, item)
+        .unwrap()
+        .unwrap_or_else(|| "-".to_owned())
+}
+
+fn removed(b: &saman::Blocking, text: &str, item: &str) -> String {
+    hrafn::resolve::remove_use(b, crate::set(b), "src/a.rs", text, item)
+        .unwrap()
+        .unwrap_or_else(|| "-".to_owned())
+}
+
+/// An added import goes into the declaration of its module, and gets a line of its own only when there is none.
+#[test]
+fn an_added_import_joins_an_existing_use_group() {
+    saman::entry(|b| {
+        for (before, item, after) in [
+            ("use a::b::{X, Y};\n", "a::b::C", "use a::b::{X, Y, C};\n"),
+            ("use a::b::X;\n", "a::b::C as D", "use a::b::{X, C as D};\n"),
+            (
+                "use a::b::{\n    X,\n    Y,\n};\n",
+                "a::b::C",
+                "use a::b::{\n    X,\n    Y,\n    C,\n};\n",
+            ),
+            (
+                "//! Doc.\n\nuse x::Y;\n\nfn f() {}\n",
+                "a::C",
+                "//! Doc.\n\nuse x::Y;\nuse a::C;\n\nfn f() {}\n",
+            ),
+            (
+                "//! Doc.\nfn f() {}\n",
+                "a::C",
+                "//! Doc.\nuse a::C;\nfn f() {}\n",
+            ),
+            // a `pub use` is what the file gives to others: it takes no private name
+            ("pub use a::X;\n", "a::C", "pub use a::X;\nuse a::C;\n"),
+            ("use a::{b, C};\n", "a::C", "-"),
+        ] {
+            assert_eq!(added(b, before, item), after, "{item} into {before}");
+        }
+        let taken = hrafn::resolve::add_use(b, crate::set(b), "src/a.rs", "use x::C;\n", "a::C");
+        assert!(taken.unwrap_err().to_string().contains("another thing"));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_removed_import_takes_its_braces_or_its_line_with_it() {
+    saman::entry(|b| {
+        for (before, item, after) in [
+            ("use a::{B, C, D};\n", "a::C", "use a::{B, D};\n"),
+            ("use a::{B, C};\n", "C", "use a::B;\n"),
+            ("use a::{self, C};\n", "C", "use a;\n"),
+            ("use a::C;\nfn f() {}\n", "a::C", "fn f() {}\n"),
+            ("#[cfg(test)]\nuse a::C;\nfn f() {}\n", "C", "fn f() {}\n"),
+            ("use a::{b::{C}, D};\n", "a::b::C", "use a::D;\n"),
+            ("use a::C;\n", "x::C", "-"),
+        ] {
+            assert_eq!(removed(b, before, item), after, "{item} out of {before}");
+        }
+    })
+    .unwrap();
+}
+
+/// An import is unused when nothing outside the declarations names it; one that may be a trait is not proven.
+#[test]
+fn only_an_import_that_is_surely_no_trait_is_proven_unused() {
+    saman::entry(|b| {
+        let text = "use std::fmt::Write;\nuse std::mem::take;\nuse crate::b::Made;\nuse crate::b::Given;\n\
+            use crate::b::Kept;\nuse crate::b::Linked;\nuse crate::b::SIZE;\npub use crate::b::Shown;\n\
+            /// See [`Linked`].\nfn f(_: Kept) {\n    println!(\"{SIZE}\");\n}\n// Made\n";
+        let v = view(&[
+            ("src/a.rs", text),
+            (
+                "src/b.rs",
+                "pub struct Made;\npub trait Given {}\npub struct Kept;\npub struct Linked;\n",
+            ),
+        ]);
+        let unused = hrafn::resolve::unused_uses(b, crate::set(b), &v, "src/a.rs", text).unwrap();
+        let got: Vec<(&str, u32, bool)> = unused
+            .iter()
+            .map(|u| (u.name.as_str(), u.line, u.proven))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("Write", 1, false),
+                ("take", 2, true),
+                ("Made", 3, true),
+                ("Given", 4, false),
+            ]
+        );
+    })
+    .unwrap();
+}
+
+/// A child module reaches the private imports of its parent through `super`.
+#[test]
+fn an_import_that_a_child_module_names_is_used() {
+    saman::entry(|b| {
+        let text = "use std::mem::take;\nmod child;\n";
+        let v = view(&[
+            ("src/a.rs", text),
+            (
+                "src/a/child.rs",
+                "use super::*;\nfn f() {\n    take(&mut 0);\n}\n",
+            ),
+        ]);
+        let unused = hrafn::resolve::unused_uses(b, crate::set(b), &v, "src/a.rs", text).unwrap();
+        assert_eq!(unused, []);
+    })
+    .unwrap();
+}

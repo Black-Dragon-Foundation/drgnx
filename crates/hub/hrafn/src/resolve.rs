@@ -17,6 +17,12 @@ use crate::files::Lang;
 
 mod reach;
 use reach::{Package, Reach};
+mod moving;
+mod signature;
+mod uses;
+pub use moving::{Moved, move_item};
+pub use signature::{ParamEdit, Use, rewrite_call, rewrite_params, use_at};
+pub use uses::{Unused, add_use, remove_use, unused_uses};
 
 /// The definition that a resolver asks about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +65,8 @@ pub enum AmbiguousWhy {
     Unproven,
     /// A method called on a value: the resolver reads no types.
     MethodCall,
+    /// The function is used as a value: its calls are not at this place. Only `change signature` says so.
+    AsValue,
 }
 
 /// The files of a view and their text.

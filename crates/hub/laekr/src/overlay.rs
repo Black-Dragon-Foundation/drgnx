@@ -15,9 +15,12 @@
 pub mod check;
 pub mod commit;
 pub mod door;
+pub mod imports;
+pub mod moving;
 pub mod rename;
 pub mod replace;
 pub mod serve;
+pub mod signature;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -470,6 +473,122 @@ impl Service {
             let mut files = view.files()?;
             files.retain(|path| door::real_path(b, &root, path).is_ok());
             villa::Result::Ok(files)
+        })
+        .await?
+    }
+
+    /// `change imports` over the overlay of SEAT, with FILES the files of the worktree that an agent may read. With
+    /// `prune`, the files that the overlay has changed are pruned too.
+    pub(crate) async fn overlay_imports(
+        &self,
+        seat: &Seat,
+        imports: imports::Imports,
+        set: Arc<ParserSet>,
+        files: Vec<String>,
+    ) -> villa::Result<imports::Imported> {
+        let (seat, now) = (seat.clone(), now_ms());
+        self.call(move |b, st| -> villa::Result<imports::Imported> {
+            let changed = files_in(b, st, &seat)?;
+            let texts = check::texts_of(&changed);
+            let view = Listed {
+                view: DiskView {
+                    b,
+                    root: &seat.root,
+                    texts: &texts,
+                },
+                files: files.into_iter().collect(),
+            };
+            let pruned: BTreeSet<String> = if imports.prune {
+                changed
+                    .iter()
+                    .map(|c| &c.path)
+                    .chain(&imports.named())
+                    .filter(|p| p.ends_with(".rs") && view.files.contains(*p))
+                    .cloned()
+                    .collect()
+            } else {
+                BTreeSet::new()
+            };
+            let (changes, done) = imports::plan(b, &set, &view, &imports, &pruned)?;
+            if changes.is_empty() {
+                return Ok(done);
+            }
+            let mut disk = BTreeMap::new();
+            for path in done.files.keys() {
+                disk.insert(path.clone(), view.text(path)?);
+            }
+            edit_in(b, st, &seat, |_| Ok((changes, ())), &disk, now)?;
+            Ok(done)
+        })
+        .await?
+    }
+
+    /// `change signature` over the overlay of SEAT, resolved over FILES. Every file it changes is one that the caller
+    /// was let to read.
+    pub(crate) async fn overlay_signature(
+        &self,
+        seat: &Seat,
+        signature: signature::Signature,
+        set: Arc<ParserSet>,
+        seen: Vec<hefill::ledger::Sent>,
+        files: Vec<String>,
+    ) -> villa::Result<signature::Signed> {
+        let (seat, now) = (seat.clone(), now_ms());
+        self.call(move |b, st| -> villa::Result<signature::Signed> {
+            let texts = check::texts_of(&files_in(b, st, &seat)?);
+            let view = Listed {
+                view: DiskView {
+                    b,
+                    root: &seat.root,
+                    texts: &texts,
+                },
+                files: files.into_iter().collect(),
+            };
+            let (changes, done) = signature::plan(b, &set, &view, &signature, &seen)?;
+            let mut disk = BTreeMap::new();
+            for path in &done.files {
+                disk.insert(path.clone(), view.text(path)?);
+            }
+            edit_in(b, st, &seat, |_| Ok((changes, ())), &disk, now)?;
+            Ok(done)
+        })
+        .await?
+    }
+
+    /// `change move` over the overlay of SEAT, resolved over FILES. Every file it changes is one that the caller was let
+    /// to read.
+    pub(crate) async fn overlay_move(
+        &self,
+        seat: &Seat,
+        moving: moving::Move,
+        set: Arc<ParserSet>,
+        seen: Vec<hefill::ledger::Sent>,
+        files: Vec<String>,
+    ) -> villa::Result<moving::Done> {
+        let (seat, now) = (seat.clone(), now_ms());
+        self.call(move |b, st| -> villa::Result<moving::Done> {
+            let texts = check::texts_of(&files_in(b, st, &seat)?);
+            let view = Listed {
+                view: DiskView {
+                    b,
+                    root: &seat.root,
+                    texts: &texts,
+                },
+                files: files.into_iter().collect(),
+            };
+            if !view.files.contains(&moving.to) {
+                return Err(villa::Error::invalid(format!(
+                    "{}: no such file (`change edit` creates one). Nothing is changed",
+                    moving.to
+                )));
+            }
+            let (changes, done) = moving::plan(b, &set, &view, &moving, &seen)?;
+            let mut disk = BTreeMap::new();
+            for path in &done.files {
+                disk.insert(path.clone(), view.text(path)?);
+            }
+            edit_in(b, st, &seat, |_| Ok((changes, ())), &disk, now)?;
+            Ok(done)
         })
         .await?
     }

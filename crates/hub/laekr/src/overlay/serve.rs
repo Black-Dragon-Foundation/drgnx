@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use hefill::apply::Change;
-use runstav::methods::workbench::{HoldsAnswer, HoldsParams, WorkbenchAnswer, WorkbenchParams};
+use runstav::methods::workbench::{
+    HoldsAnswer, HoldsParams, ImportSpec, WorkbenchAnswer, WorkbenchParams,
+};
 use runstav::wire::{Error, ErrorCode};
 use serde_json::Value;
 use spor::overlay::OverlayState;
@@ -70,6 +72,9 @@ pub async fn serve(
         ("change", "patch") => patch(f, &svc, &seat, &args).await,
         ("change", "replace") => replace(f, &svc, &seat, &args).await,
         ("change", "rename") => rename(f, &svc, &seat, &args).await,
+        ("change", "imports") => imports(f, &svc, &seat, &args).await,
+        ("change", "signature") => signature(f, &svc, &seat, &args).await,
+        ("change", "move") => move_item(f, &svc, &seat, &args).await,
         ("tx", "check") => {
             let commands = Commands {
                 format: f.settings().workbench_format_command(),
@@ -164,6 +169,23 @@ pub async fn wire(
         "rename" => serde_json::json!({
             "def": p.def, "to": p.to, "include": p.include, "skip": p.skip,
         }),
+        "imports" => {
+            let list = |l: Option<Vec<ImportSpec>>| {
+                l.unwrap_or_default()
+                    .into_iter()
+                    .map(|i| serde_json::json!({"path": i.path, "item": i.item}))
+                    .collect::<Vec<_>>()
+            };
+            serde_json::json!({
+                "add": list(p.add), "remove": list(p.remove), "prune": p.prune.unwrap_or(false),
+            })
+        }
+        "move" => serde_json::json!({
+            "def": p.def, "to": p.to, "include": p.include, "skip": p.skip,
+        }),
+        "signature" => serde_json::json!({
+            "def": p.def, "edits": p.edits, "include": p.include, "skip": p.skip,
+        }),
         "commit" => {
             let mut a = serde_json::json!({"token": p.token.unwrap_or_default()});
             if let Some(m) = p.message {
@@ -253,6 +275,60 @@ async fn rename(
     let approved = Some(paths.into_iter().collect());
     let done = svc
         .overlay_rename(seat, rename, f.parser_set(), seen, files, approved)
+        .await?;
+    Ok(ok(done.text()))
+}
+
+async fn imports(
+    f: &dyn Host,
+    svc: &Service,
+    seat: &Seat,
+    args: &Value,
+) -> villa::Result<WorkbenchAnswer> {
+    let imports = super::imports::from_args(args)?;
+    if let Err(why) = super::door::paths(f, &seat.root, imports.named()).await {
+        return Ok(refused(why));
+    }
+    let files = allowed_files(f, svc, seat).await?;
+    let done = svc
+        .overlay_imports(seat, imports, f.parser_set(), files)
+        .await?;
+    Ok(ok(done.text()))
+}
+
+async fn signature(
+    f: &dyn Host,
+    svc: &Service,
+    seat: &Seat,
+    args: &Value,
+) -> villa::Result<WorkbenchAnswer> {
+    let signature = super::signature::from_args(args)?;
+    if let Err(why) = super::door::paths(f, &seat.root, [signature.def.path.clone()]).await {
+        return Ok(refused(why));
+    }
+    let files = allowed_files(f, svc, seat).await?;
+    let seen = f.seen(seat.key.clone()).await?;
+    let done = svc
+        .overlay_signature(seat, signature, f.parser_set(), seen, files)
+        .await?;
+    Ok(ok(done.text()))
+}
+
+async fn move_item(
+    f: &dyn Host,
+    svc: &Service,
+    seat: &Seat,
+    args: &Value,
+) -> villa::Result<WorkbenchAnswer> {
+    let moving = super::moving::from_args(args)?;
+    let named = [moving.def.path.clone(), moving.to.clone()];
+    if let Err(why) = super::door::paths(f, &seat.root, named).await {
+        return Ok(refused(why));
+    }
+    let files = allowed_files(f, svc, seat).await?;
+    let seen = f.seen(seat.key.clone()).await?;
+    let done = svc
+        .overlay_move(seat, moving, f.parser_set(), seen, files)
         .await?;
     Ok(ok(done.text()))
 }

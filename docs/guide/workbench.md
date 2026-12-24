@@ -99,6 +99,35 @@ that drgnx runs): commit or discard first.
     (for a method only as `` `Type::name` ``), in the files where code changes. A link without backticks stays.
   - Run `tx check` and then your type check: they are the proof of the rename.
   - A file on the deny list, and a link that leaves the worktree, are not read.
+- **`change imports`** changes the `use` declarations at the top level of Rust files. `add` and `remove` are lists of
+  `{"path": …, "item": …}`, with the item as written after `use` (`a::b::C`, `a::b::C as D`; `remove` also takes the
+  name the file uses). An added import joins the declaration of its module when there is one. `prune: true` removes the
+  unused imports of the files that the overlay has changed.
+  - A removal of an import that is not there changes nothing at all.
+  - `pub use`, a glob, `as _` and a declaration with an attribute are never pruned.
+  - A trait is used through its methods, with no mention of its name, and the tool reads no types. So an unused import
+    is removed only when it is surely no trait: a module, a function, a macro or a constant by its name, or a type that
+    the workspace declares. The answer lists each other one; put it in `remove` when you know that it is no trait.
+- **`change signature`** changes the parameters of one Rust function and the arguments of every call that the resolver
+  proves. `def` is the place of the function; `edits` is a list, applied in order, of `{"add": {"at", "decl", "value"}}`,
+  `{"remove": {"at"}}` and `{"move": {"from", "to"}}`. Positions count from 0 and leave out `self`. Every call gets
+  `value` for an added parameter.
+  - A use that is not proven refuses the call, and `include` and `skip` answer it, as for `rename`. A use as a function
+    value is not proven: its calls are not at that place.
+  - Refused: a method of a trait or of a trait's `impl`, the removal of a parameter that the body names, a list with a
+    comment, and edits with which a file does not parse.
+  - A call over several lines becomes one line: `tx check` with the format command puts it back.
+- **`change move`** moves one top-level item of a Rust file (a function, type, constant or static, with its doc
+  comments and attributes) to another file of the same crate. `def` is the place of the item; `to` is the file, which
+  must exist (`change edit` creates one, and you declare its `mod`).
+  - The item takes the imports that it names; each proven use names the new place, and the old file imports the item
+    when it still uses it. A private item becomes `pub(crate)` when a use stays outside its new module. Imports of the
+    old file that only the item used go.
+  - A use that is not proven refuses the call, and `include` and `skip` answer it, as for `rename`.
+  - Refused: a method, a move to a module that has the name, a `self::` or `super::` path in the item, a private
+    neighbour that the item uses, and a use from another crate.
+  - The answer names what only the types can show: a trait that the item uses through its methods, or a glob import.
+    A private field that the old file reads is not found: `tx check` and your type check are the proof.
 - **`code` reads the overlay.** `read`, `symbols`, `outline`, `usages`, exact `search` and structural `pattern` search
   of the agent answer from the overlay text of a changed file (parsed at read time), and from the disk for every other
   file. Another agent and you do not see the overlay. A structural answer says how many overlay files have no vectors.
@@ -148,9 +177,10 @@ that drgnx runs): commit or discard first.
 After a commit, the files are reported as the agent's edit (the same record that a report of edited files makes), so the Work
 cockpit shows them.
 
-The same ops are open to you from a terminal: `ratatoskr change edit|patch|replace|rename --session KEY FILE` and
+The same ops are open to you from a terminal: `ratatoskr change edit|patch|replace|rename|imports|signature|move --session KEY FILE` and
 `ratatoskr tx check|commit|discard|rebase|status --session KEY` (the methods `change/edit`, `change/patch`,
-`change/replace`, `change/rename`, `tx/check`,
+`change/replace`, `change/rename`, `change/imports`, `change/signature`,
+`change/move`, `tx/check`,
 `tx/commit`, `tx/discard`, `tx/rebase`, `tx/status`, user class).
 
 ### The format and rules commands

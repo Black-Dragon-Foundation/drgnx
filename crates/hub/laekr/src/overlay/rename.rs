@@ -68,12 +68,12 @@ impl Renamed {
     }
 }
 
-fn bad(why: impl std::fmt::Display) -> villa::Error {
+pub(super) fn bad(why: impl std::fmt::Display) -> villa::Error {
     villa::Error::invalid(format!("{why}. Nothing is changed"))
 }
 
 /// The line of P, a place of one line: a rename is told of lines.
-fn line_of(p: &Place) -> villa::Result<u32> {
+pub(super) fn line_of(p: &Place) -> villa::Result<u32> {
     match p.lines {
         Lines::Range { start, end, .. } if start == end => Ok(start),
         _ => Err(bad(format!("args: {}: a place of one line", p.path))),
@@ -176,6 +176,7 @@ fn why_of(why: &AmbiguousWhy) -> &'static str {
         AmbiguousWhy::NoGrammar => "not Rust",
         AmbiguousWhy::Unproven => "not proven",
         AmbiguousWhy::MethodCall => "a method on a value: no types are read",
+        AmbiguousWhy::AsValue => "used as a function value: change it by hand and put it in `skip`",
     }
 }
 
@@ -293,25 +294,29 @@ fn unanswered(
     villa::Error::invalid(out)
 }
 
-/// The changes that make RENAME over TEXTS, the files of the sites of FOUND.
-pub(super) fn plan(
+/// The uses that a change applies to: the proven ones and those that the agent put in `include`.
+pub(super) struct Answered {
+    /// The columns of the name on each line of each file.
+    pub at: BTreeMap<String, BTreeMap<u32, BTreeSet<u32>>>,
+    /// What the answer says of the files that are not Rust and hold the name.
+    pub others: String,
+}
+
+/// SITES of the name NAME in TEXTS with what INCLUDE and SKIP say of the unproven ones; a refusal that lists those that
+/// neither answers.
+pub(super) fn answered(
     texts: &BTreeMap<String, String>,
-    found: &Found,
-    rename: &Rename,
-) -> villa::Result<(Vec<Change>, Renamed)> {
-    let name = found.def.name.as_str();
-    // the columns to change on each line of each file
-    let mut at: BTreeMap<&str, BTreeMap<u32, BTreeSet<u32>>> = BTreeMap::new();
-    at.entry(&rename.def.path)
-        .or_default()
-        .entry(found.line)
-        .or_default()
-        .insert(found.col);
+    sites: &[Site],
+    name: &str,
+    include: &[Place],
+    skip: &[Place],
+) -> villa::Result<Answered> {
+    let mut at: BTreeMap<String, BTreeMap<u32, BTreeSet<u32>>> = BTreeMap::new();
     // the unproven lines, with the columns where the resolver saw the name
     let mut ambiguous: BTreeMap<(&str, u32), (BTreeSet<u32>, &AmbiguousWhy)> = BTreeMap::new();
     let mut proven = 0;
     let mut foreign: BTreeSet<&str> = BTreeSet::new();
-    for site in &found.sites {
+    for site in sites {
         match site {
             Site::Ambiguous {
                 path,
@@ -322,7 +327,7 @@ pub(super) fn plan(
             }
             Site::Proven { path, line, col } => {
                 proven += 1;
-                at.entry(path)
+                at.entry(path.clone())
                     .or_default()
                     .entry(*line)
                     .or_default()
@@ -343,7 +348,7 @@ pub(super) fn plan(
         }
     }
     // what the agent says of the unproven ones
-    for (key, list) in [("include", &rename.include), ("skip", &rename.skip)] {
+    for (key, list) in [("include", include), ("skip", skip)] {
         for place in list {
             let line = line_of(place)?;
             let label = format!("{}:{line}", place.path);
@@ -370,7 +375,7 @@ pub(super) fn plan(
             if key == "skip" {
                 continue;
             }
-            at.entry(path)
+            at.entry(path.to_owned())
                 .or_default()
                 .entry(line)
                 .or_default()
@@ -381,6 +386,23 @@ pub(super) fn plan(
     if !ambiguous.is_empty() {
         return Err(unanswered(name, proven, &ambiguous, texts, &others));
     }
+    Ok(Answered { at, others })
+}
+
+/// The changes that make RENAME over TEXTS, the files of the sites of FOUND.
+pub(super) fn plan(
+    texts: &BTreeMap<String, String>,
+    found: &Found,
+    rename: &Rename,
+) -> villa::Result<(Vec<Change>, Renamed)> {
+    let name = found.def.name.as_str();
+    let Answered { mut at, others } =
+        answered(texts, &found.sites, name, &rename.include, &rename.skip)?;
+    at.entry(rename.def.path.clone())
+        .or_default()
+        .entry(found.line)
+        .or_default()
+        .insert(found.col);
     let mut changes = Vec::new();
     let mut done = Renamed {
         from: name.to_owned(),
@@ -390,7 +412,7 @@ pub(super) fn plan(
         others,
     };
     for (path, lines) in &mut at {
-        let Some(text) = texts.get(*path) else {
+        let Some(text) = texts.get(path) else {
             return Err(bad(format!("{path}: no such file")));
         };
         for (i, line) in text.lines().enumerate() {
@@ -417,7 +439,7 @@ pub(super) fn plan(
                 });
             }
         }
-        done.files.insert((*path).to_owned(), hits.len());
+        done.files.insert(path.clone(), hits.len());
         file.blocks(&hits, &mut changes, &mut done.shown);
     }
     Ok((changes, done))

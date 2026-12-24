@@ -397,6 +397,15 @@ pub async fn serve(
         Params::ChangeRename(p) => arm!(answer(
             laekr::overlay::serve::wire(f, "change", "rename", p).await
         )),
+        Params::ChangeImports(p) => arm!(answer(
+            laekr::overlay::serve::wire(f, "change", "imports", p).await
+        )),
+        Params::ChangeSignature(p) => arm!(answer(
+            laekr::overlay::serve::wire(f, "change", "signature", p).await
+        )),
+        Params::ChangeMove(p) => arm!(answer(
+            laekr::overlay::serve::wire(f, "change", "move", p).await
+        )),
         Params::ChangePatch(p) => arm!(answer(
             laekr::overlay::serve::wire(f, "change", "patch", p).await
         )),

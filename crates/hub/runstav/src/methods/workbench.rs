@@ -42,10 +42,10 @@ pub struct WorkbenchParams {
     /// `change/replace`: change the places that match when others do not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partial: Option<bool>,
-    /// `change/rename`: the place of the definition (`PATH:LINE`).
+    /// `change/rename`, `signature` and `move`: the place of the definition (`PATH:LINE`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub def: Option<String>,
-    /// `change/rename`: the new name.
+    /// `change/rename`: the new name; `change/move`: the file that takes the item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
     /// `change/rename`: the places of the unproven uses that are uses.
@@ -54,6 +54,18 @@ pub struct WorkbenchParams {
     /// `change/rename`: the places of the unproven uses that are not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip: Option<Vec<String>>,
+    /// `change/signature`: the edits of the parameters, in order (`add`, `remove` or `move`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edits: Option<Vec<serde_json::Value>>,
+    /// `change/imports`: the imports to add.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add: Option<Vec<ImportSpec>>,
+    /// `change/imports`: the imports to remove.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove: Option<Vec<ImportSpec>>,
+    /// `change/imports`: remove the unused imports of the changed files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prune: Option<bool>,
     /// `tx/commit`: the token that `tx/check` gave.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
@@ -82,6 +94,15 @@ pub struct ChangeSpec {
     pub create: Option<bool>,
     /// The new text.
     pub new: String,
+}
+
+/// One import of one file, for `change/imports`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportSpec {
+    pub path: String,
+    /// The path as written after `use`: `a::b::C`, `a::b::C as D`.
+    pub item: String,
 }
 
 /// What a workbench op answered: the text the agent reads.
@@ -142,6 +163,24 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User], writes: false,
             doc: "rename a Rust definition and every proven use into the overlay; an unproven use refuses the call until it is included or skipped",
+        ),
+        method!(
+            "change/imports", ChangeImports(WorkbenchParams) -> WorkbenchAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "add, remove and prune the `use` declarations of Rust files into the overlay; an import that may be a trait is never pruned",
+        ),
+        method!(
+            "change/signature", ChangeSignature(WorkbenchParams) -> WorkbenchAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "add, remove and move the parameters of a Rust function and the arguments of every proven call, into the overlay",
+        ),
+        method!(
+            "change/move", ChangeMove(WorkbenchParams) -> WorkbenchAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "move a top-level Rust item to another file of its crate, with its imports and its proven uses, into the overlay",
         ),
         method!(
             "tx/check", TxCheck(WorkbenchParams) -> WorkbenchAnswer,
