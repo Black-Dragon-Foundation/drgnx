@@ -26,6 +26,8 @@ pub mod gitro;
 #[cfg(any(feature = "linux", feature = "sync"))]
 #[cfg(all(feature = "linux", target_os = "linux"))]
 pub mod helper;
+#[cfg(feature = "linux")]
+pub mod jobs;
 pub mod keyline;
 #[cfg(feature = "linux")]
 pub mod linux;
@@ -33,6 +35,7 @@ pub mod linux;
 pub mod net;
 #[cfg(feature = "linux")]
 pub mod ownvar;
+pub mod platform;
 #[cfg(feature = "proto")]
 pub mod proto;
 #[cfg(any(feature = "linux", feature = "sync"))]

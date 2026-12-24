@@ -27,7 +27,9 @@ use super::images::{self, Registry, TagDigests};
 use super::jobpack::{self, Found};
 use super::queue::{ROWS, Suite, blank_spec};
 
+mod mac;
 mod packjob;
+pub use mac::{asks_mac, mac_features};
 pub use packjob::{PackJob, apply};
 use packjob::{
     caches_of, cores_range, int_pair, keep_of, pairs_of, seconds, steps_of, str_of, strs,
@@ -89,6 +91,10 @@ pub struct TreeFacts<'a> {
     pub overlay: &'a [ManifestEntry],
     /// This machine's toolchain stamp ([`crate::exec::env_stamp`]), with the platform.
     pub env_stamp: &'a str,
+    /// The identity that every Mac runner offers ([`forseti::MAC_ID`]); none: no Mac runner, or they are not one.
+    pub mac: Option<&'a str>,
+    /// What the project's settings say its Mac stages need (`brew:` and `tool:` features); no other stage reads it.
+    pub mac_needs: &'a [String],
     /// The runners' own image (`runners.image`), which runs an entry that names no toolchain; none: not set.
     pub image: Option<&'a str>,
     /// The project the check is of ([`forseti::stage::StageId::project`]).
@@ -705,7 +711,18 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     } = found.pack.resolved(&w.stage)?;
     jobpack::usable(&found.pack, &w.stage, &canon)?;
     no_mem_line(&canon, &w.stage)?;
-    let own = in_runners_image(&e, false, &canon);
+    // a Mac stage runs on the Mac's own tools: no image of the runners', and its pass is keyed by those tools
+    let mac = str_of(&canon, "os").as_deref() == Some("macos");
+    let mac_id = cx.facts.mac.filter(|_| mac);
+    if mac {
+        mac::refuse_on_mac(&w.stage, &canon, &e)?;
+        let asked: Vec<String> = strs(&canon, "features")
+            .into_iter()
+            .chain(cx.facts.mac_needs.iter().cloned())
+            .collect();
+        mac::refuse_unnamed_pin(b2, &w.stage, &asked, cx.facts.listing, cx.facts.tree)?;
+    }
+    let own = !mac && in_runners_image(&e, false, &canon);
     let tc = toolchain_of(b2, cx, e.toolchain.as_deref(), own)?;
     // it runs in an image that a tag names: which one ran is not known, so it records nothing and joins nothing
     let by_tag = cx.facts.image.filter(|_| own && tc.is_none());
@@ -724,7 +741,17 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
             "it names no toolchain and runs in `runners.image` ({i}), a tag: no pass is recorded; set the image by digest, NAME@sha256:HEX"
         )
     });
-    let note = [super::scope::note(&canon, cx.words, cx.req.role), no_record];
+    let macs_differ = (mac && mac_id.is_none()).then(|| {
+        "the Mac runners have no one identity of their build tools (there is none, one was not probed or does not report \
+         its Command Line Tools version, or two differ): no pass is recorded"
+            .to_string()
+    });
+    let unrecorded = by_tag.is_some() || macs_differ.is_some();
+    let note = [
+        super::scope::note(&canon, cx.words, cx.req.role),
+        no_record,
+        macs_differ,
+    ];
     let note =
         Some(note.into_iter().flatten().collect::<Vec<_>>().join("; ")).filter(|n| !n.is_empty());
     let mut argv = super::scope::expand(
@@ -819,8 +846,16 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         },
         toolchain: toolchain.clone(),
         artifacts: keys.clone(),
-        env_stamp: cx.facts.env_stamp.to_string(),
-        arch: (cx.facts.arch)(str_of(&canon, "arch").as_deref(), e.host),
+        // a Mac stage's pass says which Mac tools it passed with; the hub's machine is no part of it
+        env_stamp: match mac {
+            true => mac::env_stamp(mac_id, cx.facts.mac_needs),
+            false => cx.facts.env_stamp.to_string(),
+        },
+        // a Mac runner is Apple silicon, whatever the rest of the fleet is
+        arch: match mac {
+            true => "aarch64".to_string(),
+            false => (cx.facts.arch)(str_of(&canon, "arch").as_deref(), e.host),
+        },
         key: super::unitcache::key_cfg(
             &canon,
             &e.inputs,
@@ -835,7 +870,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         output: super::jobpack::output_cfg(&canon, unit_keys.as_ref())?.map(Box::new),
     };
     // a timing run measures and a fresh one rebuilds: neither joins a job in flight nor reuses a pass
-    let ident = if timing || cx.req.fresh || by_tag.is_some() {
+    let ident = if timing || cx.req.fresh || unrecorded {
         String::new()
     } else {
         stage_id.join_key(cx.facts.tree_key)
@@ -932,6 +967,10 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
     let output_spec = super::jobpack::output_spec(&canon, unit_keys.as_ref(), &stage_id.arch);
     let job = PackJob {
         stage: w.stage.clone(),
+        os: match mac {
+            true => forseti::Os::Macos,
+            false => forseti::Os::Linux,
+        },
         check: cx.req.check.to_string(),
         identity: ident,
         role: cx.req.role,
@@ -945,7 +984,16 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         writes: strs(&canon, "writes"),
         cores: int_pair(&canon, "cores").map(|(a, b)| (a as u32, b as u32)),
         timeout_s: seconds(&canon, "timebox").or_else(|| wall_min(&canon)),
-        features: strs(&canon, "features"),
+        // placement takes a Mac with the tools the key names, and no other
+        features: strs(&canon, "features")
+            .into_iter()
+            .chain(
+                mac.then(|| cx.facts.mac_needs.to_vec())
+                    .into_iter()
+                    .flatten(),
+            )
+            .chain(mac_id.map(str::to_string))
+            .collect(),
         heavy: class != Class::Light,
         suite,
         env,
@@ -955,7 +1003,7 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         stage_id,
         tree_key: cx.facts.tree_key.to_string(),
         // a timing run measures, so it never skips
-        units: if timing || by_tag.is_some() {
+        units: if timing || unrecorded {
             None
         } else {
             super::unitcache::UnitCache::of(
@@ -1272,6 +1320,18 @@ full = ["after", "unit", "perf"]
         (stamp, image): (&str, Option<&str>),
         w: &[&str],
     ) -> villa::Result<Vec<Planned>> {
+        plan_over(b, f, role, fresh, (stamp, image, None), w)
+    }
+
+    /// [`plan_in`] with Mac runners whose identity is MAC.
+    fn plan_over(
+        b: &saman::Blocking,
+        f: &Found,
+        role: Role,
+        fresh: bool,
+        (stamp, image, mac): (&str, Option<&str>, Option<&str>),
+        w: &[&str],
+    ) -> villa::Result<Vec<Planned>> {
         // a lock with one registry package: a fetch of the cargo preset reads it for its download list
         let lock = "version = 4\n\n[[package]]\nname = \"dep\"\nversion = \"1.0.0\"\n\
                     source = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"abcd\"\n";
@@ -1291,6 +1351,8 @@ full = ["after", "unit", "perf"]
             now: 0,
             overlay: &[],
             env_stamp: stamp,
+            mac,
+            mac_needs: &mac_features(None, Some(serde_json::json!(["rust@1.95"]))),
             image,
             project: "p",
             arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
@@ -1340,6 +1402,8 @@ full = ["after", "unit", "perf"]
             now: 0,
             overlay: &[],
             env_stamp: "s",
+            mac: None,
+            mac_needs: &mac_features(None, None),
             image: None,
             project: "p",
             arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
@@ -1437,6 +1501,8 @@ run = ["true"]
             now: 0,
             overlay: &[],
             env_stamp: "s",
+            mac: None,
+            mac_needs: &mac_features(None, None),
             image: None,
             project: "p",
             arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
@@ -1627,6 +1693,135 @@ run = ["true"]
     /// The plan of WORDS over the test pack with STAGES added to it.
     fn plan_added(b: &saman::Blocking, stages: &str, w: &[&str]) -> villa::Result<Vec<Planned>> {
         plan_with(b, &added(b, stages), Role::Author, false, "stamp-a", w)
+    }
+
+    /// A stage for a Mac and the same stage for Linux, added to the test pack.
+    const BOTH_OS: &str = "[[stage]]\nname = \"mac\"\nos = \"macos\"\nrun = [\"true\"]\nparser = \"exit\"\n\n\
+                           [[stage]]\nname = \"lin\"\ntoolchain = \"gcc\"\nrun = [\"true\"]\nparser = \"exit\"\n";
+
+    /// [D] pure: a Mac stage's pass is keyed by the Macs' build tools, never by the hub's: a Linux pass answers none, a
+    /// Mac with other tools answers none, and the job is placed only on a Mac with those tools. With no one identity, the
+    /// stage runs and records nothing.
+    #[test]
+    fn a_mac_stage_is_keyed_by_the_macs_tools_or_records_nothing() {
+        saman::entry(|b| {
+            let f = added(b, BOTH_OS);
+            let plan = |stamp: &str, mac: Option<&str>, stage: &str| {
+                let image = Some("registry.example/own:latest");
+                plan_over(b, &f, Role::Author, false, (stamp, image, mac), &[stage])
+                    .unwrap()
+                    .remove(0)
+            };
+            let a = plan("stamp-a", Some("mac-id:a"), "mac");
+            assert!(!a.job.identity.is_empty(), "{:?}", a.note);
+            // the hub's own machine is no part of it
+            assert_eq!(
+                plan("stamp-b", Some("mac-id:a"), "mac").job.identity,
+                a.job.identity
+            );
+            assert_ne!(
+                plan("stamp-a", Some("mac-id:b"), "mac").job.identity,
+                a.job.identity
+            );
+            assert_ne!(
+                plan("stamp-a", Some("mac-id:a"), "lin").job.identity,
+                a.job.identity
+            );
+            assert_eq!(a.job.os, forseti::Os::Macos);
+            assert_eq!(a.job.stage_id.arch, "aarch64");
+            // what the project names for its Macs is asked of the Mac's stage, and of no other
+            assert!(
+                !plan("stamp-a", Some("mac-id:a"), "lin")
+                    .job
+                    .features
+                    .iter()
+                    .any(|x| x.starts_with("tool:"))
+            );
+            for want in ["mac-id:a", "xcode-clt", "tool:rust@1.95"] {
+                assert!(
+                    a.job.features.iter().any(|x| x == want),
+                    "{:?}",
+                    a.job.features
+                );
+            }
+            assert!(a.image.is_none());
+            // only a check that has a Mac stage waits for the Macs
+            assert!(mac::asks_mac(&f.pack, &words(&["mac"])));
+            assert!(!mac::asks_mac(&f.pack, &words(&["lin"])));
+            let none = plan("stamp-a", None, "mac");
+            assert_eq!(none.job.identity, "");
+            assert!(none.job.units.is_none());
+            assert!(
+                none.note
+                    .as_deref()
+                    .is_some_and(|n| n.contains("no pass is recorded")),
+                "{:?}",
+                none.note
+            );
+            assert_eq!(none.job.os, forseti::Os::Macos);
+        })
+        .unwrap();
+    }
+
+    /// [D] pure: a field that a Mac cannot honour, and whose absence could change what a pass means, refuses the stage
+    /// with the field's name.
+    #[test]
+    fn a_mac_stage_with_a_field_a_mac_cannot_give_is_refused() {
+        saman::entry(|b| {
+            for (field, extra) in [
+                ("git", "git = \"ro\""),
+                ("inputs", "inputs = [\"src/**\"]"),
+                ("uses", "uses = [{ artifact = \"build\", use = \"ro\" }]"),
+                (
+                    "outputs-mode",
+                    "outputs-share = \"s\"\noutputs-mode = \"scratch\"",
+                ),
+            ] {
+                let stage = format!(
+                    "[[stage]]\nname = \"mac\"\nos = \"macos\"\nrun = [\"true\"]\nparser = \"exit\"\n{extra}\n"
+                );
+                let e = plan_over(
+                    b,
+                    &added(b, &stage),
+                    Role::Author,
+                    false,
+                    ("s", None, Some("mac-id:a")),
+                    &["mac"],
+                )
+                .err()
+                .unwrap_or_else(|| panic!("`{field}` was not refused"));
+                assert!(
+                    e.message().contains(&format!("`{field}`")) && e.message().contains("Mac"),
+                    "{field}: {e}"
+                );
+            }
+        })
+        .unwrap();
+    }
+
+    /// [D] pure: the key of a Linux stage is the one it was before the Mac stages: a change here drops every pass
+    /// record of every project.
+    #[test]
+    fn a_linux_stages_key_is_the_one_it_was() {
+        saman::entry(|b| {
+            let f = added(b, BOTH_OS);
+            let p = plan_over(
+                b,
+                &f,
+                Role::Author,
+                false,
+                ("stamp-a", None, Some("mac-id:a")),
+                &["lin"],
+            )
+            .unwrap()
+            .remove(0);
+            assert_eq!(
+                p.job.identity,
+                "da19d323eb2c97344ce2638e47e1c52115f1bf549d0d266d1078383545b8e399"
+            );
+            assert_eq!(p.job.os, forseti::Os::Linux);
+        })
+        .unwrap();
     }
 
     /// [D] pure: a stage with a report passes only when it ran a row, also when its pack says nothing of it; the pack's own
@@ -2444,6 +2639,8 @@ run = ["true"]
                     now: 0,
                     overlay: &[],
                     env_stamp: "stamp-a",
+                    mac: None,
+                    mac_needs: &mac_features(None, None),
                     image: None,
                     project: "p",
                     arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),

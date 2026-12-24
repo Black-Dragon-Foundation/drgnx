@@ -24,6 +24,7 @@ mod locks;
 mod loops;
 mod one_caller;
 mod plane;
+mod platform_boundary;
 mod reopen;
 mod scan;
 mod schema;
@@ -653,6 +654,7 @@ fn scan_file(
     }
     hits.extend(allows::check(&parsed, table, krate));
     hits.extend(feature_off::check(&parsed, table, krate));
+    hits.extend(platform_boundary::check(&parsed, table, krate, &relative));
     hits.extend(one_caller::check(
         &table.one_caller,
         &relative,

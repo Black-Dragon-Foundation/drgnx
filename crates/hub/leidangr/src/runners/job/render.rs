@@ -169,8 +169,10 @@ pub fn phase(p: &Phase) -> String {
                 need_mib,
                 ceiling_mib,
                 jobs,
+                peak_mib,
             }) => format!(
-                "oom: it needs more than the machine gives: {need_mib} MiB at {jobs} jobs, the ceiling is {ceiling_mib} MiB"
+                "oom: it needs more than the machine gives: {need_mib} MiB at {jobs} jobs, the ceiling is {ceiling_mib} MiB{}",
+                peak_mib.map_or_else(String::new, |p| format!(" (it held {p} MiB)"))
             ),
             How::Oom(forseti::OomEnd::OomRerunsUsed { attempts }) => {
                 format!(

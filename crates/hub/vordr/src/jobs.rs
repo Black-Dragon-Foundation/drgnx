@@ -38,15 +38,15 @@ pub use forseti::artifact::FIELDS;
 pub use output::{load, load_with_output_keys};
 pub use refusal::{Of, Refusal};
 
-/// The row parsers a stage may name (`sleipnir::linux::parse::PARSERS`; a hub row keeps the two equal). `regex` takes
+/// The row parsers a stage may name (`sleipnir::jobs::parse::PARSERS`; a hub row keeps the two equal). `regex` takes
 /// its pattern after a `:`.
 pub const PARSERS: [&str; 4] = ["exit", "regex", "tap", "junit"];
 
-/// The test-output readers a stage's `progress` may name (`sleipnir::linux::testrun::READERS`; a hub row keeps the two
+/// The test-output readers a stage's `progress` may name (`sleipnir::jobs::testrun::READERS`; a hub row keeps the two
 /// equal).
 pub const PROGRESS: [&str; 1] = ["nextest"];
 
-/// The readers of a compiler cache's `stats` output that a cache may name (`sleipnir::linux::cachestats::READERS`; a hub
+/// The readers of a compiler cache's `stats` output that a cache may name (`sleipnir::jobs::cachestats::READERS`; a hub
 /// row keeps the two equal).
 pub const STATS_READERS: [&str; 1] = ["cache-json"];
 
@@ -758,7 +758,7 @@ fn entry(
         return None;
     };
     let name = name.to_string();
-    // reserved values: flaky other than hold, recheck other than 0, a parser ktap, os macos
+    // reserved values: flaky other than hold, recheck other than 0, a parser ktap
     if let Some(v) = t.get("flaky").and_then(str_of)
         && v == "hold"
     {
@@ -826,8 +826,11 @@ fn entry(
     {
         cx.err(line_of("select", t), e.to_string());
     }
-    if t.get("os").and_then(str_of) == Some("macos") {
-        cx.err(line_of("os", t), format!("`os = \"macos\"` {LATER}"));
+    if t.get("os").and_then(str_of) == Some("macos") && t.get("toolchain").is_some() {
+        cx.err(
+            line_of("toolchain", t),
+            "`os = \"macos\"` with a toolchain: a Mac runner runs no container; the stage uses the Mac's own tools",
+        );
     }
     if let Some(e) = t.get("expect") {
         match e.as_table_like() {
@@ -1973,7 +1976,6 @@ check = ["unit", "fuzz-smoke"]
             "flaky = \"report\"",
             "recheck = 2",
             "bisect = \"exit\"",
-            "os = \"macos\"",
             "expect = { log-has = \"x\" }",
             "inputs = [\"git+https://example.org/x\"]",
             "run = [\"x\", \"{cell.arch}\"]",
@@ -1998,6 +2000,19 @@ check = ["unit", "fuzz-smoke"]
         // the values that stay allowed
         let ok = hello_c() + "\n[[stage]]\nname = \"calm\"\nflaky = \"hold\"\nrecheck = 0\n";
         assert!(refused(&ok).is_empty());
+    }
+
+    /// [D] pure: a Mac stage runs on the Mac's own tools, so a toolchain image is refused, at the stage's line
+    #[test]
+    fn a_mac_stage_with_a_toolchain_image_is_refused() {
+        let stage = "\n[[stage]]\nname = \"mac\"\nos = \"macos\"\nrun = [\"true\"]\n";
+        assert!(refused(&(hello_c() + stage)).is_empty());
+        let e = refused(&(hello_c() + stage + "toolchain = \"gcc\"\n"));
+        assert!(
+            e.iter()
+                .any(|e| e.msg.contains("a Mac runner runs no container")),
+            "{e:?}"
+        );
     }
 
     /// [D] pure

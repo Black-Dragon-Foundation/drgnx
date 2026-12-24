@@ -8,7 +8,7 @@ use super::attempts::{self, Meta};
 use super::calls::{self, AttemptKey};
 use super::work::{self, Ctx};
 use super::{Live, Next, Serve, now_s, platform, slot};
-use crate::linux::result::RESULT;
+use crate::jobs::result::RESULT;
 use crate::proto::{Frame, JobRef};
 use crate::sync::slot::SlotFamily;
 use forseti::{JobId, RunningJob};
@@ -108,7 +108,7 @@ impl Ctx {
     /// runner that runs from a bundle (its binary is `sleipnir`, next to the helpers) is held to the list: a Mac bundle is
     /// `sleipnir` alone, and a binary of another name (a test's) is no bundle.
     fn bundle_lacks(&self, b: &saman::Blocking) -> Option<String> {
-        if !cfg!(target_os = "linux") {
+        if !crate::platform::CHECKS_BUNDLE {
             return None;
         }
         let exe = self.cfg.exe_path().ok()?;
@@ -259,10 +259,10 @@ impl Ctx {
         }
         // the admission's own time, the first phase of the attempt (desktop, 2026-12-22: admissions behind a register
         // and a disk that synced held the next offers); a phase is a measure, a note that fails is said
-        if let Err(e) = crate::linux::phases::note(
+        if let Err(e) = crate::jobs::phases::note(
             b,
             &dir,
-            crate::linux::phases::row(forseti::phase_row::name::ADMIT, &lap),
+            crate::jobs::phases::row(forseti::phase_row::name::ADMIT, &lap),
         ) {
             annall::eline!("sleipnir serve: the phase admit: {e}");
         }

@@ -1044,7 +1044,7 @@ pub fn built(
             // and argv (from its preset), never the builder's
             for o in &m.outputs {
                 // the stats command's folder is the runner's own output, mounted after the stage's (`cachestats::attach`)
-                let stats = o.inside == super::cachestats::INSIDE;
+                let stats = o.inside == crate::jobs::cachestats::INSIDE;
                 if !(stats || under(OUTPUTS_INSIDE, &o.inside) || under(WORK, &o.inside)) {
                     return Err(refuse_job(format!(
                         "an output's path inside the container is not under {OUTPUTS_INSIDE} or {WORK}: {:?}",

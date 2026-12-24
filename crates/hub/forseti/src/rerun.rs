@@ -22,6 +22,9 @@ pub enum OomEnd {
         need_mib: u64,
         ceiling_mib: u64,
         jobs: u32,
+        /// The most the last attempt held, where its runner measured it.
+        #[serde(default)]
+        peak_mib: Option<u64>,
     },
     /// The re-runs the user's `oom-rerun` mode allows (`off`, `once`) are used.
     OomRerunsUsed { attempts: u32 },
@@ -35,11 +38,26 @@ pub enum Rerun {
     End(OomEnd),
 }
 
+/// Whether an `oom` attempt that held PEAK_MIB at most ended at its own cap: within a tenth of it (a Mac's watchdog
+/// kills a measured headroom under the cap). Under it, the machine was short, not the job's cap.
+pub fn reached(peak_mib: u64, cap_mib: u64) -> bool {
+    cap_mib > 0 && peak_mib.saturating_mul(10) >= cap_mib.saturating_mul(9)
+}
+
 /// The next step for a job whose `oom` attempts had PRIOR (oldest first, the one that just ended last), on a machine
 /// whose ceiling is CEILING_MIB, under MODE and MAX: again while the mode's re-runs are left. When they are used, the
 /// `smart` mode (the machine's own count, 5.3.7) ends it [`OomEnd::NeedsMoreThanTheMachine`]; `off` and `once` (the
 /// user's own limit) end it [`OomEnd::OomRerunsUsed`].
-pub fn next(mode: RerunMode, max: u32, prior: &[OomGrant], ceiling_mib: u64) -> Rerun {
+///
+/// MOST_MIB, given for an attempt that [`reached`] its own cap, is the largest cap that any machine that could take the
+/// job gives it: where none gives more than the attempt had, another run ends the same way, so `smart` ends it at once.
+pub fn next(
+    mode: RerunMode,
+    max: u32,
+    prior: &[OomGrant],
+    ceiling_mib: u64,
+    most_mib: Option<u64>,
+) -> Rerun {
     let allowed = match mode {
         RerunMode::Off => 0,
         RerunMode::Once => 1,
@@ -47,7 +65,13 @@ pub fn next(mode: RerunMode, max: u32, prior: &[OomGrant], ceiling_mib: u64) -> 
     };
     let done = u32::try_from(prior.len().saturating_sub(1)).unwrap_or(u32::MAX);
     if done < allowed {
-        return Rerun::Again;
+        let last = prior.last().map_or(0, |g| g.cap_mib);
+        return match most_mib {
+            Some(most) if mode == RerunMode::Smart && most <= last => {
+                Rerun::End(machine_end(prior.last(), most))
+            }
+            _ => Rerun::Again,
+        };
     }
     match mode {
         RerunMode::Smart => Rerun::End(machine_end(prior.last(), ceiling_mib)),
@@ -67,6 +91,7 @@ pub fn machine_end(last: Option<&OomGrant>, ceiling_mib: u64) -> OomEnd {
         need_mib: g.cap_mib,
         ceiling_mib,
         jobs: g.jobs,
+        peak_mib: None,
     }
 }
 
@@ -83,23 +108,51 @@ mod tests {
     // needs more than the machine; the cap and `{jobs}` of each re-run are the first one's
     #[test]
     fn an_oom_rerun_is_a_count_only() {
-        assert_eq!(next(RerunMode::Smart, 3, &[G], 31_000), Rerun::Again);
-        assert_eq!(next(RerunMode::Smart, 3, &[G; 3], 31_000), Rerun::Again);
+        assert_eq!(next(RerunMode::Smart, 3, &[G], 31_000, None), Rerun::Again);
         assert_eq!(
-            next(RerunMode::Smart, 3, &[G; 4], 31_000),
+            next(RerunMode::Smart, 3, &[G; 3], 31_000, None),
+            Rerun::Again
+        );
+        assert_eq!(
+            next(RerunMode::Smart, 3, &[G; 4], 31_000, None),
             Rerun::End(OomEnd::NeedsMoreThanTheMachine {
                 need_mib: 30_000,
                 ceiling_mib: 31_000,
-                jobs: 8
+                jobs: 8,
+                peak_mib: None
             })
         );
         assert_eq!(
-            next(RerunMode::Once, 3, &[G; 2], 31_000),
+            next(RerunMode::Once, 3, &[G; 2], 31_000, None),
             Rerun::End(OomEnd::OomRerunsUsed { attempts: 2 })
         );
         assert_eq!(
-            next(RerunMode::Off, 3, &[G], 31_000),
+            next(RerunMode::Off, 3, &[G], 31_000, None),
             Rerun::End(OomEnd::OomRerunsUsed { attempts: 1 })
+        );
+    }
+
+    // [D] an attempt that ended at its own cap goes again only where a machine gives more; one under its cap (the machine
+    // was short) keeps the count's rule
+    #[test]
+    fn an_oom_at_the_cap_ends_at_once_where_no_machine_gives_more() {
+        assert!(reached(27_000, 30_000) && !reached(26_999, 30_000) && !reached(9, 0));
+        let end = Rerun::End(OomEnd::NeedsMoreThanTheMachine {
+            need_mib: 30_000,
+            ceiling_mib: 30_000,
+            jobs: 8,
+            peak_mib: None,
+        });
+        assert_eq!(next(RerunMode::Smart, 3, &[G], 31_000, Some(30_000)), end);
+        assert_eq!(
+            next(RerunMode::Smart, 3, &[G], 31_000, Some(40_000)),
+            Rerun::Again
+        );
+        assert_eq!(next(RerunMode::Smart, 3, &[G], 31_000, None), Rerun::Again);
+        // the user's own mode keeps its own end
+        assert_eq!(
+            next(RerunMode::Once, 3, &[G], 31_000, Some(30_000)),
+            Rerun::Again
         );
     }
 }

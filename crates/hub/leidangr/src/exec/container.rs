@@ -221,7 +221,7 @@ pub fn remove_leftovers(
     };
     let mut n = 0;
     if let Some(ps) = json(&["ps", "-a", "--filter", &label, "--format", "json"]) {
-        let left = sleipnir::linux::sweep::leftovers(&ps, None, ("drgnx.owner", owner), running);
+        let left = sleipnir::jobs::sweep::leftovers(&ps, None, ("drgnx.owner", owner), running);
         for name in left.jobs.iter().chain(&left.sidecars) {
             if run_limited(b, shell, podman, &["rm", "-f", name], limit)
                 .is_ok_and(|o| o.status.success())
@@ -239,7 +239,7 @@ pub fn remove_leftovers(
             "json",
         ])
     {
-        for tag in sleipnir::linux::sweep::old_px_tags(&images, current) {
+        for tag in sleipnir::jobs::sweep::old_px_tags(&images, current) {
             // an image a sibling hub's sidecar still runs from stays: `rmi` without force refuses it
             annall::done(
                 run_limited(b, shell, podman, &["rmi", &tag], limit),

@@ -10,11 +10,14 @@
 //! [`hold`] is the waiting, exclusive form: the one writer of what the path names (a runner's mirror), which a second
 //! writer waits for.
 
+use std::borrow::Borrow;
 use std::fmt;
 use std::fs::{File, TryLockError};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 
 use saman::Blocking;
 
@@ -123,6 +126,62 @@ pub fn hold(b: &Blocking, path: &Path) -> Result<Claim, ClaimError> {
         return Err(ClaimError::Replaced);
     }
     Ok(claim)
+}
+
+/// How long a waiter for a lock is silent before it says whom it waits for.
+const SAY_AFTER: Duration = Duration::from_secs(30);
+
+/// [`hold`] that gives up after WITHIN, with [`ClaimError::Busy`].
+pub fn hold_within(b: &Blocking, path: &Path, within: Duration) -> Result<Claim, ClaimError> {
+    let claim = Claim {
+        _file: lock_within(b, open(b, path)?, path, within)?,
+    };
+    if !claim.names(path).map_err(io_err)? {
+        return Err(ClaimError::Replaced);
+    }
+    Ok(claim)
+}
+
+/// FILE (opened at PATH) with its exclusive lock, waited for at most WITHIN. A thread does the wait, as the kernel has
+/// no bounded one: after a give-up it stays until the holder lets go, then takes the lock and lets it go at once. A
+/// wait past 30 s is logged with the path.
+pub fn lock_within<F: Borrow<File> + Send + 'static>(
+    b: &Blocking,
+    file: F,
+    path: &Path,
+    within: Duration,
+) -> Result<F, ClaimError> {
+    match file.borrow().try_lock() {
+        Ok(()) => return Ok(file),
+        Err(TryLockError::WouldBlock) => {}
+        Err(TryLockError::Error(e)) => return Err(io_err(e)),
+    }
+    let (tx, rx) = mpsc::sync_channel(1);
+    saman::spawn_thread("claim-wait", move |_| {
+        // nobody left to hear it: the file, and so the lock, is dropped here
+        let locked = file.borrow().lock().map(|()| file);
+        saman::delivered(tx.send(locked), "claim-wait");
+    })
+    .map_err(|e| io_err(io::Error::other(e.message().to_string())))?;
+    let first = within.min(SAY_AFTER);
+    let got = match saman::recv_timeout(b, &rx, first) {
+        Err(RecvTimeoutError::Timeout) if within > first => {
+            tracing::warn!(
+                "claim: still waiting for the lock of {} after {first:?}",
+                path.display()
+            );
+            saman::recv_timeout(b, &rx, within - first)
+        }
+        got => got,
+    };
+    match got {
+        Ok(locked) => locked.map_err(io_err),
+        // the holder still has it: the caller gets the same answer as for a lock that it did not wait for
+        Err(RecvTimeoutError::Timeout) => Err(ClaimError::Busy),
+        Err(RecvTimeoutError::Disconnected) => {
+            Err(io_err(io::Error::other("the lock's waiter ended")))
+        }
+    }
 }
 
 /// Blocks until no process holds PATH (an exclusive lock, which the kernel gives when every holder, shared or alone, has

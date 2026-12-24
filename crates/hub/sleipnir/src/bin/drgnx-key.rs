@@ -36,16 +36,7 @@ fn socket() -> OsString {
 /// Connects to SOCK: `@NAME` is an abstract name (Linux), anything else a path.
 fn connect(b: &saman::Blocking, sock: &OsStr) -> io::Result<UnixStream> {
     match sock.as_bytes().strip_prefix(b"@") {
-        #[cfg(target_os = "linux")]
-        Some(name) => {
-            use std::os::linux::net::SocketAddrExt;
-            UnixStream::connect_addr(&std::os::unix::net::SocketAddr::from_abstract_name(name)?)
-        }
-        #[cfg(not(target_os = "linux"))]
-        Some(_) => Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "abstract sockets are Linux's",
-        )),
+        Some(name) => sleipnir::platform::connect_abstract(name),
         None => eitri::socket::connect_unix(b, sock),
     }
 }

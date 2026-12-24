@@ -26,6 +26,8 @@
 # `lean` marks a crate that the `clippy-lean` check stage builds with its features off (`cargo clippy -p P --all-targets
 # --no-default-features`): the clippy stage runs `--all-features`, so code behind `cfg(not(feature = ..))` is built
 # nowhere else. The rule `feature-off-built` refuses such code in a crate that is not marked `lean`.
+# `platform` marks a crate that keeps every condition on the operating system in its platform modules (docs/develop/standards/platform.md):
+# the rule `platform-boundary` is enforced on it, and a crate not marked is not read by that rule.
 [crates]
 villa = { clean = true, state = true }
 annall = { clean = true, state = true }
@@ -50,7 +52,7 @@ bifrost = { clean = true, state = true, lean = true }
 urdr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 straumr = { clean = true, state = true }
 brokkr = { clean = true, state = true }
-sleipnir = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
+sleipnir = { clean = true, platform = true, state = true, lean = true, state_later = ["no-poll"] }
 gleipnir = { clean = true, state = true, lean = true }
 njosn = { clean = true, state = true }
 gleipnir-escape = { clean = true, state = true, state_later = ["no-poll"] }
@@ -167,6 +169,14 @@ id = "places"
 owner = "stig"
 scan = ["no-system-place"]
 conformance = "crates/std/stig/tests/places.rs"
+
+# A condition on the operating system lives in a platform module (`linux`, `darwin` or `platform`): the scanner rule
+# `platform-boundary` (xtask/src/standards/platform_boundary.rs) refuses it elsewhere, in a crate marked `platform` in
+# [crates]. The rule is not a `scan` id: it reads the file path, so it has no site list.
+[[standard]]
+id = "platform"
+owner = "sleipnir"
+conformance = "xtask/tests/standards.rs"
 
 # The command line: one table per program drives the parser, the help, the man pages and the shell completion. The scanner
 # rule that refuses argv walking outside heiti comes with the migration of the programs (no program has moved yet).

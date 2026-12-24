@@ -28,7 +28,12 @@ pub struct Root {
 
 impl Root {
     pub fn new(b: &saman::Blocking) -> Root {
-        let dir = tempfile::Builder::new().prefix("r").tempdir().unwrap();
+        // by its real path: macOS's temporary folder is reached through the link `/var`, and `eitri` writes through none
+        let tmp = eitri::fs::canonicalize(b, std::env::temp_dir()).unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("r")
+            .tempdir_in(tmp)
+            .unwrap();
         for sub in ["h", "r", "s", "d", "t"] {
             eitri::fs::create_dir(b, dir.path().join(sub)).unwrap();
         }

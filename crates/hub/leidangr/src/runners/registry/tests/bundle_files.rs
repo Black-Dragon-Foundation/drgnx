@@ -91,3 +91,23 @@ fn a_bundle_copy_sends_drgnx_njosn_and_is_versioned_by_every_file() {
     })
     .unwrap();
 }
+
+/// [D] A hub with no Mac bundle names the file it lacks and the page with the steps to make it.
+#[test]
+fn a_missing_mac_bundle_names_its_file_and_the_guide() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let r = rig(b).await;
+            let e = r.reg.hub_sleipnir(MAC_BUNDLE, "aarch64").await.unwrap_err();
+            let e = format!("{e:?}");
+            let file = r.reg.cfg.bundles.join(MAC_BUNDLE).join("sleipnir");
+            for want in [
+                file.display().to_string(),
+                "docs/guide/runners.md".to_string(),
+            ] {
+                assert!(e.contains(&want), "{want}: {e}");
+            }
+        })
+    })
+    .unwrap();
+}

@@ -328,7 +328,7 @@ impl End {
 }
 
 /// What a job's compiler cache did for it ([`End::cache`]); the runner's own type, as its `result.json` carries it.
-pub use sleipnir::linux::cachestats::CacheStats;
+pub use sleipnir::jobs::cachestats::CacheStats;
 
 /// Why an attempt is frozen: a typed reason with the numbers it was read at (never free text that may be missing).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

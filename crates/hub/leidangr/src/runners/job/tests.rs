@@ -748,6 +748,8 @@ fn oom(
     super::transition::OomRun {
         grant: forseti::OomGrant { cap_mib, jobs },
         ceiling_mib,
+        peak_mib: 0,
+        most_mib: None,
         mode,
         max,
         protected: false,
@@ -831,6 +833,7 @@ fn an_oom_that_cannot_grow_ends_with_its_reason() {
             matches!(
                 why,
                 forseti::OomEnd::NeedsMoreThanTheMachine {
+                    peak_mib: None,
                     jobs: 1,
                     ceiling_mib: 20_000,
                     ..

@@ -16,7 +16,7 @@
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{CWD, FileType, Mode, OFlags};
+use rustix::fs::{Mode, OFlags};
 
 /// The fifo's name in the pool's folder.
 pub const FIFO: &str = "pool";
@@ -39,6 +39,24 @@ fn io(what: &str, e: rustix::io::Errno) -> villa::Error {
     villa::Error::io(format!("the jobserver: {what}: {e}"))
 }
 
+/// The pool's fifo at PATH; one that is there stays.
+#[cfg(target_os = "linux")]
+fn make_fifo(_b: &saman::Blocking, path: &Path) -> villa::Result<()> {
+    use rustix::fs::{CWD, FileType};
+    match rustix::fs::mknodat(CWD, path, FileType::Fifo, Mode::from_raw_mode(0o600), 0) {
+        Ok(()) | Err(rustix::io::Errno::EXIST) => Ok(()),
+        Err(e) => Err(io("make its fifo", e)),
+    }
+}
+
+/// A job gets the fifo by a bind mount: no other system has the jobserver.
+#[cfg(not(target_os = "linux"))]
+fn make_fifo(_b: &saman::Blocking, _path: &Path) -> villa::Result<()> {
+    Err(villa::Error::unavailable(
+        "the jobserver runs only on Linux: a job gets its fifo by a bind mount",
+    ))
+}
+
 impl Pool {
     /// The pool in DIR (made if need be): its fifo, emptied of the tokens a `serve` before left, with no token counted.
     pub fn open(b: &saman::Blocking, dir: &Path) -> villa::Result<Pool> {
@@ -46,10 +64,7 @@ impl Pool {
             villa::Error::io(format!("the jobserver: {}: {e}", dir.display())).with_source(e)
         })?;
         let path = dir.join(FIFO);
-        match rustix::fs::mknodat(CWD, &path, FileType::Fifo, Mode::from_raw_mode(0o600), 0) {
-            Ok(()) | Err(rustix::io::Errno::EXIST) => {}
-            Err(e) => return Err(io("make its fifo", e)),
-        }
+        make_fifo(b, &path)?;
         // read and write at once, so the fifo is never closed under the jobs, and a read never blocks
         let fd = rustix::fs::open(
             &path,

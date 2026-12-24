@@ -235,6 +235,35 @@ The allow binds the command, not the code the command runs. A host stage builds 
 runner with no container, so a command such as `cargo xtask measure` runs whatever the branch's `xtask` is. Allow a host
 stage only for trees you trust, and prefer to give it to the gate role (your own merged code).
 
+## Stages on a Mac
+
+A stage with `os = "macos"` runs on a Mac runner, with that Mac's own tools. It has no container, so it names no
+`toolchain`: a stage with both is refused. A Mac runner gets no keys.
+
+The pass record of such a stage names the Mac's tools: the macOS version, the developer directory, `clang`, the version
+of the Command Line Tools, the Homebrew packages and the toolchains in the runner's folder. The job goes only to a Mac
+with those tools. A pass on Linux never answers a Mac stage.
+
+drgnx records a pass of a Mac stage only when all your Mac runners have the same tools. It records none when two differ,
+when one has not answered a probe yet, or when one does not report its Command Line Tools version. The stage still runs,
+and the check says why no pass is recorded. `jobs green` does not find such a stage green.
+
+A Mac has no containers, mounts or overlays. drgnx refuses a Mac stage that names `git`, `inputs`, `uses` or
+`outputs-mode = "scratch"`. Each output folder is a link at its path in the job's source. The report is read from the
+path that the stage writes.
+
+A Mac stage cannot write its tree: it writes its temporary folder and its output folders. A build tool that writes a
+lock file or a build folder into the tree fails there: commit the lock file, and point the build folder at an output
+folder or at `$TMPDIR` (`CARGO_TARGET_DIR="$TMPDIR/target"`).
+
+A Mac does not do the things in this list. The job's log has one line for each one that the stage asks for:
+
+- a jobserver (the command keeps its own jobs flag);
+- `tmp-disk`, and a disk limit for the job;
+- `stall`, `silent` and CPU time limits (the time limit still stops the job);
+- progress, and a unit name read from the command;
+- a kept cache: each cache of the stage starts empty in each job.
+
 ## Presets
 
 A stage may name a `preset`: a toolchain's defaults as data. A preset gives its stages the environment (`env`), the

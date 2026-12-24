@@ -388,10 +388,7 @@ impl<W: Write + 'static> Serve<W> {
                     .collect();
                 let rustc: Vec<(String, u32)> = look
                     .into_iter()
-                    .map(|(id, run)| {
-                        let n = platform.job_procs(b, &run, "rustc");
-                        (id, n)
-                    })
+                    .filter_map(|(id, run)| Some((id, platform.job_procs(b, &run, "rustc")?)))
                     .collect();
                 (totals, rustc)
             },
@@ -459,7 +456,8 @@ impl<W: Write + 'static> Serve<W> {
     /// The runner slice's CPU and IO weight W (the allocator design, 5.3.6: the mode's `runner_weight`): written only
     /// when it differs from the last write; a write that fails forgets the last one, so the next asks again.
     pub(super) fn pool_runner_weight(&mut self, w: u32) {
-        if self.runner_weights == Some(w) {
+        // no cgroups, no weights: a write would fail at every look
+        if self.runner_weights == Some(w) || !self.platform.cgroups() {
             return;
         }
         self.runner_weights = Some(w);

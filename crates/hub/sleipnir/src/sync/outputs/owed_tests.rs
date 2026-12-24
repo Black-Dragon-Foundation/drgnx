@@ -54,6 +54,55 @@ fn whiteout(b: &saman::Blocking, upper: &Path, rel: &str) {
     .unwrap();
 }
 
+// [D] (the desktop, 2026-12-23: a job stacked on a layer 4 s after its close, before the walk of the merged folder, and a
+// build script's second copy of a vendored file ended "Permission denied") A good layer closes with its files writable by
+// their owner, so a job that stacks on it writes over a file that the layer's job copied read-only. The record of a removed
+// file is no file: its mode does not change, and the file stays removed.
+#[test]
+fn a_job_stacked_on_a_closed_layer_writes_over_its_read_only_file() {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = layered(b, root.path());
+        p.stack_probe = Some(8);
+        let (first, ty) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        let f = folder_of(&p, &first);
+        put(b, &f, "data/gone", "g");
+        let upper = first.layer.clone().unwrap().upper;
+        let copied = upper.join("build/out/copied.txt");
+        put(b, &upper, "build/out/copied.txt", "1");
+        eitri::fs::set_permissions(b, &copied, std::fs::Permissions::from_mode(0o444)).unwrap();
+        whiteout(b, &upper, "gone");
+        p.release_layer(b, first, &ty, (true, None)).unwrap();
+        let (second, _) = at_stage(b, &mut p, &[("a.rs", "2")], "compile");
+        assert!(
+            second.layer.as_ref().is_some_and(|l| l.lower.is_some()),
+            "the second job stacks on the closed layer"
+        );
+        let mode = |p: &Path| {
+            eitri::fs::symlink_metadata(b, p)
+                .unwrap()
+                .permissions()
+                .mode()
+        };
+        assert_eq!(mode(&copied) & 0o777, 0o644, "the copied file");
+        let gone = eitri::fs::symlink_metadata(b, upper.join("gone")).unwrap();
+        assert!(
+            gone.file_type().is_char_device(),
+            "the record of the removal"
+        );
+        assert_eq!(gone.permissions().mode() & 0o777, 0, "its mode is its own");
+        put(b, &second.layer.clone().unwrap().upper, "two", "2");
+        p.release_layer(b, second, &ty, (true, None)).unwrap();
+        assert_eq!(p.settle_layers(b).len(), 1, "one merge of the chain");
+        assert!(
+            !eitri::fs::present(b, f.join("data/gone")),
+            "it stays removed"
+        );
+    })
+    .unwrap();
+}
+
 /// A build folder with two good closed layers, the second on the first, whose merge is owed: the pool, its id and its path.
 /// The first layer replaces, adds and deletes; the second replaces a file of the first and makes a deleted one again.
 fn chain(b: &saman::Blocking, root: &Path) -> (Pool, String, PathBuf) {

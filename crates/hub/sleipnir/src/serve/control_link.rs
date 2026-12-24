@@ -76,6 +76,8 @@ pub(super) fn watches(t: &Targets) -> Vec<Watch> {
                 // the memory row's parts have no target; its trigger is the system's file above, which every stall
                 // outside the work slice also moves (it may wake the loop more often, never later)
                 Signal::MemSomeOtherJobs | Signal::MemSomeOutside => return None,
+                // a Mac's own level: read on the beat of `ready`, no PSI trigger wakes the loop for it
+                Signal::MemCritical => return None,
             };
             Some(Watch {
                 file,
@@ -94,6 +96,19 @@ pub(super) struct Windows {
 }
 
 impl Windows {
+    /// Whether a look at NOW_MS closes a window of a machine with no pressure file: the first one, then one each
+    /// [`WINDOW_MS`].
+    pub(super) fn level(&mut self, now_ms: u64) -> bool {
+        let fresh = self
+            .base
+            .as_ref()
+            .is_none_or(|(at, _)| now_ms.saturating_sub(*at) >= WINDOW_MS);
+        if fresh {
+            self.base = Some((now_ms, PressureRead::default()));
+        }
+        fresh
+    }
+
     /// The pressure as of the read R at NOW_MS, and whether R closed a window (a window is 2 s or more: a read that comes
     /// sooner, an event of a trigger, gives the last pressure again and counts for no window).
     pub(super) fn read(&mut self, now_ms: u64, r: &PressureRead) -> (Pressure, bool) {
@@ -763,14 +778,20 @@ impl<W: Write + 'static> Serve<W> {
             None => {
                 // no pressure file (macOS): the platform's own memory-pressure level stands for memory some of the system
                 let mut p = Pressure::default();
-                let pct = match pressure_level {
+                let level_pct = match pressure_level {
                     None | Some(forseti::safety::Level::Normal) => 0.0,
                     Some(forseti::safety::Level::Tight) => 3.0,
                     Some(forseti::safety::Level::Pressure) => 6.0,
                     Some(forseti::safety::Level::Danger) => 20.0,
                 };
-                p.pct.insert(Signal::MemSomeSystem, pct);
-                (p, true, false)
+                p.pct.insert(Signal::MemSomeSystem, level_pct);
+                // critical has a rule of its own, which ends a job: nothing else frees a Mac's memory
+                if pressure_level == Some(forseti::safety::Level::Danger) {
+                    p.pct.insert(Signal::MemCritical, level_pct);
+                }
+                // a window is as long as one of a pressure file's, however many events look meanwhile
+                let fresh = self.link.win.level(ctl_ms());
+                (p, fresh, false)
             }
         };
         let (avail_mib, user_need_mib, swap, jobs) = match &read {

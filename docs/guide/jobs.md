@@ -208,7 +208,9 @@ jobs. It can not when its jobs are off, when its own runner is benched or not re
 for the mains and benches nothing, and every bench is logged as a warning with its reason): in each of these states a light job goes to a runner, as with `--jobs off`. When no machine can take
 a job in the states it has now (for example `local` is benched and the only runner is away), the job waits and says why
 for each machine (`local: its runner is benched`, `desktop: away since 14:02Z`), and `jobs check --wait` prints that at
-once. A machine that cannot take a job now is never given a copy of the job's image or artifact: the copy waits for the machine's state, because a copy of a large image takes minutes of two machines, and the job runs on the machine that holds it or waits with the reason. The send mode `none` still keeps every job here, so a job of such a project waits for this machine. A job that you fixed to
+once. After a restart of the hub, a runner's machine counts as one that could take a job until its probe answers: a job
+that needs something of it waits (`desktop: the hub waits for the answer of desktop`) and does not end with `no machine
+can take it`. A machine that cannot take a job now is never given a copy of the job's image or artifact: the copy waits for the machine's state, because a copy of a large image takes minutes of two machines, and the job runs on the machine that holds it or waits with the reason. The send mode `none` still keeps every job here, so a job of such a project waits for this machine. A job that you fixed to
 this machine (`jobs run --machine local`, a pack pinned here) waits and never starts: `jobs why J` says `local: paused
 by user (ratatoskr runner resume local)`, and the job starts at the next try after you switch jobs on.
 `--jobs off` is the pause of the runner `local` ([runners](runners.md), "Pause a runner"): `runner pause local` and
@@ -222,8 +224,10 @@ A job is given the memory, the cores and the `{jobs}` its own earlier runs showe
 "Memory, cores and `{jobs}`"). A stage whose key has no runs at all starts under the settle rule: on a machine that is
 away or dedicated, at most one such start goes in each settle window, so the controller sees what the first one does
 before the next; on a machine that is present its estimate is half the machine's ceiling (`jobs why` says `no rows`).
-Nothing is reserved for it. A run that ends `oom` goes back to the queue with a larger cap, or fewer `{jobs}`; it ends `oom` for good when the machine
-cannot give more (`needs more than the machine gives`) or the re-runs the setting allows are used. An end the kernel
+Nothing is reserved for it. A run that ends `oom` goes back to the queue; its estimate is cut to the largest one that a machine admits when it is
+empty, so it can still start there. It ends `oom` for good when the re-runs the setting allows are used, or, with `smart`,
+when the run held its own cap and no machine that may take the job (one that is busy, away or paused too) gives more
+(`needs more than the machine gives`, with the cap, the ceiling and what the run held). An end the kernel
 caused for a crowd of jobs, not for this job's own limit, is `contention-oom`: it goes back to the queue against
 `evict-max` and teaches no cap. A job a runner stopped to make room for another (it was `evicted` before) is `shed`.
 
