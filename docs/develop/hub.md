@@ -57,7 +57,7 @@ connection too, but not a `Host`: the rule does not check it.
 | `kanna` | the agent's browser: where to find one (`resolve`), `browser install | list` (`install`), the host in the sandbox (`host`), the CDP broker (`broker`, which acts on the gate's decision, `stofn::gate::Gate`), what no grant opens (`nevers`); `browser::check` stays in `holl`, `browser::web` is `einherjar`'s | `bifrost`, `eitri`, `eykt`, `gleipnir`, `hattr`, `heimdall`, `hlaup`, `jord`, `mimir`, `runstav`, `saman`, `stig`, `stofn`, `stund`, `villa` |
 | `dromi` | Gleipnir as the hub uses it (`sandbox`: the closed paths, the helper, the spawn, the tier check `detect`, a session's jail and the browser's layer, `sandbox check` and `sandbox run`), the settings files a job's sandbox pins (`sandbox_settings`), the Network cell (`NetCell`), a resumed session's grant (`Grant`, `checked_file`), a session's scratch dir and the launch of an agent CLI or a job in its jail (`launch`, was `agents::launch`; the hub reaches it under that path) | `annall`, `draugr`, `eitri`, `eykt`, `gleipnir`, `hattr`, `kanna`, `las`, `minni`, `norn`, `runstav`, `saman`, `spegill`, `stig`, `stofn`, `villa` |
 | `bok` | the Jupyter notebooks: the open notebooks and their events (`hub`, `book`), a kernel's process, sockets and connection file (`kernel`, `session`, `spec`, `wire`), the outputs, the tails and the kernel log; the hub reaches it as `notebook`, and the `notebook/*` methods (`notebook::rpc`) stay in `holl` | `draugr`, `eitri`, `eykt`, `hrafn`, `kall`, `las`, `saman`, `stig`, `stofn`, `villa`, `vitni` |
-| `muninn` | the hub's memory: Hrafn in the hub (`search`: where models live, the consents and the download, the engine and the embed worker, the vector caches, each project's index with its tiers, sources and gates, the battery rule), the entity embedder and its chain (`embed`, `chain`, `embed_direct`), the vector server (`embed_serve`), `search eval` (`eval_cli`) and the parse worker (`parse_worker`); the hub reaches it under those paths. The search service asks the hub through `host::Host`. The method handlers (`search::methods`, `search::Hub`) and the read of code by handle (`workbench`) are here too; the MCP backend (`holl::search_mcp`), `search_cli` and `embed serve's call to the running hub (`embed_serve::run`) stay in `holl`, (the embedder's rows through the gateway are `hlid`'s `gateway::embed_tests`) | `annall`, `bifrost`, `draugr`, `dromi`, `eitri`, `eykt`, `gleipnir`, `hattr`, `hefill`, `hrafn`, `hrafn-embed`, `hulda`, `norn`, `runstav`, `saman`, `skald`, `stig`, `stofn`, `urdr`, `villa`, `vitni` |
+| `muninn` | the hub's memory: Hrafn in the hub (`search`: where models live, the consents and the download, the engine and the embed worker, the vector caches, each project's index with its tiers, sources and gates, the battery rule), the entity embedder and its chain (`embed`, `chain`, `embed_direct`), the vector server (`embed_serve`), `search eval` (`eval_cli`) and the parse worker (`parse_worker`); the hub reaches it under those paths. The search service asks the hub through `host::Host`, and the hub asks the search through `index::Index` ([The hub and its search](#the-hub-and-its-search)). The method handlers (`search::methods`, `search::Hub`) and the hash of a file's lines (`workbench`) are here too; the MCP backend (`holl::search_mcp`), `search_cli` and `embed serve's call to the running hub (`embed_serve::run`) stay in `holl`, (the embedder's rows through the gateway are `hlid`'s `gateway::embed_tests`) | `annall`, `bifrost`, `draugr`, `dromi`, `eitri`, `eykt`, `gleipnir`, `hattr`, `hefill`, `hrafn`, `hrafn-embed`, `hulda`, `norn`, `runstav`, `saman`, `skald`, `stig`, `stofn`, `urdr`, `villa`, `vitni` |
 | `skyggna` | the debugger: the debug sessions over DAP (`session`, the hub's `Debug`), the adapters, launch.json and how an adapter is reached (`adapters`, `launch`, `launchers`), breakpoints, recorded runs, forks, bisects, heap graphs, inline values, the run files' keys, and the editor's marks (`marks`, was `editor::marks`); and the method handlers (`wire`, `agent`, `bisect_wire`, `fork_wire`, `heap_wire`, `origin_wire`, `runs_wire`). The hub reaches it as `debug`. Its `host::Host` is what the handlers ask the hub for: the matrix's answer to an agent's call, the editors' feed, `runInTerminal`'s terminals, a bisect's sealed jobs (it has no other way to start a program for a bisect) and the edit history (`host::History`); the hub's side is `holl/src/debug_hub.rs` | `annall`, `dromi`, `draugr`, `eitri`, `eykt`, `gleipnir`, `hattr`, `hrafn`, `kall`, `kanna`, `las`, `norn`, `rodd`, `runstav`, `saman`, `skald`, `stig`, `stofn`, `stund`, `urdr`, `villa`, `vitni`, `vor` |
 | `straumr` | the change bus (data-flow design §3, §8): a `Change` per commit `(store, instance_id, version, cause, delta)`, a bounded ring per store (by count and bytes, deltas joined per entity before any is dropped), a `Subscription` of cursors that resumes from them or gets one typed `Resync` (`behind`, `instance_changed`) naming the snapshot to pull, the cause rule (a change waits until its cause is applied, and resyncs on overflow), and lag and resync metrics. An owner publishes from its `transition`, after its commit, and never waits for a subscriber. The stores' versions, kept outcomes of `(actor, req)` commands and outbox are urdr's (`urdr::version`, `urdr::req`, `urdr::outbox`), in runtime.db and history.db | `saman`, `serde`, `tokio` |
 | `leidangr` | the jobs and the runners: the execution layer (`exec`: a job's unit, container, network, keys, packages, progress, log, summary and its end, `ends`: the wake text and the evidence of a job), the queue over every machine, the runners' link, sync, the returned changes, keys, the clouds (`runners`); the hub reaches it as `exec` and `runners`. Two ports keep it below the hub: `Hooks.cards` (a job's proxy asks, answered by the hub's cards) and `Hooks.history` (`ReturnedHistory`: a runner's returned changes as one version of the edit history). The method handlers (`exec`'s `start`, `get`, `list`, `stop`, `bump`, `log`, `check`, `hostgrants`; `runners::{jobs, methods}`) stay in `holl` | `aws-sigv4`, `bifrost`, `draugr`, `dromi`, `eitri`, `eykt`, `ferja`, `forseti`, `gleipnir`, `hattr`, `hlaup`, `hofr`, `jord`, `kall`, `kanna`, `las`, `mimir`, `norn`, `openssh`, `runstav`, `saman`, `sleipnir`, `stig`, `stofn`, `stund`, `urdr`, `villa`, `vitni`, `vordr` |
@@ -102,6 +102,36 @@ the open. The parts below the hub read the list through the port `stjorn::host::
   again alone. A second end closes only that project, until the user asks for its index. When the process is given up
   (`IndexDown`), the projects closed that way since the last one that opened are no longer blamed.
 - **A restart.** The hub starts with an empty list. An end of the index process opens again what was open.
+
+## The hub and its search
+
+The hub and the search ask each other in questions, so that the search can be a process of its own. Each question and
+each answer is a value: no call gives a handle of a database, a lock or a shared object, and each answer is awaited. A
+test of `muninn` reads the two traits and refuses any other call.
+
+| Direction | Trait | Implemented by |
+|---|---|---|
+| the search asks the hub | `muninn::host::Host` | the front (`holl/src/front/hosts.rs`) |
+| the hub asks its search | `muninn::index::Index` | `muninn::index::Here`, the search in this process |
+
+- **One file has the search:** `holl/src/front/index.rs`. The rows of the wire and the agents' tools go through its
+  `serve`, and every other part of the hub asks `front.search`. A test of `holl` refuses the search's own names in any
+  other file.
+- **A step of a project** (`project_moved`) counts from its call, whether the answer is awaited or not. A drop cannot
+  wait, and the steps of one project keep the order of their calls.
+- **Which project a folder is in** (`WhichProject`) has an error of its own, `Unknown`, which never means "in no
+  project". While it is unknown, a project does not open on another base than `search.base` names, and the index of a
+  folder that the deny list refuses is not deleted.
+- **The gateway** answers one question for the servers that embed, the vector providers and their stamp.
+- **Texts that are not on disk** go to the search once: a question tells the hashes of the texts that it has, and the
+  answer has the text of each other path (`muninn::host::texts`). The search keeps the texts of the last answers by their
+  hash, 16 MiB at most (`muninn/src/search/held.rs`). It drops them all when the deny list changes, and the ones of a
+  project when it ends. Which texts a path has is asked for each question, so a kept text can be missing and never old. A
+  text that is larger than the limit is searched as every other one, but not kept: each answer has it again.
+- **The entity embedder stays in the hub**, beside `work.db`. It asks the search for the vectors of a local model by the
+  model's name (`Index::embed`); another model is an error, never vectors under the wrong name.
+- **`search/read` is the hub's** (`holl/src/front/index/read.rs`): it judges a read by the seen ledger in `runtime.db`. It
+  asks the search only where a symbol is defined.
 
 ## Processes
 
@@ -6222,7 +6252,8 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
 - **Texts that are not on disk.** A query takes one `hrafn::aside::Asides` value at its start (the asking session's
   overlay, then the editor's unsaved texts, through `muninn::host::Host`) and reads these texts in place of the stored rows
   of the same paths: the structural answers parse them (`hrafn::live::read_asides`), the exact engine scans them
-  (`hrafn::exact::scan_texts`). The value lives for one query: no store row, no cache.
+  (`hrafn::exact::scan_texts`). The value lives for one query and makes no store row; the texts in it can come from the
+  ones that the search keeps by their hash ([The hub and its search](#the-hub-and-its-search)).
 - **Ranking the texts of overlays.** The stored chunks of those paths are in no ranked list
   (`hrafn::query::Extra::hidden`). `muninn::search::meaning::Meaning`, one for the hub, ranks the chunks of the overlay
   texts when the local engine's model ranks the query: it cuts them as tier 1 cuts a file, takes the vector of an

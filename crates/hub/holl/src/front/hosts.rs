@@ -747,9 +747,6 @@ impl muninn::host::Host for Front {
     fn record_spend(&self, row: bifrost::engine::SpendRow) -> Boxed<'_, ()> {
         Box::pin(async move { self.gate.ledger().record(row).await })
     }
-    fn runtime_db(&self) -> Option<urdr::Handle> {
-        self.gate.runtime_db()
-    }
     fn put_settings(&self, rows: Vec<hattr::overrides::Override>) -> Boxed<'_, Result<(), Error>> {
         Box::pin(async move {
             let mut list = self.settings.global_overrides();

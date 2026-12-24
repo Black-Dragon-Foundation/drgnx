@@ -62,7 +62,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
-use stofn::caller::Caller;
 
 /// What the hub needs to open a project.
 struct Dirs {
@@ -100,9 +99,9 @@ struct Open {
     deny: Arc<norn::deny::DenyList>,
     _watch: Arc<hrafn::ProjectWatch>,
     /// Keeps the entry of `Hub::watches` alive as long as the project is open.
+    _watch_state: Arc<Mutex<hrafn::WatchState>>,
     /// The texts that are kept for its questions go with it.
     _texts: super::held::TextsOf,
-    _watch_state: Arc<Mutex<hrafn::WatchState>>,
 }
 
 /// `max_user_watches`: the user's inotify budget.
@@ -1176,8 +1175,8 @@ impl Hub {
             sources: sources_sig,
             deny,
             _watch: watch,
-            _texts: self.held.texts_of(project.id()),
             _watch_state: state,
+            _texts: self.held.texts_of(project.id()),
         });
         // the longest turn of the slot: every other call on this project waited for it
         tracing::info!(
@@ -2659,18 +2658,10 @@ fn saved_name(name: &str) -> Result<(), Error> {
 /// P served by the search methods, or handed back (not one of theirs).  Every arm that awaits is an [`arm!`]: its
 /// future is made on the heap, never in this frame, where a debug build gives each arm's future a slot of its own (the
 /// slots of all the arms add up, and a request on a small stack overflowed it).
-pub async fn serve(
-    hub: &Arc<Hub>,
-    host: &dyn Host,
-    _caller: &Caller,
-    p: Params,
-) -> Result<Result<Value, Error>, Box<Params>> {
-    answer(hub, host, p).await
-}
-
-/// [`serve`] for the wire and for the MCP tools of the hub: one place, so each question that shows a file goes through
-/// the door of the deny-list ([`Hub::steady`]) whoever asks it.
-pub async fn answer(
+///
+/// The one place for the wire and for the MCP tools of the hub ([`crate::index::Index::ask`]), so each question that shows a
+/// file goes through the door of the deny-list ([`Hub::steady`]) whoever asks it.
+pub(crate) async fn answer(
     hub: &Arc<Hub>,
     host: &dyn Host,
     p: Params,
@@ -2713,8 +2704,6 @@ pub async fn answer(
         Params::SearchSymbols(a) => ask!(a => hub.symbols(host, a)),
         Params::SearchOutline(a) => ask!(a => hub.outline(host, a)),
         Params::SearchWhy(a) => ask!(a => hub.why(host, a)),
-        // a read is noted in the agent's ledger, so it is never asked twice: it looks at the list itself
-        Params::SearchRead(a) => arm!(crate::workbench::read(host, hub, a).await.map(|o| json!(o))),
         Params::SearchMap(a) => ask!(a => hub.map(host, a)),
         Params::SearchUsages(a) => ask!(a => hub.usages(host, a)),
         Params::SearchCommits(a) => ask!(a => hub.commits(host, a)),

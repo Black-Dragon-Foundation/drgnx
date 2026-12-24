@@ -117,23 +117,22 @@ fn each_change_of_the_list_is_one_change_on_the_bus() {
                 panic!("a follower of an earlier hub reads the list again");
             };
             assert_eq!(first.reason, Reason::InstanceChanged);
-            let project = front.search.project(&*front, &root).await.unwrap();
+            let project = front.search.index().open(&root).await.unwrap();
             let mut told = Vec::new();
             while let Some(Delivery::Change(c)) = news.try_next() {
                 told.push((c.version, c.delta));
             }
             let named = |version| {
-                let ids = [project.id().to_owned()].into();
+                let ids = [project.clone()].into();
                 (version, Delta::Projects { ids })
             };
             assert_eq!(told, [named(1), named(2), named(3)]);
             let open = Projects::open(&*front);
             assert_eq!(open.len(), 1, "{open:?}");
-            assert_eq!(open[0].id, project.id());
+            assert_eq!(open[0].id, project);
 
-            front.search.project(&*front, &root).await.unwrap();
+            front.search.index().open(&root).await.unwrap();
             assert_eq!(news.try_next(), None, "an open project asked for again");
-            drop(project);
             front.close_projects().await;
             front.end_now().await;
         })
@@ -149,13 +148,7 @@ fn a_hold_ends_with_its_holder() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
             let (front, root, _stores) = rig(dir.path()).await;
-            let id = front
-                .search
-                .project(&*front, &root)
-                .await
-                .unwrap()
-                .id()
-                .to_owned();
+            let id = front.search.index().open(&root).await.unwrap();
             front.serving(7, &Arc::new(Outbox::new(7)));
             assert!(front.hold(&root, HeldBy::Conn(7)).await);
             assert_eq!(holders(&front, &id), Some(1));
@@ -182,16 +175,14 @@ fn nothing_opens_after_the_stop() {
         repo(b, &other);
         saman::Executor::new(2).unwrap().block_on(async move {
             let (front, root, _stores) = rig(dir.path()).await;
-            let project = front.search.project(&*front, &root).await.unwrap();
-            let id = project.id().to_owned();
-            drop(project);
+            let id = front.search.index().open(&root).await.unwrap();
             front.close_projects().await;
             let closed = front.opens.read(|l| l.get(&id).map(|p| p.state.clone()));
             let why = ClosedWhy::HubStop;
             assert_eq!(closed, Some(State::Closed { why }));
-            let again = front.search.project(&*front, &root).await;
+            let again = front.search.index().open(&root).await;
             assert!(again.is_err(), "a project opened again after the stop");
-            let Err(e) = front.search.project(&*front, &other).await else {
+            let Err(e) = front.search.index().open(&other).await else {
                 panic!("a project opened after the stop");
             };
             assert!(e.message.contains("the hub stops"), "{e:?}");

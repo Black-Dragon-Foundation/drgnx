@@ -21,7 +21,6 @@ pub(super) struct FakeHost {
     pub settings: Arc<hattr::Settings>,
     bus: straumr::Bus,
     door: norn::project::Door,
-    runtime: urdr::Handle,
     /// Each broadcast, in order: its event and its data.
     pub said: Mutex<Vec<(String, Value)>>,
     /// What the user's editor holds and has not saved, or why nobody can say it.
@@ -145,9 +144,6 @@ impl Host for FakeHost {
     fn record_spend(&self, _row: bifrost::engine::SpendRow) -> Boxed<'_, ()> {
         Box::pin(async {})
     }
-    fn runtime_db(&self) -> Option<urdr::Handle> {
-        Some(self.runtime.clone())
-    }
     fn put_settings(&self, _rows: Vec<Override>) -> Boxed<'_, Result<(), Error>> {
         Box::pin(async { Ok(()) })
     }
@@ -236,7 +232,6 @@ pub(super) async fn rig(dir: &Path) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, ur
         settings,
         bus,
         door,
-        runtime: db,
         said: Mutex::default(),
         editor: Mutex::new(Ok(Default::default())),
         overlay: Mutex::default(),

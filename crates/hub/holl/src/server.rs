@@ -373,7 +373,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     };
     // Hrafn's kept decisions (the consents, the install rows, the server pins): a source store beside runtime.db, which
     // an update that changes its schema makes again; the first start takes the rows runtime.db's `kv` held
-    let (kept_store, kept) = match muninn::search::kept::open(&hub_dir, &runtime, &disks).await {
+    let opened = crate::front::index::open_kept(&hub_dir, &runtime, &disks).await;
+    let (kept_store, kept) = match opened {
         Ok(x) => x,
         Err(e) => {
             tracing::error!("cannot start: {e}");
@@ -934,7 +935,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     long.spawn("supervisor:run", crate::supervisor::run(front.clone()));
     long.spawn("manager:run", crate::manager::run(front.clone()));
     #[cfg(feature = "test-hooks")]
-    front.search.embed.idle_ms.store(
+    front.search.entities().idle_ms.store(
         args.embed_idle_ms.unwrap_or(0),
         std::sync::atomic::Ordering::SeqCst,
     );
@@ -1645,7 +1646,7 @@ async fn embed_step(front: Arc<Front>) {
     else {
         return;
     };
-    let shared = front.search.embed.clone();
+    let shared = front.search.entities().clone();
     let (mut state, mut texts) = (writer.state_watch(), writer.texts_watch());
     let mut lists = deny.changes();
     let mut driver = muninn::embed::Driver::new(crate::clock::now());
@@ -1703,44 +1704,6 @@ async fn embed_due(left: Option<Duration>) {
 /// The id of the embedder's Notices row.
 const EMBED_NOTICE: &str = "embed-chain";
 
-/// The embed role's chain as it is now, in the user's order ([`muninn::embed::ordered`]): each server of the role that
-/// answers on this machine (each states its model first), the local engine when the role names it and it may run, and the
-/// built-in model. The entity rounds and the memory recall's meaning route read the same chain; nothing falls back to
-/// the CPU that the user's chain does not name.
-pub(crate) async fn embed_entries(
-    front: &Arc<Front>,
-) -> Vec<(muninn::embed::Label, Arc<dyn urdr::graph::search::Embedder>)> {
-    let current = front.settings.current();
-    let steps = crate::settings::providers::role_chain(
-        &current.loaded.values.ai_roles,
-        &crate::settings::defaults().roles,
-        "embed",
-    );
-    let providers = front.gate.embedders(&steps).unwrap_or_default();
-    let search_builtin = current.loaded.values.search_builtin;
-    let builtin = front
-        .search
-        .builtin()
-        .await
-        .map(|b| b as Arc<dyn urdr::graph::search::Embedder>);
-    // a server's vectors are keyed by the fingerprint it proves: each provider states its model before the chain
-    // is built, and one that does not answer stays `unprobed:<provider>` (it embeds nothing)
-    for p in &providers {
-        annall::done(
-            muninn::search::DocEmbedder::probe(p).await,
-            "muninn::search::DocEmbedder::probe",
-        );
-    }
-    // the local engine, when the role names it and it may run (its download consented and in place)
-    let engine = front
-        .search
-        .engine_bulk(front)
-        .await
-        .map(|(id, e)| (id, e as Arc<dyn urdr::graph::search::Embedder>));
-    let engine = engine.as_ref().map(|(id, e)| (id.as_str(), e.clone()));
-    muninn::embed::ordered(&steps, providers, engine, builtin, search_builtin)
-}
-
 /// One step of DRIVER over the embed role's chain in the user's order ([`muninn::embed::ordered`]), with TEXTS the store's
 /// count of texts: it probes the down embedders whose backoff is over and runs a round after a quiet minute while one
 /// answers.  Each change of state is one log line, and the Notices row follows the chain.  It never starts a provider;
@@ -1754,7 +1717,7 @@ async fn embed_round(
     texts: u64,
 ) {
     let retry = shared.take_retry();
-    let entries = embed_entries(front).await;
+    let entries = crate::front::index::embed_entries(front).await;
     let now = crate::clock::now();
     if retry {
         driver.retry_now(now);

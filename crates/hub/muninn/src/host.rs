@@ -164,7 +164,6 @@ pub trait Host: Base + WhichProject {
     fn spent<'a>(&'a self, job: &'a str) -> Boxed<'a, Result<f64, String>>;
     /// Records one request that ended.
     fn record_spend(&self, row: bifrost::engine::SpendRow) -> Boxed<'_, ()>;
-    fn runtime_db(&self) -> Option<urdr::Handle>;
     /// Each of ROWS as the user's setting for every project, in place of the one of its name.
     fn put_settings(&self, rows: Vec<Override>) -> Boxed<'_, Result<(), Error>>;
     /// The texts of the overlay that the session SESSION has in the worktree ROOT (none when it has none), without those
@@ -246,9 +245,6 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn record_spend(&self, row: bifrost::engine::SpendRow) -> Boxed<'_, ()> {
         (**self).record_spend(row)
-    }
-    fn runtime_db(&self) -> Option<urdr::Handle> {
-        (**self).runtime_db()
     }
     fn put_settings(&self, rows: Vec<Override>) -> Boxed<'_, Result<(), Error>> {
         (**self).put_settings(rows)
