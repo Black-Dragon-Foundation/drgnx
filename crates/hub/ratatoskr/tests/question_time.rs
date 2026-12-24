@@ -1,7 +1,7 @@
 //! How long a question to the search takes for its client: from the request on the hub's socket to the answer, on the warm
 //! index of one project that is the same in each run. Five kinds of question are asked in turns, so a load of the machine
-//! falls on all of them. The row prints the median and the 95th percentile of each kind and judges neither: two builds are
-//! compared by their figures.
+//! falls on all of them. The row prints the median and the 95th percentile of each kind and judges neither. Two builds are
+//! compared in one run: `DRGNX_TIME_HUBS=OLD:NEW` names their hub binaries, and each question goes to both in turns.
 //!
 //! The hub needs the test run's grammars (`DRGNX_PACK_GRAMMARS`): a symbol of a Rust file is found with them only. The
 //! vectors are the mock server's, so no GPU and no model takes part.
@@ -10,7 +10,7 @@
 #![cfg(feature = "test-hooks")]
 
 use crate::search_prefer::Server;
-use crate::support::{Client, Hub, Root, SETTLED_AFTER, wait_with_hub};
+use crate::support::{BIN, Client, Hub, Root, SETTLED_AFTER, wait_with_hub};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -113,6 +113,10 @@ const KINDS: [Kind; 5] = [
     ),
 ];
 
+/// The hub binaries to compare, as a list of paths (`OLD:NEW`): each question goes to all of them in turns, each with its
+/// own root and the same project. Without it, the hub of this build alone.
+const HUBS: &str = "DRGNX_TIME_HUBS";
+
 /// How many files the session's overlay changes.
 const OVERLAID: usize = 5;
 
@@ -120,14 +124,21 @@ fn percentile(sorted: &[Duration], p: f64) -> Duration {
     sorted[((sorted.len() as f64 * p).ceil() as usize).clamp(1, sorted.len()) - 1]
 }
 
-#[test]
-#[ignore = "timing: how long a question to the search takes, report only (needs the run's grammars)"]
-fn the_time_of_a_question() {
-    saman::entry(|b| {
-        assert!(
-            stig::var_os("DRGNX_PACK_GRAMMARS").is_some(),
-            "DRGNX_PACK_GRAMMARS names no grammars: no symbol would be found"
-        );
+/// One hub with its own root, project, vector server and client, and the times of its answers for each kind.
+struct Side {
+    bin: PathBuf,
+    hub: Hub,
+    c: Client,
+    id: u64,
+    proj: PathBuf,
+    times: [Vec<Duration>; 5],
+    _tei: Server,
+    _root: Root,
+}
+
+impl Side {
+    /// The hub of BIN with a warm index and the session's overlay.
+    fn start(b: &saman::Blocking, bin: &Path) -> Side {
         let mut root = Root::new(b);
         root.hung_after = Duration::from_secs(SETTLED_AFTER);
         let proj = project(b, &root);
@@ -141,57 +152,103 @@ fn the_time_of_a_question() {
             tei.port
         );
         eitri::fs::write(b, config.join("settings.toml"), settings).unwrap();
-        let mut hub = Hub::start(b, &root, 1);
+        let mut hub = Hub::start_from(b, bin, &root, 1, &[]);
         let socket = root.socket(b);
         hub.wait_ready(b, &socket);
         let mut c = Client::open(b, &socket);
         c.hello(b, &socket);
-
-        let mut id = 0;
-        let mut ask = |method: &str, params: Value| {
-            id += 1;
-            let started = stund::real::instant();
-            c.send(json!({"id": id, "method": method, "params": params}));
-            let (answer, _) = c.answer(id);
-            (started.elapsed(), answer)
+        let mut side = Side {
+            bin: bin.to_owned(),
+            hub,
+            c,
+            id: 0,
+            proj,
+            times: Default::default(),
+            _tei: tei,
+            _root: root,
         };
+        side.warm(b);
+        side
+    }
+
+    fn warm(&mut self, b: &saman::Blocking) {
+        let Side {
+            hub, c, id, proj, ..
+        } = self;
+        wait_with_hub(hub, b, "the index is warm", SETTLED_AFTER, |last| {
+            let (_, a) = ask(c, id, "search/query", KINDS[3].2(proj, 1));
+            *last = a.to_string();
+            let r = &a["result"];
+            (KINDS[3].3(r) && r["lag"]["chunks_behind"] == 0).then_some(())
+        });
         let changes: Vec<Value> = (0..OVERLAID)
             .map(|n| {
                 json!({"path": format!("src/part{n}.rs"), "lines": "1-1", "new": format!("/// overlaid_{n}\n")})
             })
             .collect();
-        wait_with_hub(&hub, b, "the index is warm", SETTLED_AFTER, |last| {
-            let (_, a) = ask("search/query", KINDS[3].2(&proj, 1));
-            *last = a.to_string();
-            let r = &a["result"];
-            (KINDS[3].3(r) && r["lag"]["chunks_behind"] == 0).then_some(())
-        });
-        let (_, a) = ask(
-            "change/edit",
-            json!({"root": proj, "session": SESSION, "changes": changes}),
-        );
+        let params = json!({"root": proj, "session": SESSION, "changes": changes});
+        let (_, a) = ask(c, id, "change/edit", params);
         assert_eq!(a["result"]["refused"], false, "{a}");
+    }
 
-        let mut times: [Vec<Duration>; 5] = Default::default();
+    /// Asks the N-th question of KIND and keeps its time when it counts.
+    fn time(&mut self, kind: usize, n: usize) {
+        let (what, method, params, right) = KINDS[kind];
+        let (took, a) = ask(&mut self.c, &mut self.id, method, params(&self.proj, n));
+        assert!(right(&a["result"]), "{what}, question {n}: {a}");
+        if n >= WARM {
+            self.times[kind].push(took);
+        }
+    }
+}
+
+/// The answer of METHOD, and the time from the request to it.
+fn ask(c: &mut Client, id: &mut u64, method: &str, params: Value) -> (Duration, Value) {
+    *id += 1;
+    let started = stund::real::instant();
+    c.send(json!({"id": *id, "method": method, "params": params}));
+    let (answer, _) = c.answer(*id);
+    (started.elapsed(), answer)
+}
+
+#[test]
+#[ignore = "timing: how long a question to the search takes, report only (needs the run's grammars)"]
+fn the_time_of_a_question() {
+    saman::entry(|b| {
+        assert!(
+            stig::var_os("DRGNX_PACK_GRAMMARS").is_some(),
+            "DRGNX_PACK_GRAMMARS names no grammars: no symbol would be found"
+        );
+        let hubs = stig::var_os(HUBS).map_or_else(
+            || vec![PathBuf::from(BIN)],
+            |named| std::env::split_paths(&named).collect(),
+        );
+        let mut sides: Vec<Side> = hubs.iter().map(|bin| Side::start(b, bin)).collect();
         for n in 0..WARM + ASKED {
-            for ((what, method, params, right), times) in KINDS.iter().zip(&mut times) {
-                let (took, a) = ask(method, params(&proj, n));
-                assert!(right(&a["result"]), "{what}, question {n}: {a}");
-                if n >= WARM {
-                    times.push(took);
+            for kind in 0..KINDS.len() {
+                // the first hub of a pair is another one each time
+                for turn in 0..sides.len() {
+                    let at = (n + turn) % sides.len();
+                    sides[at].time(kind, n);
                 }
             }
         }
-        for ((what, ..), times) in KINDS.iter().zip(&mut times) {
-            times.sort();
-            annall::out_line(&format!(
-                "a question, {what}: p50 {:?} p95 {:?} max {:?}",
-                percentile(times, 0.5),
-                percentile(times, 0.95),
-                times[times.len() - 1],
-            ));
+        for (kind, (what, ..)) in KINDS.iter().enumerate() {
+            for side in &mut sides {
+                let times = &mut side.times[kind];
+                times.sort();
+                annall::out_line(&format!(
+                    "a question, {what}, {}: p50 {:?} p95 {:?} max {:?}",
+                    side.bin.display(),
+                    percentile(times, 0.5),
+                    percentile(times, 0.95),
+                    times[times.len() - 1],
+                ));
+            }
         }
-        hub.end(b);
+        for side in sides {
+            side.hub.end(b);
+        }
     })
     .unwrap();
 }
