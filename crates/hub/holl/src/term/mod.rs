@@ -102,17 +102,47 @@ struct Term {
     rows_in_sja: bool,
 }
 
+/// The editor session that a connection carries.
+struct Carried {
+    session: String,
+    /// The hub's events reach the connection: the session's terminals can draw there.
+    draws: bool,
+}
+
 #[derive(Default)]
 struct State {
     terms: HashMap<String, Term>,
     life: life::Life,
-    /// Connection → the editor session it carries.
-    sessions: HashMap<u64, String>,
+    /// Connection → what it carries.
+    sessions: HashMap<u64, Carried>,
     next_req: u64,
     /// Request number → the terminal asked and who waits for its answer; a terminal that ends drops its own.
     waiting: HashMap<u64, (String, oneshot::Sender<Out>)>,
     /// Terminal id → who waits for its exit status ([`Terms::wait_exit`]).
     exits: HashMap<String, Vec<oneshot::Sender<Option<i32>>>>,
+}
+
+impl State {
+    /// Connection CONN carries SESSION; a connection that draws goes on to draw when only its hello comes again.
+    fn carry(&mut self, conn: u64, session: &str, draws: bool) {
+        let draws = draws || self.sessions.get(&conn).is_some_and(|c| c.draws);
+        let session = session.to_owned();
+        self.sessions.insert(conn, Carried { session, draws });
+    }
+
+    /// Whether a connection carries SESSION.
+    fn lives(&self, session: &str) -> bool {
+        self.sessions.values().any(|c| c.session == session)
+    }
+
+    /// The newest connection of SESSION where terminals can draw.
+    fn draws_at(&self, session: &str) -> Option<u64> {
+        self.sessions
+            .iter()
+            .filter(|(_, c)| c.draws && c.session == session)
+            .map(|(conn, _)| *conn)
+            .max()
+    }
 }
 
 #[derive(Default)]
@@ -310,6 +340,7 @@ impl Terms {
             command: command.clone(),
             place: s.place.clone(),
             remote: s.remote.clone(),
+            config: s.config.clone(),
         };
         // the process and its record in one step, which runs to its end also when this call is dropped (the hub stops):
         // the next hub finds each worker that runs
@@ -344,7 +375,7 @@ impl Terms {
             Err(e) => Err(adopt::Failed::Io(e)),
         };
         let took = begun.elapsed();
-        let (r, w, hello) = match started {
+        let (r, mut w, hello) = match started {
             Ok(c) => {
                 if took >= how.slow {
                     tracing::warn!(id, took_ms = took.as_millis(), "a terminal started slowly");
@@ -362,6 +393,7 @@ impl Terms {
                 return Err(villa::Error::invalid(why));
             }
         };
+        start::first_settings(&mut w, &mut rec, &hello).await;
         rec.shell_pid = Some(hello.shell_pid);
         let (written, to) = (rec.clone(), dir.clone());
         annall::done(
@@ -371,14 +403,11 @@ impl Terms {
             "mod",
         );
         if let Some(sess) = &session {
-            lock(&self.inner.state).sessions.insert(conn, sess.clone());
+            lock(&self.inner.state).carry(conn, sess, true);
         }
         self.serve(rec.clone(), r, w, Some(conn), hello.old());
         if let Some(t) = lock(&self.inner.state).terms.get_mut(&id) {
             t.rows_in_sja = s.rows_in_sja;
-        }
-        if !s.config.is_empty() {
-            self.send(&id, &In::Config { config: s.config });
         }
         self.attach(&id);
         Ok(rec)
@@ -636,7 +665,8 @@ impl Terms {
     /// knows it but this hub.
     async fn adopt_start(&self, dir: PathBuf, mut rec: Record, limit: Duration) {
         match adopt::connect_started(&rec.socket, adopt::ended(&rec), limit).await {
-            Ok((r, w, hello)) => {
+            Ok((r, mut w, hello)) => {
+                start::first_settings(&mut w, &mut rec, &hello).await;
                 rec.shell_pid = Some(hello.shell_pid);
                 let written = rec.clone();
                 annall::done(
@@ -654,8 +684,9 @@ impl Terms {
         }
     }
 
-    /// Serve the worker of REC, adopted with HELLO: until its session says hello it draws nowhere, then again from a reset
-    /// (a detached one waits for a term/attach, however long). A session with no connection has its grace from now.
+    /// Serve the worker of REC, adopted with HELLO: it draws from a reset where its session is subscribed, else nowhere
+    /// until that session subscribes ([`Terms::hello`]); a detached one waits for a term/attach, however long. A session
+    /// with no connection has its grace from now.
     fn adopted(
         &self,
         rec: Record,
@@ -667,13 +698,27 @@ impl Terms {
             tracing::warn!(id = %rec.id, proto = ?hello.proto, "terminal from before the update");
         }
         let session = rec.session.clone().filter(|_| rec.detached_at.is_none());
+        let id = rec.id.clone();
         self.serve(rec, r, w, None, hello.old());
+        let Some(session) = session else { return };
         let mut st = lock(&self.inner.state);
-        if let Some(s) = session
-            && !st.sessions.values().any(|o| *o == s)
-        {
-            st.life.closed(&s, mono_ms());
+        if !st.lives(&session) {
+            st.life.closed(&session, mono_ms());
             self.inner.grace_began.notify_one();
+        }
+        // the session subscribed before this: nothing else says that its terminal draws there. One that subscribed since
+        // the serve has it already
+        let at = st.draws_at(&session);
+        let drawn = match st.terms.get_mut(&id) {
+            Some(t) if t.owner.is_none() && at.is_some() => {
+                t.owner = at;
+                true
+            }
+            _ => false,
+        };
+        drop(st);
+        if drawn {
+            self.attach(&id);
         }
     }
 
@@ -682,7 +727,7 @@ impl Terms {
     pub fn note_session(&self, conn: u64, session: &str) {
         let mut st = lock(&self.inner.state);
         st.life.hello(session);
-        st.sessions.insert(conn, session.to_owned());
+        st.carry(conn, session, false);
     }
 
     /// Connection CONN, subscribed, carries editor session SESSION: its terminals draw there again (a reset each), the
@@ -691,7 +736,7 @@ impl Terms {
         let (ids, back): (Vec<String>, Vec<Record>) = {
             let mut st = lock(&self.inner.state);
             st.life.hello(session);
-            st.sessions.insert(conn, session.to_owned());
+            st.carry(conn, session, true);
             let mut back = Vec::new();
             let ids = st
                 .terms
@@ -737,11 +782,9 @@ impl Terms {
             (id.as_str(), *cols, *rows, *cell_px, *rows_in_sja);
         let rec = {
             let mut st = lock(&self.inner.state);
-            let session =
-                st.sessions.get(&conn).cloned().ok_or_else(|| {
-                    villa::Error::invalid("this connection named no editor session")
-                })?;
-            let live = |s: &str| st.sessions.values().any(|o| o == s);
+            let carried = st.sessions.get(&conn).map(|c| c.session.clone());
+            let session = carried
+                .ok_or_else(|| villa::Error::invalid("this connection named no editor session"))?;
             let t = st
                 .terms
                 .get(id)
@@ -754,7 +797,7 @@ impl Terms {
             if let Some(s) = t.rec.session.as_deref()
                 && t.rec.detached_at.is_none()
                 && s != session
-                && live(s)
+                && st.lives(s)
             {
                 return Err(villa::Error::invalid(format!(
                     "terminal {id} is open in another editor"
@@ -787,7 +830,7 @@ impl Terms {
     /// starts.
     pub fn gone_at(&self, conn: u64, now_ms: u64) {
         let mut st = lock(&self.inner.state);
-        let session = st.sessions.remove(&conn);
+        let session = st.sessions.remove(&conn).map(|c| c.session);
         let mut left = Vec::new();
         for t in st.terms.values_mut() {
             if t.owner == Some(conn) {
@@ -806,7 +849,7 @@ impl Terms {
             }
         }
         if let Some(s) = session
-            && !st.sessions.values().any(|o| *o == s)
+            && !st.lives(&s)
             && st
                 .terms
                 .values()
@@ -861,7 +904,7 @@ impl Terms {
             let mut conns: Vec<u64> = st
                 .sessions
                 .iter()
-                .filter(|(_, s)| s.as_str() != from)
+                .filter(|(_, c)| c.session != from)
                 .map(|(c, _)| *c)
                 .collect();
             conns.sort();
@@ -969,7 +1012,7 @@ impl Terms {
                     title: String::new(),
                     old: t.old,
                     mine: attached && of.is_some() && of == session,
-                    orphaned: attached && of.is_some_and(|s| !st.sessions.values().any(|o| o == s)),
+                    orphaned: attached && of.is_some_and(|s| !st.lives(s)),
                     detached_at: r.detached_at,
                     command: r.command.clone(),
                     place: r.place.clone(),
@@ -1039,7 +1082,8 @@ impl Terms {
 
     /// The editor session connection CONN said hello as.
     pub fn session_of(&self, conn: u64) -> Option<String> {
-        lock(&self.inner.state).sessions.get(&conn).cloned()
+        let st = lock(&self.inner.state);
+        st.sessions.get(&conn).map(|c| c.session.clone())
     }
 
     /// Terminal ID's exit status: the status of the first command end (OSC 133 `D`) with one, or its program's exit
