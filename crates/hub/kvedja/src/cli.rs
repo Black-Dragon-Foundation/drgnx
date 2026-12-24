@@ -17,8 +17,8 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr restart\n\
     \x20      ratatoskr debug stacks   (a hub that stopped answering: it writes its threads, lock and tasks to a file in its log folder)\n\
     \x20      ratatoskr version [--json] | --manifest DIR   (the build's numbers; write DIR/manifest.json)\n\
-    \x20      ratatoskr update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN] [--runners now|later] [--json]\n\
-    \x20      ratatoskr update --back [--accept-loss] [--wait MIN] [--runners now|later] [--json]   (install a build; back: the previous one)\n\
+    \x20      ratatoskr update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN] [--stop-unread] [--runners now|later] [--json]\n\
+    \x20      ratatoskr update --back [--accept-loss] [--wait MIN] [--stop-unread] [--runners now|later] [--json]   (install a build; back: the previous one)\n\
     \x20      ratatoskr methods --json|--markdown\n\
     \x20      ratatoskr eval tokens tasks [DIR] | report FILE... | claude --tasks N --model M --profile-fallback P --profile-drgnx P [--repo DIR] [--keys-fd N] [--live]\n\
     \x20          (agents with and without drgnx's tools, each task a session of the hub; --live: your subscription, by hand only)\n\

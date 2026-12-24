@@ -14,6 +14,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use straumr::Cursor;
 
 use stund::real::Instant;
 
@@ -102,8 +103,31 @@ pub(crate) fn read_line_within(
 }
 
 /// Whether the event NAME says that a followed store has moved.
-fn is_change(name: &str) -> bool {
+pub(crate) fn is_change(name: &str) -> bool {
     matches!(name, "bus/change" | "bus/resync")
+}
+
+/// Whether the event NAME with DATA says that a service of the hub has moved.
+pub(crate) fn moves_services(name: &str, data: &Value) -> bool {
+    is_change(name) && data["store"] == "services"
+}
+
+/// A service's process, as somebody who follows what it holds saw it last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Process {
+    service: Service,
+    /// None: the hub keeps no such service, or it does not run.
+    pid: Option<u32>,
+}
+
+#[cfg(test)]
+impl Process {
+    pub(crate) fn runners(pid: u32) -> Process {
+        Process {
+            service: Service::Runners,
+            pid: Some(pid),
+        }
+    }
 }
 
 /// The service of the hub that answers METHOD; none for one of the hub's own.
@@ -370,12 +394,13 @@ impl Client {
         self.call(method, params, within)
     }
 
-    /// Waits as WAIT says while SERVICE starts: its row then, or none when the hub keeps no such service.
+    /// Waits as WAIT says while SERVICE starts: its row then, or none when the hub keeps no such service; and the place of
+    /// the store `services` on the bus before that row was read.
     fn while_it_starts(
         &mut self,
         service: Service,
         wait: &mut Wait<'_>,
-    ) -> villa::Result<Option<ServiceEntry>> {
+    ) -> villa::Result<(Option<ServiceEntry>, Option<Cursor>)> {
         let mut follows = false;
         loop {
             // a change that comes before an answer is a change too
@@ -387,7 +412,7 @@ impl Client {
             let entry = listed.services.into_iter().find(|s| s.service == service);
             let comes = |state| matches!(state, ServiceState::Starting | ServiceState::Backoff);
             if !entry.as_ref().is_some_and(|s| comes(s.state)) {
-                return Ok(entry);
+                return Ok((entry, listed.cursor));
             }
             if !follows {
                 let from = json!({"cursors": listed.cursor.into_iter().collect::<Vec<_>>()});
@@ -400,6 +425,86 @@ impl Client {
                 moved = v["event"].as_str().is_some_and(is_change);
             }
         }
+    }
+
+    /// The process of the service that answers METHOD, waited for as WAIT says while the service comes back by itself; none when
+    /// the hub itself answers METHOD. Unavailable, with its reason, when the service is down: then only the user starts it
+    /// again. With ALSO, the other stores that the caller follows, each move of the services is an event from now on: a
+    /// follower asks [`Client::still`] at each [`moves_services`].
+    pub(crate) fn follow_process(
+        &mut self,
+        method: &str,
+        also: &[&str],
+        wait: &mut Wait<'_>,
+    ) -> villa::Result<Option<Process>> {
+        match service_of(method) {
+            Some(service) => self.process_of(service, also, wait).map(Some),
+            None => {
+                self.follow_stores(None, also, wait)?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn process_of(
+        &mut self,
+        service: Service,
+        also: &[&str],
+        wait: &mut Wait<'_>,
+    ) -> villa::Result<Process> {
+        let (entry, services) = self.while_it_starts(service, wait)?;
+        if let Some(s) = &entry
+            && s.state == ServiceState::Down
+        {
+            return Err(villa::Error::unavailable(format!(
+                "the {} service is down: {}",
+                service.name(),
+                s.why.as_deref().unwrap_or_default()
+            )));
+        }
+        self.follow_stores(services, also, wait)?;
+        Ok(Process {
+            service,
+            pid: entry.and_then(|s| s.pid),
+        })
+    }
+
+    /// This connection follows the store `services` from its place SERVICES on, and the stores ALSO from their heads.
+    fn follow_stores(
+        &mut self,
+        services: Option<Cursor>,
+        also: &[&str],
+        wait: &mut Wait<'_>,
+    ) -> villa::Result<()> {
+        let mut cursors: Vec<Cursor> = services.into_iter().collect();
+        cursors.extend(also.iter().map(|s| Cursor::start((*s).into())));
+        let from = json!({"cursors": cursors});
+        self.call_waiting("bus/subscribe", from, wait, &mut |_, _| {})
+            .map(drop)
+    }
+
+    /// Unavailable when PROCESS, the service's process that the caller follows, runs no more: what it held for the caller (a
+    /// subscription) went with it, and no event says so. Each other event that comes before the answer goes to KEEP.
+    pub(crate) fn still(
+        &mut self,
+        process: Process,
+        wait: &mut Wait<'_>,
+        keep: &mut dyn FnMut(String, Value),
+    ) -> villa::Result<()> {
+        let listed = self.call_waiting("services/list", json!({}), wait, keep)?;
+        let listed: ServicesList =
+            serde_json::from_value(listed).map_err(|e| villa::Error::invalid(e.to_string()))?;
+        let now = listed
+            .services
+            .into_iter()
+            .find(|s| s.service == process.service);
+        if now.and_then(|s| s.pid) == process.pid {
+            return Ok(());
+        }
+        Err(villa::Error::unavailable(format!(
+            "the {} service restarted",
+            process.service.name()
+        )))
     }
 
     /// METHOD with PARAMS: the result, or the error as "code: message".
@@ -508,30 +613,30 @@ impl<'a> Patient<'a> {
         self.client.call_waiting(method, params, &mut wait, keep)
     }
 
-    /// Waits until the service that answers METHOD runs, for as long as it comes back by itself. Unavailable, with its reason,
-    /// when it is down: then only the user starts it again. Nothing to wait for when the hub itself answers METHOD.
-    pub fn until_it_runs(&mut self, method: &str) -> villa::Result<()> {
-        match service_of(method) {
-            Some(service) => self.until_runs(service),
-            None => Ok(()),
-        }
-    }
-
-    fn until_runs(&mut self, service: Service) -> villa::Result<()> {
+    /// [`Client::follow_process`], waited for as long as the hub is there.
+    pub(crate) fn follow_process(
+        &mut self,
+        method: &str,
+        also: &[&str],
+    ) -> villa::Result<Option<Process>> {
         let mut wait = Wait::While {
             slice: self.slice,
             alive: &mut *self.alive,
         };
-        match self.client.while_it_starts(service, &mut wait)? {
-            Some(s) if s.state == ServiceState::Down => {
-                let why = s.why.unwrap_or_default();
-                Err(villa::Error::unavailable(format!(
-                    "the {} service is down: {why}",
-                    service.name()
-                )))
-            }
-            _ => Ok(()),
-        }
+        self.client.follow_process(method, also, &mut wait)
+    }
+
+    /// [`Client::still`], waited for as long as the hub is there.
+    pub(crate) fn still(
+        &mut self,
+        process: Process,
+        keep: &mut dyn FnMut(String, Value),
+    ) -> villa::Result<()> {
+        let mut wait = Wait::While {
+            slice: self.slice,
+            alive: &mut *self.alive,
+        };
+        self.client.still(process, &mut wait, keep)
     }
 
     /// The next event the hub sends; none when WITHIN passes without one (that is not a verdict on the hub: the next
@@ -548,7 +653,7 @@ impl<'a> Patient<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::BufRead;
     use std::os::unix::fs::PermissionsExt;
@@ -593,10 +698,20 @@ mod tests {
         delay: Duration,
         answers: impl Fn(&Value) -> Option<Vec<Value>> + Send + Sync + 'static,
     ) -> (PathBuf, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        stub_at(b, dir.join("hub-x.sock"), proof, delay, answers)
+    }
+
+    /// [`stub_with`] on SOCKET, whose folder is there.
+    pub(crate) fn stub_at(
+        b: &saman::Blocking,
+        socket: PathBuf,
+        proof: Option<&'static str>,
+        delay: Duration,
+        answers: impl Fn(&Value) -> Option<Vec<Value>> + Send + Sync + 'static,
+    ) -> (PathBuf, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         let answers = std::sync::Arc::new(answers);
-        let socket = dir.join("hub-x.sock");
         let cap = "ab".repeat(32);
-        eitri::fs::write(b, dir.join("hub-x.cap"), &cap).unwrap();
+        eitri::fs::write(b, paths::cap_path(&socket), &cap).unwrap();
         let listener = eitri::socket::listen_unix(b, &socket).unwrap();
         let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = taken.clone();
@@ -813,8 +928,8 @@ mod tests {
         .unwrap();
     }
 
-    /// What [`Patient::until_runs`] says of a jobs service that is in each of STATES in turn, and how often it was listed. The
-    /// hub tells of a move only once it is followed, or later than a slice of the wait.
+    /// What [`Client::process_of`] says of a jobs service that is in each of STATES in turn, and how often it was listed. The
+    /// hub tells of a move only once it is followed.
     fn waited_for(
         states: &'static [(&'static str, Option<&'static str>)],
     ) -> (villa::Result<()>, usize) {
@@ -849,10 +964,14 @@ mod tests {
                     _ => None,
                 }
             });
-            let client = Client::user_at(b, &socket, Duration::from_secs(5)).unwrap();
+            let mut client = Client::user_at(b, &socket, Duration::from_secs(5)).unwrap();
             let mut alive = || true;
-            let mut patient = Patient::new(client, Duration::from_millis(50), &mut alive);
-            (patient.until_runs(Service::Runners), listed.load(SeqCst))
+            let mut wait = Wait::While {
+                slice: Duration::from_millis(50),
+                alive: &mut alive,
+            };
+            let got = client.process_of(Service::Runners, &["jobs"], &mut wait);
+            (got.map(drop), listed.load(SeqCst))
         })
         .unwrap()
     }
@@ -879,6 +998,51 @@ mod tests {
         assert_eq!(e.kind(), villa::Kind::Unavailable, "{e:?}");
         assert!(e.message().contains(why), "{e:?}");
         assert_eq!(listed, 2);
+    }
+
+    /// [D] a service that ended and came back between two looks has the state it had, but another process: whoever follows
+    /// what the old one held is told. A move of another service is none for it
+    #[test]
+    fn a_follower_hears_of_a_new_process_and_not_of_the_same_one() {
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("drgnx");
+            eitri::fs::create_dir(b, &dir).unwrap();
+            private(b, &dir);
+            let asked = std::sync::atomic::AtomicUsize::new(0);
+            let (socket, _) = stub_with(b, &dir, None, Duration::ZERO, move |v| {
+                let chunk = json!({"event": "exec/log-chunk", "data": {}});
+                match v["method"].as_str()? {
+                    "services/list" => {
+                        let at = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let pid = [7, 7, 8][at.min(2)];
+                        let entry = json!({"service": "runners", "state": "running", "pid": pid});
+                        let answer = json!({"services": [entry], "cursor": null});
+                        Some(vec![chunk, json!({"id": v["id"], "result": answer})])
+                    }
+                    "bus/subscribe" => Some(vec![json!({"id": v["id"], "result": {}})]),
+                    _ => None,
+                }
+            });
+            let mut c = Client::user_at(b, &socket, Duration::from_secs(5)).unwrap();
+            let mut wait = Wait::Until(eykt::clock::real_now() + Duration::from_secs(5));
+            let process = c.process_of(Service::Runners, &[], &mut wait).unwrap();
+            let mut kept = vec![];
+            let mut keep = |name: String, _: Value| kept.push(name);
+            c.still(process, &mut wait, &mut keep).unwrap();
+            let e = c.still(process, &mut wait, &mut keep).unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::Unavailable, "{e:?}");
+            assert_eq!(
+                kept,
+                ["exec/log-chunk", "exec/log-chunk"],
+                "no line is lost"
+            );
+
+            let of = |store: &str| json!({"store": store});
+            assert!(moves_services("bus/change", &of("services")));
+            assert!(!moves_services("bus/change", &of("jobs")));
+        })
+        .unwrap();
     }
 
     /// [D] a call of a [`Patient`] on a hub that answers later than any slice (the switch proof run: the hub made
@@ -972,7 +1136,7 @@ mod tests {
         taken.load(std::sync::atomic::Ordering::SeqCst) - own.get()
     }
 
-    fn private(b: &saman::Blocking, dir: &Path) {
+    pub(crate) fn private(b: &saman::Blocking, dir: &Path) {
         eitri::fs::set_permissions(b, dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 

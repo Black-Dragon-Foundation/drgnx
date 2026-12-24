@@ -494,6 +494,11 @@ check after the flip runs cold.
 the command ends with the job (exit 0). If the hub no longer holds the start of the log, the first line is
 `── earlier lines removed ──`. The log shows as it is written, for a job on this machine and for a job on a runner.
 
+When the jobs service or the hub ends and comes back meanwhile, the view waits and goes on at the next byte. `ratatoskr
+jobs` and `ratatoskr runner top` go on too. When the service is down
+([Runners](runners.md#when-the-jobs-service-does-not-answer)), `jobs log -f` and `ratatoskr jobs` end with the reason and the
+exit 75. Run the command again when the service runs.
+
 ## Controls: move, force and send mode
 
 Three commands let you, or an agent, decide where a job runs and whether it waits. All three name who did it: the job's

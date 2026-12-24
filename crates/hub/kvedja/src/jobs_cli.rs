@@ -43,7 +43,7 @@ use runstav::paths::Env;
 use serde_json::{Value, json};
 
 use crate::cli::ENSURE_TIMEOUT;
-use crate::client::{Client, Patient, Wait, hub_listens};
+use crate::client::{Client, Patient, Process, Wait, hub_listens, moves_services};
 use leidangr::runners::check;
 use leidangr::runners::green::{self, Green};
 
@@ -1612,6 +1612,25 @@ fn fail_following(check: &str, e: villa::Error) -> i32 {
     fail("the check", e)
 }
 
+/// The exit code of SUB, which did not start for E: the jobs service is down, or the hub went away.
+fn not_started(sub: &Sub, e: villa::Error) -> i32 {
+    match sub {
+        Sub::Log { follow: true, .. } | Sub::Status { once: false, .. } => fail_away(e),
+        Sub::Green { .. } => {
+            fail("the hub", e);
+            2
+        }
+        _ => fail("the hub", e),
+    }
+}
+
+/// A view that ended with E: 75 when the hub or its jobs service is away (no result), 1 for any other error.
+fn fail_away(e: villa::Error) -> i32 {
+    let away = e.kind() == villa::Kind::Unavailable;
+    let code = fail("the hub", e);
+    if away { 75 } else { code }
+}
+
 fn say(line: &str) {
     annall::out_line(line);
 }
@@ -1627,7 +1646,7 @@ fn fail(what: &str, e: impl std::fmt::Display) -> i32 {
 }
 
 /// The hub as a followed check needs it: the patient connection, or a test's fake.
-trait CheckHub {
+pub(crate) trait CheckHub {
     /// METHOD with PARAMS, waited for as long as the hub is held alive.
     fn call(&mut self, method: &str, params: Value) -> villa::Result<Value>;
     /// The next change of the job store (or its resync), or POLL passing without one.
@@ -1635,17 +1654,53 @@ trait CheckHub {
     /// The connection again, after the hub went away (an install restarts it): once a hub serves, the same calls work;
     /// the subscription is made again by the caller. Unavailable when no hub comes back.
     fn reconnect(&mut self) -> villa::Result<()>;
-    /// Waits while the jobs service comes back by itself. Unavailable, with what the user does, when it is down.
-    fn jobs_run(&mut self) -> villa::Result<()>;
+    /// This connection follows the job store and the hub's services on the change bus from now on: every commit to a job is
+    /// an event on it ([`CheckHub::changed`]), and so is the end of the jobs service. The first delivery is a resync to
+    /// where the job store is. Waits first while that service comes back by itself; unavailable, with what the user does,
+    /// when it is down. True: its process is the one that this connection followed before.
+    fn follow(&mut self) -> villa::Result<bool>;
+    /// A short wait, for a service that runs and refuses.
+    fn pause(&mut self);
 }
 
 /// The running hub for a command that follows something: the patient connection, and the way to make it again when the
 /// hub is restarted (an install does it) while the command waits.
-struct Hub<'p, 'a> {
+pub(crate) struct Hub<'p, 'a> {
     patient: &'p mut Patient<'a>,
+    /// The jobs service's process that this command follows.
+    process: Option<Process>,
     b: &'p saman::Blocking,
     env: &'p Env,
     socket: &'p Path,
+}
+
+impl Hub<'_, '_> {
+    /// METHOD with PARAMS; each event that comes before the answer goes to KEEP.
+    pub(crate) fn call_keeping(
+        &mut self,
+        method: &str,
+        params: Value,
+        keep: &mut dyn FnMut(String, Value),
+    ) -> villa::Result<Value> {
+        self.patient.call_keeping(method, params, keep)
+    }
+
+    /// The next event, or none after WITHIN. Unavailable when it says that the jobs service's process has ended: what that
+    /// process held for this connection is gone. Each event that comes while this is asked goes to KEEP.
+    pub(crate) fn event(
+        &mut self,
+        within: Duration,
+        keep: &mut dyn FnMut(String, Value),
+    ) -> villa::Result<Option<(String, Value)>> {
+        let event = self.patient.event(within)?;
+        if let Some((name, data)) = &event
+            && moves_services(name, data)
+            && let Some(process) = self.process
+        {
+            self.patient.still(process, keep)?;
+        }
+        Ok(event)
+    }
 }
 
 impl CheckHub for Hub<'_, '_> {
@@ -1656,7 +1711,7 @@ impl CheckHub for Hub<'_, '_> {
     /// The wait is the hub's event, and POLL only bounds it for what time alone changes (a wait that has gone on for ten
     /// minutes).
     fn changed(&mut self) -> villa::Result<()> {
-        self.patient.event(POLL).map(drop)
+        self.event(POLL, &mut |_, _| {}).map(drop)
     }
 
     /// `ensure` brings the hub up (a start that is under way is waited for), then the connection is made once the hub
@@ -1677,31 +1732,31 @@ impl CheckHub for Hub<'_, '_> {
         Ok(())
     }
 
-    fn jobs_run(&mut self) -> villa::Result<()> {
-        self.patient.until_it_runs("jobs/check-state")
+    fn follow(&mut self) -> villa::Result<bool> {
+        let now = self.patient.follow_process("jobs/check-state", &["jobs"])?;
+        let same = now.is_some() && now == self.process;
+        self.process = now;
+        Ok(same)
+    }
+
+    fn pause(&mut self) {
+        // timer: a service that refuses a call because it has too many sends no event when it has fewer
+        stund::real::sleep_blocking(POLL);
     }
 }
 
 /// A call or a wait that ended because the hub or its jobs service went away: the hub is brought back, the connection made
 /// again, the service waited for and the job store followed again, so the loop goes on with the same check. A service that
 /// is down, and any other error, is the caller's.
-fn resume(hub: &mut dyn CheckHub, e: villa::Error) -> villa::Result<()> {
+pub(crate) fn resume(hub: &mut dyn CheckHub, e: villa::Error) -> villa::Result<()> {
     if e.kind() != villa::Kind::Unavailable {
         return Err(e);
     }
     hub.reconnect().map_err(|_| e)?;
-    hub.jobs_run()?;
-    follow_jobs(hub)
-}
-
-/// This connection follows the job store on the hub's change bus: from now on every commit to a job is an event on it
-/// ([`CheckHub::changed`]). The first delivery is a resync to where the store is.
-fn follow_jobs(hub: &mut dyn CheckHub) -> villa::Result<()> {
-    hub.call(
-        "bus/subscribe",
-        json!({"cursors": [{"store": "jobs", "instance_id": "", "version": 0}]}),
-    )
-    .map(drop)
+    if hub.follow()? {
+        hub.pause();
+    }
+    Ok(())
 }
 
 fn decode<T: serde::de::DeserializeOwned>(v: Value) -> villa::Result<T> {
@@ -1770,7 +1825,7 @@ fn follow_check(
     let mut heard: Vec<(String, u64)> = vec![];
     // the stages whose logs are in OUT already
     let mut logs_written: Vec<String> = vec![];
-    follow_jobs(hub)?;
+    hub.follow()?;
     // the lines of a follow that ended because what is left waits for the user
     let mut user_lines: Vec<String> = vec![];
     let state: CheckState = loop {
@@ -2002,6 +2057,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
     }
     let mut hub = Hub {
         patient: &mut patient,
+        process: None,
         b,
         env,
         socket: &socket,
@@ -2010,40 +2066,17 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
         return 2;
     };
     // a command that has just started the hub is before its services
-    if let Err(e) = hub.jobs_run() {
-        let code = fail("the hub", e);
-        return if matches!(cmd.sub, Sub::Green { .. }) {
-            2
-        } else {
-            code
-        };
+    if let Err(e) = hub.follow() {
+        return not_started(&cmd.sub, e);
     }
     // a frame that refreshes until interrupted
     if let Sub::Status { once: false, wide } = &cmd.sub
         && !cmd.json
     {
-        let wide = *wide;
-        if let Err(e) = follow_jobs(&mut hub) {
-            return fail("the hub", e);
-        }
-        // a change of a job's test progress wakes the frame too (every running job)
-        if let Err(e) = hub.call("jobs/tests/subscribe", json!({"ids": []})) {
-            return fail("the hub", e);
-        }
-        loop {
-            match hub
-                .call(method, params.clone())
-                .and_then(decode::<JobsStatus>)
-            {
-                Ok(s) => {
-                    annall::out_text(&format!("\x1b[2J\x1b[H{}", render_status_with(&s, wide)))
-                }
-                Err(e) => return fail("the hub", e),
-            }
-            if let Err(e) = hub.changed() {
-                return fail("the hub", e);
-            }
-        }
+        let e = live_status(&mut hub, method, &params, &mut |s| {
+            annall::out_text(&format!("\x1b[2J\x1b[H{}", render_status_with(s, *wide)))
+        });
+        return fail_away(e);
     }
     if let Sub::Green {
         wait: true,
@@ -2356,7 +2389,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
             }
             Err(e) => fail("the hub", e),
         },
-        Sub::Log { id, follow } => log_flow(hub.patient, id, *follow, &answer),
+        Sub::Log { id, follow } => log_flow(&mut hub, id, *follow, &answer),
         Sub::Stop { id } => {
             say(&format!("stopped {id}"));
             0
@@ -2373,7 +2406,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
 }
 
 /// `jobs log J`: the end of the log; with `-f` its lines as they come, until the job ends.
-fn log_flow(hub: &mut Patient<'_>, id: &str, follow: bool, tail: &Value) -> i32 {
+fn log_flow(hub: &mut Hub<'_, '_>, id: &str, follow: bool, tail: &Value) -> i32 {
     let print = |v: &Value| {
         for l in v
             .get("lines")
@@ -2395,7 +2428,35 @@ fn log_flow(hub: &mut Patient<'_>, id: &str, follow: bool, tail: &Value) -> i32 
         annall::out_text(s)
     }) {
         Ok(code) => code,
-        Err(e) => fail("the hub", e),
+        Err(e) => fail_away(e),
+    }
+}
+
+/// The jobs as METHOD with PARAMS shows them, to SHOW: now, and again at each change. It goes on when the hub or its jobs
+/// service has come back. It ends only with an error, which it gives.
+fn live_status(
+    hub: &mut dyn CheckHub,
+    method: &str,
+    params: &Value,
+    show: &mut dyn FnMut(&JobsStatus),
+) -> villa::Error {
+    // whether the service's process that runs now tells of the tests' progress, which wakes the frame too
+    let mut hears_tests = false;
+    loop {
+        let mut frame = || -> villa::Result<()> {
+            if !hears_tests {
+                hub.call("jobs/tests/subscribe", json!({"ids": []}))?;
+                hears_tests = true;
+            }
+            show(&decode(hub.call(method, params.clone())?)?);
+            hub.changed()
+        };
+        if let Err(e) = frame() {
+            hears_tests = false;
+            if let Err(e) = resume(hub, e) {
+                return e;
+            }
+        }
     }
 }
 

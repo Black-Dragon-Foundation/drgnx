@@ -44,11 +44,13 @@ use std::time::Duration;
 use runstav::paths::Env;
 use serde_json::{Value, json};
 
-use crate::client::Client;
+use crate::client::{Client, Process, Wait, is_change, moves_services};
 use crate::supervise::ENSURE_TIMEOUT;
 
 /// How long one quick call to the hub may take.
 const CALL: Duration = Duration::from_secs(60);
+/// How long the live view waits for a jobs service that starts again: each of its waits ends before that.
+const COMES_BACK: Duration = Duration::from_secs(120);
 /// How long `add` may take: the bundle's copy, the pulls and the bench.
 const ADD: Duration = Duration::from_secs(3600);
 
@@ -1369,6 +1371,82 @@ pub fn format_history(v: &Value) -> String {
     out
 }
 
+/// The hub as `runner top` follows it, or a test's fake.
+trait TopHub {
+    /// See [`Client::follow_process`]; the runners' states are followed too.
+    fn follow(&mut self) -> villa::Result<Option<Process>>;
+    /// See [`Client::still`].
+    fn still(&mut self, process: Process) -> villa::Result<()>;
+    /// This connection hears runner NAME's LEVEL.
+    fn hear(&mut self, name: &str, level: &str, every_ms: u64) -> villa::Result<()>;
+}
+
+impl TopHub for Client {
+    fn follow(&mut self) -> villa::Result<Option<Process>> {
+        let mut wait = Wait::Until(eykt::clock::real_now() + COMES_BACK);
+        self.follow_process("runners/telemetry/subscribe", &["runners"], &mut wait)
+    }
+
+    fn still(&mut self, process: Process) -> villa::Result<()> {
+        let mut wait = Wait::Until(eykt::clock::real_now() + CALL);
+        Client::still(self, process, &mut wait, &mut |_, _| {})
+    }
+
+    fn hear(&mut self, name: &str, level: &str, every_ms: u64) -> villa::Result<()> {
+        let params = json!({"runner": name, "level": level, "every_ms": every_ms});
+        self.call("runners/telemetry/subscribe", params, CALL)
+            .map(drop)
+    }
+}
+
+/// The levels of a runner that `runner top` hears, held by a process of the jobs service.
+#[derive(Default)]
+struct Levels {
+    process: Option<Process>,
+    /// A new process of the service does not have the runner's link yet, so it tells nothing.
+    owed: bool,
+}
+
+impl Levels {
+    /// Hears every level of runner NAME from the service's process that runs now.
+    fn watch(&mut self, hub: &mut dyn TopHub, name: &str, every_ms: u64) -> villa::Result<()> {
+        self.process = hub.follow()?;
+        self.hear(hub, name, every_ms)
+    }
+
+    fn hear(&mut self, hub: &mut dyn TopHub, name: &str, every_ms: u64) -> villa::Result<()> {
+        ["runner", "slot", "job"]
+            .into_iter()
+            .try_for_each(|level| hub.hear(name, level, every_ms))
+    }
+
+    /// EVENT with DATA, a change of a store, came. After an end of the service the levels are asked of its next process, again
+    /// at each change of the runners until it has the link to the runner. An error: the service is down.
+    fn moved(
+        &mut self,
+        hub: &mut dyn TopHub,
+        event: &str,
+        data: &Value,
+        name: &str,
+        every_ms: u64,
+    ) -> villa::Result<()> {
+        if moves_services(event, data)
+            && let Some(process) = self.process
+            && let Err(e) = hub.still(process)
+        {
+            if e.kind() != villa::Kind::Unavailable {
+                return Err(e);
+            }
+            self.process = hub.follow()?;
+            self.owed = true;
+        }
+        if self.owed {
+            self.owed = self.hear(hub, name, every_ms).is_err();
+        }
+        Ok(())
+    }
+}
+
 /// `runner top`: subscribes to NAME's runner, slot and job levels and redraws [`format_top`] every EVERY_MS until
 /// the user ends it (or the hub goes); the first ready runner when NAME is none.
 fn top(b: &saman::Blocking, env: &Env, name: Option<String>, every_ms: u64) -> i32 {
@@ -1403,11 +1481,9 @@ fn top(b: &saman::Blocking, env: &Env, name: Option<String>, every_ms: u64) -> i
             }
         }
     };
-    for level in ["runner", "slot", "job"] {
-        let params = json!({"runner": name, "level": level, "every_ms": every_ms});
-        if let Err(e) = c.call("runners/telemetry/subscribe", params, CALL) {
-            return fail(e);
-        }
+    let mut levels = Levels::default();
+    if let Err(e) = levels.watch(&mut c, &name, every_ms) {
+        return fail(e);
     }
     let draw_every = Duration::from_millis(every_ms.max(100));
     let mut latest = Latest::new();
@@ -1433,6 +1509,11 @@ fn top(b: &saman::Blocking, env: &Env, name: Option<String>, every_ms: u64) -> i
                         .unwrap_or_default();
                     seen.insert(key.clone(), s["at_ms"].as_u64().unwrap_or(0));
                     latest.insert(key, values);
+                }
+            }
+            Ok(Some((event, data))) if is_change(&event) => {
+                if let Err(e) = levels.moved(&mut c, &event, &data, &name, every_ms) {
+                    return fail(e);
                 }
             }
             Ok(_) => {}
@@ -1743,6 +1824,70 @@ fn reclaim_answer(b: &saman::Blocking, env: &Env, asked: &Value, a: &Value) -> i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hub whose jobs service is process PIDS.0, then PIDS.1 and so on (none is left: it is down), and which has the link of
+    /// the runner after UNLINKED tries.
+    struct Top {
+        pids: std::collections::VecDeque<u32>,
+        unlinked: usize,
+        heard: Vec<String>,
+    }
+
+    impl TopHub for Top {
+        fn follow(&mut self) -> villa::Result<Option<Process>> {
+            let pid = self.pids.front();
+            pid.map(|p| Some(Process::runners(*p)))
+                .ok_or_else(|| villa::Error::unavailable("down until `services restart runners`"))
+        }
+
+        fn still(&mut self, process: Process) -> villa::Result<()> {
+            match self.pids.front() {
+                Some(p) if process == Process::runners(*p) => Ok(()),
+                _ => Err(villa::Error::unavailable("the runners service restarted")),
+            }
+        }
+
+        fn hear(&mut self, _: &str, level: &str, _: u64) -> villa::Result<()> {
+            if self.unlinked > 0 {
+                self.unlinked -= 1;
+                return Err(villa::Error::not_found("no runner desk"));
+            }
+            self.heard.push(level.into());
+            Ok(())
+        }
+    }
+
+    /// [D] `runner top` while the jobs service ends and comes back: it asks the new process for the levels, again at each
+    /// change of the runners until the link to the runner is there, and never without a change. A service that is down ends it
+    #[test]
+    fn the_view_of_a_runner_goes_on_in_the_next_process_of_the_service() {
+        let mut hub = Top {
+            pids: [1, 2].into(),
+            unlinked: 0,
+            heard: vec![],
+        };
+        let mut levels = Levels::default();
+        let services = json!({"store": "services"});
+        let runners = json!({"store": "runners"});
+        levels.watch(&mut hub, "desk", 100).unwrap();
+        assert_eq!(hub.heard, ["runner", "slot", "job"]);
+        let mut moved = |hub: &mut Top, data: &Value| {
+            levels.moved(hub, "bus/change", data, "desk", 100)?;
+            Ok::<_, villa::Error>(hub.heard.len())
+        };
+        assert_eq!(moved(&mut hub, &services).unwrap(), 3, "the same process");
+
+        hub.pids.pop_front();
+        hub.unlinked = 2;
+        assert_eq!(moved(&mut hub, &services).unwrap(), 3, "no link yet");
+        assert_eq!(moved(&mut hub, &runners).unwrap(), 3, "still none");
+        assert_eq!(moved(&mut hub, &runners).unwrap(), 6);
+        assert_eq!(moved(&mut hub, &runners).unwrap(), 6, "asked once");
+
+        hub.pids.clear();
+        let e = moved(&mut hub, &services).unwrap_err();
+        assert!(e.message().contains("services restart runners"), "{e:?}");
+    }
 
     fn p(args: &[&str]) -> villa::Result<RunnerCommand> {
         parse(args.iter().map(OsString::from))

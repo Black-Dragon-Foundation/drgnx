@@ -4689,6 +4689,11 @@ connection a subscriber (`exec::feed::LogFeed`, one per hub, owned by the `Queue
   queue is full the feed drops it for one `exec/log-resync {id, end}`: the client reads the gap with `exec/log` (`at`,
   `max_bytes`) and the next chunk starts at `end`. An end the connection could not take is lost with the subscription;
   the client asks the job's row when it hears nothing for 30 s.
+- **An end of the service.** A subscription lives in the process that answers `exec/*`. When that process ends, the
+  connection to the hub stays, and no event says that the subscription is gone. So a follower (`jobs log -f`, the live
+  view of `jobs`, `jobs check`, `runner top`, the canary of `ratatoskr update`) keeps the service's process id
+  (`Client::follow_process`) and hears the store `services`. At each of its changes it asks `services/list`
+  (`Client::still`). Another process, or none, means: wait until the service runs, then subscribe again from the next byte.
 - **Pruned.** `log.first` beside `log` holds the first byte the hub still keeps; a subscribe below it starts there and
   answers `pruned`. `exec/log` by bytes answers `at`, `next_at`, `first`, `text` and `times` (the time of each line
   start, from `log.at`: one 16-byte `(to, at_ms)` record per appended chunk, written only by `link::note_time`).
@@ -6258,7 +6263,9 @@ half is docs/develop/sleipnir.md, "Resource telemetry"). The hub holds no sample
   unwatched at its next batch, and the runner told. A lost link ends its runner's streams.
 - **`runners/telemetry/range {runner, level, ids, from, to, step_ms}`** (user): asked of the runner
   (`telemetry-range`, answered within 30 s); at most 366 days.
-- **CLI.** `runner top` subscribes to the runner, slot and job levels on one connection and redraws `format_top`;
+- **CLI.** `runner top` subscribes to the runner, slot and job levels on one connection and redraws `format_top`.
+  After an end of the jobs service it asks the new process for the levels, again at each change of the store `runners`
+  until the link to the runner is there (`Levels`);
   `runner telemetry` calls the range and prints JSON (`--json`) or one line a series.
 - **Settings.** The rates are the runner's own (`runner.conf` `[telemetry]`), not hub settings: they differ per
   machine and apply on the machine without the hub.
