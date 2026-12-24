@@ -1,5 +1,7 @@
 use super::*;
+use crate::live_jobs::Told;
 use crate::service_child::{Handler, Served, serve};
+use leidangr::port;
 use runstav::service::{Hello, Register, SETTINGS};
 use serde_json::json;
 use std::sync::Mutex;
@@ -68,6 +70,8 @@ struct Probe {
     /// Lets the lines before `Running` be answered.
     let_first: Notify,
     hold_first: bool,
+    /// Before it answers the settings line, it asks the hub a thing and sends the whole set of its live jobs.
+    live_first: bool,
     /// The answer to `link/prepare-stop` waits for `let_prepare`.
     hold_prepare: std::sync::atomic::AtomicBool,
     let_prepare: Notify,
@@ -82,6 +86,12 @@ impl Handler for Probe {
     ) -> Boxed<'static, Result<Served, wire::Error>> {
         saman::lock(&self.asked).push(method.clone());
         Box::pin(async move {
+            if method == SETTINGS && self.live_first {
+                let link = self.link();
+                let asked = link.call("hub/asked", Value::Null, None).expect("sent");
+                asked.await.expect("an answer").expect("the hub's answer");
+                assert!(link.event(port::live::SET, live_set(1)), "the set was sent");
+            }
             match method.as_str() {
                 SETTINGS if self.hold_first => self.let_first.notified().await,
                 "probe/hold" => std::future::pending().await,
@@ -143,6 +153,8 @@ struct Fake {
     build: &'static str,
     hello: bool,
     hold_first: bool,
+    service: Service,
+    live_first: bool,
     hub: Arc<HubSide>,
     started: mpsc::UnboundedSender<(Arc<Probe>, tokio::sync::oneshot::Sender<()>)>,
 }
@@ -154,17 +166,19 @@ impl Launch for Fake {
             let (hub, service) = UnixStream::pair()?;
             let probe = Arc::new(Probe {
                 hold_first: self.hold_first,
+                live_first: self.live_first,
                 ..Probe::default()
             });
             let (end, ended) = tokio::sync::oneshot::channel::<()>();
             let (build, hello, handler) = (self.build.to_string(), self.hello, probe.clone());
             let ours = probe.clone();
+            let service_is = self.service;
             let task = saman::spawn("test:service", async move {
                 let run = async {
                     if hello {
                         let hello = Hello {
                             build,
-                            service: Service::Index,
+                            service: service_is,
                             follows: vec!["hub-store".into()],
                         };
                         drop(serve(service, hello, handler).await);
@@ -217,6 +231,25 @@ fn rig(build: &'static str, hello: bool, hold_first: bool) -> Rig {
 
 /// [`rig`], with a second feed after the settings when DENIED.
 fn rig_fed(build: &'static str, hello: bool, hold_first: bool, denied: bool) -> Rig {
+    rig_of(Service::Index, build, hello, hold_first, denied, false)
+}
+
+/// The whole set of the live jobs at GENERATION: one job of the session `s1`.
+fn live_set(generation: u64) -> Value {
+    json!({"generation": generation, "whole": true, "sessions": [{
+        "session": "s1",
+        "jobs": [{"id": "1", "label": "one", "started": 1.0, "at": "here"}],
+    }]})
+}
+
+fn rig_of(
+    service: Service,
+    build: &'static str,
+    hello: bool,
+    hold_first: bool,
+    denied: bool,
+    live_first: bool,
+) -> Rig {
     let bus = straumr::Bus::new(straumr::Limits::default());
     bus.register(StoreId::from("hub-store"), "h1", 0);
     let services = Services::new(&bus, "run-1".into(), BUILD.into());
@@ -233,7 +266,7 @@ fn rig_fed(build: &'static str, hello: bool, hold_first: bool, denied: bool) -> 
     services.keep(
         &tree,
         Spec {
-            service: Service::Index,
+            service,
             policy: Policy::on_hello(
                 saman::supervise::Restart::Permanent,
                 Duration::from_secs(30),
@@ -242,6 +275,8 @@ fn rig_fed(build: &'static str, hello: bool, hold_first: bool, denied: bool) -> 
                 build,
                 hello,
                 hold_first,
+                service,
+                live_first,
                 hub: hub.clone(),
                 started: tx,
             }),
@@ -728,6 +763,52 @@ fn a_second_feed_comes_before_running_and_its_change_before_the_next_call() {
             *saman::lock(&probe.asked),
             [SETTINGS, DENY, changed.as_str(), "probe/echo"]
         );
+        r.end().await;
+    });
+}
+
+// what a service sends before its first lines are answered is for the link it sends it on: the hub holds the link by
+// then, and a set of live jobs is not thrown away by the reset that comes with a new link
+#[test]
+fn what_a_service_sends_before_its_first_lines_are_answered_is_kept() {
+    crate::clock::on_virtual(async {
+        let mut r = rig_of(Service::Runners, BUILD, true, false, false, true);
+        let (_probe, _end) = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        let log = r.hub.log();
+        let at = |what: &str| log.iter().position(|l| l == what);
+        assert!(
+            at("linked").expect("linked") < at("call hub/asked").expect("asked"),
+            "{log:?}"
+        );
+        let live = r.services.live();
+        assert!(!live.away(), "the set of this link was thrown away");
+        assert!(live.has_jobs("s1"));
+        assert!(!live.has_jobs("s2"));
+        r.end().await;
+    });
+}
+
+// a gap says "ask again": it goes out when the service takes calls, never while its first lines are held
+#[test]
+fn the_gap_of_a_new_link_is_told_when_the_service_takes_calls() {
+    crate::clock::on_virtual(async {
+        let mut r = rig_of(Service::Runners, BUILD, true, true, false, false);
+        let mut ends = r.services.live().ends();
+        let (probe, _end) = r.start().await;
+        r.until("the settings are asked", |_| {
+            saman::lock(&probe.asked).as_slice() == [SETTINGS]
+        })
+        .await;
+        assert!(ends.try_recv().is_err(), "a gap before the service runs");
+        probe.let_first.notify_one();
+        let gap = soon("a gap", ends.recv()).await;
+        assert!(matches!(gap, Ok(Told::Gap)));
+        r.services
+            .call(Service::Runners, "probe/echo", Value::Null, None)
+            .await
+            .expect("a reader of the gap can call the service");
         r.end().await;
     });
 }

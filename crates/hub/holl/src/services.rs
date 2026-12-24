@@ -664,12 +664,11 @@ impl Services {
                 if let Some(row) = saman::lock(&self.rows).get_mut(&service) {
                     row.sent = run.sent.clone();
                 }
-                // before it is published: the handler holds the link before a client's call can reach the service
-                spec.hub.linked(link.clone());
-                if service == Service::Runners {
-                    self.live.linked();
-                }
                 self.show(service, child, Some(link.clone()));
+                // after it is published: a reader of the gap asks the service at once
+                if service == Service::Runners {
+                    self.live.gap();
+                }
                 let asked = loop {
                     tokio::select! {
                         () = any_moved(&mut moved) => {
@@ -766,6 +765,12 @@ impl Services {
             return Err(Start::Refused(Refusal::AnotherBuild));
         };
         run.link.answer(hello.id, Ok(done(hello.id)));
+        // before anything of this link is taken: the handler holds the link when the service's first call comes, and
+        // the reset for a new process does not throw away what that process sends
+        spec.hub.linked(run.link.clone());
+        if spec.service == Service::Runners {
+            self.live.linked();
+        }
         self.step(spec.service, StartStep::FirstLines);
         if !said.follows.is_empty() {
             let cursors = said

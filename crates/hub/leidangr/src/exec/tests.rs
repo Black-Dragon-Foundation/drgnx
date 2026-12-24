@@ -5,6 +5,7 @@ use crate::blocking;
 use runstav::methods::exec::{ExecKind, StartParams};
 
 mod busy;
+mod down;
 mod freeze;
 mod guard_job;
 mod job_ends;
@@ -227,36 +228,6 @@ fn open_with(b2: &saman::Blocking, root: &Path, hooks: Hooks) -> Runner {
         r.open(b, exec, hooks);
         r
     })
-}
-
-/// A job store that cannot open (the hub's start meets a file it cannot use) is no panic: the runners are down with the
-/// reason, and every call that needs them is refused with it (audit F3).
-#[test]
-fn a_queue_that_does_not_open_leaves_the_runners_down_with_the_reason() {
-    saman::entry(|b2| {
-        saman::block_on_current(async move {
-            let d = tempfile::tempdir().unwrap();
-            // a folder where the file belongs: SQLite cannot open it
-            eitri::fs::create_dir_async(d.path().join("jobs.db"))
-                .await
-                .unwrap();
-            let r = Arc::new(open(b2, d.path()));
-            assert!(!r.is_open(), "the queue did not open");
-            let why = r.down().expect("the runners are down").to_string();
-            assert!(why.contains("the job store"), "{why}");
-            let refusal = r.inner().err().expect("a call is refused");
-            assert!(
-                refusal.message.contains("the runners are down") && refusal.message.contains(&why),
-                "{}",
-                refusal.message
-            );
-            // a second open changes nothing
-            let (again, exec) = (r.clone(), d.path().join("exec"));
-            blocking(b2, move |b| again.open(b, exec, hooks()));
-            assert_eq!(r.down(), Some(why.as_str()));
-        })
-    })
-    .unwrap();
 }
 
 #[test]

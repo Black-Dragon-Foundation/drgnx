@@ -69,6 +69,8 @@ fn a_new_link_is_a_gap_in_the_ends() {
     let live = LiveJobs::new();
     let mut ends = live.ends();
     live.linked();
+    assert!(ends.try_recv().is_err(), "the service takes no call yet");
+    live.gap();
     assert!(matches!(ends.try_recv(), Ok(Told::Gap)));
 }
 

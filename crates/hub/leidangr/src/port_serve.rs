@@ -36,18 +36,18 @@ pub async fn serve(r: &Runner, method: &str, params: Value) -> Option<Result<Val
         calls::PREFER,
         calls::MOVE,
         calls::RESTART_ON,
+        calls::STATUS,
     ];
     if !ours.contains(&method) {
         return None;
     }
     if !r.is_open() || r.down().is_some() {
         // nothing was done: the call may be sent again
-        return Some(Err(Error::unavailable(
-            Service::Runners,
-            ServiceState::Backoff,
-            false,
-            None,
-        )));
+        let mut away = Error::unavailable(Service::Runners, ServiceState::Backoff, false, None);
+        if let Some(why) = r.down() {
+            away.message = format!("{} The runners are down: {why}", away.message);
+        }
+        return Some(Err(away));
     }
     Some(answer_of(r, method, params).await)
 }
@@ -68,6 +68,17 @@ async fn answer_of(r: &Runner, method: &str, data: Value) -> Result<Value, Error
     let id = |data| params::<calls::Id>(data).map(|p| p.id);
     let on = |data| params::<calls::On>(data);
     match method {
+        calls::STATUS => {
+            let q = r
+                .open_queue()
+                .map_err(|e| Error::new(ErrorCode::Internal, e.message))?;
+            let mut degraded: Vec<_> = r.store_missing().into_iter().collect();
+            degraded.extend(q.local_degraded());
+            answer(calls::Status {
+                busy: q.unended_jobs().await.map_err(failed)?,
+                degraded,
+            })
+        }
         calls::GET => answer(r.get(&id(data)?).await),
         calls::DONE => answer(r.done(&id(data)?).await),
         calls::LIST => {
