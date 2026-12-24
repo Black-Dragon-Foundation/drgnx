@@ -69,6 +69,13 @@ impl Hub {
         self.stalls_expected = true;
     }
 
+    /// This hub, of ROOT, did not answer in time: its stall lines, logs, stderr and threads as they are now go to the
+    /// test's output, where they outlive the root.
+    #[cfg(feature = "test-hooks")]
+    pub fn say_evidence(&self, b: &saman::Blocking, root: &Root) {
+        hub::hung_evidence(b, root.dir.path(), &self.stderr, &self.stalls, self.pid());
+    }
+
     /// The hub's exit status, when it has ended: waited for, not looked for.
     pub fn wait_exit(&mut self, b: &saman::Blocking) -> ExitStatus {
         if self.status.is_none() {

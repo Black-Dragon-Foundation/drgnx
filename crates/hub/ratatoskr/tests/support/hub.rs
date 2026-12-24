@@ -114,10 +114,10 @@ pub struct Hub {
     pid: u32,
     /// The hub's exit status, sent by a thread that waits for the process (the one place that reaps it).
     pub(super) ended: std::sync::mpsc::Receiver<ExitStatus>,
-    stderr: PathBuf,
+    pub(super) stderr: PathBuf,
     pub(super) status: Option<ExitStatus>,
     /// The root's stall file: the hub's end fails the test when it holds a stall.
-    stalls: PathBuf,
+    pub(super) stalls: PathBuf,
     pub(super) stalls_expected: bool,
     /// [`Hub::end`] ran: the drop has nothing left to do.
     done: bool,
@@ -162,12 +162,16 @@ fn files_under(b: &saman::Blocking, dir: &Path, depth: usize, out: &mut Vec<Path
     }
 }
 
-/// What a hung hub leaves: the stall file, each stack dump the hub wrote, the tail of its logs and stderr, and what each
-/// of its threads is doing (name and the kernel's wait).
-fn hung_evidence(b: &saman::Blocking, root: &Path, stderr: &Path, stalls: &Path, pid: u32) {
-    annall::err_line(&format!(
-        "the test hub (pid {pid}) is still held: the evidence follows"
-    ));
+/// What a hub that hangs or answers late leaves: the stall file, each stack dump the hub wrote, the tail of its logs and
+/// stderr, and what each of its threads is doing (name and the kernel's wait).
+pub(super) fn hung_evidence(
+    b: &saman::Blocking,
+    root: &Path,
+    stderr: &Path,
+    stalls: &Path,
+    pid: u32,
+) {
+    annall::err_line(&format!("the evidence of the test hub (pid {pid}) follows"));
     quote(b, stalls, None);
     let mut files = Vec::new();
     files_under(b, &root.join("s"), 6, &mut files);

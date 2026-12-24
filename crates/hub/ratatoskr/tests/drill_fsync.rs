@@ -75,9 +75,7 @@ fn ping_status_and_hub_status_answer_with_fsync_held() {
         bridge.handshake(b);
         bridge.send(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
             "params": {"name": "hub", "arguments": {"op": "status"}}}));
-        let answer = bridge
-            .answer(b, 3, ANSWER_WITHIN)
-            .expect("hub op=status answers with the flush held");
+        let answer = bridge.answer_in_time(b, (&hub, &root), 3, ANSWER_WITHIN);
         assert!(!tool_text(&answer).is_empty(), "{answer}");
         hold(b, &socket, json!({"on": false}));
         hub.end(b);
