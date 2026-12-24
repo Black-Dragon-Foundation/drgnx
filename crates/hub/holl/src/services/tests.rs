@@ -43,6 +43,10 @@ impl Handler for HubSide {
         })
     }
 
+    fn event(&self, event: &str, _: Value) {
+        self.note(format!("event {event}"));
+    }
+
     fn linked(&self, _: Arc<Link>) {
         self.note("linked");
     }
@@ -830,6 +834,38 @@ fn a_service_that_does_not_prepare_is_ended_after_the_bound() {
             .expect("in time")
             .expect("stopped");
         assert_eq!(r.state(), ServiceState::Down);
+    });
+}
+
+// an answer goes to its caller before the events that were sent ahead of it are taken (link.rs): the hub takes them all
+// before a run ends, so what a service says before its answer to prepare is not lost. With one take for each event, a
+// hub that drops what is queued takes all of these by a chance of one in a million
+#[test]
+fn what_a_service_says_before_it_answers_prepare_is_taken_before_its_run_ends() {
+    test(BUILD, true, false, async |r| {
+        let (probe, _end) = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        let stopping = stop_held(r, &probe);
+        r.until("asked to prepare", |_| asked_to_prepare(&probe))
+            .await;
+        // queued with no wait between them: they reach the hub in one piece, ahead of the answer
+        for n in 0..20 {
+            assert!(probe.link().event(&format!("e{n}"), json!({})));
+        }
+        probe.let_prepare.notify_one();
+        soon("the stop", stopping).await.expect("stopped");
+        let taken: Vec<String> = r
+            .hub
+            .log()
+            .into_iter()
+            .filter(|l| l.starts_with("event ") || l == "ended")
+            .collect();
+        let said: Vec<String> = (0..20)
+            .map(|n| format!("event e{n}"))
+            .chain(["ended".to_string()])
+            .collect();
+        assert_eq!(taken, said);
     });
 }
 
