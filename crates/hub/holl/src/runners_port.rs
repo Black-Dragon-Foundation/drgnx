@@ -206,7 +206,7 @@ fn records(front: &Front) -> UrdrStore {
 }
 
 fn failed(e: villa::Error) -> wire::Error {
-    wire::Error::new(ErrorCode::Internal, e.message().to_string())
+    leidangr::port::wire_of(e)
 }
 
 impl Hub {

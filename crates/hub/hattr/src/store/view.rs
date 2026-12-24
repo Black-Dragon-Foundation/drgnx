@@ -126,6 +126,16 @@ impl View {
         Ok(set.and_then(|set| own_value(set, name)))
     }
 
+    /// As [`Settings::values_everywhere`], for a setting that the service declares: a value that does not read is an
+    /// error.
+    pub fn values_everywhere(&self, name: &str) -> villa::Result<Vec<Value>> {
+        let mut all = vec![self.effective(name, None)?.0];
+        for project in self.projects.keys() {
+            all.extend(self.project_value(name, project)?);
+        }
+        Ok(all)
+    }
+
     /// As [`Settings::strict`], for a setting that the service declares.
     pub(crate) fn strict(&self, name: &str, project: &str) -> villa::Result<(Value, bool)> {
         self.declared(name)?;

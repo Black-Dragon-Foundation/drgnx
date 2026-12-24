@@ -1,12 +1,16 @@
 //! What the service's side holds when the hub's answer is not enough: the generation that an answer carries, the parts
 //! of a record that is larger than a line, and no answer.
 
+use super::compose::Inner;
 use super::*;
 use crate::link::Incoming;
+use crate::service_child::Handler;
 use leidangr::port::{HistoryPart, HistoryRecord, SendModeSet, hub};
 use runstav::line::MAX_HUB_LINE;
 use runstav::service::LinkAnswer;
+use runstav::wire::{self, ErrorCode};
 use serde_json::json;
+use std::path::Path;
 use std::sync::Mutex;
 use tokio::net::UnixStream;
 
@@ -157,7 +161,7 @@ fn the_composed_service_opens_its_queue_at_the_settings() {
         let front = crate::runner::graph_plan_tests::front(hub_dir.path()).await;
         let data = front.settings.view_data(NEEDS.settings);
         let service = composed(&hub_dir.path().join("service").join("runners"));
-        let (service_end, _hub, _) = linked(|_| Value::Null);
+        let (service_end, _hub, _) = linked(|method| nothing(method).unwrap_or_default());
         service.linked(service_end);
         let answered = service
             .clone()
@@ -211,7 +215,7 @@ fn the_composed_service_registers_its_jobs_store_with_the_hub() {
                         r.id,
                         Ok(LinkAnswer {
                             id: r.id,
-                            result: Value::Null,
+                            result: nothing(&r.method).unwrap_or_default(),
                             ignored: Vec::new(),
                             generation: 0,
                         }),
@@ -266,7 +270,7 @@ fn the_composed_service_tells_the_live_jobs_whole_and_answers_with_their_generat
                         r.id,
                         Ok(LinkAnswer {
                             id: r.id,
-                            result: Value::Null,
+                            result: nothing(&r.method).unwrap_or_default(),
                             ignored: Vec::new(),
                             generation: 0,
                         }),
@@ -292,5 +296,183 @@ fn the_composed_service_tells_the_live_jobs_whole_and_answers_with_their_generat
         assert!(set.whole && set.sessions.is_empty(), "{set:?}");
         service.prepare_stop().await;
         front.end_now().await;
+    })
+}
+
+/// The two ends of a link whose hub answers each call as `answer(method)` says, a refusal included.
+fn linked_try(answer: fn(&str) -> Result<Value, wire::Error>) -> (Arc<Link>, Arc<Link>) {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let (service_end, mut from_hub) = Link::open(ours);
+    let (hub_end, mut from_service) = Link::open(theirs);
+    let (service_end, hub_end) = (Arc::new(service_end), Arc::new(hub_end));
+    let answers = hub_end.clone();
+    saman::spawn("test:service-end", async move {
+        while from_hub.recv().await.is_some() {}
+    })
+    .detach("ends with the link");
+    saman::spawn("test:hub-end", async move {
+        while let Some(message) = from_service.recv().await {
+            if let Incoming::Request(r) = message {
+                answers.answer(
+                    r.id,
+                    answer(&r.method).map(|result| LinkAnswer {
+                        id: r.id,
+                        result,
+                        ignored: Vec::new(),
+                        generation: 0,
+                    }),
+                );
+            }
+        }
+    })
+    .detach("ends with the link");
+    (service_end, hub_end)
+}
+
+/// The composed service of a hub in a folder of its own, linked to a hub that answers `answer`, with what its
+/// settings line answered. The test then ends it.
+async fn started(
+    hub_dir: &Path,
+    answer: fn(&str) -> Result<Value, wire::Error>,
+) -> (
+    crate::front::Front,
+    Arc<Inner>,
+    Arc<dyn Handler>,
+    Result<Value, wire::Error>,
+    Arc<Link>,
+) {
+    let front = crate::runner::graph_plan_tests::front(hub_dir).await;
+    let data = front.settings.view_data(NEEDS.settings);
+    let inner = compose(&hub_dir.join("service").join("runners"));
+    let service: Arc<dyn Handler> = Arc::new(Jobs(inner.clone()));
+    let (service_end, hub_end) = linked_try(answer);
+    service.linked(service_end);
+    let answered = service
+        .clone()
+        .call(runstav::service::SETTINGS.into(), data, None)
+        .await;
+    let answered = answered.map(|served| served.result);
+    (front, inner, service, answered, hub_end)
+}
+
+fn this_machine_is_paused(method: &str) -> Result<Value, wire::Error> {
+    Ok(if method == hub::RUNNER_ROWS {
+        json!([{
+            "name": "local", "host": "local", "trust": "mine", "role": "shared", "accept": "all",
+            "root": "", "prefix": "", "bundle": "", "arch": "x86_64", "os": "linux", "linger": false,
+            "paused": {"by": "user", "at": 1}
+        }])
+    } else {
+        Value::Null
+    })
+}
+
+fn the_records_do_not_answer(method: &str) -> Result<Value, wire::Error> {
+    if method == hub::RUNNER_ROWS {
+        Err(wire::Error::new(ErrorCode::Internal, "the store is busy"))
+    } else {
+        Ok(Value::Null)
+    }
+}
+
+/// A hub with no runner record, and nothing to say else.
+fn nothing(method: &str) -> Result<Value, wire::Error> {
+    Ok(if method == hub::RUNNER_ROWS {
+        json!([])
+    } else {
+        Value::Null
+    })
+}
+
+// the pause is in force before the queue opens: a paused machine takes no job at a start of the service
+#[test]
+fn a_paused_machine_is_paused_when_the_queue_opens() {
+    saman::block_on_current(async {
+        let hub_dir = tempfile::tempdir().unwrap();
+        let (front, inner, service, answered, _hub) =
+            started(hub_dir.path(), this_machine_is_paused).await;
+        answered.expect("the settings are taken");
+        let queue = inner.runner.queue().expect("the queue");
+        assert!(
+            !queue.local_degraded().is_empty(),
+            "this machine takes jobs"
+        );
+        service.prepare_stop().await;
+        front.end_now().await;
+    })
+}
+
+// not known is not free: a record that is not read ends the start
+#[test]
+fn a_machine_whose_record_is_not_read_takes_no_job() {
+    saman::block_on_current(async {
+        let hub_dir = tempfile::tempdir().unwrap();
+        let (front, inner, service, answered, _hub) =
+            started(hub_dir.path(), the_records_do_not_answer).await;
+        assert!(answered.is_err(), "started: {answered:?}");
+        assert!(!inner.runner.is_open(), "the queue is open");
+        service.prepare_stop().await;
+        front.end_now().await;
+    })
+}
+
+#[test]
+fn a_runner_that_is_down_says_why() {
+    saman::block_on_current(async {
+        let hub_dir = tempfile::tempdir().unwrap();
+        let store = hub_dir.path().join("jobs.db");
+        crate::clock::blocking(move |b| eitri::fs::create_dir_all(b, store).expect("made"))
+            .await
+            .expect("the folder");
+        let (front, _inner, service, answered, _hub) = started(hub_dir.path(), nothing).await;
+        let why = answered.expect_err("a store that does not open").message;
+        assert!(why.contains("jobs.db"), "{why}");
+        service.prepare_stop().await;
+        front.end_now().await;
+    })
+}
+
+// the queue's settings come from the hub: each one that it reads is one that the service declares
+#[test]
+fn the_service_declares_each_setting_that_its_queue_reads() {
+    for name in [
+        "jobs.wait-limit",
+        "jobs.quiet-minutes",
+        "jobs.manifests-per-key",
+        "jobs.sizing",
+        "jobs.ended-days",
+        "retention.outbox-days",
+        "retention.req-days",
+        "retention.job-check-days",
+        "retention.disk-evictions-days",
+        "retention.disk-evictions-rows",
+        "retention.graph-event-days",
+    ] {
+        assert!(NEEDS.settings.contains(&name), "{name} is not declared");
+    }
+}
+
+// a hub that lives and does not answer: a read ends at its bound
+#[test]
+fn a_read_of_the_hub_has_a_bound() {
+    crate::clock::on_virtual(async {
+        let inner = compose(&std::env::temp_dir().join("never-made").join("service"));
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (service_end, _from_hub) = Link::open(ours);
+        let (_hub_end, mut from_service) = Link::open(theirs);
+        assert!(inner.link.set(Arc::new(service_end)).is_ok());
+        let asked = inner.clone();
+        let read = saman::spawn("test:read", async move {
+            asked.read::<Value>(hub::CHECKS_SHOWN, Value::Null).await
+        });
+        // the bound is from the send
+        assert!(from_service.recv().await.is_some(), "not asked");
+        crate::clock::advance(super::ANSWER_WITHIN + std::time::Duration::from_secs(1)).await;
+        let within = std::time::Duration::from_secs(10);
+        let got = crate::clock::real_timeout(within, read)
+            .await
+            .expect("in time")
+            .expect("the task");
+        assert_eq!(got.map_err(|e| e.kind()), Err(villa::Kind::Timeout));
     })
 }
