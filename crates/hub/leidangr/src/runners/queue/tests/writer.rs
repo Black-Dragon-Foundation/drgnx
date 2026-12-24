@@ -626,6 +626,9 @@ fn an_ask_past_its_bound_gets_store_too_slow() {
             });
             assert!(polled(&mut ask).is_none(), "the answer waits for the ack");
             q.job_on_owner("xt");
+            // the restore's pass started a disk pass, whose end is a message to the owner at any later time: it is in the
+            // mailbox before the owner's end is waited for, so no message comes in the windows
+            q.disk_idle(b2);
             owner_idle(&q);
             // the owner ended messages in the first window (the read above): it made progress, so the bound is on the
             // silence of the window after it, with the owner idle and the writer held
@@ -711,7 +714,9 @@ fn an_ask_past_its_bound_names_the_message_the_owner_is_in() {
             });
             assert!(polled(&mut ask).is_none(), "the answer waits for the ack");
             q.job_on_owner("xb");
-            // the owner must have ended the read's message, or its end would clear the `finished` below
+            // the owner must have ended the read's message and the end of the restore's disk pass, or the end of either
+            // would clear the `finished` below
+            q.disk_idle(b2);
             owner_idle(&q);
             // the owner is in a `finished` message and stays there
             q.kinds.begin("finished");
