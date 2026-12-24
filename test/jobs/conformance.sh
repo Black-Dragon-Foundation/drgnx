@@ -41,9 +41,14 @@ eval "$(bash test/packs/hub-grammars.sh "$grammars" | grep "^export ")"
 export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$models"
 log=$(mktemp)
 trap 'rm -f "$msgs" "$log"' EXIT
+# a row waits most of its time (274 s of rows took about half a core), so a shard runs several at the same time; the three
+# shards of a run share the machine, so each takes a sixth of its processors
+rows=$(( $(nproc) / 6 ))
+[ "$rows" -ge 1 ] || rows=1
 # a red `domr` ends the script here with its own status (`pipefail`)
 "$target"/debug/domr --hub-bin "$target"/debug/ratatoskr --scenarios test/conformance --require-all \
-  --shard "$CONFORMANCE_SHARD" --timings test/conformance/timings.json "$@" | tee "$log"
+  --shard "$CONFORMANCE_SHARD" --timings test/conformance/timings.json \
+  --rows-at-once "$rows" "$@" | tee "$log"
 # a shard of a whole run (no selection) that ran no row proves nothing; a skipped row is not a run
 if [ "$#" -eq 0 ] && ! grep -qE '^(PASS|FAIL) ' "$log"; then
   echo "conformance: the shard $CONFORMANCE_SHARD of a whole run ran no row" >&2
