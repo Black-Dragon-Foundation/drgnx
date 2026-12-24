@@ -360,7 +360,8 @@ made. `ratatoskr jobs` shows it.
 
 When the service ends again and again within a minute, the hub leaves it down and tells you why. The jobs that run go on.
 `ratatoskr services restart runners` then starts it again, with no restart of the hub.
-A `jobs check` that follows a check then ends with the exit 75 (no result) and names that command.
+A `jobs check` that follows a check, a `jobs log -f` and the live view of `ratatoskr jobs` then end with the exit 75 (no
+result) and name that command.
 
 While the service is down, nobody looks at the time box of a job that runs on this machine. On Linux with systemd, systemd
 ends the job one minute after its time box. A Mac has no systemd: there the job goes on until the service runs again, and is

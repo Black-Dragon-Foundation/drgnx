@@ -8,11 +8,12 @@ use std::time::Duration;
 use runstav::methods::hub::HubStatus;
 use runstav::paths::{self, Env};
 use serde_json::{Value, json};
+use straumr::Cursor;
 
 use super::plan::{Applied, StorePlan};
 use super::swap::Layout;
 use super::{Args, Checked, Host, HubNow, Step, UpdateEnd};
-use crate::client::Client;
+use crate::client::{Client, Wait, moves_services};
 use crate::lock::HoldError;
 
 /// How long one quick call to the hub may take.
@@ -332,7 +333,8 @@ impl Host for RealHost<'_> {
         annall::done(
             wire.ask(
                 "bus/subscribe",
-                json!({"cursors": [{"store": "jobs", "instance_id": "", "version": 0}]}),
+                // the end and the return of the jobs service change what it can say of its jobs
+                json!({"cursors": [Cursor::start("jobs".into()), Cursor::start("services".into())]}),
             )
             .map(drop),
             "wait for idle: bus/subscribe",
@@ -455,6 +457,8 @@ impl Host for RealHost<'_> {
         // that ended before is seen in the row and one that ends later is the event (no gap between the two)
         let mut client = Client::user(b, self.env, CALL)?;
         client.call("subscribe", json!({}), CALL)?;
+        let until = || Wait::Until(eykt::clock::real_now() + CALL);
+        let process = client.follow_process("runners/list", &[], &mut until())?;
         let list = client.call("runners/list", json!({}), CALL)?;
         let row = list
             .get("runners")
@@ -484,6 +488,18 @@ impl Host for RealHost<'_> {
                 Some((event, data)) => {
                     if let Some(answer) = health_end(name, &event, &data) {
                         return answer;
+                    }
+                    // the check goes with the process of the jobs service that made it: its verdict comes no more
+                    if moves_services(&event, &data)
+                        && let Some(process) = process
+                    {
+                        let mut ended = None;
+                        client.still(process, &mut until(), &mut |event, data| {
+                            ended = ended.take().or_else(|| health_end(name, &event, &data));
+                        })?;
+                        if let Some(answer) = ended {
+                            return answer;
+                        }
                     }
                 }
                 None => {

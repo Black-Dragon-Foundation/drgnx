@@ -772,6 +772,18 @@ fn the_summary_is_stage_rc_lines_and_the_exit_follows_the_worst() {
     );
 }
 
+/// `jobs/status` with nothing in it.
+fn no_jobs() -> JobsStatus {
+    JobsStatus {
+        jobs: vec![],
+        machines: vec![],
+        waiters: vec![],
+        at: straumr::Cursor::start("jobs".into()),
+        next: None,
+        remaining: None,
+    }
+}
+
 /// A hub that answers `jobs/check-state` with each of STATES in turn (the last one for good) and says a change
 /// after each; after GONE_AFTER calls every call ends as unavailable (the hub went away).
 struct FakeHub {
@@ -781,8 +793,13 @@ struct FakeHub {
     /// Some: a hub serves again once the client asks to reconnect; none: none ever does.
     back_after: Option<()>,
     reconnects: usize,
-    /// Some: the jobs service is down, with this reason, and each call ends as unavailable though the hub is there.
-    down: Option<&'static str>,
+    /// The jobs service is down, with this reason, from this reconnect on, though the hub is there.
+    down: Option<(usize, &'static str)>,
+    /// The calls that are answered after a reconnect.
+    then: usize,
+    /// The service's process stays the same one: it runs and refuses.
+    same: bool,
+    pauses: usize,
     /// The methods called, in order (`bus/subscribe` again after a reconnect).
     log: Vec<String>,
 }
@@ -796,6 +813,9 @@ impl FakeHub {
             back_after: None,
             reconnects: 0,
             down: None,
+            then: usize::MAX,
+            same: false,
+            pauses: 0,
             log: vec![],
         }
     }
@@ -807,6 +827,9 @@ impl CheckHub for FakeHub {
         self.calls += 1;
         if self.calls > self.gone_after {
             return Err(villa::Error::unavailable("the hub closed the connection"));
+        }
+        if method == "jobs/status" {
+            return Ok(serde_json::to_value(no_jobs()).unwrap());
         }
         if method != "jobs/check-state" {
             return Ok(json!({}));
@@ -829,18 +852,25 @@ impl CheckHub for FakeHub {
             // a hub that came back: its connection answers again, and a subscription is asked for again
             Some(_) => {
                 self.calls = 0;
-                self.gone_after = usize::MAX;
+                self.gone_after = self.then;
                 Ok(())
             }
             None => Err(villa::Error::unavailable("no hub came back")),
         }
     }
 
-    fn jobs_run(&mut self) -> villa::Result<()> {
+    fn follow(&mut self) -> villa::Result<bool> {
         match self.down {
-            Some(why) => Err(villa::Error::unavailable(why)),
-            None => Ok(()),
+            Some((from, why)) if self.reconnects >= from => Err(villa::Error::unavailable(why)),
+            _ => {
+                self.call("bus/subscribe", json!({}))?;
+                Ok(self.same && self.reconnects > 0)
+            }
         }
+    }
+
+    fn pause(&mut self) {
+        self.pauses += 1;
     }
 }
 
@@ -890,9 +920,11 @@ impl CheckHub for GreenHub {
         Err(villa::Error::unavailable("no hub"))
     }
 
-    fn jobs_run(&mut self) -> villa::Result<()> {
-        Ok(())
+    fn follow(&mut self) -> villa::Result<bool> {
+        self.call("bus/subscribe", json!({})).map(|_| false)
     }
+
+    fn pause(&mut self) {}
 }
 
 /// [D] `--wait` needs `--run`; with both, the gate is asked without `run` (the client starts and follows the check)
@@ -1043,13 +1075,57 @@ fn a_followed_check_ends_when_the_jobs_service_is_down() {
         let done = state(&[("fmt", "pass", Some("0"))]);
         let mut hub = FakeHub::new([running, done].into(), 2);
         hub.back_after = Some(());
-        hub.down = Some("it stays down until `ratatoskr services restart runners`");
+        hub.down = Some((
+            1,
+            "it stays down until `ratatoskr services restart runners`",
+        ));
         let got = follow_check(b, &mut hub, &started(), "t", &d.path().join("out"));
         let e = got.expect_err("nobody answers for the check");
         assert_eq!(e.kind(), villa::Kind::Unavailable, "{e:?}");
         assert!(e.message().contains("services restart runners"), "{e:?}");
         assert_eq!(fail_following("c1", e), 75);
         assert_eq!(hub.reconnects, 1);
+    })
+    .unwrap();
+}
+
+/// [D] the live view of the jobs while the jobs service ends, comes back and is then down: the view goes on, follows the
+/// tests' progress in the new process too, and ends with the reason
+#[test]
+fn the_live_view_goes_on_when_the_service_comes_back_and_ends_when_it_is_down() {
+    let mut hub = FakeHub::new([].into(), 3);
+    hub.back_after = Some(());
+    hub.then = 4;
+    hub.down = Some((
+        2,
+        "it stays down until `ratatoskr services restart runners`",
+    ));
+    let mut shown = 0;
+    let e = live_status(&mut hub, "jobs/status", &json!({}), &mut |_| shown += 1);
+    assert_eq!(e.kind(), villa::Kind::Unavailable, "{e:?}");
+    assert!(e.message().contains("services restart runners"), "{e:?}");
+    // two frames before the first end, two after it
+    assert_eq!(shown, 4);
+    let heard = hub.log.iter().filter(|m| *m == "jobs/tests/subscribe");
+    assert_eq!(heard.count(), 2, "{:?}", hub.log);
+    assert_eq!(fail_away(e), 75);
+}
+
+/// [D] a jobs service that runs and refuses the calls of a followed check (it has too many): the follow waits a little before
+/// each next try, so it never asks without a pause
+#[test]
+fn a_followed_check_waits_before_it_asks_a_service_that_refuses_again() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut running = state(&[("fmt", "running on desktop", None)]);
+        running.done = false;
+        let done = state(&[("fmt", "pass", Some("0"))]);
+        let mut hub = FakeHub::new([running, done].into(), 2);
+        hub.back_after = Some(());
+        hub.same = true;
+        let got = follow_check(b, &mut hub, &started(), "t", &d.path().join("out"));
+        assert_eq!(got.unwrap(), 0);
+        assert_eq!((hub.reconnects, hub.pauses), (1, 1));
     })
     .unwrap();
 }
