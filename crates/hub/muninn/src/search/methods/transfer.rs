@@ -123,7 +123,7 @@ impl Hub {
                 known.push(id.fp);
             }
         }
-        if Self::builtin_on(host) {
+        if Self::builtin_on(host)? {
             known.push(s::builtin_identity(hrafn_embed::default_model()).fp);
         }
         // the local engine (Wave 7), when the embed role names it and it may run: its vectors are this machine's too

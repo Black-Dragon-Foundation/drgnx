@@ -12,6 +12,7 @@
 //! - [`load`]: the file checks, the stack of levels and the fallbacks ([`Settings::load`]).
 //! - [`profiles`]: the agents' settings (`AgentProfile`, routes, OpenRouter restrictions).
 //! - [`providers`]: the AI settings (provider entries, role chains) and the provider table (`ProviderConfig`).
+//! - [`reads`]: the settings by name, for a part of the hub that can run in a service.
 //! - [`overrides`]: the settings an agent or the user sets for a scope, kept in `runtime.db`.
 //!
 //! The editor as the agents' settings tools reach it (`settings/proposed`, `settings/explain`) is the hub's
@@ -25,6 +26,7 @@ pub mod matrix;
 pub mod overrides;
 pub mod profiles;
 pub mod providers;
+pub mod reads;
 pub mod retention;
 mod store;
 pub mod styles;

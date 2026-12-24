@@ -1,9 +1,9 @@
-//! What the search service asks of the hub ([`Host`], which extends [`Base`]).  The hub implements it on its front; the
+//! What the search service asks of the hub ([`Host`], which extends [`Reader`]).  The hub implements it on its front; the
 //! service never names the front.
 
 use crate::embed::ProviderEmbedder;
 use crate::search::history::graph::CommitLinks;
-use hattr::host::{Base, Boxed};
+use hattr::host::{Boxed, Reader};
 use hattr::overrides::Override;
 use norn::write::memory::anchors::{FileAnchor, Verdict};
 use runstav::wire::Error;
@@ -140,7 +140,7 @@ pub struct Providers {
 
 /// What the search service asks of the hub. Each question and each answer is a value of its own, so that the two can be two
 /// processes: no handle of a database, no shared state, and no answer without a wait.
-pub trait Host: Base + WhichProject {
+pub trait Host: Reader + WhichProject {
     /// The search does M to the project ID. The step counts from this call, whether the answer is awaited or not, so the
     /// steps of one project count in the order of the calls. The answer is the epoch of the opening that the hub's list has
     /// for it now (none: it has none), or the hub's refusal in words: a project whose [`ProjectMove::Opens`] is refused is

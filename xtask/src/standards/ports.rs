@@ -17,7 +17,10 @@ use super::Finding;
 /// The rule's name.
 const RULE: &str = "host-port";
 
-/// `[ports]`: the files whose trait impls are the connections, and the file of the base trait, `Base`.
+/// The base traits: of a part of the hub's process (`Base`), and of a part that can also run in a service (`Reader`).
+const BASES: [&str; 2] = ["Base", "Reader"];
+
+/// `[ports]`: the files whose trait impls are the connections, and the file of the base traits, [`BASES`].
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ports {
@@ -41,7 +44,7 @@ pub fn check(
         .iter()
         .flat_map(|f| &f.items)
         .filter_map(|i| match i {
-            syn::Item::Trait(t) if t.ident == "Base" => Some(methods(t)),
+            syn::Item::Trait(t) if is_base(&t.ident) => Some(methods(t)),
             _ => None,
         })
         .flatten()
@@ -134,17 +137,17 @@ fn one_trait(
     if !at.ends_with("/host.rs") {
         out.push(finding(at, head, format!("`{name}` is not in a host.rs")));
     }
-    let base = at == ports.base && name == "Base";
+    let base = at == ports.base && BASES.contains(&name);
     let extends = t.supertraits.iter().any(|s| match s {
         syn::TypeParamBound::Trait(b) => b
             .path
             .segments
             .last()
-            .is_some_and(|s| s.ident == "Base" || s.ident == "Host"),
+            .is_some_and(|s| is_base(&s.ident) || s.ident == "Host"),
         _ => false,
     });
     if name == "Host" && !extends {
-        let message = "a `Host` that does not extend the base `Base` or another `Host`";
+        let message = "a `Host` that does not extend a base (`Base`, `Reader`) or another `Host`";
         out.push(finding(at, head, message.into()));
     }
     for m in methods(t) {
@@ -171,6 +174,10 @@ fn one_trait(
             }
         }
     }
+}
+
+fn is_base(name: &syn::Ident) -> bool {
+    BASES.iter().any(|b| name == b)
 }
 
 /// What a return type holds, through the type aliases of its file.
@@ -257,7 +264,8 @@ mod tests {
     use super::{Ports, check};
     use std::collections::BTreeMap;
 
-    const BASE: &str = "pub trait Base { fn bus(&self) -> u8; }";
+    const BASE: &str = "pub trait Reader { fn bus(&self) -> u8; } \
+                        pub trait Base: Reader { fn settings(&self) -> u8; }";
 
     /// The findings of a hub that implements trait `Host` of crate `a`, whose file PATH holds TRAITS.
     fn found_at(path: &str, traits: &str) -> Vec<String> {
@@ -320,8 +328,20 @@ mod tests {
 
     #[test]
     fn a_method_of_the_base_declared_again_is_found() {
-        let found = found("pub trait Host: b::host::Base { fn bus(&self) -> u8; }");
-        one(&found, "`bus` is a method of the base");
+        for method in ["bus", "settings"] {
+            let found = found(&format!(
+                "pub trait Host: b::host::Base {{ fn {method}(&self) -> u8; }}"
+            ));
+            one(&found, &format!("`{method}` is a method of the base"));
+        }
+    }
+
+    #[test]
+    fn a_host_on_the_base_of_a_service_keeps_the_same_rules() {
+        let kept = found("pub trait Host: b::host::Reader { fn name(&self) -> u8; }");
+        assert!(kept.is_empty(), "{kept:?}");
+        let again = found("pub trait Host: b::host::Reader { fn bus(&self) -> u8; }");
+        one(&again, "`bus` is a method of the base");
     }
 
     #[test]

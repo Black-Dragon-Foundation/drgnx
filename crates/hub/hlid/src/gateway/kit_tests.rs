@@ -4,7 +4,7 @@
 use super::Gate;
 use crate::host::{Host, Serve};
 use eykt::clock::Shots;
-use hattr::host::{Base, Boxed};
+use hattr::host::{Base, Boxed, Reader};
 use norn::store::CoordDb;
 use runstav::wire::{Error, ErrorCode};
 use serde_json::Value;
@@ -86,6 +86,12 @@ impl Hub {
 impl Base for Hub {
     fn settings(&self) -> &Arc<hattr::Settings> {
         &self.settings
+    }
+}
+
+impl Reader for Hub {
+    fn reads(&self) -> Arc<dyn hattr::reads::Reads> {
+        self.settings.clone()
     }
     fn bus(&self) -> &straumr::Bus {
         &self.bus

@@ -2,6 +2,7 @@
 
 use super::Hub;
 use crate::host::Host;
+use crate::search::reads::logged;
 use runstav::methods::hub::{EmbedderState, EmbedderStatus};
 use runstav::methods::search as w;
 use serde_json::Value;
@@ -19,11 +20,8 @@ impl Hub {
         if !s.machine_read() {
             return None;
         }
-        let no_gpu = super::super::engine_setup::EngineSettings::from_values(
-            &host.settings().current().loaded.values,
-        )
-        .cfg
-        .no_gpu;
+        let settings = super::super::engine_setup::EngineSettings::read(&*host.reads());
+        let no_gpu = logged(settings)?.cfg.no_gpu;
         let gguf = hrafn_embed::default_gguf();
         let consented = match self.dirs() {
             Ok(d) => super::super::stored_engine_consent(&d.kept)
