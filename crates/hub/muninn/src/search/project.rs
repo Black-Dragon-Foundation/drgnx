@@ -672,6 +672,7 @@ impl Inner {
     /// END, awaited by a stop or the close of the project. Test-hooks: WHAT is told when END is not over at the first look.
     async fn waited<F: Future>(&self, what: EndWait, end: F) -> F::Output {
         tracing::trace!("search: the end of {}: {what:?}", self.root.display());
+        #[cfg(feature = "test-hooks")]
         let mut end = std::pin::pin!(end);
         #[cfg(feature = "test-hooks")]
         {
