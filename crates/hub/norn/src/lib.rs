@@ -16,6 +16,7 @@ pub mod bindings;
 pub mod deny;
 pub mod forecast;
 pub mod grants;
+pub mod hidden;
 pub mod hooks;
 pub mod identity;
 pub mod kinds;

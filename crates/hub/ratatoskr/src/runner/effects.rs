@@ -338,6 +338,30 @@ pub(crate) mod tests {
         )
     }
 
+    /// A front over the stores of the hub folder `DIR/hub`, with the graph store and the user's lists of DIR: what an
+    /// import, an adopt and a mirror's move ask.
+    pub(crate) fn graph_front_in(b: &saman::Blocking, dir: &Path) -> Front {
+        let (hub, file) = (dir.join("hub"), dir.join("hub/work.db"));
+        let db = CoordDb::spawn(b, file.clone());
+        let graph = verk::GraphStore {
+            writer: db.graph_writer().unwrap().clone(),
+            pool: urdr::graph::ReadPool::open(&file, 2),
+            deny: norn::deny::SharedDeny::load(b, &dir.join("home"), &dir.join("config")),
+        };
+        let tree = saman::tree::Tree::strict("test-front", saman::tree::Mode::InOrder);
+        // first in the tree: the writer ends last, joined
+        db.register(&tree);
+        Front::with_graph(
+            runstav::proof::Cap::generate().unwrap(),
+            hub.join("hub-x.sock"),
+            crate::store::WorkDb::spawn(file).unwrap(),
+            db,
+            Some(graph),
+            straumr::Bus::new(straumr::Limits::default()),
+            tree,
+        )
+    }
+
     /// [`front_in`] from async code: one blocking hop (the stores open).
     pub(crate) async fn front(dir: &Path) -> Front {
         let dir = dir.to_owned();

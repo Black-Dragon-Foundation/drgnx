@@ -16,6 +16,8 @@ use serde_json::Value;
 use sha1::{Digest, Sha1};
 use tokio::sync::watch;
 
+use crate::hidden;
+
 /// The hub's current list, the one that every door of the hub reads: replaced whole by a reload (Task 9b), read as a
 /// snapshot, and a change of it is an event ([`SharedDeny::changes`]). Whoever keeps a snapshot works by an old list from
 /// the next [`SharedDeny::set`] on. The search asks for a list that says all that the user keeps out
@@ -182,6 +184,18 @@ impl SharedDeny {
         self.0.borrow().search()
     }
 
+    /// The list for a door of the work graph: what comes in with a path, and what leaves. While the user's file has a
+    /// problem that the user does not bypass, it denies every path ([`DenyList::closed`]). A record with no path goes on.
+    pub fn door(&self) -> Arc<DenyList> {
+        let held = self.0.borrow();
+        held.search().unwrap_or_else(|broken| {
+            Arc::new(DenyList {
+                closed: true,
+                ..held.now.with(broken)
+            })
+        })
+    }
+
     /// The list that a text may get a vector under: the one in force, when it says all that the user keeps out. None while
     /// the user's file has a problem, bypassed or not: a text that is sent to a provider cannot be taken back.
     pub fn vectors(&self) -> Option<Arc<DenyList>> {
@@ -294,6 +308,17 @@ pub enum Verdict {
     },
 }
 
+/// What a reader of a record file does with it ([`DenyList::file`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileDoor {
+    Open,
+    /// The user keeps the file out: it counts as a file that is not there.
+    Denied,
+    /// No decision of the user keeps it out, but a fault of the user's files, or it is an opted-in file that is not there
+    /// now ([`DenyList::keeps`]): it is not read, and its records stay.
+    Waits,
+}
+
 /// A project root's verdict (door 3, the indexers).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RootVerdict {
@@ -380,6 +405,8 @@ pub struct DenyList {
     board: PathBuf,
     notes: PathBuf,
     opt_ins: Vec<PathBuf>,
+    /// The opt-ins whose file is not there: they open nothing, but the user did not take them out ([`DenyList::keeps`]).
+    absent: Vec<PathBuf>,
     user: Vec<UserEntry>,
     /// The other agent CLIs' session folders ([`cli_session_dirs`]): hard tier, never indexed or carried.
     sessions: Vec<PathBuf>,
@@ -392,6 +419,8 @@ pub struct DenyList {
     fault: Option<String>,
     /// The user lets the search go on past `broken`, with this much of the list ([`SharedDeny::bypass`]).
     bypassed: Option<Holds>,
+    /// Every path is denied: the list of a door while `broken` stands ([`SharedDeny::door`]).
+    closed: bool,
 }
 
 /// The folders where Claude Code, Codex and Gemini CLI keep every past session, the user's own words: Claude's
@@ -440,6 +469,7 @@ impl DenyList {
             notes: org.join("notes.org"),
             org,
             opt_ins: Vec::new(),
+            absent: Vec::new(),
             user: Vec::new(),
             sessions: cli_session_dirs(b, home, stig::var),
             warnings: Vec::new(),
@@ -447,6 +477,7 @@ impl DenyList {
             broken: None,
             fault: None,
             bypassed: None,
+            closed: false,
         };
         if list.load_user_entries(b, home, config_dir) {
             if eitri::fs::present(b, config_dir.join(ALLOW_FILE)) {
@@ -470,23 +501,72 @@ impl DenyList {
         })
     }
 
+    /// Why this list denies every path, in words for the user that name no path: only the list of [`SharedDeny::door`]
+    /// while the user's file has a problem.
+    pub fn closed(&self) -> Option<String> {
+        let broken = self.broken.as_ref().filter(|_| self.closed)?;
+        Some(format!(
+            "{broken}: no file of yours goes in or out of the work graph until the file is right"
+        ))
+    }
+
+    /// Whether the record file at PATH is read: the one question of each reader.
+    pub fn file(&self, b: &saman::Blocking, path: &Path) -> FileDoor {
+        match self.check(b, path) {
+            Verdict::Denied { .. } if self.waits().is_some() || self.keeps(b, path) => {
+                FileDoor::Waits
+            }
+            Verdict::Denied { .. } => FileDoor::Denied,
+            Verdict::Allowed | Verdict::Board | Verdict::OptedIn => FileDoor::Open,
+        }
+    }
+
+    /// Whether the records of PATH, which is denied, stay all the same: the user opted the file in, and it is not there now.
+    pub fn keeps(&self, b: &saman::Blocking, path: &Path) -> bool {
+        // an opt-in opens the soft tier only
+        let Verdict::Denied {
+            tier: Tier::Soft, ..
+        } = self.check(b, path)
+        else {
+            return false;
+        };
+        let Some(real) = resolve(b, path) else {
+            return false;
+        };
+        self.absent.iter().any(|a| fold(a) == fold(&real))
+    }
+
+    /// The opt-ins whose file is not there, resolved.
+    pub fn absent(&self) -> &[PathBuf] {
+        &self.absent
+    }
+
     /// PATH's verdict, resolved first (`..`, `//`, links); the hard tier before the opt-ins. PATH is denied when its
-    /// resolved form is, and also when the name it was given by is (a link in `~/org` to a file elsewhere). A relative
-    /// path is denied.
+    /// resolved form is, and also when the name it was given by is (a link in `~/org` to a file elsewhere). A hidden file
+    /// of a mirror ([`crate::hidden`]) has the text of its file, so it is denied when its file is. A relative path is
+    /// denied.
     pub fn check(&self, b: &saman::Blocking, path: &Path) -> Verdict {
         if !path.is_absolute() {
             return denied("not an absolute path", Tier::Hard);
         }
+        if let Some(why) = self.closed() {
+            return denied(&why, Tier::Hard);
+        }
         let Some(real) = resolve(b, path) else {
             return denied("the path cannot be resolved", Tier::Hard);
         };
-        let resolved = self.verdict(&real);
-        let named = self.verdict(&lexical(path));
-        if strictness(&named) > strictness(&resolved) {
-            named
-        } else {
-            resolved
+        let named = lexical(path);
+        let mut worst = self.verdict(&real);
+        let mut others = vec![self.verdict(&named)];
+        for at in [&real, &named] {
+            others.extend(hidden::file_of(at).map(|file| self.check(b, &file)));
         }
+        for v in others {
+            if strictness(&v) > strictness(&worst) {
+                worst = v;
+            }
+        }
+        worst
     }
 
     /// A record's verdict: denied when any path it carries ([`paths_of`]) is, the hard tier first; otherwise
@@ -563,6 +643,7 @@ impl DenyList {
     fn same(&self, other: &DenyList) -> bool {
         self.org == other.org
             && self.opt_ins == other.opt_ins
+            && self.absent == other.absent
             && self.user == other.user
             && self.sessions == other.sessions
             && self.warnings == other.warnings
@@ -581,6 +662,7 @@ impl DenyList {
             board: self.board.clone(),
             notes: self.notes.clone(),
             opt_ins: self.opt_ins.clone(),
+            absent: self.absent.clone(),
             user: self.user.clone(),
             sessions: self.sessions.clone(),
             warnings: self.warnings.clone(),
@@ -588,6 +670,7 @@ impl DenyList {
             broken: Some(broken),
             fault: self.fault.clone(),
             bypassed: None,
+            closed: false,
         }
     }
 
@@ -609,11 +692,12 @@ impl DenyList {
     }
 
     /// Whether this list may deny a path under ROOT, canonical: false only when none can be. Links are not followed: for a
-    /// reader that never reads through one.
+    /// reader that never reads through one. An entry for a file reaches the hidden files of its mirror ([`crate::hidden`]).
     pub fn reaches(&self, root: &Path) -> bool {
         overlap(&self.org, root)
             || self.sessions.iter().any(|s| overlap(s, root))
             || self.user.iter().any(|e| overlap(e.zone(), root))
+            || hidden::file_of(root).is_some_and(|file| self.reaches(&file))
     }
 
     /// Whether OLD and this list may differ about being [`Verdict::Allowed`] for a path under ROOT, canonical. The opt-ins
@@ -817,7 +901,10 @@ impl DenyList {
         match eitri::fs::metadata(b, &real) {
             Ok(meta) if meta.is_file() => {}
             Ok(_) => return Err("not a regular file (a folder opens nothing)".into()),
-            Err(_) => return Err("no such file".into()),
+            Err(_) => {
+                self.absent.push(real);
+                return Err("no such file".into());
+            }
         }
         match self.verdict(&real) {
             Verdict::Allowed => Err("outside ~/org (nothing to open)".into()),
@@ -1730,6 +1817,74 @@ mod tests {
         .unwrap();
     }
 
+    /// A hidden file that the hub writes beside a mirror has the text of its file, so it is never more open than its file:
+    /// under an entry for the file alone, a glob, an entry for the file that a link leads to, and the hidden file of a
+    /// hidden file. A name that only looks like one, and the hidden file of an open file, are judged as any name.
+    #[test]
+    fn a_hidden_file_of_a_mirror_is_never_more_open_than_its_file() {
+        saman::entry(|b| {
+            let h = Home::new(b);
+            for rel in ["a/x.md", "a/y.txt", "c/real.md", "org/reading.org"] {
+                h.file(b, rel);
+            }
+            h.link(b, "a/link.md", "$HOME/c/real.md");
+            h.deny(
+                b,
+                json!([
+                    {"kind": "file", "path": "~/a/x.md"},
+                    {"kind": "glob", "path": "~/a/*.txt"},
+                    {"kind": "file", "path": "~/c/real.md"},
+                ]),
+            );
+            let list = h.load(b);
+            for rel in [
+                "a/.x.md.mirror-swap",
+                "a/.x.md.mirror-save-1",
+                "a/.x.md.mirror-save-27",
+                "a/.y.txt.mirror-swap",
+                "a/.link.md.mirror-save-1",
+                "a/..x.md.mirror-save-1.mirror-swap",
+            ] {
+                let at = h.path(&format!("$HOME/{rel}"));
+                assert!(list.refusal(b, &at).is_some(), "{rel} is open");
+            }
+            for rel in [
+                "a/.z.md.mirror-swap",
+                "a/x.md.mirror-swap",
+                "a/.x.md.mirror-save-",
+                "a/.x.md.mirror-save-1b",
+                "a/.mirror-swap",
+            ] {
+                let at = h.path(&format!("$HOME/{rel}"));
+                assert_eq!(list.check(b, &at), Verdict::Allowed, "{rel}");
+            }
+
+            // an opt-in opens the one file that it names, and the hidden file stays under the rule of its folder
+            h.deny(b, json!([]));
+            h.allow(b, &["$HOME/org/reading.org"]);
+            let list = h.load(b);
+            let hidden = h.path("$HOME/org/.reading.org.mirror-save-1");
+            assert!(list.refusal(b, &hidden).is_some());
+        })
+        .unwrap();
+    }
+
+    /// A reader asks about a path only when an entry of the list is near it, and an entry is near the hidden files of its
+    /// file.
+    #[test]
+    fn a_deny_entry_is_near_the_hidden_files_of_its_file() {
+        saman::entry(|b| {
+            let h = Home::new(b);
+            h.file(b, "a/x.md");
+            h.deny(b, json!([{"kind": "file", "path": "~/a/x.md"}]));
+            let list = h.load(b);
+            assert!(list.reaches(&h.path("$HOME/a/.x.md.mirror-swap")));
+            assert!(list.reaches(&h.path("$HOME/a/.x.md.mirror-save-1")));
+            assert!(!list.reaches(&h.path("$HOME/a/.z.md.mirror-swap")));
+        })
+        .unwrap();
+    }
+
     /// The hub's list tells its followers of a list that says something else, and not of the same list read again.
     #[test]
     fn a_follower_hears_of_another_list_and_not_of_the_same_one() {
@@ -1846,6 +2001,55 @@ mod tests {
             away(&shared);
             let e = shared.search().unwrap_err().to_string();
             assert!(e.contains("is gone, and it had a problem before"), "{e}");
+        })
+        .unwrap();
+    }
+
+    /// The list of the work graph's doors: with a problem of the deny file, or with the file away, every path is denied and
+    /// a record file waits. The bypass opens them as it opens the search, and the entries that hold still deny.
+    #[test]
+    fn the_doors_of_the_graph_deny_every_path_while_the_deny_file_has_a_problem() {
+        saman::entry(|b| {
+            let h = Home::new(b);
+            h.file(b, "a/x.md");
+            h.file(b, "a/y.md");
+            let (x, y) = (h.path("$HOME/a/x.md"), h.path("$HOME/a/y.md"));
+            let entry = json!({"kind": "file", "path": "~/a/x.md"});
+            h.deny(b, json!([entry]));
+            let shared = SharedDeny::new(h.load(b));
+            let doors = |shared: &SharedDeny| {
+                let list = shared.door();
+                (list.file(b, &x), list.file(b, &y), list.closed().is_some())
+            };
+            let right = (FileDoor::Denied, FileDoor::Open, false);
+            assert_eq!(doors(&shared), right);
+
+            for away in [false, true] {
+                if away {
+                    eitri::fs::remove_file(b, h.config.join(DENY_FILE)).unwrap();
+                } else {
+                    let bad = json!({"kind": "flie", "path": "~/a/y.md"});
+                    h.deny(b, json!([entry, bad]));
+                }
+                shared.set(Arc::new(h.load(b)));
+                assert_eq!(
+                    doors(&shared),
+                    (FileDoor::Waits, FileDoor::Waits, true),
+                    "away: {away}"
+                );
+                let said = shared.door().refusal(b, &y).unwrap();
+                assert!(said.starts_with(DENY_FILE), "{said}");
+                assert!(!said.contains("y.md") && !said.contains("x.md"), "{said}");
+
+                assert!(shared.bypass(shared.search().unwrap_err().mark()));
+                let list = shared.door();
+                assert!(list.closed().is_none() && list.refusal(b, &y).is_none());
+                assert!(list.refusal(b, &x).is_some(), "away: {away}");
+
+                h.deny(b, json!([entry]));
+                shared.set(Arc::new(h.load(b)));
+                assert_eq!(doors(&shared), right);
+            }
         })
         .unwrap();
     }

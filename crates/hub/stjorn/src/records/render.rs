@@ -19,7 +19,8 @@ pub struct DecisionView {
 /// Decision N (`decision:N`, as `record_decision` made it) written as its view `docs/decisions/<repo>/NNNN-<slug>.md`
 /// under ROOT (work tracking §5.8), so Hrafn indexes it with the other docs: its title, status, reason, origin and
 /// sources.  `<repo>` is the repository under ROOT the decision's paths name first, else ROOT's own folder name.  The
-/// file is replaced atomically, only when its bytes change.
+/// file is replaced atomically, only when its bytes change.  A file that the user keeps out, or that waits
+/// ([`super::mirror::Lane::refusal`]), is neither read nor written, and is not made a mirror; the decision itself stays.
 pub async fn render_decision(
     lane: &super::mirror::MirrorLane,
     db: &CoordDb,
@@ -33,12 +34,13 @@ pub async fn render_decision(
         .ok_or_else(|| villa::Error::invalid(format!("no decision #{n}")))?;
     let title = e.title.clone().unwrap_or_else(|| format!("Decision {n}"));
     // the repository is looked for and the file read on a blocking class: no worker waits for the disk
-    let (files, paths, root_dir) = (
+    let (files, list, paths, root_dir) = (
         super::mirror::Files::of(lane),
+        lane.list()?,
         e.data["paths"].as_str().map(str::to_owned),
         root.to_path_buf(),
     );
-    let (path, was) = crate::clock::blocking(move |b| {
+    let (path, refused, was) = crate::clock::blocking(move |b| {
         files.hit();
         let repo = paths
             .iter()
@@ -56,10 +58,17 @@ pub async fn render_decision(
             .join("docs/decisions")
             .join(repo)
             .join(format!("{n:04}-{}.md", saga::spec::slug(&title)));
-        let was = digest(b, &path);
-        (path, was)
+        let refused = list.refusal(b, &path).is_some();
+        let was = if refused { None } else { digest(b, &path) };
+        (path, refused, was)
     })
     .await?;
+    if refused {
+        return Ok(DecisionView {
+            path,
+            written: false,
+        });
+    }
     let head = format!("decision:{n}");
     match super::mirror::head(db, &path).await? {
         Some(_) => {

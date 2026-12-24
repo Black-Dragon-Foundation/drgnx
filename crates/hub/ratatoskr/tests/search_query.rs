@@ -1318,6 +1318,12 @@ fn an_ignored_file_on_the_deny_list_never_answers() {
             eitri::fs::write_async(&denied, "zebrafinch private\n")
                 .await
                 .unwrap();
+            // the hidden files that the hub writes beside a mirror have the text of their file
+            for hidden in [".notes.txt.mirror-swap", ".notes.txt.mirror-save-1"] {
+                eitri::fs::write_async(dir.join("build").join(hidden), "zebrafinch private\n")
+                    .await
+                    .unwrap();
+            }
             eitri::fs::write_async(
                 root.dir.path().join("h/c/personal-notes-deny.json"),
                 json!({"version": 1, "entries": [{"kind": "file", "path": denied}]}).to_string(),

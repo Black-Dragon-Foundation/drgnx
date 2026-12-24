@@ -7,6 +7,7 @@
 
 pub mod adopt;
 pub mod disk;
+mod door;
 mod gitlog;
 mod ignore;
 pub mod memories;
@@ -24,11 +25,12 @@ pub mod write;
 use crate::coord::fail;
 use crate::dispatch::Caller;
 use crate::host::Host;
+use door::{file_door, if_moved, ledger_text};
 pub(crate) use gitlog::git_out;
 use gitlog::{main_repo, resolve_commits};
 use ignore::{GitIgnore, Ignore};
 // the graph-side helpers live with the seam; `write` reaches them as `super::…`
-use norn::deny::{DenyList, RootVerdict, Verdict};
+use norn::deny::{DenyList, FileDoor, RootVerdict, SharedDeny, Verdict};
 use norn::recorded::{self, Record};
 use norn::store::CoordDb;
 use runstav::methods::records::{
@@ -115,10 +117,10 @@ impl Drop for Reads {
 
 impl Mirrors {
     /// The owners of the reads and of the mirror moves started in TREE, on the runtime the caller runs in, before the
-    /// first read or move.
-    pub fn start(&self, tree: &saman::tree::Tree) {
+    /// first read or move.  DENY is the hub's one deny list, which every move asks.
+    pub fn start(&self, tree: &saman::tree::Tree, deny: SharedDeny) {
         self.read_queue.start(tree);
-        self.lane.start(tree);
+        self.lane.start(tree, deny);
     }
 }
 
@@ -868,9 +870,13 @@ async fn forget_gone(
     root: &Path,
     found: &[Found],
     skips: &[Skipped],
+    deny: &Arc<DenyList>,
 ) -> Result<(), Error> {
     for path in record_files(db).await? {
-        if !path.starts_with(root) || found.iter().any(|f| f.path == path) {
+        if !path.starts_with(root)
+            || found.iter().any(|f| f.path == path)
+            || file_door(deny, &path).await? == FileDoor::Waits
+        {
             continue;
         }
         let p = path.to_string_lossy();
@@ -943,17 +949,23 @@ impl Mirrors {
     /// file is the truth, its text parsed and the graph made to hold it; the hub never writes it.  A mirror is not
     /// read here (its moves are [`mirror`]'s), nor a file past [`MAX_RECORD_BYTES`] or git-ignored now (the next full
     /// import forgets it).  A plan and its ledger (`<plan>.ledger.md`) are two files that say one thing: whichever was
-    /// read, the plan's tasks' `ledger` data is read from the ledger again.  How many graph changes it made.
-    pub async fn sync(&self, db: &CoordDb, path: &Path) -> Result<u64, Error> {
+    /// read, the plan's tasks' `ledger` data is read from the ledger again.  How many graph changes it made.  A file
+    /// that DENY keeps out is not read, and changes nothing here: only [`norn::privacy::apply`] removes its records.
+    pub async fn sync(&self, db: &CoordDb, path: &Path, deny: &SharedDeny) -> Result<u64, Error> {
+        let (was, list) = (deny.now(), deny.door());
+        if file_door(&list, path).await? != FileDoor::Open {
+            return Ok(0);
+        }
         let acts = self.read_one(db, path).await?;
         // the branches a ledger's branch counts as merged into (`work.integration-branches`; unbound: main or master)
         let branches = self.settings.get().map_or_else(
             || vec!["main".to_owned(), "master".to_owned()],
             |s| s.values_for(None).work_integration_branches,
         );
-        ledger_marks(db, path, &branches).await?;
+        ledger_marks(db, path, &branches, &list).await?;
         board_plan_links(db, path).await?;
         plan_spec_links(db, path).await?;
+        if_moved(self.lane(), db, deny, &was).await?;
         // the comment threads on the file's records find their paragraphs again; a failure leaves them where they were
         if let Some(reanchor) = self.reanchor.get()
             && let Err(e) = reanchor(db, path).await
@@ -1008,13 +1020,13 @@ async fn read_file(db: &CoordDb, path: &Path) -> Result<u64, Error> {
 impl Mirrors {
     /// Every imported file the graph knows, read now. Background work: before each file it waits while work.db's disk is
     /// saturated (`urdr::pressure::calm`), so an import never adds to a disk that is behind.
-    pub async fn sync_all(&self, db: &CoordDb) -> Result<(), Error> {
+    pub async fn sync_all(&self, db: &CoordDb, deny: &SharedDeny) -> Result<(), Error> {
         let mut pressure = db.graph_writer().map(|w| w.pressure_watch());
         for path in record_files(db).await? {
             if let Some(watch) = pressure.as_mut() {
                 urdr::pressure::calm(watch).await;
             }
-            self.sync(db, &path).await?;
+            self.sync(db, &path, deny).await?;
         }
         Ok(())
     }
@@ -1129,16 +1141,21 @@ fn plan_and_ledger(b: &saman::Blocking, path: &Path) -> Option<(PathBuf, PathBuf
 /// `ahead`: the ledger says done while the plan's steps are not all checked, and the file of the ledger).  A task the
 /// ledger does not mark has none.  It is data beside the task, never its status: the status is the plan's steps, which
 /// the sync writes back into the plan's text, and a ledger must not tick a plan's boxes.  The map reads both.
-async fn ledger_marks(db: &CoordDb, path: &Path, branches: &[String]) -> Result<(), Error> {
+async fn ledger_marks(
+    db: &CoordDb,
+    path: &Path,
+    branches: &[String],
+    deny: &Arc<DenyList>,
+) -> Result<(), Error> {
     let at = path.to_path_buf();
     let Some((plan, ledger)) = on_fs(move |b| plan_and_ledger(b, &at)).await? else {
         // a plan with no ledger now: what a ledger that went said of its tasks goes with it
         return clear_ledger_marks(db, path).await;
     };
-    let marks = eitri::fs::read_to_string_async(&ledger)
-        .await
-        .map(|t| saga::ledger::done_marks(&t))
-        .unwrap_or_default();
+    let Some(text) = ledger_text(deny, &ledger).await? else {
+        return Ok(());
+    };
+    let marks = saga::ledger::done_marks(&text);
     let file = ledger.to_string_lossy().into_owned();
     let tasks: Vec<Piece> = pieces(db, &plan)
         .await?
@@ -1179,12 +1196,9 @@ async fn ledger_marks(db: &CoordDb, path: &Path, branches: &[String]) -> Result<
     // a ledger in a linked git worktree gives its plan that branch, and whether it is merged (git changes on its own:
     // this is asked every time)
     ledger_branch(db, &plan, &ledger, &marks, &tasks, branches).await?;
-    ledger_rulings(db, &plan, &ledger, &tasks).await?;
+    ledger_rulings(db, &plan, &ledger, &text, &tasks).await?;
     // git is asked again only when the ledger or the plan's task numbers changed since the last time
     let stamp = {
-        let text = eitri::fs::read_to_string_async(&ledger)
-            .await
-            .unwrap_or_default();
         let ids: Vec<String> = tasks
             .iter()
             .map(|t| format!("{}:{}", t.n, t.data["number"].as_str().unwrap_or("")))
@@ -1195,7 +1209,9 @@ async fn ledger_marks(db: &CoordDb, path: &Path, branches: &[String]) -> Result<
     let k = key.clone();
     let seen = db.read(move |c| Ok(kv_get(c, &k))).await.map_err(fail)?;
     if seen.as_deref() != Some(stamp.as_str()) {
-        ledger_commit_links(db, &plan, &ledger, &marks, &tasks, key, stamp).await?;
+        ledger_commit_links(db, &plan, &ledger, &marks, &tasks, deny).await?;
+        // the stamp is kept once git was asked
+        kv_put(db, vec![(key, Some(stamp))]).await?;
     }
     // the commits no branch reaches any more are gone and their tasks stale, whatever changed (git changes on its own)
     let tasks: Vec<Piece> = pieces(db, &plan)
@@ -1206,27 +1222,25 @@ async fn ledger_marks(db: &CoordDb, path: &Path, branches: &[String]) -> Result<
     commits_reachable(db, &tasks).await
 }
 
-/// The ledger's commits as links, and the other ledgers' again; the stamp is kept once git was asked.
+/// The ledger's commits as links, and those of the plan's other ledgers again, when DENY lets them be read.
 async fn ledger_commit_links(
     db: &CoordDb,
     plan: &Path,
     ledger: &Path,
     marks: &[saga::ledger::DoneMark],
     tasks: &[Piece],
-    key: String,
-    stamp: String,
+    deny: &Arc<DenyList>,
 ) -> Result<(), Error> {
     ledger_commits(db, plan, ledger, marks, tasks).await?;
     // a link has one source: when this ledger stopped naming a commit another ledger of the plan still names, that
     // ledger's link is made again (a commit two ledgers name stays when either goes)
     let (p, l) = (plan.to_path_buf(), ledger.to_path_buf());
     for other in on_fs(move |b| other_ledgers(b, &p, &l)).await? {
-        let text = eitri::fs::read_to_string_async(&other)
-            .await
-            .unwrap_or_default();
-        ledger_commits(db, plan, &other, &saga::ledger::done_marks(&text), tasks).await?;
+        if let Some(text) = ledger_text(deny, &other).await? {
+            ledger_commits(db, plan, &other, &saga::ledger::done_marks(&text), tasks).await?;
+        }
     }
-    kv_put(db, vec![(key, Some(stamp))]).await
+    Ok(())
 }
 
 /// The ledgers of PLAN other than LEDGER: the one beside it and the sdd one that names it.
@@ -1580,17 +1594,15 @@ fn git_batch_missing(b: &saman::Blocking, repo: &Path, shas: &[&str]) -> Vec<Str
 
 /// A ledger's `Ruling:` lines (bare, or after `Task N...: `) as `ruling` entities, one for each line (id
 /// `ruling:LEDGER#LINE`), each `parent_of` the task it names when the plan has it, else of the plan's head; a ruling
-/// whose line went (or changed) is retired (`drgnx-work--parse-ledger`).  Read from the ledger every time: cheap.
+/// whose line went (or changed) is retired (`drgnx-work--parse-ledger`).  TEXT is the ledger's ([`ledger_text`]).
 async fn ledger_rulings(
     db: &CoordDb,
     plan: &Path,
     ledger: &Path,
+    text: &str,
     tasks: &[Piece],
 ) -> Result<(), Error> {
     let file = ledger.to_string_lossy().into_owned();
-    let text = eitri::fs::read_to_string_async(ledger)
-        .await
-        .unwrap_or_default();
     let re =
         regex::Regex::new(r"^(?:Task ([0-9]+)[^:]*: )?Ruling: (.*)$").expect("a fixed pattern");
     let wanted: Vec<(usize, Option<String>, String)> = text
@@ -2046,7 +2058,7 @@ async fn backup_store(db: &CoordDb, dir: &Path) -> Result<(), Error> {
 #[derive(Clone, Copy)]
 pub struct Ears<'a> {
     pub emit: &'a (dyn Fn(ViewEvent) + Send + Sync),
-    pub deny: &'a Arc<DenyList>,
+    pub deny: &'a SharedDeny,
 }
 
 /// Why a root inside `~/org` is refused.
@@ -2071,7 +2083,11 @@ pub async fn import_core(
     pick: Pick<'_>,
     ears: Ears<'_>,
 ) -> Result<ImportReport, Error> {
-    let Ears { emit, deny } = ears;
+    let Ears { emit, deny: shared } = ears;
+    let (was, deny) = (shared.now(), shared.door());
+    if let Some(why) = deny.closed() {
+        return Err(refuse(why));
+    }
     let Pick {
         only,
         one,
@@ -2251,14 +2267,15 @@ pub async fn import_core(
         if adopted.contains(&f.path) {
             continue;
         }
-        let acts = mirrors.sync(db, &f.path).await?;
+        let acts = mirrors.sync(db, &f.path, shared).await?;
         row.entities += acts;
         row.ops += acts;
     }
+    if_moved(mirrors.lane(), db, shared, &was).await?;
     if only.is_none() && one.is_none() {
         let list = (!skips.is_empty()).then(|| json!(skips).to_string());
         kv_set(db, skipped_key(&lexical(root)), list).await?;
-        forget_gone(mirrors.lane(), db, root, &found, &skips).await?;
+        forget_gone(mirrors.lane(), db, root, &found, &skips, &deny).await?;
     }
     Ok(ImportReport {
         dry_run: false,
@@ -2376,16 +2393,21 @@ fn hub_dir(f: &dyn Host) -> Result<PathBuf, Error> {
         .ok_or_else(|| err("the graph store is not open"))
 }
 
+/// The hub's one deny list, which every door asks.
+fn deny_of(f: &dyn Host) -> Result<SharedDeny, Error> {
+    f.tools()
+        .graph()
+        .map(|g| g.deny.clone())
+        .ok_or_else(|| err("the graph store is not open"))
+}
+
 pub async fn import(f: &dyn Host, _: &Caller, p: ImportParams) -> Result<ImportReport, Error> {
     let hub = hub_dir(f)?;
-    let dirs = f
-        .dirs()
-        .get()
-        .ok_or_else(|| err("the graph store is not open"))?;
-    let (home, config) = (dirs.home.clone(), dirs.config.clone());
-    let deny = crate::clock::blocking(move |b| Arc::new(DenyList::load(b, &home, &config)))
-        .await
-        .map_err(|e| err(format!("deny-list: {e}")))?;
+    let deny = deny_of(f)?;
+    // before the root's `records.adopt` is set, which [`import_core`]'s own refusal would come after
+    if let Some(why) = deny.door().closed() {
+        return Err(refuse(why));
+    }
     let emit = |e: ViewEvent| {
         let (name, body) = e.parts();
         f.broadcast(name, body);
@@ -2420,11 +2442,11 @@ pub async fn adopt_files(
     p: runstav::methods::records::AdoptParams,
 ) -> Result<runstav::methods::records::AdoptReport, Error> {
     use runstav::methods::records::{AdoptProblem, AdoptReport as Report, AdoptedFile};
-    let dirs = f
-        .dirs()
-        .get()
-        .ok_or_else(|| err("the graph store is not open"))?;
-    let (home, config) = (dirs.home.clone(), dirs.config.clone());
+    let shared = deny_of(f)?;
+    let (was, deny) = (shared.now(), shared.door());
+    let why = deny
+        .closed()
+        .unwrap_or_else(|| PERSONAL_NOTES_REFUSAL.into());
     let root = lexical(Path::new(p.root.as_str()));
     let asked: Vec<PathBuf> = p
         .paths
@@ -2432,7 +2454,6 @@ pub async fn adopt_files(
         .map(|a| lexical(Path::new(a.as_str())))
         .collect();
     let verdicts = crate::clock::blocking(move |b| {
-        let deny = DenyList::load(b, &home, &config);
         asked
             .into_iter()
             .map(|path| {
@@ -2453,7 +2474,7 @@ pub async fn adopt_files(
                 file: path.to_string_lossy().into_owned(),
                 task: None,
                 line: 1,
-                message: PERSONAL_NOTES_REFUSAL.into(),
+                message: why.clone(),
             });
         }
     }
@@ -2466,8 +2487,10 @@ pub async fn adopt_files(
         dry,
         p.ledgers.unwrap_or(false),
     )
-    .await
-    .map_err(structure::wire_of)?;
+    .await;
+    // also after an adoption that failed: it may have stored the records of a file before the list was another one
+    if_moved(f.records().lane(), &f.writer().db, &shared, &was).await?;
+    let r = r.map_err(structure::wire_of)?;
     if !dry && !r.adopted.is_empty() {
         // new mirrors: the mirrors' task watches their folders from its next pass
         f.writer().signals.records.notify_one();
@@ -2720,7 +2743,7 @@ pub async fn status(f: &dyn Host, _: &Caller, p: ByPath) -> Result<ViewsAnswer, 
     )?;
     let mut pager = Multi::new(&page, 2)?;
     // an imported file's edit is read when somebody looks
-    f.records().sync_all(&f.writer().db).await?;
+    f.records().sync_all(&f.writer().db, &deny_of(f)?).await?;
     let mut whole = status_core(
         &f.writer().db,
         f.records(),

@@ -1,0 +1,21 @@
+{"scenario": "records/a-broken-deny-file-stops-the-doors-of-the-graph", "requires": ["v1"], "doc": "The user's deny file (personal-notes-deny.json) has an entry that nobody can read, so no file of the user goes in or out of the work graph: records/import is refused, records/adopt gives each path as a problem and adopts none, and graph/export says the problem in its error. With the user's bypass (search/bypass-deny) the adopt and the import go on, and an export has no error."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/org/docs/plans/drgnx/p.md", "text": "# P\n\n### Task 1: a\n\n- [ ] x\n"}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "flie", "path": "$ROOT/other.md"}]}, "mode": "0600"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "records/adopt", "params": {"root": "$ROOT/org", "paths": ["$ROOT/org/docs/plans/drgnx/p.md"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"adopted": [], "problems": [{"file": "$ROOT/org/docs/plans/drgnx/p.md", "message": "personal-notes-deny.json: entry 1: the kind is not file, folder or glob: no file of yours goes in or out of the work graph until the file is right"}]}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "records/import", "params": {"root": "$ROOT/org"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "not-allowed"}}}
+{"do": "sql_expect", "sql": "select count(*) from entity where source like 'records:%'", "rows": [[0]]}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "graph/export", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"error": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "search/bypass-deny", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"state": "stopped", "mark": "$capture:mark"}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "search/bypass-deny", "params": {"accept": "$mark"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"state": "bypassed"}}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "records/adopt", "params": {"root": "$ROOT/org", "paths": ["$ROOT/org/docs/plans/drgnx/p.md"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"adopted": [{"path": "$ROOT/org/docs/plans/drgnx/p.md", "pieces": 2}], "problems": []}}}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "records/import", "params": {"root": "$ROOT/org"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": {"dry_run": false}}}

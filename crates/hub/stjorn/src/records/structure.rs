@@ -562,7 +562,7 @@ pub(super) fn apply_acts(
 mod tests {
     use super::super::tests::Fix;
     use super::*;
-    use norn::deny::DenyList;
+    use norn::deny::SharedDeny;
 
     const PLAN: &str = "# P\n\n### Task 1: a\n\n- [ ] x\n\n### Task 2: b\n\n- [ ] y\n";
 
@@ -607,7 +607,7 @@ mod tests {
             root,
             db,
             mirrors,
-            deny: std::sync::Arc::new(DenyList::load(b2, &dir.path().join("home"), &config)),
+            deny: SharedDeny::load(b2, &dir.path().join("home"), &config),
             settings,
             _store,
             _dir: dir,

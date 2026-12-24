@@ -5,7 +5,7 @@ use super::*;
 use crate::dispatch::Caller;
 use crate::front::Front;
 use crate::runner::effects::Scope;
-use crate::runner::effects::tests::front_in;
+use crate::runner::effects::tests::graph_front_in;
 use norn::bindings;
 use norn::identity::Identity;
 use norn::matrix::Role;
@@ -97,7 +97,7 @@ fn world_in(b: &saman::Blocking) -> World {
     let dir = tempfile::tempdir().unwrap();
     let hub = dir.path().join("hub");
     eitri::fs::create_dir_all(b, &hub).unwrap();
-    let f = Arc::new(front_in(b, &hub));
+    let f = Arc::new(graph_front_in(b, dir.path()));
     f.tool_hub.bind(&f);
     // the debugger is made by its bind, as at the server's start
     f.debug.bind(f.clone());

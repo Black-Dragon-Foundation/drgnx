@@ -2,7 +2,8 @@
 //! At the start every mirror is finished from its row ([`Worker::restart`]); then it takes, in the order they come,
 //! the follower's passes (a quiet [`DEBOUNCE`] after the front's writes: [`stjorn::records::pass`]) and the OS's word
 //! of a changed file in a mirror's folder (`eitri::watch`, not recursive), each sent to the worker as `FileSeen` by the
-//! agent of an open claim or by nobody.  An overflow or a watch error is a rescan: every mirror is looked at.  No
+//! agent of an open claim or by nobody.  An overflow or a watch error is a rescan: every mirror is looked at.  So is
+//! another deny list in force (`norn::deny::SharedDeny::changes`): a mirror may have waited for it ([`on_list`]).  No
 //! poll and no timer.  It keeps no state of a mirror: the folders it watches are read again from the mirror rows after
 //! every pass and every change it sends, and the rows are the only truth.
 
@@ -63,6 +64,8 @@ impl Watch {
             .cloned()
             .collect();
         send_seen(worker, missed).await;
+        // a pass moves the mirrors by itself, not through the worker
+        worker.tell_kept();
         if self.listed.as_ref() == Some(&now) {
             return;
         }
@@ -165,12 +168,31 @@ async fn send_seen(worker: &Worker, paths: Vec<PathBuf>) {
     }
 }
 
+/// Another deny list is in force: each mirror is looked at again, because one may have waited while the user's file had a
+/// problem ([`mirror::Lane::refusal`]).  First the files: an edit that waited is taken as an edit, by the agent of a claim
+/// that is still open or by nobody.  Then the pass: the records that changed in that time are rendered, and a decision or a
+/// research that got no file then gets it now.  A mirror that ended waits too, when a text is left in its swap file.
+pub async fn on_list(front: &dyn Host, worker: &Worker, watch: &mut Watch) {
+    send_seen(worker, live(worker).await).await;
+    if let Err(e) = worker.look_at_ended().await {
+        tracing::warn!("records: the ended mirrors not looked at: {}", e.message());
+    }
+    stjorn::records::pass(front).await;
+    watch.follow(worker).await;
+}
+
 /// The hub's mirrors task (spawned once at the hub's start).
 pub async fn run(front: Arc<dyn Host>) {
     let Some(hub) = front.dirs().get().map(|d| d.hub.clone()) else {
         tracing::warn!("records: no hub folder: the mirrors are not watched");
         return;
     };
+    let Some(graph) = front.tools().graph() else {
+        tracing::warn!("records: no graph store: the mirrors are not watched");
+        return;
+    };
+    // followed from before the first look at the mirrors: a list that comes while that runs is an event
+    let mut lists = graph.deny.changes();
     let tell = front.clone();
     let worker = Worker::start(
         front.records().clone(),
@@ -210,6 +232,13 @@ pub async fn run(front: Arc<dyn Host>) {
                     return;
                 };
                 on_seen(&worker, &mut watch, seen).await;
+            }
+            changed = lists.changed() => {
+                if changed.is_err() {
+                    tracing::warn!("records: the deny list is gone: the mirrors are not watched any more");
+                    return;
+                }
+                on_list(&*front, &worker, &mut watch).await;
             }
         }
     }

@@ -266,6 +266,39 @@ fn an_adopted_memory_has_the_time_of_its_file_never_the_time_of_the_import() {
     })
 }
 
+/// A live research whose file the user keeps out: its mirror ends, and no later pass makes it a mirror again.
+#[test]
+fn a_research_with_a_denied_file_is_not_attached_again() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let f = fixed().await;
+            let (p, _) = adopt_one(&f, "docs/research/drgnx/2026-11-28-a.md", RESEARCH_A).await;
+            // another mirror, so the pass has an org folder to render under
+            adopt_one(
+                &f,
+                "docs/plans/drgnx/w.md",
+                crate::records::adopt::tests::SMALL,
+            )
+            .await;
+            let entries = json!([{"kind": "file", "path": p}]);
+            f.deny_file(b, &json!({"version": 1, "entries": entries}).to_string());
+            let writer = f.db.graph_writer().unwrap();
+            super::super::mirror::apply_privacy(f.mirrors.lane(), &f.db, writer, f.deny.now())
+                .await
+                .unwrap();
+            assert_eq!(count(&f, "research").await, "1", "the record itself stays");
+            assert_eq!(render_all(f.mirrors.lane(), &f.db).await.unwrap(), 0);
+            let live = super::super::mirror::live(&f.db).await.unwrap();
+            assert!(!live.contains(&p), "{live:?}");
+            assert_eq!(
+                eitri::fs::read_to_string_async(&p).await.unwrap(),
+                RESEARCH_A
+            );
+        })
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_memory_mirror_an_older_hub_made_is_ended_and_its_file_kept() {
     saman::block_on_current(async move {

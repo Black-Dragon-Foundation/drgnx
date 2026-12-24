@@ -121,6 +121,7 @@ pub async fn records_read(f: &dyn Host, c: &Caller, p: RecordRead) -> Result<Rec
         scope,
         root: None,
         may_approve: false,
+        deny: super::deny_of(f)?.now(),
     };
     read_core(&f.writer().db, &actor, p).await
 }

@@ -172,11 +172,29 @@ search works again by itself, with no restart.
 
 A problem of the file also deletes nothing. When you add an entry, the hub deletes the tasks and notes that it read from
 that file, and they do not come back. It waits with this until the file is right. A notice names the
-problem and says that nothing is removed until then.
+problem and says that nothing is removed until then. In that time no file of yours goes into the hub's tasks and notes or
+out of them: an import of records, a scan and an import of an exported folder are refused with the problem, and an export
+leaves out each record that names a file. What has no file goes on, and you can read all that is there.
+
+A file under `~/org` that you opted in and that is not there for a time (you moved it, or its disk is away) keeps its tasks
+and notes. They go when you take its entry out, or when you add the file to the deny-list.
 
 **An adopted file keeps its text.** When you put a plan, spec or decision that you adopted on the deny-list, or take its
 opt-in out, the hub deletes its records and does not change the file. From then on the hub does not keep the file up to
-date, and the notice says so.
+date, and the notice says so. If the hub still held a save of yours, it puts that save back into the file first, or beside
+it when you saved a newer text since. If it cannot write there, the notice says that a save waits, and the hub tries again.
+
+**A save beside an adopted file.** The hub never writes over a save of yours. When it has a save that the file does not have,
+and the file has a newer text, it puts the save into a hidden file in the same folder. For `plan.md` that file is
+`.plan.md.mirror-save-1`, then `.plan.md.mirror-save-2` and so on. This is rare: the hub stopped in the middle of a write
+while you saved, or you put the file on the deny-list or forgot it while a save waited. A notice says how many files have
+such a text, and the hub's log has the names. If the hub cannot tell whether the text is a save of yours or an old text of
+its own, it keeps it too. Compare it with your file, take what you need, and delete it: the hub never
+changes or deletes it. If your file is on the deny-list, the hidden file is kept out too. git shows these files as
+untracked, so `git add .` adds them unless your project ignores them.
+
+While the deny-list has a problem, an adopted file waits. You can edit it: the hub reads your edit, and writes the changes
+of its records into the file, when the deny-list is right again.
 
 If there was never a file, there is no problem: you keep nothing out. **A file that goes away while the hub runs** is a
 problem when it had entries, because an editor may be writing it again. The error says how many entries it had. If you
@@ -192,6 +210,7 @@ still holds and what can show, and asks you. There is no `--yes`, and no agent c
 - Other files that you keep out can show in answers, also to agents. What an agent reads now cannot be taken back.
 - Each answer that shows files says that a bypass is on, and `ratatoskr doctor` says it too.
 - No text gets a new vector, and no vector pack is exported.
+- The hub's tasks and notes take files in and give them out again, with the same entries that hold.
 - It is for the problem that you saw. It ends when the file changes, when the hub starts again, or with
   `ratatoskr search bypass-deny --off`. If the file then still has a problem, the search is stopped, and the error does not
   say that you had a bypass before. When the file is right, all that it names leaves the index before the first answer.

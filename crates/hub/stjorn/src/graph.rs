@@ -132,15 +132,13 @@ fn opt<T>(r: Result<T, urdr::SqliteError>) -> Result<Option<T>, urdr::SqliteErro
     }
 }
 
-/// The hub's graph store and the deny-list in force now.
+/// The hub's graph store and the deny-list of its doors now ([`norn::deny::SharedDeny::door`]).
 fn store(tools: &Coord) -> Result<(GraphStore, Arc<DenyList>), Error> {
     let g = tools
         .graph()
         .cloned()
         .ok_or_else(|| internal("the graph store is not open"))?;
-    let deny = tools
-        .deny()
-        .ok_or_else(|| internal("the graph store is not open"))?;
+    let deny = g.deny.door();
     Ok((g, deny))
 }
 
@@ -312,7 +310,7 @@ pub async fn put_parsed(
     // after a revoke's excise, which a list read earlier would undo (call 8).
     let shared = g.deny.clone();
     let written = write(&g.writer, meta, move |tx| {
-        let deny = shared.now();
+        let deny = shared.door();
         // the writer's thread is no runtime's: it takes its own token
         saman::entry(|b| parsed::put_with(b, tx, &deny, &mut projects, req))
             .map_err(|e| WriteError::Sql(e.to_string()))?
@@ -342,7 +340,7 @@ pub async fn record(
     // As in `put_parsed`: the list in force when the write runs.
     let shared = g.deny.clone();
     let written = write(&g.writer, meta, move |tx| {
-        let deny = shared.now();
+        let deny = shared.door();
         // the writer's thread is no runtime's: it takes its own token
         saman::entry(|b| parsed::record(b, tx, &deny, &mut projects, p))
             .map_err(|e| WriteError::Sql(e.to_string()))?
@@ -2011,7 +2009,8 @@ pub async fn settle_with(
 
 // ----------------------------------------------------------------------------------------------------- copies
 
-fn port(r: export::Report) -> Value {
+/// R's answer; CLOSED is why the records with a path were left out, when they were ([`DenyList::closed`]).
+fn port(r: export::Report, closed: Option<String>) -> Value {
     json!(api::PortAnswer {
         dir: show(&r.dir),
         entities: r.entities,
@@ -2019,7 +2018,7 @@ fn port(r: export::Report) -> Value {
         txs: r.txs,
         skipped: r.skipped,
         refused: r.refused,
-        error: r.error,
+        error: r.error.or(closed),
     })
 }
 
@@ -2045,23 +2044,28 @@ async fn export_of(w: &Writer, tools: &Coord, p: api::ExportParams) -> Result<Va
         with_activity: p.with_activity == Some(true),
     };
     // door 5: the personal-notes deny-list (`norn::deny::may_export`)
+    let closed = deny.closed();
     let allow: export::Allow = Arc::new(move |b: &saman::Blocking, e: &Ent| {
         may_export(b, &deny, e.source.as_deref(), &e.id, &e.data)
             && project.is_none_or(|n| e.project == Some(n))
     });
-    Ok(port(export::export(&g.pool, dir, opts, allow).await))
+    Ok(port(
+        export::export(&g.pool, dir, opts, allow).await,
+        closed,
+    ))
 }
 
 /// `graph/import`: never a grant.
 async fn import(w: &Writer, tools: &Coord, p: api::ImportParams) -> Result<Value, Error> {
     let (g, deny) = store(tools)?;
     // door 2: the personal-notes deny-list (`norn::deny::may_import`)
+    let closed = deny.closed();
     let allow: export::Allow = Arc::new(move |b: &saman::Blocking, e: &Ent| {
         e.kind != "grant" && may_import(b, &deny, e.source.as_deref(), &e.id, &e.data)
     });
     let r = export::import(&g.writer, PathBuf::from(p.dir.as_str()), allow).await;
     w.signals.wrote();
-    Ok(port(r))
+    Ok(port(r, closed))
 }
 
 /// `graph/backup`: `<data>/backup/work-YYYYMMDD.db`, then the rotation.
@@ -2203,6 +2207,7 @@ async fn privacy(
         backups_holding: paths(&holding),
         exports_holding: paths(&r.exports_holding),
         backups_removed: paths(&removed),
+        notice: r.notice,
     }))
 }
 

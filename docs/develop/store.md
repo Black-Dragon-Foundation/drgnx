@@ -453,12 +453,26 @@ one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak`
   or others still applies its entries; a bad entry is skipped. Any of those also drops every opt-in, since what the
   user meant to keep out is not known. Each problem is a warning (`warnings()`, for the doctor). A deny file or an
   entry that cannot be read also makes the list `Broken`, which stops the search: `SharedDeny::search` gives an error
-  then. The work graph reads `SharedDeny::now` and goes on with the entries that could be read, but no fault deletes a
-  record: `DenyList::waits` says so for each fault that drops the opt-ins, and `apply` (below) waits then.
+  then. No fault deletes a record: `DenyList::waits` says so for each fault that drops the opt-ins, and `apply` (below)
+  waits then.
+- **The doors of the work graph** ask one list, `SharedDeny::door`: the list in force (with the user's bypass, what the
+  bypass holds to), and while the list is `Broken` one that denies every path, with the problem as the reason
+  (`DenyList::closed`). So `graph/put-parsed`, `graph/record`, `graph/import`, `records/import`, `records/adopt` and
+  `graph/export` refuse a record with a path then, and one with no path goes on. The reader of a record file asks
+  `DenyList::file` for each read: `Open`, `Denied` (the file counts as one that is not there: a denied ledger beside a
+  plan gives it no marks, rulings or commits) or `Waits` (no decision keeps it out, but a fault, or it is an opted-in file
+  that is not there now: it is not read, and its records stay).
+  `records/write` and a new plan refuse a file that the list in force denies, and go on while it is `Broken`: the text
+  is the caller's own. A list that comes in force during an import, an adopt or a read of a file is applied again after
+  it, so nothing that it denies stays. Each move of a mirror asks the same list before it reads or writes the file, and
+  each list that comes in force makes the mirrors' task look at every mirror again ([records.md](records.md), "A file that
+  the deny-list keeps out").
 - **Paths are resolved, never trusted as text.** `check` resolves `..`, doubled slashes, a trailing `/` and links
   with `std::fs::canonicalize` (no `/proc`); a path that does not exist is resolved from its nearest existing parent,
   and a dangling link is followed to its target. A path is denied when its resolved form is, and also when the name
-  it was given by is (a link in `~/org` to a file elsewhere). A relative path or a link loop is denied. macOS folds
+  it was given by is (a link in `~/org` to a file elsewhere). A hidden file of a mirror (`.NAME.mirror-swap`,
+  `.NAME.mirror-save-1`: `norn::hidden`) has the text of its file, so it is denied when its file is, for the search, the
+  reads of agents, the export and the watch alike. A relative path or a link loop is denied. macOS folds
   case (`cfg(target_os = "macos")`); Linux and Android compare bytes; the hard names fold case everywhere.
 - **Every path a record carries.** `paths_of(source, id, data)` gives the source's path (`Source::File`,
   `Source::Spec`), the path inside a path-form id (`spec:`, `plan:`, `file:` whole; `task:`, `step:`, `ruling:`,
@@ -499,7 +513,12 @@ the store; the user's commands write them (call 8; question 5).
   change of the files, and the doctor lists it. The applied state stays, so the first list with no fault is compared with
   the last one that had none, with no restart. A new deny entry in a file that others can write waits too. **A deleted
   opt-in file is a decision, not a fault:** a user who deletes it expects the notes to go, so every opt-in is revoked. An
-  entry of it that opens nothing (no such file, a glob) is no fault either: that opt-in goes.
+  entry of it that opens nothing (a glob, a folder) is no fault either: that opt-in goes.
+- **An opted-in file that is not there keeps its records.** A move or a disk that is away is no decision: the entry opens
+  nothing, but `DenyList` holds its path in `absent` (`DenyList::keeps`): `apply` leaves the records and the opt-in in the
+  applied state, and for a reader and for its mirror the file waits (`FileDoor::Waits`). The entry taken out, or a deny
+  entry for the file, deletes them; a path in the hard tier is never kept. The file that comes back is open again from the
+  next load of the list.
 - **What the list now denies goes.** Every entity one of whose absolute paths (`deny::paths_of`) the list denies is
   retired with its current links (one tx, which reads the applied state and the denied entities itself, inside the
   writer: a write queued before it is seen, so nothing it stored with the old list stays; when nothing is denied
@@ -519,15 +538,18 @@ the store; the user's commands write them (call 8; question 5).
   changed: +X / −Y", then "; your deny list: +A / −B", "; N ignored", "; N excised" when non-zero: counts, never a
   path. `PrivacyReport.notice` carries the text; nothing is written and it is `None` when nothing changed.
 - **The mirrors end first.** The hub does not call `apply` itself, it calls `stjorn::records::mirror::apply_privacy`: in
-  one turn of the mirrors' queue each mirror whose file the same list denies ends, and its file stays as the user left
-  it ([records.md](records.md), "A file that the deny-list keeps out"). Then `apply` retires the records.
+  one turn of the mirrors' queue each mirror whose file the same list denies ends, its stored edits go, and its file stays
+  as the user left it ([records.md](records.md), "A file that the deny-list keeps out"). Then `apply` retires the records.
+  The report's notice gets the number of mirrors that ended, and the number of files with a save that waits because it could
+  not go back into the file.
 - **`tick(watch, deny, home, config_dir, apply)`**, from the hub's 2 s schema tick: at the first tick, and when
   either file's `(mtime, size)` moved, it reloads the list into `deny`, then gives it to `apply` (the hub's is
   `apply_privacy`). The hub broadcasts a changed
   report as a `notice` event (`key` `privacy-opt-ins`, level `warning`) to every editor and wakes `coord/notify`. A
   failure (a store not ready) is said once and tried again at the next tick.
 - **`graph/privacy {reload, delete_copies?}`** does the same at once for the commands: load, swap, apply, then
-  delete the named copies; the answer is the report plus `backups_removed`.
+  delete the named copies; the answer is the report plus `backups_removed`. Its `notice` is the text for the user, and is
+  left out when there is nothing to say (also when the tick applied the same files before and told every editor).
 - **The commands** (`drgnx-store-{allow,revoke}-personal-file`, `drgnx-store-{deny,undeny}-personal-path`) refuse
   a folder, a path outside `~/org`, the board and the hard tier (the built-in names, and the
   user's entries) before asking; confirm with the resolved path; write the file with `drgnx-file-write-text
