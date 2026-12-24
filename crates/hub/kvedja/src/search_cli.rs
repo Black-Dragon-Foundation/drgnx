@@ -1004,7 +1004,7 @@ pub fn run(b2: &saman::Blocking, env: &Env, cmd: SearchCommand) -> i32 {
         }
     };
     let answer = Client::user(b2, env, Duration::from_secs(5))
-        .and_then(|mut c| c.call(method, params.clone(), CALL));
+        .and_then(|mut c| c.call_of_command(method, params.clone(), CALL));
     match answer {
         Ok(a) if json => {
             annall::out_line(&a.to_string());

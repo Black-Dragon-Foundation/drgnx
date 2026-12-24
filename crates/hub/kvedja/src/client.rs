@@ -4,8 +4,10 @@
 //! events on the way are skipped.  Each one first checks the socket's directory ([`trusted`]), as the Lisp client
 //! does, and reads the cap through it.
 
+use runstav::methods::services::ServicesList;
 use runstav::paths::{self, Env};
 use runstav::proof::{self, Cap};
+use runstav::service::{Service, ServiceState};
 use serde_json::{Value, json};
 use std::io::{BufReader, Write};
 use std::os::fd::OwnedFd;
@@ -21,6 +23,9 @@ pub struct Client {
     writer: UnixStream,
     next: u64,
 }
+
+/// How long a command waits for a service that starts: a new process has 30 s for its hello, after a wait of 8 s at most.
+const STARTS_IN: Duration = Duration::from_secs(40);
 
 /// The sentence of a wait that ran out: we stopped waiting, and nothing is said of the hub.
 const GAVE_UP: &str = "Gave up waiting for the hub's answer.";
@@ -94,6 +99,11 @@ pub(crate) fn read_line_within(
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Whether the event NAME says that a followed store has moved.
+fn is_change(name: &str) -> bool {
+    matches!(name, "bus/change" | "bus/resync")
 }
 
 /// The hub's error E (the `error` member of an answer) as the CLI's.
@@ -332,6 +342,52 @@ impl Client {
                 serde_json::from_str(&text).map_err(|e| villa::Error::invalid(e.to_string()))?;
             if let Some(name) = v["event"].as_str() {
                 return Ok(Some((name.to_string(), v["data"].clone())));
+            }
+        }
+    }
+
+    /// [`Client::call`] of a command. A method that a service of the hub answers waits first while that service starts, for a
+    /// command that has just started the hub is before its services.
+    pub fn call_of_command(
+        &mut self,
+        method: &str,
+        params: Value,
+        within: Duration,
+    ) -> villa::Result<Value> {
+        if let Some(service) = runstav::registry::find(method).and_then(|m| m.served_by) {
+            self.while_it_starts(service, STARTS_IN)?;
+        }
+        self.call(method, params, within)
+    }
+
+    /// Waits while SERVICE starts, WITHIN at most. It judges nothing: a service that is down, or that does not come in that
+    /// time, gives its own error to the call that needs it.
+    fn while_it_starts(&mut self, service: Service, within: Duration) -> villa::Result<()> {
+        let deadline = eykt::clock::real_now() + within;
+        let left = || deadline.saturating_duration_since(eykt::clock::real_now());
+        let mut follows = false;
+        loop {
+            // a change that comes before an answer is a change too
+            let mut moved = false;
+            let mut keep = |name: String, _: Value| moved |= is_change(&name);
+            let listed = self.call_keeping("services/list", json!({}), left(), &mut keep)?;
+            let listed: ServicesList =
+                serde_json::from_value(listed).map_err(|e| villa::Error::invalid(e.to_string()))?;
+            let state = listed.services.iter().find(|s| s.service == service);
+            let comes = |state| matches!(state, ServiceState::Starting | ServiceState::Backoff);
+            if !state.is_some_and(|s| comes(s.state)) {
+                return Ok(());
+            }
+            if !follows {
+                let from = json!({"cursors": listed.cursor.into_iter().collect::<Vec<_>>()});
+                self.call_keeping("bus/subscribe", from, left(), &mut keep)?;
+                follows = true;
+            }
+            while !moved {
+                let Some((name, _)) = self.event(left())? else {
+                    return Ok(());
+                };
+                moved = is_change(&name);
             }
         }
     }

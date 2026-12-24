@@ -202,6 +202,7 @@ impl Process {
         let parsers = Arc::new(hrafn::chunk::Parsers::new(parsers));
         self.hub
             .configure(&self.env, self.deny.clone(), kept, parsers, disks);
+        self.hub.serve_was_on(&*host).await;
 
         let (bus, wire) = (self.bus.clone(), self.wire.clone());
         crate::clock::spawn_in(&self.tree, "search:stores", async move {

@@ -79,6 +79,16 @@ impl Rig {
         }
     }
 
+    /// This process ends, and the next one of the same hub, with the folders in DIR, has no line yet.
+    async fn next_process(&mut self, dir: &Path) {
+        self.process.prepare_stop().await;
+        let wire = HubEnd {
+            host: self.host.clone(),
+            bus: self.bus.clone(),
+        };
+        self.process = Process::new(env_of(dir), Arc::new(wire));
+    }
+
     async fn ask(&self, method: &str, params: Value) -> Result<Value, Error> {
         let answer = self.process.call(method, params);
         let answer = crate::clock::real_timeout(LIMIT, answer).await;
@@ -252,6 +262,41 @@ fn the_stop_of_the_hub_closes_the_projects_and_then_the_stores() {
         assert!(matches!(last, Some(ProjectMove::Closed { .. })), "{last:?}");
         let (store, _kept) = kept::spawn(b, &r.folder).unwrap();
         store.shutdown();
+        r.host.end().await;
+    });
+}
+
+/// Catches: another machine that has lost its vectors and nobody who knows why; and a notice of a server that the user had
+/// stopped.
+#[test]
+fn a_vector_server_that_was_on_stays_off_in_the_next_process_and_the_user_is_told() {
+    run(async |b, dir| {
+        let mut r = Rig::new(b, dir).await;
+        let said = |r: &Rig| {
+            let said = saman::lock(&r.host.said).clone();
+            let mut notices = said.into_iter().filter(|(event, _)| event == "notice");
+            notices.next().map(|(_, notice)| notice["text"].to_string())
+        };
+        for stopped in [false, true] {
+            r.starts().await;
+            let serve = json!({"listen": "127.0.0.1:0", "plain": true, "no_embed": true});
+            r.ask("embed/serve-start", serve).await.unwrap();
+            if stopped {
+                let ended = r.ask("embed/serve-stop", json!({})).await;
+                assert_eq!(ended, Ok(json!(true)));
+            }
+            r.process.ended();
+            r.next_process(dir).await;
+            saman::lock(&r.host.said).clear();
+            r.starts().await;
+            match said(&r) {
+                Some(text) => assert!(!stopped && text.contains("127.0.0.1:0"), "{text}"),
+                None => assert!(stopped, "nobody is told"),
+            }
+            let token = r.ask("embed/serve-token", json!({})).await;
+            assert!(token.is_err(), "no server runs");
+            r.next_process(dir).await;
+        }
         r.host.end().await;
     });
 }

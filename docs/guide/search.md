@@ -410,7 +410,9 @@ and the lag line says
 ## When a part does not answer
 
 The search is a process of its own, which the hub starts and keeps. When it ends, only the search stops: your sessions,
-your jobs and `code op=read` go on. A question at that time gets the error `unavailable`, and the hub starts the search again.
+your jobs and `code op=read` go on. The hub starts the search again by itself, in some seconds. A question at that time gets
+the error `unavailable`. The question of an agent waits for the search and is asked once more, and `ratatoskr search` waits
+for it too. A change that had reached the search (a build of an index) is not made again by itself: nobody knows whether it was made.
 When it ends again and again within a minute, the hub leaves it down and tells you. `ratatoskr services restart index` then
 starts it again, with no restart of the hub.
 

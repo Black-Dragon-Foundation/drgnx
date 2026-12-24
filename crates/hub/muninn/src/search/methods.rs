@@ -2765,7 +2765,7 @@ pub(crate) async fn answer(
         Params::SearchForgetPin(p) => arm!(hub.forget_pin(host, p).await.map(|a| json!(a))),
         Params::SearchPacksReload(_) => arm!(hub.packs_reload(host).await.map(|a| json!(a))),
         Params::EmbedServeStart(p) => arm!(hub.serve_start(host, p).await.map(|a| json!(a))),
-        Params::EmbedServeStop(_) => Ok(json!(hub.serve_end())),
+        Params::EmbedServeStop(_) => arm!(hub.serve_stop().await.map(|a| json!(a))),
         Params::EmbedServeToken(_) => arm!(hub.serve_token().await.map(|a| json!(a))),
         other => return Err(Box::new(other)),
     })

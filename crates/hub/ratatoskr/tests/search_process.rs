@@ -107,6 +107,21 @@ fn the_search_comes_back_with_its_projects_after_its_process_ends() {
         let status = asks.call("status", json!({}));
         assert!(status["result"]["pid"].is_number(), "{status}");
 
+        // a command has nobody to ask it again: it waits for the search
+        let asked = ratatoskr::proc::Command::new(env!("CARGO_BIN_EXE_ratatoskr"))
+            .args(["search", "symbols"])
+            .arg(&proj)
+            .arg("quokka_dig")
+            .env_clear()
+            .envs(root.vars())
+            .output(b)
+            .unwrap();
+        let (out, err) = (
+            String::from_utf8_lossy(&asked.stdout),
+            String::from_utf8_lossy(&asked.stderr),
+        );
+        assert!(out.contains("burrow.rs"), "{out}\n{err}");
+
         running(&mut asks, old);
         skuld::wait_until(
             "the project is watched again",

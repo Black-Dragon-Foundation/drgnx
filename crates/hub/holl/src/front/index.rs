@@ -15,6 +15,7 @@ mod read;
 
 use super::Front;
 use crate::services::Services;
+use mimir::BoxFuture;
 use muninn::far::FarIndex;
 use muninn::host::EditorTexts;
 use muninn::index::{Asked, Index, LocalEmbedder, LocalModel};
@@ -23,10 +24,13 @@ use norn::deny::SharedDeny;
 use runstav::methods::Params;
 use runstav::methods::search::{BypassDenyParams, DenyListStatus};
 use runstav::paths::Env;
+use runstav::service::{Service, ServiceState};
 use runstav::wire::{Error, ErrorCode};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+use straumr::Cursor;
 use urdr::graph::search::Embedder;
 
 pub(crate) use muninn::search::kept::take_over as take_over_kept;
@@ -212,8 +216,8 @@ impl Search {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, Error> {
-        let index = runstav::service::Service::Index;
-        let answer = self.services.call(index, method, params, None).await?;
+        let call = self.services.call(Service::Index, method, params, None);
+        let answer = call.await?;
         Ok(answer.result)
     }
 }
@@ -225,6 +229,59 @@ pub(crate) async fn serve(f: &Front, p: Params) -> Asked {
         Params::SearchRead(p) => Ok(read::read(f, p).await.map(|text| json!(text))),
         Params::SearchBypassDeny(p) => Ok(f.search.bypass_deny(&p).await.map(|is| json!(is))),
         p => f.search.index().ask(p).await,
+    }
+}
+
+/// The most time that an agent's question waits for a search that starts again: a new process has 30 s for its hello, and
+/// the supervisor waits 8 s before it at most.
+const RUNS_AGAIN_IN: Duration = Duration::from_secs(40);
+
+/// The answer to ASK for an agent, whose client has no list of the services to look at. While the search starts, or after it
+/// has ended with the question in flight, ASK is made once more when the search runs. WRITES: an ASK that has reached the
+/// search is not made again, for nobody knows what it did.
+pub(crate) async fn for_an_agent<T>(
+    f: &Front,
+    writes: bool,
+    ask: impl Fn() -> BoxFuture<'static, Result<T, Error>>,
+) -> Result<T, Error> {
+    let first = match ask().await {
+        Err(e) if e.code == ErrorCode::Unavailable && !(writes && reached(&e)) => e,
+        done => return done,
+    };
+    // a deadline: a search that hangs in its first lines says nothing
+    match crate::clock::timeout(RUNS_AGAIN_IN, runs(f)).await {
+        Ok(true) => {}
+        Ok(false) | Err(_) => return Err(first),
+    }
+    ask().await.map_err(|e| match e.code {
+        ErrorCode::Unavailable => Error {
+            message: format!("The search restarts. Ask again in a moment. {}", e.message),
+            ..e
+        },
+        _ => e,
+    })
+}
+
+/// Whether the call of E, an `unavailable` error, had reached its service.
+fn reached(e: &Error) -> bool {
+    e.data.as_ref().is_some_and(|data| data["sent"] == true)
+}
+
+/// Waits until the search runs. False: it is down, or this hub keeps none.
+async fn runs(f: &Front) -> bool {
+    let mut news = f
+        .bus
+        .bus()
+        .subscribe([Cursor::start(crate::services::STORE.into())]);
+    loop {
+        let all = f.services.list().services;
+        match all.iter().find(|s| s.service == Service::Index) {
+            Some(s) if s.state == ServiceState::Running => return true,
+            None => return false,
+            Some(s) if s.state == ServiceState::Down => return false,
+            Some(_) => {}
+        }
+        news.next().await;
     }
 }
 

@@ -157,6 +157,10 @@ reads the two traits and refuses any other call.
 - **The projects.** The hub's list says which projects are open ([Open projects](#open-projects)). A task of the hub
   (`linked::follow`) has each new process open the projects of the list. When the search is down, each project is closed
   with that reason, and it opens again after `services/restart`.
+- **A question during a restart** is `unavailable` at once. For an agent the hub is the client: `for_an_agent`
+  (`holl/src/front/index.rs`) waits until the service runs, on the bus store `services` and for at most 40 s, and asks once
+  more; a second loss is an error, and a row that writes and had reached the search is not sent again. A command waits
+  before it asks (`kvedja::client::Client::call_of_command`).
 - **Settings and answers.** An answer can overtake an event on the link. The answer of the question for a project's settings
   (`Host::settings_of`) thus names the generation of the settings that it is about, and the search waits until it has that
   generation: for at most 10 s, and until the link ends. Both are errors.

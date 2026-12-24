@@ -5,6 +5,7 @@
 //! The bus says when a state has changed.
 
 use super::*;
+use crate::front::index::for_an_agent;
 use crate::projects::{Asker, ClosedWhy, State};
 use crate::service_child::serve;
 use crate::services::{Launch, Process};
@@ -287,5 +288,89 @@ fn a_project_that_the_search_cannot_open_is_closed_with_the_reason() {
         let why = ClosedWhy::OpenFailed(FailKind::Index);
         r.becomes("broken", State::Closed { why }).await;
         assert!(r.opens.try_recv().is_err(), "it is told once");
+    });
+}
+
+/// What an agent is told: its question meets LOST at its first LOSSES tries, then it is answered with the state that the
+/// search has at that moment. With the number of tries.
+async fn agent_asks(
+    front: &Arc<Front>,
+    writes: bool,
+    lost: ServiceState,
+    sent: bool,
+    losses: u32,
+) -> (Result<ServiceState, Error>, u32) {
+    let tries = Arc::new(AtomicU32::new(0));
+    let (hub, tried) = (front.clone(), tries.clone());
+    let answer = for_an_agent(front, writes, move || {
+        let (hub, before) = (hub.clone(), tried.fetch_add(1, Ordering::SeqCst));
+        Box::pin(async move {
+            if before < losses {
+                return Err(Error::unavailable(Service::Index, lost, sent, None));
+            }
+            Ok(hub.services.list().services[0].state)
+        })
+    });
+    let answer = answer.await;
+    (answer, tries.load(Ordering::SeqCst))
+}
+
+/// Catches: a question of an agent that a restart of the search ends with an error; one that is asked again before the
+/// search runs; and one that is asked for ever.
+#[test]
+fn a_question_of_an_agent_is_asked_once_more_when_the_search_runs_again() {
+    test(async |r| {
+        let front = r.front.clone();
+        for (losses, writes, sent) in [(1, false, true), (1, true, false), (2, false, true)] {
+            r.runs().await.close();
+            r.is("its end", ServiceState::Backoff).await;
+            let again = async {
+                crate::clock::advance(Duration::from_secs(10)).await;
+                r.is("running again", ServiceState::Running).await;
+            };
+            let asks = agent_asks(&front, writes, ServiceState::Backoff, sent, losses);
+            let ((answer, tries), ()) = tokio::join!(asks, again);
+            assert_eq!(tries, 2, "{losses} losses");
+            match answer {
+                Ok(state) => assert_eq!((state, losses), (ServiceState::Running, 1)),
+                Err(e) => {
+                    assert_eq!((e.code, losses), (ErrorCode::Unavailable, 2));
+                    assert!(e.message.contains("The search restarts"), "{}", e.message);
+                }
+            }
+        }
+    });
+}
+
+/// Catches: a change that an agent asked for and that is made two times, for its first try had reached the search.
+#[test]
+fn a_change_of_an_agent_that_reached_the_search_is_not_made_again() {
+    test(async |r| {
+        r.runs().await;
+        let asks = agent_asks(&r.front, true, ServiceState::Backoff, true, 1);
+        let (answer, tries) = asks.await;
+        assert_eq!(tries, 1);
+        assert_eq!(answer.unwrap_err().code, ErrorCode::Unavailable);
+    });
+}
+
+/// Catches: an agent that waits for a search that nobody starts, in place of the action that starts it.
+#[test]
+fn an_agent_is_told_at_once_that_the_search_is_down() {
+    test(async |r| {
+        for end in 0..=INTENSITY {
+            r.runs().await.close();
+            if end < INTENSITY {
+                r.is("its end", ServiceState::Backoff).await;
+                crate::clock::advance(Duration::from_secs(10)).await;
+            }
+        }
+        r.is("down", ServiceState::Down).await;
+        let asks = agent_asks(&r.front, false, ServiceState::Down, false, 1);
+        let told = crate::clock::real_timeout(WITHIN, asks).await;
+        let (answer, tries) = told.expect("an answer with no wait for a start");
+        assert_eq!(tries, 1);
+        let why = answer.unwrap_err().message;
+        assert!(why.contains("services restart index"), "{why}");
     });
 }

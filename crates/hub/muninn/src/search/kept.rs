@@ -7,11 +7,13 @@
 //! - `consent`: the user's consent to download (`model`: the built-in model's, `engine`: the local engine's GGUF and
 //!   asset); the body is the consent as JSON ([`super::download::Consent`]);
 //! - `install`: a model's install row (`name` is the model), as JSON ([`super::install::Install`]);
-//! - `pin`: a vector server's pinned certificate (`name` is the provider), its sha256.
+//! - `pin`: a vector server's pinned certificate (`name` is the provider), its sha256;
+//! - `serving`: this machine's vector server runs; the body is the address that it was asked for. The row is there after
+//!   the end of a process that had the server on, so the next process can tell the user that it is off.
 //!
 //! The one writer of each kind: consent by [`put_consent`] (the consent calls of `search/mod.rs`), the install row by
 //! [`super::install::Installs::apply`] through [`put_install`], the pin by [`put_pin`] and [`del_pin`] (the pin on first
-//! use, and `search/forget-pin`). Every write goes through this module.
+//! use, and `search/forget-pin`), the server's row by [`put_serving`] and [`take_serving`]. Every write goes through this module.
 //!
 //! The first hub that opens the file takes over the rows an older hub kept in `runtime.db`'s `kv` ([`open`]).
 
@@ -288,6 +290,23 @@ pub async fn change_install<T: Send + 'static>(
             None
         }
     }
+}
+
+/// The vector server runs, asked for at LISTEN.
+pub async fn put_serving(db: &urdr::Handle, listen: &str) {
+    put(db, "serving", "", listen).await
+}
+
+/// The address of the vector server that was on, taken away: it is off now.
+pub async fn take_serving(db: &urdr::Handle) -> Option<String> {
+    let listen = get(db, "serving", "").await?;
+    let gone = db
+        .write(|c| Ok(c.execute("delete from kept where kind = 'serving'", [])?))
+        .await;
+    if let Err(e) = gone {
+        tracing::warn!("cannot write search.db: {e}");
+    }
+    Some(listen)
 }
 
 /// PROVIDER's pinned certificate sha256.
