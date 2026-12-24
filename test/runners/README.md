@@ -51,8 +51,9 @@ given `--cgroup-parent=<slice>`; `a_capped_container_runs_in_a_transient_slice` 
 
 ## When `up` returns
 
-`up` waits on announced states, never on time: the runner's system has booted (`systemctl is-system-running
---wait`; the base image is loaded by then), and `runner`'s own user manager says it is running (`systemctl --user
+`up` waits on announced states, never on time: the runner's system bus answers (`busctl --watch-bind=yes` waits for its
+socket; before that, `systemctl --wait` fails at once), the system has booted (`systemctl is-system-running --wait`; the
+base image is loaded by then), and `runner`'s own user manager says it is running (`systemctl --user
 is-system-running --wait`). Then `check I` must pass for every runner, or `up` fails naming it:
 
 - `runner`'s user manager is `running` (or `degraded`);
