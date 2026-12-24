@@ -303,12 +303,15 @@ a timer or a count of runs.
   of a key with no memory figure, the warm mode (earned, or how many of the newest runs in a row were warm), and each
   `oom` attempt with its end.
 - **The allocation** (`alloc`, pure): `share(&[PoolJob], total)` says how many parallel processes each pool job holds
-  out of the controller's token total (5.3.4: the free cores): work-conserving, each job bounded by `ceil(parallel)`
-  (else the whole total), by priority, then dependents (`Derived::dependents`), then the time one more token saves;
-  every job that is not frozen keeps its first process, and a frozen job holds none. No memory term sizes the tokens:
+  out of the controller's token total (5.3.4: the free cores): work-conserving. Each job's first share is `ceil(parallel)`
+  (else the whole total), by priority, then dependents (`Derived::dependents`), then the time one more token saves; the
+  tokens left after every first share go out evenly past it. The measure (`par_peak`) is no limit: it comes from passes
+  that had few tokens too, so as a limit it only fell (2026-12-24: a build ran on one token of 24 for hours). A job
+  that arrives gets its first share at the next look, and the others give their tokens back as their processes end.
+  Every job that is not frozen keeps its first process, and a frozen job holds none. No memory term sizes the tokens:
   memory is the start rule's alone. `sleipnir` keeps the fifos (`Derived::jobserver` jobs take part), one for each job.
-- **The grant's `{jobs}`** (`grant::grant_for(spec, est_mib, guard_mib, machine_cores)`): the key's `par_peak` within
-  the pack's `cores` range, never above the machine's cores; the jobserver's tokens bound what runs (the 2026-12-21
+- **The grant's `{jobs}`** (`grant::grant_for(spec, est_mib, guard_mib, machine_cores)`): the top of the pack's `cores`
+  range, never above the machine's cores; the jobserver's tokens bound what runs (the 2026-12-21
   old-code audit, L13). A pass whose parallelism reached its tokens (`RowSizing::tokens`, `rq_history.tokens_max`) was
   bound by them and gives no `par_peak`.
 
@@ -360,11 +363,10 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   (one window of `Hold(ModeChange)`, or `Slow` or `Freeze` for the jobs the cgroups show as slowed or frozen).
 - **Targets** (`Targets`, `Default` = the table of 5.3.2) are the only store of pressure limits: per stage set
   (`dedicated`, `away`, `present`) a share in percent per signal for hold, slow, shed and freeze, and the weight of
-  `drgnx-runner.slice`. **Our own slow is not machine pressure** (5.3.2, the c41 fault): with PSI, the memory row of
-  hold and slow (`Signal::MemSomeSystem`) is the maximum of `MemSomeOutside` (memory some of the cgroups outside the work
-  slice: the user session's slices and `system.slice`, which `serve` reads as sibling files) and `MemSomeOtherJobs` (the
-  job slices that are not slowed). The system's own file counts the stall of a slowed slice, so it is not read for the
-  row; the table has no target of their own for the two parts. Without PSI (macOS) the row is the platform's signal.
+  `drgnx-runner.slice`. With PSI, the memory row of hold and slow (`Signal::MemSomeSystem`) is the maximum of
+  `MemSomeOutside` (memory some of the cgroups outside the work slice: the user session's slices and `system.slice`,
+  which `serve` reads as sibling files) and `MemSomeOtherJobs` (the job slices). The system's own file is not read for
+  the row; the table has no target of their own for the two parts. Without PSI (macOS) the row is the platform's signal.
 - **The start rule** (`Fill` and an open `Hold`): `Pull` when every hold target is under, `free for jobs >
   est_mib + cache_margin` and `Σ need + owed + est_mib <= ceiling`. `free_for_jobs = avail − floor − reserve − owed`;
   `owed` is `owed-share × Σ (est − max(need, peak))⁺` of the jobs younger than their `wall_p95`, in every mode
@@ -386,14 +388,19 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   estimate in, by the one room formula; a heavy job, and a light one with no estimate, stay held. A present machine
   holds both.
 - **Stages** (on a window event only, one job per window; the rank is `rank::order`: lowest priority, youngest, fewest
-  actions; a job near its end waits unless it is alone; a protected job is never shed, frozen or killed):
-  slow when a slow target is reached and there is a claimant (`memory.high` = `memory.current` of that moment); away
-  and dedicated shed one job when a shed target is reached; present freezes one job (with swap, not in its cooldown) or,
-  with no swap, kills one when the freeze target is reached. `Slow` goes on to shed or freeze only after four windows
-  and only on the others (the user session's signals, the memory row). **A slow needs a claimant** (5.3.5): the others'
-  pressure at a slow target, or a waiting job (the next job, the room head) whose need with its cache margin is more
-  than `free for jobs`. After two windows with no claimant, the last slow is undone (reverse order), whatever the hold
-  targets and the slowed job's own stall say (`Ctl::under_windows` counts them). A frozen job thaws when the pressure
+  actions; a job near its end waits unless it is alone; a protected job is never shed, frozen or killed; a job that
+  holds no memory, because its inputs are still on their way, is never named):
+  slow one job when a slow target is reached; away and dedicated shed one job when a shed target is reached; present
+  freezes one job (with swap, not in its cooldown) or, with no swap, kills one when the freeze target is reached. `Slow`
+  goes on to shed or freeze only after four windows and only on the others (the user session's signals, the memory row).
+  **The machine's memory pressure acts on a job only at a real shortage** (5.3.5): `MemSomeSystem` and `MemFullWork`
+  slow, shed or freeze a job only while `free for jobs` is under the cache margin (`cache-margin-mib`). With memory free,
+  the pressure is page cache that is read again from the disk, and to end a job frees nothing that anybody waits for (the
+  desktop, 2026-12-24: 312 of 318 sheds came with memory free). It still holds a start. The user session's signals always
+  act, and so does the platform's signal of a machine with no pressure file. **A slow takes CPU only** (`cpu.weight` 1):
+  the controller sets no memory limit on a running job, because a job held at a `memory.high` under its need stalls
+  without an end. After two windows with the others under their slow targets, or with memory free, the last slow is
+  undone (reverse order), whatever the hold targets say (`Ctl::under_windows` counts them). A frozen job thaws when the pressure
   is under the hold targets and `avail > need + cache_margin`; its cooldown is `2 × 2^(freezes−1)` windows; one frozen longer than `freeze-max` is killed once.
   The freeze count and the cooldown are the job's record's, never the controller's (`Running::freezes`,
   `Running::cool_until_ms`): each thaw and each refused freeze (`Event::FreezeFailed`) gives `Action::Cool`, which

@@ -865,6 +865,8 @@ impl<W: Write + 'static> Serve<W> {
         s.load_running(b);
         // what an earlier `serve` left paused with no record of the controller's and no mark of the user's goes on
         s.resume_left(b);
+        // and a job it slowed runs at its full speed again: a new controller slows it again when the memory is short
+        s.lift_left();
         // a timing job that ended while no `serve` ran (killed, a restart) gave nothing back: the work slice's CPUs
         // come back here, before anything else starts
         s.island_sync();

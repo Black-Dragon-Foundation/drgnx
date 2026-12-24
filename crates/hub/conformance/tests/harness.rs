@@ -118,7 +118,12 @@ fn wrapper(b: &saman::Blocking, dir: &Path) -> PathBuf {
 }
 
 fn run(b: &saman::Blocking, hub: &Path, scenarios: &Path) -> (String, i32) {
+    run_with(b, hub, scenarios, &[])
+}
+
+fn run_with(b: &saman::Blocking, hub: &Path, scenarios: &Path, more: &[&str]) -> (String, i32) {
     let out = Command::new(CONFORMANCE)
+        .args(more)
         .arg("--hub-bin")
         .arg(hub)
         .arg("--scenarios")
@@ -244,6 +249,55 @@ fn a_row_past_its_bound_ends_the_run_with_its_named_fail() {
             began.elapsed() < std::time::Duration::from_secs(20),
             "the watchdog ends the run before the step's own end"
         );
+    })
+    .unwrap();
+}
+
+/// A row that writes to the pipe MINE and reads the pipe OTHER, both in DIR: each end waits for the other row's end, so
+/// two such rows pass only when they run at the same time.
+fn meeting_row(name: &str, dir: &Path, mine: &str, other: &str) -> String {
+    let meet = format!(
+        "echo here > {d}/{mine} & read said < {d}/{other}",
+        d = dir.display()
+    );
+    let header = serde_json::json!({"scenario": name, "requires": ["v1"], "doc": "a row that meets another"});
+    let step = serde_json::json!({"do": "run", "bin": "/usr/bin/timeout", "args": ["5", "/bin/sh", "-c", meet], "expect_code": 0});
+    format!("{header}\n{{\"do\": \"root\"}}\n{step}\n")
+}
+
+// [B] `--rows-at-once 2` runs two rows at the same time, and without it one row runs after the other; every row is
+// reported once either way
+#[test]
+fn rows_run_at_the_same_time_when_asked() {
+    saman::entry(|b| {
+        for (more, passed) in [(&["--rows-at-once", "2"][..], 2), (&[][..], 0)] {
+            let dir = tempfile::tempdir().unwrap();
+            let hub = wrapper(b, dir.path());
+            let rows_dir = dir.path().join("meet");
+            let made = Command::new("mkfifo")
+                .arg(dir.path().join("a"))
+                .arg(dir.path().join("b"))
+                .status(b)
+                .unwrap();
+            assert!(made.success());
+            let row = |name, mine, other| meeting_row(name, dir.path(), mine, other);
+            rows(
+                b,
+                &rows_dir,
+                &[
+                    ("meet/a.jsonl", &row("meet/a", "a", "b")),
+                    ("meet/b.jsonl", &row("meet/b", "b", "a")),
+                ],
+            );
+            let (out, code) = run_with(b, &hub, &rows_dir, more);
+            let told = format!("{passed} passed, 0 skipped, {} failed", 2 - passed);
+            assert!(out.contains(&told), "{more:?}: {out}");
+            assert_eq!(out.matches("PASS ").count(), passed, "{more:?}: {out}");
+            assert_eq!(code, i32::from(passed == 0), "{more:?}: {out}");
+        }
+        let nothing = tempfile::tempdir().unwrap();
+        let (_, code) = run_with(b, nothing.path(), nothing.path(), &["--rows-at-once", "0"]);
+        assert_eq!(code, 2, "0 rows at once is refused");
     })
     .unwrap();
 }

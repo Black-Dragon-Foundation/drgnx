@@ -1529,7 +1529,8 @@ fn the_controller_never_sheds_a_health_canary() {
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
         // the fake's job-exec wrote its result at launch; a running canary has none yet
         eitri::fs::remove_file(b, dir.join(RESULT)).unwrap();
-        // 30 % of each window the work slice stalls on memory: over the dedicated shed target (20 %)
+        // the memory is short, and 30 % of each window the work slice stalls on it: over the dedicated shed target (20 %)
+        set_avail(&calls, 900);
         for _ in 0..4 {
             clock.advance(std::time::Duration::from_secs(2));
             saman::lock(&calls).read.mem_full_work_us += 600_000;

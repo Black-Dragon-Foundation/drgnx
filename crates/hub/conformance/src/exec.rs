@@ -14,6 +14,7 @@ use std::time::Duration;
 use stofn::proc::{Command, Io};
 use stund::Instant;
 
+#[derive(Clone)]
 pub struct Config {
     pub hub_bin: PathBuf,
     /// The scenarios' directory, absolute (`$SCENARIOS`: fixtures beside the rows).

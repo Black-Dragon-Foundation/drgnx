@@ -391,11 +391,15 @@ impl<W: Write + 'static> Serve<W> {
                     current_mib: read.map_or(0, |j| j.current_mib),
                     peak_mib: read.map_or(0, |j| j.peak_mib),
                     // the health canary is never acted on: its end is the runner's proof; a job the controller
-                    // killed is not acted on again while it ends
+                    // killed is not acted on again while it ends; an act names a job and goes to its newest attempt, so
+                    // an older one that still ends here is no target
                     est: forseti::estimate::KeyEstimate {
                         protected: l.meta.est.protected
                             || l.meta.spec.kind == forseti::Kind::Canary
-                            || l.control.killed,
+                            || l.control.killed
+                            || self
+                                .live_attempt(&l.meta.r.job)
+                                .is_some_and(|n| n.meta.r.attempt != l.meta.r.attempt),
                         ..l.meta.est
                     },
                     // frozen time is not run time: the rank's age leaves it out

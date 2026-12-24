@@ -41,11 +41,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use table::{Member, Table};
 
 /// The most lines a code file has (AGENTS.md, "State: one owner, one writer", "Size").
 const MAX_LINES: usize = 3000;
+
+/// The stack of a thread that parses Rust: the main thread's usual 8 MiB, not the 2 MiB of a new one, as the parser and
+/// the visitors recurse into nested code.
+const STACK: usize = 8 << 20;
 
 /// The id of the standard whose scan rules are the state rules (`state.rs`).
 const STATE_ID: &str = "state";
@@ -239,10 +244,18 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         .as_deref()
         .map(|c| crates_of(&a.root, &scanned, c));
     let files = rust_files(b, &scanned, only.as_ref());
-    let looped = loops_check(b, &a.root, &table, &files, a.changed.as_deref());
-    findings.extend(looped.findings);
+    // the loops rules read every file for themselves: a thread of their own, beside the passes below
+    let table = Arc::new(table);
+    let looped = {
+        let (root, table, files) = (a.root.clone(), table.clone(), files.clone());
+        let changed = a.changed.clone();
+        saman::spawn_thread_with_stack("standards:loops", Some(STACK), move |b| {
+            loops_check(b, &root, &table, &files, changed.as_deref())
+        })?
+    };
     let helpers = guard_helpers(&mut |f| eitri::fs::read_to_string(b, f).ok(), &files);
     let logging = log_crates(b, &a.root, &files);
+    let mut wanted = Vec::new();
     for (file, krate) in files {
         let rel = table::rel(&a.root, &file);
         if let Some(changed) = &a.changed
@@ -254,10 +267,12 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         }
         let guards = helpers.get(&krate).cloned().unwrap_or_default();
         let starts_log = logging.contains(&krate);
-        findings.extend(scan_file(
-            b, &a.root, &table, &file, &krate, guards, starts_log,
-        ));
+        wanted.push((file, krate, guards, starts_log));
     }
+    let scanned = scan_files(b, &a.root, &table, wanted)?;
+    let looped = joined(b, looped);
+    findings.extend(looped.findings);
+    findings.extend(scanned);
     Ok(report(
         &table,
         findings,
@@ -597,6 +612,48 @@ fn log_crates(b: &saman::Blocking, root: &Path, files: &[(PathBuf, String)]) -> 
         }
     }
     out
+}
+
+/// The findings of [`scan_file`] on each of FILES, in their order: the files are dealt to a thread for each processor.
+fn scan_files(
+    b: &saman::Blocking,
+    root: &Path,
+    table: &Arc<Table>,
+    files: Vec<(PathBuf, String, BTreeSet<String>, bool)>,
+) -> villa::Result<Vec<Finding>> {
+    let count = files.len();
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, count.max(1));
+    // dealt in turns, so that the large files of one crate do not all go to one thread
+    let mut hands: Vec<Vec<_>> = (0..threads).map(|_| Vec::new()).collect();
+    for (at, file) in files.into_iter().enumerate() {
+        hands[at % threads].push((at, file));
+    }
+    let mut running = Vec::new();
+    for hand in hands {
+        let (root, table) = (root.to_path_buf(), table.clone());
+        running.push(saman::spawn_thread_with_stack(
+            "standards:scan",
+            Some(STACK),
+            move |b| {
+                hand.into_iter()
+                    .map(|(at, (file, krate, guards, starts_log))| {
+                        let found = scan_file(b, &root, &table, &file, &krate, guards, starts_log);
+                        (at, found)
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )?);
+    }
+    let mut found: Vec<_> = running.into_iter().flat_map(|t| joined(b, t)).collect();
+    found.sort_by_key(|(at, _)| *at);
+    Ok(found.into_iter().flat_map(|(_, f)| f).collect())
+}
+
+/// What THREAD gave; its panic goes on in this thread, so a scan that broke never reads as a clean one.
+fn joined<T>(b: &saman::Blocking, thread: std::thread::JoinHandle<T>) -> T {
+    saman::join(b, thread).unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 fn scan_file(

@@ -32,11 +32,8 @@ a shared machine you use now (present). Over a target, the runner does one thing
 that started last:
 
 - **Hold:** it takes no new job.
-- **Slow:** it limits the job's memory to what it uses now and gives it the least CPU. The job goes on, more slowly. A
-  slow needs a claimant: your programs or the other jobs under pressure, or a waiting job that needs more than the
-  memory free for jobs. When no claimant is left for two windows (4 s), the limit goes again. The time a slowed job
-  itself waits for memory is not machine pressure: the memory target (`mem-some-system`) reads only the programs outside
-  the runner's work (your session and the system's services) and the jobs that are not slowed.
+- **Slow:** it gives the job the least CPU. The job goes on, more slowly, and its memory gets no limit. The slow ends
+  when the pressure is under the target, or the memory is no longer short, for two windows (4 s).
 - **Shed** (dedicated, or you are away): it stops the job, which goes back to the queue (`shed`; `jobs why J` says so).
   After `evict-max` sheds (2) no runner sheds that job again.
 - **Freeze** (you are present and the machine has swap): it freezes the job and gives back its memory. The job goes on by
@@ -44,6 +41,11 @@ that started last:
   time limit. If the job fails after a freeze, it runs once more, and that run is not counted as a fail or a retry. A job
   frozen longer than `freeze-max` (10 minutes) is stopped.
 - **Kill** (you are present and there is no swap): it stops one job, as for a shed.
+
+The memory pressure of the machine (`mem-some-system`, `mem-full-work`) slows, sheds or freezes a job only when the
+memory is short: when the memory free for jobs is less than `cache-margin-mib`. With memory free, the pressure only means
+that programs read files again from the disk; then the runner takes no new job for a while, but it touches no job that
+runs. The pressure of your own session (`mem-some-user`, `cpu-some-user`) always counts.
 
 A job never moves to another runner while it is frozen. A health check job of the hub is never slowed, shed or frozen.
 

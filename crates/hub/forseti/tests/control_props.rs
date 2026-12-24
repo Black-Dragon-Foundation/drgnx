@@ -526,8 +526,8 @@ fn hold_over(tg: &forseti::control::StageTargets, f: &Facts, mode: Mode, c: &Ctl
     stage_over(&hold, f, true)
 }
 
-/// The value of S as the design defines it (5.3.2): with PSI, the memory row is the others' (outside the work slice and
-/// the jobs that are not slowed), never the system's file.
+/// The value of S as the design defines it (5.3.2): with PSI, the memory row is the most stalled of the cgroups outside
+/// the work slice and the jobs, never the system's file.
 fn value(s: Signal, f: &Facts) -> f64 {
     if !f.psi && s != Signal::MemSomeSystem {
         return 0.0;
@@ -545,7 +545,6 @@ fn value(s: Signal, f: &Facts) -> f64 {
         return f
             .running
             .iter()
-            .filter(|r| !r.slowed)
             .map(|r| {
                 f.pressure
                     .per_job_mem_some
@@ -558,26 +557,21 @@ fn value(s: Signal, f: &Facts) -> f64 {
     f.pressure.pct.get(&s).copied().unwrap_or(0.0)
 }
 
-/// The others at a slow target of TG: the user session's signals, and the memory row.
-fn others_over(tg: &forseti::control::StageTargets, f: &Facts) -> bool {
-    tg.slow.iter().any(|(sg, tv)| {
-        (sg.senses_others() || *sg == Signal::MemSomeSystem) && value(*sg, f) >= *tv
-    })
+/// Whether a stage may act on a job for S (the design, 5.3.5): the machine's own memory pressure acts only when free for
+/// jobs is under the cache margin.
+fn acts_for(sig: Signal, f: &Facts, s: &SizingSettings) -> bool {
+    !f.psi
+        || !matches!(sig, Signal::MemSomeSystem | Signal::MemFullWork)
+        || free_for_jobs(f, s).0 < s.cache_margin_mib as i64
 }
 
-/// A claimant of a slow (the design, 5.3.5): the others' pressure, or a waiting job (the next job, the room head) whose
-/// need is more than `free for jobs`.
-fn claimant(tg: &forseti::control::StageTargets, f: &Facts, s: &SizingSettings, c: &Ctl) -> bool {
-    let (free, _) = free_for_jobs(f, s);
-    let lacks = |need: u64| (need + cache_margin(need)) as i64 > free;
-    let cand = match &f.head {
-        Some(h) if h.drain_here => Some(&h.est),
-        _ => f.next.as_ref().map(|x| &x.est),
-    };
-    others_over(tg, f)
-        || cand.is_some_and(|e| lacks(est_mib(e, f)))
-        || c.room_head
-            .is_some_and(|h| h.takes_room() && lacks(h.need_mib))
+/// The others at a slow target of TG: the user session's signals, and the memory row at a shortage.
+fn others_over(tg: &forseti::control::StageTargets, f: &Facts, s: &SizingSettings) -> bool {
+    tg.slow.iter().any(|(sg, tv)| {
+        (sg.senses_others() || *sg == Signal::MemSomeSystem)
+            && acts_for(*sg, f, s)
+            && value(*sg, f) >= *tv
+    })
 }
 
 fn proj(f: &Facts, s: &SizingSettings) -> u64 {
@@ -747,6 +741,10 @@ fn check(
                 "invariant 7: a protected job is never shed, frozen or killed"
             );
             let frozen = r.frozen_since_ms.is_some();
+            prop_assert!(
+                frozen || r.need_mib > 0,
+                "invariant 7: a job that holds no memory is never shed, frozen or killed"
+            );
             if !frozen && f.running.len() > 1 {
                 let near = r
                     .est
@@ -757,17 +755,6 @@ fn check(
                     "invariant 7: a near-end job is not acted on while another runs"
                 );
             }
-        }
-        if let Action::Slow {
-            job,
-            memory_high_mib,
-        } = a
-        {
-            let r = f.running.iter().find(|r| r.job == *job).unwrap();
-            prop_assert!(
-                *memory_high_mib >= r.current_mib,
-                "invariant 11: memory.high never below memory.current"
-            );
         }
     }
 
@@ -782,7 +769,7 @@ fn check(
                     | Action::Freeze { .. }
                     | Action::KillPresent { .. }
             )),
-            "invariant 8: a mode, role or settings event writes no memory.high and ends no job"
+            "invariant 8: a mode, role or settings event slows and ends no job"
         );
         if matches!(e, Event::Presence(_) | Event::Role(_)) {
             let w = acts.iter().find_map(|a| match a {
@@ -902,11 +889,16 @@ fn check(
             a,
             Action::Shed { .. } | Action::Freeze { for_prio: None, .. }
         ) {
-            let direct = stage_over(&tg.shed, f, true) || stage_over(&tg.freeze, f, true);
-            // the others: the user session's signals at their slow targets, and the memory row (outside the work slice
-            // and the jobs that are not slowed) at the slow target of memory some
+            let acting = |targets: &BTreeMap<Signal, f64>| {
+                targets
+                    .iter()
+                    .any(|(sg, tv)| acts_for(*sg, f, s) && value(*sg, f) >= *tv)
+            };
+            let direct = acting(&tg.shed) || acting(&tg.freeze);
+            // the others: the user session's signals at their slow targets, and at a shortage the memory row (outside
+            // the work slice and the jobs) at the slow target of memory some
             let delayed = matches!(c.state, State::Slow { windows, .. } if windows + 1 >= 4)
-                && others_over(tg, f);
+                && others_over(tg, f, s);
             prop_assert!(
                 direct || delayed || f.pressure.pct.contains_key(&Signal::MemCritical),
                 "invariant 11: a shed or freeze needs a shed target, or the others after four slow windows"
@@ -973,12 +965,12 @@ fn check(
         prop_assert_eq!(*total, cap, "invariant 13: the action says the free cores");
     }
 
-    // 14. our own slow is not machine pressure (the design, 5.3.2 and 5.3.5): a slow of the pressure rules needs a
-    // claimant, and a memory hold names the others' value (the system's own file and a slowed slice's stall never count)
+    // 14. a slow of the pressure rules needs the others at a slow target, and the machine's own pressure counts only at a
+    // shortage (the design, 5.3.2 and 5.3.5); a memory hold names the others' value (never the system's own file)
     if n.room.is_none() && acts.iter().any(|a| matches!(a, Action::Slow { .. })) {
         prop_assert!(
-            claimant(tg, f, s, n),
-            "invariant 14: no slow without a claimant"
+            others_over(tg, f, s),
+            "invariant 14: no slow for memory pressure while memory is free"
         );
     }
     if window
@@ -1017,8 +1009,8 @@ proptest! {
             w.apply(o)?;
         }
         // calm: no pressure of the others, nothing waits; the controller must come back to Fill with nothing slowed or
-        // frozen. With PSI the system's own file reads 80 % (the stall of our own slowed slices, the c41 fault): it never
-        // holds a start and keeps no slow, because no claimant is left (the design, 5.3.2 and 5.3.5)
+        // frozen. With PSI the system's own file reads 80 % (the c41 fault): it never holds a start and keeps no slow (the
+        // design, 5.3.2 and 5.3.5)
         w.queue.clear();
         w.head = None;
         w.pressure = Pressure::default();
