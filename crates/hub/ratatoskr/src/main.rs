@@ -82,6 +82,15 @@ fn run(b: &saman::Blocking, command: Command) -> ExitCode {
             &mut annall::raw_out(),
         )),
         Command::EmbedWorker(args) => code(muninn::search::worker::run(b, args)),
+        Command::Service { name, dir, socket } => {
+            match holl::service_child::run(&name, &dir, &socket) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    annall::err_line(&format!("ratatoskr service: {}", e.message()));
+                    ExitCode::from(Exit::Usage as u8)
+                }
+            }
+        }
         // Test builds only: one command under the sandbox, judged by its --result file.
         #[cfg(feature = "test-hooks")]
         Command::SandboxRun(args) => code(holl::sandbox::run(b, args)),

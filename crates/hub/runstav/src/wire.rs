@@ -3,6 +3,7 @@
 //! without `id` is a notification.  Not JSON-RPC: there is no `jsonrpc` key and error codes are strings.
 
 use crate::cap::Truncated;
+use crate::service::{Service, ServiceState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -105,6 +106,23 @@ pub enum ErrorCode {
     Internal,
     /// The answer (or a line of the client's) is over a limit; the error's `data` is [`TooLargeData`].
     TooLarge,
+    /// What serves the method cannot answer now; the error's `data` is [`UnavailableData`].
+    Unavailable,
+}
+
+/// The `data` of an `unavailable` error: what cannot answer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum UnavailableData {
+    /// The service of the method does not run, has [`crate::service::IN_FLIGHT`] calls in flight, or its link ended
+    /// with the call in flight.
+    Service {
+        service: Service,
+        state: ServiceState,
+        /// False: the call did not reach the service. True: the link ended with the call in flight, so its outcome is
+        /// not known.
+        sent: bool,
+    },
 }
 
 /// The `data` of a `too-large` error: what was too large and how to ask for less.
@@ -122,6 +140,46 @@ pub struct TooLargeData {
 }
 
 impl Error {
+    /// The error of a call that SERVICE, in STATE, cannot answer. SENT: the call reached it and the link ended, so its
+    /// outcome is not known; SHOWS then names the read that shows it. Its `data` is [`UnavailableData`].
+    pub fn unavailable(
+        service: Service,
+        state: ServiceState,
+        sent: bool,
+        shows: Option<&str>,
+    ) -> Error {
+        let name = service.name();
+        let message = match (sent, state) {
+            (true, _) => {
+                let shows = shows.map_or(String::new(), |read| format!(" `{read}` shows it."));
+                format!(
+                    "The link to the {name} service ended with this call in flight: its outcome is not known.{shows}"
+                )
+            }
+            // a running service refuses a call only for the calls it already has
+            (false, ServiceState::Running) => format!(
+                "The {name} service has {} calls in flight. The call did not reach it: send it again.",
+                crate::service::IN_FLIGHT
+            ),
+            (false, state) => {
+                let is = match state {
+                    ServiceState::Backoff => "in backoff",
+                    other => other.name(),
+                };
+                format!(
+                    "The {name} service is {is}. The call did not reach it: send it again when it runs."
+                )
+            }
+        };
+        let data = UnavailableData::Service {
+            service,
+            state,
+            sent,
+        };
+        let data = serde_json::json!(data);
+        Error::new(ErrorCode::Unavailable, message).with_data(data)
+    }
+
     /// The error for an answer of METHOD (when known) that was BYTES long where LIMIT is the most; NARROW names the
     /// params that ask for less.  Its `data` is [`TooLargeData`].
     pub fn too_large(method: Option<&str>, bytes: u64, limit: u64, narrow: Vec<String>) -> Error {

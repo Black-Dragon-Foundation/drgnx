@@ -96,6 +96,17 @@ pub(crate) fn read_line_within(
     }
 }
 
+/// The hub's error E (the `error` member of an answer) as the CLI's.
+fn hub_error(e: &Value) -> villa::Error {
+    let code = e["code"].as_str().unwrap_or("error");
+    let message = format!("{code}: {}", e["message"].as_str().unwrap_or(""));
+    // a service that cannot answer is no fault of the command: a script may run it again
+    match villa::Kind::from_wire(code) {
+        Some(villa::Kind::Unavailable) => villa::Error::unavailable(message),
+        _ => villa::Error::invalid(message),
+    }
+}
+
 /// How a call waits for its answer: until a deadline, or for as long as the hub is seen alive.
 pub enum Wait<'a> {
     /// Until DEADLINE, then [`villa::Kind::Timeout`].
@@ -367,11 +378,7 @@ impl Client {
                 continue;
             }
             if let Some(e) = v.get("error") {
-                return Err(villa::Error::invalid(format!(
-                    "{}: {}",
-                    e["code"].as_str().unwrap_or("error"),
-                    e["message"].as_str().unwrap_or("")
-                )));
+                return Err(hub_error(e));
             }
             return Ok(v["result"].clone());
         }
@@ -453,6 +460,18 @@ mod tests {
     use super::*;
     use std::io::BufRead;
     use std::os::unix::fs::PermissionsExt;
+
+    /// A service that cannot answer is `unavailable` to a script, not a wrong command; every other error stays
+    /// `invalid`.
+    #[test]
+    fn a_service_that_cannot_answer_has_its_own_kind() {
+        let e = hub_error(&json!({"code": "unavailable", "message": "The index service is down."}));
+        assert_eq!(e.kind(), villa::Kind::Unavailable, "{e}");
+        assert_eq!(e.message(), "unavailable: The index service is down.");
+        let e = hub_error(&json!({"code": "not-found", "message": "no such job"}));
+        assert_eq!(e.kind(), villa::Kind::Invalid, "{e}");
+        assert_eq!(e.message(), "not-found: no such job");
+    }
 
     /// A stub hub on DIR/hub-x.sock: a challenge, then `ping` answers pid 7 and `hello` a proof of PROOF (`None`: the
     /// right one).  Each connection it takes is counted.

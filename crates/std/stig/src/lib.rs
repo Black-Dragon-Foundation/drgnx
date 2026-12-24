@@ -158,6 +158,16 @@ pub const SYSTEM_RUNTIME_VAR: &str = "XDG_RUNTIME_DIR";
 pub const SYSTEM_DATA_DIRS_VAR: &str = "XDG_DATA_DIRS";
 /// The name of the variable that holds the system's config search path (`XDG_CONFIG_DIRS`), as [`SYSTEM_DATA_DIRS_VAR`].
 pub const SYSTEM_CONFIG_DIRS_VAR: &str = "XDG_CONFIG_DIRS";
+/// The variables that decide where [`config`], [`state`], [`cache`], [`data`] and [`runtime`] are: a process of this
+/// program that must find the same folders gets them by name.
+pub const DIR_VARS: &[&str] = &[
+    HOME_VAR,
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    SYSTEM_RUNTIME_VAR,
+];
 
 /// The system's runtime directory (see [`SYSTEM_RUNTIME_VAR`]), when the environment gives an absolute one.
 pub fn system_runtime_dir() -> Option<PathBuf> {

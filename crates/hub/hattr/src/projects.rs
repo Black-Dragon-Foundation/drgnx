@@ -80,6 +80,64 @@ fn hub(b: &saman::Blocking) -> Hub {
     }
 }
 
+// the view that a service makes of the data gives what the settings give, value and `seen`, for each runtime setting:
+// with no project, with a served project by its id and by its folder, and with a project that the settings do not know
+#[test]
+fn the_view_of_the_settings_gives_what_the_settings_give() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = h.dir.path().join("p");
+        repo(b, &work);
+        project_file(
+            b,
+            &work,
+            "search.rules = { ignore = [\"a/**\"] }\nsearch.off = true\n",
+        );
+        let (id, _) = h.s.serve(b, &work).unwrap();
+        let moved = h.s.view_changes();
+        let before = *moved.borrow();
+        let set = vec![crate::overrides::Override {
+            name: "search.base".into(),
+            value: serde_json::json!("main"),
+            source: "test".into(),
+        }];
+        saman::block_on_current(async {
+            let owners = saman::tree::Tree::strict("hattr-view", saman::tree::Mode::Together);
+            h.s.start_turns(&owners);
+            h.s.set_overrides(Some(&id), set).await.unwrap();
+            owners.stop(&saman::Cancel::new()).await;
+        });
+        assert!(
+            *moved.borrow() > before,
+            "a change of one project's set moves the view"
+        );
+        let text = serde_json::to_string(&h.s.view_data()).unwrap();
+        let view = crate::View::new(&serde_json::from_str(&text).unwrap()).unwrap();
+        assert_eq!(view.values(), &h.s.current().loaded.values);
+        let folder = eitri::fs::canonicalize(b, &work).unwrap();
+        let folder = folder.to_string_lossy();
+        for project in [None, Some(id.as_str()), Some(&*folder), Some("unknown")] {
+            assert_eq!(view.values_for(project), h.s.values_for(project));
+            for s in crate::RUNTIME {
+                assert_eq!(
+                    view.effective(s.name, project),
+                    h.s.effective(s.name, project),
+                    "{} for {project:?}",
+                    s.name
+                );
+                if let Some(p) = project {
+                    assert_eq!(view.project_value(s.name, p), h.s.project_value(s.name, p));
+                }
+            }
+        }
+        assert_eq!(
+            view.effective("search.base", Some(&folder)),
+            Some((serde_json::json!("main"), true))
+        );
+    })
+    .unwrap();
+}
+
 #[test]
 fn two_worktrees_of_one_repository_share_the_project_local_file() {
     saman::entry(|b| {

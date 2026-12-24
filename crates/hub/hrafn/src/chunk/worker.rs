@@ -800,7 +800,7 @@ impl Worker {
             launch,
             sup: saman::supervise::Supervised::new(
                 "hrafn-parse",
-                saman::supervise::Policy::Transient,
+                saman::supervise::Policy::on_spawn(saman::supervise::Restart::Transient),
             ),
             state: WorkerState::Idle {
                 why: IdleWhy::NotStarted,
@@ -2107,7 +2107,8 @@ mod tests {
                 ChildState::Down {
                     reason: DownReason::Intensity {
                         restarts: INTENSITY,
-                        within: WINDOW
+                        within: WINDOW,
+                        how: saman::supervise::How::Died,
                     }
                 }
             );

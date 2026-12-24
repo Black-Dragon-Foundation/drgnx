@@ -256,6 +256,14 @@ fn answer(s: &Serve, v: &Value, hub_nonce: &str) -> Option<(Option<&'static [u8]
             None,
             json!({"id": id, "error": {"code": "not-found", "message": "no such thing"}}),
         )),
+        // a failure whose `data` is the call's `data` param, when it has one
+        "away" => {
+            let mut error = json!({"code": "unavailable", "message": "the service is away"});
+            if let Some(data) = v["params"].get("data") {
+                error["data"] = data.clone();
+            }
+            Some((None, json!({"id": id, "error": error})))
+        }
         "bus/heads" => Some((None, json!({"id": id, "result": {"heads": []}}))),
         "extra" => Some((None, json!({"id": id, "result": {"heads": [], "extra": 1}}))),
         "noisy" => Some((

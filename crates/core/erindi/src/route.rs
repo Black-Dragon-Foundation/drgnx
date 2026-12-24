@@ -13,8 +13,12 @@ use stund::Instant;
 pub(crate) enum Outcome {
     /// The hub's result.
     Answer(Value),
-    /// The hub's error (its wire code and sentence).
-    Error { code: String, message: String },
+    /// The hub's error (its wire code and sentence, and its `data` when it has one).
+    Error {
+        code: String,
+        message: String,
+        data: Option<Value>,
+    },
     /// The deadline passed first.
     Timeout,
     /// The connection ended (or the link was closed) before an answer.
@@ -246,7 +250,7 @@ mod tests {
                         let outcome = if ok {
                             Outcome::Answer(json!(id))
                         } else {
-                            Outcome::Error { code: "e".into(), message: String::new() }
+                            Outcome::Error { code: "e".into(), message: String::new(), data: None }
                         };
                         if let Some(d) = route.answer(id, outcome) {
                             prop_assert_eq!(Some(&d.token), ids.get(&id), "an answer reached another call");

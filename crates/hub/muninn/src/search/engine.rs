@@ -1765,7 +1765,7 @@ impl LocalEngine {
                 last_use: crate::clock::now(),
                 sup: saman::supervise::Supervised::new(
                     "search-engine",
-                    saman::supervise::Policy::Transient,
+                    saman::supervise::Policy::on_spawn(saman::supervise::Restart::Transient),
                 ),
                 usage: BTreeMap::new(),
                 report_at: None,
