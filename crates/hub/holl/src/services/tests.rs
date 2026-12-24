@@ -5,8 +5,7 @@ use serde_json::json;
 use std::sync::Mutex;
 use std::time::Duration;
 use straumr::{Cursor, Delivery, Delta, StoreId};
-use stund::Manual;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 
 const BUILD: &str = "test-build";
 
@@ -36,6 +35,13 @@ impl Handler for Probe {
             }
             Ok(json!({"echo": params}))
         })
+    }
+
+    // a change of the settings is noted in the order of the lines, with the calls
+    fn event(&self, event: &str, data: Value) {
+        if event == SETTINGS {
+            saman::lock(&self.asked).push(format!("{event} {}", data["generation"]));
+        }
     }
 
     fn linked(&self, link: Arc<Link>) {
@@ -120,15 +126,18 @@ struct Rig {
     bus: straumr::Bus,
     tree: saman::tree::Tree,
     started: mpsc::UnboundedReceiver<(Arc<Probe>, tokio::sync::oneshot::Sender<()>)>,
-    clock: Manual,
+    /// The generation of the settings; the data holds it.
+    settings: watch::Sender<u64>,
 }
 
-fn rig(build: &'static str, hello: bool, hold_first: bool, clock: Manual) -> Rig {
+fn rig(build: &'static str, hello: bool, hold_first: bool) -> Rig {
     let bus = straumr::Bus::new(straumr::Limits::default());
     bus.register(StoreId::from("hub-store"), "h1", 0);
     let services = Services::new(&bus, "run-1".into(), BUILD.into());
     let tree = saman::tree::Tree::strict("test-services", saman::tree::Mode::InOrder);
     let (tx, started) = mpsc::unbounded_channel();
+    let (settings, moved) = watch::channel(1);
+    let current = moved.clone();
     services.keep(
         &tree,
         Spec {
@@ -143,7 +152,11 @@ fn rig(build: &'static str, hello: bool, hold_first: bool, clock: Manual) -> Rig
                 hold_first,
                 started: tx,
             }),
-            first: Arc::new(|| vec![(SETTINGS.to_string(), json!({"generation": 1}))]),
+            settings: Feed {
+                moved,
+                data: Arc::new(move || json!({"generation": *current.borrow()})),
+            },
+            first: Arc::new(Vec::new),
         },
     );
     Rig {
@@ -151,46 +164,40 @@ fn rig(build: &'static str, hello: bool, hold_first: bool, clock: Manual) -> Rig
         bus,
         tree,
         started,
-        clock,
+        settings,
     }
 }
+
+/// The most real time a test waits for what the tasks do by themselves: a red, never a hang.
+const WITHIN: Duration = Duration::from_secs(10);
 
 impl Rig {
     fn state(&self) -> ServiceState {
         self.services.list().services[0].state
     }
 
-    /// Runs the tasks until DONE, moving the clock to the next timer when nothing else can run; fails after a bound.
+    /// Runs the tasks until DONE. The clock stands: a test that needs a timer moves it.
     async fn until(&self, what: &str, mut done: impl FnMut(&Rig) -> bool) {
-        for turn in 0..2000 {
-            if done(self) {
-                return;
+        let waited = crate::clock::real_timeout(WITHIN, async {
+            while !done(self) {
+                tokio::task::yield_now().await;
             }
-            tokio::task::yield_now().await;
-            if turn % 100 == 99
-                && let Some(due) = self.clock.next_due()
-            {
-                self.clock.advance(due);
-            }
-        }
-        panic!("never: {what}; {:?}", self.services.list());
+        })
+        .await;
+        assert!(waited.is_ok(), "never: {what}; {:?}", self.services.list());
     }
 
     async fn start(&mut self) -> (Arc<Probe>, tokio::sync::oneshot::Sender<()>) {
-        let mut got = None;
-        for turn in 0..2000 {
-            if let Ok(s) = self.started.try_recv() {
-                got = Some(s);
-                break;
-            }
-            tokio::task::yield_now().await;
-            if turn % 100 == 99
-                && let Some(due) = self.clock.next_due()
-            {
-                self.clock.advance(due);
-            }
-        }
-        got.expect("a service was started")
+        let got = crate::clock::real_timeout(WITHIN, self.started.recv()).await;
+        got.ok().flatten().expect("a service was started")
+    }
+
+    /// The next start of the service after an end: its backoff passes on the clock.
+    async fn restarted(&mut self) -> (Arc<Probe>, tokio::sync::oneshot::Sender<()>) {
+        self.until("backoff", |r| r.state() == ServiceState::Backoff)
+            .await;
+        crate::clock::advance(Duration::from_secs(5)).await;
+        self.start().await
     }
 
     fn ask(&self, method: &str) -> Boxed<'static, Result<LinkAnswer, wire::Error>> {
@@ -205,10 +212,8 @@ impl Rig {
 }
 
 fn test(build: &'static str, hello: bool, hold_first: bool, body: impl AsyncFnOnce(&mut Rig)) {
-    let clock = Manual::default();
-    let _on = clock.on_this_thread();
-    saman::block_on_current(async {
-        let mut r = rig(build, hello, hold_first, clock.clone());
+    crate::clock::on_virtual(async {
+        let mut r = rig(build, hello, hold_first);
         body(&mut r).await;
         r.end().await;
     });
@@ -255,6 +260,29 @@ fn a_service_runs_only_after_its_hello_and_the_lines_before_it() {
     });
 }
 
+// a change of the settings reaches a running service before the next call of it, and with no call too
+#[test]
+fn a_running_service_gets_a_change_of_the_settings_before_the_next_call() {
+    test(BUILD, true, false, async |r| {
+        let (probe, _end) = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        r.settings.send_replace(2);
+        r.ask("probe/echo").await.expect("answered");
+        let changed = format!("{SETTINGS} 2");
+        assert_eq!(
+            *saman::lock(&probe.asked),
+            [SETTINGS, changed.as_str(), "probe/echo"]
+        );
+        r.settings.send_replace(3);
+        let newest = format!("{SETTINGS} 3");
+        r.until("the change with no call", |_| {
+            saman::lock(&probe.asked).contains(&newest)
+        })
+        .await;
+    });
+}
+
 #[test]
 fn a_service_of_another_build_is_refused() {
     test("another-build", true, false, async |r| {
@@ -286,7 +314,7 @@ fn an_ended_link_fails_the_calls_in_flight_as_sent_and_restarts() {
         let e = waiting.await.expect_err("the link ended");
         assert_eq!(e.code, wire::ErrorCode::Unavailable);
         assert_eq!(e.data.as_deref().expect("data")["sent"], json!(true));
-        let _second = r.start().await;
+        let _second = r.restarted().await;
         r.until("running again", |r| r.state() == ServiceState::Running)
             .await;
     });
@@ -296,6 +324,7 @@ fn an_ended_link_fails_the_calls_in_flight_as_sent_and_restarts() {
 fn a_service_with_no_hello_in_time_is_ended() {
     test(BUILD, false, false, async |r| {
         let _first = r.start().await;
+        crate::clock::advance(Duration::from_secs(31)).await;
         r.until("backoff", |r| r.state() == ServiceState::Backoff)
             .await;
         let why = r.services.list().services[0]
@@ -336,7 +365,7 @@ fn a_restarted_service_that_published_nothing_resyncs_its_subscribers() {
         let cursor = r.bus.head(&store).expect("registered");
         let mut follow = r.bus.subscribe([cursor]);
         drop(end);
-        let (second, _end) = r.start().await;
+        let (second, _end) = r.restarted().await;
         r.until("running again", |r| r.state() == ServiceState::Running)
             .await;
         register(&second, "b")

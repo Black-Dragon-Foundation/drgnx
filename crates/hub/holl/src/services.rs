@@ -13,7 +13,7 @@ use crate::dispatch::Routed;
 use crate::link::{Incoming, Link, LinkAnswer, NotSent};
 use kall::Outbox;
 use runstav::service::{
-    CHANGE, HELLO, Hello, LinkCaller, REGISTER, RESYNC, Register, Service, ServiceState,
+    CHANGE, HELLO, Hello, LinkCaller, REGISTER, RESYNC, Register, SETTINGS, Service, ServiceState,
 };
 use runstav::wire;
 use saman::supervise::{ChildState, DownReason, Event, How, Policy, Supervised};
@@ -117,12 +117,23 @@ impl Launch for Exe {
 /// The lines a service gets before it is `Running`, in order: each a method and its params.
 pub type First = Arc<dyn Fn() -> Vec<(String, Value)> + Send + Sync>;
 
+/// The settings as a service gets them: the first line, then each newer one.
+#[derive(Clone)]
+pub struct Feed {
+    /// Moves with each change of what `data` gives.
+    pub moved: watch::Receiver<u64>,
+    pub data: Arc<dyn Fn() -> Value + Send + Sync>,
+}
+
 /// One service the hub keeps.
 #[derive(Clone)]
 pub struct Spec {
     pub service: Service,
     pub policy: Policy,
     pub launch: Arc<dyn Launch>,
+    /// The settings, sent before all other lines and again at each change.
+    pub settings: Feed,
+    /// The lines after the settings that must be answered before `Running`, in their order.
     pub first: First,
 }
 
@@ -150,6 +161,22 @@ struct Row {
     state: ChildState<Refusal>,
     /// The link of a running one.
     link: Option<Arc<Link>>,
+    feed: Feed,
+    /// The generation of the settings that the running one has.
+    sent: u64,
+}
+
+impl Row {
+    /// Sends a running service the settings that are newer than the ones it has, before what is queued after this.
+    fn push_settings(&mut self) {
+        let Some(link) = &self.link else {
+            return;
+        };
+        let now = *self.feed.moved.borrow();
+        if now != self.sent && link.event(SETTINGS, (self.feed.data)()) {
+            self.sent = now;
+        }
+    }
 }
 
 /// The services, their states and their links.
@@ -183,6 +210,8 @@ impl Services {
             Row {
                 state: ChildState::Starting,
                 link: None,
+                feed: spec.settings.clone(),
+                sent: 0,
             },
         );
         self.changed(service);
@@ -285,10 +314,11 @@ impl Services {
 
     /// SERVICE's state as a caller reads it, and its link when a call may go there.
     fn route(&self, service: Service) -> (ServiceState, Option<Arc<Link>>) {
-        let rows = saman::lock(&self.rows);
-        let Some(row) = rows.get(&service) else {
+        let mut rows = saman::lock(&self.rows);
+        let Some(row) = rows.get_mut(&service) else {
             return (ServiceState::Down, None);
         };
+        row.push_settings();
         match (wire_state(&row.state), &row.link) {
             // its link has ended and its task has not said so yet
             (ServiceState::Running, None) => (ServiceState::Backoff, None),
@@ -342,7 +372,7 @@ impl Services {
                 ChildState::Backoff { until, .. } => {
                     tokio::select! {
                         // timer: deadline — a restart backoff ends at a set time; no event ends it
-                        () = stund::sleep(until.saturating_duration_since(stund::Instant::now())) => {
+                        () = crate::clock::sleep_until(until) => {
                             child.handle(Event::BackoffOver);
                             self.show(service, &child, None);
                         }
@@ -370,6 +400,8 @@ impl Services {
         stopping: &mut watch::Receiver<bool>,
     ) {
         let service = spec.service;
+        // a deadline and not a span, taken before the launch: it holds the launch too
+        let hello_by = child.hello_within().map(|d| crate::clock::now() + d);
         let started = tokio::select! {
             started = spec.launch.launch() => started,
             () = stopped(stopping) => return,
@@ -389,12 +421,12 @@ impl Services {
             link: link.clone(),
             registered: BTreeSet::new(),
             follower: None,
+            settings: 0,
         };
-        let within = child.hello_within();
         let outcome = tokio::select! {
             outcome = self.start(spec, &mut run, &mut incoming) => outcome,
             // timer: peer-may-vanish — a process that hangs before its hello sends no event
-            () = stund::sleep(within.unwrap_or_default()), if within.is_some() => {
+            () = crate::clock::sleep_until(hello_by.unwrap_or_else(crate::clock::now)), if hello_by.is_some() => {
                 Start::Ended(Some(How::NoHello))
             }
             () = stopped(stopping) => Start::Ended(None),
@@ -402,9 +434,24 @@ impl Services {
         match outcome {
             Start::Ready => {
                 child.hello(process.pid());
+                let mut moved = spec.settings.moved.clone();
+                moved.mark_changed();
+                if let Some(row) = saman::lock(&self.rows).get_mut(&service) {
+                    row.sent = run.settings;
+                }
                 self.show(service, child, Some(link.clone()));
+                let mut settings_end = false;
                 loop {
                     tokio::select! {
+                        changed = moved.changed(), if !settings_end => match changed {
+                            Ok(()) => {
+                                if let Some(row) = saman::lock(&self.rows).get_mut(&service) {
+                                    row.push_settings();
+                                }
+                            }
+                            // no more changes come from a source that is gone
+                            Err(_) => settings_end = true,
+                        },
                         message = incoming.recv() => match message {
                             Some(message) => self.take(&mut run, message),
                             None => break,
@@ -473,7 +520,10 @@ impl Services {
                 follow(subscription, run.link.clone()),
             ));
         }
-        for (method, params) in (spec.first)() {
+        // read before the data: a change that comes now is sent again once it runs
+        run.settings = *spec.settings.moved.borrow();
+        let settings = (SETTINGS.to_string(), (spec.settings.data)());
+        for (method, params) in std::iter::once(settings).chain((spec.first)()) {
             let Ok(mut answer) = run.link.call(&method, params, None) else {
                 return Start::Ended(None);
             };
@@ -555,6 +605,8 @@ struct Run {
     registered: BTreeSet<straumr::StoreId>,
     /// Sends it the changes of the stores it follows; dropped with the run.
     follower: Option<saman::Task<()>>,
+    /// The generation of the settings sent before `Running`.
+    settings: u64,
 }
 
 /// The answer of a call that has nothing to give.
@@ -638,5 +690,5 @@ fn why(state: &ChildState<Refusal>) -> Option<String> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-hooks"))]
 mod tests;

@@ -73,12 +73,14 @@ fn keep_probe(front: &Arc<Front>) {
                 program,
                 args: vec!["service".into(), name.into()],
             }),
-            first: Arc::new(|| {
-                vec![(
-                    runstav::service::SETTINGS.to_string(),
-                    serde_json::json!({}),
-                )]
-            }),
+            settings: {
+                let settings = front.settings.clone();
+                crate::services::Feed {
+                    moved: settings.view_changes(),
+                    data: Arc::new(move || settings.view_data()),
+                }
+            },
+            first: Arc::new(Vec::new),
         },
     );
 }

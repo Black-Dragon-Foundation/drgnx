@@ -23,6 +23,7 @@ use serde_json::Value;
 mod file;
 mod shipped;
 mod theme;
+mod wire;
 use file::FileSpec;
 pub use file::parse_toml;
 pub use shipped::define_shipped;

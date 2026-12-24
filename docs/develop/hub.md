@@ -373,11 +373,18 @@ registry knows. In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the pla
   each way. No client sees these lines. The `Debug` text of a line shows its id and size, never its params or result,
   which can hold a key; a line that cannot be read is reported by its size and column only, and ends the link.
 - **The start.** The service says `link/hello` with its build, its name and the bus stores that it follows. A service
-  of another build is `down` until the hub restarts. Then the hub sends the lines that come first, and each of them must
-  be answered before the service is `running`. No client call goes to a service before that.
+  of another build is `down` until the hub restarts. Then the hub sends the lines that come first, the settings before
+  all others, and each of them must be answered before the service is `running`. No client call goes to a service before
+  that.
+- **The settings.** A service has no settings files and no store of them. `link/settings` carries the data of a
+  `hattr::View`, which gives the same reads as the hub's `Settings` (`values_for`, `effective`, `project_value`) and
+  has no writer. The hub sends each newer generation to a running service: when the change happens, and always before
+  a call that is made after it.
 - **A call.** A row of the registry that a service serves is not decoded by the hub: after the checks of class and
   protocol, the client's params cross as they came (`dispatch`, step 3). No code of the hub may read the params of such a
   row; a test holds this. The connection does not wait for the answer.
+  A forwarded call names no project: the service reads `project` from the params itself, so each row of a service that
+  works for one project has that param.
 - **`unavailable`.** A service that is not `running` answers `unavailable` with `data.sent: false`. A link that ends with
   a call in flight gives `data.sent: true`: the call may have run. A link that has ended gives no more answers. The CLI's
   client keeps it as an `unavailable` error, not a wrong command, and the editor's client keeps `data` (`erindi::sent`).

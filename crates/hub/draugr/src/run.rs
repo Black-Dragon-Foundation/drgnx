@@ -58,6 +58,18 @@ pub fn run_supervised_with_input(
 }
 
 async fn run_supervised_async(spec: Spec, input: Vec<u8>, window: Duration) -> io::Result<Output> {
+    let work = |pgid| saman::block_in_place(|b| crate::progress::group_work(b, pgid));
+    supervised(spec, input, window, work).await
+}
+
+/// The supervised run, with WORK as the measure of what the child's group has done: a test steps it, so that what a
+/// window's end does never depends on how much of the CPU a child got.
+async fn supervised(
+    spec: Spec,
+    input: Vec<u8>,
+    window: Duration,
+    work: impl Fn(i32) -> Option<u64>,
+) -> io::Result<Output> {
     let mut child = spawn(spec).await?;
     let pgid = child.id();
     let mut stdout = child.take_stdout();
@@ -80,14 +92,14 @@ async fn run_supervised_async(spec: Spec, input: Vec<u8>, window: Duration) -> i
         Ok::<_, io::Error>(bytes)
     };
     let mut read = Box::pin(async { tokio::join!(write, read) });
-    let mut seen = saman::block_in_place(|b| crate::progress::group_work(b, pgid));
+    let mut seen = work(pgid);
     let (written, bytes) = loop {
         match stund::within(window, &mut read).await {
             Ok(done) => break done,
             Err(over) => {
                 // timer: a hung process gives no event, so this one deadline is a look at its group's work, armed again
                 // while the group works (never a repeating tick)
-                let now = saman::block_in_place(|b| crate::progress::group_work(b, pgid));
+                let now = work(pgid);
                 if now.is_some() && now != seen {
                     seen = now;
                     continue;
@@ -339,20 +351,50 @@ mod tests {
         );
     }
 
-    /// A shell that works (CPU) for much longer than the window of the supervised runs below.
-    const WORKS: &str = "i=0; while [ $i -lt 3000000 ]; do i=$((i+1)); done; echo done";
-
     /// A child that is slow but works is not killed at the end of a window: the window is armed again while its group
-    /// makes progress; one that stops is killed in one window.
+    /// makes progress; one that stops is killed in one window. The clock and the measure of its work are the test's,
+    /// so the order is the test's too.
     #[test]
     fn a_supervised_child_that_works_outlives_its_window_and_one_that_hangs_does_not() {
+        const WINDOW: Duration = Duration::from_secs(3600);
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
+        // what each look at the group gives: the start, then the end of each window
+        let looks = std::sync::atomic::AtomicUsize::new(0);
+        let work = |_| match looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => Some(0),
+            // it worked in the first window, and not in the second
+            _ => Some(1),
+        };
+        let seen = |n| looks.load(std::sync::atomic::Ordering::SeqCst) == n;
+        let e = saman::block_on_current(async {
+            let run = supervised(sh("sleep 600"), Vec::new(), WINDOW, work);
+            let steps = async {
+                for look in [1, 2] {
+                    while !(seen(look) && clock.next_due() == Some(WINDOW)) {
+                        tokio::task::yield_now().await;
+                    }
+                    clock.advance(WINDOW);
+                }
+            };
+            tokio::join!(run, steps).0
+        })
+        .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+        assert!(e.to_string().contains("no progress"), "{e}");
+        assert!(
+            seen(3),
+            "one look at its start and one at the end of each of two windows"
+        );
+    }
+
+    /// The measure of the real runs: a child that ends by itself in its window gives its output.
+    #[test]
+    fn a_supervised_child_that_ends_gives_its_output() {
         saman::entry(|b| {
-            let out = run_supervised(b, sh(WORKS), Duration::from_millis(100)).unwrap();
+            let out = run_supervised(b, sh("echo done"), Duration::from_secs(60)).unwrap();
             assert_eq!(out.stdout, b"done\n");
             assert_eq!(out.status.code(), Some(0));
-            let e = run_supervised(b, sh("sleep 600"), Duration::from_millis(300)).unwrap_err();
-            assert_eq!(e.kind(), io::ErrorKind::TimedOut);
-            assert!(e.to_string().contains("no progress"), "{e}");
         })
         .unwrap();
     }

@@ -16,6 +16,9 @@ use super::load::{self, FileState, Kv, Loaded, Problem, Stamp};
 use super::overrides::{self, Override};
 use super::{RuntimeValues, defaults, providers, trust};
 
+mod view;
+pub use view::View;
+
 /// A setting as one level's file has it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerValue {
@@ -254,6 +257,9 @@ pub struct Settings {
     /// Held across the replace of `current`, the step of `version` and the publish of that version, so that versions
     /// reach the bus in order and an older build of `current` never replaces a newer one.
     order: Mutex<()>,
+    /// The generation of what a [`View`] is made of: every change of the settings goes through `recompute`, which
+    /// moves it.
+    view_moved: tokio::sync::watch::Sender<u64>,
 }
 
 /// The settings' name on the change bus.
@@ -308,6 +314,7 @@ impl Settings {
             bus: OnceLock::new(),
             version: AtomicU64::new(0),
             order: Mutex::new(()),
+            view_moved: tokio::sync::watch::channel(0).0,
         }
     }
 
@@ -507,13 +514,10 @@ impl Settings {
     fn project_key(&self, project: Option<&str>) -> Option<String> {
         let p = project?;
         let served = saman::lock(&self.served);
-        if served.contains_key(p) {
-            return Some(p.to_string());
-        }
-        let by_root = served
+        let folders = served
             .iter()
-            .find(|(_, s)| s.worktree == Path::new(p) || s.main == Path::new(p));
-        Some(by_root.map_or(p, |(id, _)| id.as_str()).to_string())
+            .map(|(id, s)| (id.as_str(), s.worktree.as_path(), s.main.as_path()));
+        Some(view::key_of(p, folders))
     }
 
     /// The stamps of every file the stack reads: the user's, the machine's and each served project's two.
@@ -991,6 +995,8 @@ impl Settings {
         if moved {
             self.transition(&order);
         }
+        // a project's set or a served project can change with the values for no project as they were
+        self.view_moved.send_modify(|generation| *generation += 1);
     }
 
     /// What is in effect for some project moved though the values for no project did not (a project's override): one
@@ -1030,22 +1036,15 @@ impl Settings {
         let key = self.project_key(project);
         let project = key.as_deref();
         let seen = project.is_none_or(|p| saman::lock(&self.overrides).scope(Some(p)).is_some());
-        let raw = self.stack.snapshot().value_in(name, &scope(project)).ok()?;
-        let mut values = RuntimeValues::default();
-        overrides::from_json(name, &raw, &mut values).ok()?;
-        Some((overrides::to_json(name, &values)?, seen))
+        let value = view::effective_in(&self.stack.snapshot(), name, &scope(project))?;
+        Some((value, seen))
     }
 
     /// NAME's value in PROJECT's own set, or none when PROJECT never sent one for it (unlike [`Self::effective`], which
     /// falls back to the global value): a setting a project's value is added to, not put in place of.
     pub fn project_value(&self, name: &str, project: &str) -> Option<Value> {
         let overrides = saman::lock(&self.overrides);
-        overrides
-            .scope(Some(project))?
-            .iter()
-            .rev()
-            .find(|o| o.name == name)
-            .map(|o| o.value.clone())
+        view::own_value(overrides.scope(Some(project))?, name)
     }
 
     /// NAME's global value in effect and every project's own value for it (a project that never sent one adds
