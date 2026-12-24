@@ -8,6 +8,9 @@ use super::psi;
 pub use super::psi::{Pressure, PsiLine, parse as parse_pressure};
 use super::run;
 use forseti::{Limits, MachineState};
+// what a host is once it meets the contract, and one thing it lacks with its fix: the `probe-result` and `hello-ok`
+// frames carry them
+use hofr::{Facts, Missing};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -1034,10 +1037,6 @@ pub struct FileFacts {
     /// What the runner folder's file system can do for a second build folder ([`crate::sync::share::probe`]).
     pub share: forseti::share::ShareFacts,
 }
-
-/// What a host is once it meets the contract, and one thing it lacks with its fix: the protocol's types, since the
-/// `probe-result` and `hello-ok` frames carry them.
-pub use hofr::{Facts, Missing};
 
 /// What the contract's tools answered on a host.
 #[derive(Clone, Debug)]

@@ -311,7 +311,7 @@ fn number(text: &str) -> Option<f64> {
     text.trim().parse().ok()
 }
 
-// the stored byte of each metric, in the order of `proto::telemetry::METRICS` (a test holds them equal)
+// the stored byte of each metric, in the order of `hofr::telemetry::METRICS` (a test holds them equal)
 const M_CPU: u8 = 1;
 const M_MEM: u8 = 2;
 const M_MEM_AVAIL: u8 = 3;
