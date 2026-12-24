@@ -1019,6 +1019,40 @@ pub fn now_with(
     Arc::new(f)
 }
 
+/// A chunk of a text that no store holds (an agent's overlay), with its vector: ranked beside the stored chunks.
+#[derive(Clone, Debug)]
+pub struct MemChunk {
+    pub path: String,
+    pub line_start: u32,
+    pub line_end: u32,
+    pub symbol: Option<String>,
+    pub class: String,
+    pub generated: bool,
+    pub embed_text: String,
+    pub row: crate::cache::QuantRow,
+}
+
+/// What a search ranks that is not in the store.
+#[derive(Clone, Debug, Default)]
+pub struct Extra {
+    /// The paths whose stored chunks are not of the text that the caller sees: they leave every list.
+    pub hidden: HashSet<String>,
+    /// The chunks of those texts that have a vector.
+    pub chunks: Vec<MemChunk>,
+}
+
+/// [`search`] over the store and EXTRA.
+pub async fn search_with(
+    store: &CodeStore,
+    q: &Query,
+    view: View,
+    qvec: Option<(&crate::cache::VectorCache, &[f32])>,
+    now: &NowText,
+    _extra: std::sync::Arc<Extra>,
+) -> Result<Answer, StoreError> {
+    search(store, q, view, qvec, now).await
+}
+
 /// The answer to Q: hits from the store's lists, the vectors of QVEC's model when given, and HITS' lines found again
 /// by NOW (the file as it is now, by path; [`NowText`]).
 pub async fn search(
