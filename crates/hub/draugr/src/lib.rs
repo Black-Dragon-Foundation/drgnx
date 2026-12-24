@@ -39,7 +39,7 @@ pub use spawn::{
     Child, Opts, PassFd, Redirect, START_DEADLINE, Spec, StderrTail, exec, spawn, spawn_direct,
     spawn_now, spawn_pinned, spawn_pinned_with, spawn_with,
 };
-pub use starttime::{boot_id, start_time};
+pub use starttime::{boot_id, running_start_time, start_time};
 
 /// The descriptor TARGET that this process's starter passed to it ([`spawn::Spec::pass_fds`]): owned from here, and
 /// closed in every child this process starts. One time for each number; a number that holds nothing is an error.

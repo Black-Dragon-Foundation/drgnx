@@ -309,6 +309,17 @@ pub async fn same_process_async(pid: i32, start_time: u64) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether PID still runs as the process that started at START_TIME. A zombie does not run; [`same_process`] counts it,
+/// for its group is still its own. A failed hand-off is "runs": nothing is taken as ended that may not be.
+pub async fn runs_async(pid: i32, start_time: u64) -> bool {
+    saman::blocking::FS
+        .run("leidangr-runs", move |b| {
+            draugr::running_start_time(b, pid) == Some(start_time)
+        })
+        .await
+        .unwrap_or(true)
+}
+
 /// The exit code the wrapper wrote, if it got that far (`CODE TOKEN`; an older hub's wrapper wrote the code alone).
 pub fn read_exit(b: &saman::Blocking, dir: &Path) -> Option<i32> {
     eitri::fs::read_to_string(b, dir.join("exit"))

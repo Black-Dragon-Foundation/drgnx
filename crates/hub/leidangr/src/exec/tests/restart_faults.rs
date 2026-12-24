@@ -93,7 +93,8 @@ fn fifo(b: &saman::Blocking, path: &Path) {
 }
 
 /// A job ends by itself while no hub runs: the next hub takes its result from the exit that its wrapper left, a red one
-/// here (its code is its own, never a guess).
+/// here (its code is its own, never a guess). A child of its group that lives on changes nothing, as under a hub that
+/// never went away: the job's own process decides, also while nobody has read its end (here it stays a zombie).
 #[test]
 fn a_job_that_ends_while_no_hub_runs_keeps_its_result() {
     saman::entry(|b| {
@@ -106,7 +107,7 @@ fn a_job_that_ends_while_no_hub_runs_keeps_its_result() {
                 .start(spec(
                     Starter::User,
                     d.path(),
-                    "read x < go; echo said; exit 3",
+                    "sleep 60 >/dev/null 2>&1 & read x < go; echo said; exit 3",
                     Duration::from_secs(60),
                 ))
                 .await
@@ -148,6 +149,8 @@ fn a_job_that_ends_while_no_hub_runs_keeps_its_result() {
                 (ExecStatus::Done, Some(3))
             );
             assert_eq!(r.log_slice(b, &id, 0, 10), ["said"]);
+            let group = left.pid.unwrap();
+            draugr::kill_group(group, Duration::from_secs(1), &draugr::RealSignaller).await;
         });
     })
     .unwrap();

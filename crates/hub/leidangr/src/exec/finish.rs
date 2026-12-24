@@ -806,7 +806,7 @@ impl Inner {
                 // it ended by itself while no hub ran: its own exit file is its result, and nothing of it is left to
                 // watch (its time box may be over since, which would name the wrong end)
                 if let (Some(pid), Some(t)) = (c.pid, c.start_time)
-                    && !unit::same_process_async(pid, t).await
+                    && !unit::runs_async(pid, t).await
                 {
                     tracing::info!(job = c.id, "exec: a job ended while no hub ran: its exit file says how");
                     ending.insert(c.id.clone());
