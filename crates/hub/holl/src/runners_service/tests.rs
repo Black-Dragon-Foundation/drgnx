@@ -42,6 +42,7 @@ fn linked(answer: fn(&str) -> Value) -> (Arc<Link>, Arc<Link>, Asked) {
                         id: r.id,
                         result,
                         ignored: Vec::new(),
+                        generation: 0,
                     }),
                 );
             }
@@ -212,6 +213,7 @@ fn the_composed_service_registers_its_jobs_store_with_the_hub() {
                             id: r.id,
                             result: Value::Null,
                             ignored: Vec::new(),
+                            generation: 0,
                         }),
                     );
                 }
@@ -231,6 +233,63 @@ fn the_composed_service_registers_its_jobs_store_with_the_hub() {
             .expect("the hub");
         let said: runstav::service::Register = serde_json::from_value(said).unwrap();
         assert_eq!(said.store.0, "jobs");
+        service.prepare_stop().await;
+        front.end_now().await;
+    })
+}
+
+// the hub gets the whole set of the live jobs once the queue is open, and an answer names the generation of that set
+#[test]
+fn the_composed_service_tells_the_live_jobs_whole_and_answers_with_their_generation() {
+    saman::block_on_current(async {
+        let hub_dir = tempfile::tempdir().unwrap();
+        let front = crate::runner::graph_plan_tests::front(hub_dir.path()).await;
+        let data = front.settings.view_data(NEEDS.settings);
+        let service = composed(&hub_dir.path().join("service").join("runners"));
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (service_end, mut from_hub) = Link::open(ours);
+        let (hub_end, mut from_service) = Link::open(theirs);
+        saman::spawn("test:service-end", async move {
+            while from_hub.recv().await.is_some() {}
+        })
+        .detach("ends with the link");
+        let (told, mut sets) = tokio::sync::mpsc::unbounded_channel();
+        saman::spawn("test:hub-end", async move {
+            while let Some(message) = from_service.recv().await {
+                match message {
+                    Incoming::Event(e) if e.event == leidangr::port::live::SET => {
+                        if told.send(e.data).is_err() {
+                            return;
+                        }
+                    }
+                    Incoming::Request(r) => hub_end.answer(
+                        r.id,
+                        Ok(LinkAnswer {
+                            id: r.id,
+                            result: Value::Null,
+                            ignored: Vec::new(),
+                            generation: 0,
+                        }),
+                    ),
+                    _ => {}
+                }
+            }
+        })
+        .detach("ends with the link");
+        service.linked(Arc::new(service_end));
+        let answered = service
+            .clone()
+            .call(runstav::service::SETTINGS.into(), data, None)
+            .await
+            .expect("the settings are taken");
+        assert!(answered.generation > 0, "no generation");
+        let within = std::time::Duration::from_secs(10);
+        let set = crate::clock::real_timeout(within, sets.recv())
+            .await
+            .expect("the hub is told of the live jobs")
+            .expect("the hub");
+        let set: leidangr::port::live::Set = serde_json::from_value(set).unwrap();
+        assert!(set.whole && set.sessions.is_empty(), "{set:?}");
         service.prepare_stop().await;
         front.end_now().await;
     })

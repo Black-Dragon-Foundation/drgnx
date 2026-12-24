@@ -19,6 +19,7 @@ use std::time::Duration;
 
 mod compose;
 mod host;
+mod live;
 #[cfg(test)]
 mod tests;
 
@@ -131,6 +132,7 @@ impl Handler for Service {
             Ok(Served {
                 result: Value::Null,
                 ignored: Vec::new(),
+                generation: 0,
             })
         })
     }

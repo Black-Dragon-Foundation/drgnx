@@ -365,6 +365,7 @@ mod tests {
                     id: 0,
                     result: json!("first"),
                     ignored: vec!["x".into()],
+                    generation: 0,
                 }),
             );
             let got = first.await.expect("answered").expect("a result");
@@ -410,6 +411,7 @@ mod tests {
                     id: 0,
                     result: json!(1),
                     ignored: Vec::new(),
+                    generation: 0,
                 }),
             );
             // the hub reads this line after the answer
@@ -435,6 +437,7 @@ mod tests {
                     id: 0,
                     result: json!(1),
                     ignored: Vec::new(),
+                    generation: 0,
                 }),
             );
             assert!(from_service.recv().await.is_none());

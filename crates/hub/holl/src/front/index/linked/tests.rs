@@ -118,6 +118,7 @@ impl Handler for Notes {
             Ok(Served {
                 result: json!("an id"),
                 ignored: Vec::new(),
+                generation: 0,
             })
         })
     }

@@ -4,6 +4,7 @@
 //! The runner opens at the first settings data, which the hub sends before all other lines. So the service is `running`
 //! only with an open queue. The store is the hub's `exec` folder: a hub with this service opens no runner of its own.
 
+use super::live::{self, Told};
 use crate::front::index::linked::Line;
 use crate::link::Link;
 use crate::service_child::{Handler, Served};
@@ -64,6 +65,7 @@ pub fn composed(dir: &Path) -> Arc<dyn Handler> {
         tree: saman::tree::Tree::strict("runners-service", saman::tree::Mode::InOrder),
         #[cfg(all(unix, not(target_os = "android")))]
         registry: OnceLock::new(),
+        told: Told::default(),
     })))
 }
 
@@ -83,6 +85,8 @@ pub(super) struct Inner {
     tree: saman::tree::Tree,
     #[cfg(all(unix, not(target_os = "android")))]
     pub(super) registry: OnceLock<Arc<leidangr::runners::registry::Registry>>,
+    /// What the hub was told of the live jobs.
+    pub(super) told: Told,
 }
 
 /// The settings by name, as the view holds them now.
@@ -163,6 +167,13 @@ impl Inner {
                 .ok()?;
             value.as_str().filter(|_| seen).and_then(SendMode::parse)
         });
+    }
+
+    /// The generation of the live jobs that the hub has once it takes what is told now.
+    fn generation(&self) -> u64 {
+        self.link
+            .get()
+            .map_or(0, |link| self.told.sync(link, &self.runner))
     }
 
     pub(super) fn views(&self) -> Views {
@@ -360,7 +371,11 @@ impl Inner {
         let result = leidangr::rows::serve(self, &handle, &caller, params)
             .await
             .ok_or_else(no_row)??;
-        Ok(Served { result, ignored })
+        Ok(Served {
+            result,
+            ignored,
+            generation: self.generation(),
+        })
     }
 }
 
@@ -386,6 +401,16 @@ impl Handler for Jobs {
             if let Some(caller) = caller {
                 return inner.row(id, &method, &params, caller).await;
             }
+            // the hub's own questions about the jobs; one that only tells needs no answer of its own
+            if let Some(answered) =
+                leidangr::port_serve::serve(&inner.runner, &method, params.clone()).await
+            {
+                return Ok(Served {
+                    result: answered?,
+                    ignored: Vec::new(),
+                    generation: inner.generation(),
+                });
+            }
             let result = match method.as_str() {
                 SETTINGS => {
                     inner.settings(&params).map_err(internal)?;
@@ -407,6 +432,7 @@ impl Handler for Jobs {
             Ok(Served {
                 result,
                 ignored: Vec::new(),
+                generation: inner.generation(),
             })
         })
     }
@@ -417,9 +443,14 @@ impl Handler for Jobs {
             return;
         }
         let bus = self.0.bus.clone();
+        let wire = Line(link.clone());
         crate::clock::spawn_in(&self.0.tree, "runners:stores", async move {
-            muninn::far::tell_stores(&bus, &[], &Line(link)).await;
+            muninn::far::tell_stores(&bus, &[], &wire).await;
         });
+        // the ends are taken now, before the queue opens
+        let ends = self.0.runner.subscribe();
+        let following = live::follow(self.0.clone(), link, ends);
+        crate::clock::spawn_in(&self.0.tree, "runners:live", following);
     }
 
     fn event(&self, event: &str, data: Value) {
@@ -433,14 +464,9 @@ impl Handler for Jobs {
     fn prepare_stop(self: Arc<Self>) -> Boxed<'static, ()> {
         let inner = self.0.clone();
         Box::pin(async move {
-            inner.runner.end_networked().await;
+            // the registry's links and the telling of the stores first, then the runner
             inner.tree.stop(&saman::Cancel::new()).await;
-            inner.runner.stop_tasks().await;
-            let closed =
-                crate::clock::blocking(move |b| drop(inner.runner.shutdown_queue(b))).await;
-            if let Err(e) = closed {
-                tracing::warn!("the queue did not stop: {e}");
-            }
+            inner.runner.prepare_stop().await;
         })
     }
 }

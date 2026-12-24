@@ -143,6 +143,7 @@ impl Handler for Hub {
             Ok(Served {
                 result,
                 ignored: Vec::new(),
+                generation: 0,
             })
         })
     }
@@ -417,7 +418,7 @@ impl Hub {
         })
         .await
         .map_err(|e| wire::Error::new(ErrorCode::Internal, e.to_string()))?
-        .map_err(|e| wire::Error::new(ErrorCode::Internal, e))?;
+        .map_err(|e| wire::Error::new(ErrorCode::Internal, e.to_string()))?;
         Ok(Value::Null)
     }
 

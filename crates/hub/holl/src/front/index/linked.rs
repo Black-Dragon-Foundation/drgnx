@@ -108,6 +108,7 @@ impl Handler for HubSide {
             Ok(Served {
                 result: reply.await?,
                 ignored: Vec::new(),
+                generation: 0,
             })
         })
     }
@@ -190,6 +191,7 @@ impl Handler for InProcess {
             Ok(Served {
                 result: result?,
                 ignored,
+                generation: 0,
             })
         })
     }

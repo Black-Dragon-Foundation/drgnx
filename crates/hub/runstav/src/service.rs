@@ -158,6 +158,14 @@ pub struct LinkAnswer {
     /// As [`wire::Answer::ignored`], for a call the hub forwards.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored: Vec<String>,
+    /// The generation of the followed state that the answer saw (0: it speaks of none). The hub waits for it before it
+    /// gives the answer on (`leidangr::port::live`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub generation: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// A call's failure on a link.
@@ -356,6 +364,7 @@ mod tests {
                 id: 7,
                 result: json!(null),
                 ignored: vec!["x".into()],
+                generation: 0,
             }),
             LinkLine::Failure(LinkFailure {
                 id: 8,
@@ -381,6 +390,7 @@ mod tests {
                 id: 7,
                 result: json!({"secret": KEY}),
                 ignored: vec![KEY.into()],
+                generation: 0,
             }),
             LinkLine::Failure(LinkFailure {
                 id: 7,

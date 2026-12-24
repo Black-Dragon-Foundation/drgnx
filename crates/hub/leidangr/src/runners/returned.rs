@@ -606,6 +606,23 @@ pub struct Back {
     pub trust: RunnerTrust,
 }
 
+/// Why the writes of a patch are not in the history before they are made.
+#[derive(Debug)]
+pub enum Unrecorded {
+    /// The history answered that it cannot record them.
+    Failed(String),
+    /// No answer came.
+    NoAnswer(String),
+}
+
+impl fmt::Display for Unrecorded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Unrecorded::Failed(why) | Unrecorded::NoAnswer(why) => f.write_str(why),
+        }
+    }
+}
+
 /// The files an applied patch writes, each with its new bytes (none: removed), told to the history first.
 pub type Writes = [(String, Option<Vec<u8>>)];
 
@@ -620,7 +637,7 @@ pub fn take_back(
     dir: &Path,
     back: &Back,
     held: bool,
-    record: &dyn Fn(&Path, &Writes) -> Result<(), String>,
+    record: &dyn Fn(&Path, &Writes) -> Result<(), Unrecorded>,
 ) -> Vec<String> {
     use super::queue::returned_file;
     let mut lines = Vec::new();
@@ -720,7 +737,7 @@ fn apply(
     back: &Back,
     bytes: &[u8],
     scratch: &Path,
-    record: &dyn Fn(&Path, &Writes) -> Result<(), String>,
+    record: &dyn Fn(&Path, &Writes) -> Result<(), Unrecorded>,
 ) -> Result<usize, (usize, Vec<String>)> {
     let patch = Patch::parse(back.from.clone(), bytes).map_err(|r| (0, vec![r.0]))?;
     let files = patch.files.len();
@@ -813,11 +830,16 @@ fn apply(
         .iter()
         .map(|(p, b, _)| (p.clone(), b.clone()))
         .collect();
-    if let Err(e) = record(tree, &told) {
-        tracing::info!(
+    match record(tree, &told) {
+        Ok(()) => {}
+        Err(Unrecorded::Failed(e)) => tracing::info!(
             "{}: the returned changes are not in the history: {e}",
             tree.display()
-        );
+        ),
+        // the history may hold nothing of what the writes replace: nothing is written
+        Err(Unrecorded::NoAnswer(e)) => {
+            return Err(kept(format!("the history did not answer: {e}")));
+        }
     }
     for (rel, b, mode) in &writes {
         let done = match b {
@@ -1418,7 +1440,7 @@ mod tests {
             });
             eitri::fs::write(b, tree.join("README"), "mine\n").unwrap();
             let record =
-                |_: &Path, _: &Writes| -> Result<(), String> { panic!("nothing is applied") };
+                |_: &Path, _: &Writes| -> Result<(), Unrecorded> { panic!("nothing is applied") };
             let lines = take_back(b, &job, &back(&tree), false, &record);
             assert!(
                 lines[0].starts_with("desk returned changes to 1 file; review it (kept in "),
@@ -1447,6 +1469,62 @@ mod tests {
                 eitri::fs::read_to_string(b, tree.join("README")).unwrap(),
                 "one\n"
             );
+        })
+        .unwrap();
+    }
+
+    /// [D]With no answer from the history nothing is written: the patch stays for review.
+    #[test]
+    fn a_patch_whose_history_does_not_answer_is_kept_and_the_tree_stays() {
+        saman::entry(|b| {
+            let (_t, tree, job) = returned(b, |c| {
+                eitri::fs::write(b, c.join("README"), "one\ntwo\n").unwrap()
+            });
+            let record =
+                |_: &Path, _: &Writes| Err(Unrecorded::NoAnswer("the hub did not answer".into()));
+            let lines = take_back(b, &job, &back(&tree), false, &record);
+            assert!(
+                lines[0].starts_with("desk returned changes to 1 file; review it (kept in "),
+                "{lines:?}"
+            );
+            assert_eq!(
+                lines[1],
+                "  not applied: the history did not answer: the hub did not answer"
+            );
+            assert_eq!(
+                eitri::fs::read_to_string(b, tree.join("README")).unwrap(),
+                "one\n"
+            );
+        })
+        .unwrap();
+    }
+
+    /// [D]A result that comes again after its files were written changes nothing, and the patch is kept.
+    #[test]
+    fn a_result_that_comes_again_changes_nothing_and_is_kept() {
+        saman::entry(|b| {
+            let (_t, tree, job) = returned(b, |c| {
+                eitri::fs::write(b, c.join("README"), "one\ntwo\n").unwrap();
+                eitri::fs::write(b, c.join("src/b.rs"), "fn b() {}\n").unwrap();
+                eitri::fs::remove_file(b, c.join("src/a.rs")).unwrap();
+            });
+            let told = std::cell::Cell::new(0);
+            let record = |_: &Path, _: &Writes| {
+                told.set(told.get() + 1);
+                Ok(())
+            };
+            take_back(b, &job, &back(&tree), false, &record);
+            let lines = take_back(b, &job, &back(&tree), false, &record);
+            assert_eq!(told.get(), 1);
+            assert!(
+                lines[0].starts_with("desk returned changes to 3 files; review them (kept in "),
+                "{lines:?}"
+            );
+            assert_eq!(
+                eitri::fs::read_to_string(b, tree.join("README")).unwrap(),
+                "one\ntwo\n"
+            );
+            assert!(!eitri::fs::present(b, tree.join("src/a.rs")));
         })
         .unwrap();
     }

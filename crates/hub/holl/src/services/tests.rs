@@ -41,6 +41,7 @@ impl Handler for HubSide {
             Ok(Served {
                 result: json!(method),
                 ignored: Vec::new(),
+                generation: 0,
             })
         })
     }
@@ -89,6 +90,7 @@ impl Handler for Probe {
             Ok(Served {
                 result: json!({"echo": params}),
                 ignored: Vec::new(),
+                generation: 0,
             })
         })
     }

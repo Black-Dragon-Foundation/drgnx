@@ -169,8 +169,17 @@ impl Machines {
 
 /// The local pool as slots: one per agent-job slot, the busy ones held by "a job" (the pool does not say which).
 async fn local_slots(f: &dyn Host) -> Vec<Slot> {
-    let Some(stjorn::host::SlotCounts { total, free }) = f.jobs().slot_counts().await else {
-        return Vec::new();
+    let stjorn::host::SlotCounts { total, free } = match f.jobs().slot_counts().await {
+        Ok(Some(counts)) => counts,
+        Ok(None) => return Vec::new(),
+        // no answer is not "no slots": one slot that says why
+        Err(e) => {
+            return vec![Slot {
+                id: LOCAL.to_string(),
+                holder: Some(e.message().to_string()),
+                kind: "agent-job".to_string(),
+            }];
+        }
     };
     (0..total)
         .map(|i| Slot {
@@ -299,6 +308,7 @@ pub async fn move_to(f: &dyn Host, _: &Caller, p: MoveParams) -> Result<MoveResu
     let row = exec
         .get(id)
         .await
+        .map_err(|e| invalid("target", e))?
         .ok_or_else(|| invalid("target", format!("no job {id}")))?;
     let moved = exec.move_job(id, to, "user").await.map_err(|e| {
         let at = if e.message().starts_with("no job") {

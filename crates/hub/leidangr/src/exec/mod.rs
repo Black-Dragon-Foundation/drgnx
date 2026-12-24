@@ -45,6 +45,7 @@ pub use toolchain::{env_stamp, env_stamp_ready};
 
 use crate::agents::launch::{self, NetCell};
 use crate::agents::lock::{Enforced, LaunchPlan};
+use crate::port::live::LiveJob;
 use crate::runners::local::{Admission, LocalRunner};
 use crate::runners::projects::Projects;
 use crate::runners::queue::{
@@ -227,6 +228,35 @@ impl Live {
             ))])
     }
 
+    /// Every session's jobs that wait or run, each session's by id: the set that the hub follows.
+    pub fn all(&self) -> BTreeMap<String, Vec<LiveJob>> {
+        let mut all: BTreeMap<String, Vec<LiveJob>> = BTreeMap::new();
+        if let Some(i) = self.jobs.get().and_then(std::sync::Weak::upgrade) {
+            for (session, j, m) in i.live_all() {
+                all.entry(session).or_default().push(LiveJob {
+                    label: m.name.unwrap_or_else(|| m.argv.join(" ")),
+                    id: m.id,
+                    started: m.started,
+                    at: place(&j),
+                });
+            }
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        for (id, session) in saman::lock(&self.started).iter() {
+            all.entry(session.clone()).or_default().push(LiveJob {
+                id: id.clone(),
+                label: String::new(),
+                started: 0.0,
+                at: "here".into(),
+            });
+        }
+        for jobs in all.values_mut() {
+            jobs.sort_by(|a, b| a.id.cmp(&b.id));
+            jobs.dedup_by(|a, b| a.id == b.id);
+        }
+        all
+    }
+
     /// The running jobs SESSION started, as (id, name, start time in seconds), by id: the name is the job's given
     /// one, else its argv.
     pub fn jobs(&self, session: &str) -> Vec<(String, String, f64)> {
@@ -270,18 +300,8 @@ impl Live {
             Some(i) => i.live_of(session),
             None => vec![],
         };
-        let mut out: Vec<(String, String)> = listed
-            .into_iter()
-            .map(|(j, m)| {
-                let machine = j.phase.site().map(|s| s.name().to_string());
-                let at = match machine {
-                    _ if j.phase.queued() => "queued".to_string(),
-                    Some(m) if m != queue::LOCAL => format!("on {m}"),
-                    _ => "here".to_string(),
-                };
-                (m.id, at)
-            })
-            .collect();
+        let mut out: Vec<(String, String)> =
+            listed.into_iter().map(|(j, m)| (m.id, place(&j))).collect();
         #[cfg(any(test, feature = "test-support"))]
         out.extend(
             saman::lock(&self.started)
@@ -292,6 +312,15 @@ impl Live {
         out.sort();
         out.dedup_by(|a, b| a.0 == b.0);
         out
+    }
+}
+
+/// Where a job that waits or runs is: `queued`, `on RUNNER` or `here`.
+fn place(j: &crate::runners::job::Job) -> String {
+    match j.phase.site().map(|s| s.name().to_string()) {
+        _ if j.phase.queued() => "queued".to_string(),
+        Some(m) if m != queue::LOCAL => format!("on {m}"),
+        _ => "here".to_string(),
     }
 }
 
@@ -461,7 +490,7 @@ pub trait ReturnedHistory: Send + Sync {
         session: Option<&str>,
         runner: &str,
         at: f64,
-    ) -> Result<(), String>;
+    ) -> Result<(), crate::runners::returned::Unrecorded>;
     /// Whether job JOB's patch is held for session SID, whose revert runs now (the revert lists it).
     fn patch_returned(&self, b: &saman::Blocking, sid: &str, job: &str) -> bool;
 }
@@ -890,6 +919,8 @@ pub struct Runner {
     down: OnceLock<String>,
     /// `jobs.db` was missing at this start of the hub, on a machine where a hub ran before ([`Runner::store_missing`]).
     store_missing: OnceLock<()>,
+    /// The service's run ends: no job starts from here ([`Runner::prepare_stop`]).
+    stopping: OnceLock<()>,
     /// Held while [`Runner::open`] runs: one open at a time.
     opening: saman::Serial,
     live: Arc<Live>,
@@ -919,6 +950,7 @@ impl Runner {
             inner: OnceLock::new(),
             down: OnceLock::new(),
             store_missing: OnceLock::new(),
+            stopping: OnceLock::new(),
             opening: saman::Serial::new(),
             live: Arc::new(Live::with_bus(bus)),
             events: tokio::sync::broadcast::channel(256).0,
@@ -1389,7 +1421,7 @@ impl Runner {
     /// runs with the user's rights.  A session's job on a full machine is recorded as queued and the id answered at
     /// once; the user's servers (no time box) never queue.
     pub async fn start(&self, spec: ExecSpec) -> Result<String, Refusal> {
-        self.inner()?.clone().start(spec).await
+        self.taking()?.clone().start(spec).await
     }
 
     /// Submit a stage, an artifact build or a canary of a check, typed as the check holds it (its plan is
@@ -1399,7 +1431,15 @@ impl Runner {
         if spec.place.pack.is_none() {
             return Err(refusal("a pack job carries its plan"));
         }
-        self.inner()?.clone().start(spec).await
+        self.taking()?.clone().start(spec).await
+    }
+
+    /// The open runner, when it still takes new jobs.
+    fn taking(&self) -> Result<&Arc<Inner>, Refusal> {
+        if self.stopping.get().is_some() {
+            return Err(setup("the jobs service is stopping"));
+        }
+        self.inner()
     }
 
     /// Job ID's facts as recorded at its submit, with the machine it ran on (a runner's job: `runner/NAME`, its env
@@ -1584,6 +1624,23 @@ impl Runner {
         self.opened()?.queue.prefer(session, to).await
     }
 
+    /// The end of the jobs service's run: no new start, the jobs with a network ended, the tasks stopped, the job store
+    /// flushed and closed. A second call does nothing.
+    pub async fn prepare_stop(&self) {
+        if self.stopping.set(()).is_err() {
+            return;
+        }
+        self.end_networked().await;
+        self.stop_tasks().await;
+        let owner = self.inner.get().and_then(|i| saman::lock(&i.owner).take());
+        if let Some(owner) = owner {
+            let ended = crate::clock::blocking(move |b| drop(owner.end(b))).await;
+            if let Err(e) = ended {
+                tracing::warn!("the queue did not stop: {e}");
+            }
+        }
+    }
+
     /// A graceful stop of the jobs service (channel review S9): end every running networked job `infra: proxy`,
     /// its container before its sidecar, and wait until each end is recorded.  Jobs without network are left as they
     /// are (the next start adopts them).
@@ -1667,6 +1724,12 @@ impl Runner {
     /// The end of job ID was taken (its evidence recorded, or it is no one's).
     pub fn settled(&self, id: &str) {
         saman::lock(&self.unsettled.jobs).retain(|(j, _)| j != id);
+    }
+
+    /// The jobs whose end the reader of the ends has not taken yet.
+    pub fn unsettled(&self) -> Vec<String> {
+        let jobs = saman::lock(&self.unsettled.jobs);
+        jobs.iter().map(|(id, _)| id.clone()).collect()
     }
 
     /// Every end so far was taken (the reader missed some: they are no one's evidence).

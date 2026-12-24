@@ -905,6 +905,27 @@ impl Queue {
             .await
     }
 
+    /// The jobs whose end their record in the work graph has not taken yet (the store's outbox), oldest first.
+    pub async fn work_ends(&self) -> villa::Result<Vec<String>> {
+        let ids = self.ask_owner(|_, _, st| st.store.work_ends()).await?;
+        ids.await
+            .map_err(|_| villa::Error::unavailable("the job store ended"))
+    }
+
+    /// The end of job ID is kept for the work graph; on disk when this answers.
+    pub async fn keep_work_end(&self, id: &str, now: u64) -> villa::Result<()> {
+        let id = id.to_string();
+        self.ask_owner(move |_, _, st| st.store.keep_work_end(&id, now))
+            .await?
+    }
+
+    /// The work graph answered for the end of job ID.
+    pub async fn work_end_told(&self, id: &str) -> villa::Result<()> {
+        let id = id.to_string();
+        self.ask_owner(move |_, _, st| st.store.work_end_told(&id))
+            .await?
+    }
+
     /// Job ID's process started here (P: what the hub finds it by after a restart, and stops it by).
     pub async fn launched(&self, id: &str, p: jb::Proc) -> villa::Result<()> {
         let id = id.to_string();

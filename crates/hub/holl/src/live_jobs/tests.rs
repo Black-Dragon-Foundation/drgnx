@@ -1,0 +1,91 @@
+use super::*;
+use leidangr::port::live::SessionJobs;
+
+fn job(id: &str) -> LiveJob {
+    LiveJob {
+        id: id.into(),
+        label: id.into(),
+        started: 1.0,
+        at: "here".into(),
+    }
+}
+
+fn set(generation: u64, whole: bool, sessions: &[(&str, &[&str])]) -> Set {
+    Set {
+        generation,
+        whole,
+        sessions: sessions
+            .iter()
+            .map(|(sid, jobs)| SessionJobs {
+                session: (*sid).into(),
+                jobs: jobs.iter().map(|j| job(j)).collect(),
+            })
+            .collect(),
+    }
+}
+
+fn ids(live: &LiveJobs, sid: &str) -> Vec<String> {
+    live.jobs(sid).into_iter().map(|j| j.id).collect()
+}
+
+#[test]
+fn a_new_link_replaces_the_whole_set_in_one_step() {
+    let live = LiveJobs::new();
+    live.linked();
+    live.set(set(3, true, &[("a", &["1"]), ("b", &["2"])]));
+    live.set(set(4, false, &[("a", &["1", "3"])]));
+    assert_eq!(ids(&live, "a"), ["1", "3"]);
+    assert_eq!(ids(&live, "b"), ["2"]);
+    live.lost();
+    live.linked();
+    // the old set stays until the new one is whole
+    assert_eq!(ids(&live, "b"), ["2"]);
+    live.set(set(1, true, &[("a", &["3"])]));
+    assert_eq!(ids(&live, "a"), ["3"]);
+    assert_eq!(ids(&live, "b"), Vec::<String>::new());
+}
+
+#[test]
+fn with_the_service_away_the_last_set_stays_and_a_decision_takes_it_as_jobs() {
+    let live = LiveJobs::new();
+    assert!(live.away(), "no set yet");
+    assert!(live.has_jobs("a"));
+    live.linked();
+    live.set(set(1, true, &[("a", &["1"])]));
+    assert!(!live.away());
+    assert!(live.has_jobs("a"));
+    assert!(!live.has_jobs("b"));
+    live.lost();
+    assert!(live.away());
+    assert_eq!(ids(&live, "a"), ["1"]);
+    assert!(live.has_jobs("b"), "away: no session is taken as idle");
+    // a new process has not said its set yet
+    live.linked();
+    assert!(live.away());
+}
+
+#[test]
+fn a_new_link_is_a_gap_in_the_ends() {
+    let live = LiveJobs::new();
+    let mut ends = live.ends();
+    live.linked();
+    assert!(matches!(ends.try_recv(), Ok(Told::Gap)));
+}
+
+#[test]
+fn a_wait_for_a_generation_ends_when_the_set_holds_it() {
+    crate::clock::on_virtual(async {
+        let live = LiveJobs::new();
+        live.linked();
+        live.set(set(1, true, &[]));
+        let mut wait = std::pin::pin!(live.reached(2));
+        tokio::select! {
+            biased;
+            () = &mut wait => panic!("the set holds 1 only"),
+            () = std::future::ready(()) => {}
+        }
+        live.set(set(2, false, &[("a", &["1"])]));
+        wait.await;
+        assert_eq!(ids(&live, "a"), ["1"]);
+    });
+}

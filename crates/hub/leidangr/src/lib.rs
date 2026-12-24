@@ -41,6 +41,7 @@ pub mod exec;
 pub mod host;
 pub mod jobs_db;
 pub mod port;
+pub mod port_serve;
 pub mod rows;
 pub mod runners;
 

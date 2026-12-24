@@ -310,15 +310,17 @@ async fn facts_of(f: &dyn Host, o: &Obs, t: &Thresholds) -> Facts {
     let mut facts = Facts::default();
     if o.status == SessionStatus::Waiting {
         for j in &o.jobs {
+            // no answer is never "dead": the job stays waited on
             let gone = match f.jobs().get(j).await {
-                Some(r) => {
+                Ok(Some(r)) => {
                     !matches!(
                         r.status,
                         runstav::methods::exec::ExecStatus::Running
                             | runstav::methods::exec::ExecStatus::Queued
-                    ) || f.jobs().process_gone(j).await
+                    ) || matches!(f.jobs().process_gone(j).await, Ok(true))
                 }
-                None => true,
+                Ok(None) => true,
+                Err(_) => false,
             };
             if gone {
                 facts.dead_jobs.push(j.clone());

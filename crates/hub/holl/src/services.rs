@@ -14,6 +14,7 @@ use crate::dispatch::Routed;
 use crate::link::{Incoming, Link, LinkAnswer, NotSent};
 use crate::service_child::Handler;
 use kall::Outbox;
+use leidangr::port;
 use runstav::service::{
     CHANGE, GROUPS, HELLO, Hello, LinkCaller, LinkGroups, PREPARE_STOP, REGISTER, RESYNC, Register,
     Service, ServiceState,
@@ -272,6 +273,7 @@ pub struct Services {
     rows: Mutex<BTreeMap<Service, Row>>,
     stopping: watch::Sender<bool>,
     tasks: Mutex<Vec<saman::Task<()>>>,
+    live: Arc<crate::live_jobs::LiveJobs>,
 }
 
 impl Services {
@@ -284,6 +286,7 @@ impl Services {
             rows: Mutex::default(),
             stopping: watch::channel(false).0,
             tasks: Mutex::default(),
+            live: crate::live_jobs::LiveJobs::new(),
         })
     }
 
@@ -409,14 +412,21 @@ impl Services {
                         let (state, _) = services.route(service);
                         wire::Error::unavailable(service, state, true, None)
                     };
-                    let reply = match within {
-                        Some(within) => match crate::clock::timeout(within, answer).await {
-                            Ok(reply) => reply,
-                            Err(_elapsed) => return Err(lost()),
-                        },
-                        None => answer.await,
+                    let whole = async {
+                        let reply = answer.await.unwrap_or_else(|_| Err(lost()))?;
+                        // an answer can overtake the event that it speaks of: it is given on once the set holds it
+                        if service == Service::Runners && reply.generation > 0 {
+                            services.live.reached(reply.generation).await;
+                        }
+                        Ok(reply)
                     };
-                    reply.unwrap_or_else(|_| Err(lost()))
+                    match within {
+                        Some(within) => match crate::clock::timeout(within, whole).await {
+                            Ok(reply) => reply,
+                            Err(_elapsed) => Err(lost()),
+                        },
+                        None => whole.await,
+                    }
                 })
             }
             // a running service refuses only for its calls in flight
@@ -430,6 +440,11 @@ impl Services {
                 Box::pin(async move { Err(error) })
             }
         }
+    }
+
+    /// The jobs service's live jobs and job ends, as this hub follows them.
+    pub fn live(&self) -> Arc<crate::live_jobs::LiveJobs> {
+        self.live.clone()
     }
 
     /// SERVICE's state as a caller reads it, and its link when a call may go there.
@@ -605,6 +620,7 @@ impl Services {
         let (link, mut incoming) = Link::open(stream);
         let link = Arc::new(link);
         let mut run = Run {
+            service,
             link: link.clone(),
             registered: BTreeSet::new(),
             follower: None,
@@ -650,6 +666,9 @@ impl Services {
                 }
                 // before it is published: the handler holds the link before a client's call can reach the service
                 spec.hub.linked(link.clone());
+                if service == Service::Runners {
+                    self.live.linked();
+                }
                 self.show(service, child, Some(link.clone()));
                 let asked = loop {
                     tokio::select! {
@@ -689,6 +708,9 @@ impl Services {
             row.link = None;
         }
         link.close();
+        if service == Service::Runners {
+            self.live.lost();
+        }
         // once for each run with a link, after its last line and before the next process is launched
         let handled = spec.hub.ended();
         let how = process.end(END_WITHIN).await;
@@ -849,6 +871,7 @@ impl Services {
                             id: r.id,
                             result: served.result,
                             ignored: served.ignored,
+                            generation: served.generation,
                         }),
                     );
                 }));
@@ -885,6 +908,20 @@ impl Services {
                     Err(error) => tracing::warn!("a service's groups do not read: {error}"),
                 }
             }
+            Incoming::Event(e) if run.service == Service::Runners && e.event == port::live::SET => {
+                match serde_json::from_value(e.data) {
+                    Ok(set) => self.live.set(set),
+                    Err(e) => tracing::warn!("a live set that is none: {e}"),
+                }
+            }
+            Incoming::Event(e)
+                if run.service == Service::Runners && e.event == port::live::ENDED =>
+            {
+                match serde_json::from_value(e.data) {
+                    Ok(done) => self.live.ended(done),
+                    Err(e) => tracing::warn!("a job's end that is none: {e}"),
+                }
+            }
             Incoming::Event(e) => run.hub.event(&e.event, e.data),
         }
     }
@@ -902,6 +939,7 @@ enum Start {
 
 /// What one process of a service has with the hub.
 struct Run {
+    service: Service,
     link: Arc<Link>,
     /// The bus stores it owns.
     registered: BTreeSet<straumr::StoreId>,
@@ -1017,6 +1055,7 @@ fn done(id: u64) -> LinkAnswer {
         id,
         result: Value::Bool(true),
         ignored: Vec::new(),
+        generation: 0,
     }
 }
 

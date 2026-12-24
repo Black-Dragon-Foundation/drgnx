@@ -61,13 +61,22 @@ impl Inner {
     /// The same set as [`Inner::list`] with RUNNING. Read from the job store's file by a connection of its own
     /// ([`Queue::read_jobs`]): no ask, no cache, no lock of the queue's.
     pub(super) fn live_of(&self, session: &str) -> Vec<(crate::runners::job::Job, Meta)> {
+        self.live_all()
+            .into_iter()
+            .filter(|(of, ..)| of == session)
+            .map(|(_, j, m)| (j, m))
+            .collect()
+    }
+
+    /// [`Inner::live_of`] for every session, each job with the session that started it.
+    pub(super) fn live_all(&self) -> Vec<(String, crate::runners::job::Job, Meta)> {
         self.queue
             .read_jobs()
             .into_iter()
             .filter_map(|j| {
                 let m = Self::meta_from(&j)?;
-                (m.session.as_deref() == Some(session) && j.phase.ended().is_none())
-                    .then_some((j, m))
+                let session = m.session.clone()?;
+                j.phase.ended().is_none().then_some((session, j, m))
             })
             .collect()
     }

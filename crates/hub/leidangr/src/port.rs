@@ -247,3 +247,143 @@ pub struct Broadcast {
     pub event: String,
     pub data: Value,
 }
+
+/// What the hub asks the jobs service for its own work (the client rows that it forwards are not here). Each call has
+/// the link's bound; no answer is `unavailable`, never "no job".
+pub mod calls {
+    use runstav::methods::exec::{StartParams, Started};
+    use serde::{Deserialize, Serialize};
+    use std::path::PathBuf;
+
+    pub const GET: &str = "jobs-port/job-get";
+    pub const DONE: &str = "jobs-port/job-done";
+    pub const LIST: &str = "jobs-port/job-list";
+    pub const STOP: &str = "jobs-port/job-stop";
+    pub const PROCESS_GONE: &str = "jobs-port/job-process-gone";
+    pub const BUSY_IN_TREE: &str = "jobs-port/busy-in-tree";
+    pub const SETTLED: &str = "jobs-port/job-settled";
+    pub const SETTLED_ALL: &str = "jobs-port/jobs-settled-all";
+    pub const SLOTS: &str = "jobs-port/slots";
+    pub const LOG_HEAD: &str = "jobs-port/job-log-head";
+    pub const MOVED: &str = "jobs-port/job-moved";
+    pub const EVIDENCE: &str = "jobs-port/job-evidence";
+    pub const NO_EVIDENCE: &str = "jobs-port/job-no-evidence";
+    pub const META: &str = "jobs-port/job-meta";
+    pub const PREFER: &str = "jobs-port/prefer";
+    pub const MOVE: &str = "jobs-port/job-move";
+    pub const RESTART_ON: &str = "jobs-port/job-restart-on";
+    /// The hub's own start of a sealed job, made with a call of the hub so that the gate can be asked.
+    pub const START_SEALED: &str = "jobs-port/start-sealed";
+
+    /// The request of a job by its id.
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct Id {
+        pub id: String,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct Top {
+        pub top: PathBuf,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct ListOf {
+        pub session: Option<String>,
+        pub running: bool,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct EvidenceOf {
+        pub id: String,
+        pub task: String,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct Prefer {
+        pub session: String,
+        pub machine: String,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct On {
+        pub id: String,
+        pub machine: String,
+        pub by: String,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct Slots {
+        pub total: usize,
+        pub free: usize,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct MovedTree {
+        pub files: Vec<String>,
+        pub facts: vordr::facts::Facts,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct JobMeta {
+        pub cwd: String,
+        pub argv: Vec<String>,
+        pub kind: String,
+        pub image: Option<String>,
+    }
+
+    /// What a move did ([`crate::runners::queue::Moved`]).
+    #[derive(Debug, Serialize, Deserialize)]
+    pub enum Moved {
+        Requeued,
+        Same,
+        Running(String),
+    }
+
+    /// A sealed job ([`START_SEALED`]). The service answers a second request with the same `req` with the first outcome,
+    /// also after it started again.
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct SealedStart {
+        pub req: String,
+        pub label: String,
+        pub tree: PathBuf,
+        pub params: StartParams,
+    }
+
+    pub type SealedStarted = Started;
+}
+
+/// The jobs as the hub follows them: the service owns both and is their one writer.
+pub mod live {
+    use serde::{Deserialize, Serialize};
+
+    /// An event of the service ([`Set`]): the live jobs of sessions.
+    pub const SET: &str = "jobs-port/live";
+    /// An event of the service: a job ended (`runstav::methods::exec::ExecDone`). A job that ended while the link was
+    /// away is told too, before the whole set of the new link.
+    pub const ENDED: &str = "jobs-port/ended";
+
+    /// Each answer of the service says which `generation` of the set it saw, and the hub waits for that generation
+    /// before it gives the answer on.
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct Set {
+        pub generation: u64,
+        /// The set of all sessions, which replaces what the hub holds; else only the sessions named.
+        pub whole: bool,
+        pub sessions: Vec<SessionJobs>,
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct SessionJobs {
+        pub session: String,
+        pub jobs: Vec<LiveJob>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub struct LiveJob {
+        pub id: String,
+        pub label: String,
+        pub started: f64,
+        /// `queued`, `on RUNNER` or `here`.
+        pub at: String,
+    }
+}

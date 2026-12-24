@@ -85,6 +85,11 @@ impl Runs {
         saman::lock(&self.jobs).remove(id)
     }
 
+    /// Puts back a run that was taken and could not be settled.
+    pub fn keep(&self, id: &str, run: Run) {
+        saman::lock(&self.jobs).insert(id.to_owned(), run);
+    }
+
     /// The ids of the runs in flight (claims too), for [`ended_ids`].
     pub fn ids(&self) -> Vec<String> {
         saman::lock(&self.jobs).keys().cloned().collect()
@@ -109,7 +114,7 @@ impl Runs {
 pub async fn ended_ids(front: &dyn Host) -> std::collections::HashSet<String> {
     let mut ended = std::collections::HashSet::new();
     for id in front.orch().ids() {
-        if front.jobs().done(&id).await.is_some() {
+        if matches!(front.jobs().done(&id).await, Ok(Some(_))) {
             ended.insert(id);
         }
     }
@@ -345,7 +350,8 @@ async fn start_claimed(
         },
     );
     // a job that ended before it was added here was missed by the watcher: settled here
-    if front.jobs().done(&id).await.is_some()
+    // no answer: the watcher hears its end, or the gap of a new link settles it
+    if matches!(front.jobs().done(&id).await, Ok(Some(_)))
         && let Some(run) = front.orch().take(&id)
     {
         crate::orch::evidence::settle(front, &id, run).await;
@@ -416,10 +422,10 @@ pub fn cleanup(b: &saman::Blocking, run: &Run) {
 /// between the two is busy in the answer, and one that ended before has its evidence in READ's (its end is taken before
 /// it stops being busy), so red first never judges on evidence read before a run's end was recorded (PR 5, macOS: the
 /// run ended and its evidence landed between the gate's read and its look).
-async fn busy_then_read<T, E>(
-    busy: impl std::future::Future<Output = bool>,
+async fn busy_then_read<B, T, E>(
+    busy: impl std::future::Future<Output = B>,
     read: impl std::future::Future<Output = Result<T, E>>,
-) -> Result<(bool, T), E> {
+) -> Result<(B, T), E> {
     let busy = busy.await;
     Ok((busy, read.await?))
 }
@@ -452,6 +458,11 @@ pub async fn before_merge(
     .await?;
     let Some(pack) = pack else {
         return Ok(Decision::Pass("the job has no rule pack".into()));
+    };
+    // with no answer the tree may be busy: the merge waits, and says why
+    let busy = match busy {
+        Ok(busy) => busy,
+        Err(e) => return Ok(Decision::Wait(e.message().to_string())),
     };
     let tip = judged.map_or_else(|| tree.branch.clone(), str::to_owned);
     let (top, base) = (tree.path.clone(), tree.base.clone());
@@ -513,8 +524,13 @@ pub async fn before_merge(
     // what each job of the evidence ran, read before the (sync) search for the command to repeat
     let mut metas = HashMap::new();
     for e in &evidence {
-        if let Some(m) = front.jobs().meta(&e.job).await {
-            metas.insert(e.job.clone(), m);
+        // no answer would choose another command than the job ran: the gate waits
+        match front.jobs().meta(&e.job).await {
+            Ok(Some(m)) => {
+                metas.insert(e.job.clone(), m);
+            }
+            Ok(None) => {}
+            Err(err) => return Ok(Decision::Wait(err.message().to_string())),
         }
     }
     let meta = |id: &str| metas.get(id).cloned();

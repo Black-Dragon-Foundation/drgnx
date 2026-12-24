@@ -1,0 +1,285 @@
+//! The hub's jobs port ([`stjorn::host::Jobs`]) by calls into the jobs service. Each call has the link's bound, and no
+//! answer is `unavailable`: never "no job".
+
+use crate::services::Services;
+use hattr::host::Boxed;
+use leidangr::port::{self, calls};
+use runstav::methods::exec::{ExecDone, ExecRow, StartParams, Started};
+use runstav::service::{LinkCaller, Service};
+use runstav::wire::{Error, ErrorCode};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::path::Path;
+use std::sync::Arc;
+use stjorn::host::{JobMeta, JobMoved, JobPlace, Jobs, MovedTree, RunningJob, Sealed, SlotCounts};
+use vordr::evidence::Evidence;
+
+/// Why a call into the service that is not there was not answered, in the words a person reads.
+const AWAY: &str = "the jobs service is away";
+
+/// What a task or a person is told of a call that failed: no answer is named, not taken for an answer.
+fn failed(e: Error) -> villa::Error {
+    if e.code == ErrorCode::Unavailable {
+        villa::Error::unavailable(AWAY)
+    } else {
+        villa::Error::invalid(e.message)
+    }
+}
+
+/// The answer was lost on its way: the service may have done what was asked.
+fn outcome_unknown(e: &Error) -> bool {
+    e.code == ErrorCode::Unavailable && e.data.as_ref().is_some_and(|d| d["sent"] == true)
+}
+
+pub struct RunnerJobs {
+    services: Arc<Services>,
+}
+
+impl RunnerJobs {
+    pub fn new(services: Arc<Services>) -> RunnerJobs {
+        RunnerJobs { services }
+    }
+
+    async fn send<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: impl Serialize,
+        caller: Option<LinkCaller>,
+    ) -> Result<T, Error> {
+        let bad = |e: serde_json::Error| Error::new(ErrorCode::Internal, format!("{method}: {e}"));
+        let params = serde_json::to_value(params).map_err(bad)?;
+        let answer = self
+            .services
+            .call(Service::Runners, method, params, caller)
+            .await?;
+        serde_json::from_value(answer.result).map_err(bad)
+    }
+
+    async fn ask<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: impl Serialize,
+    ) -> villa::Result<T> {
+        self.send(method, params, None).await.map_err(failed)
+    }
+
+    /// Sends what needs no answer. A lost one is told again by the gap of the next link.
+    fn tell(&self, method: &'static str, params: impl Serialize) {
+        let Ok(params) = serde_json::to_value(params) else {
+            return;
+        };
+        let answer = self.services.call(Service::Runners, method, params, None);
+        saman::spawn("jobs:tell", async move {
+            if let Err(e) = answer.await {
+                tracing::debug!("{method} was not heard: {}", e.message);
+            }
+        })
+        .detach("ends with its call");
+    }
+
+    /// `exec/start` of the sealed job S. A start whose answer is lost is asked once more with the same request id, so
+    /// that the job starts one time.
+    pub async fn start_sealed(&self, s: &Sealed, mut p: StartParams) -> Result<Started, Error> {
+        // a runner elsewhere would not run it in this sandbox
+        p.local_only = Some(true);
+        let mut id = [0u8; 16];
+        getrandom::fill(&mut id).map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))?;
+        let ask = calls::SealedStart {
+            req: id.iter().map(|b| format!("{b:02x}")).collect(),
+            label: s.label.clone(),
+            tree: s.tree.clone(),
+            params: p,
+        };
+        let user = crate::runner::user();
+        let caller = LinkCaller {
+            class: user.class,
+            sid: user.sid,
+            job: user.job,
+            conn_id: user.conn_id,
+        };
+        match self
+            .send(calls::START_SEALED, &ask, Some(caller.clone()))
+            .await
+        {
+            Err(e) if outcome_unknown(&e) => {
+                self.send(calls::START_SEALED, &ask, Some(caller)).await
+            }
+            answer => answer,
+        }
+    }
+}
+
+fn of_id(id: &str) -> calls::Id {
+    calls::Id { id: id.to_owned() }
+}
+
+fn on(id: &str, machine: &str, by: &str) -> calls::On {
+    calls::On {
+        id: id.to_owned(),
+        machine: machine.to_owned(),
+        by: by.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+impl Jobs for RunnerJobs {
+    fn get<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<ExecRow>>> {
+        Box::pin(self.ask(calls::GET, of_id(id)))
+    }
+    fn done<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<ExecDone>>> {
+        Box::pin(self.ask(calls::DONE, of_id(id)))
+    }
+    fn list<'a>(
+        &'a self,
+        session: Option<&'a str>,
+        running: bool,
+    ) -> Boxed<'a, Result<Vec<ExecRow>, Error>> {
+        Box::pin(async move {
+            let ask = calls::ListOf {
+                session: session.map(str::to_owned),
+                running,
+            };
+            self.send(calls::LIST, ask, None).await
+        })
+    }
+    fn stop<'a>(&'a self, id: &'a str) -> Boxed<'a, Result<ExecRow, Error>> {
+        Box::pin(self.send(calls::STOP, of_id(id), None))
+    }
+    fn process_gone<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<bool>> {
+        Box::pin(self.ask(calls::PROCESS_GONE, of_id(id)))
+    }
+    fn busy_in<'a>(&'a self, top: &'a Path) -> Boxed<'a, villa::Result<bool>> {
+        Box::pin(async move {
+            let ask = port::BusyIn {
+                top: top.to_path_buf(),
+            };
+            self.ask(port::service::BUSY_IN, ask).await
+        })
+    }
+    fn busy_in_tree<'a>(&'a self, top: &'a Path) -> Boxed<'a, villa::Result<bool>> {
+        Box::pin(async move {
+            let ask = calls::Top {
+                top: top.to_path_buf(),
+            };
+            self.ask(calls::BUSY_IN_TREE, ask).await
+        })
+    }
+    fn settled(&self, id: &str) {
+        self.tell(calls::SETTLED, of_id(id));
+    }
+    fn settled_all(&self) {
+        self.tell(calls::SETTLED_ALL, ());
+    }
+    fn slot_counts(&self) -> Boxed<'_, villa::Result<Option<SlotCounts>>> {
+        Box::pin(async move {
+            let slots: Option<calls::Slots> = self.ask(calls::SLOTS, ()).await?;
+            Ok(slots.map(|s| SlotCounts {
+                total: s.total,
+                free: s.free,
+            }))
+        })
+    }
+    fn log_head<'a>(&'a self, id: &'a str) -> Boxed<'a, String> {
+        Box::pin(async move {
+            let head = self.ask(calls::LOG_HEAD, of_id(id)).await;
+            head.unwrap_or_else(|e| format!("({})", e.message()))
+        })
+    }
+    fn moved<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<MovedTree>>> {
+        Box::pin(async move {
+            let moved: Option<calls::MovedTree> = self.ask(calls::MOVED, of_id(id)).await?;
+            Ok(moved.map(|m| MovedTree {
+                files: m.files,
+                facts: m.facts,
+            }))
+        })
+    }
+    fn evidence_of<'a>(
+        &'a self,
+        id: &'a str,
+        task: &'a str,
+    ) -> Boxed<'a, villa::Result<Option<Evidence>>> {
+        Box::pin(async move {
+            let ask = calls::EvidenceOf {
+                id: id.to_owned(),
+                task: task.to_owned(),
+            };
+            self.ask(calls::EVIDENCE, ask).await
+        })
+    }
+    fn no_evidence<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<String>> {
+        Box::pin(self.ask(calls::NO_EVIDENCE, of_id(id)))
+    }
+    fn meta<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<JobMeta>>> {
+        Box::pin(async move {
+            let meta: Option<calls::JobMeta> = self.ask(calls::META, of_id(id)).await?;
+            Ok(meta.map(|m| JobMeta {
+                cwd: m.cwd,
+                argv: m.argv,
+                kind: m.kind,
+                image: m.image,
+            }))
+        })
+    }
+    fn prefer<'a>(&'a self, session: &'a str, machine: &'a str) -> Boxed<'a, villa::Result<()>> {
+        Box::pin(async move {
+            let ask = calls::Prefer {
+                session: session.to_owned(),
+                machine: machine.to_owned(),
+            };
+            self.ask(calls::PREFER, ask).await
+        })
+    }
+    fn move_job<'a>(
+        &'a self,
+        id: &'a str,
+        machine: &'a str,
+        by: &'a str,
+    ) -> Boxed<'a, villa::Result<JobMoved>> {
+        Box::pin(async move {
+            Ok(match self.ask(calls::MOVE, on(id, machine, by)).await? {
+                calls::Moved::Requeued => JobMoved::Requeued,
+                calls::Moved::Same => JobMoved::Same,
+                calls::Moved::Running(on) => JobMoved::Running(on),
+            })
+        })
+    }
+    fn restart_on<'a>(
+        &'a self,
+        id: &'a str,
+        machine: &'a str,
+        by: &'a str,
+    ) -> Boxed<'a, villa::Result<String>> {
+        Box::pin(self.ask(calls::RESTART_ON, on(id, machine, by)))
+    }
+    fn running(&self, session: &str) -> Vec<RunningJob> {
+        let jobs = self.services.live().jobs(session);
+        jobs.into_iter()
+            .map(|j| RunningJob {
+                id: j.id,
+                label: j.label,
+                started: j.started,
+            })
+            .collect()
+    }
+    fn places(&self, session: &str) -> Vec<JobPlace> {
+        let jobs = self.services.live().jobs(session);
+        jobs.into_iter()
+            .map(|j| JobPlace { id: j.id, at: j.at })
+            .collect()
+    }
+    fn wake_text(&self, d: &ExecDone) -> String {
+        leidangr::exec::ends::wake_text(d)
+    }
+    fn moved_line(&self, files: &[String]) -> String {
+        leidangr::exec::moved_line(files)
+    }
+    fn env_stamp(&self) -> Boxed<'_, String> {
+        Box::pin(leidangr::exec::env_stamp_ready())
+    }
+    fn platform(&self) -> String {
+        leidangr::exec::local_platform()
+    }
+}
