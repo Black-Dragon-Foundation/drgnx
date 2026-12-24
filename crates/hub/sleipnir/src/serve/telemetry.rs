@@ -193,6 +193,8 @@ struct Prev {
     net_tx: Option<f64>,
     /// When the slow files (pressure averages, peak, swap) were last read.
     slow_at: Option<u64>,
+    /// When the refault counters were last read, and the pages they said (of files, of memory in swap).
+    refaults: Option<(u64, [f64; 2])>,
 }
 
 /// The slow files are read once in this many ms.
@@ -242,7 +244,7 @@ fn read<'a>(
 
 // The pressure files' names are the one PSI reader's (`crate::linux::psi`): this sampler is a view of them, for the
 // wire; no loop decides on what it reads.
-const RUNNER_FILES: [&str; 7] = [
+const RUNNER_FILES: [&str; 8] = [
     "meminfo",
     psi::SYSTEM_CPU,
     psi::SYSTEM_MEMORY,
@@ -250,6 +252,7 @@ const RUNNER_FILES: [&str; 7] = [
     "stat",
     "diskstats",
     "net/dev",
+    "vmstat",
 ];
 const TARGET_FILES: [&str; 8] = [
     "cpu.stat",
@@ -333,6 +336,17 @@ const M_GPU_MEM: u8 = 19;
 const M_GPU_MEM_TOTAL: u8 = 20;
 const M_GPU_TEMP: u8 = 21;
 const M_GPU_POWER: u8 = 22;
+const M_REFAULT_FILE: u8 = 23;
+const M_REFAULT_ANON: u8 = 24;
+
+/// The pages of `/proc/vmstat` that were read again after the kernel dropped them: of files, and of memory in swap.
+fn refaults(t: &str) -> Option<[f64; 2]> {
+    let count = |name: &str| after(t, name, " ").and_then(number);
+    Some([
+        count("workingset_refault_file ")?,
+        count("workingset_refault_anon ")?,
+    ])
+}
 
 /// The seconds of CPU the machine has done (`/proc/stat`'s first line, less idle and iowait).
 fn busy_seconds(t: &str) -> Option<f64> {
@@ -674,6 +688,17 @@ impl Engine {
                     self.push(Level::Runner, 0, m, v);
                 }
             }
+            let now = read(b2, &mut self.files, &mut self.books[0], 7, RUNNER_FILES[7])
+                .and_then(refaults);
+            if let (Some(now), Some((at, then))) = (now, prev.refaults)
+                && let Some(dt) = prev_dt(at, now_ms)
+            {
+                let page = rustix::param::page_size() as f64;
+                for (k, m) in [(0, M_REFAULT_FILE), (1, M_REFAULT_ANON)] {
+                    self.push(Level::Runner, 0, m, (now[k] - then[k]) * page / MIB / dt);
+                }
+            }
+            prev.refaults = now.map(|n| (now_ms, n));
         }
         let busy = read(b2, &mut self.files, &mut self.books[0], 4, RUNNER_FILES[4])
             .and_then(busy_seconds);
@@ -1634,9 +1659,19 @@ mod tests {
             (M_GPU_MEM_TOTAL, "gpu_mem_total_mib"),
             (M_GPU_TEMP, "gpu_temp_c"),
             (M_GPU_POWER, "gpu_power_w"),
+            (M_REFAULT_FILE, "workingset_refault_file"),
+            (M_REFAULT_ANON, "workingset_refault_anon"),
         ] {
             assert_eq!(metric_name(b), Some(n));
         }
+    }
+
+    /// [D] pure: the two refault counters of `/proc/vmstat`, and none on a kernel that has only one of them.
+    #[test]
+    fn the_refault_counters_are_read_by_name() {
+        let t = "nr_free_pages 9\nworkingset_refault_anon 12\nworkingset_refault_file 34\nworkingset_activate_anon 5\n";
+        assert_eq!(refaults(t), Some([34.0, 12.0]));
+        assert_eq!(refaults("workingset_refault_file 34\n"), None);
     }
 
     /// [D] pure: the machine's counters parse: whole disks only (not partitions or virtual devices), interfaces but the

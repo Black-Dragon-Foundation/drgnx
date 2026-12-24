@@ -589,7 +589,8 @@ impl Platform for LinuxPlatform {
         };
         // the job's slice is guarded at its limits before it starts, from the pool's one list (the pool is the only place that
         // names a property), and never throttled below them
-        slices::set(b, &slice, &crate::serve::pool::job_limits(req.guard_mib))?;
+        let limits = crate::serve::pool::job_limits(req.guard_mib, req.meta.priority);
+        slices::set(b, &slice, &limits)?;
         // when the kernel's OOM acts in the slice it ends the whole job, host-exec or container (a failure is told, and
         // the job starts: its processes are then killed one by one, as before)
         if let Err(e) = slices::start_whole_kill(b, &self.probe.manager, &slice) {
@@ -908,7 +909,8 @@ impl Platform for LinuxPlatform {
     }
 
     fn reclaim(&self, b: &saman::Blocking, id: &str, file: &str, mib: u64) -> villa::Result<()> {
-        let file = resize::container_cgroup(b, &self.container(id))?.join(file);
+        // the job's slice: the cgroup inside the container belongs to the container's own user, who alone may write there
+        let file = self.probe.slice_dir(&self.slice_of(b, id)?).join(file);
         eitri::write_in_place(b, &file, format!("{mib}M").as_bytes())
             .map_err(|e| villa::Error::io(format!("{}: {e}", file.display())))
     }

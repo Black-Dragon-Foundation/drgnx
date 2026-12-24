@@ -54,6 +54,8 @@ fn a_job_refused_for_pressure_makes_the_runner_read_until_the_figure_is_under_it
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _) = serve(b, d.path());
         saman::lock(&calls).psi_trigger = true;
+        // 500 MiB free for jobs, under the cache margin: with memory free, its pressure holds no start
+        set_avail(&calls, 900);
         hello(b, &mut s);
         out.take();
         // the first read is the base of the pressure windows

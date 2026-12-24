@@ -523,7 +523,7 @@ struct Seen {
     signal: Option<i32>,
     exit_code: Option<i32>,
     setup: Option<String>,
-    /// The most of the job's non-reclaimable memory ([`CgroupStat::need_bytes`]) any look at its slice found, bytes. The
+    /// The most of the job's non-reclaimable memory, with what is in swap ([`CgroupStat::need_with_swap_bytes`]), that any look at its slice found, bytes. The
     /// one source of the row's peak: no cgroup file holds the peak of memory without the page cache (`memory.peak` counts
     /// it, and a build's written files make it many GiB).
     mem_peak: u64,
@@ -873,7 +873,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                         .ok()
                         .and_then(|d| CgroupStat::read(b, d).ok());
                     if let Some(s) = &looked {
-                        seen.mem_peak = seen.mem_peak.max(s.need_bytes());
+                        seen.mem_peak = seen.mem_peak.max(s.need_with_swap_bytes());
                     }
                     if looked.is_some_and(|s| killed(&s)) {
                         seen.oom_kill = true;
@@ -1242,11 +1242,11 @@ fn judge_run(
         // the need peak; only a job that hit its own limit (`oom`) held at least the limit live at the end (`memory.max`
         // read then, which the grant may no longer name): the looks every TICK miss a spike that reaches it between two
         // of them, and a row that learned less would size the next run under the cap that killed this one
-        mem_peak_mib: seen.mem_peak.max(after.need_bytes()).max(if seen.oom {
-            after.limit
-        } else {
-            0
-        }) / (1024 * 1024),
+        mem_peak_mib: seen
+            .mem_peak
+            .max(after.need_with_swap_bytes())
+            .max(if seen.oom { after.limit } else { 0 })
+            / (1024 * 1024),
         peak_with_cache_mib: after.peak / (1024 * 1024),
         io_mib: after
             .io

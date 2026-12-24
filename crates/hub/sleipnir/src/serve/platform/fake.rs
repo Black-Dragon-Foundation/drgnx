@@ -481,7 +481,7 @@ impl Platform for Fake {
             c.dirs.push(req.dir.to_path_buf());
             c.start_limits.push((
                 req.meta.r.job.clone(),
-                pool::job_limits(req.guard_mib)
+                pool::job_limits(req.guard_mib, req.meta.priority)
                     .into_iter()
                     .map(|(k, v)| (k.to_string(), v))
                     .collect(),

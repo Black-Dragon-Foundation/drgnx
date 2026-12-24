@@ -718,7 +718,7 @@ impl CgroupStat {
     /// The job's need with what the kernel or a pause moved to swap, bytes: what its history row's peak counts, so a job
     /// that was pushed out does not teach a smaller need.
     pub fn need_with_swap_bytes(&self) -> u64 {
-        self.need_bytes()
+        self.need_bytes() + self.swap
     }
 }
 

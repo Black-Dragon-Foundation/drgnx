@@ -3,12 +3,17 @@
 //! 2026-12-24): the reclaim of a frozen job goes step by step, a restart takes it up, a stop ends a frozen job, and a job's
 //! CPU and disk weights follow its priority.
 
-use super::act::{on_clock, window};
+use super::act::window;
 use super::*;
 use crate::linux::jobexec::Control;
 use crate::linux::probe::JobRead;
 use crate::proto::Nonce;
 use forseti::Priority;
+
+/// The test's clock, with a time of day of its own: how long a job runs is read from that.
+fn on_clock() -> stund::Manual {
+    stund::Manual::with_wall(UNIX_EPOCH + Duration::from_secs(1_800_000_000))
+}
 
 /// Attempt 1 of job J2.
 fn second() -> JobRef {
@@ -86,9 +91,8 @@ fn machine(calls: &Shared<Calls>, frees: u64) {
     }
 }
 
-/// A dedicated `serve` with `j1` and the younger `j2`, both P3; then 900 MiB are available (500 free for jobs), the work
-/// slice stalls on memory for one window, and `serve` looks once.
-fn short(
+/// A dedicated `serve` with `j1` and the younger `j2`, both P3, on a machine whose reclaims free FREES MiB each.
+fn two_jobs(
     b: &saman::Blocking,
     d: &Path,
     clock: &stund::Manual,
@@ -103,6 +107,18 @@ fn short(
     window(b, (&mut s, &out), clock, &calls, |_| {});
     let dir = starts(b, (&mut s, &out), &second(), Priority::P3, "");
     window(b, (&mut s, &out), clock, &calls, |_| {});
+    (s, out, calls, up, dir)
+}
+
+/// [`two_jobs`]; then 900 MiB are available and free for jobs (the floor is no term of a dedicated machine), the work slice
+/// stalls on memory for one window, and `serve` looks once.
+fn short(
+    b: &saman::Blocking,
+    d: &Path,
+    clock: &stund::Manual,
+    frees: u64,
+) -> (Serve<Out>, Out, Shared<Calls>, Up, PathBuf) {
+    let (mut s, out, calls, up, dir) = two_jobs(b, d, clock, frees);
     set_avail(&calls, 900);
     window(b, (&mut s, &out), clock, &calls, |r| {
         r.mem_full_work_us += 600_000
@@ -123,7 +139,7 @@ fn a_short_machine_pushes_out_only_what_is_missing() {
         let clock = on_clock();
         let _clock = clock.on_this_thread();
         let d = tempfile::tempdir().unwrap();
-        let (mut s, _out, calls, _, dir) = short(b, d.path(), &clock, 300);
+        let (mut s, _out, calls, _, dir) = short(b, d.path(), &clock, 150);
         assert_eq!(saman::lock(&calls).paused, vec!["j2_1".to_string()]);
         let rec = Control::read(b, &dir);
         assert_eq!(
@@ -137,9 +153,9 @@ fn a_short_machine_pushes_out_only_what_is_missing() {
                 s.ready(b);
             }
         }
-        // 500 free, the goal is 1280: 780 are missing, then 480, then 180
+        // 900 free, the goal is 1280: 380 are missing, then 230, then 80
         let asked = |mib| ("j2_1".to_string(), mib);
-        assert_eq!(reclaims(&calls), vec![asked(780), asked(480), asked(180)]);
+        assert_eq!(reclaims(&calls), vec![asked(380), asked(230), asked(80)]);
         assert!(saman::lock(&calls).killed.is_empty());
     })
     .unwrap();
@@ -154,12 +170,13 @@ fn a_reclaim_that_moves_nothing_ends_and_the_paused_job_is_shed() {
         let _clock = clock.on_this_thread();
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _, dir) = short(b, d.path(), &clock, 0);
-        for _ in 0..3 {
+        // two windows: the fake's memory does not come back at a kill, so a later one would end the next job
+        for _ in 0..2 {
             window(b, (&mut s, &out), &clock, &calls, |r| {
                 r.mem_full_work_us += 600_000
             });
         }
-        assert_eq!(reclaims(&calls), vec![("j2_1".to_string(), 780)]);
+        assert_eq!(reclaims(&calls), vec![("j2_1".to_string(), 380)]);
         assert_eq!(saman::lock(&calls).killed, vec!["j2_1".to_string()]);
         assert!(Control::read(b, &dir).killed);
     })
@@ -196,7 +213,7 @@ fn a_restart_goes_on_with_a_reclaim() {
             });
         }
         let c = saman::lock(&calls);
-        assert_eq!(c.reclaimed.first(), Some(&("j2_1".to_string(), 780)));
+        assert_eq!(c.reclaimed.first(), Some(&("j2_1".to_string(), 380)));
         assert!(
             c.paused.is_empty() && c.unpaused.is_empty() && c.killed.is_empty(),
             "paused {:?}, let go {:?}, killed {:?}",
@@ -204,6 +221,53 @@ fn a_restart_goes_on_with_a_reclaim() {
             c.unpaused,
             c.killed
         );
+    })
+    .unwrap();
+}
+
+/// The deferred calls run, oldest first, with those that their ends make, but none named HELD: how many of these wait.
+fn run_but(b: &saman::Blocking, s: &mut Serve<Out>, held: &str) -> usize {
+    for _ in 0..60 {
+        let next = s.calls.pending().into_iter().find(|c| c.1 != held);
+        let Some((id, ..)) = next else {
+            return s.calls.pending().len();
+        };
+        let (_, work) = s.calls.take_deferred(id, true).unwrap();
+        let done = work(b);
+        assert!(s.call_done(b, id, Ok(done)) == Next::Go);
+    }
+    panic!("the calls have no end: {:?}", s.calls.pending());
+}
+
+/// [D] (the fleet's row, 2026-12-24: podman refused the second thaw of one pause, and the job was said to stay frozen) A
+/// freeze or a thaw that takes longer than a window is asked once: the looks before its end start no second one.
+#[test]
+fn a_freeze_and_a_thaw_that_run_are_not_asked_again() {
+    saman::entry(|b| {
+        let clock = on_clock();
+        let _clock = clock.on_this_thread();
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, out, calls, _, dir) = two_jobs(b, d.path(), &clock, 300);
+        s.calls.defer();
+        for (act, avail) in [("freeze", 900), ("thaw", 16_384)] {
+            set_avail(&calls, avail);
+            let mut waits = 0;
+            for _ in 0..3 {
+                window(b, (&mut s, &out), &clock, &calls, |r| {
+                    if act == "freeze" {
+                        r.mem_full_work_us += 600_000
+                    }
+                });
+                waits = run_but(b, &mut s, act);
+            }
+            assert_eq!(waits, 1, "one {act} runs: {:?}", s.calls.pending());
+            assert_eq!(run_but(b, &mut s, ""), 0);
+            let frozen = Control::read(b, &dir).frozen_since_ms.is_some();
+            assert_eq!(frozen, act == "freeze", "after the {act}");
+        }
+        let c = saman::lock(&calls);
+        let once = vec!["j2_1".to_string()];
+        assert_eq!((&c.paused, &c.unpaused), (&once, &once));
     })
     .unwrap();
 }

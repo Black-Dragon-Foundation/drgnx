@@ -56,6 +56,7 @@ mod platform_tests;
 mod pool;
 pub mod presence;
 mod pump;
+mod push;
 mod starting;
 mod sync_in;
 pub mod telemetry;
@@ -358,6 +359,13 @@ struct Live {
     /// `act.rs` changes it (`HeldControl`'s field is private there), through `set_control`, called only by `acted` once
     /// the act took (act, check, then record); a `serve` that starts again reads the file.
     control: act::HeldControl,
+}
+
+impl Live {
+    /// The priority that the attempt counts with now: the hub's last word during its run, else its offer's.
+    fn priority(&self) -> forseti::Priority {
+        self.control.prio.unwrap_or(self.meta.priority)
+    }
 }
 
 /// Says `Cleaned` to the loop when a cleanup thread ends, by return or by unwind (the audit, C20).
@@ -1331,6 +1339,7 @@ impl<W: Write + 'static> Serve<W> {
         }
         self.last_ready = Instant::now();
         self.ready_due = false;
+        self.link.look_begins();
         let ctx = self.ctx();
         let started = self.started();
         self.call(

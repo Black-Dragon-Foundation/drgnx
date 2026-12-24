@@ -11,8 +11,8 @@ use std::path::Path;
 use forseti::JobId;
 use forseti::attempt::{DiskRoom, Version, epoch};
 use forseti::control::{
-    Action, Ctl, Event, Facts, Next as NextJob, Pressure, Push, RoomHead, Running, Signal,
-    StateFrame, Targets, WINDOW_MS, step,
+    Action, Ctl, Event, Facts, Next as NextJob, Pressure, RoomHead, Running, Signal, StateFrame,
+    Targets, WINDOW_MS, step,
 };
 
 use super::{Live, Next, Serve, now_ms};
@@ -241,9 +241,34 @@ pub(super) struct Link {
     /// The hub's room head (`job-waiting`) heard before the first look, when there is no controller to take it: the
     /// event owed to the controller, delivered once at its first look and then gone (the head lives in `Ctl`).
     head_owed: Option<Option<RoomHead>>,
+    /// How far the reclaims of the frozen jobs are.
+    pub(super) pushes: super::push::Pushes,
+    /// The attempts (by run id) whose freeze or thaw by the controller runs now. Until it ends their record does not say
+    /// it, so a look in between asks for it again: that ask does nothing.
+    pub(super) turning: BTreeSet<String>,
 }
 
 impl Link {
+    /// A look at the machine begins.
+    pub(super) fn look_begins(&mut self) {
+        self.pushes.look_begins();
+    }
+
+    /// What the last look read of attempt ID (its run id).
+    fn job_read(&self, id: &str) -> Option<&JobRead> {
+        self.last.as_ref().and_then(|l| l.jobs.get(id))
+    }
+
+    /// What attempt ID held in memory at the last look, MiB.
+    pub(super) fn held_mib(&self, id: &str) -> u64 {
+        self.job_read(id).map_or(0, |j| j.current_mib)
+    }
+
+    /// What attempt ID had in swap at the last look, MiB.
+    pub(super) fn swapped_mib(&self, id: &str) -> u64 {
+        self.job_read(id).map_or(0, |j| j.swap_mib)
+    }
+
     /// The link of a runner that starts at NOW_MS: its epoch is later than its last start's, kept in ROOT.
     pub(super) fn start(b: &saman::Blocking, root: &Path, now_ms: u64) -> Link {
         let file = root.join(EPOCH_FILE);
@@ -275,6 +300,8 @@ impl Link {
             head: None,
             waiting: false,
             head_owed: None,
+            pushes: super::push::Pushes::default(),
+            turning: BTreeSet::new(),
         }
     }
 
@@ -379,7 +406,7 @@ impl<W: Write + 'static> Serve<W> {
                 let read = last.jobs.get(&l.meta.r.run_id());
                 Running {
                     job: JobId(l.meta.r.job.clone()),
-                    priority: l.meta.priority,
+                    priority: l.priority(),
                     need_mib: read.map_or(
                         if started.is_some() {
                             l.meta.grant.reserve_mib
@@ -428,7 +455,7 @@ impl<W: Write + 'static> Serve<W> {
                     // the record's, only while its freeze stands
                     frozen_signal: l.control.frozen_since_ms.and(l.control.signal),
                     swap_mib: read.map_or(0, |j| j.swap_mib),
-                    push: Push::Can,
+                    push: self.link.pushes.of(&l.meta.r.run_id()),
                     // a keyed job's memory may hold a key's value: it is never written to a disk
                     may_swap: l.meta.spec.keys.is_empty(),
                     test_job: l.meta.test_job,
@@ -838,6 +865,14 @@ impl<W: Write + 'static> Serve<W> {
             ),
             None => (m.mem_available_mib, 0, 0, BTreeMap::new()),
         };
+        let here: BTreeSet<String> = self
+            .live
+            .values()
+            .filter(|l| !l.ended())
+            .map(|l| l.meta.r.run_id())
+            .collect();
+        self.link.pushes.keep(|id| here.contains(id));
+        self.link.pushes.looked(&jobs);
         self.link.last = Some(Last {
             avail_mib,
             ceiling_mib,

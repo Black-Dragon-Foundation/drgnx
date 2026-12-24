@@ -9,13 +9,17 @@
 //! failure (`FreezeFailed`, `ThawFailed`, `SlowFailed`, `UnslowFailed`), so the record never says what the kernel did
 //! not do.
 //!
-//! - **Slow:** the job slice's CPU weight at 1, and no limit on its memory; unslow gives the weight back and takes off the
-//!   `MemoryHigh` that an older `serve` set. A `serve` that starts lifts every slow it finds in a record at once.
+//! - **Slow:** the job slice's CPU weight at 1, and no limit on its memory; unslow gives it the weights of its priority and
+//!   takes off the `MemoryHigh` that an older `serve` set. A `serve` that starts lifts every slow it finds in a record at
+//!   once.
+//! - **Priority:** the hub says when a job that runs counts with another priority (a more important job waits for it): its
+//!   slice's CPU and IO weights, then the record.
 //! - **Shed** and the **one-job kill:** the record (`killed`: not acted on again while it ends, also after a restart),
 //!   then the kill with the reason `evicted` (job-exec's verdict: `shed`), and the hub requeues it against `evict-max`.
-//! - **Freeze:** the cgroup freezer, then a reclaim of the job's need (to swap); the hub hears `froze` with the pressure
-//!   it was for. **Thaw:** the freezer let go; the hub hears `thawed` with the time it was frozen, and the box grows.
-//!   A thaw the platform refused keeps the record frozen and tells the hub nothing.
+//! - **Freeze:** the cgroup freezer, then a reclaim of as much as the controller asks for (to swap), and more of it at each
+//!   later ask ([`super::push`]); the hub hears `froze` with the pressure it was for. **Thaw:** the freezer let go; the hub hears `thawed` with the time it was frozen, and the box grows.
+//!   A thaw the platform refused keeps the record frozen and tells the hub nothing. One freeze or thaw of an attempt runs at
+//!   a time: a look before its end reads the record of before, and what it asks for again is not done twice.
 //! - **Cool:** the controller's cooldown of a job (after a thaw or a refused freeze) goes into its record (the wall
 //!   clock), the one store of it, so a restart of `serve` keeps it.
 //! - **The user's pause and resume** (`jobs pause`, `jobs resume`: the hub's `freeze` and `thaw`) are acts too: the
@@ -81,7 +85,7 @@ impl Figures {
     /// In words: the machine's memory, then the job's.
     pub(super) fn words(self) -> String {
         format!(
-            "{} {} {} {} {}",
+            "free for jobs {} MiB, available {} MiB, free swap {} MiB; the job holds {} MiB and has priority {}",
             self.free_mib,
             self.avail_mib,
             self.swap_free_mib,
@@ -240,12 +244,12 @@ impl<W: Write + 'static> Serve<W> {
             }
             Action::Thaw { job } => self.thaw(job),
             Action::Cool { job, until_ms } => self.cool(job, *until_ms),
+            Action::Reclaim { job, mib } => self.push(job, *mib, figures(job)),
             // the runner slice's weights: one CPU and IO weight, the pool's to write
             Action::RunnerWeights { cpu, .. } => self.pool_runner_weight(*cpu),
             // the tokens, the re-read and the settle are the controller's state (`Ctl`, their one store): the pool reads
             // the tokens at its sizing after each look, and the wait reads the two deadlines
             Action::Tokens { .. }
-            | Action::Reclaim { .. }
             | Action::ArmReRead { .. }
             | Action::DisarmReRead
             | Action::Pull { .. }
@@ -261,16 +265,35 @@ impl<W: Write + 'static> Serve<W> {
         }
     }
 
-    /// Slows attempt R, or (not SLOW) lifts its slow: the pool's order on its slice, in one call, then the record. A slice
-    /// not found or an order not written: the controller hears that it was not done.
-    fn slow_attempt(&mut self, r: &JobRef, slow: bool) {
+    /// The act of ORDER on attempt R's slice (its name given to ORDER): a slice that is not found, or an order that is not
+    /// written, is its error.
+    fn slice_order(
+        &self,
+        r: &JobRef,
+        order: impl FnOnce(String) -> pool::Order + Send + 'static,
+    ) -> Work {
         let (platform, id) = (self.platform.clone(), r.run_id());
-        let act: Work = Box::new(move |b| {
+        Box::new(move |b| {
             let slice = platform.weight_unit(b, &id).ok_or_else(|| {
                 villa::Error::not_found(format!("the slice of job {id} is not found"))
             })?;
-            let (unit, props) = pool::Order::JobSlow { slice, slow }.order();
+            let (unit, props) = order(slice).order();
             platform.set_properties(b, &unit, &props)
+        })
+    }
+
+    /// Slows attempt R, or (not SLOW) lifts its slow and gives it the weights of its priority: the pool's order on its
+    /// slice, in one call, then the record. An order that was not done: the controller hears it.
+    fn slow_attempt(&mut self, r: &JobRef, slow: bool) {
+        let Some(priority) = self.attempt(r).map(Live::priority) else {
+            return;
+        };
+        let act = self.slice_order(r, move |slice| {
+            if slow {
+                pool::Order::JobSlow { slice }
+            } else {
+                pool::Order::JobWeights { slice, priority }
+            }
         });
         let failed = JobId(r.job.clone());
         self.acted(
@@ -299,9 +322,72 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// The hub's `priority` frame: attempt R counts with PRIORITY from now on, for the controller's rank and for its CPU
-    /// and disk weights.
-    pub(super) fn priority_told(&mut self, _r: &JobRef, _priority: forseti::Priority) -> Next {
-        Next::Go
+    /// and disk weights. The weights first, then the record. A job that has not started, or is slowed, gets its record
+    /// only: its start ([`Serve::started_as`]) or the end of its slow writes the weights.
+    pub(super) fn priority_told(&mut self, r: &JobRef, priority: forseti::Priority) -> Next {
+        let Some(l) = self.attempt(r) else {
+            return Next::Go;
+        };
+        if l.priority() == priority {
+            return Next::Go;
+        }
+        let act = (l.meta.started().is_some() && !l.control.slowed && self.platform.cgroups())
+            .then(|| self.slice_order(r, move |slice| pool::Order::JobWeights { slice, priority }));
+        let job = r.job.clone();
+        self.acted(
+            "priority",
+            r,
+            act,
+            move |c| c.prio = Some(priority),
+            move |_, done| {
+                note_err(&format!("the priority of {job}"), done);
+                Next::Go
+            },
+        )
+    }
+
+    /// Attempt R started with the weights of priority WAS: when the hub gave it another one during its start, the weights of
+    /// that one are written now.
+    pub(super) fn started_as(&mut self, r: &JobRef, was: forseti::Priority) {
+        let Some(priority) = self
+            .attempt(r)
+            .map(Live::priority)
+            .filter(|p| *p != was && self.platform.cgroups())
+        else {
+            return;
+        };
+        let act = self.slice_order(r, move |slice| pool::Order::JobWeights { slice, priority });
+        let job = r.job.clone();
+        self.acted(
+            "priority",
+            r,
+            Some(act),
+            |_| {},
+            move |_, done| {
+                note_err(&format!("the weights of {job}"), done);
+                Next::Go
+            },
+        );
+    }
+
+    /// Pushes MIB more of frozen JOB's memory out (the controller's `Reclaim`): FIGURES give what the job holds.
+    fn push(&mut self, job: &JobId, mib: u64, figures: Figures) {
+        let Some(id) = self.live_attempt(&job.0).map(|l| l.meta.r.run_id()) else {
+            return;
+        };
+        annall::eline!(
+            "sleipnir serve: the controller pushes {mib} MiB more of job {} out ({})",
+            job.0,
+            figures.words()
+        );
+        self.push_out(&id, mib);
+    }
+
+    /// Starts the push of MIB of frozen attempt ID's memory (its run id).
+    fn push_out(&mut self, id: &str, mib: u64) {
+        let held = self.link.held_mib(id);
+        self.link.pushes.ask(id, mib, held);
+        self.pool_reclaim(id);
     }
 
     /// Sheds JOB for WHY (and the one-job kill of a present runner): one log line with its FIGURES, then the record (its
@@ -352,6 +438,10 @@ impl<W: Write + 'static> Serve<W> {
         else {
             return;
         };
+        let (platform, id) = (self.platform.clone(), r.run_id());
+        if !self.link.turning.insert(id.clone()) {
+            return;
+        }
         match for_prio {
             Some(p) => annall::eline!(
                 "sleipnir serve: the controller freezes job {} for a waiting job of priority {} ({})",
@@ -366,7 +456,11 @@ impl<W: Write + 'static> Serve<W> {
                 figures.words()
             ),
         }
-        let (platform, id) = (self.platform.clone(), r.run_id());
+        // the push stands from the freeze's record on: a look between that and the first step asks for no second one
+        if reclaim_mib > 0 {
+            let held = self.link.held_mib(&id);
+            self.link.pushes.ask(&id, reclaim_mib, held);
+        }
         // the mark first: a `serve` killed between the freeze and its record lets the job go at its start
         let act: Work = Box::new(move |b| {
             note_err("the freeze mark", jobexec::disturbed(b, &dir, "paused"));
@@ -386,30 +480,34 @@ impl<W: Write + 'static> Serve<W> {
                 c.need_mib = need_mib;
                 c.for_prio = for_prio;
             },
-            move |s, done| match done {
-                Ok(()) => {
-                    s.mark(&r.job, "paused", "the controller's freeze");
-                    s.pool_reclaim(&r.run_id(), reclaim_mib);
-                    s.send(&Frame::Froze {
-                        r,
-                        need_mib,
-                        signal: why.signal,
-                        pct: why.pct,
-                        since_ms,
-                        box_left_s,
-                        by: None,
-                        for_prio,
-                    })
-                }
-                Err(e) => {
-                    // the freeze did not happen: the record (its one store) was not touched, and the controller hears
-                    // it, so no state waits for a freeze that never was
-                    annall::eline!(
-                        "sleipnir serve: the freeze of {} failed ({e}): the job runs",
-                        r.job
-                    );
-                    s.ctl_step(Event::FreezeFailed(failed), None)
-                        .map_or(Next::Go, |(_, n)| n)
+            move |s, done| {
+                s.link.turning.remove(&r.run_id());
+                match done {
+                    Ok(()) => {
+                        s.mark(&r.job, "paused", "the controller's freeze");
+                        s.pool_reclaim(&r.run_id());
+                        s.send(&Frame::Froze {
+                            r,
+                            need_mib,
+                            signal: why.signal,
+                            pct: why.pct,
+                            since_ms,
+                            box_left_s,
+                            by: None,
+                            for_prio,
+                        })
+                    }
+                    Err(e) => {
+                        // the freeze did not happen: the record (its one store) was not touched, and the controller hears
+                        // it, so no state waits for a freeze that never was
+                        annall::eline!(
+                            "sleipnir serve: the freeze of {} failed ({e}): the job runs",
+                            r.job
+                        );
+                        s.link.pushes.end(&r.run_id());
+                        s.ctl_step(Event::FreezeFailed(failed), None)
+                            .map_or(Next::Go, |(_, n)| n)
+                    }
                 }
             },
         );
@@ -428,6 +526,10 @@ impl<W: Write + 'static> Serve<W> {
         };
         let frozen_ms = since.map_or(0, |since| now.saturating_sub(since));
         let (platform, id) = (self.platform.clone(), r.run_id());
+        if !self.link.turning.insert(id.clone()) {
+            return;
+        }
+        let swap_mib = self.link.swapped_mib(&id);
         let act: Work = Box::new(move |b| platform.unpause(b, &id));
         let job = job.clone();
         self.acted(
@@ -441,6 +543,7 @@ impl<W: Write + 'static> Serve<W> {
                 c.for_prio = None;
             },
             move |s, done| {
+                s.link.turning.remove(&r.run_id());
                 if let Err(e) = done {
                     annall::eline!(
                         "sleipnir serve: the thaw of {} failed ({e}): the job stays frozen",
@@ -450,6 +553,12 @@ impl<W: Write + 'static> Serve<W> {
                         .ctl_step(Event::ThawFailed(job), None)
                         .map_or(Next::Go, |(_, n)| n);
                 }
+                annall::eline!(
+                    "sleipnir serve: job {} goes on after {} s; {swap_mib} MiB of it are in swap",
+                    r.job,
+                    frozen_ms / 1000
+                );
+                s.link.pushes.end(&r.run_id());
                 s.mark(&r.job, "resumed", "");
                 if s.send(&Frame::Thawed { r, frozen_ms }) == Next::Stop {
                     return Next::Stop;

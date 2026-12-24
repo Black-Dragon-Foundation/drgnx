@@ -333,6 +333,7 @@ impl Ctx {
             slot_held,
             view,
         } = p;
+        meta.test_job = crate::jobs::parse::Parser::reads_rows(&parser);
         let ran_in = image.clone();
         let lap = stund::Lap::start();
         let launched = src.and_then(|src| {
@@ -887,6 +888,7 @@ impl<W: Write + 'static> Serve<W> {
                 lent,
             } => {
                 self.images.extend(ran_in);
+                let began_as = meta.priority;
                 if let Some(l) = self.live.get_mut(&key) {
                     l.meta = *meta;
                     l.pump = Some(0);
@@ -898,6 +900,8 @@ impl<W: Write + 'static> Serve<W> {
                         l.pool = lent;
                     }
                 }
+                // a priority told while it started: its slice began with the weights of its offer's
+                self.started_as(r, began_as);
                 self.send(&Frame::Started {
                     r: r.clone(),
                     unit,
