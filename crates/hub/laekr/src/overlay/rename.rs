@@ -175,6 +175,7 @@ fn why_of(why: &AmbiguousWhy) -> &'static str {
         AmbiguousWhy::GlobImport => "a glob import may bring it",
         AmbiguousWhy::NoGrammar => "not Rust",
         AmbiguousWhy::Unproven => "not proven",
+        AmbiguousWhy::MethodCall => "a method on a value: no types are read",
     }
 }
 
@@ -230,7 +231,9 @@ pub(super) fn plan(
                     .or_default()
                     .insert(*col);
             }
-            Site::Ambiguous { path, line, why } => {
+            Site::Ambiguous {
+                path, line, why, ..
+            } => {
                 ambiguous.insert((path, *line), why);
             }
         }

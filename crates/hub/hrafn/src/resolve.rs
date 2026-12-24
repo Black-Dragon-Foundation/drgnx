@@ -32,6 +32,8 @@ pub enum Site {
     Ambiguous {
         path: String,
         line: u32,
+        /// The column of the name; 0 in a file that is not Rust, where only the line is known.
+        col: u32,
         why: AmbiguousWhy,
     },
 }
@@ -51,6 +53,8 @@ pub enum AmbiguousWhy {
     NoGrammar,
     /// The name is there, and no rule shows that it is this definition.
     Unproven,
+    /// A method called on a value: the resolver reads no types.
+    MethodCall,
 }
 
 /// The files of a view and their text.
@@ -695,16 +699,18 @@ pub fn uses_of(
             }
         });
     }
-    // two ambiguous uses on one line are one site: it names no column
-    let mut out: Vec<Site> = sites
+    Ok(sites
         .into_iter()
         .map(|(path, line, col, why)| match why {
             None => Site::Proven { path, line, col },
-            Some(why) => Site::Ambiguous { path, line, why },
+            Some(why) => Site::Ambiguous {
+                path,
+                line,
+                col,
+                why,
+            },
         })
-        .collect();
-    out.dedup();
-    Ok(out)
+        .collect())
 }
 
 /// The lines (from 1) where the tree of TEXT, a file of LANG, has an error or a missing token: none when LANG has no grammar

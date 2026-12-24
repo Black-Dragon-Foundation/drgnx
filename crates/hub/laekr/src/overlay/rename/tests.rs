@@ -78,29 +78,49 @@ fn a_rename_across_five_files_is_one_call() {
         "use crate::a::assist as aid;\n\npub fn run() {\n    aid();\n}\n"
     );
     let answer = done.text();
-    assert!(answer.len() <= 400, "{answer}");
     assert!(
         answer.starts_with("renamed `helper` to `assist`: 10 changes in 5 files"),
         "{answer}"
     );
+    for part in [
+        "src/a.rs:2 -pub fn helper() {} +pub fn assist() {}",
+        "src/b.rs:4 -helper(); +assist();",
+        "tx check",
+    ] {
+        assert!(answer.contains(part), "no {part}: {answer}");
+    }
 }
 
-/// A call in a macro's body is not proven: nothing changes until the agent says what it is.
+/// Calls in the body of a macro are not proven: nothing changes until the agent says what each is. A string that holds
+/// the name is no use.
 const MACRO: [(&str, &str); 2] = [
     ("src/a.rs", "pub fn helper() {}\n"),
     (
         "src/b.rs",
-        "use crate::a::helper;\n\npub fn run() {\n    assert!(helper() == ());\n}\n",
+        "use crate::a::helper;\n\npub fn run() {\n    assert!(helper() == (), \"helper\");\n    debug!(helper);\n}\n",
     ),
 ];
 
+const LINE_4: &str = "    assert!(helper() == (), \"helper\");";
+const LINE_5: &str = "    debug!(helper);";
+
+/// The place of LINE, the text of line N of PATH, as the answer of a search or of a refusal gives it.
+fn at(path: &str, n: u32, line: &str) -> String {
+    format!("{path}:{n}@{}", hefill::handle::line_hash(line))
+}
+
+fn refusal(args: Value) -> String {
+    run(&MACRO, args).unwrap_err().to_string()
+}
+
 #[test]
 fn an_ambiguous_site_stops_the_rename_and_lists_it() {
-    let why = run(&MACRO, json!({"def": "src/a.rs:1", "to": "assist"}))
-        .unwrap_err()
-        .to_string();
+    let why = refusal(json!({"def": "src/a.rs:1", "to": "assist"}));
+    let (four, five) = (at("src/b.rs", 4, LINE_4), at("src/b.rs", 5, LINE_5));
     for part in [
-        "src/b.rs:4",
+        "2 uses of `helper` are not proven (1 are)",
+        &format!("{four}: assert!(helper() == (), \"helper\");"),
+        &format!("{five}: debug!(helper);"),
         "macro",
         "include",
         "skip",
@@ -114,22 +134,54 @@ fn an_ambiguous_site_stops_the_rename_and_lists_it() {
 fn include_takes_the_named_ambiguous_sites_and_skip_leaves_them() {
     let (got, _) = run(
         &MACRO,
-        json!({"def": "src/a.rs:1", "to": "assist", "include": ["src/b.rs:4"]}),
-    )
-    .unwrap();
-    assert!(
-        got["src/b.rs"].contains("assert!(assist() == ());"),
-        "{got:?}"
-    );
-    let (got, _) = run(
-        &MACRO,
-        json!({"def": "src/a.rs:1", "to": "assist", "skip": ["src/b.rs:4"]}),
+        json!({
+            "def": "src/a.rs:1", "to": "assist",
+            "include": [at("src/b.rs", 4, LINE_4)], "skip": [at("src/b.rs", 5, LINE_5)],
+        }),
     )
     .unwrap();
     assert_eq!(
         got["src/b.rs"],
-        "use crate::a::assist;\n\npub fn run() {\n    assert!(helper() == ());\n}\n"
+        "use crate::a::assist;\n\npub fn run() {\n    assert!(assist() == (), \"helper\");\n    debug!(helper);\n}\n"
     );
+}
+
+/// Each unproven use is in `include` or `skip`, by a place with the hash of its line: one that is in neither is named,
+/// a place with no hash is refused, and a line that changed since is refused.
+#[test]
+fn a_use_that_the_agent_did_not_answer_refuses_the_call() {
+    let one = refusal(json!({
+        "def": "src/a.rs:1", "to": "assist", "include": [at("src/b.rs", 4, LINE_4)],
+    }));
+    assert!(one.contains(&at("src/b.rs", 5, LINE_5)), "{one}");
+    assert!(!one.contains(&at("src/b.rs", 4, LINE_4)), "{one}");
+    let bare = refusal(json!({
+        "def": "src/a.rs:1", "to": "assist", "include": ["src/b.rs:4", "src/b.rs:5"],
+    }));
+    assert!(bare.contains("path:line@hash"), "{bare}");
+    let stale = refusal(json!({
+        "def": "src/a.rs:1", "to": "assist", "include": [at("src/b.rs", 4, "    old();"), at("src/b.rs", 5, LINE_5)],
+    }));
+    assert!(stale.contains("not the line"), "{stale}");
+}
+
+/// A method on a value is not proven, so its first call changes nothing.
+#[test]
+fn a_method_called_on_a_value_is_listed() {
+    let files = [
+        (
+            "src/a.rs",
+            "pub struct A;\nimpl A {\n    pub fn len(&self) -> usize {\n        0\n    }\n}\n",
+        ),
+        (
+            "src/b.rs",
+            "pub fn run(v: Vec<u8>) -> usize {\n    v.len()\n}\n",
+        ),
+    ];
+    let why = run(&files, json!({"def": "src/a.rs:3", "to": "count"}))
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains(&at("src/b.rs", 2, "    v.len()")), "{why}");
 }
 
 #[test]
@@ -143,7 +195,7 @@ fn a_name_that_is_taken_or_a_place_that_is_no_site_is_refused() {
         (json!({"def": "src/a.rs:1", "to": "a b"}), "not a name"),
         (json!({"def": "src/a.rs:9", "to": "c"}), "lines"),
         (
-            json!({"def": "src/a.rs:1", "to": "c", "include": ["src/a.rs:2"]}),
+            json!({"def": "src/a.rs:1", "to": "c", "include": [at("src/a.rs", 2, "pub fn assist() {}")]}),
             "no ambiguous use",
         ),
     ] {

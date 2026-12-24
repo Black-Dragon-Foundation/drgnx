@@ -168,6 +168,68 @@ fn the_line_of_a_definition_names_it() {
     .unwrap();
 }
 
+/// Only what the text decides is proven: a path to the type, and `self` and `Self` in the type's own `impl`. A method on
+/// a value is not, also when no other type of the project has the name; a string that holds the name is no use.
+#[test]
+fn a_method_on_a_value_is_not_proven() {
+    saman::entry(|b| {
+        let v = view(&[
+            (
+                "src/a.rs",
+                "pub struct A;\nimpl A {\n    pub fn go(&self) {}\n    pub fn twice(&self) {\n        self.go();\n        Self::go(self);\n    }\n}\n",
+            ),
+            (
+                "src/b.rs",
+                "use crate::a::A;\n\npub fn run(a: A) {\n    a.go();\n    A::go(&a);\n    log(\"go\");\n}\n",
+            ),
+            ("src/c.rs", "pub fn run(x: other::A) {\n    other::A::go(&x);\n}\n"),
+        ]);
+        let def = DefRef {
+            path: "src/a.rs".into(),
+            name: "go".into(),
+            definer: Some("A".into()),
+        };
+        let sites = uses_of(b, crate::set(b), &v, &def).unwrap();
+        assert_eq!(
+            spots(&sites),
+            [
+                ("src/a.rs", 5, true),
+                ("src/a.rs", 6, true),
+                ("src/b.rs", 4, false),
+                ("src/b.rs", 5, true),
+                ("src/c.rs", 2, false)
+            ],
+            "{sites:?}"
+        );
+    })
+    .unwrap();
+}
+
+/// `crate::` in another crate is that crate: its uses are not proven to be of this one.
+#[test]
+fn a_crate_path_in_another_crate_is_not_proven() {
+    saman::entry(|b| {
+        let v = view(&[
+            ("x/src/a.rs", "pub fn helper() {}\n"),
+            (
+                "y/src/b.rs",
+                "use crate::a::helper;\n\npub fn run() {\n    helper();\n    crate::a::helper();\n}\n",
+            ),
+        ]);
+        let sites = uses_of(b, crate::set(b), &v, &free("x/src/a.rs", "helper")).unwrap();
+        assert_eq!(
+            spots(&sites),
+            [
+                ("y/src/b.rs", 1, false),
+                ("y/src/b.rs", 4, false),
+                ("y/src/b.rs", 5, false)
+            ],
+            "{sites:?}"
+        );
+    })
+    .unwrap();
+}
+
 /// `a.go()` and `c.go()` call a method of one name on two types: the resolver has no receiver types, so it proves neither
 /// and names the reason, and never calls the other type's definition a use.
 #[test]
@@ -193,11 +255,13 @@ fn a_method_of_the_same_name_on_another_type_is_ambiguous() {
                 Site::Ambiguous {
                     path: "src/b.rs".into(),
                     line: 5,
+                    col: 7,
                     why: AmbiguousWhy::SameNameOtherType
                 },
                 Site::Ambiguous {
                     path: "src/b.rs".into(),
                     line: 6,
+                    col: 7,
                     why: AmbiguousWhy::SameNameOtherType
                 },
             ]

@@ -5,8 +5,8 @@
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "change/rename", "params": {"root": "$ROOT/p", "session": "ext:test:1-rename", "def": "src/a.rs:1", "to": "assist"}}}
-{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"text": {"$text": ["src/b.rs:5", "Nothing is changed"]}}}, "within_ms": 30000}
-{"do": "send", "conn": "c", "json": {"id": 2, "method": "change/rename", "params": {"root": "$ROOT/p", "session": "ext:test:1-rename", "def": "src/a.rs:1", "to": "assist", "include": ["src/b.rs:5"]}}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"text": {"$text": ["renamed `helper` to `assist`: 4 changes in 2 files", "src/a.rs", "src/b.rs"]}}}, "within_ms": 30000}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"text": {"$text": ["src/b.rs:5@4c3665: assert!(helper() == ());", "Nothing is changed"]}}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "change/rename", "params": {"root": "$ROOT/p", "session": "ext:test:1-rename", "def": "src/a.rs:1", "to": "assist", "include": ["src/b.rs:5@4c3665"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"text": {"$text": ["renamed `helper` to `assist`: 4 changes in 2 files", "src/a.rs:1 -pub fn helper() {} +pub fn assist() {}", "tx check"]}}}, "within_ms": 30000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/p && ! grep -rq assist src"], "expect_code": 0}
 {"do": "run", "args": ["tx", "status", "--session", "ext:test:1-rename", "--root", "$ROOT/p"], "expect_code": 0, "expect_stdout": "src/b.rs"}
