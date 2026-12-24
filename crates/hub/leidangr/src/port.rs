@@ -48,6 +48,12 @@ pub mod hub {
     pub const CARD_READ: &str = "jobs-port/card-read";
     pub const CARD_CLOSE: &str = "jobs-port/card-close";
     pub const SECRET_LEASE: &str = "jobs-port/secret-lease";
+    /// The runner records of `work.db`: the registry's store ([`super::RunnerPut`], [`super::RunnerName`]).
+    pub const RUNNER_ROWS: &str = "jobs-port/runner-rows";
+    pub const RUNNER_PUT: &str = "jobs-port/runner-put";
+    pub const RUNNER_REMOVE: &str = "jobs-port/runner-remove";
+    /// A key was sent or used: its row in the graph's audit ([`runstav::methods::runners::AuditRow`]).
+    pub const KEY_AUDIT_WRITE: &str = "jobs-port/key-audit-write";
 }
 
 /// The calls of the hub into the service, beside the client rows that it forwards.
@@ -122,6 +128,17 @@ pub struct SendModeSet {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RunnersChanged {
     pub runners: Vec<runstav::methods::runners::Runner>,
+}
+
+#[cfg(all(unix, not(target_os = "android")))]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RunnerPut {
+    pub record: crate::runners::registry::Record,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RunnerName {
+    pub name: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

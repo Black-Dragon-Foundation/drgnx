@@ -13,6 +13,8 @@ use leidangr::exec::hostgrants::{CardHub, CardRead, Posted};
 use leidangr::exec::{ReturnedHistory, SessionMachines, Work};
 use leidangr::host::Host;
 use leidangr::port::{self, hub, hub_events, service, service_events};
+#[cfg(all(unix, not(target_os = "android")))]
+use leidangr::runners::registry::{Store, UrdrStore};
 use runstav::service::{LinkCaller, Service};
 use runstav::wire::{self, ErrorCode};
 use secrecy::ExposeSecret;
@@ -192,6 +194,16 @@ fn answer<T: Serialize>(value: T) -> Result<Value, wire::Error> {
     serde_json::to_value(value).map_err(|e| wire::Error::new(ErrorCode::Internal, e.to_string()))
 }
 
+fn internal(e: String) -> wire::Error {
+    wire::Error::new(ErrorCode::Internal, e)
+}
+
+/// The runner records as `work.db` keeps them.
+#[cfg(all(unix, not(target_os = "android")))]
+fn records(front: &Front) -> UrdrStore {
+    UrdrStore(front.writer.db.clone())
+}
+
 fn failed(e: villa::Error) -> wire::Error {
     wire::Error::new(ErrorCode::Internal, e.message().to_string())
 }
@@ -270,6 +282,25 @@ impl Hub {
             hub::SESSIONS_KEEP => {
                 let p: port::SessionsKeep = params(data)?;
                 self.sessions()?.keep(&p.sid, &p.machine);
+                Ok(Value::Null)
+            }
+            #[cfg(all(unix, not(target_os = "android")))]
+            hub::RUNNER_ROWS => answer(records(front).list().await.map_err(internal)?),
+            #[cfg(all(unix, not(target_os = "android")))]
+            hub::RUNNER_PUT => {
+                let p: port::RunnerPut = params(data)?;
+                records(front).put(&p.record).await.map_err(internal)?;
+                Ok(Value::Null)
+            }
+            #[cfg(all(unix, not(target_os = "android")))]
+            hub::RUNNER_REMOVE => {
+                let p: port::RunnerName = params(data)?;
+                records(front).remove(&p.name).await.map_err(internal)?;
+                Ok(Value::Null)
+            }
+            hub::KEY_AUDIT_WRITE => {
+                let row = params(data)?;
+                leidangr::runners::keys::graph_sink(front.writer.db.clone())(&row);
                 Ok(Value::Null)
             }
             hub::HISTORY_PART => {

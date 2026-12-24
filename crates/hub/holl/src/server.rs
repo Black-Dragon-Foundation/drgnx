@@ -53,7 +53,7 @@ const RUNTIME_WORKERS: usize = 2;
 /// What the test probe declares.
 #[cfg(feature = "test-hooks")]
 const PROBE: crate::services::Needs = crate::services::Needs {
-    env: &[],
+    env: &["DRGNX_TEST_PROBE"],
     env_prefixes: &[],
     settings: &["search.base"],
     secrets: &["HTTPS_PROXY"],

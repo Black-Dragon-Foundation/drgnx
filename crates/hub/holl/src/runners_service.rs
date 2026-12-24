@@ -4,6 +4,12 @@
 use crate::link::Link;
 use crate::service_child::{Handler, Served};
 use crate::services::Boxed;
+#[cfg(all(unix, not(target_os = "android")))]
+use leidangr::port::{RunnerName, RunnerPut, hub};
+#[cfg(all(unix, not(target_os = "android")))]
+use leidangr::runners::registry::{Record, Store};
+#[cfg(all(unix, not(target_os = "android")))]
+use mimir::BoxFuture;
 use runstav::service::LinkCaller;
 use runstav::wire;
 use serde_json::Value;
@@ -11,8 +17,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod compose;
 #[cfg(test)]
 mod tests;
+
+pub use compose::{NEEDS, composed};
 
 /// The bound of a wait for a generation that an answer carries.
 pub const GENERATION_WITHIN: Duration = Duration::from_secs(10);
@@ -60,6 +69,51 @@ impl Port {
     /// Whether the thing ITEM of the hub's disk sources is in use. No answer means in use.
     pub async fn disk_live(&self, _item: &str) -> bool {
         false
+    }
+}
+
+/// The registry's store over the link: the records are in the hub's `work.db`.
+#[cfg(all(unix, not(target_os = "android")))]
+pub struct Records(pub Arc<Link>);
+
+#[cfg(all(unix, not(target_os = "android")))]
+impl Records {
+    async fn ask(&self, method: &str, params: Value) -> Result<Value, String> {
+        let asked = self
+            .0
+            .call(method, params, None)
+            .map_err(|e| format!("the hub does not answer: {e:?}"))?;
+        match asked.await {
+            Ok(Ok(answer)) => Ok(answer.result),
+            Ok(Err(e)) => Err(e.message),
+            Err(_) => Err("the hub does not answer".to_string()),
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "android")))]
+impl Store for Records {
+    fn list(&self) -> BoxFuture<'_, Result<Vec<Record>, String>> {
+        Box::pin(async move {
+            let rows = self.ask(hub::RUNNER_ROWS, Value::Null).await?;
+            serde_json::from_value(rows).map_err(|e| e.to_string())
+        })
+    }
+
+    fn put<'a>(&'a self, r: &'a Record) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let params = serde_json::json!(RunnerPut { record: r.clone() });
+            self.ask(hub::RUNNER_PUT, params).await.map(drop)
+        })
+    }
+
+    fn remove<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let params = serde_json::json!(RunnerName {
+                name: name.to_string()
+            });
+            self.ask(hub::RUNNER_REMOVE, params).await.map(drop)
+        })
     }
 }
 

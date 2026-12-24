@@ -275,7 +275,7 @@ pub fn run(name: &str, dir: &Path, socket: &Path) -> villa::Result<()> {
         service,
         follows: Vec::new(),
     };
-    let handler = handler(service)?;
+    let handler = handler(service, dir)?;
     // the kernel ends a service before the hub, and leaves what the service starts as the hub's own children are
     saman::entry(|b| draugr::oom::raise(b, OOM_SCORE))
         .map_err(|e| villa::Error::io(e.to_string()))?;
@@ -336,17 +336,20 @@ pub fn run(name: &str, dir: &Path, socket: &Path) -> villa::Result<()> {
 }
 
 /// The handler of SERVICE: the probe of a test, until the service has its own.
-#[cfg(feature = "test-hooks")]
-fn handler(_: Service) -> villa::Result<Arc<dyn Handler>> {
-    Ok(Arc::new(probe::Probe::default()))
-}
-
-#[cfg(not(feature = "test-hooks"))]
-fn handler(service: Service) -> villa::Result<Arc<dyn Handler>> {
-    Err(villa::Error::unavailable(format!(
-        "the {} service is not a process yet",
-        service.name()
-    )))
+/// The handler of SERVICE, whose log folder is DIR. A test build runs the probe in the place of the service that
+/// `DRGNX_TEST_PROBE` names.
+fn handler(service: Service, dir: &Path) -> villa::Result<Arc<dyn Handler>> {
+    #[cfg(feature = "test-hooks")]
+    if stig::var("DRGNX_TEST_PROBE").is_some() {
+        return Ok(Arc::new(probe::Probe::default()));
+    }
+    match service {
+        Service::Runners => Ok(crate::runners_service::composed(dir)),
+        Service::Index => Err(villa::Error::unavailable(format!(
+            "the {} service is not a process yet",
+            service.name()
+        ))),
+    }
 }
 
 /// The service of the tests (`DRGNX_TEST_PROBE`): `probe/echo` answers its params and its process id; `probe/hold`
