@@ -1014,7 +1014,11 @@ fn every_order_the_hubs_end_keeps_a_prompt_that_has_not_reached_the_agent() {
     saman::entry(|b| {
         let mut p = Partial::new();
         p.source("user", vec![SendEv::Send("u1"), SendEv::Send("u2")]);
-        p.source("turn", vec![SendEv::Prompt, SendEv::Prompt]);
+        // the line goes with the prompt here, so a write of its own finds nothing to write
+        p.source(
+            "turn",
+            vec![SendEv::Prompt, SendEv::Write, SendEv::Prompt, SendEv::Write],
+        );
         p.source("agent", vec![SendEv::Done, SendEv::Done]);
         p.source("hub", vec![SendEv::HubEnds, SendEv::Exit]);
         let r = every_order(
@@ -1025,7 +1029,7 @@ fn every_order_the_hubs_end_keeps_a_prompt_that_has_not_reached_the_agent() {
             check_send,
         );
         assert_eq!(r.mode, Mode::Exhaustive);
-        assert_eq!(r.orders, 2_520);
+        assert_eq!(r.orders, 18_900);
     })
     .unwrap();
 }
@@ -1240,7 +1244,8 @@ fn every_order_an_exit_before_the_send_keeps_the_prompt_for_the_next_start() {
     saman::entry(|b| {
         let mut p = Partial::new();
         let user = p.source("user", vec![ExitEv::Send("u1")]);
-        let turn = p.source("turn", vec![ExitEv::Prompt]);
+        // the line goes with the prompt here, so a write of its own finds nothing to write
+        let turn = p.source("turn", vec![ExitEv::Prompt, ExitEv::Write]);
         p.source("gate", vec![ExitEv::Edit]);
         let process = p.source("process", vec![ExitEv::Exit, ExitEv::Resume]);
         // the turn's task sends only a turn that started; the process exits once the session works on something
@@ -1257,7 +1262,7 @@ fn every_order_an_exit_before_the_send_keeps_the_prompt_for_the_next_start() {
             check_exit,
         );
         assert_eq!(r.mode, Mode::Exhaustive);
-        assert_eq!(r.orders, 15);
+        assert_eq!(r.orders, 36);
     })
     .unwrap();
 }
