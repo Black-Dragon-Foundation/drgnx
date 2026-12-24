@@ -68,6 +68,8 @@ pub enum Delta {
         docs: BTreeSet<String>,
     },
     /// The hub's services (the processes it keeps): the ones whose state changed, by name. `services/list` reads them.
+    /// Only the hub's store `services` publishes it: a reader of an older build drops a change of a kind it does not know,
+    /// and its cursor can pass it with no resync.
     Services { names: BTreeSet<String> },
     /// A published snapshot (Hrafn): the change's version is its epoch; there is nothing to name.
     Snapshot,
@@ -145,12 +147,12 @@ impl Delta {
             Delta::Settings { keys } | Delta::Presence { keys } => Some(keys),
             Delta::Coord { rows } => Some(rows),
             Delta::Privacy { projects } => Some(projects),
-            Delta::Plugins { names } | Delta::Runners { names } | Delta::Machines { names } => {
-                Some(names)
-            }
+            Delta::Plugins { names }
+            | Delta::Runners { names }
+            | Delta::Machines { names }
+            | Delta::Services { names } => Some(names),
             Delta::State { roots } => Some(roots),
             Delta::Snapshot
-            | Delta::Services { .. }
             | Delta::Pressure { .. }
             | Delta::DiskPressure { .. }
             | Delta::Readers { .. } => None,
@@ -192,6 +194,7 @@ impl Delta {
             | (Delta::Plugins { names: a }, Delta::Plugins { names: b })
             | (Delta::Runners { names: a }, Delta::Runners { names: b })
             | (Delta::Machines { names: a }, Delta::Machines { names: b })
+            | (Delta::Services { names: a }, Delta::Services { names: b })
             | (Delta::State { roots: a }, Delta::State { roots: b }) => {
                 a.extend(b.iter().cloned());
                 true
