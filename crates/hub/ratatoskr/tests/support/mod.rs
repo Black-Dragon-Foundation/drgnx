@@ -26,6 +26,40 @@ impl Root {
     }
 }
 
+/// The evidence quotes a hub's log, its stack dumps and its last stall, and of every other file only the name and the
+/// size: a key is never printed, when its bytes are text too, and nor is a file whose name only looks like one of those.
+#[test]
+fn the_evidence_quotes_a_closed_list_of_files_and_never_a_key() {
+    saman::entry(|b| {
+        let state = tempfile::tempdir().unwrap();
+        let hub = state.path().join("drgnx/hub");
+        for (name, text) in [
+            ("log/hub-2026-01-02.jsonl", "a line of the log"),
+            ("log/stacks-1798135596102.txt", "a stack dump"),
+            ("last-stall.txt", "stalled: canary-0"),
+            ("streams/seal.key", "the text of a key"),
+            ("log/stacks-key.txt", "a text of another file"),
+        ] {
+            let file = hub.join(name);
+            eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
+            eitri::fs::write(b, &file, text).unwrap();
+        }
+        let said = hub::files_evidence(b, state.path());
+        for quoted in ["a line of the log", "a stack dump", "stalled: canary-0"] {
+            assert!(said.contains(quoted), "{quoted} is not in: {said}");
+        }
+        for (name, size, text) in [
+            ("streams/seal.key", 17, "the text of a key"),
+            ("log/stacks-key.txt", 22, "a text of another file"),
+        ] {
+            let line = format!("{name} ({size} bytes, not quoted)");
+            assert!(said.contains(&line), "{line} is not in: {said}");
+            assert!(!said.contains(text), "{name} is quoted: {said}");
+        }
+    })
+    .unwrap();
+}
+
 /// How long a wait on a hub's index may take before the test calls it failed: below nextest's end (5 minutes), so that
 /// the test fails with its own message (the last answer and the hub's stderr), never by nextest's kill, which prints
 /// neither. Never what makes anything pass.

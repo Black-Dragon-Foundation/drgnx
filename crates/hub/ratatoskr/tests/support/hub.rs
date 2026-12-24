@@ -133,7 +133,10 @@ const HUNG_AFTER: Duration = Duration::from_secs(120);
 /// The most of one file that the evidence quotes.
 const QUOTE: usize = 60_000;
 
-fn quote(b: &saman::Blocking, path: &Path, tail_lines: Option<usize>) {
+/// The most lines of a log that the evidence quotes, its last ones.
+const TAIL: usize = 80;
+
+fn quote(b: &saman::Blocking, path: &Path, tail_lines: Option<usize>) -> String {
     let text = eitri::fs::read_to_string(b, path).unwrap_or_default();
     let shown: String = match tail_lines {
         Some(n) => {
@@ -142,7 +145,7 @@ fn quote(b: &saman::Blocking, path: &Path, tail_lines: Option<usize>) {
         }
         None => text.chars().take(QUOTE).collect(),
     };
-    annall::err_line(&format!("---- {} ----\n{shown}", path.display()));
+    format!("---- {} ----\n{shown}", path.display())
 }
 
 /// Every file under DIR, at most DEPTH folders down.
@@ -162,7 +165,33 @@ fn files_under(b: &saman::Blocking, dir: &Path, depth: usize, out: &mut Vec<Path
     }
 }
 
-/// What a hub that hangs or answers late leaves: the stall file, each stack dump the hub wrote, the tail of its logs and
+/// The files under STATE, a hub's state folder, as evidence. A closed list is quoted, by name: the hub's log, its stack
+/// dumps and its last stall. Every other file is only a name and a size: a store's bytes say nothing here, and a key,
+/// which can be text, is never printed, a test's neither.
+pub(super) fn files_evidence(b: &saman::Blocking, state: &Path) -> String {
+    /// Whether NAME is PRE, a date or a number, and END.
+    fn dated(name: &str, pre: &str, end: &str) -> bool {
+        name.strip_prefix(pre)
+            .and_then(|rest| rest.strip_suffix(end))
+            .is_some_and(|at| !at.is_empty() && at.bytes().all(|c| c.is_ascii_digit() || c == b'-'))
+    }
+    let mut files = Vec::new();
+    files_under(b, state, 6, &mut files);
+    let said = files.iter().map(|f| {
+        let name = f.file_name().unwrap_or_default().to_string_lossy();
+        if dated(&name, "stacks-", ".txt") {
+            quote(b, f, None)
+        } else if dated(&name, "hub-", ".jsonl") || name == "last-stall.txt" {
+            quote(b, f, Some(TAIL))
+        } else {
+            let size = eitri::fs::metadata(b, f).map_or(0, |m| m.len());
+            format!("---- {} ({size} bytes, not quoted) ----", f.display())
+        }
+    });
+    said.collect::<Vec<_>>().join("\n")
+}
+
+/// What a hub that hangs or answers late leaves: the stall file, its state folder ([`files_evidence`]), the tail of its
 /// stderr, and what each of its threads is doing (name and the kernel's wait).
 pub(super) fn hung_evidence(
     b: &saman::Blocking,
@@ -172,18 +201,9 @@ pub(super) fn hung_evidence(
     pid: u32,
 ) {
     annall::err_line(&format!("the evidence of the test hub (pid {pid}) follows"));
-    quote(b, stalls, None);
-    let mut files = Vec::new();
-    files_under(b, &root.join("s"), 6, &mut files);
-    for f in &files {
-        let name = f.file_name().map(|n| n.to_string_lossy().into_owned());
-        match name.as_deref() {
-            Some(n) if n.starts_with("stacks-") => quote(b, f, None),
-            Some(_) => quote(b, f, Some(80)),
-            None => {}
-        }
-    }
-    quote(b, stderr, Some(80));
+    annall::err_line(&quote(b, stalls, None));
+    annall::err_line(&files_evidence(b, &root.join("s")));
+    annall::err_line(&quote(b, stderr, Some(TAIL)));
     let tasks = PathBuf::from(format!("/proc/{pid}/task"));
     if let Ok(entries) = eitri::fs::read_dir(b, &tasks) {
         for e in entries.flatten() {
