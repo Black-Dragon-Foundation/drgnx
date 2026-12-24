@@ -7,8 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
+use jord::viewtable::{ExeEntry, MOUNTS_FILE, MountClasses, entry_name};
 use sha2::{Digest, Sha256};
-use sleipnir::view::{ExeEntry, MOUNTS_FILE, MountClasses, entry_name};
 
 use crate::support;
 

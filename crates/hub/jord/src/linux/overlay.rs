@@ -17,6 +17,9 @@ use super::podman::OutputMount;
 /// The file under an attempt folder that holds its disk cap in bytes (`disk_gib`; none: no cap).
 pub const DISK_CAP: &str = "disk-cap";
 
+/// The folder under a traced stage's first output where its script writes the recording's tables ([`tables_folder`]).
+pub const TABLES_DIR: &str = "drgnx-trace";
+
 /// An overlay's two host folders, both the attempt's own and on the runner's disk: UPPER holds what the stage wrote,
 /// WORK is the kernel's scratch for it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,7 +204,7 @@ pub fn clear_stale_report(
 #[cfg(target_os = "linux")]
 pub fn tables_folder(b: &saman::Blocking, first: &OutputMount) -> villa::Result<PathBuf> {
     let base = first.layer.as_ref().map_or(&first.host, |l| &l.upper);
-    let dir = base.join(crate::helper::tables::DIR);
+    let dir = base.join(TABLES_DIR);
     if first.layer.is_none() {
         match eitri::fs::remove_dir_all(b, &dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -374,8 +377,10 @@ mod tests {
     /// layer over it (what a warm lent output is: the job's writes land in the layer's upper folder, the folder is the
     /// lower layer), and the stage's declaration of that output.
     fn lent_target(parent: &Path) -> (Vec<OutputDecl>, Vec<OutputMount>, PathBuf) {
-        let lay =
-            crate::sync::outputs::Layer::at_for_test(&parent.join("l1").display().to_string());
+        let lay = Overlay {
+            upper: parent.join("l1/upper"),
+            work: parent.join("l1/work"),
+        };
         let upper = lay.upper.clone();
         let mounts = vec![OutputMount {
             host: parent.join("lower"),
@@ -502,7 +507,7 @@ mod tests {
                 inside: "/work/target".into(),
                 layer: None,
             };
-            let old = d.path().join("pool").join(crate::helper::tables::DIR);
+            let old = d.path().join("pool").join(TABLES_DIR);
             write_at(b, &table(&old), "old tables");
             let dir = tables_folder(b, &direct).unwrap();
             assert_eq!(dir, old);
@@ -514,11 +519,11 @@ mod tests {
             let (_, mounts, upper) = lent_target(&d.path().join("lent"));
             write_at(
                 b,
-                &table(&d.path().join("lent/lower").join(crate::helper::tables::DIR)),
+                &table(&d.path().join("lent/lower").join(TABLES_DIR)),
                 "old tables",
             );
             let dir = tables_folder(b, &mounts[0]).unwrap();
-            assert_eq!(dir, upper.join(crate::helper::tables::DIR));
+            assert_eq!(dir, upper.join(TABLES_DIR));
             assert!(!eitri::fs::present(b, table(&dir)));
         })
         .unwrap();

@@ -412,7 +412,7 @@ impl Queue {
     pub async fn telemetry_watch(
         &self,
         runner: &str,
-        level: sleipnir::proto::telemetry::Level,
+        level: hofr::telemetry::Level,
         ids: Vec<String>,
         every_ms: u64,
         sink: super::telemetry::Sink,
@@ -428,7 +428,7 @@ impl Queue {
     pub async fn telemetry_range(
         &self,
         runner: &str,
-        range: sleipnir::proto::telemetry::Range,
+        range: hofr::telemetry::Range,
     ) -> villa::Result<tokio::sync::oneshot::Receiver<wire::TelemetryHistory>> {
         let runner = runner.to_string();
         self.ask_owner(move |_, q, st| q.telemetry_range_in(st, &runner, range))
@@ -675,7 +675,7 @@ impl Queue {
     pub async fn take_probe(
         &self,
         name: &str,
-        facts: Option<sleipnir::proto::Facts>,
+        facts: Option<hofr::Facts>,
         features: Vec<String>,
     ) -> villa::Result<()> {
         let name = name.to_string();

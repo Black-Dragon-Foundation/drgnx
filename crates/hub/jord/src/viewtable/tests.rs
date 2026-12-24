@@ -1,6 +1,6 @@
 use super::*;
-use crate::proto::ProgramDigest;
 use forseti::unitkey::ProgramKind;
+use hofr::ProgramDigest;
 
 fn classes() -> MountClasses {
     MountClasses {

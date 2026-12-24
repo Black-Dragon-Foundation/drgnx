@@ -101,10 +101,10 @@ impl JobKeys {
         let mut out = Zeroizing::new(keyline::ok_head(v.len()).into_bytes());
         out.extend_from_slice(v);
         if lock(&self.sent).insert(name.to_string()) {
-            let r = sleipnir::proto::JobRef {
+            let r = hofr::JobRef {
                 job: self.job.clone(),
                 attempt: 0,
-                nonce: sleipnir::proto::Nonce([0; 16]),
+                nonce: hofr::Nonce([0; 16]),
             };
             let at = crate::clock::wall_secs() as u64;
             if let Some(row) = keys::row(AuditKind::Sent, &r, name, LOCAL_RUNNER, at) {

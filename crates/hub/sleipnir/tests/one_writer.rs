@@ -1,5 +1,6 @@
 //! test-pattern: source scan (D). The pool, `src/serve/pool.rs`, is the one place that names a cgroup property: every other
-//! file of the crate reads them at most (`probe.rs`, `progress.rs` and the bench read), and no other writes one.
+//! file of the crate and of the host layer below it (`jord`) reads them at most (`probe.rs`, `progress.rs` and the bench
+//! read), and no other writes one.
 
 use std::path::Path;
 
@@ -22,11 +23,14 @@ const PROPERTIES: [&str; 12] = [
 /// Files that only read a property (or print one) and are not a write: the probe's reads, the progress guard's reads and
 /// the bench's report.
 const READERS: [&str; 4] = [
-    "linux/probe.rs",
-    "linux/progress.rs",
-    "bench.rs",
-    "platform/linux/modes.rs",
+    "jord/src/linux/probe.rs",
+    "jord/src/linux/progress.rs",
+    "sleipnir/src/bench.rs",
+    "sleipnir/src/platform/linux/modes.rs",
 ];
+
+/// The crates the scan reads, with the least number of files each has (a scan of nothing proves nothing).
+const CRATES: [(&str, usize); 2] = [("sleipnir", 50), ("jord", 25)];
 
 /// The Rust files under DIR, with their path below ROOT.
 fn sources(b: &saman::Blocking, root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
@@ -51,22 +55,31 @@ fn is_test_file(rel: &str) -> bool {
     rel.contains("tests") || rel.ends_with("_tests.rs") || rel.contains("platform/fake")
 }
 
-/// [D] (spec 5.4) No file of `src` but `serve/pool.rs` names a cgroup property in code: a line that is not a comment, in a
-/// file that is not a reader or a test file.
+/// [D] (spec 5.4) No file of the two crates' `src` but `serve/pool.rs` names a cgroup property in code: a line that is
+/// not a comment, in a file that is not a reader or a test file.
 #[test]
 fn only_the_pool_writes_cgroup_properties() {
     saman::entry(|b| {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let mut files = vec![];
-        sources(b, &root, &root, &mut files);
-        assert!(
-            files.len() > 50,
-            "the scan reads the crate: {}",
-            files.len()
-        );
+        for (name, least) in CRATES {
+            let before = files.len();
+            sources(b, root, &root.join(name).join("src"), &mut files);
+            let read = files.len() - before;
+            assert!(read > least, "the scan reads {name}: {read}");
+        }
+        for reader in READERS {
+            assert!(
+                files.iter().any(|(rel, _)| rel == reader),
+                "no file {reader}"
+            );
+        }
         let mut found = vec![];
         for (rel, text) in &files {
-            if rel == "serve/pool.rs" || READERS.contains(&rel.as_str()) || is_test_file(rel) {
+            if rel == "sleipnir/src/serve/pool.rs"
+                || READERS.contains(&rel.as_str())
+                || is_test_file(rel)
+            {
                 continue;
             }
             for (n, line) in text.lines().enumerate() {

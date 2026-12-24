@@ -2418,7 +2418,7 @@ fn clean_lists_then_removes_the_old_debris_once() {
 #[test]
 fn version_json_names_runner_proto_and_schemas() {
     let v = ratatoskr::version::json();
-    assert_eq!(v["runner_proto"], sleipnir::proto::PROTO_VERSION);
+    assert_eq!(v["runner_proto"], hofr::PROTO_VERSION);
     let schemas = v["schemas"].as_object().expect("a map");
     for kind in ["work.db", "runtime.db"] {
         assert!(schemas.get(kind).is_some_and(Value::is_u64), "{kind}: {v}");

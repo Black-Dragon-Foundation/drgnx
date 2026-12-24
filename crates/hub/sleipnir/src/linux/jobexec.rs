@@ -9,18 +9,17 @@
 //! killed the job (written before the kill; `evicted` for an eviction), `disturbed` when the scheduler paused or
 //! evicted it (its red is then `Suspect`), and `result.json`.
 
-use super::jobwait;
-use super::podman::DEADLINE_ENV;
-use super::probe::CgroupStat;
-use super::progress::{self, GuardLimits, Tracker};
-use super::slices;
-use super::unit;
 use crate::jobs::parse::{self, Parser};
 use crate::jobs::phases;
 use crate::jobs::result::{ResultJson, RowResult};
 use forseti::classify::{ExitEvidence, infra};
 use forseti::phase_row::name;
 use forseti::{Expect, Grant, Verdict};
+use jord::linux::jobwait;
+use jord::linux::podman::{self, DEADLINE_ENV};
+use jord::linux::probe::CgroupStat;
+use jord::linux::progress::{self, GuardLimits, Tracker};
+use jord::linux::{run, slices, unit};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
 use std::os::unix::process::ExitStatusExt;
@@ -58,13 +57,13 @@ pub struct JobExec {
     pub log: PathBuf,
     /// The `check.log` files of the job's state dirs.
     pub state_logs: Vec<PathBuf>,
-    /// The attempt's writable layer over its tree ([`crate::linux::overlay`]): removed once the job is judged.
+    /// The attempt's writable layer over its tree ([`jord::linux::overlay`]): removed once the job is judged.
     #[serde(default)]
-    pub overlay: Option<crate::linux::overlay::Overlay>,
+    pub overlay: Option<jord::linux::overlay::Overlay>,
     /// The preset's report, where the stage writes it: the parser reads it, not the log, and a report the stage did
     /// not write is a red that names it.
     #[serde(default)]
-    pub report: Option<crate::linux::overlay::ReportFile>,
+    pub report: Option<jord::linux::overlay::ReportFile>,
     /// The job gets keys: refused unless its service can't swap.
     pub keyed: bool,
     pub parser: Parser,
@@ -97,7 +96,7 @@ pub struct JobExec {
     #[serde(default)]
     pub no_trace: Option<forseti::recorded::NoTraceReason>,
     /// The container is made before the command and its layers are the runner's own mounts
-    /// ([`crate::linux::ownmount`]): job-exec runs the create, mounts them with the container's label, then runs `argv`
+    /// ([`jord::linux::ownmount`]): job-exec runs the create, mounts them with the container's label, then runs `argv`
     /// (which starts it), and unmounts them when the command has ended. None: `argv` runs the container itself.
     #[serde(default)]
     pub own: Option<OwnStart>,
@@ -108,20 +107,19 @@ pub struct JobExec {
 pub struct OwnStart {
     /// `podman create ...`, after `podman`.
     pub create: Vec<String>,
-    pub mounts: Vec<crate::linux::ownmount::OwnMount>,
+    pub mounts: Vec<jord::linux::ownmount::OwnMount>,
 }
 
 /// How the container named CONTAINER of REQ (under CAPS, placed by RA) starts: the command line (`podman run …`), or, with
 /// layers of the runner's own, `podman start -a CONTAINER` and what comes before it ([`JobExec::own`]).
 pub fn container_start(
-    req: &super::podman::ContainerReq,
-    caps: &super::podman::Caps,
-    ra: &super::podman::RunnerArgs,
+    req: &podman::ContainerReq,
+    caps: &podman::Caps,
+    ra: &podman::RunnerArgs,
     container: &str,
 ) -> villa::Result<(Vec<String>, Option<OwnStart>)> {
     let mut args = vec![];
-    let (words, mounts) =
-        super::podman::built(req, caps, ra).map_err(super::podman::Refusal::into_error)?;
+    let (words, mounts) = podman::built(req, caps, ra).map_err(podman::Refusal::into_error)?;
     for a in words {
         args.push(
             a.into_string()
@@ -157,7 +155,7 @@ pub struct HelperSpec {
     pub hub_allow: Option<PathBuf>,
     /// A networked job's relay sidecar (its container name), which the helper starts before the job.
     #[serde(default)]
-    pub net: Option<crate::linux::podman::JobNet>,
+    pub net: Option<jord::linux::podman::JobNet>,
     /// The sidecar's `podman` arguments (`linux::podman::sidecar_argv`).
     #[serde(default)]
     pub sidecar_argv: Vec<String>,
@@ -464,7 +462,7 @@ fn who_killed(
 ) -> Option<String> {
     let name = container?;
     let since = format!("{}s", since.as_secs() + 5);
-    let out = match super::run::limited(
+    let out = match run::limited(
         b,
         program,
         &[
@@ -550,7 +548,7 @@ impl Helper {
         let spec = draugr::Spec {
             program: exe,
             args,
-            env: crate::tool::tool_env(b, &[]),
+            env: jord::tool::tool_env(b, &[]),
             cwd: None,
             stdin_null: false,
             pass_fds: vec![],
@@ -803,7 +801,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
         let job = draugr::Spec {
             program: (&spec.argv[0]).into(),
             args: spec.argv[1..].iter().map(Into::into).collect(),
-            env: crate::tool::tool_env(b, &env),
+            env: jord::tool::tool_env(b, &env),
             cwd: spec.cwd.clone(),
             stdin_null: true,
             pass_fds: vec![],
@@ -817,7 +815,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
         };
         // a container with layers of the runner's own is made and its layers mounted first; the command starts it
         let made = match &spec.own {
-            Some(o) => crate::linux::ownmount::create_and_mount(b, &o.create, &env, &o.mounts)
+            Some(o) => jord::linux::ownmount::create_and_mount(b, &o.create, &env, &o.mounts)
                 .map(|_| ())
                 .map_err(|e| format!("the container's own mounts: {e}")),
             None => Ok(()),
@@ -945,7 +943,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     // the container has ended: the layers of the runner's own are unmounted (`volatile`: no sync, milliseconds) before
     // the results are read from their uppers and the output pool merges or drops them
     if let Some(o) = &spec.own {
-        crate::linux::ownmount::unmount_all(b, &o.mounts);
+        jord::linux::ownmount::unmount_all(b, &o.mounts);
     }
     let results_lap = stund::Lap::start();
     let mut recorded = None;
@@ -1027,7 +1025,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     }
     // what the stage wrote in its tree goes with the attempt, now that its report is read
     if let Some(o) = &spec.overlay {
-        crate::linux::overlay::remove(b, o);
+        jord::linux::overlay::remove(b, o);
     }
     result
 }
@@ -1157,7 +1155,7 @@ fn judge_run(
     wall: Duration,
 ) -> ResultJson {
     // the preset's report when it names one (where the stage wrote it), else the log
-    let (text, missing) = crate::linux::overlay::report_text(b, spec.report.as_ref(), &spec.log);
+    let (text, missing) = jord::linux::overlay::report_text(b, spec.report.as_ref(), &spec.log);
     if let Some(why) = &missing {
         note_in_log(b, &spec.log, why);
     }
@@ -1626,7 +1624,7 @@ mod tests {
         let mut s = spec(&log);
         s.parser = Parser::from_name("junit").unwrap();
         let host = d.path().join("tree.upper/junit.xml");
-        s.report = Some(crate::linux::overlay::ReportFile {
+        s.report = Some(jord::linux::overlay::ReportFile {
             rel: "junit.xml".into(),
             host: host.clone(),
         });

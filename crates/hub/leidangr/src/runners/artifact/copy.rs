@@ -10,7 +10,7 @@
 //! 4. Each hop that is a link teaches its rate in its own direction ([`Out::Sample`]); the hub's own machine is no hop.
 
 use forseti::learn::Dir;
-use sleipnir::proto::Frame;
+use hofr::Frame;
 
 use super::{CopyFailure, JobId, Variant};
 

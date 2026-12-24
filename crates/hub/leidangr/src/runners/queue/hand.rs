@@ -617,7 +617,7 @@ impl Queue {
     pub fn telemetry_watch_on_owner(
         &self,
         runner: &str,
-        level: sleipnir::proto::telemetry::Level,
+        level: hofr::telemetry::Level,
         ids: Vec<String>,
         every_ms: u64,
         sink: super::telemetry::Sink,
@@ -629,7 +629,7 @@ impl Queue {
     pub fn telemetry_range_on_owner(
         &self,
         runner: &str,
-        range: sleipnir::proto::telemetry::Range,
+        range: hofr::telemetry::Range,
     ) -> villa::Result<tokio::sync::oneshot::Receiver<runstav::methods::runners::TelemetryHistory>>
     {
         let runner = runner.to_string();

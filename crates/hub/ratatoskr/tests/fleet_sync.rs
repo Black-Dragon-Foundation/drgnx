@@ -1089,7 +1089,7 @@ mod pool_rows {
     /// a FIFO in its container, and the row holds a folder's `hold` as an ended job's `job-exec` does for a moment.
     mod waits {
         use super::*;
-        use sleipnir::proto::Frame;
+        use hofr::Frame;
         use std::cell::RefCell;
         use tokio::io::AsyncReadExt as _;
 
@@ -1561,9 +1561,9 @@ mod pool_rows {
 
 mod telemetry_rows {
     use super::*;
+    use hofr::telemetry::Level;
     use ratatoskr::runners::telemetry::Sink;
     use runstav::methods::runners::TelemetryBatch;
-    use sleipnir::proto::telemetry::Level;
     use std::sync::Mutex;
 
     /// A sink that keeps every batch it is given.
@@ -1657,7 +1657,7 @@ mod telemetry_rows {
                 let mut rx = q
                     .telemetry_range_on_owner(
                         "r1",
-                        sleipnir::proto::telemetry::Range {
+                        hofr::telemetry::Range {
                             level: Level::Job,
                             ids: vec!["xtop".into()],
                             from: at - 60_000,

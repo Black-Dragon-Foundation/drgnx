@@ -3,8 +3,8 @@
 //! here changes a network, and nothing here sends a packet.
 
 use gleipnir::net::policy::{Class, HostAddrs, classify};
+use hofr::net::{NetFact, NetKind};
 use runstav::methods::runners::{NetAddress, NetInterface, RunnerNet};
-use sleipnir::proto::net::{NetFact, NetKind};
 
 /// A tunnel's header on the wire: WireGuard adds 60 bytes over IPv4 and 80 over IPv6 (confirm at build time, design §6.3),
 /// so a tunnel MTU above its uplink's minus this leaves no room for it.
@@ -112,7 +112,7 @@ pub fn notes(facts: &[NetFact]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sleipnir::proto::net::{NetAddr, NetHint};
+    use hofr::net::{NetAddr, NetHint};
 
     fn fact(iface: &str, kind: NetKind, mtu: u32, up: bool, ip: Option<&str>) -> NetFact {
         NetFact {

@@ -4,7 +4,7 @@
 //! test-pattern: [D] `serve` driven by hand on the fake platform (8 cores, 32 GiB).
 
 use super::*;
-use crate::linux::jobserver::FIFO;
+use jord::linux::jobserver::FIFO;
 
 /// The fifo of JOB under the test's runner folder.
 fn fifo_of(d: &Path, job: &str) -> PathBuf {
@@ -38,7 +38,7 @@ fn start_measured(
     let r = JobRef {
         job: job.into(),
         attempt: 1,
-        nonce: crate::proto::Nonce([1; 16]),
+        nonce: hofr::Nonce([1; 16]),
     };
     s.handle(
         b,

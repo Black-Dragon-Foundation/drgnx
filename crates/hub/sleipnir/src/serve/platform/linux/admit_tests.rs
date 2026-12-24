@@ -1,10 +1,10 @@
 //! `admit` on the Linux platform's machine checks (the fixture machine of a `Probe`).
 
-use crate::linux::probe::Probe;
 use crate::serve::admit::*;
 use crate::serve::platform::LinuxPlatform;
 use forseti::control::StateFrame;
 use forseti::{JobSpec, Limits, Priority, WaitReason};
+use jord::linux::probe::Probe;
 
 /// The Linux platform on the fixture machine P.
 fn lp(p: &Probe) -> LinuxPlatform {

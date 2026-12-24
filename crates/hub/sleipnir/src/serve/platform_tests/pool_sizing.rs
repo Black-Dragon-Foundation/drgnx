@@ -56,7 +56,7 @@ fn the_peaks_of_an_admitted_job_stay_until_it_ends() {
 fn the_kill_writes_what_its_real_rows_prove() {
     assert_eq!(
         super::super::pool::KILL,
-        crate::linux::resize::KillWrites {
+        jord::linux::resize::KillWrites {
             free: ("memory.high", "max"),
             end: "cgroup.kill",
         }

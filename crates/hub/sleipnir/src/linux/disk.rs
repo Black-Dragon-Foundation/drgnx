@@ -9,8 +9,8 @@
 
 use crate::jobs::result::RESULT;
 use crate::linux::jobexec::{self, KILL_REASON};
-use crate::linux::probe::Probe;
 use forseti::classify::infra;
+use jord::linux::probe::Probe;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -57,10 +57,10 @@ pub fn growth(b: &saman::Blocking, dir: &Path) -> Option<u64> {
     Some(size(b, dir).saturating_sub(start))
 }
 
-/// The running attempt in DIR grew past its own cap (`disk_gib`, [`crate::linux::overlay::DISK_CAP`]): what it wrote in
+/// The running attempt in DIR grew past its own cap (`disk_gib`, [`jord::linux::overlay::DISK_CAP`]): what it wrote in
 /// its tree's layer, its `/tmp` on disk and its log, all under its folder.
 pub fn over_cap(b: &saman::Blocking, dir: &Path) -> bool {
-    match (crate::linux::overlay::disk_cap(b, dir), growth(b, dir)) {
+    match (jord::linux::overlay::disk_cap(b, dir), growth(b, dir)) {
         (Some(cap), Some(grew)) => grew > cap,
         _ => false,
     }
@@ -141,12 +141,12 @@ pub fn check(
         tracing::warn!(error = %e, "the disk watch could not record its reason");
     }
     if let Some(name) = container
-        && let Err(e) = crate::linux::run::limited(
+        && let Err(e) = jord::linux::run::limited(
             b,
             Path::new("podman"),
             &["kill", name],
             &[],
-            crate::linux::run::SYSTEMCTL_LIMIT,
+            jord::linux::run::SYSTEMCTL_LIMIT,
         )
     {
         tracing::warn!(error = %e, "the disk watch could not kill the container");
@@ -265,14 +265,14 @@ mod tests {
             assert!(!over_cap(b, &d), "no cap");
             eitri::replace_file(
                 b,
-                std::path::Path::new(&d.join(crate::linux::overlay::DISK_CAP)),
+                std::path::Path::new(&d.join(jord::linux::overlay::DISK_CAP)),
                 "100000".as_bytes(),
             )
             .unwrap();
             assert!(!over_cap(b, &d), "under its cap");
             eitri::replace_file(
                 b,
-                std::path::Path::new(&d.join(crate::linux::overlay::DISK_CAP)),
+                std::path::Path::new(&d.join(jord::linux::overlay::DISK_CAP)),
                 "1000".as_bytes(),
             )
             .unwrap();
@@ -348,7 +348,7 @@ mod tests {
             let free = |gb: u64| {
                 eitri::replace_file(
                     b,
-                    std::path::Path::new(&root.join(crate::linux::probe::TEST_MACHINE)),
+                    std::path::Path::new(&root.join(jord::linux::probe::TEST_MACHINE)),
                     format!(r#"{{"disk_free_gb": {gb}, "disk_total_gb": 1000}}"#).as_bytes(),
                 )
                 .unwrap()

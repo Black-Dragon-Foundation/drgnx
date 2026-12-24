@@ -5,7 +5,7 @@
 //! [`Phase::transition`], which does no I/O: it says what the owner (`launch.rs`) must do as a list of [`Act`]s.
 //! Between the listing and the run an attempt is in the map `Serve::parked`; one that runs or ends is out of it.
 
-use crate::proto::{OutputSpec, ProgramDigest};
+use hofr::{OutputSpec, ProgramDigest};
 
 /// Where a waiting attempt is. `P` is what the owner keeps for the attempt (its prepared launch); the machine never
 /// looks into it, and gives it back in the act that ends the attempt's wait.

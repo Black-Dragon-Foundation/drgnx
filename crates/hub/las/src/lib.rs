@@ -78,7 +78,7 @@ pub fn restorable(rel: &Path, extra: &[String]) -> bool {
     !eykt::snapshot::excludes(extra)
         .iter()
         .filter_map(|x| x.strip_prefix(":(exclude,glob)"))
-        .any(|g| sleipnir::sync::returned::glob_ok(&fold(g), &path))
+        .any(|g| forseti::artifact::glob_ok(&fold(g), &path))
 }
 
 /// The entries of [`PROTECTED_RO`] that are files (the others are folders): a missing one is created empty to be pinned.

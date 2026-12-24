@@ -7,14 +7,14 @@ use super::{LaunchReq, Platform, container};
 use crate::jobs::cachestats;
 use crate::jobs::parse::Parser;
 use crate::linux::jobexec::{HELPER_SOCK, HelperSpec, JobExec};
-use crate::linux::podman::{self, Caps, ContainerImage, RunnerArgs};
-use crate::linux::probe::{self, Probe};
-use crate::linux::psi;
-use crate::linux::resize;
-use crate::linux::{run, slices, unit};
-use crate::proto::{Facts, Missing};
 use crate::serve::pool;
 use forseti::{Limits, MachineRole, MachineState};
+use hofr::{Facts, Missing};
+use jord::linux::podman::{self, Caps, ContainerImage, RunnerArgs};
+use jord::linux::probe::{self, Probe};
+use jord::linux::psi;
+use jord::linux::resize;
+use jord::linux::{run, slices, unit};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -68,7 +68,7 @@ pub struct LinuxPlatform {
     /// A PSI trigger on the runner's own cgroup is armed ([`Platform::arm_pressure`]).
     psi_armed: AtomicBool,
     /// The source of presence ([`Platform::arm_presence`]); its child ends when the platform is dropped.
-    logind: std::sync::Mutex<Option<crate::linux::logind::Logind>>,
+    logind: std::sync::Mutex<Option<jord::linux::logind::Logind>>,
     /// The bundle's `drgnx-view` makes its namespaces on this host (`--probe` passed): the runner can make views.
     view_ok: bool,
 }
@@ -343,7 +343,7 @@ impl Platform for LinuxPlatform {
         true
     }
     fn podman_df(&self, b: &saman::Blocking) -> Option<String> {
-        let out = crate::tool::limited(
+        let out = jord::tool::limited(
             b,
             Path::new("podman"),
             &["system", "df", "--format", "json"],
@@ -365,9 +365,9 @@ impl Platform for LinuxPlatform {
     fn arm_presence(
         &self,
         b: &saman::Blocking,
-        wake: Box<dyn Fn(super::super::presence::Seen) -> bool + Send>,
+        wake: Box<dyn Fn(jord::sessions::Seen) -> bool + Send>,
     ) -> villa::Result<()> {
-        let source = crate::linux::logind::Logind::start(b, "sleipnir-logind", wake);
+        let source = jord::linux::logind::Logind::start(b, "sleipnir-logind", wake);
         let armed = source.is_some();
         *saman::lock(&self.logind) = source;
         if armed {
@@ -403,7 +403,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn contract(&self, b: &saman::Blocking) -> Result<Facts, Vec<Missing>> {
-        probe::contract(b, &self.probe, Path::new("podman"))
+        crate::linux::contract::contract(b, &self.probe, Path::new("podman"))
     }
 
     /// Whether linger is on for this user (logind's live answer), so its jobs outlive the link.
@@ -423,7 +423,7 @@ impl Platform for LinuxPlatform {
     /// then `gpu` and `kvm` where this user can open them ([`Probe::devices`]), and `account:admin` for an
     /// administrator's login.
     fn job_runner(&self, b: &saman::Blocking) -> (Option<String>, Option<String>, Vec<String>) {
-        let env = crate::tool::tool_env_os(b, &[]);
+        let env = jord::tool::tool_env_os(b, &[]);
         // a `podman info` that took longer than its bound is not known to refuse the caps: it is late, not a refusal
         let (limits, late) =
             match podman::check_limits(b, Path::new("podman"), &env, run::SYSTEMCTL_LIMIT) {
@@ -482,7 +482,7 @@ impl Platform for LinuxPlatform {
         let id = &meta.r.job;
         // the attempt's slice, container, sidecar and label carry its run id: never shared by two attempts of the job
         let run = meta.r.run_id();
-        crate::ownvar::carried(&req.env)?;
+        jord::ownvar::carried(&req.env)?;
         let ra0 = self.given(b).args(req, "job.slice");
         // a `files` download is the runner's own command, with a proxy of its own: no container, no relay
         let files = super::artifacts::files_job(
@@ -544,7 +544,7 @@ impl Platform for LinuxPlatform {
             super::artifacts::Plan::Host { .. } => req.image.clone().unwrap_or_default(),
             super::artifacts::Plan::Run(_) => container::image(req)?,
         };
-        if let Some(why) = crate::linux::confined::refusal(b) {
+        if let Some(why) = jord::linux::confined::refusal(b) {
             return Err(villa::Error::refused(why));
         }
         image_here(b, Path::new("podman"), &meta.spec, &image, &self.name)?;
@@ -632,10 +632,10 @@ impl Platform for LinuxPlatform {
         // writes itself, or a host stage); the preset's report is read from that layer or from its output folder
         let (overlay, report) = match &plan {
             super::artifacts::Plan::Run(r) if !meta.spec.writes_tree => {
-                let o = crate::linux::overlay::make(b, dir, "tree")?;
+                let o = jord::linux::overlay::make(b, dir, "tree")?;
                 // an old report is never read as this attempt's: one in an output that the stage writes directly goes now
                 if let Some(rel) = meta.spec.derived.report.as_deref() {
-                    crate::linux::overlay::clear_stale_report(
+                    jord::linux::overlay::clear_stale_report(
                         b,
                         rel,
                         &subdir,
@@ -644,7 +644,7 @@ impl Platform for LinuxPlatform {
                     )?;
                 }
                 let report = meta.spec.derived.report.as_deref().map(|rel| {
-                    crate::linux::overlay::report_file(
+                    jord::linux::overlay::report_file(
                         rel,
                         &subdir,
                         &meta.spec.derived.outputs,
@@ -656,7 +656,7 @@ impl Platform for LinuxPlatform {
             }
             _ => (None, None),
         };
-        crate::linux::overlay::set_disk_cap(b, dir, meta.spec.disk_gib)?;
+        jord::linux::overlay::set_disk_cap(b, dir, meta.spec.disk_gib)?;
         // none: a host stage (or an image build) runs its own command line, in no container
         let mut creq = match &plan {
             super::artifacts::Plan::Run(r) => {
@@ -710,7 +710,7 @@ impl Platform for LinuxPlatform {
                 rs.mounts = podman::trace::mount_table(creq);
                 // the stage's script writes its tables in the first output folder (a layer's upper, if it has one)
                 if let Some(first) = r.outputs.first() {
-                    rs.tables_dir = Some(crate::linux::overlay::tables_folder(b, first)?);
+                    rs.tables_dir = Some(jord::linux::overlay::tables_folder(b, first)?);
                 }
                 rs.maps = r
                     .outputs
@@ -853,7 +853,7 @@ impl Platform for LinuxPlatform {
         &self,
         b: &saman::Blocking,
         req: &LaunchReq,
-    ) -> villa::Result<Option<crate::viewtable::MountClasses>> {
+    ) -> villa::Result<Option<jord::viewtable::MountClasses>> {
         if !self.view_ok {
             return Ok(None);
         }
@@ -928,7 +928,7 @@ impl Platform for LinuxPlatform {
             pool::Unit::Work => format!("{SLICE_ROOT}-work.slice"),
             pool::Unit::Named(n) => n.clone(),
         };
-        crate::linux::slices::set(b, &name, props)
+        jord::linux::slices::set(b, &name, props)
     }
 
     fn hand_key(

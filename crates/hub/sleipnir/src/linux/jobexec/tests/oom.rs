@@ -123,7 +123,7 @@ fn a_contention_oom_is_no_censored_row() {
 #[test]
 fn the_result_says_what_the_job_wrote() {
     let after = CgroupStat {
-        io: crate::linux::probe::IoBytes {
+        io: jord::linux::probe::IoBytes {
             read: 10 * MIB,
             written: 3 * MIB + 1,
         },

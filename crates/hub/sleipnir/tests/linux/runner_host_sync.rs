@@ -35,7 +35,7 @@ const TOOL_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The user's git: no system or global config, a fixed identity.
 fn user_git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
-    let mut spec = sleipnir::tool::spec(
+    let mut spec = jord::tool::spec(
         b,
         Path::new("git"),
         &[
@@ -365,7 +365,7 @@ fn push_into_the_mirror_runs_no_hook() {
         assert!(m.has_commit(b, &commit).unwrap(), "the push arrived");
 
         // a path outside the runner folder's mirrors is refused
-        let out = sleipnir::tool::limited(
+        let out = jord::tool::limited(
             b,
             &sleipnir_bin(),
             &[
@@ -435,7 +435,7 @@ fn origin_fetch_with_a_deploy_key_leaves_no_file_and_no_agent() {
         let commit = repo(b, &src);
         user_git(b, w, &["clone", "-q", "--bare", "src", "origin.git"]);
         // a generated deploy key, read into memory; its files go before any fetch
-        let out = sleipnir::tool::limited(
+        let out = jord::tool::limited(
             b,
             Path::new("ssh-keygen"),
             &[
@@ -780,7 +780,7 @@ mod guard {
     }
 
     fn podman(b: &saman::Blocking, args: &[&str]) -> (bool, String) {
-        let out = sleipnir::tool::limited(b, Path::new("podman"), args, &[], TOOL_LIMIT).unwrap();
+        let out = jord::tool::limited(b, Path::new("podman"), args, &[], TOOL_LIMIT).unwrap();
         (
             out.status.success(),
             String::from_utf8_lossy(&out.stdout).trim().to_string(),
@@ -810,7 +810,7 @@ mod guard {
             .unwrap();
             let tar = t.path().join("layer.tar");
             assert!(
-                sleipnir::tool::limited(
+                jord::tool::limited(
                     b,
                     Path::new("tar"),
                     &[

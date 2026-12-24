@@ -202,7 +202,7 @@ impl Recorder {
         let (listener, label) = super::label::with_socket_label(
             b,
             &super::label::attr_path(),
-            &crate::linux::podman::trace::socket_label(),
+            &jord::linux::podman::trace::socket_label(),
             || eitri::socket::listen_unix(b, &sock),
         );
         if let Some(e) = label {
@@ -419,7 +419,7 @@ pub fn conclude(
         };
         return empty(Outcome::Untraced(reason));
     }
-    let tree = Path::new(crate::linux::podman::WORK);
+    let tree = Path::new(jord::linux::podman::WORK);
     let (tables, mut losses) = super::tables::load(b, spec, tree);
     let (events, bad) = match events_of(b, &dir.join(READS)) {
         Ok(x) => x,

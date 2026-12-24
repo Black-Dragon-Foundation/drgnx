@@ -3,8 +3,8 @@
 //! test-pattern: pure (the queue's links are fed by hand; no clock, no process, no socket).
 
 use super::*;
+use hofr::{AttemptInfo, AttemptState};
 use runstav::methods::runners::SwitchParams;
-use sleipnir::proto::{AttemptInfo, AttemptState};
 
 /// The frames of kind TAG RUNNER was sent up to now (read up to a `ping` sent after them), as JSON.
 async fn heard_of(

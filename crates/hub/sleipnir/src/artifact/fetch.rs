@@ -384,7 +384,7 @@ mod tests {
     }
 
     fn sh(b: &saman::Blocking, args: &[&str]) -> (bool, String) {
-        let out = crate::tool::limited(
+        let out = jord::tool::limited(
             b,
             Path::new("/bin/sh"),
             args,

@@ -12,7 +12,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use sleipnir::linux::podman::trace::SOCK_INSIDE;
+use jord::linux::podman::trace::SOCK_INSIDE;
 
 const USAGE: u8 = 64;
 

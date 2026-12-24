@@ -48,7 +48,7 @@ fn the_container_job_needs_only_its_image_and_caps() {
 #[test]
 fn the_container_image_and_the_job_net_need_their_names() {
     assert_required::<super::container::JobNet>("job.pending.container.caps.proxy", &["sidecar"]);
-    assert_required::<sleipnir::linux::podman::ContainerImage>(
+    assert_required::<jord::linux::podman::ContainerImage>(
         "job.pending.container.caps.images",
         &["image", "name"],
     );

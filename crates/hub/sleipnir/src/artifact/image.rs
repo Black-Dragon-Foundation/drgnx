@@ -8,7 +8,7 @@
 //!   has it is pulled from by digest, one that lacks it means the runner builds the image from the tree. The registry's
 //!   older image under another tag is never used for this key.
 //! - **Use.** A job runs the image by its ID, and only when the image's label names the key
-//!   ([`crate::linux::podman::ImageRef`]).
+//!   ([`jord::linux::podman::ImageRef`]).
 
 use std::collections::BTreeMap;
 
@@ -505,7 +505,7 @@ pub fn save(b: &saman::Blocking, id: &str, at: &std::path::Path) -> villa::Resul
     let at_s = at
         .to_str()
         .ok_or_else(|| villa::Error::invalid("not a UTF-8 path"))?;
-    let out = crate::tool::limited(
+    let out = jord::tool::limited(
         b,
         std::path::Path::new("podman"),
         &["save", "--format", "oci-archive", "-o", at_s, id],
@@ -527,7 +527,7 @@ pub fn load(b2: &saman::Blocking, at: &std::path::Path) -> villa::Result<String>
     let at_s = at
         .to_str()
         .ok_or_else(|| villa::Error::invalid("not a UTF-8 path"))?;
-    let out = crate::tool::limited(
+    let out = jord::tool::limited(
         b2,
         std::path::Path::new("podman"),
         &["load", "-q", "-i", at_s],
@@ -554,7 +554,7 @@ pub fn load(b2: &saman::Blocking, at: &std::path::Path) -> villa::Result<String>
 /// The label of image ID (the artifact key it was built for), read from podman; none: it has none.
 pub fn label_of(b: &saman::Blocking, id: &str) -> villa::Result<Option<String>> {
     let format = format!("{{{{ index .Config.Labels \"{}\" }}}}", super::LABEL);
-    let out = crate::tool::limited(
+    let out = jord::tool::limited(
         b,
         std::path::Path::new("podman"),
         &["image", "inspect", "--format", &format, id],
@@ -573,7 +573,7 @@ pub fn label_of(b: &saman::Blocking, id: &str) -> villa::Result<Option<String>> 
 
 /// The ID podman gives image REFERENCE (`podman image inspect`).
 pub fn id_of(b: &saman::Blocking, reference: &str) -> villa::Result<String> {
-    let out = crate::tool::limited(
+    let out = jord::tool::limited(
         b,
         std::path::Path::new("podman"),
         &["image", "inspect", "--format", "{{.Id}}", reference],
@@ -610,10 +610,10 @@ pub fn job_argv(
     src: &std::path::Path,
     cache: &std::path::Path,
     dir: &std::path::Path,
-    ra: &crate::linux::podman::RunnerArgs,
+    ra: &jord::linux::podman::RunnerArgs,
     from: Option<&str>,
 ) -> villa::Result<Vec<String>> {
-    use crate::linux::podman::{self, BuildReq};
+    use jord::linux::podman::{self, BuildReq};
     let bad = |why: String| villa::Error::invalid(why);
     let i = b
         .image
@@ -717,7 +717,7 @@ mod tests {
         let script =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/container/image-tag.sh");
         let file = t.path().join("test/container/Containerfile.rust");
-        let out = crate::tool::limited(
+        let out = jord::tool::limited(
             b,
             Path::new("/bin/bash"),
             &[script.as_os_str(), file.as_os_str()],
@@ -961,7 +961,7 @@ mod tests {
                     allow: vec![],
                 }),
             };
-            let ra = crate::linux::podman::RunnerArgs::local("abcd1234");
+            let ra = jord::linux::podman::RunnerArgs::local("abcd1234");
             let argv = job_argv(b, &build, &src, &cache, &dir, &ra, None).unwrap();
             let n = argv.len();
             let staged = dir.join(STAGED);

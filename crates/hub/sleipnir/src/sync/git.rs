@@ -96,7 +96,7 @@ impl Git {
         draugr::Spec {
             program: "git".into(),
             args: a,
-            env: crate::tool::tool_env_os(
+            env: jord::tool::tool_env_os(
                 b,
                 &[
                     ("GIT_DIR", self.git_dir.as_os_str()),

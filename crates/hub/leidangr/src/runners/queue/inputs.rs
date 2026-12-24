@@ -1354,7 +1354,7 @@ impl Queue {
         b: &saman::Blocking,
         st: &mut Core,
         runner: &str,
-        listed: Vec<sleipnir::proto::Held>,
+        listed: Vec<hofr::Held>,
         now: u64,
     ) {
         let mut seen = BTreeSet::new();

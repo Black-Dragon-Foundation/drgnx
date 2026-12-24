@@ -465,7 +465,7 @@ fn the_merge_follows_whiteouts_and_opaque_directories_of_a_real_overlay() {
             put(b, &t.join("lower"), "gone", "g");
             put(b, &t.join("lower"), "old/a", "a");
             put(b, &t.join("lower"), "keep/b", "b");
-            let out = crate::tool::limited(
+            let out = jord::tool::limited(
                 b,
                 Path::new("unshare"),
                 &["-Urm", "sh", "-c", script, "sh", t.to_str().unwrap()],
@@ -1563,15 +1563,11 @@ fn a_restart_unmounts_the_own_mount_of_a_layer_no_job_holds() {
         let (mut p, _) = layered(b, root.path());
         let (l, _) = at_stage(b, &mut p, &[("a.rs", "1")], "compile");
         let layer = l.layer.clone().unwrap();
-        let own = crate::linux::ownmount::OwnMount {
-            lowers: vec![l.path.clone()],
-            upper: Some(layer.upper.clone()),
-            work: layer.work.clone(),
-            file: None,
-        };
-        let at = crate::linux::ownmount::mount(b, &own, None).unwrap();
-        let mark = at.join(crate::linux::ownmount::TEST_MARK);
-        assert!(eitri::fs::present(b, &mark), "the layer is mounted");
+        // the mark stands for the mount that the job's job-exec made and left
+        let at = jord::linux::ownmount::point(&layer.work);
+        eitri::fs::create_dir_all(b, &at).unwrap();
+        let mark = at.join(super::stack::TEST_OWN_MARK);
+        eitri::replace_file(b, &mark, b"").unwrap();
         drop(l);
         let mut reg = Register::open(b, root.path()).unwrap();
         crate::sync::guard::restart(b, &mut reg);

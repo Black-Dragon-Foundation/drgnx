@@ -3,13 +3,13 @@
 //! of that container for the view table.
 
 use super::{LinuxPlatform, run};
-use crate::linux::podman::{
+use crate::serve::platform::{LaunchReq, container};
+use draugr::Output;
+use jord::linux::podman::{
     self, BUILD_CACHE_INSIDE, FS_MATRIX_INSIDE, GATE_CACHE_INSIDE, GIT_DIR_INSIDE,
     INSTALLED_BUNDLE_INSIDE, JOBSERVER_INSIDE, OUT_INSIDE, RunnerArgs, WORK,
 };
-use crate::serve::platform::{LaunchReq, container};
-use crate::viewtable::MountClasses;
-use draugr::Output;
+use jord::viewtable::MountClasses;
 use std::path::Path;
 use std::time::Duration;
 
@@ -68,7 +68,7 @@ impl LinuxPlatform {
                 super::image_here(b, Path::new("podman"), &meta.spec, &image, &self.name)?;
                 let caps = super::job_caps(req.guard_mib, image, req.pins.clone());
                 // the command writes its tree as the stage does (`cargo metadata` may make a lock): its own layer
-                let units_layer = crate::linux::overlay::make(b, dir, "units")?;
+                let units_layer = jord::linux::overlay::make(b, dir, "units")?;
                 let overlay = units_layer.clone();
                 let creq = container::request(req, r, container::What::Beside { overlay });
                 let name = podman::name_of(&ra.name_prefix, &run_id)
@@ -82,7 +82,7 @@ impl LinuxPlatform {
                 let out = match &own {
                     None => start(),
                     Some(o) => {
-                        crate::linux::ownmount::before_the_job(b, &o.create, &o.mounts, start)
+                        jord::linux::ownmount::before_the_job(b, &o.create, &o.mounts, start)
                     }
                 };
                 // the command's container is gone before the job's own starts under the same name
@@ -95,7 +95,7 @@ impl LinuxPlatform {
                 ) {
                     annall::eline!("sleipnir serve: the units container {name}: {e}");
                 }
-                crate::linux::overlay::remove(b, &units_layer);
+                jord::linux::overlay::remove(b, &units_layer);
                 out
             }
         }
@@ -143,7 +143,7 @@ impl LinuxPlatform {
         let git = if req.git_ro.is_some() {
             vec![
                 GIT_DIR_INSIDE.into(),
-                crate::gitro::GIT_OBJECTS_INSIDE.into(),
+                jord::gitro::GIT_OBJECTS_INSIDE.into(),
             ]
         } else {
             vec![]

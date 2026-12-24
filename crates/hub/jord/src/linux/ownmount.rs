@@ -21,9 +21,10 @@
 
 use std::path::{Path, PathBuf};
 
-/// The mark that a test build writes at a mount point in place of a mount.
+/// The mark that this crate's test build writes at a mount point in place of a mount. Another crate's test build has the
+/// real mount here, so it brings its own stand-in.
 #[cfg(test)]
-pub const TEST_MARK: &str = ".own-mount";
+const TEST_MARK: &str = ".own-mount";
 
 /// A layer to mount: its lower folders (top first, read-only), its upper folder and the kernel's work folder.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -15,14 +15,14 @@
 #![cfg(target_os = "linux")]
 
 use draugr::StdChild as Child;
+use jord::linux::podman::{
+    self, Caps, ContainerImage, ContainerReq, KeyMounts, OutputMount, RunnerArgs, RunnerMounts,
+};
+use jord::linux::{slices, unit};
 use sleipnir::helper::keys;
 use sleipnir::jobs::parse::Parser;
 use sleipnir::jobs::result::ResultJson;
 use sleipnir::linux::jobexec::{HelperSpec, JobExec};
-use sleipnir::linux::podman::{
-    self, Caps, ContainerImage, ContainerReq, KeyMounts, OutputMount, RunnerArgs, RunnerMounts,
-};
-use sleipnir::linux::{slices, unit};
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -245,8 +245,8 @@ fn tool<S: AsRef<std::ffi::OsStr>>(
     b: &saman::Blocking,
     program: &str,
     args: &[S],
-) -> sleipnir::tool::Output {
-    sleipnir::tool::limited(b, Path::new(program), args, &[], TOOL_LIMIT).unwrap()
+) -> jord::tool::Output {
+    jord::tool::limited(b, Path::new(program), args, &[], TOOL_LIMIT).unwrap()
 }
 
 fn base_ref(b: &saman::Blocking) -> String {
@@ -428,7 +428,7 @@ fn a_job_that_grew_most_is_stopped_below_the_floor() {
 /// SELinux type.
 mod relay_keys {
     use super::*;
-    use sleipnir::linux::podman::JobNet;
+    use jord::linux::podman::JobNet;
     use std::time::Duration;
 
     /// The relay's image, imported from the static binary once.
@@ -570,7 +570,7 @@ mod relay_keys {
         dir: &Path,
         network: &str,
         args: &[&str],
-    ) -> sleipnir::tool::Output {
+    ) -> jord::tool::Output {
         let key_copy = dir.join("drgnx-key-cmd");
         hlaup::copy(b, &drgnx_key_bin(), &key_copy).unwrap();
         let mut argv: Vec<String> = ["run", "--rm", "--pull=never", "--userns=keep-id"]
@@ -586,7 +586,7 @@ mod relay_keys {
 
     fn rm(b: &saman::Blocking, name: &str) {
         // the container may be gone already
-        drop(sleipnir::tool::limited(
+        drop(jord::tool::limited(
             b,
             Path::new("podman"),
             &["rm", "-f", "-t", "0", name],
@@ -728,7 +728,7 @@ mod relay_keys {
                 String::from_utf8_lossy(&out.stderr)
             );
             let host =
-                sleipnir::tool::limited(b2, &drgnx_key_bin(), &["get", "TOKEN"], &[], TOOL_LIMIT)
+                jord::tool::limited(b2, &drgnx_key_bin(), &["get", "TOKEN"], &[], TOOL_LIMIT)
                     .unwrap();
             assert_eq!(
                 host.status.code(),
@@ -885,7 +885,7 @@ mod relay_keys {
             );
             assert_eq!(out.status.code(), Some(1));
             assert!(String::from_utf8_lossy(&out.stderr).contains("unknown argument"));
-            drop(sleipnir::tool::limited(
+            drop(jord::tool::limited(
                 b,
                 Path::new("podman"),
                 &["kill", "--signal", "ABRT", sidecar_of("rk6").as_str()],

@@ -134,7 +134,7 @@ pub enum ImageRef {
     /// `repository@sha256:<digest>`, which the allow-list must hold as it is (a pull by digest, never a tag).
     Digest(String),
     /// An image made for an artifact (an `image` artifact, a toolchain), run by its ID, and only when the label it
-    /// carries ([`crate::artifact::LABEL`]) is the artifact's key. The caller reads the label from the image
+    /// carries (`sleipnir`'s `artifact::LABEL`) is the artifact's key. The caller reads the label from the image
     /// (`podman image inspect`); none read counts as a mismatch.
     Id {
         id: String,
@@ -268,8 +268,8 @@ pub struct OutputMount {
     pub host: PathBuf,
     pub inside: String,
     /// The folder is the lower layer of the job's own layer (the runner's own mount, [`own_mounts`]): what the job writes lands
-    /// in the layer, which the runner merges into the folder or drops at the job's end ([`crate::sync::outputs`]).
-    pub layer: Option<crate::sync::outputs::Layer>,
+    /// in the layer, which the runner merges into the folder or drops at the job's end (`sleipnir`'s `sync::outputs`).
+    pub layer: Option<Overlay>,
 }
 
 /// The variables the argv builder sets itself: a job's `env` never names one.
@@ -285,6 +285,8 @@ const RESERVED_ENV: [&str; 5] = [
 pub const ART_INSIDE: &str = "/art";
 /// Where an artifact build's `{out}` appears.
 pub const OUT_INSIDE: &str = "/out";
+/// Where a job's container sees the folder of its cache's stats, an output of the runner's own.
+pub const STATS_INSIDE: &str = "/drgnx-stats";
 /// Where an author's job sees the gate's partition of a cache, read-only (`{gate:NAME}` is `/cache-gate/NAME`).
 pub const GATE_CACHE_INSIDE: &str = "/cache-gate";
 
@@ -1044,7 +1046,7 @@ pub fn built(
             // and argv (from its preset), never the builder's
             for o in &m.outputs {
                 // the stats command's folder is the runner's own output, mounted after the stage's (`cachestats::attach`)
-                let stats = o.inside == crate::jobs::cachestats::INSIDE;
+                let stats = o.inside == STATS_INSIDE;
                 if !(stats || under(OUTPUTS_INSIDE, &o.inside) || under(WORK, &o.inside)) {
                     return Err(refuse_job(format!(
                         "an output's path inside the container is not under {OUTPUTS_INSIDE} or {WORK}: {:?}",

@@ -7,9 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use forseti::passkey::{self, TreeFile};
+use hofr::ManifestEntry;
 use sha2::{Digest, Sha256 as Sha};
 use sleipnir::artifact::image::TreeFiles;
-use sleipnir::proto::ManifestEntry;
 
 use super::sync::{self, Frozen};
 

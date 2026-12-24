@@ -3,8 +3,8 @@
 //! whose link has ended stops, so the lock is free for the next one.
 
 use super::{Event, outbox};
-use crate::proto::{Frame, FrameWriter};
 use eitri::claim::{self, Claim, ClaimError};
+use hofr::{Frame, FrameWriter};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -279,7 +279,7 @@ impl Starting for Linked<'_> {
 mod tests {
     //! test-pattern: [D] a start's lock and its steps over a queue that the test fills; the waits are bounded in real time.
     use super::*;
-    use crate::proto::FrameReader;
+    use hofr::FrameReader;
     use saman::Blocking;
     use std::io::Write;
     use std::sync::{Arc, Mutex};

@@ -18,7 +18,7 @@
 //!   platform before the job starts, from this file's list, so a job never runs unguarded.
 
 use super::*;
-use crate::linux::jobserver::Pool;
+use jord::linux::jobserver::Pool;
 use std::sync::{Arc, Mutex};
 
 /// A cgroup the pool writes to.
@@ -471,7 +471,7 @@ pub(crate) const RECLAIM_FILE: &str = "memory.reclaim";
 
 /// The cgroup writes of a kill, in their order: the memory limit of the job's slice goes, then every process of its
 /// container ends. The pool names them, and the platform's kill writes them.
-pub(crate) const KILL: crate::linux::resize::KillWrites = crate::linux::resize::KillWrites {
+pub(crate) const KILL: jord::linux::resize::KillWrites = jord::linux::resize::KillWrites {
     free: ("memory.high", "max"),
     end: "cgroup.kill",
 };

@@ -16,7 +16,7 @@
 //! it runs the bundle's `drgnx-key` and `drgnx-njosn` where they stand.
 
 use super::*;
-use sleipnir::proto::{Frame, FrameReader, FrameWriter, JobRef, Nonce, PROTO_VERSION};
+use hofr::{Frame, FrameReader, FrameWriter, JobRef, Nonce, PROTO_VERSION};
 use std::io::BufReader;
 use std::sync::mpsc;
 use std::time::Duration;

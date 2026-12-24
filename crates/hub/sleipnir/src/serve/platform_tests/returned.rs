@@ -109,9 +109,7 @@ fn an_ends_returned_chunks_wait_for_the_writer_at_the_mark_and_finished_follows_
             }
             at += 1;
         }
-        let want: Vec<u64> = (0..90u64)
-            .map(|i| i * crate::proto::MAX_CHUNK as u64)
-            .collect();
+        let want: Vec<u64> = (0..90u64).map(|i| i * hofr::MAX_CHUNK as u64).collect();
         assert_eq!(offsets, want, "every chunk, once, in order");
         assert_eq!(finished_at.len(), 1, "one `finished`");
         assert!(

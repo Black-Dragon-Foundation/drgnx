@@ -72,15 +72,15 @@ mod watch;
 mod work;
 
 use crate::linux::jobexec;
-use crate::proto::{
-    AttemptState, Frame, FrameWriter, JobRef, Key, ManifestEntry, Missing, PROTO_VERSION, Sha256,
-};
 use crate::sync::bundle::Receiver;
 use crate::sync::capture::Entry;
 use crate::sync::outputs::again::Lent as PoolLent;
 use crate::sync::slot;
 use attempts::Meta;
 use forseti::{Limits, MachineRole, Verdict};
+use hofr::{
+    AttemptState, Frame, FrameWriter, JobRef, Key, ManifestEntry, Missing, PROTO_VERSION, Sha256,
+};
 use platform::Platform;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -130,7 +130,7 @@ pub struct Config {
     pub watchdog: Option<PathBuf>,
     /// What `runner add` allowed beyond a Mac's dedicated standard account (`--allow-own-account`, `--allow-admin`);
     /// Linux takes an administrator's account without it, and neither ever takes root.
-    pub allow: crate::darwin::probe::Allow,
+    pub allow: jord::darwin::probe::Allow,
     /// The IO gate's limit, percent (`--io-pct`, 1 to 100); none: the role's.
     pub io_pct: Option<u64>,
     /// The timing island (`--island`, a CPU list of whole L3 groups): timing jobs run on it, work on the rest while one
@@ -167,7 +167,7 @@ impl Config {
         let mut io_pct: Option<u64> = None;
         let (mut name, mut light) = (None, false);
         let mut features: Vec<String> = vec![];
-        let mut allow = crate::darwin::probe::Allow::default();
+        let mut allow = jord::darwin::probe::Allow::default();
         let mut it = args.iter();
         while let Some(a) = it.next() {
             let mut val = || {
@@ -382,13 +382,13 @@ struct Prepared {
     src: villa::Result<PathBuf>,
     image: Option<String>,
     /// What the runner itself sets for the job.
-    env: Vec<crate::ownvar::OwnVar>,
+    env: Vec<jord::ownvar::OwnVar>,
     net_hosts: Vec<String>,
     /// The `start` frame's project `net` entries: what [`crate::net::check_launch_hosts`] checks `net_hosts` against.
     net: Vec<String>,
     pins: Pins,
     parser: String,
-    git_ro: Option<slot::GitRo>,
+    git_ro: Option<jord::gitro::GitRo>,
     jobserver: Option<PathBuf>,
     /// The job's guard, MiB ([`Ctx::guard_mib`]).
     guard_mib: u64,
@@ -406,7 +406,7 @@ struct CheckedOut {
     src: PathBuf,
     slot: String,
     held: Option<slot::Held>,
-    git_ro: Option<slot::GitRo>,
+    git_ro: Option<jord::gitro::GitRo>,
     tree: Vec<(String, String)>,
     /// Why the job is not recorded: its slot does not hold the tree the hub keyed ([`crate::sync::listing`]).
     no_trace: Option<forseti::recorded::NoTraceReason>,
@@ -508,7 +508,7 @@ enum Event {
     /// pressure that falls sends no event): `ready` is read ([`Serve::pressure_event`]).
     Pressure,
     /// The platform's source of presence says the machine's sessions ([`Serve::presence_event`]).
-    Presence(presence::Seen),
+    Presence(jord::sessions::Seen),
     /// The kernel gave this lock file of an output folder: the process of an ended job let it go ([`Serve::output_let`]).
     OutputLet(PathBuf),
     /// The kernel gave the lock of the runner folder to a start that waited for it ([`starting`]). The loop never has one:
@@ -561,7 +561,7 @@ pub struct Serve<W: Write + 'static> {
     bundle: String,
     live: BTreeMap<(String, u32), Live>,
     /// The units commands the hub sent (`units-ask`) for attempts that have not started, by attempt.
-    units_ask: BTreeMap<(String, u32), (Vec<String>, Option<crate::proto::OutputSpec>)>,
+    units_ask: BTreeMap<(String, u32), (Vec<String>, Option<hofr::OutputSpec>)>,
     /// Attempts between the listing and the run: waiting for the hub's plan, building, hashing ([`phase::Phase`], whose
     /// `transition` is the one writer of its state).
     parked: BTreeMap<(String, u32), phase::Phase<Box<Prepared>>>,
@@ -943,7 +943,7 @@ impl<W: Write + 'static> Serve<W> {
     /// The machine's island as admission reads it: its CPUs and the timing job on it; none without `--island`.
     fn island_state(&self) -> Option<forseti::Island> {
         let island = self.cfg.island.as_deref()?;
-        let cpus = crate::linux::probe::parse_cpu_list(island).map_or(0, |c| c.len());
+        let cpus = jord::linux::probe::parse_cpu_list(island).map_or(0, |c| c.len());
         Some(forseti::Island {
             cpus: u32::try_from(cpus).unwrap_or(u32::MAX),
             busy: self.island_holder(),

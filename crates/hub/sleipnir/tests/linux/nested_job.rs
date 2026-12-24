@@ -11,7 +11,7 @@
 //! (the root file system is read-only) before it runs the `nested::` rows.
 #![cfg(target_os = "linux")]
 
-use sleipnir::tool::Output;
+use jord::tool::Output;
 use std::path::Path;
 use std::time::Duration;
 
@@ -32,7 +32,7 @@ fn run(b: &saman::Blocking, program: &str, args: &[&str]) -> Output {
         .filter_map(|k| Some((*k, stig::var_os(k)?.into_string().ok()?)))
         .collect();
     let env: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    sleipnir::tool::limited(b, Path::new(program), args, &env, LIMIT).expect("spawn")
+    jord::tool::limited(b, Path::new(program), args, &env, LIMIT).expect("spawn")
 }
 
 fn text(o: &Output) -> String {
@@ -273,7 +273,7 @@ mod nested {
                 "/art/fleet-base",
                 "/art/fleet-runner-image",
                 "/work/.git",
-                sleipnir::gitro::GIT_OBJECTS_INSIDE,
+                jord::gitro::GIT_OBJECTS_INSIDE,
             ] {
                 assert!(
                     read_only.iter().any(|m| m.starts_with(at)),
@@ -336,7 +336,7 @@ mod nested {
     /// `write-read-only.sh`. The bind's folder changes, so the tries are good ones; the view's folder does not.
     #[test]
     fn no_write_passes_a_read_only_view() {
-        use sleipnir::linux::ownmount::{OwnMount, options, point};
+        use jord::linux::ownmount::{OwnMount, options, point};
         const TRY: &str = include_str!("../data/write-read-only.sh");
         saman::entry(|b| {
             for (who, nested) in [("job", false), ("container", true)] {

@@ -50,7 +50,7 @@ pub fn bench(_b: &saman::Blocking, _root: &str, _image: &str) -> ExitCode {
 /// root now offers, as JSON on stdout. Run by the hub at `runner add` and `runner check`, outside any job sandbox.
 #[cfg(feature = "runner")]
 pub fn tools(b: &saman::Blocking, root: &str, pins: &[&str]) -> ExitCode {
-    use crate::darwin::tools;
+    use jord::darwin::tools;
     let root = Path::new(root);
     if !root.is_absolute() {
         annall::eline!("sleipnir tools: --root must be absolute");
@@ -126,7 +126,7 @@ pub fn as_shim(b: &saman::Blocking, args: &[String]) -> Option<ExitCode> {
         .is_some_and(|a| Path::new(&a).file_name() == Some(std::ffi::OsStr::new("brew")))
     {
         return Some(ExitCode::from(
-            crate::darwin::brew::run(b, args).clamp(0, 255) as u8,
+            jord::darwin::brew::run(b, args).clamp(0, 255) as u8,
         ));
     }
     #[cfg(not(feature = "runner"))]
@@ -145,7 +145,7 @@ impl NetWatch {
 /// This system announces no change of its network to a runner: no watch starts.
 pub fn watch_net(
     _name: &str,
-    _changed: impl Fn(&saman::Blocking, Vec<crate::proto::net::NetFact>) + Send + 'static,
+    _changed: impl Fn(&saman::Blocking, Vec<hofr::net::NetFact>) + Send + 'static,
 ) -> Option<NetWatch> {
     None
 }

@@ -1,10 +1,10 @@
 //! The real [`Host`] of the cleanup: systemd (`systemctl --user`), podman and the cgroup tree, each call through
-//! [`crate::linux::run`] (draugr) or `eitri` with the caller's `&Blocking` token. Only the reads and removals that
+//! [`jord::linux::run`] (draugr) or `eitri` with the caller's `&Blocking` token. Only the reads and removals that
 //! [`super::cleanup`] names are here; the rules (what is ours, what a live attempt names) are its pure `plan`.
 
 use super::attempts;
 use super::cleanup::{self, Host, Owner, Remove, Scope, Seen, SliceTree};
-use crate::linux::{run, unit};
+use jord::linux::{run, unit};
 use std::path::{Path, PathBuf};
 
 /// The cleanup of one hub on the real machine.
@@ -175,7 +175,7 @@ impl Host for SystemHost {
             Remove::Cgroup(dir) => eitri::fs::remove_dir(b, dir)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display()))),
             Remove::Mount(at) => {
-                crate::linux::ownmount::unmount(b, at);
+                jord::linux::ownmount::unmount(b, at);
                 Ok(())
             }
         }

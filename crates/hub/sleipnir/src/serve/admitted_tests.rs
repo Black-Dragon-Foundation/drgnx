@@ -4,7 +4,7 @@
 //! test-pattern: [D] `serve` driven by hand over the fake machine; no clock.
 
 use super::*;
-use crate::proto::{FrameReader, Nonce};
+use hofr::{FrameReader, Nonce};
 use std::sync::{Arc, Mutex};
 
 /// What `serve` wrote, shared with the test.

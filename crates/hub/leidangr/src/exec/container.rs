@@ -1,6 +1,6 @@
 //! Container jobs (Task 11b): the hub runs `podman run` from a fixed spec.
 //!
-//! The `podman run` line comes from the one builder shared with the runners, `sleipnir::linux::podman::argv`
+//! The `podman run` line comes from the one builder shared with the runners, `jord::linux::podman::argv`
 //! ([`argv`] here, with the hub's own placement): an agent's request carries an image *name* and a command; everything
 //! else is fixed there or comes from settings ([`Caps`]): no capabilities, no new privileges, a read-only root with a
 //! tmpfs `/tmp`, the worktree as the only mount, no network unless the matrix granted one, swap equal to memory, OOM
@@ -10,12 +10,12 @@
 
 use crate::shell_env::ShellEnv;
 use gleipnir::{Refusal, Rule};
-use sleipnir::linux::podman;
+use jord::linux::podman;
 use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
-pub use sleipnir::linux::podman::{
+pub use jord::linux::podman::{
     CONTROLLERS, Caps, ContainerReq, JobNet, KeyMounts, NetNames, PIDS, RunnerMounts, WORK,
     limits_enforced, net_names,
 };
@@ -124,7 +124,7 @@ fn run_limited(
     podman: &Path,
     args: &[&str],
     limit: Duration,
-) -> Result<sleipnir::tool::Output, Refusal> {
+) -> Result<jord::tool::Output, Refusal> {
     podman::run_limited(b, podman, args, &podman_env(shell), limit)
         .map_err(|e| setup(e.to_string()))
 }
@@ -188,7 +188,7 @@ pub fn label_of(
 }
 
 /// Refuse the job unless PODMAN enforces its caps ([`limits_enforced`]), asked within LIMIT; answers the parsed
-/// `podman info`, for the networked job's checks (`sleipnir::linux::netcheck`).
+/// `podman info`, for the networked job's checks (`jord::linux::netcheck`).
 pub fn check_limits(
     b: &saman::Blocking,
     shell: &ShellEnv,
@@ -302,7 +302,7 @@ mod tests {
 
     /// The hub's jobs go through the shared builder with the hub's own placement: its name prefix, the job's own slice
     /// as the only cgroup argument (design §0.3 R2: its scope and its containers in `drgnx-job-<id>.slice`), no runner
-    /// label; refusals keep their rule.  The builder's own rows are `sleipnir::linux::podman`'s tests.
+    /// label; refusals keep their rule.  The builder's own rows are `jord::linux::podman`'s tests.
     #[test]
     fn the_hub_builds_its_jobs_with_the_shared_argv() {
         let slice = crate::exec::unit::job_slice_name("x1a");
@@ -411,10 +411,7 @@ mod tests {
     /// The forwarder's port inside the job is the sandbox's proxy port.
     #[test]
     fn the_proxy_port_is_the_sandboxs() {
-        assert_eq!(
-            sleipnir::linux::podman::PROXY_PORT,
-            crate::sandbox::PROXY_PORT
-        );
+        assert_eq!(jord::linux::podman::PROXY_PORT, crate::sandbox::PROXY_PORT);
     }
 }
 

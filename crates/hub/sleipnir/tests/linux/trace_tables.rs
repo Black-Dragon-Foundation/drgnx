@@ -31,7 +31,7 @@ fn sh(b: &saman::Blocking, cwd: &Path, home: &Path, script: &str) -> draugr::Out
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
     env.push(("CARGO_HOME", home.to_str().unwrap()));
-    let mut spec = sleipnir::tool::spec(b, Path::new("sh"), &["-c", script], &env);
+    let mut spec = jord::tool::spec(b, Path::new("sh"), &["-c", script], &env);
     spec.cwd = Some(cwd.to_path_buf());
     draugr::run(b, spec, Duration::from_secs(280)).unwrap()
 }

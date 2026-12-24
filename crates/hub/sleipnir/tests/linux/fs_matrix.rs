@@ -150,7 +150,7 @@ fn stack(kind: &str) {
              mount -t overlay overlay -o \"lowerdir=$1/built-upper:$1/data,userxattr\" \"$1/view-lower\"; \
              mount -t overlay overlay -o \"lowerdir=$1/view-lower,upperdir=$1/up,workdir=$1/work,userxattr\" \"$1/view\"; \
              cat \"$1/view/built\" \"$1/view/old\"; echo w > \"$1/view/w\"";
-        let out = sleipnir::tool::limited(
+        let out = jord::tool::limited(
             b,
             Path::new("unshare"),
             &["-Urm", "sh", "-c", script, "sh", t.to_str().unwrap()],

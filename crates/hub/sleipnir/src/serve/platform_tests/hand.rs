@@ -203,7 +203,7 @@ fn a_bundle_import_that_cannot_lock_its_mirror_ends_as_a_runner_fault() {
                 id: "b1".into(),
                 offset: 0,
                 total: 4,
-                sha256: Some(crate::proto::Sha256(sha)),
+                sha256: Some(hofr::Sha256(sha)),
                 bytes,
             },
         ));
@@ -269,7 +269,7 @@ fn a_stop_reaches_an_attempt_whose_sync_is_held() {
                 id: "b1".into(),
                 offset: 0,
                 total: 8,
-                sha256: Some(crate::proto::Sha256([7; 32])),
+                sha256: Some(hofr::Sha256([7; 32])),
                 bytes: vec![1, 2, 3, 4],
             },
         ));

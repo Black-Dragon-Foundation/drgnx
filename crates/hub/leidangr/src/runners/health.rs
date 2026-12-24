@@ -30,16 +30,12 @@ pub const SLOW_CALL_S: u64 = 60;
 
 /// SLOW, the oldest call RUNNER's `serve` had in flight at its last `pong`, when its time in its class's queue and on its
 /// thread together are past [`SLOW_CALL_S`].
-pub fn past_bound(slow: Option<&sleipnir::proto::SlowCall>) -> Option<&sleipnir::proto::SlowCall> {
+pub fn past_bound(slow: Option<&hofr::SlowCall>) -> Option<&hofr::SlowCall> {
     slow.filter(|s| s.age_ms.saturating_add(s.queued_ms) >= SLOW_CALL_S * 1000)
 }
 
 /// The WARN for SLOW on RUNNER, once per call: TOLD is the call last warned of, and becomes this one.
-pub fn slow_warning(
-    runner: &str,
-    slow: &sleipnir::proto::SlowCall,
-    told: &mut Option<u64>,
-) -> Option<String> {
+pub fn slow_warning(runner: &str, slow: &hofr::SlowCall, told: &mut Option<u64>) -> Option<String> {
     if *told == Some(slow.call) {
         return None;
     }
@@ -299,7 +295,7 @@ mod tests {
     // and the bound counts both
     #[test]
     fn a_slow_call_names_its_queue_time_apart_from_its_run_time() {
-        let call = |age_ms, queued_ms, call| sleipnir::proto::SlowCall {
+        let call = |age_ms, queued_ms, call| hofr::SlowCall {
             label: "settle".into(),
             attempt: None,
             age_ms,

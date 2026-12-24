@@ -6,6 +6,7 @@
 //! test plays the shell: a requeue places attempt 2 on runner `b` at once (a re-entrant `Placed`). `random_orders`
 //! adds the user's cancel. A second core holds two attempts' rows (`every_order_each_row_counted_once_latest_wins`).
 
+use hofr::{JobRef, Nonce};
 use ratatoskr::runners::attempts::{
     AttemptState, Core as Attempts, Effect, Event, Listed, ListedState, PREEMPTED, Rows,
     union_result,
@@ -13,7 +14,6 @@ use ratatoskr::runners::attempts::{
 use ratatoskr::runners::health::{StrikeCtx, is_strike};
 use serde_json::{Value, json};
 use skuld::{Bound, Core, Partial, every_order, random_orders};
-use sleipnir::proto::{JobRef, Nonce};
 
 const NOW: u64 = 1000;
 const N1: Nonce = Nonce([1; 16]);

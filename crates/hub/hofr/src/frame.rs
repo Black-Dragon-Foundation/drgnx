@@ -735,7 +735,7 @@ pub enum Frame {
     },
     /// hub → runner: the hub's copy of the attempt's log now ends at UPTO (the runner's offsets). The ack of the log's
     /// flow control: the runner sends an attempt's log only while the bytes it sent past the last ack are under its
-    /// window ([`crate::serve::outbox::CREDIT_WINDOW`]), so a hub slow to read slows the logs and never its pings.
+    /// window (`sleipnir::serve::outbox::CREDIT_WINDOW`), so a hub slow to read slows the logs and never its pings.
     Logged { r: JobRef, upto: u64 },
     /// runner → hub, before `finished`: a piece of what the attempt gives back (`what`: `patch` or `outputs`, see
     /// `sync::returned`) at OFFSET of TOTAL bytes (its bytes follow), each with the whole's hash; the first piece also

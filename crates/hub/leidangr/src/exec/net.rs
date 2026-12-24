@@ -12,7 +12,7 @@ use crate::clock::Spawned;
 use crate::shell_env::ShellEnv;
 use ferja::owner::{self, End, Sidecar};
 use gleipnir::{Refusal, Rule};
-use sleipnir::linux::podman;
+use jord::linux::podman;
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -296,7 +296,7 @@ pub async fn prepare_net(
         Sidecar::start(podman, argv, &env),
         crate::clock::blocking(move |b| -> Result<(), Refusal> {
             let info = container::check_limits(b, &checks_shell, &p, Duration::from_secs(30))?;
-            sleipnir::linux::netcheck::net_ready(&info).map_err(|e| setup(e.to_string()))?;
+            jord::linux::netcheck::net_ready(&info).map_err(|e| setup(e.to_string()))?;
             container::ensure_image(b, &checks_shell, &p, &reference, container::PULL_TIMEOUT)
         })
     );

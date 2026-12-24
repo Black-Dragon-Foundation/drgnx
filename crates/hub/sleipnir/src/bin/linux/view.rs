@@ -15,8 +15,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use jord::viewtable::{FAILURES_DIR, SEEN_DIR, TABLE_DIR};
 use sleipnir::view::{
-    self, FAILURES_DIR, SEEN_DIR, TABLE_DIR,
+    self,
     sys::{Real, Sys},
 };
 
@@ -60,7 +61,7 @@ pub fn main() -> ExitCode {
     if let Some((unit, step, error)) = failed {
         let dir = stig::var_os("DRGNX_VIEW_FAILURES")
             .map_or_else(|| PathBuf::from(FAILURES_DIR), PathBuf::from);
-        let record = sleipnir::viewtable::ViewFailure {
+        let record = jord::viewtable::ViewFailure {
             unit: unit.clone(),
             step,
             error,

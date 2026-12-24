@@ -14,6 +14,10 @@ pub mod sys;
 #[cfg(test)]
 mod tests;
 
+// the table's types are the same on every platform: the runner writes them (`jord::viewtable`)
+use jord::viewtable::{
+    ExeEntry, FileStat, MOUNTS_FILE, MountClasses, Seen, ViewFailure, entry_name, failure_name,
+};
 use sha2::{Digest, Sha256};
 use std::convert::Infallible;
 use std::ffi::OsString;
@@ -21,12 +25,6 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use sys::{NEW_USER_AND_MOUNT, Ns, Sys};
-
-// the table's types are the same on every platform: the runner writes them (`crate::viewtable`)
-pub use crate::viewtable::{
-    ExeEntry, FAILURES_DIR, FileStat, HELPER, MOUNTS_FILE, MountClasses, SEEN_DIR, Seen, TABLE_DIR,
-    ViewFailure, entry_name, failure_name,
-};
 
 /// Why the wrapper ends with code 1. `Display` is the one line it writes.
 #[derive(Debug)]
@@ -351,7 +349,7 @@ pub fn enter(
 
 /// Leaves the record of a view that could not be made in DIR (one file for each unit: the first failure of the unit
 /// stays). A record that cannot be written is said on stderr and the wrapper goes on to refuse as it did.
-pub fn record_failure(sys: &dyn Sys, dir: &Path, f: &crate::viewtable::ViewFailure) {
+pub fn record_failure(sys: &dyn Sys, dir: &Path, f: &ViewFailure) {
     let Ok(mut bytes) = serde_json::to_vec(f) else {
         return;
     };

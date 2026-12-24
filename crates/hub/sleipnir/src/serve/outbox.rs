@@ -24,7 +24,7 @@ use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use crate::proto::{Frame, FrameWriter};
+use hofr::{Frame, FrameWriter};
 
 /// How many frames the queue holds. A start value: the proof run measures it (the ledger says so).
 pub const FRAMES: usize = 1024;
@@ -42,7 +42,7 @@ pub const EXPORT_WINDOW: u64 = CREDIT_WINDOW;
 /// How many chunks of an export may be read now, when QUEUED of them wait in the link's queue: the window less them. The
 /// writer tells the loop each time it takes one ([`Backlog::on_low`]), and that is when the next chunk is read.
 pub fn export_room(queued: usize) -> usize {
-    ((EXPORT_WINDOW / crate::proto::MAX_CHUNK as u64) as usize).saturating_sub(queued)
+    ((EXPORT_WINDOW / hofr::MAX_CHUNK as u64) as usize).saturating_sub(queued)
 }
 
 /// The bytes of credit left to an attempt's log: WINDOW less what was SENT past what the hub ACKED. The hub's attach
@@ -273,7 +273,7 @@ impl Backlog {
     }
 }
 
-/// The loop's end of the queue: a [`Write`] whose each `write` is one whole frame ([`crate::proto::FrameWriter`]
+/// The loop's end of the queue: a [`Write`] whose each `write` is one whole frame ([`hofr::FrameWriter`]
 /// writes a frame in one write). A copy writes to the same queue; the writer ends with the last one.
 #[derive(Clone)]
 pub struct Outbox {

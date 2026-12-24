@@ -386,7 +386,7 @@ pub trait Wake {
 }
 
 /// The OS's wake: a pidfd for the process and an inotify watch of the socket's folder (Linux), or a kqueue's
-/// `EVFILT_PROC` and `EVFILT_VNODE` (a Mac) ([`sleipnir::linux::jobwait::Wait`]); where the OS gives none of them, the
+/// `EVFILT_PROC` and `EVFILT_VNODE` (a Mac) ([`jord::linux::jobwait::Wait`]); where the OS gives none of them, the
 /// wait is a short bound alone.
 pub struct OsWake<'a> {
     b: &'a saman::Blocking,
@@ -402,7 +402,7 @@ pub struct OsWake<'a> {
 /// The watches of one wait: the process they watch (none: our own), the wait, and the log file that is watched.
 struct Armed {
     pid: Option<u32>,
-    wait: sleipnir::linux::jobwait::Wait,
+    wait: jord::linux::jobwait::Wait,
     file: Option<PathBuf>,
 }
 
@@ -420,7 +420,7 @@ impl<'a> OsWake<'a> {
     /// The watches of a wait on PID (none: our own pid, so only the folders wake it).  Err is the OS's: no such
     /// process, or no pidfd or inotify here.
     fn build(&self, pid: Option<u32>) -> io::Result<Armed> {
-        use sleipnir::linux::jobwait::Wait;
+        use jord::linux::jobwait::Wait;
         // none: this process's own pidfd, readable only when we end, so only the folder wakes the wait
         let wait = Wait::new(pid.unwrap_or_else(std::process::id))?;
         annall::done(wait.watch_made(&self.dir), "watch the socket's folder");
@@ -450,7 +450,7 @@ impl Wake for OsWake<'_> {
     }
 
     fn wake(&mut self, pid: Option<u32>, within: Duration) -> bool {
-        use sleipnir::linux::jobwait::NO_PIDFD_EVERY;
+        use jord::linux::jobwait::NO_PIDFD_EVERY;
         if self.armed.as_ref().is_none_or(|a| a.pid != pid) {
             match self.build(pid) {
                 Ok(a) => self.armed = Some(a),

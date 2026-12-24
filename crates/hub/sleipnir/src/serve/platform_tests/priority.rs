@@ -6,8 +6,8 @@
 use super::act::{on_clock, running_j1, window};
 use super::*;
 use crate::linux::jobexec::Control;
-use crate::linux::probe::JobRead;
 use forseti::control::RoomHead;
+use jord::linux::probe::JobRead;
 
 /// The head that waits: an urgent job of 12 000 MiB.
 fn urgent_head() -> Option<RoomHead> {
@@ -80,7 +80,7 @@ fn an_urgent_head_on_a_full_machine_freezes_starts_and_thaws() {
         let head = JobRef {
             job: "j2".into(),
             attempt: 1,
-            nonce: crate::proto::Nonce([2; 16]),
+            nonce: hofr::Nonce([2; 16]),
         };
         s.handle(
             b,

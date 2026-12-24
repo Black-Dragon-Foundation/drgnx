@@ -1699,10 +1699,9 @@ fn the_runners_own_variables_follow_the_jobs() {
     );
 }
 
-/// [D] The gate's partition of a cache is mounted read-only beside the author's own, and the consts agree with the
-/// artifact module's.
+/// [D] The gate's partition of a cache is mounted read-only beside the author's own.
 #[test]
-fn the_gate_cache_is_read_only_and_the_consts_agree() {
+fn the_gate_cache_is_read_only() {
     let r = with_runner(|m| {
         m.caches = vec![CacheMount {
             host: "/r/cache/p/public/author/cargo".into(),
@@ -1716,11 +1715,10 @@ fn the_gate_cache_is_read_only_and_the_consts_agree() {
             .any(|s| s == "/r/cache/p/public/gate/cargo:/cache-gate/cargo:ro,z"),
         "{a:?}"
     );
-    assert_eq!(OUT_INSIDE, crate::artifact::OUT_INSIDE);
     assert!(ART_INSIDE.starts_with('/') && GATE_CACHE_INSIDE.starts_with('/'));
 }
 
-/// [D] The folder of a cache's stats output (`cachestats::INSIDE`, which the runner itself mounts after a stage's own
+/// [D] The folder of a cache's stats output ([`STATS_INSIDE`], which the runner itself mounts after a stage's own
 /// outputs) is an output path the argv builder takes: the switch proof run of 2026-12-11 had every stage with a
 /// `stats` command end `infra: setup` on it.
 #[test]
@@ -1729,7 +1727,7 @@ fn the_stats_folder_is_an_output_the_runner_takes() {
         m.outputs.push(OutputMount {
             layer: None,
             host: "/r/attempt/cache-stats".into(),
-            inside: crate::jobs::cachestats::INSIDE.into(),
+            inside: STATS_INSIDE.into(),
         })
     });
     let a = on_runner(&r, &rcaps()).unwrap_or_else(|e| panic!("{}", e.message));

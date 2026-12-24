@@ -1,8 +1,8 @@
 //! The pins a start carries reach the job's caps (Linux's `job_caps`).
 
-use crate::proto::Nonce;
 use crate::serve::platform::job_caps;
 use crate::serve::*;
+use hofr::Nonce;
 
 /// Pattern D.  The pins the hub sends with a start reach the job's caps, which its proxy pins by; a start from an
 /// older hub, which has no `pins`, still reads, with none.

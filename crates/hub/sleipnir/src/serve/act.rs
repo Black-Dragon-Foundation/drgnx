@@ -29,7 +29,7 @@ use forseti::JobId;
 use forseti::control::{Action, Event, Reason, Signal, State};
 
 use super::{Live, Next, Serve, calls, jobexec, pool};
-use crate::proto::{Frame, JobRef};
+use hofr::{Frame, JobRef};
 
 /// What a freeze was for: the pressure over its target and its value then (percent).
 #[derive(Clone, Copy, Debug, Default)]

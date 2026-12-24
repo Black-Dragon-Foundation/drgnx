@@ -7,7 +7,7 @@
 
 use super::disk_pins::frames_heard;
 use super::*;
-use sleipnir::proto::{AttemptInfo, AttemptState};
+use hofr::{AttemptInfo, AttemptState};
 use std::future::Future;
 use std::task::{Context, Poll};
 

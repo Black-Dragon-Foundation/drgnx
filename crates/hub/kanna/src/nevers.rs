@@ -131,12 +131,12 @@ fn address_changes(_b: &saman::Blocking, _tree: &saman::tree::Tree) -> Changes {
 }
 
 /// A message for each change of the host's network (a link, an address or a route), from the kernel's route socket. The
-/// one reader is the runner's (`sleipnir::linux::netwatch`, one owner for both ends); its thread is an owner of TREE:
+/// one reader is the runner's (`jord::linux::netwatch`, one owner for both ends); its thread is an owner of TREE:
 /// the stop wakes it by its descriptor and joins it. None when the socket or the eventfd cannot be made.
 #[cfg(target_os = "linux")]
 fn address_changes(_b2: &saman::Blocking, tree: &saman::tree::Tree) -> Changes {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let watch = sleipnir::linux::netwatch::NetWatch::start("host-addrs", move |_b| {
+    let watch = jord::linux::netwatch::NetWatch::start("host-addrs", move |_b| {
         if tx.send(()).is_err() {
             tracing::debug!("the host-address watch has no reader left");
         }

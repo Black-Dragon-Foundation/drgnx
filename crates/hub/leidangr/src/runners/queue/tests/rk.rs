@@ -3,7 +3,7 @@
 //! test-pattern: [D] pure: a queue fed by hand (`test_queue`), frames as a runner would send them.
 
 use super::*;
-use sleipnir::proto::Facts;
+use hofr::Facts;
 
 fn facts(pairs: &[(&str, &str)]) -> Facts {
     Facts {

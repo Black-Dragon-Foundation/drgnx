@@ -53,6 +53,8 @@ urdr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 straumr = { clean = true, state = true }
 brokkr = { clean = true, state = true }
 sleipnir = { clean = true, platform = true, state = true, lean = true, state_later = ["no-poll"] }
+hofr = { clean = true, state = true, platform = true }
+jord = { clean = true, state = true, platform = true }
 gleipnir = { clean = true, state = true, lean = true }
 njosn = { clean = true, state = true }
 gleipnir-escape = { clean = true, state = true, state_later = ["no-poll"] }
@@ -1067,7 +1069,7 @@ loop_later = ["loop-fixed-const"]
 [[signal]]
 name = "psi"
 source = ["/proc/pressure", "pressure/cpu", "pressure/memory", "pressure/io", "cpu.pressure", "memory.pressure", "io.pressure"]
-readers = ["crates/hub/sleipnir/src/linux/psi.rs"]
+readers = ["crates/hub/jord/src/linux/psi.rs"]
 views = ["crates/hub/sleipnir/src/serve/telemetry.rs"]
 # saman's stall judge reads the hub's own pressure before the runner's reader can serve it (std below hub)
 later = ["crates/std/saman/src/stall/evidence.rs"]
@@ -1224,6 +1226,24 @@ may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 [[layer]]
 crate = "rodd"
 may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
+
+# What asks the machine takes the host layer (jord), and what names the protocol takes hofr: a crate below the runners'
+# queue never builds the runner. The check is transitive.
+[[layer]]
+crate = "hattr"
+may_not_depend = ["sleipnir"]
+
+[[layer]]
+crate = "kanna"
+may_not_depend = ["sleipnir"]
+
+[[layer]]
+crate = "dromi"
+may_not_depend = ["sleipnir"]
+
+[[layer]]
+crate = "las"
+may_not_depend = ["sleipnir"]
 
 # The ratatoskr split (docs/plans/drgnx/2026-11-24-ratatoskr-split.md, section 3): the base crates depend on nothing above
 # them in the table, so a crate that is cut out never calls back into ratatoskr or a later crate. `dev = true`: a

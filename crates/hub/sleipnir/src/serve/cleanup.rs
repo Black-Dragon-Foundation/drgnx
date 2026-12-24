@@ -10,7 +10,7 @@
 //! ([`register_bundles`]; a job folder's hold is [`super::disk::job_folder_holds`]) and go by the disk plan.
 
 use super::attempts::Found;
-use crate::linux::run;
+use jord::linux::run;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -38,7 +38,7 @@ pub struct Seen {
     pub scopes: Vec<Scope>,
     /// The cgroup folders that exist under each job slice of ours, up or not.
     pub cgroups: Vec<SliceTree>,
-    /// The runner's own layer mounts ([`crate::linux::ownmount`]) that podman's mount namespace holds, by mount point.
+    /// The runner's own layer mounts ([`jord::linux::ownmount`]) that podman's mount namespace holds, by mount point.
     pub mounts: Vec<PathBuf>,
 }
 
@@ -117,7 +117,7 @@ pub fn pass(b: &saman::Blocking, host: &dyn Host, owner: &Owner) {
 pub struct Owner<'a> {
     pub hub_id: &'a str,
     pub prefix: &'a str,
-    /// The run ids ([`crate::proto::JobRef::run_id`]) of the attempts the serve's live map holds: the owner of whether
+    /// The run ids ([`hofr::JobRef::run_id`]) of the attempts the serve's live map holds: the owner of whether
     /// an attempt is alive. Nothing of theirs is stopped or removed, whatever the pass reads.
     pub held: &'a [String],
 }
@@ -158,7 +158,7 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
     // The record's phase says it (batch 6 part 2): an attempt holds while its phase counts (admitted, started, held,
     // cancelling); a kept or closed one is ended, whatever the files and the units say.
     //
-    // Every name is an attempt's run id (`<job>_<n>`, [`crate::proto::JobRef::run_id`]): its slice, its containers and
+    // Every name is an attempt's run id (`<job>_<n>`, [`hofr::JobRef::run_id`]): its slice, its containers and
     // its cgroups are its own, never shared with another attempt of the job. Two rules (gate c47-all2, 2026-12-21: the
     // reads of one pass are seconds apart, so a pass can see a slice whose folder it did not see):
     // - stop only what was seen ended: a slice goes only when its attempt's folder was read and is ended;
@@ -220,7 +220,7 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
     }
     // the attempt's unit (`<prefix>-<job>-<n>`) that runs keeps its slice and its cgroups, whatever the folders say
     let unit_up = |id: &str| {
-        let Some((job, n)) = crate::proto::run_id_parts(id) else {
+        let Some((job, n)) = hofr::run_id_parts(id) else {
             return false;
         };
         let unit = format!("{pfx}{job}-{n}");
@@ -298,7 +298,7 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
     out
 }
 
-/// The runner's own layer mounts ([`crate::linux::ownmount`]) under the runner folder ROOT in MOUNTINFO (podman's mount
+/// The runner's own layer mounts ([`jord::linux::ownmount`]) under the runner folder ROOT in MOUNTINFO (podman's mount
 /// namespace's `/proc/self/mountinfo`): each mount point (the fifth field) that is a work folder's `.mnt`.
 pub fn own_mount_points(mountinfo: &str, root: &Path) -> Vec<PathBuf> {
     mountinfo
@@ -359,7 +359,7 @@ pub fn containers(b: &saman::Blocking, prefix: &str, hub: &str) -> serde_json::V
 /// --no-legend` lines).
 pub fn live_slices(root: &str, kind: &str, list: &str) -> HashSet<String> {
     let pfx = format!("{root}-{kind}-");
-    crate::linux::unit::parse_list(list)
+    jord::linux::unit::parse_list(list)
         .into_iter()
         .filter(|u| u.active == "active")
         .filter_map(|u| {
@@ -399,7 +399,7 @@ pub fn slices(b: &saman::Blocking, root: &str, kind: &str) -> Option<HashSet<Str
 
 /// Our prefix's units, loaded or not.
 pub fn units(b: &saman::Blocking, prefix: &str) -> Vec<Unit> {
-    crate::linux::unit::list(b, &format!("{prefix}-"))
+    jord::linux::unit::list(b, &format!("{prefix}-"))
         .into_iter()
         .map(|u| Unit {
             active: matches!(u.active.as_str(), "active" | "activating" | "reloading"),
@@ -476,9 +476,9 @@ pub fn register_bundles(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::{AttemptState, JobRef, Nonce};
     use crate::serve::attempts::Meta;
     use forseti::{Grant, Priority};
+    use hofr::{AttemptState, JobRef, Nonce};
 
     /// The record an attempt shows for its scan STATE: an ended one (its result written, or its unit named and gone) is
     /// kept for the hub, a collected one is closed, the others hold their memory.
@@ -855,13 +855,13 @@ mod tests {
     fn a_run_id_names_one_attempt_as_a_flat_slice() {
         assert_eq!(rid("a3f", 2), "a3f_2");
         assert_eq!(
-            crate::linux::slices::job_slice("drgnx-runner", &rid("a3f", 2))
+            jord::linux::slices::job_slice("drgnx-runner", &rid("a3f", 2))
                 .ok()
                 .as_deref(),
             Some("drgnx-runner-work-a3f_2.slice")
         );
         assert_eq!(
-            crate::linux::slices::timing_job_slice("drgnx-runner", &rid("a3f", 2))
+            jord::linux::slices::timing_job_slice("drgnx-runner", &rid("a3f", 2))
                 .ok()
                 .as_deref(),
             Some("drgnx-runner-timing-a3f_2.slice")

@@ -6,8 +6,8 @@
 use super::launch::append_log;
 use super::platform::LaunchReq;
 use super::work::Ctx;
-use crate::proto::{OutputSpec, ProgramDigest};
 use forseti::unitkey::{ProgramKind, Unkeyed};
+use hofr::{OutputSpec, ProgramDigest};
 use std::collections::BTreeMap;
 
 /// Prints `SHA256  PATH` for each path argument: a file by its sha256, a folder by the sha256 of the sha256 lines of its

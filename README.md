@@ -303,7 +303,9 @@ All crate names are Old Norse, in ASCII and lower case. This table lists the mai
 | `laekr` | The hub's edit history: the streams service, the undo of agents' work and the git actions |
 | `leidangr` | Jobs and runners: the execution layer, the queue over every machine and the runners |
 | `forseti` | The scheduler core: the job model, priority, admission, the memory cap and placement |
-| `sleipnir` | The runner: the machine probe and the executor on Linux |
+| `hofr` | The protocol between the hub and its runners: the frames, their wire and its version |
+| `jord` | The host layer: the machine probe, the slices and units, the podman argv and a job's mounts |
+| `sleipnir` | The runner: `serve`, the job's executor, its inputs and outputs, the caches and the disk guard |
 | `urdr` | A small SQLite store: one owning thread, migrations as data, and the generic graph store |
 | `norn` | The writer of the coordination tables in `work.db`, and the coordination tools |
 | `straumr` | The change bus: versioned changes per store, bounded rings and cursors |

@@ -18,9 +18,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::proto::telemetry::{
-    Level, Marker, Point, Range, Ranged, Series, metric_code, metric_name,
-};
+use hofr::telemetry::{Level, Marker, Point, Range, Ranged, Series, metric_code, metric_name};
 
 /// The width of a record.
 pub const RECORD: usize = 96;

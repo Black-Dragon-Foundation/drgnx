@@ -11,13 +11,7 @@ fn hello_running(q: &Queue, runner: &str, r: &JobRef, now: u64) {
 }
 
 /// [`hello_running`], the attempt listed FROZEN as the runner holds it.
-fn hello_listing(
-    q: &Queue,
-    runner: &str,
-    r: &JobRef,
-    frozen: Option<sleipnir::proto::FrozenInfo>,
-    now: u64,
-) {
+fn hello_listing(q: &Queue, runner: &str, r: &JobRef, frozen: Option<hofr::FrozenInfo>, now: u64) {
     let f = Frame::HelloOk {
         version: PROTO_VERSION,
         bundle: String::new(),
@@ -25,9 +19,9 @@ fn hello_listing(
         runner_id: String::new(),
         boot_id: String::new(),
         linger: true,
-        attempts: vec![sleipnir::proto::AttemptInfo {
+        attempts: vec![hofr::AttemptInfo {
             r: r.clone(),
-            state: sleipnir::proto::AttemptState::Running,
+            state: hofr::AttemptState::Running,
             log_offset: 0,
             frozen,
         }],
@@ -215,7 +209,7 @@ fn a_frozen_attempt_stays_frozen_through_a_lost_link_by_the_runners_list() {
                 "{:?}",
                 phase(&q)
             );
-            let by_ana = sleipnir::proto::FrozenInfo {
+            let by_ana = hofr::FrozenInfo {
                 by: Some("ana".into()),
                 box_left_s: 400,
                 ..Default::default()

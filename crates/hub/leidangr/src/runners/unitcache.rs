@@ -15,8 +15,8 @@ use forseti::passkey::{self, Extras, Hits, Plan, PlanIn, TreeFile, UnitDef};
 use forseti::stage::{KeyCfg, StageId};
 use forseti::unitkey::{self, KeyParts, UnitView, Unkeyed};
 use forseti::{Canon, Row, RowVerdict};
+use hofr::ProgramDigest;
 use serde::{Deserialize, Serialize};
-use sleipnir::proto::ProgramDigest;
 
 use super::queue::ROWS;
 
@@ -46,7 +46,7 @@ pub struct UnitCache {
     pub whole_if_missing: bool,
     /// An output-keyed stage: what the runner is told (`units-ask`). None for a declared or traced stage.
     #[serde(default)]
-    pub output: Option<sleipnir::proto::OutputSpec>,
+    pub output: Option<hofr::OutputSpec>,
     /// The tree the keys are of (the frozen tree's key): what the unit list is stored under.
     pub tree_key: String,
     /// The files (path, mode, git blob id) of the frozen tree's files, for the keys; not in the job's row (the store's `job_units`).

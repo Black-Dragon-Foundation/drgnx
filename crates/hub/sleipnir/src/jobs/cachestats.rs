@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 
+use jord::linux::podman::{OutputMount, STATS_INSIDE};
 use serde::{Deserialize, Serialize};
 
 /// The readers a cache's `stats` may name.
@@ -15,9 +16,6 @@ pub const READERS: [&str; 1] = ["cache-json"];
 
 /// The stats file's name, in the attempt's own folder.
 pub const FILE: &str = "cache-stats.json";
-
-/// Where the job's container sees the folder of [`FILE`].
-pub const INSIDE: &str = "/drgnx-stats";
 
 /// How long the stats command may run, seconds, where the image has `timeout`.
 pub const TIME_BOX_S: u64 = 10;
@@ -69,22 +67,22 @@ pub fn of_file(b: &saman::Blocking, f: &StatsFile) -> Option<CacheStats> {
 }
 
 /// What a stage that uses a cache with a `stats` command (the first of CACHES that has one) adds to its container: ARGV
-/// runs behind that command ([`wrap_argv`]), the folder HOST of the attempt is an output of the job at [`INSIDE`]
+/// runs behind that command ([`wrap_argv`]), the folder HOST of the attempt is an output of the job at [`STATS_INSIDE`]
 /// (pushed on OUTPUTS), and the file job-exec reads at the end is returned. None: no cache of CACHES has a `stats`
 /// command, and nothing changes. The one place `launch` and the pack's own test both take the stats' mount from.
 pub fn attach(
     caches: &[forseti::CacheSpec],
     host: &std::path::Path,
     argv: &mut Vec<String>,
-    outputs: &mut Vec<crate::linux::podman::OutputMount>,
+    outputs: &mut Vec<OutputMount>,
 ) -> Option<StatsFile> {
     let s = caches.iter().find_map(|c| c.stats.as_ref())?;
-    let dest = format!("{INSIDE}/{FILE}");
+    let dest = format!("{STATS_INSIDE}/{FILE}");
     *argv = wrap_argv(&s.command, &dest, std::mem::take(argv));
-    outputs.push(crate::linux::podman::OutputMount {
+    outputs.push(OutputMount {
         layer: None,
         host: host.to_path_buf(),
-        inside: INSIDE.into(),
+        inside: STATS_INSIDE.into(),
     });
     Some(StatsFile {
         file: host.join(FILE),
@@ -124,7 +122,7 @@ mod tests {
     /// ARGV run to its end: how it ended.
     fn run(b: &saman::Blocking, argv: &[String]) -> std::process::ExitStatus {
         let rest: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
-        let spec = crate::tool::spec(b, Path::new(&argv[0]), &rest, &[]);
+        let spec = jord::tool::spec(b, Path::new(&argv[0]), &rest, &[]);
         draugr::run(b, spec, Duration::from_secs(30))
             .expect("the command runs")
             .status

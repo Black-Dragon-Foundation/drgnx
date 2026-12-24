@@ -2,7 +2,7 @@
 //! One reader today: `nextest`, the human status lines of cargo-nextest as the version pinned in
 //! `test/container/mise.toml` prints them (`docs/develop/sleipnir.md`, "Test progress"). Pure.
 
-pub use crate::proto::{RunningTest, TestProgress};
+use hofr::{RunningTest, TestProgress};
 
 /// The readers a stage's `progress` may name (`vordr::jobs::PROGRESS` holds the same list; a hub row keeps the two
 /// equal).

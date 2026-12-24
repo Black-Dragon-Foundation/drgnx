@@ -2,13 +2,15 @@
 //! attempt folder (and the source, for a job that writes its tree), has its home and temporary folder in the attempt
 //! folder, and no network but its proxy's loopback port when the hub granted it hosts ([`super::proxy`]). It runs Homebrew read-only (no update or cleanup; its cache, logs and temporary files in the
 //! attempt's tmp). A job placed with `tool:` features reads the runner's toolchains and has them in its
-//! environment ([`super::tools`]). It reads the runner's programs, and its `brew` is the runner's shim ([`super::brew`]).
+//! environment ([`jord::darwin::tools`]). It reads the runner's programs, and its `brew` is the runner's shim
+//! ([`jord::darwin::brew`]).
 //! Pure: the rows run on Linux.
 
 use gleipnir::spec::{Bind, Layers, Mode, Net, Spec, Target};
+use jord::darwin::memwatch::MARKER;
+use jord::darwin::tools;
 use std::path::{Path, PathBuf};
 
-pub use super::memwatch::MARKER;
 /// The `PATH` a Mac job gets: Homebrew's, then the system's.
 pub const PATH: &str = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
@@ -27,8 +29,8 @@ pub struct Job<'a> {
     /// The runner's toolchains folder (`<root>/tools`) and the records of the job's `tool:` pins; read only when there
     /// are some.
     pub tools_dir: &'a Path,
-    pub tools: &'a [super::tools::Record],
-    /// The runner's programs (`<root>/bin`): read, and its brew shim ([`super::brew`]) first in the job's PATH.
+    pub tools: &'a [tools::Record],
+    /// The runner's programs (`<root>/bin`): read, and its brew shim ([`jord::darwin::brew`]) first in the job's PATH.
     pub bin: &'a Path,
     /// A networked job's proxy (job-exec's, on this loopback port, [`super::proxy`]): its only network.
     pub proxy_port: Option<u16>,
@@ -201,7 +203,7 @@ pub fn spec(job: &Job) -> Spec {
     let mut env = vec![
         (stig::HOME_VAR.into(), home.display().to_string()),
         ("TMPDIR".into(), format!("{}/", tmp.display())),
-        // the brew shim first: Homebrew can't answer a package's prefix offline (super::brew)
+        // the brew shim first: Homebrew can't answer a package's prefix offline (jord::darwin::brew)
         (
             "PATH".into(),
             format!("{}/brew-shim:{PATH}", job.bin.display()),
@@ -247,7 +249,7 @@ pub fn spec(job: &Job) -> Spec {
             dest: home.clone(),
         }),
         run: None,
-        env: super::tools::job_env(env, job.tools),
+        env: tools::job_env(env, job.tools),
         chdir,
         net: Net::Isolated {
             relay: vec![],
@@ -263,6 +265,9 @@ pub fn spec(job: &Job) -> Spec {
         browser: None,
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod pinned_rust_tests;
 
 #[cfg(test)]
 mod tests {
@@ -321,7 +326,7 @@ mod tests {
         let dir = Path::new("/r/jobs/j1.1");
         let src = Path::new("/r/slots/s1");
         let tools_dir = Path::new("/r/tools");
-        let rec = crate::darwin::tools::Record {
+        let rec = jord::darwin::tools::Record {
             path: vec!["/r/tools/cargo/bin".into()],
             env: vec![("RUSTUP_HOME".into(), "/r/tools/rustup".into())],
         };
@@ -383,7 +388,7 @@ mod tests {
                 .contains(&("PATH".into(), format!("/r/bin/brew-shim:{PATH}")))
         );
         assert_eq!(
-            super::super::brew::shim_dir(Path::new("/r")),
+            jord::darwin::brew::shim_dir(Path::new("/r")),
             Path::new("/r/bin/brew-shim")
         );
     }

@@ -4,8 +4,8 @@
 
 use super::*;
 use crate::linux::jobexec::{self, Control};
-use crate::linux::probe::PressureRead;
-use crate::serve::presence::{Seen, Session};
+use jord::linux::probe::PressureRead;
+use jord::sessions::{Seen, Session};
 use std::path::PathBuf;
 use std::time::Duration;
 

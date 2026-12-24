@@ -860,10 +860,7 @@ fn a_rebuild_drops_the_routes_of_jobs_without_an_attempt() {
         let rt = saman::Executor::new(2).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let (q, mut out) = busy_queue(b, &rt, dir.path());
-        q.core(|st| {
-            st.routes
-                .add_row("r1", "ghost", 1, sleipnir::proto::Nonce([0; 16]))
-        });
+        q.core(|st| st.routes.add_row("r1", "ghost", 1, hofr::Nonce([0; 16])));
         assert_eq!(q.core(|st| st.routes.len()), 1);
         assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
         rebuilt_and_restored(&rt, &q, &mut out, &["xbusy"]);
