@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The settings a handler may ask by name. The jobs service's settings view holds exactly these.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HandlerSetting {
     /// `jobs.sizing`
     Sizing,
@@ -64,14 +64,14 @@ impl HandlerSetting {
 }
 
 /// What an action is judged on: the command line and the paths it works in (both empty for a control).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Facts {
     pub command: Option<String>,
     pub paths: Vec<PathBuf>,
 }
 
 /// The hub's judgement of an action of a call.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Verdict {
     /// Allowed; `who` names the caller for the job's record and the log (`user`, or an agent with its session).
     Allow {

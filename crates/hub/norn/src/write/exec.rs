@@ -10,7 +10,7 @@ use urdr::graph::entity::{self, Changes, EntityNew, Origin};
 pub const END_STATUSES: &[&str] = &["done", "stopped", "timed-out", "lost", "infra"];
 
 /// A job that starts.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ExecNew {
     /// The project entity's `n`.
     pub project: Option<i64>,
@@ -26,7 +26,7 @@ pub struct ExecNew {
 }
 
 /// How a job ended.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ExecEnd {
     /// One of [`END_STATUSES`].
     pub status: String,

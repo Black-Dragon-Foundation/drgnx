@@ -41,7 +41,7 @@ pub trait SessionCards: Send {
 }
 
 /// What [`SessionCards::post`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Posted {
     /// Allowed with no card (a grant came meanwhile): the grants are to be read again.
     Allowed,
@@ -52,7 +52,7 @@ pub enum Posted {
 }
 
 /// What [`SessionCards::read`] answers.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CardRead {
     pub grants: Vec<PrivateGrant>,
     /// Each settled card with the user's answer.
