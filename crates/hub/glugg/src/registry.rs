@@ -41,6 +41,9 @@ pub struct Record {
     /// A terminal in a remote folder: TRAMP's prefix of it (`/ssh:host:`), so a reattach knows its host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
+    /// The first settings (`[name, value]`), until the worker has them: the hub that finishes its start sends them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub config: Vec<(String, serde_json::Value)>,
 }
 
 impl Record {

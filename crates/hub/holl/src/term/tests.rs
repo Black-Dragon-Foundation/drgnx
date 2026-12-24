@@ -1003,6 +1003,18 @@ fn held(
     (child, rec)
 }
 
+/// A [`fake_worker`] that comes to serve on SOCKET while the hub waits for it.
+async fn serves(socket: &Path) -> mpsc::UnboundedReceiver<In> {
+    use std::os::unix::fs::PermissionsExt;
+    let rx = fake_worker(socket, PROTO);
+    // as the real worker: the mode after the bind, so the folder's last word comes when it listens
+    let mode = std::fs::Permissions::from_mode(0o600);
+    eitri::fs::set_permissions_async(socket, mode)
+        .await
+        .unwrap();
+    rx
+}
+
 /// A hub's terminals in DIR, where a start that no hub finished has LIMIT.
 async fn open_within(dir: &Path, limit: Duration) -> Terms {
     let t = Terms::default();
@@ -1063,13 +1075,7 @@ fn a_worker_that_serves_after_the_hubs_restart_is_adopted() {
             assert!(t.record("bb").is_some(), "the other terminal is adopted");
             assert!(t.record("aa").is_none(), "this one does not serve yet");
             t.hello(b, 3, "s1");
-            let _rx = fake_worker(&rec.socket, PROTO);
-            // as the real worker: the mode after the bind, so the folder's last word comes when it listens
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::Permissions::from_mode(0o600);
-            eitri::fs::set_permissions_async(&rec.socket, mode)
-                .await
-                .unwrap();
+            let _rx = serves(&rec.socket).await;
             let adopted = skuld::wait_until_async("the late worker is adopted", 20, || async {
                 t.record("aa")
             })
@@ -1090,6 +1096,91 @@ fn a_worker_that_serves_after_the_hubs_restart_is_adopted() {
             assert!(late.try_wait().unwrap().is_none(), "nothing ended it");
             late.kill().unwrap();
             annall::done(late.wait(), "the late worker");
+        })
+    })
+    .unwrap();
+}
+
+// Catches: a terminal that stays empty, because its session subscribed before the terminal was adopted. A connection of the
+// session that did not subscribe takes nothing
+#[test]
+fn an_adopted_terminal_draws_where_its_session_subscribed_before() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let (mut child, rec) = held(b, dir, "aa", None);
+            let (mut other_child, mut other) = held(b, dir, "bb", None);
+            other.session = Some("s2".into());
+            other.write(b, dir).unwrap();
+            let t = Terms::default();
+            let ev = Arc::new(Events::default());
+            t.open_within(dir.to_path_buf(), ev.clone(), 7, Duration::from_secs(60))
+                .await;
+            t.note_session(2, "s1");
+            t.hello(b, 3, "s1");
+            t.note_session(4, "s1");
+            t.note_session(5, "s2");
+
+            let mut rx = serves(&rec.socket).await;
+            let first = next(&mut rx).await;
+            assert!(
+                matches!(&first, In::Attach { view, .. } if view == "term:aa"),
+                "{first:?}"
+            );
+            t.on_line("aa", Out::Bell);
+            let bell = (3, "term/bell".to_owned(), json!({"id": "aa"}));
+            assert_eq!(*saman::lock(&ev.0), [bell]);
+
+            let mut rx = serves(&other.socket).await;
+            skuld::wait_until_async("the other terminal is adopted", 20, || async {
+                t.record("bb")
+            })
+            .await;
+            assert!(t.send("bb", &In::Text { text: "x".into() }));
+            let first = next(&mut rx).await;
+            assert!(matches!(first, In::Text { .. }), "it draws: {first:?}");
+            for child in [&mut child, &mut other_child] {
+                child.kill().unwrap();
+                annall::done(child.wait(), "a worker");
+            }
+        })
+    })
+    .unwrap();
+}
+
+/// A first setting of a terminal.
+fn settings() -> Vec<(String, Value)> {
+    vec![("scrollback".into(), json!(5000))]
+}
+
+// Catches: a terminal that runs without the user's settings, because the hub ended before the worker had them. The next
+// hub sends them, once: the record of a finished start has none
+#[test]
+fn the_first_settings_reach_a_worker_whose_start_no_hub_finished() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let (mut child, mut rec) = held(b, dir, "aa", None);
+            rec.config = settings();
+            rec.write(b, dir).unwrap();
+            let t = open_within(dir, Duration::from_secs(60)).await;
+            t.hello(b, 3, "s1");
+            let mut rx = serves(&rec.socket).await;
+            let first = next(&mut rx).await;
+            assert!(
+                matches!(&first, In::Config { config } if *config == settings()),
+                "{first:?}"
+            );
+            let kept = skuld::wait_until_async("its record says that it started", 20, || async {
+                let all = registry::read_all(b, dir);
+                all.into_iter().find(|r| r.shell_pid == Some(4242))
+            })
+            .await;
+            assert_eq!(kept.config, []);
+            child.kill().unwrap();
+            annall::done(child.wait(), "the worker");
         })
     })
     .unwrap();
@@ -1134,8 +1225,9 @@ fn a_start_that_is_dropped_leaves_a_record_of_its_worker() {
             let dir = tmp.path().join("term");
             let (t, _ev) = open(&dir).await;
             let how = start(&bin, Duration::from_secs(20), Duration::from_secs(60));
-            let mut asked =
-                Box::pin(t.spawn_from(1, Some("s1".into()), ask(&["/bin/sh"], &[]), false, &how));
+            let mut spawn = ask(&["/bin/sh"], &[]);
+            spawn.config = settings();
+            let mut asked = Box::pin(t.spawn_from(1, Some("s1".into()), spawn, false, &how));
             // the worker's log is made in the step before its start: once the step after that one wakes the call, the
             // process is there
             let log = || {
@@ -1158,6 +1250,7 @@ fn a_start_that_is_dropped_leaves_a_record_of_its_worker() {
             let rec = one_record(&dir).await;
             draugr::kill_group(rec.pid, Duration::ZERO, &draugr::RealSignaller).await;
             assert!(rec.start_time > 0 && rec.shell_pid.is_none(), "{rec:?}");
+            assert_eq!(rec.config, settings(), "the worker never had them");
         })
     })
     .unwrap();
@@ -1175,20 +1268,23 @@ fn a_slow_start_is_told_once_with_its_time() {
                 let (t, _ev) = open(&dir).await;
                 let log = annall::daily::capture();
                 let how = start(&bin, Duration::from_secs(20), slow);
-                let asked = t.spawn_from(1, Some("s1".into()), ask(&["/bin/sh"], &[]), false, &how);
+                let mut spawn = ask(&["/bin/sh"], &[]);
+                spawn.config = settings();
+                let asked = t.spawn_from(1, Some("s1".into()), spawn, false, &how);
                 let serves = async {
-                    use std::os::unix::fs::PermissionsExt;
                     let rec = one_record(&dir).await;
-                    let rx = fake_worker(&rec.socket, PROTO);
-                    // as the real worker: the mode after the bind, so the folder's last word comes when it listens
-                    let mode = std::fs::Permissions::from_mode(0o600);
-                    eitri::fs::set_permissions_async(&rec.socket, mode)
-                        .await
-                        .unwrap();
+                    let rx = serves(&rec.socket).await;
                     (rec.pid, rx)
                 };
-                let (rec, (worker, _rx)) = tokio::join!(asked, serves);
+                let (rec, (worker, mut rx)) = tokio::join!(asked, serves);
                 rec.expect("the terminal starts");
+                let first = next(&mut rx).await;
+                assert!(
+                    matches!(&first, In::Config { config } if *config == settings()),
+                    "{first:?}"
+                );
+                assert!(matches!(next(&mut rx).await, In::Attach { .. }));
+                assert_eq!(one_record(&dir).await.config, [], "the worker has them");
                 let log = String::from_utf8_lossy(&saman::lock(&log)).into_owned();
                 assert_eq!(log.matches("took_ms").count(), told, "{log}");
                 draugr::kill_group(worker, Duration::ZERO, &draugr::RealSignaller).await;
