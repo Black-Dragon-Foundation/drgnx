@@ -199,7 +199,7 @@ fn no_rust_test_counts_the_tools_of_a_list() {
     saman::entry(|b| {
         let mut sources = Vec::new();
         // every crate, so code that moves to another crate is still read; `mimir` counts its own fixture tools
-        for e in eitri::fs::read_dir(b, &root().join("crates/hub"))
+        for e in eitri::fs::read_dir(b, root().join("crates/hub"))
             .unwrap()
             .flatten()
         {
