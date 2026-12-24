@@ -2102,7 +2102,9 @@ hub's clock) without one, and started again, once, when it dies inside a request
     ticket) brings the pass forward to the end of the save's quiet period, a change of git, of the rules or of the deny
     list makes a pass due, and `search/index` runs one at once. The one writer counts the failures
     (`snapshot/tier1.rs`, `pass_failed`): `Building` carries the count, and a pass that succeeds or a new `Due` ends it.
-    `search/status` has the reason, the count and the seconds until the next try in `failed_pass`.
+    `search/status` has the kind of the failure (`list` or `store`), the count and the seconds until the next try in
+    `failed_pass`. An agent can ask for the status, and git's text can name a file outside the checkout or one that the user
+    keeps out, so the text of the error goes to the hub's log only, for `failed_pass` and for `coverage_errors`.
   - **The bytes read are the bytes hashed** (F8): a file whose bytes changed between the listing and the read is left as
     it was and stays dirty.
   - **When it runs** is the due query (`state::due`): a git change or an overflow is due once `index.lock` is gone

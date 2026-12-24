@@ -280,7 +280,9 @@ impl Inner {
         Ok(())
     }
 
-    /// The store's failed pass as the wire has it.
+    /// The store's failed pass as the wire has it: its kind, never the text of its error (`failure.detail`). Git's text can
+    /// name a file outside the checkout or one that the user keeps out, and the store's text its file in the hub's folder.
+    /// The driver and the gate of a query log the text; `search/index`, which only the user calls, answers with it.
     pub(super) async fn failed_pass(
         &self,
     ) -> Result<Option<runstav::methods::search::FailedPass>, ProjectError> {
@@ -290,7 +292,10 @@ impl Inner {
         };
         let left = u64::try_from(retry_at.saturating_sub(now_ms())).unwrap_or(0);
         Ok(Some(runstav::methods::search::FailedPass {
-            why: failure.detail,
+            why: match failure.kind {
+                hrafn::state::FailKind::List => runstav::methods::search::FailedPassWhy::List,
+                hrafn::state::FailKind::Store => runstav::methods::search::FailedPassWhy::Store,
+            },
             failures: failure.count,
             retry_in_s: left.div_ceil(1000),
         }))
