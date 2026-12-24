@@ -38,6 +38,11 @@ fn close_waits_for_the_step_that_tier_2_is_in() {
         let mut closing = std::pin::pin!(p.close());
         let why = "tier 2 was in its step";
         begins_to_wait(p, closing.as_mut(), EndWait::Tasks, why).await;
+        // every task was asked to end at once: a slow one does not let the others go on
+        skuld::wait_until_async("only tier 2 and this handle are left", 5, || async {
+            (p.holders() == 2).then_some(())
+        })
+        .await;
         go.send(()).unwrap();
         closing.await;
         assert_eq!(p.holders(), 1, "only this handle is left");
