@@ -2277,6 +2277,8 @@ mod tests {
         /// The transport's [`Budgeted::refuse`]; only the rows of `link_close` that need the test hooks set it.
         #[cfg(feature = "test-hooks")]
         refuse: Arc<Mutex<Option<String>>>,
+        /// The transport's [`Budgeted::slow_probe`]; only the rows of `probe_end` that need the test hooks set it.
+        #[cfg(feature = "test-hooks")]
         slow_probe: Arc<Mutex<Option<u32>>>,
         _pump: crate::clock::Spawned<()>,
         _dir: tempfile::TempDir,
@@ -2388,6 +2390,7 @@ mod tests {
             serve_end,
             #[cfg(feature = "test-hooks")]
             refuse,
+            #[cfg(feature = "test-hooks")]
             slow_probe,
             _pump: pump,
             _dir: dir,

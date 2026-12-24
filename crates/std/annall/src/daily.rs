@@ -2,7 +2,7 @@
 //! kept), written by tracing-appender's non-blocking worker; warnings and errors also to stderr, with `<4>` / `<3>`
 //! priority prefixes when `JOURNAL_STREAM` says stderr is the journal, through a worker of their own too (a stderr that
 //! does not drain holds no hub thread; lines a full queue drops are counted and told, [`to_stderr`]).  The level comes from
-//! `DRGNX_RATATOSKR_LOG` (a `Targets` string such as `info` or `warn,ratatoskr::conn=debug`; default `info`, Loro's crates
+//! `DRGNX_RATATOSKR_LOG` (a `Targets` string such as `info` or `warn,holl::conn=debug`; default `info`, Loro's crates
 //! `warn`).  Never logged: the cap, keys, params.  The one other place a subscriber is set up is [`crate::init`].
 
 use std::fs::File;
@@ -566,7 +566,7 @@ mod tests {
         assert!(!t.would_enable("loro_internal::oplog::change_store::block_encode", &info));
         assert!(!t.would_enable("loro::doc", &info));
         assert!(t.would_enable("loro_internal::oplog", &tracing::Level::WARN));
-        assert!(t.would_enable("ratatoskr::conn", &info));
+        assert!(t.would_enable("holl::conn", &info));
         // a level asked for is taken as it is
         assert!(
             targets("info")

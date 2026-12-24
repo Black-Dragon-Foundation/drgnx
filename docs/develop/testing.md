@@ -184,7 +184,7 @@ restarts and toward the user's control). `model_runs_a_job_to_its_end` proves th
 ## Pass records for job packs
 
 The hub's equal of `tooling/drgnx-cache-lib.sh` ("the same test never runs twice on the same code") for any toolchain,
-in `forseti::passkey` (pure: keys, plans, which units a run may record) and `ratatoskr::runners::records` (the store,
+in `forseti::passkey` (pure: keys, plans, which units a run may record) and `holl::runners::records` (the store,
 `pass_records` in `runtime.db`). A stage with `split = "units"` has one record per unit; the user-facing rules are in
 `docs/guide/job-packs.md`, "Pass records".
 
@@ -244,7 +244,7 @@ the gate's stages from it. A tree no run listed has no unit list, so `jobs green
 **Off until after v1.** `vordr::jobs::load` refuses a stage with `keys = "output"`, and a runner refuses a job that an
 older hub froze with them (`Platform::output_keys`; `infra: pack`). The code and its rows stay. The rows read a pack with
 `load_with_output_keys` (it lets `trace = true` pass too), the fake platform has the switch `Calls.output_keys`, and the conformance cases set
-`DRGNX_TEST_OUTPUT_KEYS`, which only a test-hooks build reads. The real-path row of the fleet does not run.
+`TEST_OUTPUT_KEYS`, which only a test-hooks build reads. The real-path row of the fleet does not run.
 
 `forseti::unitkey` (pure) holds the keys of a stage with `keys = "output"` (`StageId.output`). Each unit has two keys:
 - the **tree key** `tree_key(scheme, fixed, tree, unit)`: it holds the frozen tree's id, so a hit needs the same tree and

@@ -260,8 +260,9 @@ A project's store file has one thread and one handle in the process while it is 
 - The state's `Caches` owns a `hrafn::CodeStores` and `Caches::open_store` is the opener the project and the manager use:
   while a store of the file is open, a second open gets that store. A closed store is never handed out again. (The packs'
   sweep opens and shuts down its own short-lived store for the key report; it never ends a project's.)
-- `Project::close` is the one place that ends a project (a reinstall's reopen, `search/delete`, a replaced base). It stops
-  tier 2 and the trees' work, then ends the store's thread (`CodeStore::closer`) on the blocking pool and waits for it.
+- `Project::close` is the one place that ends a project (a reinstall's reopen, `search/delete`, a replaced base). It ends
+  tier 2, the trees' work and the project's own tasks and waits for them (each ends after the step it is in), then ends the
+  store's thread (`CodeStore::closer`) on the blocking pool and waits for it.
   When it returns, the file is free, whoever still holds a clone of the project or of its store: every call on such a
   clone answers `Closed`, and the project opened next has the only connection. A second call finds nothing to do.
 - `Store::drop` does not join (a drop on an async worker must not block); only `Closer::close` joins.

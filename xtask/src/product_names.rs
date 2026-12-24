@@ -13,12 +13,12 @@ const CORE: &[&str] = &[
     "crates/hub/forseti/src",
     "crates/hub/vordr/src/jobs.rs",
     "crates/hub/sleipnir/src/artifact",
-    "crates/hub/ratatoskr/src/runners/artifacts.rs",
-    "crates/hub/ratatoskr/src/runners/check.rs",
-    "crates/hub/ratatoskr/src/runners/checks.rs",
-    "crates/hub/ratatoskr/src/runners/frozen.rs",
-    "crates/hub/ratatoskr/src/runners/images.rs",
-    "crates/hub/ratatoskr/src/runners/jobpack.rs",
+    "crates/hub/leidangr/src/runners/artifact",
+    "crates/hub/leidangr/src/runners/check.rs",
+    "crates/hub/leidangr/src/runners/checks.rs",
+    "crates/hub/leidangr/src/runners/frozen.rs",
+    "crates/hub/leidangr/src/runners/images.rs",
+    "crates/hub/leidangr/src/runners/jobpack.rs",
 ];
 
 fn rust_files(b: &saman::Blocking, dir: &Path, out: &mut Vec<PathBuf>) {
@@ -57,9 +57,13 @@ fn no_drgnx_name_in_product_code() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut files = vec![];
         for d in CORE {
+            let before = files.len();
             rust_files(b2, &root.join(d), &mut files);
+            assert!(
+                files.len() > before,
+                "`{d}` is listed and holds no source file: the list is stale"
+            );
         }
-        assert!(files.len() > 8, "the core's folders were not found");
         let mut found = vec![];
         saman::entry(|b| {
             for f in files {

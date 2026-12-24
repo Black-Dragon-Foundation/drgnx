@@ -19,7 +19,7 @@ reads it with `toml_edit`, so every refusal carries its file and line (`LintErro
   `expect.log-has`, git-URL inputs, `{cell.*}`, `{shard}` and `{input.*}` are refused with "not built yet (after
   launch)", so a pack never silently ignores them.
 - **Overlay**: `merge_overlay(repo, overlay)` adds the overlay's entries and replaces entries of the same name (listed in
-  `replaced`). The hub finds the pack in `ratatoskr::runners::jobpack`: an author's run reads the frozen tree, a gate the
+  `replaced`). The hub finds the pack in `holl::runners::jobpack`: an author's run reads the frozen tree, a gate the
   base commit; then the overlay (the project setting `jobs-overlay`, a folder with its own `jobs.toml`). A job that
   comes from the overlay places only on `mine` runners, and the overlay's files are never mirrored.
 

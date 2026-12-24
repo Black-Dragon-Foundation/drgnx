@@ -260,6 +260,13 @@ impl Inner {
     ) -> Result<(), ProjectError> {
         // before anything is read: what happens from here on can be missing in a seed or a check
         let at = self.tracks.ticket();
+        #[cfg(feature = "test-hooks")]
+        {
+            let hold = saman::lock(&self.tree_hold).take();
+            if let Some(hold) = hold {
+                hold.pass().await;
+            }
+        }
         let Some(row) = self.store.trees().await?.into_iter().find(|r| r.id == t) else {
             return Ok(());
         };

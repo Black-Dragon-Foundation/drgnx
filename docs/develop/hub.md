@@ -4,13 +4,14 @@ User docs: [Agents → The hub and the gateway](../guide/agents.md#the-hub-and-t
 
 ## Crates of the hub
 
-`ratatoskr` is split into the crates below (plan: the ratatoskr split). A crate depends only on the crates above it
-in this table, and `standards.toml` (`[[layer]]`) fails a back-edge, a dev-dependency back-edge too. `ratatoskr`
-re-exports each moved module under its old path (`ratatoskr::fsio`, `crate::soft`), so callers did not change. What
-stays in `ratatoskr` is the server, the front and the method handlers that take it, the command lines, the
+The hub is split into the crates below (plan: the ratatoskr split). A crate depends only on the crates above it
+in this table, and `standards.toml` (`[[layer]]`) fails a back-edge, a dev-dependency back-edge too. `holl`
+re-exports each moved module under its old path (`holl::fsio`, `crate::soft`), so callers did not change. What
+is in `holl` is the server, the front and the method handlers that take it, the command lines, the
 sessions' MCP sockets and the tests that build a front; its `lib.rs` lists
-them. The crates below `ratatoskr` reach the front through the `Host` traits of `skyggna`, `stjorn`, `starf` and `einherjar` and
-their ports, which `ratatoskr::Front` implements (`front/hosts.rs`). The hub's jobs are one of those ports
+them. Above it is the binary `ratatoskr`, whose library re-exports `holl` for its tests, benches and examples. The
+log targets that come from a module path are `holl::…`. The crates below `holl` reach the front through the `Host` traits of `skyggna`, `stjorn`, `starf` and `einherjar` and
+their ports, which `holl::Front` implements (`front/hosts.rs`). The hub's jobs are one of those ports
 (`stjorn::host::Jobs`: a job's row, end, meta and evidence, a session's running jobs, the ends as `JobEnds`), so
 `starf` and `einherjar` name no type of the job runner (`leidangr`); `einherjar`'s host gives a session's launch the
 runner's unit helpers (`SessionUnits`).
@@ -38,7 +39,7 @@ pub trait Host: hattr::host::Base {
 ```
 
 `cargo xtask standards` checks the traits that `front/hosts.rs` and `einherjar`'s `port.rs` implement (rule
-`host-port`, the `[ports]` files of `standards.toml`). `verk::Hub` (implemented in `ratatoskr`'s `coord.rs`) is a
+`host-port`, the `[ports]` files of `standards.toml`). `verk::Hub` (implemented in `holl`'s `coord.rs`) is a
 connection too, but not a `Host`: the rule does not check it.
 
 | Crate | What | Depends on |
@@ -47,28 +48,28 @@ connection too, but not a `Host`: the rule does not check it.
 | `verk` | the coordination tools on `mimir` (the 16 tools, the `work` and `memory` facades, the memory and research ops, the tool lists per tier, the `Hub` port the hub implements); it owns no store: every write goes through `norn`'s writers, and who calls is `norn::identity::Identity`. No crate on the runner side depends on it (`[[layer]]`), so a change in a tool rebuilds only the tools' users | `draugr`, `eitri`, `mimir`, `norn`, `runstav`, `saman`, `schemars`, `stig`, `stund`, `urdr`, `villa`, `vordr` |
 | `eykt` | the clock (virtual in a test build, one per process; every crate reaches it as `eykt::clock`), the stall watchdog, stage timestamps, the ordered disk writer (`disk`), the step snapshots (`snapshot`); the project of a folder is `norn::project::folder`, beside its door | `eitri`, `gleipnir`, `saman`, `stofn`, `stund`, `urdr`, `villa` |
 | `vaka` | the hub's watch over itself, which works while the runtime does not: the control thread with its own socket, the watchdog, the hang count and the forced end (`control`), the dump of the hub's own state (`stacks`). It names no service: the server gives it the runners queue as a port (`host::QueueDump`, implemented in `front/hosts.rs`) and the stores' readers as a closure; the socket's client is `kvedja::control` | `annall`, `draugr`, `eitri`, `eykt`, `runstav`, `saman`, `stig`, `stofn`, `stund`, `urdr`, `villa` |
-| `vitni` | the hub's log (`log`: JSON lines, the stderr layer, `rfc3339`, `parse_rfc3339`), `runtime.db` (`runtime_db`: its schema as data and its opener) and the key-value calls on it (`kv`: `kv_get`, `kv_set`, `kv_del`), and the writer of work.db (`coord`: `Writer`, what a write wakes, `Signals`, the `tx` row of a write, `tx_meta`, and a writer's error as a method answers it, `fail`; the hub reaches it as `coord`, whose broadcaster and housekeeping stay in `ratatoskr`) | `eitri`, `eykt`, `mimir`, `norn`, `runstav`, `saman`, `stofn`, `tokio`, `urdr`, `villa` |
+| `vitni` | the hub's log (`log`: JSON lines, the stderr layer, `rfc3339`, `parse_rfc3339`), `runtime.db` (`runtime_db`: its schema as data and its opener) and the key-value calls on it (`kv`: `kv_get`, `kv_set`, `kv_del`), and the writer of work.db (`coord`: `Writer`, what a write wakes, `Signals`, the `tx` row of a write, `tx_meta`, and a writer's error as a method answers it, `fail`; the hub reaches it as `coord`, whose broadcaster and housekeeping stay in `holl`) | `eitri`, `eykt`, `mimir`, `norn`, `runstav`, `saman`, `stofn`, `tokio`, `urdr`, `villa` |
 | `hattr` | the settings the hub reads itself (`settings.toml` and the shipped defaults as data, the runtime settings, their checks and fallbacks, the per-scope overrides, the container caps, an agent profile by name and its gateway chain) and the base of the hub's connections (`host`) | `eitri`, `eykt`, `hrafn`, `norn`, `runstav`, `saman`, `sleipnir`, `stofn`, `straumr`, `urdr`, `villa`, `vitni` |
 | `kall` | the hub's call to the editors: a client's outbox (`conn::Outbox` and its pure core), the editors the agents' settings tools ask (`settings::agents::Editors`), where an event goes (`debug::{Sink, Delivery}`), `event_line`, and what the agents' entries look like on the wire to an editor (`agents::{wire, markdown, tool_output, attention}`) | `eykt`, `runstav`, `saman`, `stofn`, `villa` |
 | `safn` | the Extensions view's catalog: the sources, the cache, the ranking, the language packs and the installed plugins as rows (`extensions` less its methods) | `runstav`, `skald`, `villa` |
-| `spegill` | recording a run and replaying one (`DRGNX_RECORD`, `DRGNX_REPLAY`: the gateway's tap, the agents' line taps, the MCP calls, the worktree's changes; the replayer and the provider substitution); the hub passes in its build's commit; `recording_cli` stays in `ratatoskr` | `bifrost`, `draugr`, `eykt`, `hattr`, `hermod`, `mimir`, `runstav`, `saman`, `stofn`, `stund`, `villa`, `vitni` |
+| `spegill` | recording a run and replaying one (`DRGNX_RECORD`, `DRGNX_REPLAY`: the gateway's tap, the agents' line taps, the MCP calls, the worktree's changes; the replayer and the provider substitution); the hub passes in its build's commit; `recording_cli` stays in `holl` | `bifrost`, `draugr`, `eykt`, `hattr`, `hermod`, `mimir`, `runstav`, `saman`, `stofn`, `stund`, `villa`, `vitni` |
 | `las` | the provider locks (`LaunchPlan`, `Enforced`, the files each agent CLI reads, the paths a session may not change, the hooked kinds); the hub reaches it as `agents::lock` | `gleipnir`, `hattr`, `hermod`, `norn`, `runstav`, `stig`, `stofn` |
-| `kanna` | the agent's browser: where to find one (`resolve`), `browser install | list` (`install`), the host in the sandbox (`host`), the CDP broker (`broker`, which acts on the gate's decision, `stofn::gate::Gate`), what no grant opens (`nevers`); `browser::check` stays in `ratatoskr`, `browser::web` is `einherjar`'s | `bifrost`, `eitri`, `eykt`, `gleipnir`, `hattr`, `heimdall`, `hlaup`, `mimir`, `runstav`, `saman`, `stig`, `stofn`, `stund`, `villa` |
+| `kanna` | the agent's browser: where to find one (`resolve`), `browser install | list` (`install`), the host in the sandbox (`host`), the CDP broker (`broker`, which acts on the gate's decision, `stofn::gate::Gate`), what no grant opens (`nevers`); `browser::check` stays in `holl`, `browser::web` is `einherjar`'s | `bifrost`, `eitri`, `eykt`, `gleipnir`, `hattr`, `heimdall`, `hlaup`, `mimir`, `runstav`, `saman`, `stig`, `stofn`, `stund`, `villa` |
 | `dromi` | Gleipnir as the hub uses it (`sandbox`: the closed paths, the helper, the spawn, the tier check `detect`, a session's jail and the browser's layer, `sandbox check` and `sandbox run`), the settings files a job's sandbox pins (`sandbox_settings`), the Network cell (`NetCell`), a resumed session's grant (`Grant`, `checked_file`), a session's scratch dir and the launch of an agent CLI or a job in its jail (`launch`, was `agents::launch`; the hub reaches it under that path) | `annall`, `draugr`, `eitri`, `eykt`, `gleipnir`, `hattr`, `kanna`, `las`, `minni`, `norn`, `runstav`, `saman`, `spegill`, `stig`, `stofn`, `villa` |
-| `bok` | the Jupyter notebooks: the open notebooks and their events (`hub`, `book`), a kernel's process, sockets and connection file (`kernel`, `session`, `spec`, `wire`), the outputs, the tails and the kernel log; the hub reaches it as `notebook`, and the `notebook/*` methods (`notebook::rpc`) stay in `ratatoskr` | `draugr`, `eitri`, `eykt`, `hrafn`, `kall`, `las`, `saman`, `stig`, `stofn`, `villa`, `vitni` |
-| `muninn` | the hub's memory: Hrafn in the hub (`search`: where models live, the consents and the download, the engine and the embed worker, the vector caches, each project's index with its tiers, sources and gates, the battery rule), the entity embedder and its chain (`embed`, `chain`, `embed_direct`), the vector server (`embed_serve`), `search eval` (`eval_cli`) and the parse worker (`parse_worker`); the hub reaches it under those paths. The index reads the edit history's versions through one port, `search::project::FileVersion`, and the search service asks the hub through `host::Host`. The method handlers (`search::methods`, `search::Hub`) and the read of code by handle (`workbench`) are here too; the MCP backend (`ratatoskr::search_mcp`), `search_cli` and `embed serve's call to the running hub (`embed_serve::run`) stay in `ratatoskr`, (the embedder's rows through the gateway are `hlid`'s `gateway::embed_tests`) | `annall`, `bifrost`, `draugr`, `dromi`, `eitri`, `eykt`, `gleipnir`, `hattr`, `hefill`, `hrafn`, `hrafn-embed`, `hulda`, `norn`, `runstav`, `saman`, `skald`, `stig`, `stofn`, `urdr`, `villa`, `vitni` |
-| `skyggna` | the debugger: the debug sessions over DAP (`session`, the hub's `Debug`), the adapters, launch.json and how an adapter is reached (`adapters`, `launch`, `launchers`), breakpoints, recorded runs, forks, bisects, heap graphs, inline values, the run files' keys, and the editor's marks (`marks`, was `editor::marks`); and the method handlers (`wire`, `agent`, `bisect_wire`, `fork_wire`, `heap_wire`, `origin_wire`, `runs_wire`). The hub reaches it as `debug`. Its `host::Host` is what the handlers ask the hub for: the matrix's answer to an agent's call, the editors' feed, `runInTerminal`'s terminals, a bisect's sealed jobs (it has no other way to start a program for a bisect) and the edit history (`host::History`); the hub's side is `ratatoskr/src/debug_hub.rs` | `annall`, `dromi`, `draugr`, `eitri`, `eykt`, `gleipnir`, `hattr`, `hrafn`, `kall`, `kanna`, `las`, `norn`, `rodd`, `runstav`, `saman`, `skald`, `stig`, `stofn`, `stund`, `urdr`, `villa`, `vitni`, `vor` |
+| `bok` | the Jupyter notebooks: the open notebooks and their events (`hub`, `book`), a kernel's process, sockets and connection file (`kernel`, `session`, `spec`, `wire`), the outputs, the tails and the kernel log; the hub reaches it as `notebook`, and the `notebook/*` methods (`notebook::rpc`) stay in `holl` | `draugr`, `eitri`, `eykt`, `hrafn`, `kall`, `las`, `saman`, `stig`, `stofn`, `villa`, `vitni` |
+| `muninn` | the hub's memory: Hrafn in the hub (`search`: where models live, the consents and the download, the engine and the embed worker, the vector caches, each project's index with its tiers, sources and gates, the battery rule), the entity embedder and its chain (`embed`, `chain`, `embed_direct`), the vector server (`embed_serve`), `search eval` (`eval_cli`) and the parse worker (`parse_worker`); the hub reaches it under those paths. The index reads the edit history's versions through one port, `search::project::FileVersion`, and the search service asks the hub through `host::Host`. The method handlers (`search::methods`, `search::Hub`) and the read of code by handle (`workbench`) are here too; the MCP backend (`holl::search_mcp`), `search_cli` and `embed serve's call to the running hub (`embed_serve::run`) stay in `holl`, (the embedder's rows through the gateway are `hlid`'s `gateway::embed_tests`) | `annall`, `bifrost`, `draugr`, `dromi`, `eitri`, `eykt`, `gleipnir`, `hattr`, `hefill`, `hrafn`, `hrafn-embed`, `hulda`, `norn`, `runstav`, `saman`, `skald`, `stig`, `stofn`, `urdr`, `villa`, `vitni` |
+| `skyggna` | the debugger: the debug sessions over DAP (`session`, the hub's `Debug`), the adapters, launch.json and how an adapter is reached (`adapters`, `launch`, `launchers`), breakpoints, recorded runs, forks, bisects, heap graphs, inline values, the run files' keys, and the editor's marks (`marks`, was `editor::marks`); and the method handlers (`wire`, `agent`, `bisect_wire`, `fork_wire`, `heap_wire`, `origin_wire`, `runs_wire`). The hub reaches it as `debug`. Its `host::Host` is what the handlers ask the hub for: the matrix's answer to an agent's call, the editors' feed, `runInTerminal`'s terminals, a bisect's sealed jobs (it has no other way to start a program for a bisect) and the edit history (`host::History`); the hub's side is `holl/src/debug_hub.rs` | `annall`, `dromi`, `draugr`, `eitri`, `eykt`, `gleipnir`, `hattr`, `hrafn`, `kall`, `kanna`, `las`, `norn`, `rodd`, `runstav`, `saman`, `skald`, `stig`, `stofn`, `stund`, `urdr`, `villa`, `vitni`, `vor` |
 | `straumr` | the change bus (data-flow design §3, §8): a `Change` per commit `(store, instance_id, version, cause, delta)`, a bounded ring per store (by count and bytes, deltas joined per entity before any is dropped), a `Subscription` of cursors that resumes from them or gets one typed `Resync` (`behind`, `instance_changed`) naming the snapshot to pull, the cause rule (a change waits until its cause is applied, and resyncs on overflow), and lag and resync metrics. An owner publishes from its `transition`, after its commit, and never waits for a subscriber. The stores' versions, kept outcomes of `(actor, req)` commands and outbox are urdr's (`urdr::version`, `urdr::req`, `urdr::outbox`), in runtime.db and history.db | `saman`, `serde`, `tokio` |
-| `leidangr` | the jobs and the runners: the execution layer (`exec`: a job's unit, container, network, keys, packages, progress, log, summary and its end, `ends`: the wake text and the evidence of a job), the queue over every machine, the runners' link, sync, the returned changes, keys, the clouds (`runners`); the hub reaches it as `exec` and `runners`. Two ports keep it below the hub: `Hooks.cards` (a job's proxy asks, answered by the hub's cards) and `Hooks.history` (`ReturnedHistory`: a runner's returned changes as one version of the edit history). The method handlers (`exec`'s `start`, `get`, `list`, `stop`, `bump`, `log`, `check`, `hostgrants`; `runners::{jobs, methods}`) stay in `ratatoskr` | `aws-sigv4`, `bifrost`, `draugr`, `dromi`, `eitri`, `eykt`, `ferja`, `forseti`, `gleipnir`, `hattr`, `hlaup`, `kall`, `kanna`, `las`, `mimir`, `norn`, `openssh`, `runstav`, `saman`, `sleipnir`, `stig`, `stofn`, `stund`, `urdr`, `villa`, `vitni`, `vordr` |
-| `stjorn` | the control layer: plan runs (`runner`: jobs, their git and merge gate, clashes, reviews, huddles, predictions, fallbacks), orchestration (`orch`), the records importer and their views (`records`), the graph's stores and backups (`graph`, `store`, `backup_timer`, `history_backup`: the edit histories' nightly copies), forecasts, budgets and the subscriptions' pace (`forecast`, `budget`, `budget_detail`), planning with the user (`say`), briefs (`brief`), the manager role (`manager`), the supervisor (`supervisor`), the permissions matrix (`matrix_gate`), outside agents (`outside`), the hook points, plugins and abilities (`hook_points`, `plugins`, `abilities`), worktree bases (`bases`), the checkout a file is in (`checkout`) and the proxy's pinned names (`pins`); the hub reaches each under its old path. Its code takes a `host::Host` (the hub's parts at or below it) and reaches what is above it through ports: `Agents` and `AgentSession` (the sessions), `Timeline`, `History` (a merge's record, the base commits predictions read), and the closure `records::Views::set_reanchor` (the comments' re-anchoring); `ratatoskr::Front` implements them (`front/hosts.rs`). The tests that build a front stay in `ratatoskr` beside the re-exports (`runner`, `runner::{effects, huddle, predict}`, `records::{disk, write}`, `forecast`, `budget`, `say`, `brief`, `matrix_gate`, `outside`, `abilities`); feature `test-support` gives them `records::fixture` | `brokkr`, `dromi`, `eitri`, `eykt`, `forseti`, `gleipnir`, `hattr`, `hrafn`, `kall`, `kanna`, `las`, `leidangr` (the disk register and the backup policy only, until they move to `forseti`; the jobs are the `host::Jobs` port), `mimir`, `norn`, `runstav`, `saga`, `saman`, `sleipnir`, `spegill`, `stig`, `stofn`, `urdr`, `verk`, `villa`, `vitni`, `vordr` |
-| `starf` | the work facts: the asks behind each step (`work::asks`), paragraph comments (`work::comments`), the conclusions' steps (`work::conclusions`), a step's detail and the lines an edit names (`work::detail`, `work::edit_lines`), the machines (`work::machines`), presence (`work::presence`), the files a shell command names and those its processes opened (`work::shell_read`, `work::trace`), specs and subagents (`work::specs`, `work::subagents`), the effects of a change on the tasks (`work::task_effects`), and the timeline of every session's steps with what a revert cannot undo (`timeline`, `timeline::effects`); the hub reaches each under its old path. Its code takes a `host::Host` (stjorn's, plus `timelines`, `machines`, `asks`, `stamps`, `presence`, `traces` and `me`), and reaches the sessions and the edit history through stjorn's ports (`AgentSession::{is_free, steps_written, open_shell_command, conclusion_recorded}`, `Agents::recorded`, `History::{newest_write, edited_files}`); `ratatoskr::Front` implements them. What reads the edit history stays in `ratatoskr` (`work::{changes, edits, target}`, `timeline::snapshot`), with the tests that build a front (`timeline::effects`, `work::comments`); feature `test-support` gives them `timeline::Snap::for_test` | `eykt`, `gleipnir`, `hattr`, `kall`, `norn`, `runstav`, `saga`, `saman`, `stig`, `stjorn`, `stofn`, `urdr`, `vegvisir`, `verk`, `villa`, `vitni` |
-| `fylgja` | what goes with every agent session and outlives it: other CLIs' past sessions, found, read read-only and indexed (`past`), who an agent is on screen (`identity`), the folders the user trusted (`trust`), the mode and model switches inside the lock and the facts behind the panel's chips (`config`, `explain`), a session's Always ledger (`grants`), its prompt queue (`queue`) and its transcript on disk (`transcript`); the hub reaches each under `agents::`. It takes no front: the `agents/history/*` methods are `einherjar`'s (`past`; the rows that build a front are `ratatoskr`'s `agents/past_tests.rs`; feature `test-support` gives them `past::fixture`) | `eykt`, `hattr`, `las`, `minni`, `runstav`, `saman`, `stjorn`, `stofn`, `urdr`, `villa` |
+| `leidangr` | the jobs and the runners: the execution layer (`exec`: a job's unit, container, network, keys, packages, progress, log, summary and its end, `ends`: the wake text and the evidence of a job), the queue over every machine, the runners' link, sync, the returned changes, keys, the clouds (`runners`); the hub reaches it as `exec` and `runners`. Two ports keep it below the hub: `Hooks.cards` (a job's proxy asks, answered by the hub's cards) and `Hooks.history` (`ReturnedHistory`: a runner's returned changes as one version of the edit history). The method handlers (`exec`'s `start`, `get`, `list`, `stop`, `bump`, `log`, `check`, `hostgrants`; `runners::{jobs, methods}`) stay in `holl` | `aws-sigv4`, `bifrost`, `draugr`, `dromi`, `eitri`, `eykt`, `ferja`, `forseti`, `gleipnir`, `hattr`, `hlaup`, `kall`, `kanna`, `las`, `mimir`, `norn`, `openssh`, `runstav`, `saman`, `sleipnir`, `stig`, `stofn`, `stund`, `urdr`, `villa`, `vitni`, `vordr` |
+| `stjorn` | the control layer: plan runs (`runner`: jobs, their git and merge gate, clashes, reviews, huddles, predictions, fallbacks), orchestration (`orch`), the records importer and their views (`records`), the graph's stores and backups (`graph`, `store`, `backup_timer`, `history_backup`: the edit histories' nightly copies), forecasts, budgets and the subscriptions' pace (`forecast`, `budget`, `budget_detail`), planning with the user (`say`), briefs (`brief`), the manager role (`manager`), the supervisor (`supervisor`), the permissions matrix (`matrix_gate`), outside agents (`outside`), the hook points, plugins and abilities (`hook_points`, `plugins`, `abilities`), worktree bases (`bases`), the checkout a file is in (`checkout`) and the proxy's pinned names (`pins`); the hub reaches each under its old path. Its code takes a `host::Host` (the hub's parts at or below it) and reaches what is above it through ports: `Agents` and `AgentSession` (the sessions), `Timeline`, `History` (a merge's record, the base commits predictions read), and the closure `records::Views::set_reanchor` (the comments' re-anchoring); `holl::Front` implements them (`front/hosts.rs`). The tests that build a front stay in `holl` beside the re-exports (`runner`, `runner::{effects, huddle, predict}`, `records::{disk, write}`, `forecast`, `budget`, `say`, `brief`, `matrix_gate`, `outside`, `abilities`); feature `test-support` gives them `records::fixture` | `brokkr`, `dromi`, `eitri`, `eykt`, `forseti`, `gleipnir`, `hattr`, `hrafn`, `kall`, `kanna`, `las`, `leidangr` (the disk register and the backup policy only, until they move to `forseti`; the jobs are the `host::Jobs` port), `mimir`, `norn`, `runstav`, `saga`, `saman`, `sleipnir`, `spegill`, `stig`, `stofn`, `urdr`, `verk`, `villa`, `vitni`, `vordr` |
+| `starf` | the work facts: the asks behind each step (`work::asks`), paragraph comments (`work::comments`), the conclusions' steps (`work::conclusions`), a step's detail and the lines an edit names (`work::detail`, `work::edit_lines`), the machines (`work::machines`), presence (`work::presence`), the files a shell command names and those its processes opened (`work::shell_read`, `work::trace`), specs and subagents (`work::specs`, `work::subagents`), the effects of a change on the tasks (`work::task_effects`), and the timeline of every session's steps with what a revert cannot undo (`timeline`, `timeline::effects`); the hub reaches each under its old path. Its code takes a `host::Host` (stjorn's, plus `timelines`, `machines`, `asks`, `stamps`, `presence`, `traces` and `me`), and reaches the sessions and the edit history through stjorn's ports (`AgentSession::{is_free, steps_written, open_shell_command, conclusion_recorded}`, `Agents::recorded`, `History::{newest_write, edited_files}`); `holl::Front` implements them. What reads the edit history stays in `holl` (`work::{changes, edits, target}`, `timeline::snapshot`), with the tests that build a front (`timeline::effects`, `work::comments`); feature `test-support` gives them `timeline::Snap::for_test` | `eykt`, `gleipnir`, `hattr`, `kall`, `norn`, `runstav`, `saga`, `saman`, `stig`, `stjorn`, `stofn`, `urdr`, `vegvisir`, `verk`, `villa`, `vitni` |
+| `fylgja` | what goes with every agent session and outlives it: other CLIs' past sessions, found, read read-only and indexed (`past`), who an agent is on screen (`identity`), the folders the user trusted (`trust`), the mode and model switches inside the lock and the facts behind the panel's chips (`config`, `explain`), a session's Always ledger (`grants`), its prompt queue (`queue`) and its transcript on disk (`transcript`); the hub reaches each under `agents::`. It takes no front: the `agents/history/*` methods are `einherjar`'s (`past`; the rows that build a front are `holl`'s `agents/past_tests.rs`; feature `test-support` gives them `past::fixture`) | `eykt`, `hattr`, `las`, `minni`, `runstav`, `saman`, `stjorn`, `stofn`, `urdr`, `villa` |
 | `hefill` | the agent workbench's core, with no front (docs/guide/workbench.md): the agent session (`session`: one agent process, named by its bridge identity `ext:KIND:PID-HASH`, which joins the agent CLI's hook sessions to its bridge by the agent's process and ends with that process; one state type, one `transition`, the `agent_session` table of `runtime.db` made by that file's step 13; `handle`, `ledger`, `read` (pure: a range's handle, the parts of a read judged against what the session was sent, the text of an answer) and `seen`, the seen ledger's store, made by step 14) | `serde`, `serde_json`, `sha2`, `similar`, `urdr`, `villa` |
-| `einherjar` | the agent sessions: the hub's session table (`Hub`), each session's ACP connection, launch, turns and their pure core, steps, wheel, rows and panel (`session`, `wheel`), the rewind and the fork (`rewind`), the hand-off summary (`handoff`), the delivery of messages and the wake at a job's end (`deliver`, `wake`), the provider proxy (`net`), the probe (`probe`), the `before_tool` tool (`before_tool_tool`), the pair door (`pair`), the follow feed (`follow`, was `editor::follow`), the other CLIs' past sessions' `agents/history/*` methods and their index's watch (`past`; a resume reads only a regular file under its CLI's own root, by its real path) and each browser session's web proxy (`web`, was `browser::web`); the hub reaches each under its old path. Its code takes a `host::Host` (starf's, plus `agent_hub`, `mcp`, `pair`, `follows`, `shell_env`, `provider_key_envs`, the past sessions' index and the disks its scan waits on, the hub cell the hooks reach the hub through, the gateway's registrations, the history's watch and pending reverts) and reaches what stays above it through ports: `host::Mcp` (the sessions' MCP sockets, `sessions::Sessions`) and `history::{EditHistory, TreeHistory}` (a step's claim, its anchor, a hold's boundary and changes, an agent's write recorded; `history::wire::Histories`). A session is stjorn's `AgentSession` here (`port`). The tests that build a front stay in `ratatoskr` beside the re-exports (`agents::{session, handoff, rewind, wake}`, `browser::web`); feature `test-support` gives them the unsandboxed test launch | `dromi`, `draugr`, `eitri`, `eykt`, `fylgja`, `gleipnir`, `hattr`, `hermod`, `kall`, `kanna`, `las`, `mimir`, `norn`, `rodd`, `runstav`, `saman`, `spegill`, `starf`, `stig`, `stjorn`, `stofn`, `urdr`, `verk`, `villa`, `vitni` |
-| `hlid` | the hub's model gateway: the provider table, the keys in memory, the registrations, the listeners and the spend. It is above `stjorn` and `muninn` and names no crate above itself; it asks the hub through `host::Host` (its gate, whether a session is live, a session's `gateway.sock`, a clear of its tool results, its input count), which the front implements in `front/hosts.rs`. The front serves the `gateway/*` methods and `ratatoskr` re-exports it as `gateway` | `annall`, `bifrost`, `draugr`, `eykt`, `hattr`, `hulda`, `muninn`, `norn`, `runstav`, `saman`, `spegill`, `stjorn`, `stofn`, `urdr`, `verk`, `villa`, `vitni` |
+| `einherjar` | the agent sessions: the hub's session table (`Hub`), each session's ACP connection, launch, turns and their pure core, steps, wheel, rows and panel (`session`, `wheel`), the rewind and the fork (`rewind`), the hand-off summary (`handoff`), the delivery of messages and the wake at a job's end (`deliver`, `wake`), the provider proxy (`net`), the probe (`probe`), the `before_tool` tool (`before_tool_tool`), the pair door (`pair`), the follow feed (`follow`, was `editor::follow`), the other CLIs' past sessions' `agents/history/*` methods and their index's watch (`past`; a resume reads only a regular file under its CLI's own root, by its real path) and each browser session's web proxy (`web`, was `browser::web`); the hub reaches each under its old path. Its code takes a `host::Host` (starf's, plus `agent_hub`, `mcp`, `pair`, `follows`, `shell_env`, `provider_key_envs`, the past sessions' index and the disks its scan waits on, the hub cell the hooks reach the hub through, the gateway's registrations, the history's watch and pending reverts) and reaches what stays above it through ports: `host::Mcp` (the sessions' MCP sockets, `sessions::Sessions`) and `history::{EditHistory, TreeHistory}` (a step's claim, its anchor, a hold's boundary and changes, an agent's write recorded; `history::wire::Histories`). A session is stjorn's `AgentSession` here (`port`). The tests that build a front stay in `holl` beside the re-exports (`agents::{session, handoff, rewind, wake}`, `browser::web`); feature `test-support` gives them the unsandboxed test launch | `dromi`, `draugr`, `eitri`, `eykt`, `fylgja`, `gleipnir`, `hattr`, `hermod`, `kall`, `kanna`, `las`, `mimir`, `norn`, `rodd`, `runstav`, `saman`, `spegill`, `starf`, `stig`, `stjorn`, `stofn`, `urdr`, `verk`, `villa`, `vitni` |
+| `hlid` | the hub's model gateway: the provider table, the keys in memory, the registrations, the listeners and the spend. It is above `stjorn` and `muninn` and names no crate above itself; it asks the hub through `host::Host` (its gate, whether a session is live, a session's `gateway.sock`, a clear of its tool results, its input count), which the front implements in `front/hosts.rs`. The front serves the `gateway/*` methods and `holl` re-exports it as `gateway` | `annall`, `bifrost`, `draugr`, `eykt`, `hattr`, `hulda`, `muninn`, `norn`, `runstav`, `saman`, `spegill`, `stjorn`, `stofn`, `urdr`, `verk`, `villa`, `vitni` |
 | `laekr` | the hub's edit history: the streams service, the undo of agents' work and the git actions. It is above `einherjar` (an undo stops, prompts and rewinds sessions); no crate below names it. Its code takes a `host::Host` (einherjar's, plus `ref_watches`, `disks` and `index_project`) | `einherjar`, `hattr`, `muninn`, `runstav`, `stjorn`, `straumr`, `urdr` |
-| `kvedja` | the command-line client of the hub (Task 6 of the CLI registry plan moves it in steps): the one hub per data dir (`lock`), the blocking client (`client`), the control socket's client and the bridge's two local tools (`control::{client, mcp}`), `ensure` and `stop` (`supervise`), the file the idle watch looks at (`idle`), the MCP search tools and their `Backend` trait (`mcp`; the hub's `HubBackend` stays in `ratatoskr::search_mcp`), the numbers `version` prints (`version`; the build id is `ratatoskr`'s, passed in), `update`, and the command files (`agents_cli`, `agents_kit`, `agents_run`, `door_cli`, `embed_serve::run`, `graph_cli`, `job_cli`, `jobs_log`, `machines_cli`, `outside_cli`, `packs_cli`, `plugins_cli`, `recording_cli`, `runner_cli`, `search_cli`, `settings_cli`, `setups_cli`, `stacks_cli`, `jobs_cli`, `store_cli`), the token benchmark (`eval`, `ratatoskr eval tokens`), `bridge` (`mcp-bridge`) and the command line (`cli`, with `run`: `kvedja::run_client` runs every command it owns and gives the hub-side ones back to the binary: `serve`, `status`, `doctor`, `restart`, the sandbox helpers, Hrafn's workers and the test-hooks mocks); `ratatoskr` re-exports each under its old path | `annall`, `draugr`, `eitri`, `eykt`, `hattr`, `hlaup`, `kanna`, `leidangr`, `mimir`, `muninn`, `norn`, `runstav`, `skald`, `sleipnir`, `spurn`, `stig`, `stjorn`, `stofn`, `stund`, `urdr`, `verk`, `villa`, `vitni` |
-| `holl` | the hub itself (server, front, connections, sessions): above every hub crate and below the binary `ratatoskr`. It holds no code yet; the next step of the split moves it in from `ratatoskr`, which depends on it already | none |
+| `kvedja` | the command-line client of the hub (Task 6 of the CLI registry plan moves it in steps): the one hub per data dir (`lock`), the blocking client (`client`), the control socket's client and the bridge's two local tools (`control::{client, mcp}`), `ensure` and `stop` (`supervise`), the file the idle watch looks at (`idle`), the MCP search tools and their `Backend` trait (`mcp`; the hub's `HubBackend` stays in `holl::search_mcp`), the numbers `version` prints (`version`; the build id is `holl`'s, passed in), `update`, and the command files (`agents_cli`, `agents_kit`, `agents_run`, `door_cli`, `embed_serve::run`, `graph_cli`, `job_cli`, `jobs_log`, `machines_cli`, `outside_cli`, `packs_cli`, `plugins_cli`, `recording_cli`, `runner_cli`, `search_cli`, `settings_cli`, `setups_cli`, `stacks_cli`, `jobs_cli`, `store_cli`), the token benchmark (`eval`, `ratatoskr eval tokens`), `bridge` (`mcp-bridge`) and the command line (`cli`, with `run`: `kvedja::run_client` runs every command it owns and gives the hub-side ones back to the binary: `serve`, `status`, `doctor`, `restart`, the sandbox helpers, Hrafn's workers and the test-hooks mocks); `holl` re-exports each under its old path | `annall`, `draugr`, `eitri`, `eykt`, `hattr`, `hlaup`, `kanna`, `leidangr`, `mimir`, `muninn`, `norn`, `runstav`, `skald`, `sleipnir`, `spurn`, `stig`, `stjorn`, `stofn`, `stund`, `urdr`, `verk`, `villa`, `vitni` |
+| `holl` | the hub itself (server, front, connections, sessions and every method handler that takes the front; its build script stamps the build id): above every hub crate and below the binary `ratatoskr`. Feature `test-hooks` turns on the test-only surfaces | every hub crate above |
 
 ## Processes
 
@@ -164,7 +165,7 @@ connection too, but not a `Host`: the rule does not check it.
   the newest 7 kept, written by tracing-appender's non-blocking worker). Warnings and errors also go to stderr, behind
   `<4>` / `<3>` when `JOURNAL_STREAM` is set (the journal under systemd). `DRGNX_RATATOSKR_LOG` takes a `Targets`
   string (`info`, the default, with Loro's crates `loro_internal` and `loro` at `warn`: loro-internal logs nine info
-  lines for every block it encodes; `warn,ratatoskr::conn=debug`; a string given is taken as it is). The cap, keys and params are never logged. The
+  lines for every block it encodes; `warn,holl::conn=debug`; a string given is taken as it is). The cap, keys and params are never logged. The
   stall watchdog (`stall.rs`) watches the runtime's two async workers: a task beats every 50 ms, and a plain thread
   warns `the runtime stalled` when a beat is later than the threshold or a named task's poll has run that long, with
   every poll in progress (thread, task name, how long) and, on Linux, each worker's kernel state, wait channel and
@@ -173,7 +174,7 @@ connection too, but not a `Host`: the rule does not check it.
   multiply; it is always off on the virtual clock. `DRGNX_RATATOSKR_STALL_FILE` also appends each report to that
   file. The watchdog stops as the server's run returns, before the runtime shuts down (whose end stops the heartbeat:
   it was reported as a stall that never ended). Each stall, its end and each told lateness of the machine also go to
-  the hub's stall ring (`ratatoskr::stalls`, its last 64 rows): its one writer is the watchdog's thread, through the
+  the hub's stall ring (`holl::stalls`, its last 64 rows): its one writer is the watchdog's thread, through the
   sink `eykt::stall::Sink`; `stalls/list` answers the rows, the newest first (owner: the task of the longest-held poll;
   state `going`, `ended`, `hub_stopped` or `told`), and each change names its rows on the bus store `stalls`. The ring
   is memory: a new hub starts it empty, and the hub's stop ends a stall still going. A file read or written on a task's path never runs on a worker, since a slow disk (or a stderr nobody reads)
@@ -203,7 +204,7 @@ connection too, but not a `Host`: the rule does not check it.
 
 `ratatoskr ensure [--timeout SECS]` (default 5) pings; when nothing answers it starts a hub and waits for `ping`. For the
 started hub the timeout is a bound on the hub's SILENCE, not on the total time: the hub logs `start: begin WHAT` and
-`start: WHAT` for each start phase (`Phases` in `ratatoskr/src/server.rs`), and `kvedja::start_wait::await_progress`
+`start: WHAT` for each start phase (`Phases` in `holl/src/server.rs`), and `kvedja::start_wait::await_progress`
 fails only when the hub's start log shows no new line for the timeout (the error names the last line). It reads the
 newest `<state>/hub/log/*.jsonl` (a day roll is followed) from the size the files had when the hub was spawned, so
 lines of an older start never count. A write to the log wakes the wait (`OsWake::with_log`). There is no stall credit:
@@ -464,7 +465,7 @@ dump (the other parts still work). The tokio version in use (1.54) names only `t
   is found and reads as one, as `/proc` shows it on Linux; with 0 it is ESRCH). `boot_id()` is Linux's
   `/proc/sys/kernel/random/boot_id` and macOS's `kern.bootsessionuuid` (the pid of a job is checked against the boot it started in).
 - **The process rows:** `runtime.db`'s `proc` table is the record of the process groups of the hub's children, kept by one
-  writer (`ratatoskr::proc_record`). `draugr::groups` is the one place that knows the live groups (`register` at a
+  writer (`holl::proc_record`). `draugr::groups` is the one place that knows the live groups (`register` at a
   spawn, `forget` when `Child::wait` saw the end) and raises a change count on each move. The writer task takes the count
   at start (after the reap below, before the hub spawns a child of its own), reads `groups::live()` once, and from then
   on writes the difference in one transaction per change: `insert` for a group with no row, `delete` for a row whose
@@ -513,7 +514,7 @@ dump (the other parts still work). The tokio version in use (1.54) names only `t
 
 ## Installing and updating
 
-User page: `docs/guide/update.md`. Code: `crates/hub/ratatoskr/src/update/`.
+User page: `docs/guide/update.md`. Code: `crates/hub/holl/src/update/`.
 
 - **Layout** (`update::swap::Layout`, under the data folder): `versions/<commit>-<build_id>/{bin/, bundle/<arch>/,
   manifest.json}`, the links `current` and `previous`, `bin/ratatoskr -> ../current/bin/ratatoskr`, `backup/pre-<commit>/`
@@ -559,7 +560,7 @@ Built only with the `test-hooks` feature; a release build has none of them.
 
 ### The hub clock
 
-Every timer of the hub and every reading of its time go through `ratatoskr/src/clock.rs`: `clock::now()` (a
+Every timer of the hub and every reading of its time go through `holl/src/clock.rs`: `clock::now()` (a
 `tokio::time::Instant`), `wall()` and `wall_secs()` (the time of day), `sleep`, `timeout`, `interval` (a late tick
 moves the next ones), and `spawn(origin, future)`, which names a task (`"module:what"`). In a release build each is
 tokio's or std's, inlined. `real_now()` is real time on every clock, for a blocking thread's limit on something outside
@@ -895,7 +896,7 @@ that copy is gone too. `a_drain_reads_what_the_socket_holds_before_the_reactor_s
 
 ### hello and versions
 
-Ratatoskr's `hello` (protocol v1, `crates/hub/ratatoskr/src/hello.rs`) closes SB-T12-6: a hello line is
+Ratatoskr's `hello` (protocol v1, `crates/hub/holl/src/hello.rs`) closes SB-T12-6: a hello line is
 worth nothing on another connection, because each connection's challenge differs.
 
 1. On accept the hub sends `{"event":"challenge","data":{"nonce":HUB_NONCE}}`, 32 lowercase hex from 16 random bytes.
@@ -1015,7 +1016,7 @@ Every method has a size class in the registry (`size:` in `method!`, printed by 
   at `cursor`; so is a cursor whose row is gone (ask again from the first page). A client never builds or reads one.
 - **A cap never shows as an error.** The cap of a list is `maxItems` in the schema of its type (`Capped<T, N>`, or
   `#[schemars(length(max = N))]` on a `Vec`). One walker (`runstav::cap`) enforces every cap, and every value the hub
-  sends to a connection passes it: an answer through `ratatoskr::front::answer_line` (`kall::cut_result`) and an event
+  sends to a connection passes it: an answer through `holl::front::answer_line` (`kall::cut_result`) and an event
   through `kall::event_line` (`kall::cut_event`); a scan (`xtask` `hub_cap_walker`) fails when another place serializes
   `wire::Answer` or `wire::Event`. A list over its cap is cut, and the envelope says so: `{"id", "result", "truncated":
   [{"path": ".sessions[].queue", "left": 3}]}` (`path`: `[]` is each item, `.*` each value of a map; `left` is exact).
@@ -1145,7 +1146,7 @@ the hub is away.
 ## Every method is the hub's
 
 Ratatoskr serves every method of the registry itself: there is no second process behind it, so nothing is
-forwarded and no backend child is started. `Front::line` (`crates/hub/ratatoskr/src/front.rs`) routes the
+forwarded and no backend child is started. `Front::line` (`crates/hub/holl/src/front.rs`) routes the
 decoded params with one `match` over `Params` that has no catch-all arm: the front's own methods (above), then the
 agent core's, the store's and the coordination writes, each listed by name. A method added to the registry without a
 handler does not compile, and `runstav::registry::tests::every_method_is_served` checks that every method has a
@@ -1176,7 +1177,7 @@ through the request line, its parsed JSON and a plain string before the secret t
 is no claim of zeroisation.
 
 **The front's writes.** The front writes work.db's coordination and job tables itself, through norn's writer
-(`crates/hub/ratatoskr/src/coord.rs`; [coordination.md](coordination.md#who-writes-what)): the editor's
+(`crates/hub/holl/src/coord.rs`; [coordination.md](coordination.md#who-writes-what)): the editor's
 `cards/settle`, `messages/send`, `messages/mark`, `events/add` and `review/mark`. Each is
 decoded by the registry, written in one transaction and answered typed. A work.db that is not ready (the opening rule failed) is `internal` with the
 opening rule's text (the writer looks at the file once more first); a busy one `internal` "work.db is busy; retry" (a
@@ -1194,7 +1195,7 @@ its connection's, and the hub is work.db's one writer (coordination.md, "Who wri
 
 ### The user's doors (`door_cli`)
 
-What the editor did and an outside agent may never do has a terminal door each, in `crates/hub/ratatoskr/src/door_cli.rs`
+What the editor did and an outside agent may never do has a terminal door each, in `crates/hub/holl/src/door_cli.rs`
 (and `graph forget` in `graph_cli.rs`): a user client of the running hub that calls the method itself, never a second
 implementation. `card list|settle` (`graph/sql` over the `card` table; `cards/settle`), `message send|reply`
 (`messages/send`; a reply reads the question's sender from `message` and sends with `answers`), `task list|ready|show`
@@ -1278,7 +1279,7 @@ in the same transaction as the change they record:
   another source's hold (the user's wheel, a Stop) still holds it; a job's card then resumes the job through
   `fallback::resume`, unless a scope above its run still holds it. `fallback::resume` skips every session a holder still holds.
 - **Retention:** every store that grows has a bound that is a setting (`retention.*`, `jobs.ended-days`;
-  `docs/guide/settings.md`, "Retention"). The hub's retention task (`ratatoskr::retention`) runs at its first look and
+  `docs/guide/settings.md`, "Retention"). The hub's retention task (`holl::retention`) runs at its first look and
   then once a day, and each store is pruned by its owner in one transaction with one INFO line:
   - `work.db` (`norn::write::retention`, through the graph writer): `event` by age and by rows (a question, an answer and a
     decision never; no event after what the `events` feed has read); `step_detail` and `step` of sessions with no open step
@@ -1927,7 +1928,7 @@ result is (`event(NAME).check`):
 | `pair-drop` | the pair door (to each editor holding the session's writes) | `{session, reason: pair-off \| held \| never}`: drop the session's queued writes, each answered `dropped` with the reason |
 
 The hub sends every event it lists but one: `lease-released` is in the registry for the clients that read it, and
-nothing sends it now (`runstav/src/events.rs`). `card` is sent (`ratatoskr/src/coord.rs`, `stjorn/src/matrix_gate.rs`).
+nothing sends it now (`runstav/src/events.rs`). `card` is sent (`holl/src/coord.rs`, `stjorn/src/matrix_gate.rs`).
 
 ## Pair mode
 
@@ -2020,7 +2021,7 @@ socket's path there must fit 103 bytes. The agent's side, the bridge, is in
 
 ## Sessions
 
-The hub holds agent sessions itself (`ratatoskr/src/agents/`; agent system part 1, Task 8a). It is each
+The hub holds agent sessions itself (`holl/src/agents/`; agent system part 1, Task 8a). It is each
 session's ACP client (`hermod`): `agents/start` takes a profile (settings: `agents.profiles`), starts the
 agent, runs `initialize` (with `fs` read and write offered, never `terminal`) and `session/new`, and answers the id
 and name. The session is recorded in `runtime.db` (`asession`, migration 5) and in the graph as a `session` entity
@@ -2527,7 +2528,7 @@ sent_to?, anchor}`, `comments/reply {comment, text}` → the reply, `comments/li
 
 ### The Work map
 
-> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/holl/src/view/`, `work/`, `einherjar/src/session/`).
 
 The Work space's map (`work::map`): the hub feeds the pure map core `vegvisir` from its sources, lays each map view
 out, and sends the connection that shows it the view's model and rows.
@@ -2577,7 +2578,7 @@ out, and sends the connection that shows it the view's model and rows.
 
 ### The trail and the Timeline
 
-> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/holl/src/view/`, `work/`, `einherjar/src/session/`).
 
 The Work space's trail (one session's steps, its conclusions among them) and Timeline (a lane per agent session) as
 rows built in the hub (`work::trail`, pure part `vegvisir::trail`), per display class like the map's ("Rows" below).
@@ -2743,7 +2744,7 @@ it builds for Android too).
 
 ### The wire: envs, patches, resyncs (`view`)
 
-> Switched off in the ratatoskr split (Wave 0b): only the terminals' `view/env`, `view/resync` and `view/ack` are served; the rest of the view wire is reference code, see `crates/hub/ratatoskr/src/view/REPLACED.md`.
+> Switched off in the ratatoskr split (Wave 0b): only the terminals' `view/env`, `view/resync` and `view/ack` are served; the rest of the view wire is reference code, see `crates/hub/holl/src/view/REPLACED.md`.
 
 The hub keeps, per (connection, view, display class), the env the editor sent, the version and rows it last sent,
 and the images that editor holds (`view::Store`, pure, tested in every order of envs, rows, resyncs and restarts).
@@ -2825,7 +2826,7 @@ All of it is in memory only.
 
 ### The native view model (`view-model`)
 
-> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/holl/src/view/`, `work/`, `einherjar/src/session/`).
 
 A view whose keys move a selection (the Work map first) also sends its **model**: what the editor's replica (Sjá) needs to answer every key in-process, never from the hub. The hub keeps, per (connection, view), the model
 and version it last sent (`view::Store`'s models, `view::model`), and sends what changed as the event `view-model
@@ -2974,9 +2975,9 @@ and `prefer`, a fingerprint. The MCP and CLI clients print the label where they 
 
 ### Text search as rows (`search/run`)
 
-> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/holl/src/view/`, `work/`, `einherjar/src/session/`).
 
-The Search view's results are a row stream under the rules above (`crates/hub/ratatoskr/src/view/search/`:
+The Search view's results are a row stream under the rules above (`crates/hub/holl/src/view/search/`:
 `mod.rs` the runs, `rows.rs` the rows and the model, `run.rs` the match ids, the carried unticks and the files'
 snapshots; the search itself is `hrafn::grep`).
 
@@ -3129,9 +3130,9 @@ snapshots; the search itself is `hrafn::grep`).
 
 ### Search writes (`search/edits`, `search/apply`, `search/undo`)
 
-> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/holl/src/view/`, `work/`, `einherjar/src/session/`).
 
-The Search view's one write path (`crates/hub/ratatoskr/src/view/search/edits.rs`, `apply.rs`): Replace All,
+The Search view's one write path (`crates/hub/holl/src/view/search/edits.rs`, `apply.rs`): Replace All,
 Replace This, Undo Replace and Symbol mode's rename go through it, so a write never lands behind an open buffer.
 
 - `search/edits {view, ids?, off?, replace?, edits?, root?}` makes the edit set: the matches of the view's search (all
@@ -3366,9 +3367,9 @@ The protocol, the token, TLS and pinning are in [vector-protocol.md](vector-prot
 
 ### Ranked file names as rows (`search/files`)
 
-> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/holl/src/view/`, `work/`, `einherjar/src/session/`).
 
-Quick Open's and Find's candidates are a row stream too (`crates/hub/ratatoskr/src/view/files.rs`; the list
+Quick Open's and Find's candidates are a row stream too (`crates/hub/holl/src/view/files.rs`; the list
 and the ranking are `hrafn::rank`).
 
 - `search/files {view, root, query, n?, ignore?, name?, exclude?}` stops the view's earlier query and answers
@@ -3397,9 +3398,9 @@ and the ranking are `hrafn::rank`).
 
 ### The Explorer's listing as a tree (`explorer/subscribe`)
 
-> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/holl/src/view/`, `work/`, `einherjar/src/session/`).
 
-The Explorer's folders, listed by the hub as a model and rows (`crates/hub/ratatoskr/src/view/explorer.rs`).
+The Explorer's folders, listed by the hub as a model and rows (`crates/hub/holl/src/view/explorer.rs`).
 
 - `explorer/subscribe {view, roots, expanded?, compact?, indent?, exclude?, only?, window?, around?}` stops the view's earlier listing and answers `{listing}`. A
   thread then reads each root (1 to 16 existing folders) and, inside it, each folder of `expanded` (at most 10000, no
@@ -3460,9 +3461,9 @@ The Explorer's folders, listed by the hub as a model and rows (`crates/hub/ratat
 
 ### The Buffers panel's rows (`buffers/set`)
 
-> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/holl/src/view/`, `work/`, `einherjar/src/session/`).
 
-The Open list's rows, built by the hub from what the editor says is open (`crates/hub/ratatoskr/src/view/buffers.rs`;
+The Open list's rows, built by the hub from what the editor says is open (`crates/hub/holl/src/view/buffers.rs`;
 the native Open list is a lane V row, `docs/specs/drgnx/2026-12-21-classic-views-v1.md`).
 
 - `buffers/set {view, ops}` applies OPS in order to the (connection, view)'s open buffers and answers `true`; every class
@@ -3484,10 +3485,10 @@ the native Open list is a lane V row, `docs/specs/drgnx/2026-12-21-classic-views
 
 ### The Source Control view (`scm/*`, `git/*`)
 
-> Switched off in the ratatoskr split (Wave 0b): the `scm/*` rows are reference code (`crates/hub/ratatoskr/src/view/REPLACED.md`); the `git/*` actions stay, in `git_actions.rs`.
+> Switched off in the ratatoskr split (Wave 0b): the `scm/*` rows are reference code (`crates/hub/holl/src/view/REPLACED.md`); the `git/*` actions stay, in `git_actions.rs`.
 
 The side bar's Source Control rows: the repositories of the workspace, each one's changes and its commit graph, built
-by the hub (`crates/hub/ratatoskr/src/view/scm.rs` and `view/scm/`; the methods are
+by the hub (`crates/hub/holl/src/view/scm.rs` and `view/scm/`; the methods are
 `runstav::methods::scm`; the native Source Control view is a client of them). Git runs in the hub, never in the editor.
 
 - `scm/subscribe {view, roots, active?, view_as}` starts the view: the hub finds the repositories under ROOTS on a
@@ -3527,10 +3528,10 @@ never a fixed time.
 
 ### The Outline panel's rows (`outline/set`)
 
-> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/holl/src/view/`, `work/`, `einherjar/src/session/`).
 
 The Outline section's rows: the definitions of the file in the editor, built by the hub with Hrafn's parse
-(`hrafn::symbols::outline_text`; `crates/hub/ratatoskr/src/view/outline.rs`).
+(`hrafn::symbols::outline_text`; `crates/hub/holl/src/view/outline.rs`).
 
 - `outline/set {view, file?, folded?}` says the (connection, view) shows FILE now (absolute, at most 4096 bytes; none:
   no file the hub can read, such as a buffer without one or a remote file), outlines it and answers `true` once its
@@ -3560,7 +3561,7 @@ The Outline section's rows: the definitions of the file in the editor, built by 
 
 ### The minimap's labels and folds (`minimap/watch`)
 
-> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/holl/src/view/`, `work/`, `einherjar/src/session/`).
 
 `minimap/watch {file, on}` says the editor shows FILE (absolute, its true name) in a minimap, or no longer. While a
 connection watches it, the hub sends it the file's definitions as the minimap's `labels` layer (`view/minimap.rs`):
@@ -3630,7 +3631,7 @@ by its hash ([the guide](../guide/editing.md), "Folding").
 
 ### The agent panel's rows
 
-> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/ratatoskr/src/view/`, `work/`, `einherjar/src/session/`).
+> Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/holl/src/view/`, `work/`, `einherjar/src/session/`).
 
 **Two views.** A panel is two hub views of one session (`view/panel.rs`): `agent-panel-top/SID` (`view_of_top`), the
 header, the chips and the strip, which the editor shows in the panel's header window; and `agent-panel/SID`
@@ -3697,7 +3698,7 @@ A note queued for the agent is a row there too (`c:q:N`, "queued N  text   (e ed
 `drgnx-agent-panel-queued` N, which the edit and drop commands read at point). The composer is not a row: it is a
 buffer of its own in the window under the transcript.
 
-The transcript of an agent session, as rows the panel only inserts (`crates/hub/ratatoskr/src/view/panel.rs`;
+The transcript of an agent session, as rows the panel only inserts (`crates/hub/holl/src/view/panel.rs`;
 the rows themselves are `einherjar/src/session/rows.rs`, pure).
 
 - **The view.** An editor that shows session SID's panel sends `view/env` for the view `agent-panel/SID`; the hub sends
@@ -3799,7 +3800,7 @@ A path that leaves `root` is refused (`file`). The editor's agent line asks it o
 ## Sessions and their sockets
 
 Under Ratatoskr the coordination tools (`verk`, served by `mimir`) run in the hub itself, with no server
-process per connection (`crates/hub/ratatoskr/src/sessions.rs`). Two doors lead to them, and neither takes
+process per connection (`crates/hub/holl/src/sessions.rs`). Two doors lead to them, and neither takes
 an identity from the agent: not from a tool's arguments, and never from `DRGNX_AGENT` (the hub's own is ignored).
 
 - **A session's socket (`mcp/session`, user).** `{agent, sid?, job?, task?, cwd?, owner}` answers `{sid, socket}`.
@@ -4015,7 +4016,7 @@ At `prepare`, the session's `browser` cell decides (`einherjar/src/session.rs`, 
 ## The MCP bridge
 
 An agent speaks MCP over stdio; `ratatoskr mcp-bridge` is that stdio server, and it copies lines to the hub
-(`crates/hub/ratatoskr/src/bridge.rs`; the state machine is `mimir::bridge`). Claude Code never respawns a
+(`crates/hub/holl/src/bridge.rs`; the state machine is `mimir::bridge`). Claude Code never respawns a
 stdio server that died (anthropics/claude-code#82746), so the bridge outlives the hub instead (design §5.8).
 
 - **Inside: `mcp-bridge --socket PATH`.** PATH is a session's `mcp.sock` (`mcp/session`). It must be a socket when
@@ -4328,7 +4329,7 @@ reading and fallbacks; `profiles.rs`, `providers.rs`: the types), which the hub 
 
 ## Jobs (`exec/*`)
 
-`leidangr/src/exec/` (Task 11; its method handlers in `ratatoskr/src/exec.rs`): `Runner::{start, get, list, stop, log_slice, log_tail}` (`exec/log`'s slice
+`leidangr/src/exec/` (Task 11; its method handlers in `holl/src/exec.rs`): `Runner::{start, get, list, stop, log_slice, log_tail}` (`exec/log`'s slice
 reads lines only up to the last it answers; its `tail_bytes` form seeks to the file's end; both replace bytes that are
 not UTF-8). A job's folder
 `<state>/hub/exec/<id>/` holds `meta.json`, `log`, `exit` (written by the wrapper shell through a rename), `why`
@@ -4438,7 +4439,7 @@ connection a subscriber (`exec::feed::LogFeed`, one per hub, owned by the `Queue
 - **Writers.** A runner's `log` frame (`QRoute::write_log`), a keyed local job's pump (`keys::pump`, after the
   redactor) and the job's end (`Inner::finish` → `LogFeed::ended`) tell the feed. A plain local job's log is written by
   its process, so the OS tells the feed: when a connection follows a running job, `Runner::follow_log` makes one
-  `eitri::watch` watch of the log's folder (`Hooks::log_watch`, `ratatoskr::exec::log_watch`; no timer), which calls
+  `eitri::watch` watch of the log's folder (`Hooks::log_watch`, `holl::exec::log_watch`; no timer), which calls
   `LogFeed::wrote` at each change of the file and is dropped at the job's end. A late attempt's log (`log.N`) is
   followed by no one.
 - **Slow clients.** A subscriber has a queue of at most 256 events and its events go through `send_to_lossy`. When the
@@ -6111,8 +6112,8 @@ nothing changes a network. The host policy reads every interface address, overla
 `runners/disk/why {name, id}` (the user and agents; CLI `runner disk-why NAME ID`) answers the lines of `DiskRegister::why`: the
 item's state with its reason, the step and rule that planned it, a refusal, and the policy notices that name its kind.
 The hub's own sources (job folders, models, debug runs; records, recordings, the shadow repositories of the step
-snapshots and the vector caches report only: `ratatoskr::reported_disk`) run through
-`DiskRegister::run_sources` under the machine `hub`; `ratatoskr::hub_disk` registers the settings policy and the sources
+snapshots and the vector caches report only: `holl::reported_disk`) run through
+`DiskRegister::run_sources` under the machine `hub`; `holl::hub_disk` registers the settings policy and the sources
 at the hub's start, and backups are rotated by `urdr::graph::backup` only, with the numbers of
 `disk.kinds.store-backup` (`forseti::disk::policy::rotation`, read through `leidangr::runners::disk_policy::backup_policy`;
 the update uses the built-in ones). The job folders keep 14 days (`keep` and `max-age`, no count of newest folders);
@@ -6203,7 +6204,7 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
 
 ## Extensions
 
-`extensions/*` (the catalog in `crates/hub/safn/src/`, the methods in `ratatoskr/src/extensions/methods.rs`) serve the Extensions view's list from memory. The hub never installs
+`extensions/*` (the catalog in `crates/hub/safn/src/`, the methods in `holl/src/extensions/methods.rs`) serve the Extensions view's list from memory. The hub never installs
 and never reaches the network here: the refresh job (`drgnx extensions refresh`) writes
 `<cache>/extensions/catalog.json` (docs/develop/extensions.md), `ratatoskr packs install` writes the lock, and the hub
 reads them.
@@ -6743,7 +6744,7 @@ breaks; hence the model in the key and a recent window. Keep the p90 of each pai
 ratios against a calibrated p90 say only how the last factor did, and the factor would swing. The factor can be below
 1, so the caller holds a scaled p90 at its p50 or above.
 
-**Prices and the hub's side** (`ratatoskr::forecast`). Tokens are priced at today's rates, not at the sample's own
+**Prices and the hub's side** (`holl::forecast`). Tokens are priced at today's rates, not at the sample's own
 cost. `rates_for` takes the rates of a profile from the setting `agents.model-prices` (US dollars per million
 tokens, shipped dated `2026-11-01`; a cache price left out is the input price): the row with the longest key that is a
 prefix of the profile's model id; else, for a gateway profile, the provider's `:price (IN . OUT)` with every cache token

@@ -76,7 +76,7 @@ missing tool ends the job with 127 and `toolcheck: the image has no NAME`, with 
 ## The disk (`disk`)
 
 The editing-model design's §4.8, as the one `DiskPolicy` (`forseti::disk::policy`) the runner's guard
-(`sleipnir::sync::guard`) and the hub's register (`ratatoskr::runners::disk`) both read. The floors scale with the
+(`sleipnir::sync::guard`) and the hub's register (`holl::runners::disk`) both read. The floors scale with the
 disk's size (`policy::resolve`; `policy::builtin(total, role)` is the policy with no setting and no cap); on a large
 disk they are about the values of §4.8:
 

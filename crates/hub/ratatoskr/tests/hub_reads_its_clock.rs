@@ -141,17 +141,17 @@ fn scanned(b: &saman::Blocking, hub: &Path) -> Vec<String> {
 }
 
 /// The non-test sources of the crates of [`scanned`], as (path under the crate's `src/`, with the crate's name before it
-/// but for this crate, and the text), in path order.
+/// but for the hub itself (`holl`), and the text), in path order.
 fn hub_sources(b: &saman::Blocking) -> Vec<(String, String)> {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let hub = manifest.parent().unwrap();
+    let hub = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut out = Vec::new();
     for name in scanned(b, hub) {
-        let (prefix, src) = if name == "ratatoskr" {
-            (String::new(), manifest.join("src"))
+        let prefix = if name == "holl" {
+            String::new()
         } else {
-            (format!("{name}/"), hub.join(&name).join("src"))
+            format!("{name}/")
         };
+        let src = hub.join(&name).join("src");
         let mut files = Vec::new();
         sources(b, &src, &mut files);
         out.extend(files.into_iter().filter_map(|f| {

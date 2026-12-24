@@ -1,6 +1,6 @@
 //! The wait for a hub that was just started: a bound on the SILENCE of the hub's start progress, not on the total time
 //! (the user, 2026-12-18).  The hub logs a `start: …` line when each start phase begins and when it ends
-//! (`Phases` in `ratatoskr/src/server.rs`).  The wait goes on while those lines come, and fails when none came for the
+//! (`Phases` in `holl/src/server.rs`).  The wait goes on while those lines come, and fails when none came for the
 //! bound.  `ensure` and `recording start` share it.  No stall credit: a phase that stays silent past the bound fails the
 //! wait, with the last line the hub wrote.
 

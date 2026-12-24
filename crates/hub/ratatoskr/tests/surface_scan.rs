@@ -198,20 +198,14 @@ fn counts_tools(line: &str) -> bool {
 fn no_rust_test_counts_the_tools_of_a_list() {
     saman::entry(|b| {
         let mut sources = Vec::new();
-        for krate in [
-            "ratatoskr",
-            "kvedja",
-            "norn",
-            "runstav",
-            "starf",
-            "einherjar",
-        ] {
-            files(
-                b,
-                &root().join("crates/hub").join(krate),
-                "rs",
-                &mut sources,
-            );
+        // every crate, so code that moves to another crate is still read; `mimir` counts its own fixture tools
+        for e in eitri::fs::read_dir(b, root().join("crates/hub"))
+            .unwrap()
+            .flatten()
+        {
+            if e.file_name() != "mimir" {
+                files(b, &e.path(), "rs", &mut sources);
+            }
         }
         let mut hits = Vec::new();
         for path in sources {

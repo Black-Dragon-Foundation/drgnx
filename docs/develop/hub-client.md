@@ -1,7 +1,7 @@
 # The editor's hub client (`erindi`)
 
 `crates/core/erindi` is how the editor talks to the hub. It is async and it is separate from the hub's blocking client
-(`ratatoskr::client`, the CLI's): `standards.toml` forbids a dependency of `erindi` on `ratatoskr`, and on every store
+(`holl::client`, the CLI's): `standards.toml` forbids a dependency of `erindi` on `ratatoskr`, and on every store
 crate (the UI never waits on a database).
 
 ## Shape

@@ -72,8 +72,8 @@ hlaup = { clean = true, state = true }
 stund = { clean = true, state = true }
 eitri = { clean = true, state = true }
 draugr = { clean = true, state = true, state_later = ["no-poll"] }
-ratatoskr = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
-holl = { clean = true, state = true, lean = true }
+ratatoskr = { clean = true, state = true, lean = true }
+holl = { clean = true, state = true, lean = true, state_later = ["no-poll"] }
 stofn = { clean = true, state = true }
 kvedja = { clean = true, state = true, lean = true }
 vaka = { clean = true, state = true, lean = true }
@@ -804,11 +804,11 @@ restart = "a session whose process is gone ends as lost; wakes are kept and fire
 
 [[store]]
 name = "hub-sessions"
-owner = "ratatoskr"
+owner = "holl"
 class = "live"
 db = "runtime.db"
 tables = ["msession"]
-writers = ["crates/hub/ratatoskr/src/sessions.rs"]
+writers = ["crates/hub/holl/src/sessions.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
 version = "the row id"
 restart = "read from the file; a session of a gone client is closed"
@@ -850,11 +850,11 @@ restart = "read from the file"
 
 [[store]]
 name = "hub-procs"
-owner = "ratatoskr"
+owner = "holl"
 class = "live"
 db = "runtime.db"
 tables = ["proc"]
-writers = ["crates/hub/ratatoskr/src/proc_record.rs"]
+writers = ["crates/hub/holl/src/proc_record.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
 version = "the row id"
 restart = "rows of processes that are gone are deleted at start"
@@ -865,7 +865,7 @@ owner = "vitni"
 class = "source"
 db = "runtime.db"
 tables = ["meta"]
-writers = ["crates/hub/vitni/src/runtime_db.rs", "crates/hub/ratatoskr/src/server.rs"]
+writers = ["crates/hub/vitni/src/runtime_db.rs", "crates/hub/holl/src/server.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
 version = "the schema number"
 restart = "read from the file"
@@ -1015,7 +1015,7 @@ writers = ["step"]
 
 [[state_type]]
 type = "Stalls"
-file = "crates/hub/ratatoskr/src/stalls.rs"
+file = "crates/hub/holl/src/stalls.rs"
 writers = ["transition"]
 
 [[state_type]]
@@ -1091,7 +1091,7 @@ backoff_later = [
 # The hub's connections to its crates (rule `host-port`, docs/develop/hub.md "Crates of the hub"): the traits that
 # `impls` implements keep the shape of a `Host` or a port; `base` holds the trait `Base`.
 [ports]
-impls = ["crates/hub/ratatoskr/src/front/hosts.rs", "crates/hub/einherjar/src/port.rs"]
+impls = ["crates/hub/holl/src/front/hosts.rs", "crates/hub/einherjar/src/port.rs"]
 base = "crates/hub/hattr/src/host.rs"
 
 # The control plane (rule `no-blocking-on-plane`, docs/develop/standards/concurrency.md "The control plane"): the files of
