@@ -236,7 +236,7 @@ fn hold_while_the_deny_file_is_broken(opened: bool) {
             let dir = tempfile::tempdir().unwrap();
             let (front, root, _stores, deny) = rig_with_deny(dir.path()).await;
             if opened {
-                drop(front.search.project(&*front, &root).await.unwrap());
+                front.search.index().open(&root).await.unwrap();
             }
             front.serving(7, &Arc::new(Outbox::new(7)));
             let at = dir.path().join("deny");
@@ -250,13 +250,12 @@ fn hold_while_the_deny_file_is_broken(opened: bool) {
                 })
             };
             deny.set(list("{not json").await.unwrap());
-            assert!(front.search.project(&*front, &root).await.is_err());
+            assert!(front.search.index().open(&root).await.is_err());
             front.hold(&root, HeldBy::Conn(7)).await;
 
             deny.set(list(r#"{"version": 1, "entries": []}"#).await.unwrap());
-            let project = front.search.project(&*front, &root).await.unwrap();
-            assert_eq!(holders(&front, project.id()), Some(1));
-            drop(project);
+            let id = front.search.index().open(&root).await.unwrap();
+            assert_eq!(holders(&front, &id), Some(1));
             front.close_projects().await;
             front.end_now().await;
         })
