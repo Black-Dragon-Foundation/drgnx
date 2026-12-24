@@ -28,6 +28,10 @@ eitri::replace_file(&stig::state().join("session.json"), &bytes)?;
   `renameatx_np(RENAME_SWAP)`): a writer that swaps its new bytes in finds the bytes it displaced at its temporary
   name, so a save that raced it is never lost (the hub's record mirrors). A link on either side is refused, a missing
   file is an error, and where the call is missing `Unsupported` names it: there is no rename fallback.
+- `eitri::rename_new(from, to)` renames a regular file only when nothing has the name `to` (Linux
+  `renameat2(RENAME_NOREPLACE)`, macOS `renameatx_np(RENAME_EXCL)`): `true` when it did, `false` when the name is taken,
+  and then nothing moved. A file system without the call gets a hard link and the removal of `from`; where it has no hard
+  links either, `Unsupported` says so. There is no plain rename, which would replace what the user made in that moment.
 - `eitri::create_new(abs, mode)` makes an empty file with exactly `mode` for another program to fill (a database):
   `true` when made, `false` when the name was taken (not touched, a link not followed).
 - `eitri::open_lock(abs, mode)` opens (making it with `mode` when absent, never truncating) the regular file a lock is
