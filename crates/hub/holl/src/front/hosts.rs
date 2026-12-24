@@ -9,7 +9,7 @@ use crate::agents::session;
 use einherjar::port::held;
 use hattr::host::{Base, Boxed};
 use leidangr::runners::queue::{Machine, Moved};
-use muninn::host::{WhichProject as _, texts};
+use muninn::host::texts;
 use runstav::methods::agents::{ById, DoParams, MoveParams, Snapshot, Started, Transcript};
 use runstav::methods::exec::{ExecDone, ExecRow};
 use runstav::wire::Error;
