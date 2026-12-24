@@ -427,13 +427,7 @@ impl Inner {
             .run("leidangr-log-rows", move |b| rows_of(b, &log_path))
             .await
             .unwrap_or_default();
-        let word = match status {
-            ExecStatus::Done => "done",
-            ExecStatus::Stopped => "stopped",
-            ExecStatus::TimedOut => "timed-out",
-            ExecStatus::Infra => "infra",
-            _ => "lost",
-        };
+        let word = word_of(status);
         vordr::rows::close(&mut rows, word, exit);
         // the summary names the failed rows (a build row too), the job's own row left out
         let failed: Vec<String> = vordr::rows::failing(&rows)
@@ -451,6 +445,13 @@ impl Inner {
             summary,
             rows,
         };
+        // kept before the record below, which says that the end is recorded: a hub that ends between them tells it too
+        if self.hooks.work.is_some() && meta.entity.is_some() {
+            annall::done(
+                self.queue.keep_work_end(id, now() as u64).await,
+                "the end kept for the work graph",
+            );
+        }
         // what the job layer read of its log: an output beside the log, and the sign that the end is recorded
         let recorded = Recorded {
             ended: end.ended,
@@ -470,14 +471,9 @@ impl Inner {
             tracing::warn!("job {id}: summary not written: {e}");
         }
         if let (Some(w), Some(entity)) = (self.hooks.work.as_ref(), meta.entity.clone()) {
-            let e = norn::write::exec::ExecEnd {
-                status: word.into(),
-                exit,
-                ended: end.ended,
-                summary: serde_json::to_value(&end.summary).ok(),
-            };
-            if let Err(err) = w.ended(entity, e).await {
-                tracing::warn!("job {id}: end not recorded: {err}");
+            // an answer now says that the work graph takes ends again: the ones it did not answer follow
+            if self.tell_work_end(w.as_ref(), id, entity, &end).await {
+                self.tell_left_work_ends().await;
             }
         }
         self.queue.set_guard_line(id, None);
@@ -516,6 +512,51 @@ impl Inner {
         }
         annall::done(self.queue.release(id).await, "release");
         annall::done(self.events.send(JobEvent::Done(done)), "events send");
+    }
+
+    /// Tells the work graph W that job ID, its record ENTITY, ended as END says; false when no answer came, and the end
+    /// stays kept.
+    async fn tell_work_end(&self, w: &dyn Work, id: &str, entity: String, end: &End) -> bool {
+        let said = norn::write::exec::ExecEnd {
+            status: word_of(end.status).into(),
+            exit: end.exit,
+            ended: end.ended,
+            summary: serde_json::to_value(&end.summary).ok(),
+        };
+        match w.ended(entity, said).await {
+            Err(e) if matches!(e.kind(), villa::Kind::Unavailable | villa::Kind::Timeout) => {
+                tracing::warn!("job {id}: its end is told again later, with no answer now: {e}");
+                return false;
+            }
+            Err(e) => tracing::warn!("job {id}: end not recorded: {e}"),
+            Ok(()) => {}
+        }
+        annall::done(self.queue.work_end_told(id).await, "the end told");
+        true
+    }
+
+    /// Tells the work graph each end that it has not answered for, until one gets no answer. It takes an end that it has
+    /// already without a second wake.
+    pub(super) async fn tell_left_work_ends(&self) {
+        let Some(w) = self.hooks.work.clone() else {
+            return;
+        };
+        for id in self.queue.work_ends().await.unwrap_or_default() {
+            let entity = self.meta(&id).await.and_then(|m| m.entity);
+            let job = self.queue.job(&id).await.ok().flatten();
+            let (Some(entity), Some(_)) = (entity, job) else {
+                // the job's record is gone: there is nothing left to tell
+                annall::done(self.queue.work_end_told(&id).await, "the end told");
+                continue;
+            };
+            // no record of its end yet: [`Inner::finish`] writes it and tells it
+            let Some(end) = self.end(&id).await else {
+                continue;
+            };
+            if !self.tell_work_end(w.as_ref(), &id, entity, &end).await {
+                return;
+            }
+        }
     }
 
     /// The process group of job ID's unit here goes (the store's stop of it, `Outcome::Kill` of the queue): the one
@@ -821,6 +862,7 @@ impl Inner {
             me.restored.send_replace(true);
             me.sweep_leftovers(ending);
             me.finish_unrecorded().await;
+            me.tell_left_work_ends().await;
         });
     }
 
@@ -891,5 +933,16 @@ impl Inner {
                 "crate::clock::blocking",
             );
         });
+    }
+}
+
+/// The word for how a job ended, as its rows and its record in the work graph say it.
+fn word_of(status: ExecStatus) -> &'static str {
+    match status {
+        ExecStatus::Done => "done",
+        ExecStatus::Stopped => "stopped",
+        ExecStatus::TimedOut => "timed-out",
+        ExecStatus::Infra => "infra",
+        _ => "lost",
     }
 }

@@ -830,11 +830,16 @@ fn apply(
         .iter()
         .map(|(p, b, _)| (p.clone(), b.clone()))
         .collect();
-    if let Err(e) = record(tree, &told) {
-        tracing::info!(
+    match record(tree, &told) {
+        Ok(()) => {}
+        Err(Unrecorded::Failed(e)) => tracing::info!(
             "{}: the returned changes are not in the history: {e}",
             tree.display()
-        );
+        ),
+        // the history may hold nothing of what the writes replace: nothing is written
+        Err(Unrecorded::NoAnswer(e)) => {
+            return Err(kept(format!("the history did not answer: {e}")));
+        }
     }
     for (rel, b, mode) in &writes {
         let done = match b {
@@ -1512,7 +1517,7 @@ mod tests {
             let lines = take_back(b, &job, &back(&tree), false, &record);
             assert_eq!(told.get(), 1);
             assert!(
-                lines[0].starts_with("desk returned changes to 3 files; review it (kept in "),
+                lines[0].starts_with("desk returned changes to 3 files; review them (kept in "),
                 "{lines:?}"
             );
             assert_eq!(

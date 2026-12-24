@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 /// The store's name in the outbox.
 pub const STORE: &str = "jobs";
 
+/// The end of a job that its record in the work graph has not taken yet: delivered at least once, until it is answered.
+const WORK_END: &str = "work-end";
+
 /// Who asks, and which request: a duplicate of `(actor, req)` returns the first outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cmd<'a> {
@@ -206,6 +209,41 @@ impl Store {
         Ok(())
     }
 
+    /// The end of job ID is the work graph's to take, from AT on.
+    pub fn keep_work_end(&mut self, id: &str, at: u64) -> villa::Result<()> {
+        let payload = encode(&id)?;
+        self.stage_op(super::store::row_op(move |tx| {
+            urdr::outbox::put(
+                tx,
+                STORE,
+                WORK_END,
+                &payload,
+                urdr::outbox::Delivery::AtLeastOnce,
+                at,
+            )
+            .map_err(db)?;
+            Ok(())
+        }));
+        Ok(())
+    }
+
+    /// The work graph answered for the end of job ID. A second call changes nothing.
+    pub fn work_end_told(&mut self, id: &str) -> villa::Result<()> {
+        self.settle_row(WORK_END, &encode(&id)?)
+    }
+
+    /// The jobs whose end the work graph has not answered for, oldest first.
+    pub fn work_ends(&mut self) -> super::store::Later<Vec<String>> {
+        self.later(|c| {
+            urdr::outbox::pending(c, STORE)
+                .unwrap_or_default()
+                .iter()
+                .filter(|e| e.kind == WORK_END)
+                .filter_map(effect_of::<String>)
+                .collect()
+        })
+    }
+
     /// The effects written and not yet acknowledged, oldest first.
     #[cfg(any(test, feature = "test-support"))]
     pub fn pending_effects(&self) -> Vec<urdr::outbox::Effect> {
@@ -226,7 +264,8 @@ impl Store {
         let effects = start
             .again
             .iter()
-            .filter(|e| e.kind != super::check::TOLD)
+            // a check's end and a job's end for the work graph are the job layer's to tell, not effects of a job
+            .filter(|e| e.kind != super::check::TOLD && e.kind != WORK_END)
             .filter_map(effect_of::<(String, Effect)>)
             .collect();
         let lost = start

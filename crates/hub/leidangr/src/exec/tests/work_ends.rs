@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::exec::Work;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
 
 /// How long a wait of these rows may take before it is called failed; each waits for an event.
 const HANG: Duration = Duration::from_secs(20);
@@ -20,11 +20,7 @@ struct Graph {
 
 impl Graph {
     fn taken(&self) -> Vec<(String, String)> {
-        let mut taken = self
-            .taken
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let mut taken = saman::lock(&self.taken).clone();
         taken.sort();
         taken
     }
@@ -50,10 +46,7 @@ impl Work for Graph {
         Box::pin(async move {
             let down = self.down.load(Ordering::SeqCst);
             if !down {
-                self.taken
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push((entity, end.status));
+                saman::lock(&self.taken).push((entity, end.status));
             }
             self.heard.notify_one();
             if down {
