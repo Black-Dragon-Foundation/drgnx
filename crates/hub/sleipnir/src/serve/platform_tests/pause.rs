@@ -6,9 +6,9 @@
 use super::act::window;
 use super::*;
 use crate::linux::jobexec::Control;
-use crate::linux::probe::JobRead;
 use crate::proto::Nonce;
 use forseti::Priority;
+use jord::linux::probe::JobRead;
 
 /// The test's clock, with a time of day of its own: how long a job runs is read from that.
 fn on_clock() -> stund::Manual {

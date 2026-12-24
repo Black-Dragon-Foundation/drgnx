@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use forseti::control::Push;
 
-use crate::linux::probe::JobRead;
+use jord::linux::probe::JobRead;
 
 /// The most that one write asks the kernel for, MiB: a thaw or a stop never waits behind a longer one.
 // fixed: unit — 1 GiB, a few seconds of a slow disk

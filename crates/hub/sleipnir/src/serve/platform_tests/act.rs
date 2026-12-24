@@ -479,7 +479,7 @@ fn a_serve_restart_keeps_a_frozen_job_frozen() {
             c.swap = true;
             c.job_reads.insert(
                 "j1_1".into(),
-                crate::linux::probe::JobRead {
+                jord::linux::probe::JobRead {
                     swap_mib: 20_000,
                     ..Default::default()
                 },
