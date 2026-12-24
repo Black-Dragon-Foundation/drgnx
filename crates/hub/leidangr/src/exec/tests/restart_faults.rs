@@ -20,7 +20,7 @@ fn a_hub_that_ends_before_the_record_leaves_a_job_that_runs_once() {
                 .count()
         };
         let first = tokio::runtime::Runtime::new().unwrap();
-        let (last, id, left) = first.block_on(async {
+        let (last, started, id, left) = first.block_on(async {
             let (tx, mut held) = tokio::sync::mpsc::unbounded_channel::<String>();
             let r = open_with(
                 b,
@@ -34,35 +34,32 @@ fn a_hub_that_ends_before_the_record_leaves_a_job_that_runs_once() {
                     ..hooks()
                 },
             );
-            let start = r.start(spec(
-                Starter::User,
-                d.path(),
-                "echo ran >> counted",
-                Duration::from_secs(60),
-            ));
-            tokio::pin!(start);
-            // the start's answer may come before the launch, or never
-            let mut answered = false;
-            let id = stund::real::timeout(HANG, async {
-                loop {
-                    tokio::select! {
-                        s = &mut start, if !answered => {
-                            s.unwrap();
-                            answered = true;
-                        }
-                        id = held.recv() => return id.unwrap(),
-                    }
-                }
-            })
-            .await
-            .unwrap_or_else(|_| panic!("the launch was not held within {HANG:?}"));
+            let r = Arc::new(r);
+            // the start is a task of this hub: it goes with the hub's runtime, after the queue, so nothing tells the store
+            // of the launch's end (as when a hub is killed)
+            let (hub, job) = (
+                r.clone(),
+                spec(
+                    Starter::User,
+                    d.path(),
+                    "echo ran >> counted",
+                    Duration::from_secs(60),
+                ),
+            );
+            let started = crate::clock::spawn("test:start", async move {
+                annall::done(hub.start(job).await, "test: the start's answer");
+            });
+            let id = stund::real::timeout(HANG, held.recv())
+                .await
+                .unwrap_or_else(|_| panic!("the launch was not held within {HANG:?}"))
+                .unwrap();
             let mut left = draugr::groups::live_of(b, draugr::groups::Owner::JobStore);
             assert_eq!(left.len(), 1, "the held job's process: {left:?}");
-            (r, id, left.remove(0))
+            (r, started, id, left.remove(0))
         });
         // the hub goes away with its launch: its queue ends, its tasks end, and with them its end of the job's pipe
         last.shutdown_queue(b);
-        drop(last);
+        drop((last, started));
         first.shutdown_background();
         let second = tokio::runtime::Runtime::new().unwrap();
         second.block_on(async {
