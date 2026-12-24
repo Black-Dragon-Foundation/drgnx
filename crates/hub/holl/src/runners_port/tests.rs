@@ -99,7 +99,7 @@ async fn linked(dir: &Path, closed: bool) -> (Arc<dyn Handler>, Arc<Link>) {
     if closed {
         hub_end.close();
     } else {
-        let hub = crate::runners_port::handler(front);
+        let hub = crate::runners_port::handler(front, Default::default());
         let answers = hub_end.clone();
         saman::spawn("test:hub-end", async move {
             while let Some(message) = from_service.recv().await {
@@ -186,7 +186,7 @@ fn the_hub_refuses_a_handle_of_no_forwarded_call() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
         let front = Arc::new(crate::runner::graph_plan_tests::front(dir.path()).await);
-        let hub = crate::runners_port::handler(front);
+        let hub = crate::runners_port::handler(front, Default::default());
         let ask =
             json!({"call": 999999, "action": "job.move", "facts": {"command": null, "paths": []}});
         let answer = hub.call(leidangr::port::hub::JUDGE.into(), ask, None).await;
@@ -194,5 +194,217 @@ fn the_hub_refuses_a_handle_of_no_forwarded_call() {
             Err(e) => assert_eq!(e.code, ErrorCode::NotAllowed, "{}", e.message),
             Ok(served) => panic!("judged for no call: {}", served.result),
         }
+    })
+}
+
+/// A call of the row NAME, as the dispatch reads it.
+fn line(name: &str) -> String {
+    format!(r#"{{"id":1,"method":"{name}","params":{{}}}}"#)
+}
+
+fn routed(class: Class, name: &str) -> Result<crate::dispatch::ErrorAnswerOrDrop, String> {
+    match crate::dispatch::prelude(class, runstav::registry::PROTO, &line(name)) {
+        Ok(_) => Err(format!("{name}: the hub decodes it itself")),
+        Err(other) => Ok(other),
+    }
+}
+
+// condition 3: the hub still checks the class and `served_by` before it forwards
+#[test]
+fn the_hub_checks_the_class_before_it_forwards() {
+    use crate::dispatch::ErrorAnswerOrDrop as A;
+    for (name, _) in GATED {
+        match routed(Class::Agent, name) {
+            Ok(A::Elsewhere(r)) => assert_eq!(r.service, Service::Runners, "{name}"),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    for name in USER_ONLY {
+        match routed(Class::Agent, name) {
+            Ok(A::Refused(_)) => {}
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+}
+
+// with no jobs service each row answers `unavailable`, not sent, at once
+#[test]
+fn with_no_jobs_service_each_row_is_unavailable() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let front = crate::runner::graph_plan_tests::front(dir.path()).await;
+        for name in GATED
+            .iter()
+            .map(|(n, _)| *n)
+            .chain(USER_ONLY.iter().copied())
+        {
+            let r = match routed(Class::User, name) {
+                Ok(crate::dispatch::ErrorAnswerOrDrop::Elsewhere(r)) => r,
+                other => panic!("{name}: {other:?}"),
+            };
+            let e = front
+                .services
+                .call(r.service, r.method, r.params, None)
+                .await
+                .expect_err("no service runs");
+            assert_eq!(e.code, ErrorCode::Unavailable, "{name}: {}", e.message);
+            let sent = e.data.as_deref().map(|d| d["sent"].clone());
+            assert_eq!(sent, Some(json!(false)), "{name}");
+        }
+    })
+}
+
+// no answer of the service is never "no job"
+#[test]
+fn a_tree_is_busy_while_no_service_answers() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let front = crate::runner::graph_plan_tests::front(dir.path()).await;
+        assert!(crate::runners_port::busy_in(&front.services, dir.path()).await);
+    })
+}
+
+// condition 1: the caller is the one that the hub recorded for the handle, and the handle ends with its call
+#[test]
+fn a_handle_is_judged_as_its_caller_until_its_call_ends() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let front = Arc::new(crate::runner::graph_plan_tests::front(dir.path()).await);
+        let calls: Arc<crate::runners_port::Calls> = Default::default();
+        let hub = crate::runners_port::handler(front, calls.clone());
+        let ask = json!({"call": 7, "action": "job.move", "facts": {"command": null, "paths": []}});
+        let open = calls.open(7, agent());
+        let judged = hub
+            .clone()
+            .call(leidangr::port::hub::JUDGE.into(), ask.clone(), None)
+            .await
+            .expect("the call is open");
+        assert!(
+            judged.result.get("Never").is_some(),
+            "an agent with no session: {}",
+            judged.result
+        );
+        drop(open);
+        let after = hub.call(leidangr::port::hub::JUDGE.into(), ask, None).await;
+        assert!(after.is_err(), "judged after the call ended");
+    })
+}
+
+// a lease of a name that the hub does not hold is refused
+#[test]
+fn a_lease_of_a_key_that_is_not_held_is_refused() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let front = Arc::new(crate::runner::graph_plan_tests::front(dir.path()).await);
+        let hub = crate::runners_port::handler(front, Default::default());
+        let ask = json!({"job": "x1", "name": "NO_SUCH_KEY"});
+        let answer = hub
+            .call(leidangr::port::hub::SECRET_LEASE.into(), ask, None)
+            .await;
+        assert!(answer.is_err(), "a lease of a name that is not held");
+    })
+}
+
+/// A jobs service that says hello and answers no call.
+struct Hangs;
+
+impl Handler for Hangs {
+    fn call(
+        self: Arc<Self>,
+        _: String,
+        _: Value,
+        _: Option<LinkCaller>,
+    ) -> crate::services::Boxed<'static, Result<crate::service_child::Served, runstav::wire::Error>>
+    {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// Starts [`Hangs`] as a task of the test.
+struct InTask;
+
+struct Running;
+
+impl crate::services::Process for Running {
+    fn pid(&self) -> u32 {
+        41
+    }
+
+    fn end(&mut self, _: std::time::Duration) -> crate::services::Boxed<'_, saman::supervise::How> {
+        Box::pin(async { saman::supervise::How::Signal(9) })
+    }
+}
+
+impl crate::services::Launch for InTask {
+    fn launch(
+        &self,
+    ) -> crate::services::Boxed<'_, std::io::Result<(UnixStream, Box<dyn crate::services::Process>)>>
+    {
+        Box::pin(async {
+            let (hub, service) = UnixStream::pair()?;
+            saman::spawn("test:jobs-service", async move {
+                let hello = runstav::service::Hello {
+                    build: "test-build".into(),
+                    service: Service::Runners,
+                    follows: Vec::new(),
+                };
+                drop(crate::service_child::serve(service, hello, Arc::new(Hangs)).await);
+            })
+            .detach("ends with the link");
+            let process: Box<dyn crate::services::Process> = Box::new(Running);
+            Ok((hub, process))
+        })
+    }
+}
+
+// proof 10: a service that lives and does not answer is `unavailable`, sent, at the call's bound
+#[test]
+fn a_call_that_the_jobs_service_does_not_answer_ends_at_its_bound() {
+    crate::clock::on_virtual(async {
+        let bus = straumr::Bus::new(straumr::Limits::default());
+        let services = crate::services::Services::new(&bus, "run-1".into(), "test-build".into());
+        let tree = saman::tree::Tree::strict("test-bound", saman::tree::Mode::InOrder);
+        services.keep(
+            &tree,
+            crate::services::Spec {
+                service: Service::Runners,
+                policy: saman::supervise::Policy::on_hello(
+                    saman::supervise::Restart::Permanent,
+                    std::time::Duration::from_secs(30),
+                ),
+                launch: Arc::new(InTask),
+                feeds: Vec::new(),
+                hub: Arc::new(crate::service_child::NoCalls),
+                groups: tokio::sync::watch::channel(Default::default()).0,
+                first: Arc::new(Vec::new),
+            },
+        );
+        let within = std::time::Duration::from_secs(10);
+        let running = async {
+            while services.list().services[0].state != runstav::service::ServiceState::Running {
+                tokio::task::yield_now().await;
+            }
+        };
+        crate::clock::real_timeout(within, running)
+            .await
+            .expect("the service runs");
+        let asked = saman::spawn(
+            "test:ask",
+            services.call(Service::Runners, "jobs/list", json!({}), None),
+        );
+        crate::clock::advance(crate::runners_port::CALL_WITHIN + std::time::Duration::from_secs(1))
+            .await;
+        let answer = crate::clock::real_timeout(within, asked)
+            .await
+            .expect("the call ends at its bound")
+            .expect("the task");
+        let e = answer.expect_err("no answer");
+        assert_eq!(e.code, ErrorCode::Unavailable, "{}", e.message);
+        assert_eq!(
+            e.data.as_deref().map(|d| d["sent"].clone()),
+            Some(json!(true))
+        );
+        services.stop().await;
+        tree.stop(&saman::Cancel::new()).await;
     })
 }

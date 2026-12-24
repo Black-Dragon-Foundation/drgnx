@@ -39,6 +39,8 @@ pub mod hub {
     pub const WORK_ENDED: &str = "jobs-port/work-ended";
     pub const SESSIONS_READ: &str = "jobs-port/sessions-read";
     pub const SESSIONS_KEEP: &str = "jobs-port/sessions-keep";
+    /// A part of one file of a record, before [`HISTORY_RECORD`]: a patch's files can be larger than a line.
+    pub const HISTORY_PART: &str = "jobs-port/history-part";
     pub const HISTORY_RECORD: &str = "jobs-port/history-record";
     pub const HISTORY_HELD: &str = "jobs-port/history-held";
     pub const CARD_OPEN: &str = "jobs-port/card-open";
@@ -46,6 +48,12 @@ pub mod hub {
     pub const CARD_READ: &str = "jobs-port/card-read";
     pub const CARD_CLOSE: &str = "jobs-port/card-close";
     pub const SECRET_LEASE: &str = "jobs-port/secret-lease";
+}
+
+/// The calls of the hub into the service, beside the client rows that it forwards.
+pub mod service {
+    /// A job runs in a folder.
+    pub const BUSY_IN: &str = "jobs-port/busy-in";
 }
 
 /// The events of the service to the hub.
@@ -127,15 +135,31 @@ pub struct SessionsKeep {
     pub machine: String,
 }
 
-/// The writes of an applied patch, recorded as one version before the service makes them.
+/// Bytes of the file FILE of the record RECORD, after those that came before.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct HistoryPart {
+    pub record: u64,
+    pub file: u32,
+    pub bytes: Vec<u8>,
+}
+
+/// The writes of an applied patch, recorded as one version before the service makes them. The bytes of each file that
+/// is not removed came in [`HistoryPart`]s of this record.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct HistoryRecord {
+    pub record: u64,
     pub tree: PathBuf,
-    /// Each file with its new bytes; none: removed.
-    pub writes: Vec<(String, Option<Vec<u8>>)>,
+    pub files: Vec<HistoryFile>,
     pub session: Option<String>,
     pub runner: String,
     pub at: f64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct HistoryFile {
+    pub path: String,
+    /// The bytes it has after the write; none: it is removed.
+    pub size: Option<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
