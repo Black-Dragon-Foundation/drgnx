@@ -498,7 +498,7 @@ pub async fn disk<H: Host>(f: &H, _: &Caller, p: DiskParams) -> Result<Disks, Er
                         // an item the runner refused to remove says why, until the runner reports it changed
                         state: match v.refused.get(&i.id) {
                             Some(why) => format!("refused: {why}"),
-                            None => crate::runners::disk::state_word(*s).into(),
+                            None => forseti::disk::state_word(*s).into(),
                         },
                         reason: v.reasons.get(&i.id).cloned(),
                         value: value.map(|x| x.per_gb),

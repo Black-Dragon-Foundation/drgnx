@@ -1818,6 +1818,7 @@ dependencies = [
 name = "forseti"
 version = "0.1.0"
 dependencies = [
+ "saman",
  "serde",
  "sha2 0.11.1",
  "styri",
@@ -4117,7 +4118,6 @@ dependencies = [
  "hrafn",
  "hulda",
  "las",
- "leidangr",
  "muninn",
  "norn",
  "runstav",
@@ -6579,7 +6579,6 @@ dependencies = [
  "kall",
  "kanna",
  "las",
- "leidangr",
  "libc",
  "mimir",
  "norn",

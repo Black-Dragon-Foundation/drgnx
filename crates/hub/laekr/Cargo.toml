@@ -12,7 +12,7 @@ publish = false
 # `revert-park`: the revert's parking seam alone.  It turns on no other crate's hooks, so the hub's dev-dependency on
 # it leaves the features of the crates below as the build chose them (the `clippy-lean` stage).
 revert-park = []
-test-hooks = ["revert-park", "eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "leidangr/test-hooks", "stjorn/test-hooks", "starf/test-hooks", "einherjar/test-hooks", "muninn/test-hooks", "norn/test-hooks", "urdr/test-hooks"]
+test-hooks = ["revert-park", "eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "stjorn/test-hooks", "starf/test-hooks", "einherjar/test-hooks", "muninn/test-hooks", "norn/test-hooks", "urdr/test-hooks"]
 
 [dependencies]
 einherjar = { path = "../einherjar", version = "0.1.0" }  # the sessions an undo stops, prompts and rewinds
@@ -32,7 +32,6 @@ bru = { path = "../bru", version = "0.1.0" }  # a session's claimed files as edi
 forseti = { path = "../forseti", version = "0.1.0" }
 fylgja = { path = "../fylgja", version = "0.1.0" }  # the origin of what an undo tells an agent
 skyggna = { path = "../skyggna", version = "0.1.0" }  # the marks of the history views
-leidangr = { path = "../leidangr", version = "0.1.0" }  # the queue's disk sources
 dromi = { path = "../dromi", version = "0.1.0" }  # the sandbox a fork's commit runs in
 gleipnir = { path = "../gleipnir", version = "0.1.0" }
 draugr = { path = "../draugr", version = "0.1.0" }

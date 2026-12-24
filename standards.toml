@@ -1343,7 +1343,7 @@ dev = true
 
 [[layer]]
 crate = "stjorn"
-may_not_depend = ["ratatoskr", "holl", "starf", "fylgja", "einherjar", "laekr", "hlid"]
+may_not_depend = ["ratatoskr", "holl", "leidangr", "starf", "fylgja", "einherjar", "laekr", "hlid"]
 dev = true
 
 [[layer]]
@@ -1364,7 +1364,7 @@ dev = true
 # laekr (the streams, the undo and the git actions) is above einherjar: an undo stops, prompts and rewinds sessions.
 [[layer]]
 crate = "laekr"
-may_not_depend = ["ratatoskr", "holl", "kvedja"]
+may_not_depend = ["ratatoskr", "holl", "kvedja", "leidangr"]
 dev = true
 
 # hlid (the model gateway) is above stjorn, muninn and the crates below them, and names no crate above itself.

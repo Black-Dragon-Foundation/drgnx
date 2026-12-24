@@ -20,6 +20,9 @@ use stofn::caller::Caller;
 use stofn::origin::{HoldSource, Origin};
 use vordr::evidence::Evidence;
 
+/// What a check's end calls ([`Host::on_check_ended`]).
+pub type CheckEndedCb = Box<dyn Fn(&runstav::methods::runners::CheckEnded) + Send + Sync>;
+
 /// The hub's parts this crate reads.
 pub trait Host: Base + 'static {
     // the hub's own
@@ -54,9 +57,10 @@ pub trait Host: Base + 'static {
     /// A binding or the setting `agents.outside-manager` changed: each live outside bridge's tool list is made again, and
     /// a bridge whose list moved is told (`tools/list_changed`). The default: none.
     fn outside_refresh(&self) {}
-    /// The queue of every machine, once the job runner is open (`exec::queue`; it opens at the hub's start). Only the
-    /// records' disk register reads it (`records::disk`), until `DiskSource` moves to `forseti::disk`.
-    fn exec_queue(&self) -> Result<Arc<leidangr::runners::queue::Queue>, Error>;
+    /// S joins the disk register of the jobs' queue. `Err`: the job runner is not open (it opens at the hub's start).
+    fn add_disk_source(&self, s: Arc<dyn forseti::disk::DiskSource>) -> Result<(), Error>;
+    /// CB hears each gate check that ends, once, when its last stage's row is final. `Err` as above.
+    fn on_check_ended(&self, cb: CheckEndedCb) -> Result<(), Error>;
     /// `exec/start` of the sealed job S, made by the hub (`exec::start_sealed`).
     fn start_sealed<'a>(
         &'a self,
@@ -147,8 +151,11 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     fn outside_refresh(&self) {
         (**self).outside_refresh();
     }
-    fn exec_queue(&self) -> Result<Arc<leidangr::runners::queue::Queue>, Error> {
-        (**self).exec_queue()
+    fn add_disk_source(&self, s: Arc<dyn forseti::disk::DiskSource>) -> Result<(), Error> {
+        (**self).add_disk_source(s)
+    }
+    fn on_check_ended(&self, cb: CheckEndedCb) -> Result<(), Error> {
+        (**self).on_check_ended(cb)
     }
     fn start_sealed<'a>(
         &'a self,

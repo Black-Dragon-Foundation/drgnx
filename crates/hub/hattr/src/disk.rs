@@ -14,10 +14,12 @@
 
 use std::sync::{Arc, OnceLock};
 
-use forseti::disk::ItemKind;
-use forseti::disk::policy::{Check, RawPolicy, Size, Style, class_of, parse_duration, parse_size};
+use forseti::disk::policy::{
+    Check, Notice, RawPolicy, Size, Style, class_of, hub_defaults, parse_duration, parse_size,
+};
+use forseti::disk::{HUB_MACHINE, ItemKind};
 use serde_json::Value;
-use skipan::{Kind, Merge, Options, Rule};
+use skipan::{Kind, Level, Merge, Options, Rule, Scope, SettingsSnapshot};
 
 /// Who may set a key at a project level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -516,6 +518,112 @@ pub fn style_of(v: &str) -> Style {
         "lru" => Style::Lru,
         "never" => Style::Never,
         _ => Style::Value,
+    }
+}
+
+/// The rotation of every backup urdr removes (the nightly copies, the records backups, the update's sets), from the hub's
+/// `disk.kinds.store-backup` keys in SNAP (spec §12): the one owner of these numbers is `forseti::disk::policy::rotation`.
+pub fn backup_policy(snap: &SettingsSnapshot) -> urdr::graph::backup::Policy {
+    let raw = parent_raw(snap, HUB_MACHINE, &mut Vec::new());
+    rotation_of(&raw)
+}
+
+/// The rotation with no setting: the built-in numbers, for a caller with no settings (the update, while the hub is
+/// stopped).
+pub fn builtin_backup_policy() -> urdr::graph::backup::Policy {
+    rotation_of(&RawPolicy::default())
+}
+
+fn rotation_of(raw: &RawPolicy) -> urdr::graph::backup::Policy {
+    let r = forseti::disk::policy::rotation(raw);
+    urdr::graph::backup::Policy {
+        daily: r.daily,
+        weekly: r.weekly,
+        sets: r.sets,
+        max_bytes: r.max_bytes,
+    }
+}
+
+/// The parent policy as the settings give it, with no project scope: each key at its own level, then the table of
+/// MACHINE in `disk.machine` over them.
+pub fn parent_raw(snap: &SettingsSnapshot, machine: &str, notices: &mut Vec<Notice>) -> RawPolicy {
+    let scope = Scope::default();
+    // the hub's own machine starts from the hub's built-in values (its job folders, models, debug runs); the user's
+    // keys come over them
+    let mut raw = if machine == HUB_MACHINE {
+        hub_defaults()
+    } else {
+        RawPolicy::default()
+    };
+    for key in keys() {
+        if key.name == "disk.share" || key.name == "disk.machine" {
+            continue;
+        }
+        let Ok(prov) = snap.provenance_in(&key.name, &scope) else {
+            continue;
+        };
+        if prov.level == Level::BuiltIn {
+            continue;
+        }
+        let Ok(v) = snap.value_in(&key.name, &scope) else {
+            continue;
+        };
+        let name = key.name.trim_start_matches("disk.");
+        match apply(&mut raw, name, &v) {
+            Ok(()) => {
+                if !v.is_null() {
+                    raw.from.insert(key.name.clone(), prov.to_string());
+                }
+            }
+            Err(e) => notices.push(Notice {
+                key: key.name.clone(),
+                text: format!("{e} ({prov}); the built-in value stands"),
+            }),
+        }
+    }
+    machine_table(snap, machine, &mut raw, notices);
+    raw
+}
+
+/// The table `disk.machine.<MACHINE>` over RAW: the most specific scope.
+fn machine_table(
+    snap: &SettingsSnapshot,
+    machine: &str,
+    raw: &mut RawPolicy,
+    notices: &mut Vec<Notice>,
+) {
+    let scope = Scope::default();
+    let Ok(all) = snap.value_in("disk.machine", &scope) else {
+        return;
+    };
+    let Some(table) = all.get(machine).and_then(Value::as_object) else {
+        return;
+    };
+    let prov = snap
+        .provenance_in("disk.machine", &scope)
+        .map(|p| format!("{p}, machine {machine}"))
+        .unwrap_or_default();
+    let mut set = |name: String, v: &Value| match apply(raw, &name, v) {
+        Ok(()) => {
+            if !v.is_null() {
+                raw.from.insert(format!("disk.{name}"), prov.clone());
+            }
+        }
+        Err(e) => notices.push(Notice {
+            key: format!("disk.machine.{machine}.{name}"),
+            text: format!("{e} ({prov}); the other value stands"),
+        }),
+    };
+    for (name, v) in table {
+        if name == "kinds" {
+            for (word, fields) in v.as_object().into_iter().flatten() {
+                for (field, v) in fields.as_object().into_iter().flatten() {
+                    set(format!("kinds.{word}.{field}"), v);
+                }
+            }
+        } else {
+            set(name.clone(), v);
+        }
     }
 }
 

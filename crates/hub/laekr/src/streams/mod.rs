@@ -459,9 +459,8 @@ pub fn start(b: &saman::Blocking, front: &dyn crate::host::Host, tree: &saman::t
             );
         }),
     });
-    match front.exec_queue() {
-        Ok(queue) => queue.add_disk_source(Arc::new(StreamsSource::new(svc))),
-        Err(e) => tracing::warn!("the streams are not in the disk register: {}", e.message),
+    if let Err(e) = front.add_disk_source(Arc::new(StreamsSource::new(svc))) {
+        tracing::warn!("the streams are not in the disk register: {}", e.message);
     }
 }
 

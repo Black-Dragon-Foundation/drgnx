@@ -13,13 +13,13 @@ autotests = false  # tests/main.rs is the one program of every tests/*.rs
 serde.workspace = true
 villa.workspace = true
 styri.workspace = true  # the control-loops standard's shapes (the settle scheduler)
+saman.workspace = true  # the blocking token of a disk source's calls (disk::DiskSource)
 sha2.workspace = true  # the result cache's key (cachekey): pure Rust, builds for Android
 
 [dev-dependencies]
 proptest.workspace = true
 serde_json.workspace = true
 skuld = { path = "../skuld", version = "0.1.0" }
-saman.workspace = true  # the tests' token, for skuld's orders
 
 # every tests/*.rs as a module of one program: `cargo nextest run -p forseti --test it -E 'test(/^<file>::/)'`
 [[test]]

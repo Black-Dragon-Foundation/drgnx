@@ -403,7 +403,7 @@ impl Queue {
     }
 
     /// A hub-side producer's items join the disk register: a registration at the hub's start, so a `tell`.
-    pub fn add_disk_source(&self, s: Arc<dyn super::disk::DiskSource>) {
+    pub fn add_disk_source(&self, s: Arc<dyn forseti::disk::DiskSource>) {
         self.tell_owner(move |_, q, st| q.add_disk_source_in(st, s));
     }
 

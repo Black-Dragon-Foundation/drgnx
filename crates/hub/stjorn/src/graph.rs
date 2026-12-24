@@ -2076,7 +2076,7 @@ async fn backup_now(tools: &Coord, hub: &Arc<hattr::Settings>) -> Result<Value, 
 
 /// The rotation of the backups under the hub's settings now (`disk.kinds.store-backup`, spec §12).
 pub fn backup_policy(hub: &hattr::Settings) -> backup::Policy {
-    leidangr::runners::disk_policy::backup_policy(&hub.stack().snapshot())
+    hattr::disk::backup_policy(&hub.stack().snapshot())
 }
 
 /// A checked copy in `<data>/backup/` and the rotation the hub's settings give after it ([`backup_policy`]), logged and

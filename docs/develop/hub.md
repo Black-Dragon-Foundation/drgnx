@@ -6218,8 +6218,9 @@ report, its items, the pins it was sent and the user's pins.
   folder of mode 000 there): the runner's user can't open or change it, and the guard's removal got `EACCES`. The guard
   then removes the tree with `podman unshare rm -rf --one-file-system -- PATH` (`sync::guard::remove_beneath`), which
   runs in the user's namespace where those uids are the user's own.
-- **Sources.** A hub-side producer (streams, backups, recordings) reports its bytes through `DiskSource`
-  (`Queue::add_disk_source`, one line in `server.rs`: `records::disk::add_sources`). Two exist: `records` (the records
+- **Sources.** A hub-side producer (streams, backups, recordings) reports its bytes through
+  `forseti::disk::DiskSource` (`stjorn::host::Host::add_disk_source`, which calls `Queue::add_disk_source`; one line in
+  `server.rs`: `records::disk::add_sources`). Two exist: `records` (the records
   backups and the nightly copies of `work.db`: `store.md`) and `recordings` (the folder of the setting
   `recordings.root`: `recordings.md`). Every ten minutes the queue plans the hub's
   own disk (the exec folder's file system) over them as machine `hub`: each item is asked `live` first and removed only
@@ -6259,7 +6260,7 @@ The hub's own sources (job folders, models, debug runs; records, recordings, the
 snapshots and the vector caches report only: `holl::reported_disk`) run through
 `DiskRegister::run_sources` under the machine `hub`; `holl::hub_disk` registers the settings policy and the sources
 at the hub's start, and backups are rotated by `urdr::graph::backup` only, with the numbers of
-`disk.kinds.store-backup` (`forseti::disk::policy::rotation`, read through `leidangr::runners::disk_policy::backup_policy`;
+`disk.kinds.store-backup` (`forseti::disk::policy::rotation`, read through `hattr::disk::backup_policy`;
 the update uses the built-in ones). The job folders keep 14 days (`keep` and `max-age`, no count of newest folders);
 all debug runs keep at most 4 GB, and a project's own cap is its child key `disk.kinds.debug-run.max`.
 

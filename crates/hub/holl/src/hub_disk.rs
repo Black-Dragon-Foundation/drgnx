@@ -6,11 +6,10 @@
 
 use std::sync::Arc;
 
+use forseti::disk::DiskSource;
 use forseti::disk::policy::OwnerCaps;
 use hattr::host::Base as _;
-use leidangr::runners::disk::DiskSource;
 use leidangr::runners::disk_policy::policy_for;
-use stjorn::host::Host;
 
 use crate::front::Front;
 use crate::models_disk::ModelsSource;
@@ -18,7 +17,7 @@ use crate::reported_disk::{ShadowReposSource, VectorCachesSource};
 
 /// The settings are the policy's one source: each pass and each runner report reads the stack as it is now.
 pub fn start(front: &Arc<Front>) {
-    let Ok(queue) = front.exec_queue() else {
+    let Ok(queue) = crate::exec::queue(&**front) else {
         return;
     };
     let settings = front.settings().clone();

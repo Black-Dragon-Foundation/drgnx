@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use forseti::disk::ItemKind;
 use forseti::disk::plan::{Version, versions_to_drop};
 use forseti::disk::policy::hub_defaults;
-use leidangr::runners::disk_policy::builtin_backup_policy;
+use hattr::disk::builtin_backup_policy;
 
 use super::swap::Layout;
 

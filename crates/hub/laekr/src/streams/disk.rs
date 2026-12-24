@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use forseti::JobTrust;
+use forseti::disk::DiskSource;
 use forseti::disk::{DiskItem, ItemKind};
-use leidangr::runners::disk::DiskSource;
 use skra::StreamId;
 use spor::{DropWhy, Store, WorktreeState, WtEvent};
 
