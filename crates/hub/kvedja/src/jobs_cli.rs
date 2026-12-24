@@ -1612,6 +1612,18 @@ fn fail_following(check: &str, e: villa::Error) -> i32 {
     fail("the check", e)
 }
 
+/// The exit code of SUB, which did not start for E: the jobs service is down, or the hub went away.
+fn not_started(sub: &Sub, e: villa::Error) -> i32 {
+    match sub {
+        Sub::Log { follow: true, .. } | Sub::Status { once: false, .. } => fail_away(e),
+        Sub::Green { .. } => {
+            fail("the hub", e);
+            2
+        }
+        _ => fail("the hub", e),
+    }
+}
+
 /// A view that ended with E: 75 when the hub or its jobs service is away (no result), 1 for any other error.
 fn fail_away(e: villa::Error) -> i32 {
     let away = e.kind() == villa::Kind::Unavailable;
@@ -2055,14 +2067,7 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
     };
     // a command that has just started the hub is before its services
     if let Err(e) = hub.follow() {
-        return match cmd.sub {
-            Sub::Log { follow: true, .. } | Sub::Status { once: false, .. } => fail_away(e),
-            Sub::Green { .. } => {
-                fail("the hub", e);
-                2
-            }
-            _ => fail("the hub", e),
-        };
+        return not_started(&cmd.sub, e);
     }
     // a frame that refreshes until interrupted
     if let Sub::Status { once: false, wide } = &cmd.sub

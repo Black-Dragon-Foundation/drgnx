@@ -1111,6 +1111,26 @@ fn the_live_view_goes_on_when_the_service_comes_back_and_ends_when_it_is_down() 
     assert_eq!(fail_away(e), 75);
 }
 
+/// [D] the service is down already when a command starts: a view ends with 75 (no result), as it does later. Every other
+/// error, and a single command, keeps its code
+#[test]
+fn a_view_that_cannot_start_has_no_result() {
+    let down = || villa::Error::unavailable("the runners service is down");
+    let log = |follow| Sub::Log {
+        id: "j".into(),
+        follow,
+    };
+    let status = |once| Sub::Status { once, wide: false };
+    assert_eq!(not_started(&log(true), down()), 75);
+    assert_eq!(not_started(&status(false), down()), 75);
+    assert_eq!(not_started(&log(false), down()), 1);
+    assert_eq!(not_started(&status(true), down()), 1);
+    assert_eq!(
+        not_started(&log(true), villa::Error::invalid("no such job")),
+        1
+    );
+}
+
 /// [D] a jobs service that runs and refuses the calls of a followed check (it has too many): the follow waits a little before
 /// each next try, so it never asks without a pause
 #[test]

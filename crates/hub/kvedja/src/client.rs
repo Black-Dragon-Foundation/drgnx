@@ -653,7 +653,7 @@ impl<'a> Patient<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::BufRead;
     use std::os::unix::fs::PermissionsExt;
@@ -698,10 +698,20 @@ mod tests {
         delay: Duration,
         answers: impl Fn(&Value) -> Option<Vec<Value>> + Send + Sync + 'static,
     ) -> (PathBuf, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        stub_at(b, dir.join("hub-x.sock"), proof, delay, answers)
+    }
+
+    /// [`stub_with`] on SOCKET, whose folder is there.
+    pub(crate) fn stub_at(
+        b: &saman::Blocking,
+        socket: PathBuf,
+        proof: Option<&'static str>,
+        delay: Duration,
+        answers: impl Fn(&Value) -> Option<Vec<Value>> + Send + Sync + 'static,
+    ) -> (PathBuf, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         let answers = std::sync::Arc::new(answers);
-        let socket = dir.join("hub-x.sock");
         let cap = "ab".repeat(32);
-        eitri::fs::write(b, dir.join("hub-x.cap"), &cap).unwrap();
+        eitri::fs::write(b, paths::cap_path(&socket), &cap).unwrap();
         let listener = eitri::socket::listen_unix(b, &socket).unwrap();
         let taken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = taken.clone();
@@ -1126,7 +1136,7 @@ mod tests {
         taken.load(std::sync::atomic::Ordering::SeqCst) - own.get()
     }
 
-    fn private(b: &saman::Blocking, dir: &Path) {
+    pub(crate) fn private(b: &saman::Blocking, dir: &Path) {
         eitri::fs::set_permissions(b, dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 

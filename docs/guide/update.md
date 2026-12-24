@@ -98,7 +98,7 @@ The steps, in order:
    answer), the refusal says how to go on without it. On a machine that can build, in a clean worktree at the commit,
    run `bash xtask/runner-bundle.sh --install DIR`. Then run `ratatoskr update --from DIR --force --runners later`.
    `--from` needs neither the pack nor the runners of the installed hub. `--force` stands for the green record that it
-   cannot give. `--runners later` leaves the runners; run `ratatoskr runner upgrade NAME` for each one when the
+   cannot give, and for nothing else: step 5 still waits until the hub is idle. `--runners later` leaves the runners; run `ratatoskr runner upgrade NAME` for each one when the
    new hub's runner system answers.
 4. Plan the stores, as `store plan` does. The plan shows a loss of data as a warning. Without `--accept-loss` (or a
    yes at the terminal) the update stops with 2 and changes nothing.
@@ -111,7 +111,10 @@ The steps, in order:
    still queued, and `jobs why` says "the jobs service restarted" until the next placement reads the machines again. A runner's
    own health canary is no work of anyone's. The update waits on the hub's events (the change bus of the job store, and the hub's session
    events): it reads `status` once, and again after each event, and never on a tick. `--wait` is its one deadline. If
-   something is still busy at the deadline, the update exits with 4 and names it (`job:ID` for a job). Until here the
+   something is still busy at the deadline, the update exits with 4 and names it (`job:ID` for a job). A hub that runs
+   and does not say what is busy (its `status` gives an error or no answer, or it cannot read its jobs) is not taken as
+   idle, because jobs can be running. It is asked again until the deadline; then the update exits with 4 and gives the
+   reason. A hub of an older build says what is busy too. When no hub runs, there is nothing to wait for. Until here the
    install is as it was.
 6. Stop the hub, and wait for its lock on the stores. A hub runs when its lock is held, whatever its `status` says: a
    hub of an older build, whose `status` this build cannot read, is stopped too.

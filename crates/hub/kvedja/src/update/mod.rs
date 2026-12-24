@@ -27,6 +27,7 @@ use runstav::paths::Env;
 use serde_json::Value;
 
 use crate::lock::HoldError;
+use busy::NotIdle;
 use forseti::phase_row::name;
 use plan::{Act, Row, StorePlan};
 use swap::Layout;
@@ -246,14 +247,14 @@ pub trait Host {
     /// [`Host::apply`] passes the held lock to the build's `store apply`.
     fn hold_lock(&self, b: &saman::Blocking) -> Result<(), HoldError>;
     /// Wait until the hub is idle: no session in a turn, no job that has not ended (`status.busy`). The wait is on the hub's
-    /// events ([`busy`]), and WAIT is its one deadline. `Err` holds what the hub was still busy with when WAIT was used up.
-    /// TOLD hears the busy set once, when it is first not empty. No hub is idle.
+    /// events ([`busy`]), and WAIT is its one deadline. `Err` says why the hub was not idle when WAIT was used up: what it was
+    /// busy with, or that a hub that runs did not say it. TOLD hears each reason once. No hub is idle.
     fn wait_idle(
         &self,
         b: &saman::Blocking,
         wait: Duration,
-        told: &mut dyn FnMut(&[String]),
-    ) -> Result<(), Vec<String>>;
+        told: &mut dyn FnMut(&NotIdle),
+    ) -> Result<(), NotIdle>;
     /// Ask the hub to stop and wait until it serves no more.
     fn stop(&self, b: &saman::Blocking) -> villa::Result<()>;
     /// `ratatoskr ensure` through the stable path.
@@ -945,26 +946,30 @@ fn build_ok(c: &Checked, id: &str) -> bool {
 /// Wait until the hub is idle (no session in a turn, no job that has not ended), at most WAIT ([`Host::wait_idle`]: on
 /// the hub's events). Some(end) when the wait ran out.
 fn wait_idle(b: &saman::Blocking, host: &dyn Host, wait: Duration) -> Option<UpdateEnd> {
-    let mut say = |busy: &[String]| {
-        host.say(&format!(
-            "  waiting for {} running turn(s) or job(s) to finish (up to {} min): {}",
-            busy.len(),
-            wait.as_secs() / 60,
-            busy.join(", ")
-        ));
-    };
-    match host.wait_idle(b, wait, &mut say) {
-        Ok(()) => None,
-        Err(busy) => Some(refused(
-            Step::WaitIdle,
-            4,
-            format!(
-                "the hub is not idle after {} min; busy: {}; nothing changed",
-                wait.as_secs() / 60,
+    let min = wait.as_secs() / 60;
+    let mut say = |why: &NotIdle| {
+        host.say(&match why {
+            NotIdle::Busy(busy) => format!(
+                "  waiting for {} running turn(s) or job(s) to finish (up to {min} min): {}",
+                busy.len(),
                 busy.join(", ")
             ),
-        )),
-    }
+            NotIdle::Unread(why) => format!(
+                "  the hub runs and does not say whether jobs run; it is asked again (up to {min} min): {why}"
+            ),
+        });
+    };
+    let why = match host.wait_idle(b, wait, &mut say) {
+        Ok(()) => return None,
+        Err(NotIdle::Busy(busy)) => format!(
+            "the hub is not idle after {min} min; busy: {}; nothing changed",
+            busy.join(", ")
+        ),
+        Err(NotIdle::Unread(why)) => format!(
+            "the hub runs, and after {min} min it still does not say whether jobs run ({why}); nothing changed"
+        ),
+    };
+    Some(refused(Step::WaitIdle, 4, why))
 }
 
 /// Take the hub's lock when it comes free ([`Host::hold_lock`]; it stays held until the next `start`): `stop` returns

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use holl::lock::HoldError;
+use holl::update::busy::NotIdle;
 use holl::update::host::RealHost;
 use holl::update::kits::KitDrift;
 use holl::update::manifest::{self, Manifest};
@@ -168,6 +169,8 @@ struct Fake {
     running: Cell<bool>,
     /// The looks at the hub that still find sessions in a turn.
     busy_looks: Cell<u32>,
+    /// The hub runs and never says what it is busy with, for this reason.
+    unread: Cell<Option<&'static str>>,
     /// The looks at the lock that still find it held.
     lock_held: Cell<u32>,
     /// How long the lock stays held after `stop`.
@@ -216,6 +219,7 @@ impl Fake {
             green: Cell::new(true),
             running: Cell::new(true),
             busy_looks: Cell::new(0),
+            unread: Cell::new(None),
             lock_held: Cell::new(0),
             lock_after_stop: Cell::new(0),
             holding: Cell::new(false),
@@ -382,14 +386,19 @@ impl Host for Fake {
         &self,
         _b: &saman::Blocking,
         _wait: Duration,
-        told: &mut dyn FnMut(&[String]),
-    ) -> Result<(), Vec<String>> {
+        told: &mut dyn FnMut(&NotIdle),
+    ) -> Result<(), NotIdle> {
+        if let Some(why) = self.unread.get().filter(|_| self.running.get()) {
+            let why = NotIdle::Unread(why.into());
+            told(&why);
+            return Err(why);
+        }
         // the played hub is busy with two sessions for as many events as `busy_looks` says: `u32::MAX` is a hub that never
         // goes idle (the deadline of `--wait` passes), any other number ends at an event, with no time passing
         if !self.running.get() || self.busy_looks.get() == 0 {
             return Ok(());
         }
-        let busy = vec!["s1".to_string(), "s2".to_string()];
+        let busy = NotIdle::Busy(vec!["s1".to_string(), "s2".to_string()]);
         told(&busy);
         if self.busy_looks.get() == u32::MAX {
             return Err(busy);
@@ -656,6 +665,32 @@ fn not_idle_within_wait_exits_4_and_names_the_busy_sessions() {
         );
         assert!(fake.running.get());
         assert_eq!(look(b2, &file), (Some(1), 1));
+        assert_eq!(fake.layout.current_id(b2), None);
+    })
+    .unwrap();
+}
+
+// [D] pure: a hub that runs and does not say whether jobs run is not stopped: the update ends with the reason, and the
+// install is as it was. `--force`, which stands for the green record, does not change that
+#[test]
+fn a_hub_that_does_not_say_its_jobs_is_not_stopped() {
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let fake = Fake::new(d.path());
+        fake.unread.set(Some("the jobs service is away"));
+        let b = build(b2, d.path(), "c1");
+        let mut args = fake.from(&b);
+        args.force = true;
+        match fake.update(b2, &args) {
+            UpdateEnd::Refused { at, code, why } => {
+                assert_eq!((at, code), (Step::WaitIdle, 4), "{why}");
+                assert!(why.contains("the jobs service is away"), "{why}");
+                assert!(why.contains("nothing changed"), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(fake.running.get());
+        assert!(!fake.calls.borrow().iter().any(|c| c == "stop"));
         assert_eq!(fake.layout.current_id(b2), None);
     })
     .unwrap();
