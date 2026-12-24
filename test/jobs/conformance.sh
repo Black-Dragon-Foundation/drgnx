@@ -42,8 +42,8 @@ export DRGNX_TEST_ADAPTER=llvmpipe DRGNX_TEST_MODELS="$models"
 log=$(mktemp)
 trap 'rm -f "$msgs" "$log"' EXIT
 # a row waits most of its time (274 s of rows took about half a core), so a shard runs several at the same time; the three
-# shards of a run share the machine, so each takes a sixth of its processors
-rows=$(( $(nproc) / 6 ))
+# shards of a run share the machine with the unit tests, which take longer, so each takes a twelfth of its processors
+rows=$(( $(nproc) / 12 ))
 [ "$rows" -ge 1 ] || rows=1
 # a red `domr` ends the script here with its own status (`pipefail`)
 "$target"/debug/domr --hub-bin "$target"/debug/ratatoskr --scenarios test/conformance --require-all \

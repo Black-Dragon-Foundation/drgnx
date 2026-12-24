@@ -787,7 +787,8 @@ domr connect-as --socket PATH
 - `--rows-at-once N` (default 1): N rows run at the same time, each on a thread with a row watchdog of its own. A row
   has its own hub, roots and ports, and it waits most of its time. The rows that require `perf`, `podman` or `sudo` run
   after the others, one at a time: they measure time or use the machine's own state. The result lines come in the order
-  in which the rows end. `test/jobs/conformance.sh` gives each shard a sixth of the machine's processors.
+  in which the rows end. `test/jobs/conformance.sh` gives each shard a twelfth of the machine's
+  processors: the unit tests run beside the shards and take longer.
 - After the summary line a run prints `domr: shard K/N: R rows, T s` and the 20 slowest rows it ran (`domr: slowest I:
   S s name`), so a shard that is too long names its rows.
 - Output: one `PASS name`, `SKIP name (reason)` or `FAIL name: step N (VERB): what` line per scenario, then
