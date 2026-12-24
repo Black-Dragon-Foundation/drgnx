@@ -199,6 +199,9 @@ impl Inner {
         taken: &events::Taken,
         at: u64,
     ) -> Result<(), ProjectError> {
+        // the files that just changed are embedded before the rest; a step that is tried again notes them again
+        self.note_recent(taken.hints.values().flatten());
+        self.note_recent(taken.saves.iter());
         #[cfg(feature = "test-hooks")]
         self.events_hook().await?;
         let trees = self.store.trees().await?;
