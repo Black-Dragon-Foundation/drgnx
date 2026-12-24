@@ -176,10 +176,13 @@ pub enum Effect {
     Notice(String),
 }
 
-/// The times of the restarts that count now: those inside [`WINDOW`].
+/// What the supervisor remembers of one child's ends: the restarts inside [`WINDOW`], and the handled ends in a row.
 #[derive(Clone, Debug, Default)]
 pub struct Restarts {
-    times: Vec<Instant>,
+    /// The time of each restart, and whether its end was handled.
+    times: Vec<(Instant, bool)>,
+    /// The handled ends since the last [`Event::Progress`].
+    handled: u32,
 }
 
 impl Restarts {
@@ -190,13 +193,18 @@ impl Restarts {
     /// The restarts inside the window that ends at NOW; older ones are forgotten.
     pub fn within(&mut self, now: Instant) -> u32 {
         self.times
-            .retain(|t| now.saturating_duration_since(*t) < WINDOW);
+            .retain(|(t, _)| now.saturating_duration_since(*t) < WINDOW);
         self.times.len() as u32
     }
 
-    /// A restart at NOW.
-    pub fn push(&mut self, now: Instant) {
-        self.times.push(now);
+    /// The restarts inside the window that count for [`INTENSITY`]: those after an end that was not handled.
+    fn counted(&self) -> u32 {
+        self.times.iter().filter(|(_, handled)| !handled).count() as u32
+    }
+
+    /// A restart at NOW, after an end that was HANDLED or not.
+    fn push(&mut self, now: Instant, handled: bool) {
+        self.times.push((now, handled));
     }
 }
 
@@ -208,6 +216,9 @@ impl Restarts {
 /// - `Ended` is a crash (counted in HISTORY, then `Backoff`, or `Down { Intensity }` past [`INTENSITY`] restarts in
 ///   [`WINDOW`]) unless the policy says otherwise: a normal end of a transient child is `Down { Stopped }`; a temporary
 ///   child is `Down { Temporary }`.
+/// - `Handled` is such a crash that does not count for [`INTENSITY`]; it waits its backoff as each other one. The
+///   `handled_in_a_row`th of them with no `Progress` between is `Down { Handled }`, however far apart they are.
+/// - `Progress` starts that count again and leaves the state.
 /// - `BackoffOver` at or after `until` is `Starting` with [`Effect::Start`]; it does nothing before.
 /// - `Stop` is `Down` from every state; a child that is down for crashes keeps that reason.
 ///
@@ -225,16 +236,22 @@ pub fn transition<R: Copy>(
     if matches!(
         s,
         Down {
-            reason: DownReason::Intensity { .. } | DownReason::Refused(_)
+            reason: DownReason::Intensity { .. }
+                | DownReason::Refused(_)
+                | DownReason::Handled { .. }
         }
     ) {
         return same;
     }
     match e {
-        // STUB: the pid and the hello rule
-        Event::Started { .. } => (Running { pid: None }, Vec::new()),
-        // STUB: the refusal
-        Event::Refused(_) => same,
+        Event::Started { pid } if policy.start != Start::OnSpawn && pid.is_none() => same,
+        Event::Started { pid } => (Running { pid }, Vec::new()),
+        Event::Refused(why) => (
+            Down {
+                reason: DownReason::Refused(why),
+            },
+            Vec::new(),
+        ),
         Event::Stop => match s {
             Down { .. } => same,
             _ => (
@@ -254,17 +271,18 @@ pub fn transition<R: Copy>(
         {
             same
         }
-        // STUB: progress
-        Event::Progress => same,
-        // STUB: a handled end counts as an ordinary one
-        Event::Ended { how: _stub } | Event::Handled { how: _stub } => match policy.restart {
+        Event::Progress => {
+            history.handled = 0;
+            same
+        }
+        Event::Ended { how } | Event::Handled { how } => match policy.restart {
             Restart::Temporary => (
                 Down {
                     reason: DownReason::Temporary,
                 },
                 Vec::new(),
             ),
-            Restart::Transient if _stub == How::OnPurpose => (
+            Restart::Transient if how == How::OnPurpose => (
                 Down {
                     reason: DownReason::Stopped,
                 },
@@ -272,37 +290,52 @@ pub fn transition<R: Copy>(
             ),
             Restart::Permanent | Restart::Transient => {
                 let restarts = history.within(now) + 1;
-                if restarts > INTENSITY {
+                let handled = matches!(e, Event::Handled { .. });
+                if handled {
+                    history.handled += 1;
+                    let ends = history.handled;
+                    if ends >= u32::from(policy.handled_in_a_row) {
+                        let why = format!(
+                            "ended {ends} times in a row with no progress: it stays down until the hub restarts"
+                        );
+                        return down_for_crashes(DownReason::Handled { ends, how }, why);
+                    }
+                } else if history.counted() >= INTENSITY {
                     let why = format!(
                         "crashed again after {INTENSITY} restarts within {} s: it stays down until the hub restarts",
                         WINDOW.as_secs()
                     );
-                    return (
-                        Down {
-                            reason: DownReason::Intensity {
-                                restarts: INTENSITY,
-                                within: WINDOW,
-                                how: How::Died,
-                            },
-                        },
-                        vec![Effect::Warn(why.clone()), Effect::Notice(why)],
-                    );
+                    let reason = DownReason::Intensity {
+                        restarts: INTENSITY,
+                        within: WINDOW,
+                        how,
+                    };
+                    return down_for_crashes(reason, why);
                 }
-                history.push(now);
+                history.push(now, handled);
+                // the doubling stops at the longest wait, so a long run of handled ends cannot overflow it
                 let wait = BACKOFF_STEP
-                    .saturating_mul(1 << (restarts - 1))
+                    .saturating_mul(1 << (restarts - 1).min(16))
                     .min(BACKOFF_MAX);
                 (
                     Backoff {
                         until: now + wait,
                         restarts,
-                        how: How::Died,
+                        how,
                     },
                     Vec::new(),
                 )
             }
         },
     }
+}
+
+/// `Down` for the child's crashes, with its one WARN and one notice.
+fn down_for_crashes<R>(reason: DownReason<R>, why: String) -> (ChildState<R>, Vec<Effect>) {
+    (
+        ChildState::Down { reason },
+        vec![Effect::Warn(why.clone()), Effect::Notice(why)],
+    )
 }
 
 /// What the owner of a supervised child's start loop gets from one run of the child.
@@ -473,6 +506,12 @@ impl<R: Copy + Display> Supervised<R> {
                 "{} is down: it crashed again after {restarts} restarts within {} s, and stays down until the hub restarts",
                 self.name,
                 within.as_secs()
+            )),
+            ChildState::Down {
+                reason: DownReason::Handled { ends, .. },
+            } => Some(format!(
+                "{} is down: it ended {ends} times in a row with no progress, and stays down until the hub restarts",
+                self.name
             )),
             _ => None,
         }
