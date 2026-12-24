@@ -31,6 +31,7 @@ mod schema;
 mod state;
 mod state_types;
 mod stores;
+mod summary;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -128,13 +129,31 @@ fn parse(args: Vec<String>) -> Result<Args, String> {
     Ok(a)
 }
 
+/// The rule `page-in-summary` alone, for the documentation book's workflow.
+pub fn doc_summary(b: &saman::Blocking) -> villa::Result<ExitCode> {
+    let a = parse(Vec::new()).map_err(villa::Error::invalid)?;
+    let table = Table::load(b, &a.root)?;
+    let findings = summary::check(b, &a.root);
+    Ok(report(&table, findings, &BTreeMap::new(), false))
+}
+
 pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     let a = parse(args).map_err(villa::Error::invalid)?;
     let table = Table::load(b, &a.root)?;
     // `--changed` costs what the change costs: a change of no .rs file and no table input does no scan at all
     let scope = Scope::of(a.changed.as_deref(), a.commit_msg.is_some());
+    // the table of contents of the docs: a full run, and a change of a file under `docs/`
+    let pages = a
+        .changed
+        .as_deref()
+        .is_none_or(|c| c.iter().any(|p| p.starts_with("docs")));
     if !scope.tables && !scope.rust {
-        return Ok(report(&table, Vec::new(), &BTreeMap::new(), false));
+        let findings = if pages && a.commit_msg.is_none() {
+            summary::check(b, &a.root)
+        } else {
+            Vec::new()
+        };
+        return Ok(report(&table, findings, &BTreeMap::new(), false));
     }
     let members = table::members(b, &a.root)?;
     let separate = table::separate(b, &a.root);
@@ -156,8 +175,11 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         }
     }
     let mut findings = Vec::new();
+    if pages {
+        findings = summary::check(b, &a.root);
+    }
     if scope.tables {
-        findings = table::check(b, &a.root, &table, &members, &separate);
+        findings.extend(table::check(b, &a.root, &table, &members, &separate));
         findings.extend(table::check_separate(b, &a.root, &table, &separate));
         for (path, text) in table::clippy_files(b, &a.root, &table, &scanned) {
             let on_disk = eitri::fs::read_to_string(b, &path).unwrap_or_default();

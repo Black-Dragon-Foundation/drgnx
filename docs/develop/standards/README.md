@@ -58,6 +58,9 @@ crate's own dev-dependencies (a test back-edge); the dev-dependencies of its dep
   `.elc` is refused wherever it is (`target`, `node_modules` and dot folders are skipped). Every data file is TOML with
   a `schema` number and one typed reader in its owner crate ([settings.md](../settings.md#data-files)). A name that
   only holds `.eld` (`corpus.eld.gz`) passes, and so does an eval corpus row (`.jsonl`) that names an old `.eld` path.
+- Every page of `docs/` has an entry in the book's table of contents, `docs/SUMMARY.md` (`[standards/page-in-summary]`):
+  a full run, and a `--changed` run with a file under `docs/`. `cargo xtask doc-summary` asks this rule alone, for the
+  documentation book's workflow.
 - `--changed FILE…` (the pre-commit hook) checks those files and costs what the change costs: the table's checks run
   only when a changed file feeds them (`standards.toml`, a `Cargo.toml`, a `clippy.toml`, a `REPLACED.md`,
   `store-map.md`), the scan reads only the crates that hold a changed `.rs` file, and a change of any other file does no
