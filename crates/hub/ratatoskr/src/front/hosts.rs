@@ -755,6 +755,36 @@ impl muninn::host::Host for Front {
             }
         })
     }
+    fn file_anchors(&self) -> Boxed<'_, villa::Result<Option<muninn::host::Anchored>>> {
+        Box::pin(async move {
+            let db = self.tools().db();
+            let live = stjorn::records::mirror::live(db).await?;
+            let Ok(folder) = stjorn::records::memories::memory_root(&live, None) else {
+                return Ok(None);
+            };
+            let anchors = db
+                .read(|c| Ok(norn::write::memory::anchors::anchored(c)?))
+                .await
+                .map_err(|e| villa::Error::internal(e.to_string()))?;
+            Ok(Some(muninn::host::Anchored { folder, anchors }))
+        })
+    }
+    fn settle_anchors(
+        &self,
+        verdicts: Vec<norn::write::memory::anchors::Verdict>,
+    ) -> Boxed<'_, villa::Result<()>> {
+        Box::pin(async move {
+            let meta =
+                urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "memory/anchors");
+            self.tools()
+                .db()
+                .write(meta, move |tx| {
+                    Ok(norn::write::memory::anchors::settle(tx, &verdicts)?)
+                })
+                .await
+                .map_err(|e| villa::Error::internal(e.to_string()))
+        })
+    }
 }
 
 /// The runners queue as the dump of `debug stacks` reads it (`vaka`'s port). The queue and not the front, so that the dump
