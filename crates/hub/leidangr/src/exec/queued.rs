@@ -17,19 +17,6 @@ impl Inner {
         Some(meta_of(j, &p))
     }
 
-    /// What job J's row says it needs of the hub that starts it, beside its process: a relay (a container job granted a
-    /// network or keys: its sidecar), and keys. Read from its `pending`, never from what the OS shows; none when the row
-    /// has no start request.
-    pub(super) fn kind_from(j: &crate::runners::job::Job) -> Option<(bool, bool)> {
-        let p = serde_json::from_value::<Pending>(j.pending.clone()).ok()?;
-        let keyed = !j.place.keys.is_empty();
-        let relay = p
-            .container
-            .as_ref()
-            .is_some_and(|c| c.net.is_some() || keyed);
-        Some((relay, keyed))
-    }
-
     /// How job ID ended, once the job layer recorded it: the job store's end (its status, its exit, when), and the
     /// summary and rows of its log that [`Inner::finish`] wrote beside it ([`Recorded`], an output). None while it runs,
     /// and between the store's end and that record, so a reader never sees an end without its summary.
@@ -625,8 +612,17 @@ impl Inner {
     /// end unless the kernel still has their process (the job store's restart asks it). The jobs here it adopted.
     pub(super) async fn restore(self: Arc<Self>) -> HashSet<String> {
         let kept = queue::kept(&self.queue, self.hooks.sessions.as_deref()).await;
+        // a plain job whose process is gone and left its own exit is this layer's to end ([`Inner::reattach`]); a keyed or
+        // a networked one ends with its hub, whatever it left
+        let root = self.root.clone();
+        let left = Box::new(move |b: &saman::Blocking, j: &crate::runners::job::Job| {
+            Self::meta_from(j).is_some_and(|m| !m.keyed && m.relay.is_none())
+                && j.proc.as_ref().is_some_and(|p| {
+                    unit::left_exit(b, &root.join(&j.id), p.pid, p.start_time).is_some()
+                })
+        });
         // the owner holds every other message until this has run; its effects come back through the queue's output
-        self.queue.restore(kept).await.unwrap_or_else(|e| {
+        self.queue.restore(kept, left).await.unwrap_or_else(|e| {
             tracing::warn!("runners: the queue was not restored: {}", e.message());
             HashSet::new()
         })

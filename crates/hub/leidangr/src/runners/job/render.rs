@@ -165,6 +165,10 @@ pub fn phase(p: &Phase) -> String {
             How::ProcessLost(super::phase::Lost::Rebooted) => {
                 "infra: the machine started again; the job's process went with it".into()
             }
+            How::ProcessLost(super::phase::Lost::TimeBoxOver) => {
+                "infra: the job's time box ended while the hub was down, and its process is gone"
+                    .into()
+            }
             How::Oom(forseti::OomEnd::NeedsMoreThanTheMachine {
                 need_mib,
                 ceiling_mib,

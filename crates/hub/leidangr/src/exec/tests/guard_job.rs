@@ -231,6 +231,77 @@ fn progress_local_idle_job_stops_at_stall() {
     .unwrap();
 }
 
+/// [C] A job that a restarted hub adopts keeps its guard: its limits are those of its start request, and it stops at
+/// stall as it would under the hub that started it.
+#[test]
+fn an_adopted_job_keeps_its_guard() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let mut stalled = crate::proc::Command::new("sleep")
+            .arg("60")
+            .spawn(
+                b,
+                crate::proc::Io::Inherit,
+                crate::proc::Io::Inherit,
+                crate::proc::Io::Inherit,
+            )
+            .unwrap();
+        let pid = stalled.id() as i32;
+        let start_time = draugr::start_time(b, pid).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let q = left_starting_as(b, d.path(), "xadopted", &guarded_spec(d.path(), "make"));
+            q.launched_on_owner(
+                "xadopted",
+                crate::runners::job::Proc {
+                    pid,
+                    start_time,
+                    pgid: pid,
+                    boot_id: draugr::boot_id(b).unwrap(),
+                    unit: None,
+                    relay: None,
+                    keyed: false,
+                    entity: None,
+                    at: now(),
+                },
+            )
+            .unwrap();
+            // closed before the restart opens the store again
+            drop(q.end(b));
+            eitri::fs::write(b, d.path().join("exec/xadopted/log"), "its last line\n").unwrap();
+            let slice = idle_slice(b, d.path());
+            let (tx, mut read) = tokio::sync::mpsc::unbounded_channel();
+            let r = open_with(
+                b,
+                d.path(),
+                Hooks {
+                    guard_slice: Some(Arc::new(move |_| Some(slice.clone()))),
+                    guard_read: Some(Arc::new(move |_| {
+                        // the readings after the first one have no reader
+                        annall::done(tx.send(()), "test: a reading of the guard");
+                        Box::pin(std::future::ready(()))
+                    })),
+                    ..hooks()
+                },
+            );
+            r.restored().await;
+            assert_eq!(r.get("xadopted").await.unwrap().status, ExecStatus::Running);
+            // a guard reads each second
+            assert!(
+                stund::real::timeout(Duration::from_secs(10), read.recv())
+                    .await
+                    .is_ok_and(|told| told.is_some()),
+                "nobody guards the adopted job"
+            );
+            let row = ended(&r, "xadopted").await;
+            local_stuck(b, d.path(), &row, "xadopted", "stall");
+        });
+        annall::done(stalled.kill(), "tests");
+        annall::done(stalled.wait(), "tests");
+    })
+    .unwrap();
+}
+
 /// [C] (Task 33) The guard's stop of the hub's own job keeps its report in the hub's reports folder, named for the job.
 #[test]
 fn a_stuck_local_job_keeps_its_report_in_the_reports_folder() {

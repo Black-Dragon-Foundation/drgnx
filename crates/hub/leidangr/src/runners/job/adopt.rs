@@ -1,6 +1,6 @@
 //! A restarted hub's look at its jobs' processes (store batch 6d): jobs.db holds each job's [`Proc`], and the job store's
-//! restart asks the kernel about it, never a table of this process (a new hub's table is empty) and never the job's
-//! folder. A process is the job's only with its recorded start time in this boot; any other process with its pid is
+//! restart asks the kernel about it, never a table of this process (a new hub's table is empty). The job's folder is
+//! asked one thing, and only of a process that is gone: whether it left its own exit ([`of_job`]). A process is the job's only with its recorded start time in this boot; any other process with its pid is
 //! another's and is never signalled.
 
 use super::phase::{Found, Job, Lost, Proc};
@@ -21,11 +21,19 @@ pub fn found(p: &Proc, boot: Option<&str>, start_of: &dyn Fn(i32) -> Option<u64>
     }
 }
 
-/// What the kernel has of J's process, KERNEL asked about it: a job with no process here has none.
-pub fn of_job(j: &Job, kernel: &dyn Fn(&Proc) -> Found) -> Found {
-    j.proc
-        .as_ref()
-        .map_or(Found::Lost(Lost::ProcessGone), kernel)
+/// What the kernel has of J's process, KERNEL asked about it: a job with no process here has none. LEFT says whether a
+/// process that is gone left its own whole exit; it is asked after the kernel, for a process writes its exit before it
+/// goes.
+pub fn of_job(j: &Job, kernel: &dyn Fn(&Proc) -> Found, left: &dyn Fn(&Job) -> bool) -> Found {
+    let Some(p) = &j.proc else {
+        return Found::Lost(Lost::ProcessGone);
+    };
+    match kernel(p) {
+        // not after a reboot, also with a whole exit: a power cut can keep the exit and lose files that the job wrote
+        // before it. A pass whose files can be lost is a wrong pass, and a second run costs less
+        Found::Lost(Lost::ProcessGone) if left(j) => Found::Exited,
+        said => said,
+    }
 }
 
 /// The kernel's answer for a job's process, read on B: the boot id once, each start time from `/proc`.
@@ -93,5 +101,22 @@ mod tests {
             Found::Lost(Lost::ProcessGone),
             "no process"
         );
+    }
+
+    // [D] pure: the exit that a process left counts only when the process is gone in this boot. After a reboot it does
+    // not: a power cut can keep the exit and lose what the job wrote before it
+    #[test]
+    fn a_left_exit_counts_only_for_a_process_that_is_gone() {
+        let mut j = super::super::testkit::job("q1", &[]);
+        j.proc = Some(proc_in("boot-a"));
+        let said = |kernel: Found, left: bool| of_job(&j, &|_| kernel, &|_| left);
+        let gone = Found::Lost(Lost::ProcessGone);
+        assert_eq!(said(gone, true), Found::Exited);
+        assert_eq!(said(gone, false), gone);
+        assert_eq!(said(Found::Alive, true), Found::Alive);
+        let rebooted = Found::Lost(Lost::Rebooted);
+        assert_eq!(said(rebooted, true), rebooted);
+        j.proc = None;
+        assert_eq!(of_job(&j, &|_| gone, &|_| true), gone, "it never ran here");
     }
 }
