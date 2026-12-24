@@ -1464,3 +1464,36 @@ fn a_hidden_path_leaves_the_name_keyword_and_path_lists() {
         );
     })
 }
+
+/// A chunk of a text that no store holds has the key that the same text in a stored file has, so its vector is the
+/// cached one.
+#[test]
+fn the_chunks_of_an_unstored_text_have_the_keys_that_the_store_embeds() {
+    saman::block_on_current(async {
+        let (dir, store, texts) = indexed().await;
+        let c = cache(dir.path()).await;
+        let stored: Vec<[u8; 32]> = hrafn::missing(&store, &c, 100)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|(k, ..)| *k == KeyKind::Chunk)
+            .map(|(_, key, _)| key)
+            .collect();
+        let got = hrafn::index::unstored_chunks(
+            &store.parsers().current(),
+            "core/drgnx-hub.el",
+            texts["core/drgnx-hub.el"].as_bytes(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            got.iter().any(|u| u.embed_text.contains("drgnx-hub-call")),
+            "{got:?}"
+        );
+        for u in &got {
+            assert!(stored.contains(&u.key), "{u:?}");
+            assert!(u.line_start >= 1 && u.class == "code", "{u:?}");
+        }
+    })
+}

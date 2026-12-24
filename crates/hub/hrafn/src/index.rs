@@ -229,6 +229,28 @@ pub(crate) async fn build_fitted(
     }
 }
 
+/// A chunk of a text that no store holds, with the key its vector is stored under.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unstored {
+    pub line_start: u32,
+    pub line_end: u32,
+    pub symbol: Option<String>,
+    pub class: &'static str,
+    pub embed_text: String,
+    pub key: [u8; 32],
+}
+
+/// The chunks of BYTES as the file PATH that would be embedded, cut and keyed as tier 1 cuts the file: a chunk that the
+/// text did not change has the key of the stored one, so its vector is in the cache.
+pub async fn unstored_chunks(
+    _set: &Arc<ParserSet>,
+    _path: &str,
+    _bytes: &[u8],
+    _counter: Option<&dyn crate::tokens::TokenCount>,
+) -> Result<Vec<Unstored>, StoreError> {
+    Ok(Vec::new())
+}
+
 fn build_with(
     b: &saman::Blocking,
     set: &ParserSet,
