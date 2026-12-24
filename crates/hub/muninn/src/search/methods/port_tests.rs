@@ -276,6 +276,8 @@ fn a_project_does_not_open_on_another_base_while_its_own_is_not_known() {
         let base = dir.path().join("base");
         eitri::fs::create_dir_all(b, &base).unwrap();
         let base = eitri::fs::canonicalize(b, &base).unwrap();
+        let table = dir.path().join("table");
+        eitri::fs::create_dir_all(b, &table).unwrap();
         let dirs = hub.dirs().unwrap();
         let opened = Project::open(ProjectSpec {
             root,
@@ -284,7 +286,7 @@ fn a_project_does_not_open_on_another_base_while_its_own_is_not_known() {
             deny: dirs.deny.clone(),
             parsers: dirs.parsers.clone(),
             door: Arc::new(AllBut {
-                door: norn::project::Door::in_dir(b, &dir.path().join("table")),
+                door: norn::project::Door::in_dir(b, &table),
                 folder: base.clone(),
             }),
             config: hrafn::Config::default(),
