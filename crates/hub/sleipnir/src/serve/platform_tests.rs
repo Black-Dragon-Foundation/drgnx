@@ -634,6 +634,22 @@ fn rules_change_a_light_serves_admission_and_the_battery_of_every_serve() {
     .unwrap();
 }
 
+/// [D] pure: the bundle folder is `<root>/bin/<version>/`, read from the binary's path; a binary elsewhere is in none.
+#[test]
+fn the_installed_bundle_is_the_folder_the_binary_runs_from() {
+    assert_eq!(
+        installed_bundle(
+            Path::new("/r"),
+            Path::new("/r/bin/0123456789abcdef/sleipnir")
+        ),
+        Some("/r/bin/0123456789abcdef".into())
+    );
+    assert_eq!(
+        installed_bundle(Path::new("/r"), Path::new("/usr/bin/sleipnir")),
+        None
+    );
+}
+
 /// [D] The binary a `serve` runs from (the installed bundle, not the hub) names its bundle; with no binary given, the
 /// process's own is no bundle.
 #[test]

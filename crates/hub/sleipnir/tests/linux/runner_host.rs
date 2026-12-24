@@ -1509,7 +1509,7 @@ fn check_limits_passes_inside_a_fake_runner() {
         .filter_map(|k| Some((k.into(), stig::var_os(k)?)))
         .collect();
         podman::check_limits(b, Path::new("podman"), &env, Duration::from_secs(60)).unwrap();
-        let facts = jord::linux::probe::contract(b, &probe(b), Path::new("podman")).unwrap();
+        let facts = sleipnir::linux::contract::contract(b, &probe(b), Path::new("podman")).unwrap();
         assert!(
             facts.linger
                 && facts

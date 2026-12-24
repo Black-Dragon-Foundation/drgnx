@@ -403,7 +403,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn contract(&self, b: &saman::Blocking) -> Result<Facts, Vec<Missing>> {
-        probe::contract(b, &self.probe, Path::new("podman"))
+        crate::linux::contract::contract(b, &self.probe, Path::new("podman"))
     }
 
     /// Whether linger is on for this user (logind's live answer), so its jobs outlive the link.

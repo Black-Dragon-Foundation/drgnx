@@ -1,7 +1,6 @@
-//! The probe sends the runner's key facts (docs/plans/drgnx/2026-12-17-recorded-keys-phase1.md, Task 17).
+//! The probe sends the runner's key facts: what [`super::contract`] gives the host layer's contract.
 
-use super::super::key_facts;
-use crate::helper::facts::collect;
+use crate::helper::facts::{collect, host as key_facts};
 use forseti::recorded::Fact;
 
 const ALL: [Fact; 4] = [Fact::Kernel, Fact::Cpu, Fact::Memory, Fact::Gpu];

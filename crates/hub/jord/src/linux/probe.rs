@@ -7,10 +7,12 @@
 use super::psi;
 pub use super::psi::{Pressure, PsiLine, parse as parse_pressure};
 use super::run;
+use forseti::share::ShareFacts;
 use forseti::{Limits, MachineState};
 // what a host is once it meets the contract, and one thing it lacks with its fix: the `probe-result` and `hello-ok`
 // frames carry them
 use hofr::{Facts, Missing};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -396,8 +398,8 @@ impl Probe {
         eitri::fs::present(b, self.manager.join("memory.swap.max"))
     }
 
-    /// The facts the contract reports, read from the files (no tools run).
-    pub fn file_facts(&self, b: &saman::Blocking) -> FileFacts {
+    /// The facts the contract reports, read from the files (no tools run). SHARE is the caller's ([`FileFacts::share`]).
+    pub fn file_facts(&self, b: &saman::Blocking, share: ShareFacts) -> FileFacts {
         let mem = self.memory(b).unwrap_or_default();
         FileFacts {
             arch: std::env::consts::ARCH.to_string(),
@@ -417,7 +419,7 @@ impl Probe {
             battery: self.power(b).battery,
             swap_max_settable: self.swap_max_settable(b),
             net: super::netfacts::read(b, Path::new("/sys")),
-            share: crate::sync::share::probe(b, &self.folder).facts,
+            share,
         }
     }
 
@@ -1034,8 +1036,8 @@ pub struct FileFacts {
     pub swap_max_settable: bool,
     /// The host's interfaces ([`super::netfacts`]).
     pub net: Vec<hofr::net::NetFact>,
-    /// What the runner folder's file system can do for a second build folder ([`crate::sync::share::probe`]).
-    pub share: forseti::share::ShareFacts,
+    /// What the runner folder's file system can do for a second build folder (the output pool's own probe says it).
+    pub share: ShareFacts,
 }
 
 /// What the contract's tools answered on a host.
@@ -1058,21 +1060,8 @@ pub struct Observed {
     /// The tools ([`SYSTEMCTL`], [`PODMAN`], [`GIT`]) that did not answer in time: their items are not known to be
     /// lacking, and `judge` marks them [`Missing::late`].
     pub late: Vec<&'static str>,
-    /// The runner's key facts, as the recorder writes them ([`key_facts`]).
-    pub key_facts: std::collections::BTreeMap<String, String>,
-}
-
-/// The key facts of this host: every fact a pack may name, in the text of a recording.
-pub(crate) fn key_facts(b: &saman::Blocking) -> std::collections::BTreeMap<String, String> {
-    #[cfg(target_os = "linux")]
-    let facts = crate::helper::facts::host(b);
-    // the facts are the recorder's, and a system without the recorder records none
-    #[cfg(not(target_os = "linux"))]
-    let facts = {
-        let _unused = b;
-        std::collections::BTreeMap::new()
-    };
-    facts
+    /// The runner's key facts, as the recorder writes them (the caller's: the recorder is not the host layer's).
+    pub key_facts: BTreeMap<String, String>,
 }
 
 /// The controllers the caps need delegated: `--memory`, `--pids-limit`, `--cpus`.
@@ -1291,8 +1280,16 @@ pub fn answered(
     }
 }
 
-/// Runs the contract on this host with PODMAN: [`judge`] over what the tools answer.
-pub fn contract(b: &saman::Blocking, probe: &Probe, podman: &Path) -> Result<Facts, Vec<Missing>> {
+/// Runs the contract on this host with PODMAN: [`judge`] over what the tools answer. SHARE and KEY_FACTS are what the
+/// runner found itself: its pool's probe of the runner folder, and its recorder's facts. The facts name no per-unit view:
+/// the runner adds its own.
+pub fn contract(
+    b: &saman::Blocking,
+    probe: &Probe,
+    podman: &Path,
+    share: ShareFacts,
+    key_facts: BTreeMap<String, String>,
+) -> Result<Facts, Vec<Missing>> {
     let mut late = vec![];
     let systemd_user =
         run::systemctl_ok(b, &["show", "--property=Version", "--value"]).map_err(|e| {
@@ -1331,31 +1328,17 @@ pub fn contract(b: &saman::Blocking, probe: &Probe, podman: &Path) -> Result<Fac
     )
     .is_ok_and(|s| s == "yes");
     let cpuset_by_systemd = systemd_user.is_ok() && probe.cpuset_by_systemd(b).unwrap_or(false);
-    let facts = judge(&Observed {
+    judge(&Observed {
         uid: rustix::process::getuid().as_raw(),
         systemd_user,
         podman_info,
         git,
         linger,
         cpuset_by_systemd,
-        files: probe.file_facts(b),
+        files: probe.file_facts(b, share),
         selinux: super::confined::context(b),
         late,
-        key_facts: key_facts(b),
-    });
-    // whether this host makes a per-unit view: the `drgnx-view` of the bundle (next to this program) runs `--probe`
-    let bundle = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    facts.map(|mut f| {
-        // a per-unit view is a Linux mount namespace: elsewhere the facts name none
-        #[cfg(target_os = "linux")]
-        if let Some(dir) = &bundle {
-            (f.view, f.view_digest) = crate::view::host_probe(b, dir);
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _unused = (&bundle, &mut f);
-        f
+        key_facts,
     })
 }
 
@@ -1366,8 +1349,6 @@ mod tests {
 
     mod io_stat;
     mod need;
-    #[cfg(target_os = "linux")]
-    mod rk;
     mod trigger;
 
     fn info(

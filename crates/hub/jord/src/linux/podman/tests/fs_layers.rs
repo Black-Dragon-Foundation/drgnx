@@ -45,20 +45,6 @@ fn the_installed_bundle_is_mounted_read_only_where_the_runner_runs_from_one() {
             .any(|w| w == ["-e", "DRGNX_TEST_INSTALLED_BUNDLE=/installed-bundle"]),
         "{a:?}"
     );
-    assert_eq!(
-        crate::serve::installed_bundle(
-            std::path::Path::new("/r"),
-            std::path::Path::new("/r/bin/0123456789abcdef/sleipnir")
-        ),
-        Some("/r/bin/0123456789abcdef".into())
-    );
-    assert_eq!(
-        crate::serve::installed_bundle(
-            std::path::Path::new("/r"),
-            std::path::Path::new("/usr/bin/sleipnir")
-        ),
-        None
-    );
 }
 
 /// [D] pure: the line reads only as `fs-matrix = "/abs/path"` under `[features]`; a path a mount option cannot carry

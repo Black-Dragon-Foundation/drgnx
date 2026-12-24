@@ -266,6 +266,9 @@ pub fn spec(job: &Job) -> Spec {
     }
 }
 
+#[cfg(all(test, target_os = "macos"))]
+mod pinned_rust;
+
 #[cfg(test)]
 mod tests {
     use super::*;
