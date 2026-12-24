@@ -4714,7 +4714,6 @@ dependencies = [
  "http-body-util",
  "inventory",
  "jord",
- "kall",
  "kanna",
  "las",
  "libc",

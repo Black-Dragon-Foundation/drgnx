@@ -1061,7 +1061,7 @@ pub struct Kept {
 /// What `rq_rows`, `rq_history` and `graph_event` of `jobs.db` hold (read on the queue's owner, over the job store's one
 /// connection, before its restore), and the machines the sessions' rows in SESSIONS (`runtime.db`, none: no sessions'
 /// file) name.
-pub async fn kept(queue: &Queue, sessions: Option<&urdr::Handle>) -> Kept {
+pub async fn kept(queue: &Queue, sessions: Option<&dyn crate::exec::SessionMachines>) -> Kept {
     let rows = ask_rows(queue, |c| {
         let mut st = c.prepare("select job, attempt, row, verdict, machine from rq_rows")?;
         let rows = st
@@ -1125,20 +1125,10 @@ pub async fn kept(queue: &Queue, sessions: Option<&urdr::Handle>) -> Kept {
         .filter_map(StoredRun::row)
         .collect();
     let prefs = match sessions {
-        Some(sessions) => sessions
-            .read(|c| {
-                let mut st =
-                    c.prepare("select sid, machine from asession where machine is not null")?;
-                let rows = st
-                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(rows)
-            })
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!("runners: the sessions' machines in runtime.db: {e}");
-                vec![]
-            }),
+        Some(sessions) => sessions.read().await.unwrap_or_else(|e| {
+            tracing::warn!("runners: the sessions' machines in runtime.db: {e}");
+            vec![]
+        }),
         None => vec![],
     };
     let graph = ask_rows(queue, |c| super::graph::at_db(c, u64::MAX, None))

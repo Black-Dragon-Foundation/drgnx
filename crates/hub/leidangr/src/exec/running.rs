@@ -668,7 +668,7 @@ impl Inner {
         let Some(file) = progress::file_of(argv) else {
             return;
         };
-        if self.hooks.editors.is_none() {
+        if self.hooks.events.is_none() {
             return;
         }
         saman::lock(&self.progress).insert(id.to_owned(), (file, progress::Watch::default()));
@@ -713,7 +713,7 @@ impl Inner {
             all.remove(id);
         }
         drop(all);
-        if let Some(ed) = &self.hooks.editors {
+        if let Some(ed) = &self.hooks.events {
             for e in events {
                 ed.broadcast("exec-progress", e);
             }

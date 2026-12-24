@@ -28,13 +28,9 @@ mod agents {
 mod browser {
     pub use kanna::nevers;
 }
-mod coord {
-    pub use vitni::coord::Writer;
-}
+#[cfg(test)]
 mod settings {
-    #[cfg(test)]
     pub use hattr::*;
-    pub use kall::editors as agents;
 }
 #[cfg(test)]
 mod idle {

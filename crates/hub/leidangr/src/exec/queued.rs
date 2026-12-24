@@ -297,14 +297,7 @@ impl Inner {
     /// The project registry: norn's project table (the hub's work.db), asked through its door; none without a store.
     pub(super) async fn projects(&self) -> &Projects {
         self.projects
-            .get_or_init(|| async {
-                Projects::new(
-                    self.hooks
-                        .writer
-                        .as_ref()
-                        .map(|w| norn::project::Door::new(w.db.clone())),
-                )
-            })
+            .get_or_init(|| async { Projects::new(self.hooks.projects.clone()) })
             .await
     }
 
@@ -631,7 +624,7 @@ impl Inner {
     /// again, those on runners keep their attempts, detached until their runner's `hello`, and those that ran here
     /// end unless the kernel still has their process (the job store's restart asks it). The jobs here it adopted.
     pub(super) async fn restore(self: Arc<Self>) -> HashSet<String> {
-        let kept = queue::kept(&self.queue, self.hooks.runtime.as_ref()).await;
+        let kept = queue::kept(&self.queue, self.hooks.sessions.as_deref()).await;
         // the owner holds every other message until this has run; its effects come back through the queue's output
         self.queue.restore(kept).await.unwrap_or_else(|e| {
             tracing::warn!("runners: the queue was not restored: {}", e.message());

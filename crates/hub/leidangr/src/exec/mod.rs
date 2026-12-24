@@ -53,6 +53,7 @@ use crate::runners::queue::{
 use crate::runners::sync;
 use crate::sandbox::SessionShape;
 use gleipnir::{Refusal, Rule};
+use hattr::host::Boxed;
 use jord::linux::progress::{self as pguard, GuardLimits};
 use runstav::methods::exec::{ExecDone, ExecRow, ExecStatus, ExecSummary};
 use runstav::wire::{Error, ErrorCode};
@@ -307,8 +308,12 @@ pub type GuardRead = Arc<
 /// memory cap and whether a user systemd carries the units.
 #[derive(Clone)]
 pub struct Hooks {
-    pub writer: Option<crate::coord::Writer>,
-    pub editors: Option<Arc<crate::settings::agents::Editors>>,
+    /// The door of the hub's project table (in `work.db`); none: no project is known (tests).
+    pub projects: Option<norn::project::Door>,
+    /// Where a job's record in the hub's work graph is written; none: no record (tests).
+    pub work: Option<Arc<dyn Work>>,
+    /// The hub's event feed to the user's connections; none: nobody listens (tests).
+    pub events: Option<Arc<dyn Events>>,
     /// `MemoryMax` of a unit (`agents-job-memory`).
     pub memory: String,
     pub systemd: bool,
@@ -324,9 +329,9 @@ pub struct Hooks {
     /// How this machine admits the queue's jobs (`runners::local`): live on Linux, else by count.  The user's servers
     /// (no time box) never queue.
     pub admission: Admission,
-    /// `runtime.db`: what the queue reads of the sessions' rows once, at its restart story (the machine a session was
-    /// moved to, `asession.machine`); none: no such preference.
-    pub runtime: Option<urdr::Handle>,
+    /// The machine each session was moved to, kept in the hub's sessions' store: the queue reads it once, at its restart
+    /// story, and writes each move; none: no such preference.
+    pub sessions: Option<Arc<dyn SessionMachines>>,
     /// The login shell's variables (`env/set`): the base environment of every job and podman the hub starts.
     pub shell_env: crate::shell_env::ShellEnv,
     /// The hub's host addresses and never-set (the browser's watches), which a networked job's proxy judges
@@ -417,6 +422,31 @@ pub type ScopeOf = Arc<dyn Fn(&str) -> Option<(i32, u64)> + Send + Sync>;
 #[cfg(any(test, feature = "test-support"))]
 pub type Freezer = Arc<dyn Fn(&Path) -> villa::Result<sync::Frozen> + Send + Sync>;
 
+/// [`Hooks::work`]: the job's record in the hub's work graph.
+pub trait Work: Send + Sync {
+    /// The job NEW starts: its entity's id.
+    fn started(&self, new: norn::write::exec::ExecNew) -> Boxed<'_, villa::Result<String>>;
+    /// The job of ENTITY ended as END says.
+    fn ended(
+        &self,
+        entity: String,
+        end: norn::write::exec::ExecEnd,
+    ) -> Boxed<'_, villa::Result<()>>;
+}
+
+/// [`Hooks::events`]: an event of the jobs, to every connection that listens.
+pub trait Events: Send + Sync {
+    fn broadcast(&self, event: &str, data: serde_json::Value);
+}
+
+/// [`Hooks::sessions`]: the machine each session's next jobs go to.
+pub trait SessionMachines: Send + Sync {
+    /// Each session that was moved, with its machine.
+    fn read(&self) -> Boxed<'_, villa::Result<Vec<(String, String)>>>;
+    /// Session SID was moved to MACHINE: kept with its row. It does not wait for the write.
+    fn keep(&self, sid: &str, machine: &str);
+}
+
 /// [`Hooks::cards`]: the hub's half of the host-port cards ([`hostgrants`]).
 pub type Cards = Arc<dyn hostgrants::CardHub>;
 
@@ -453,8 +483,9 @@ impl Hooks {
 impl Default for Hooks {
     fn default() -> Hooks {
         Hooks {
-            writer: None,
-            editors: None,
+            projects: None,
+            work: None,
+            events: None,
             memory: "4G".into(),
             systemd: false,
             podman: None,
@@ -470,7 +501,7 @@ impl Default for Hooks {
             } else {
                 Admission::default()
             },
-            runtime: None,
+            sessions: None,
             shell_env: crate::shell_env::ShellEnv::default(),
             nevers: None,
             cards: None,
@@ -1195,14 +1226,21 @@ impl Runner {
                 owner: Mutex::new(Some(owner)),
             });
             inner.freezing.start(&self.owners);
+            if let Some(sessions) = inner.hooks.sessions.clone() {
+                inner
+                    .queue
+                    .keep_machines_with(Arc::new(move |sid: &str, machine: &str| {
+                        sessions.keep(sid, machine)
+                    }));
+            }
             // a check that ended: its freeze goes, and the editors hear it (`runners/check-ended`)
             let weak = Arc::downgrade(&inner);
-            let editors = inner.hooks.editors.clone();
+            let events = inner.hooks.events.clone();
             inner.queue.on_check_ended(Box::new(move |e| {
                 if let Some(i) = weak.upgrade() {
                     saman::lock(&i.frozen).remove(&e.check);
                 }
-                if let Some(ed) = &editors {
+                if let Some(ed) = &events {
                     ed.broadcast("runners/check-ended", json!(e));
                 }
             }));
