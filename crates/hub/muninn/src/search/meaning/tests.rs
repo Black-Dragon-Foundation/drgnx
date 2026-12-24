@@ -195,6 +195,7 @@ fn a_chunk_in_the_cache_is_not_embedded_again() {
 fn without_a_model_of_this_machine_every_changed_text_is_named() {
     run(|b| {
         let rig = Rig::new(b, Engine::default());
+        eitri::fs::write(b, rig.dir.path().join("gone.txt"), "old\n").unwrap();
         let asides = rig.asides(
             b,
             &[("a.txt", Some("new\n")), ("gone.txt", None)],
