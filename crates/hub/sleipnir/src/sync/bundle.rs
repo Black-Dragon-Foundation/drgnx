@@ -60,6 +60,7 @@ pub struct Receiver {
     path: PathBuf,
     file: fs::File,
     offset: u64,
+    lock_limit: std::time::Duration,
 }
 
 impl Receiver {
@@ -109,7 +110,14 @@ impl Receiver {
             path,
             file,
             offset,
+            lock_limit: super::git::GIT_LIMIT,
         })
+    }
+
+    /// The most that [`Receiver::finish`] waits for the mirror's writer (else [`super::git::GIT_LIMIT`]).
+    pub fn wait_at_most(mut self, limit: std::time::Duration) -> Receiver {
+        self.lock_limit = limit;
+        self
     }
 
     /// The bytes received so far: where the hub resumes.
@@ -159,7 +167,7 @@ impl Receiver {
         let r = if h.finalize()[..] != self.want.sha256[..] {
             Err(refused(name, "the bundle's bytes don't hash to its sha256"))
         } else {
-            Mirror::writer(b, &self.root, &self.repo).and_then(|w| {
+            Mirror::writer_within(b, &self.root, &self.repo, self.lock_limit).and_then(|w| {
                 Mirror::ensure_with(b, &w, &self.root, &self.repo)
                     .and_then(|m| m.fetch_bundle(b, &w, &self.path))
             })

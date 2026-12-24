@@ -167,6 +167,63 @@ fn admitted_j1(b: &saman::Blocking, h: &mut Hand<Out>) {
     run_all(b, h);
 }
 
+// [D] pure (c60): an import of a bundle whose mirror another writer never lets go is not waited for past its limit:
+// the attempt ends as a fault of the runner (`infra: setup`), never as a red
+#[test]
+fn a_bundle_import_that_cannot_lock_its_mirror_ends_as_a_runner_fault() {
+    use sha2::Digest as _;
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, out, _calls) = hand(b, d.path());
+        h.set_lock_limit(std::time::Duration::from_millis(50));
+        admitted_j1(b, &mut h);
+        // the mirror is made first: what takes its writer here is then the bundle's import alone
+        let root = d.path().join("root");
+        crate::sync::mirror::Mirror::ensure(b, &root, "r1").unwrap();
+        let writer = crate::sync::mirror::Mirror::writer(b, &root, "r1").unwrap();
+        assert!(h.frame(
+            b,
+            Frame::SyncHave {
+                r: jr(),
+                repo: "r1".into(),
+                input_key: String::new(),
+                commit: "0".repeat(40),
+                tree: String::new(),
+                manifest: vec![],
+            },
+        ));
+        run_all(b, &mut h);
+        out.take();
+        let bytes = vec![1, 2, 3, 4];
+        let sha = sha2::Sha256::digest(&bytes).into();
+        assert!(h.frame(
+            b,
+            Frame::Bundle {
+                r: jr(),
+                id: "b1".into(),
+                offset: 0,
+                total: 4,
+                sha256: Some(crate::proto::Sha256(sha)),
+                bytes,
+            },
+        ));
+        run_all(b, &mut h);
+        // the loop's tick pumps the ended attempt's result
+        assert!(h.tick(b));
+        run_all(b, &mut h);
+        let frames = out.take();
+        let ended = frames.iter().find_map(|f| match f {
+            Frame::Finished { result, .. } => Some(result.clone()),
+            _ => None,
+        });
+        let ended = ended.unwrap_or_else(|| panic!("no end: {frames:?}"));
+        assert!(ended["verdict"].to_string().contains("Infra"), "{ended}");
+        drop(writer);
+        h.end(b);
+    })
+    .unwrap();
+}
+
 /// The phase of j1's record in its folder under D.
 fn phase_on_disk(b: &saman::Blocking, d: &Path) -> forseti::attempt::Phase {
     let dir = crate::serve::attempts::dir(&d.join("root"), "j1", 1);

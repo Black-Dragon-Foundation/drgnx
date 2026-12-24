@@ -140,7 +140,7 @@ impl Ran {
 }
 
 /// How long one git command may run (a fetch of a big origin over a slow link is the longest) before its group is killed.
-pub(super) const GIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+pub(crate) const GIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// Runs `cmd`, feeding it `input` on stdin (the feed and the reads run together, so a full stdout pipe never blocks it).
 pub(crate) fn spawn(

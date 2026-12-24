@@ -177,10 +177,19 @@ pub fn used(b: &saman::Blocking, root: &Path, repo_id: &str) {
 impl Mirror {
     /// Waits until it is the one writer of mirror REPO_ID under ROOT.
     pub fn writer(b: &saman::Blocking, root: &Path, repo_id: &str) -> Result<Writer> {
+        Mirror::writer_within(b, root, repo_id, super::git::GIT_LIMIT)
+    }
+
+    /// [`Mirror::writer`], waiting at most LIMIT.
+    pub fn writer_within(
+        b: &saman::Blocking,
+        root: &Path,
+        repo_id: &str,
+        limit: std::time::Duration,
+    ) -> Result<Writer> {
         let path = writer_path(b, root, repo_id)?;
         // a writer that never lets go fails this attempt as a fault of the runner, as a git command past its limit does
-        let claim =
-            eitri::claim::hold_within(b, &path, super::git::GIT_LIMIT).map_err(claim_err)?;
+        let claim = eitri::claim::hold_within(b, &path, limit).map_err(claim_err)?;
         Ok(Writer {
             id: repo_id.to_string(),
             claim,

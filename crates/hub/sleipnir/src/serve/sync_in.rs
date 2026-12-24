@@ -84,8 +84,7 @@ fn put_blob(
 /// into the mirror.
 fn bundle_chunk(
     b: &saman::Blocking,
-    root: &Path,
-    repo: &str,
+    (root, repo, limit): (&Path, &str, std::time::Duration),
     rx: Option<(Sha256, Receiver)>,
     (offset, total, sha): (u64, u64, Sha256),
     bytes: &[u8],
@@ -102,7 +101,7 @@ fn bundle_chunk(
                 size: total,
             };
             match Receiver::open(b, root, repo, want) {
-                Ok(rx) => rx,
+                Ok(rx) => rx.wait_at_most(limit),
                 Err(e) => return failed(&e),
             }
         }
@@ -257,11 +256,12 @@ impl<W: Write + 'static> Serve<W> {
         // the receiver goes with the call (the attempt's next frame waits for it) and comes back
         let rx = l.bundle.take();
         let r = r.clone();
+        let limit = self.lock_limit;
         self.call(
             &calls::SYNC,
             "bundle",
             Some(key.clone()),
-            move |b| bundle_chunk(b, &root, &repo, rx, (offset, total, sha), &bytes),
+            move |b| bundle_chunk(b, (&root, &repo, limit), rx, (offset, total, sha), &bytes),
             move |s, _b, done| match done {
                 // stopped meanwhile: the part of the bundle that is here goes with it
                 Ok(c) if s.syncing(&r).is_none() => s.drop_part(c.rx),

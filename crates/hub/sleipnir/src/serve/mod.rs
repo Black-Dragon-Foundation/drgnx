@@ -549,6 +549,8 @@ enum Next {
 /// One `serve` process.
 pub struct Serve<W: Write + 'static> {
     cfg: std::sync::Arc<Config>,
+    /// The most a bundle's import waits for its mirror's writer: the git limit, unless a test says less.
+    lock_limit: std::time::Duration,
     w: FrameWriter<W>,
     /// The calls in flight on the blocking classes, and the frames that wait for their attempt ([`calls`]).
     calls: calls::Calls<W>,
@@ -797,6 +799,7 @@ impl<W: Write + 'static> Serve<W> {
             root_lock,
             arrived: None,
             cfg: cfg.into(),
+            lock_limit: crate::sync::git::GIT_LIMIT,
             w: FrameWriter::new(output),
             calls: Default::default(),
             platform: platform.into(),
