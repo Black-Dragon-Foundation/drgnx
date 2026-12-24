@@ -306,3 +306,41 @@ fn the_largest_cap_counts_a_machine_that_is_away() {
     })
     .unwrap();
 }
+
+/// [D] the estimate of a job that ran out of memory is cut to what the machine admits when empty; another job of the same
+/// key, and the history, keep the measured peak
+#[test]
+fn an_oom_jobs_estimate_is_cut_to_what_the_machine_admits() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            let hello = Frame::HelloOk {
+                version: PROTO_VERSION,
+                bundle: String::new(),
+                hub_id: "h".into(),
+                runner_id: String::new(),
+                boot_id: String::new(),
+                linger: true,
+                attempts: vec![],
+                missing: vec![],
+                ceiling_mib: 4_000,
+            };
+            frame(&q, "r1", hello, 100);
+            q.submit_on_owner(job("x1", Priority::P3, 512), 100);
+            let spec = q.spec_on_owner("x1").unwrap();
+            let ran = json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": 3744, "jobs": 4});
+            let s2 = spec.clone();
+            q.hand(move |_, q, st| q.record_run(st, &s2, "r1", &ran, 150));
+            let (cut, kept) = q.core(move |st| {
+                let of = |oomed| st.estimate_on(&spec, None, "r1", 0, oomed).mem_p95_mib;
+                (of(true), of(false))
+            });
+            assert_eq!(kept, Some(3744));
+            let margin = forseti::SizingSettings::default().cache_margin_mib;
+            assert_eq!(cut, Some(forseti::control::largest_admitted(4_000, margin)));
+        })
+    })
+    .unwrap();
+}

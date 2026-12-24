@@ -207,7 +207,13 @@ fn a_bundle_import_that_cannot_lock_its_mirror_ends_as_a_runner_fault() {
                 bytes,
             },
         ));
+        let began = stund::real::instant();
         run_all(b, &mut h);
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(10),
+            "the given bound ended the wait: {:?}",
+            began.elapsed()
+        );
         // the loop's tick pumps the ended attempt's result
         assert!(h.tick(b));
         run_all(b, &mut h);
