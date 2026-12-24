@@ -230,7 +230,9 @@ impl Host for FakeHost {
         Box::pin(async { Ok(()) })
     }
     /// It embeds no entities.
-    fn chain_moved(&self, _retry: bool) {}
+    fn chain_moved(&self, _retry: bool) -> Boxed<'_, ()> {
+        Box::pin(async {})
+    }
     fn chain_entries(&self) -> Boxed<'_, Result<Vec<ChainEntry>, Error>> {
         Box::pin(async { Ok(Vec::new()) })
     }

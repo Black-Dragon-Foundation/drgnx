@@ -189,8 +189,14 @@ impl Rig {
     /// The process begins to open the project ID. Its epoch.
     async fn begins(&self, id: &str) -> u64 {
         let port: &dyn Host = &*self.front;
-        let opens = port.project_moved(id, ProjectMove::Opens { root: at(id) });
-        opens.await.unwrap().expect("it opens")
+        let opens = ProjectMove::Opens {
+            root: at(id),
+            by_name: false,
+        };
+        port.project_moved(id, opens)
+            .await
+            .unwrap()
+            .expect("it opens")
     }
 
     /// The next process is told to open the projects IDS, and ends when it has begun them. The one after it can start. LATE

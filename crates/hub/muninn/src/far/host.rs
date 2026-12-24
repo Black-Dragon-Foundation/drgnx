@@ -38,12 +38,11 @@ const OVERLAY_PATHS: &str = "host/overlay-paths";
 const UNSAVED_TEXTS: &str = "host/unsaved-texts";
 const FILE_ANCHORS: &str = "host/file-anchors";
 const SETTLE_ANCHORS: &str = "host/settle-anchors";
+const CHAIN_MOVED: &str = "host/chain-moved";
 const CHAIN_ENTRIES: &str = "host/chain-entries";
 const PACKS_LOADED: &str = "host/packs-loaded";
 /// The event of [`Reader::broadcast`].
 const BROADCAST: &str = "host/broadcast";
-/// The event of [`Host::chain_moved`].
-const CHAIN_MOVED: &str = "host/chain-moved";
 
 /// The answer of [`SETTINGS_OF`]: the names, and the generation of the settings that has the values under them.
 #[derive(Debug, Serialize, Deserialize)]
@@ -290,9 +289,14 @@ impl Host for FarHost {
         self.asked(SETTLE_ANCHORS, verdicts)
     }
 
-    fn chain_moved(&self, retry: bool) {
-        // an ended link ends this process, and the hub reads the chain again with the next one
-        self.wire.tell(CHAIN_MOVED, Value::Bool(retry));
+    fn chain_moved(&self, retry: bool) -> Boxed<'_, ()> {
+        let told = ask::<()>(&*self.wire, CHAIN_MOVED, retry);
+        Box::pin(async move {
+            if let Err(e) = told.await {
+                // an ended link ends this process, and the hub reads the chain again with the next one
+                tracing::debug!("search: the hub does not hear of its chain: {}", e.message);
+            }
+        })
     }
 
     fn chain_entries(&self) -> Boxed<'_, Result<Vec<ChainEntry>, Error>> {
@@ -354,6 +358,10 @@ pub fn answer_host(host: Arc<dyn Host>, method: &str, params: Value) -> Option<R
         SETTLE_ANCHORS => answer(SETTLE_ANCHORS, params, move |verdicts| async move {
             Ok(h.settle_anchors(verdicts).await.map_err(Fault::from))
         }),
+        CHAIN_MOVED => answer(CHAIN_MOVED, params, move |retry| async move {
+            h.chain_moved(retry).await;
+            Ok(())
+        }),
         CHAIN_ENTRIES => answer(CHAIN_ENTRIES, params, move |(): ()| async move {
             h.chain_entries().await
         }),
@@ -372,7 +380,6 @@ pub fn tell_host(host: &dyn Host, event: &str, data: Value) -> bool {
             // nobody waits for the answer to an event, and the step counts from the call
             drop(host.project_moved(&s.id, s.m));
         }),
-        CHAIN_MOVED => read::<bool>(CHAIN_MOVED, data).map(|retry| host.chain_moved(retry)),
         _ => return false,
     };
     if let Err(e) = took {

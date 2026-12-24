@@ -106,30 +106,21 @@ fn only_the_users_ask_for_its_index_opens_a_project_that_ended_the_search() {
     with_front(async |front, dir| {
         let root = repo(dir, "porch").await;
         let id = front.door().identify(&root).await.unwrap().id;
+        let opens = async |by_name| {
+            let root = root.clone();
+            Host::project_moved(&*front, &id, ProjectMove::Opens { root, by_name }).await
+        };
         for handled in [false, true] {
-            let opens = ProjectMove::Opens { root: root.clone() };
-            let begun = Host::project_moved(&*front, &id, opens).await;
+            let begun = opens(false).await;
             assert!(begun.is_ok(), "{begun:?}");
             assert_eq!(front.opens.index_ended(), handled);
         }
-        let ask = async |method: &str, params: Value| {
-            let (p, _) = (registry::find(method).unwrap().decode)(&params).unwrap();
-            let answer = super::index::serve(&front, p).await;
-            assert!(
-                answer.ok().expect("a row of the search").is_err(),
-                "no search runs"
-            );
-            let state = front.opens.read(|l| l.get(&id).unwrap().state);
-            matches!(state, State::Opening { sent: false, .. })
-        };
-        assert!(!ask("search/symbols", json!({"root": root, "name": "x"})).await);
-        // its words name the way back
+        // the refusal names the way back
+        let why = opens(false).await.unwrap_err();
+        assert!(why.contains("`ratatoskr search index ROOT`"), "{why}");
+        assert!(matches!(opens(true).await, Ok(Some(_))));
         let state = front.opens.read(|l| l.get(&id).unwrap().state);
-        let State::Closed { why } = state else {
-            panic!("{state:?}");
-        };
-        assert!(why.to_string().contains("`ratatoskr search index ROOT`"));
-        assert!(ask("search/index", json!({"root": root})).await);
+        assert!(matches!(state, State::Opening { .. }), "{state:?}");
     })
 }
 
@@ -161,7 +152,7 @@ fn the_index_port_wakes_the_entity_embedder() {
     with_front(async |front, _dir| {
         let entities = front.search.entities();
         for retry in [false, true] {
-            Host::chain_moved(&*front, retry);
+            Host::chain_moved(&*front, retry).await;
             let mut now = std::task::Context::from_waker(std::task::Waker::noop());
             assert!(std::pin::pin!(entities.told()).poll(&mut now).is_ready());
             assert_eq!(entities.take_retry(), retry);
@@ -286,11 +277,19 @@ fn the_index_port_changes_its_stamp_when_a_vector_key_changes() {
     })
 }
 
+/// The project at ROOT is being opened for a question.
+fn needed(root: &Path) -> ProjectMove {
+    ProjectMove::Opens {
+        root: root.into(),
+        by_name: false,
+    }
+}
+
 /// The steps of one project through PORT, in the order of their calls, whoever awaits an answer and when. It reads only what
 /// PORT answers, so it holds for each port to the hub, in this process or over a link. An `Opens` of a project that opens
 /// or is open answers the epoch that it has, and one of a closed project the next epoch.
 async fn steps_count_from_their_calls(port: &dyn Host, root: &Path) {
-    let opens = || ProjectMove::Opens { root: root.into() };
+    let opens = || needed(root);
     let fails = |epoch| ProjectMove::OpenFailed {
         epoch,
         why: OpenFail::Index,
@@ -312,7 +311,7 @@ async fn steps_count_from_their_calls(port: &dyn Host, root: &Path) {
 /// A step of an opening that has ended does nothing to the opening that came after it. As
 /// [`steps_count_from_their_calls`], it reads only what PORT answers.
 async fn late_steps_change_nothing(port: &dyn Host, root: &Path) {
-    let opens = || ProjectMove::Opens { root: root.into() };
+    let opens = || needed(root);
     let why = OpenFail::Index;
     let tell = async |m| annall::done(port.project_moved("p1", m).await, "a step");
     assert_eq!(port.project_moved("p1", opens()).await, Ok(Some(1)));
@@ -407,7 +406,7 @@ fn two_hundred_steps_over_the_link_keep_their_order() {
         over_the_link(&front, async |port| {
             let root = dir.join("p");
             for epoch in 1..=200 {
-                let opens = port.project_moved("p1", ProjectMove::Opens { root: root.clone() });
+                let opens = port.project_moved("p1", needed(&root));
                 let why = OpenFail::Index;
                 drop(port.project_moved("p1", ProjectMove::OpenFailed { epoch, why }));
                 assert_eq!(opens.await, Ok(Some(epoch)));

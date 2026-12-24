@@ -164,6 +164,8 @@ struct OpenWith {
     remotes: Vec<crate::host::VectorsProvider>,
     /// The `embed` chain names the local engine.
     names_engine: bool,
+    /// The user asks for the project's index ([`ProjectMove::Opens`](crate::host::ProjectMove::Opens)).
+    by_name: bool,
 }
 
 /// The servers of the gateway that can embed, in its order, or why it cannot say them.
@@ -525,7 +527,7 @@ impl Hub {
                 while rows.changed().await.is_ok() {
                     // with no host yet there is no entity embedder either: it reads its first chain when it starts
                     if let Some(host) = me.upgrade().and_then(|hub| hub.host()) {
-                        host.chain_moved(false);
+                        host.chain_moved(false).await;
                     }
                 }
             });
@@ -887,15 +889,17 @@ impl Hub {
 
     /// The project of ROOT, opened if it is not (and opened again when its settings say something else).
     pub async fn project(&self, host: &dyn Host, root: &Path) -> Result<Arc<Project>, Error> {
-        Ok(self.project_asked(host, root).await?.0)
+        Ok(self.project_asked(host, root, false).await?.0)
     }
 
     /// [`Hub::project`], with what the hub said on the way that a question goes on with. All that needs only ROOT is asked at
-    /// the same time: over a link that is one way there and back.
+    /// the same time: over a link that is one way there and back. BY_NAME: the user asks for the project's index, which also
+    /// opens a project that ended the search.
     async fn project_asked(
         &self,
         host: &dyn Host,
         root: &Path,
+        by_name: bool,
     ) -> Result<(Arc<Project>, Asked), Error> {
         let dirs = self.dirs()?;
         // `search.cache-cap` as it is now, for the caches' next sweep (a change applies at once); held to the end,
@@ -982,6 +986,7 @@ impl Hub {
                 embedders,
                 remotes,
                 names_engine,
+                by_name,
             },
         );
         let held = slot.clone();
@@ -1022,6 +1027,7 @@ impl Hub {
             embedders,
             remotes,
             names_engine,
+            by_name,
         } = given;
         let dirs = self.dirs()?;
         // read in the turn, so a question that waited for its turn never opens the project under older settings again
@@ -1063,7 +1069,7 @@ impl Hub {
             };
             opens::end(Some(host), old, Some(why)).await;
         }
-        let opening = opens::Opening::of(bound.clone(), &id, &real).await?;
+        let opening = opens::Opening::of(bound.clone(), &id, &real, by_name).await?;
         let opened = Project::open(ProjectSpec {
             root: real.clone(),
             state: paths::state_dir(&dirs.env),
@@ -1625,7 +1631,7 @@ impl Hub {
         root: &Path,
         base: bool,
     ) -> Result<(Arc<Project>, ViewOf, Asked), Error> {
-        let (p, asked) = self.project_asked(host, root).await?;
+        let (p, asked) = self.project_asked(host, root, false).await?;
         // the gate of the base and of the tree runs inside: the view is exact, or says what lags
         let of = if base {
             p.base_view().await.map_err(project_error)?
@@ -2200,7 +2206,8 @@ impl Hub {
     }
 
     async fn index(&self, host: &dyn Host, i: w::IndexParams) -> Result<w::Started, Error> {
-        let p = self.project(host, Path::new(i.root.as_str())).await?;
+        let root = Path::new(i.root.as_str());
+        let (p, _) = self.project_asked(host, root, true).await?;
         if i.now == Some(true) {
             p.index_now().await.map_err(project_error)?;
         }
@@ -2702,7 +2709,7 @@ pub(crate) async fn answer(
         Params::SearchIndex(i) => arm!(hub.index(host, i).await.map(|s| json!(s))),
         Params::SearchEmbedders(_) => arm!(hub.embedders(host).await.map(|e| json!(e))),
         Params::SearchEmbedRetry(_) => {
-            host.chain_moved(true);
+            host.chain_moved(true).await;
             Ok(json!(true))
         }
         Params::SearchModelDownload(d) => {

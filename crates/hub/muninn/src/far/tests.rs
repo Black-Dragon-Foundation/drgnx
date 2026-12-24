@@ -353,8 +353,9 @@ impl Host for Scripted {
         self.note(("settle_anchors", verdicts));
         ready(self.script.or(()))
     }
-    fn chain_moved(&self, retry: bool) {
+    fn chain_moved(&self, retry: bool) -> Boxed<'_, ()> {
         self.note(("chain_moved", retry));
+        ready(())
     }
     fn chain_entries(&self) -> Boxed<'_, Result<Vec<ChainEntry>, Error>> {
         self.note("chain_entries");
@@ -376,8 +377,13 @@ impl Host for Scripted {
 
 /// The steps of a project, each kind once.
 fn moves(root: &Path, epoch: u64) -> Vec<ProjectMove> {
+    let opens = |by_name| ProjectMove::Opens {
+        root: root.into(),
+        by_name,
+    };
     let mut all = vec![
-        ProjectMove::Opens { root: root.into() },
+        opens(false),
+        opens(true),
         ProjectMove::Opened { epoch },
         ProjectMove::Deletes,
         ProjectMove::Closed { epoch },
@@ -472,7 +478,7 @@ async fn each_answer(host: &dyn Host, s: &Script) -> Vec<String> {
         verdict(Found::Changed),
     ];
     out.push(result(host.settle_anchors(verdicts).await));
-    host.chain_moved(s.yes);
+    host.chain_moved(s.yes).await;
     out.push(format!("{:?}", host.chain_entries().await));
     out.push(format!("{:?}", host.packs_loaded().await));
     out

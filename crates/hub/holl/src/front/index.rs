@@ -14,7 +14,6 @@ pub(crate) mod linked;
 mod read;
 
 use super::Front;
-use crate::projects::{Asker, Event};
 use crate::services::Services;
 use mimir::BoxFuture;
 use muninn::far::FarIndex;
@@ -229,35 +228,7 @@ pub(crate) async fn serve(f: &Front, p: Params) -> Asked {
         // a read is noted in the agent's ledger, so it is never asked twice: it looks at the deny-list itself
         Params::SearchRead(p) => Ok(read::read(f, p).await.map(|text| json!(text))),
         Params::SearchBypassDeny(p) => Ok(f.search.bypass_deny(&p).await.map(|is| json!(is))),
-        p => {
-            if let Params::SearchIndex(index) = &p {
-                asked_by_name(f, Path::new(index.root.as_str())).await;
-            }
-            f.search.index().ask(p).await
-        }
-    }
-}
-
-/// The user asks for the index of the project at ROOT by its name. One that ended the search two times is closed for each
-/// question, and this tries it once more.
-async fn asked_by_name(f: &Front, root: &Path) {
-    // the door may write for a folder that it sees first: it is asked only when there is such a project
-    if f.opens.read(|list| list.ended_index().next().is_none()) {
-        return;
-    }
-    let Ok(who) = f.door().identify(root).await else {
-        // the search says itself what is wrong with the folder
-        return;
-    };
-    if f.opens
-        .read(|list| list.ended_index().any(|id| id == who.id))
-    {
-        let asked = Event::Asked {
-            id: who.id,
-            root: who.root,
-            by: Asker::User,
-        };
-        annall::done(f.opens.apply(asked), "a project that the user asks for");
+        p => f.search.index().ask(p).await,
     }
 }
 

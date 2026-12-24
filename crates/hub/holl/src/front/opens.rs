@@ -70,11 +70,11 @@ impl Opens {
     pub(crate) fn moved(&self, id: &str, m: ProjectMove) -> Result<Option<u64>, Refused> {
         let named = id.to_owned();
         match m {
-            ProjectMove::Opens { root } => {
+            ProjectMove::Opens { root, by_name } => {
                 self.apply(Event::Asked {
                     id: named.clone(),
                     root,
-                    by: Asker::Need,
+                    by: if by_name { Asker::User } else { Asker::Need },
                 })?;
                 // the search opens it now
                 if let Some(epoch) = self.unsent(id) {

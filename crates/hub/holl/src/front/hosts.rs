@@ -846,13 +846,14 @@ impl muninn::host::Host for Front {
                 .map_err(|e| villa::Error::internal(e.to_string()))
         })
     }
-    fn chain_moved(&self, retry: bool) {
+    fn chain_moved(&self, retry: bool) -> Boxed<'_, ()> {
         let entities = self.search.entities();
         if retry {
             entities.retry_now();
         } else {
             entities.moved();
         }
+        Box::pin(std::future::ready(()))
     }
     fn chain_entries(&self) -> Boxed<'_, Result<Vec<ChainEntry>, Error>> {
         Box::pin(std::future::ready(Ok(self.search.entities().entries())))

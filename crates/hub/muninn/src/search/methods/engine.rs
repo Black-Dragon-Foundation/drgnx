@@ -54,7 +54,7 @@ impl Hub {
                 if last == "stopped" {
                     break;
                 }
-                host.chain_moved(false);
+                host.chain_moved(false).await;
                 for root in hub.open_roots() {
                     annall::done(
                         hub.project(&*host, &root).await,

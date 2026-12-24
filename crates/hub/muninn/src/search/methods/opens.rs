@@ -39,11 +39,18 @@ pub(super) struct Opening {
 }
 
 impl Opening {
-    /// The project ID, whose main checkout is ROOT, is being opened; an error when the hub refuses it.
-    pub(super) async fn of(host: Arc<dyn Host>, id: &str, root: &Path) -> Result<Opening, Error> {
+    /// The project ID, whose main checkout is ROOT, is being opened (BY_NAME: the user asks for its index); an error when the
+    /// hub refuses it.
+    pub(super) async fn of(
+        host: Arc<dyn Host>,
+        id: &str,
+        root: &Path,
+        by_name: bool,
+    ) -> Result<Opening, Error> {
         let refused = |why: &str| internal(format!("search: {}: {why}", root.display()));
         let opens = ProjectMove::Opens {
             root: root.to_path_buf(),
+            by_name,
         };
         let told = host.project_moved(id, opens).await;
         let epoch = told

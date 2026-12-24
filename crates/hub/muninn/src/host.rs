@@ -52,10 +52,11 @@ pub struct Anchored {
 /// opens and closes them, tells it each step. An epoch names one opening ([`Host::project_moved`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProjectMove {
-    /// It is being opened; its main checkout is ROOT.
+    /// It is being opened; its main checkout is ROOT. BY_NAME: the user asks for its index, and no question needs it.
     Opens {
         #[serde(with = "any_path")]
         root: PathBuf,
+        by_name: bool,
     },
     /// The opening EPOCH ended well.
     Opened { epoch: u64 },
@@ -204,7 +205,7 @@ pub trait Host: Reader + WhichProject {
     fn settle_anchors(&self, verdicts: Vec<Verdict>) -> Boxed<'_, villa::Result<()>>;
     /// The chain of the hub's entity embedder can be another one now: a model or the engine came or went. With RETRY the user
     /// also wants each embedder of it that does not answer asked again at once.
-    fn chain_moved(&self, retry: bool);
+    fn chain_moved(&self, retry: bool) -> Boxed<'_, ()>;
     /// That chain as its last step left it, each entry's state.
     fn chain_entries(&self) -> Boxed<'_, Result<Vec<ChainEntry>, Error>>;
     /// The packs' parsers were loaded again here. The hub has parsers of its own, and has loaded them again when it answers.
@@ -296,7 +297,7 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     fn settle_anchors(&self, verdicts: Vec<Verdict>) -> Boxed<'_, villa::Result<()>> {
         (**self).settle_anchors(verdicts)
     }
-    fn chain_moved(&self, retry: bool) {
+    fn chain_moved(&self, retry: bool) -> Boxed<'_, ()> {
         (**self).chain_moved(retry)
     }
     fn chain_entries(&self) -> Boxed<'_, Result<Vec<ChainEntry>, Error>> {

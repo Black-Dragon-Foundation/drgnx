@@ -132,7 +132,8 @@ the open. The parts below the hub read the list through the port `stjorn::host::
   `streams/open` answers when it is followed. The index follows its own watcher inside the project.
 - **The hub's stop** closes the list first: nothing opens after it, and then each open project closes.
 - **A project that ends the index process.** An opening that was sent when the process ended is a suspect, and is sent
-  again alone. A second end closes only that project, until the user asks for its index. When the process is given up
+  again alone. A second end closes only that project, until the user asks for its index. `search/index` goes to the
+  process, which says with the opening that the user asked by name (`ProjectMove::Opens`). When the process is given up
   (`IndexDown`), the projects closed that way since the last one that opened are no longer blamed.
 - **A restart.** The hub starts with an empty list. An end of the index process opens again what was open.
 
@@ -856,7 +857,7 @@ sends, counting across its connections in the order it wrote them). The stamp is
   task's origin from `clock::spawn`, the task's spawn ordinal, the task's own count), so two tasks of one origin (two
   jobs' watchers) release in the order they were spawned, and released in key order at `__test_advance` (once the
   woken tasks have parked, before its answer) and at `__test_barrier`. A write from a task without an origin is held
-  too, and counted.
+  too, and counted. The lines between the hub and its services are never held: no client reads them.
 - `mcp/attach` works: nothing after it is read as lines until it is served.
 - **The hub's end never drops a held write.** When the hub ends (`shutdown`, `restart`, restart-when-idle, a signal,
   its parent gone), the step being served finishes and nothing more is served. What is still held is released in key
