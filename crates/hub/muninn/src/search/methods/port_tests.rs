@@ -143,10 +143,14 @@ fn a_text_that_is_not_on_disk_goes_to_the_search_once() {
         assert_eq!(hits(&hub, &host, &root, "xray", of).await, ["a.txt"]);
         assert_eq!(sent(&host), Vec::<String>::new());
 
-        // the project ends: nothing of it is kept
+        // the project ends: nothing of it is kept, neither the session's text of the file nor the editor's
         super::opens::close_all(&hub.projects, None, None).await;
         assert_eq!(hits(&hub, &host, &root, "xray", of).await, ["a.txt"]);
-        assert_eq!(sent(&host), ["a.txt"], "a text outlives its project");
+        assert_eq!(
+            sent(&host),
+            ["a.txt", "a.txt"],
+            "a text outlives its project"
+        );
         hub.close_projects().await;
         host.end().await;
     });
