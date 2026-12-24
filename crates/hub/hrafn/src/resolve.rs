@@ -49,6 +49,8 @@ pub enum AmbiguousWhy {
     GlobImport,
     /// The file's language has no resolver.
     NoGrammar,
+    /// The name is there, and no rule shows that it is this definition.
+    Unproven,
 }
 
 /// The files of a view and their text.
@@ -185,7 +187,8 @@ fn flatten(p: &Parsed, n: Node<'_>, prefix: &[String], out: &mut Vec<Import>) {
             ) {
                 let mut full = prefix.to_vec();
                 full.extend(segs(path));
-                let (line, col) = at(alias);
+                // where the name itself stands: the alias is another name
+                let (line, col) = at(path.child_by_field_name("name").unwrap_or(path));
                 out.push(Import {
                     path: full,
                     local: p.src(alias).to_owned(),
@@ -312,15 +315,175 @@ fn definer_of(p: &Parsed, n: Node<'_>) -> Option<String> {
     None
 }
 
-/// The definition whose name begins on LINE of TEXT, the file PATH, and the column of the name (from 1, in bytes).
+/// The items whose name a definition is.
+const ITEMS: [&str; 9] = [
+    "function_item",
+    "function_signature_item",
+    "struct_item",
+    "enum_item",
+    "union_item",
+    "type_item",
+    "trait_item",
+    "const_item",
+    "static_item",
+];
+
+/// The other nodes whose `name` declares something and uses nothing.
+const DECLARES: [&str; 3] = ["mod_item", "enum_variant", "macro_definition"];
+
+/// The line and column (from 1, the column in bytes) where N begins.
+fn spot(n: Node<'_>) -> (u32, u32) {
+    (
+        n.start_position().row as u32 + 1,
+        n.start_position().column as u32 + 1,
+    )
+}
+
+/// The definition whose name begins on LINE of TEXT, the file PATH, and the column of the name.
 pub fn def_at(
     _b: &saman::Blocking,
-    _set: &ParserSet,
-    _path: &str,
-    _text: &str,
-    _line: u32,
+    set: &ParserSet,
+    path: &str,
+    text: &str,
+    line: u32,
 ) -> villa::Result<(DefRef, u32)> {
-    Err(villa::Error::invalid("no definition"))
+    let refuse = |why: &str| Err(villa::Error::invalid(format!("{path}:{line}: {why}")));
+    if crate::files::classify(path, text.as_bytes()).0 != Lang::Rust {
+        return refuse("only a Rust definition can be resolved");
+    }
+    let Some(p) = Parsed::of(set, text) else {
+        return refuse("no Rust grammar is installed");
+    };
+    let mut found: Option<(Node<'_>, Node<'_>)> = None;
+    walk(p.tree.root_node(), &mut |n| {
+        if found.is_none()
+            && ITEMS.contains(&n.kind())
+            && let Some(name) = n.child_by_field_name("name")
+            && spot(name).0 == line
+        {
+            found = Some((n, name));
+        }
+    });
+    let Some((item, name)) = found else {
+        return refuse("no function, type, constant or static has its name on this line");
+    };
+    let mut at = item.parent();
+    while let Some(a) = at {
+        match a.kind() {
+            "mod_item" => return refuse("a definition in an inline module cannot be resolved"),
+            "function_item" => return refuse("a definition inside a function cannot be resolved"),
+            _ => at = a.parent(),
+        }
+    }
+    let def = DefRef {
+        path: path.to_owned(),
+        name: p.src(name).to_owned(),
+        definer: definer_of(&p, item),
+    };
+    Ok((def, spot(name).1))
+}
+
+/// The names that a pattern of the file binds: parameters, `let`s, loop and match bindings.
+fn bindings(p: &Parsed) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut idents = |n: Node<'_>| {
+        walk(n, &mut |x| {
+            if x.kind() == "identifier" {
+                out.insert(p.src(x).to_owned());
+            }
+        });
+    };
+    walk(p.tree.root_node(), &mut |n| match n.kind() {
+        "let_declaration" | "parameter" | "for_expression" | "let_condition" | "match_arm" => {
+            if let Some(pat) = n.child_by_field_name("pattern") {
+                idents(pat);
+            }
+        }
+        "closure_parameters" => idents(n),
+        _ => {}
+    });
+    out
+}
+
+/// What the file holds of the definition's name, for the occurrences that no rule of [`uses_of`] has listed.
+struct Scope<'a> {
+    /// The module of the file.
+    module: &'a [String],
+    imports: &'a [Import],
+    /// Whether a bare use of the name reaches the definition: the file is its own, or imports it.
+    in_sight: bool,
+    /// Whether a local or another item of the file may hide it.
+    hidden: bool,
+}
+
+/// Every other occurrence of the name of DEF in P: proven where the module tree shows it, else listed with a reason. So a
+/// use that no rule knows is never left out without a word.
+fn remaining(
+    p: &Parsed,
+    scope: &Scope<'_>,
+    def: &DefRef,
+    target: &[String],
+    is_type: bool,
+    mut add: impl FnMut((u32, u32), Option<AmbiguousWhy>),
+) {
+    walk(p.tree.root_node(), &mut |n| {
+        let kind = n.kind();
+        let field = matches!(kind, "field_identifier" | "shorthand_field_identifier");
+        let named = matches!(kind, "identifier" | "type_identifier");
+        if !(field || named) || p.src(n) != def.name {
+            return;
+        }
+        // a field is no use of a free item, and a type of this name is none of a value
+        if (field && def.definer.is_none()) || (kind == "type_identifier" && !is_type) {
+            return;
+        }
+        let Some(parent) = n.parent() else {
+            return;
+        };
+        let is_name = parent.child_by_field_name("name") == Some(n);
+        if parent.kind() == "token_tree" || (field && parent.kind() == "field_declaration") {
+            return;
+        }
+        if is_name && (ITEMS.contains(&parent.kind()) || DECLARES.contains(&parent.kind())) {
+            // the method of an `impl` of the trait is the trait's method; any other declaration is its own thing
+            let of_trait = std::iter::successors(Some(parent), |a| a.parent())
+                .find(|a| a.kind() == "impl_item")
+                .and_then(|a| a.child_by_field_name("trait"))
+                .is_some_and(|t| def.definer.as_deref() == Some(p.src(t)));
+            if of_trait {
+                add(spot(n), Some(AmbiguousWhy::Unproven));
+            }
+            return;
+        }
+        if is_name
+            && matches!(
+                parent.kind(),
+                "scoped_identifier" | "scoped_type_identifier"
+            )
+        {
+            let mut full: Vec<String> = p
+                .src(parent)
+                .split("::")
+                .map(|s| s.trim().to_owned())
+                .collect();
+            let reached = if let Some(definer) = &def.definer {
+                full.len() >= 2 && full[full.len() - 2] == *definer
+            } else {
+                if let Some(first) = full.first()
+                    && let Some(imp) = scope.imports.iter().find(|i| !i.glob && &i.local == first)
+                {
+                    let rest = full.split_off(1);
+                    full = imp.path.clone();
+                    full.extend(rest);
+                }
+                names(scope.module, &full, target)
+            };
+            add(spot(n), (!reached).then_some(AmbiguousWhy::Unproven));
+            return;
+        }
+        let proven = def.definer.is_none() && !field && scope.in_sight && !scope.hidden;
+        add(spot(n), (!proven).then_some(AmbiguousWhy::Unproven));
+    });
 }
 
 /// The uses of DEF in the files of VIEW, parsed with SET, in path and line order.
@@ -347,12 +510,16 @@ pub fn uses_of(
         let Some(text) = view.text(path)? else {
             continue;
         };
+        // a file that does not hold the name has no use of it, and is not parsed
+        if !contains_word(&text, &def.name) {
+            continue;
+        }
         let (lang, _) = crate::files::classify(path, text.as_bytes());
         if lang == Lang::Rust {
             if let Some(p) = Parsed::of(set, &text) {
                 parsed.push((path.clone(), p));
             }
-        } else if is_code(lang) && contains_word(&text, &def.name) {
+        } else if is_code(lang) {
             foreign.push((path.clone(), text));
         }
     }
@@ -370,6 +537,19 @@ pub fn uses_of(
             });
         }
     }
+    // whether the definition is a type: then its name in a type position is a use
+    let is_type = parsed.iter().any(|(path, p)| {
+        let mut found = false;
+        walk(p.tree.root_node(), &mut |n| {
+            found |= path == &def.path
+                && matches!(
+                    n.kind(),
+                    "struct_item" | "enum_item" | "union_item" | "type_item" | "trait_item"
+                )
+                && n.child_by_field_name("name").map(|x| p.src(x)) == Some(def.name.as_str());
+        });
+        found
+    });
     let mut sites: BTreeSet<(String, u32, u32, Option<AmbiguousWhy>)> = BTreeSet::new();
     for (path, text) in &foreign {
         for (i, line) in text.lines().enumerate() {
@@ -393,12 +573,23 @@ pub fn uses_of(
                         other_glob = true;
                     }
                 } else if names(&m, &i.path, &target) {
-                    local.insert(i.local.clone());
+                    // under another name, the file's uses are of that name and not of this one
+                    if i.local == def.name {
+                        local.insert(i.local.clone());
+                    }
                     sites.insert((path.clone(), i.line, i.col, None));
                 }
             }
         }
         let own_file = *path == def.path;
+        // a local, or another item of the name in this file, may hide the definition
+        let mut hidden = bindings(p).contains(&def.name);
+        walk(p.tree.root_node(), &mut |n| {
+            hidden |= !own_file
+                && ITEMS.contains(&n.kind())
+                && n.child_by_field_name("name").map(|x| p.src(x)) == Some(def.name.as_str());
+        });
+        let in_sight = own_file || module_glob || local.contains(&def.name);
         walk(p.tree.root_node(), &mut |n| {
             match n.kind() {
                 "call_expression" => {
@@ -412,15 +603,14 @@ pub fn uses_of(
                                 f.start_position().row as u32 + 1,
                                 f.start_position().column as u32 + 1,
                             );
-                            if (own_file && name == def.name) || local.contains(name) {
-                                sites.insert((path.clone(), l, c, None));
-                            } else if name == def.name && (other_glob || module_glob) {
-                                let why = if module_glob {
-                                    None
-                                } else {
-                                    Some(AmbiguousWhy::GlobImport)
-                                };
+                            if name != def.name {
+                                return;
+                            }
+                            if in_sight {
+                                let why = hidden.then_some(AmbiguousWhy::Unproven);
                                 sites.insert((path.clone(), l, c, why));
+                            } else if other_glob {
+                                sites.insert((path.clone(), l, c, Some(AmbiguousWhy::GlobImport)));
                             }
                         }
                         "scoped_identifier" => {
@@ -488,14 +678,33 @@ pub fn uses_of(
                 _ => {}
             }
         });
+        let listed: BTreeSet<(u32, u32)> = sites
+            .iter()
+            .filter(|s| &s.0 == path)
+            .map(|s| (s.1, s.2))
+            .collect();
+        let scope = Scope {
+            module: &m,
+            imports: &imps,
+            in_sight,
+            hidden,
+        };
+        remaining(p, &scope, def, &target, is_type, |(l, c), why| {
+            if !listed.contains(&(l, c)) {
+                sites.insert((path.clone(), l, c, why));
+            }
+        });
     }
-    Ok(sites
+    // two ambiguous uses on one line are one site: it names no column
+    let mut out: Vec<Site> = sites
         .into_iter()
         .map(|(path, line, col, why)| match why {
             None => Site::Proven { path, line, col },
             Some(why) => Site::Ambiguous { path, line, why },
         })
-        .collect())
+        .collect();
+    out.dedup();
+    Ok(out)
 }
 
 /// The lines (from 1) where the tree of TEXT, a file of LANG, has an error or a missing token: none when LANG has no grammar

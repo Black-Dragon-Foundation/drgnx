@@ -26,7 +26,7 @@ use std::sync::Arc;
 use hefill::apply::{Change, Outcome, Target};
 use hrafn::aside::Body;
 use hrafn::chunk::ParserSet;
-use hrafn::resolve::ResolveView;
+use hrafn::resolve::{ResolveView, Site};
 use skra::{Event, StreamId};
 use spor::overlay::{ABSENT, OverlayEvent, OverlayState, text_hash};
 use spor::{Cause, Store, TakeFrom};
@@ -207,6 +207,26 @@ struct DiskView<'a> {
     b: &'a saman::Blocking,
     root: &'a Path,
     texts: &'a BTreeMap<String, Option<String>>,
+}
+
+/// [`DiskView`] with only the files that the caller was let to read.
+struct Listed<'a> {
+    view: DiskView<'a>,
+    files: BTreeSet<String>,
+}
+
+impl ResolveView for Listed<'_> {
+    fn files(&self) -> villa::Result<Vec<String>> {
+        Ok(self.files.iter().cloned().collect())
+    }
+
+    fn text(&self, path: &str) -> villa::Result<Option<String>> {
+        if self.files.contains(path) {
+            self.view.text(path)
+        } else {
+            Ok(None)
+        }
+    }
 }
 
 impl ResolveView for DiskView<'_> {
@@ -424,6 +444,79 @@ impl Service {
             })
             .await??;
         Ok(replaced)
+    }
+
+    /// The files of SEAT's worktree, the overlay's over them, that a resolver may read for an agent: none that the hub
+    /// never writes for one, and no link that leaves the worktree.
+    pub(crate) async fn overlay_listing(&self, seat: &Seat) -> villa::Result<Vec<String>> {
+        let texts = check::texts_of(&self.overlay_files(seat).await?);
+        let root = seat.root.clone();
+        crate::clock::blocking(move |b| {
+            let view = DiskView {
+                b,
+                root: &root,
+                texts: &texts,
+            };
+            let mut files = view.files()?;
+            files.retain(|path| door::real_path(b, &root, path).is_ok());
+            villa::Result::Ok(files)
+        })
+        .await?
+    }
+
+    /// `change rename` over the overlay of SEAT, resolved over FILES. With APPROVED, the files that the door let through,
+    /// the changes go into the overlay; without, nothing is written and the answer says what would change.
+    pub(crate) async fn overlay_rename(
+        &self,
+        seat: &Seat,
+        rename: rename::Rename,
+        set: Arc<ParserSet>,
+        seen: Vec<hefill::ledger::Sent>,
+        files: Vec<String>,
+        approved: Option<BTreeSet<String>>,
+    ) -> villa::Result<rename::Renamed> {
+        let (seat, now) = (seat.clone(), now_ms());
+        self.call(move |b, st| -> villa::Result<rename::Renamed> {
+            let texts = check::texts_of(&files_in(b, st, &seat)?);
+            let view = Listed {
+                view: DiskView {
+                    b,
+                    root: &seat.root,
+                    texts: &texts,
+                },
+                files: files.into_iter().collect(),
+            };
+            let found = rename::find(b, &set, &view, &rename, &seen)?;
+            // the texts of the files with a site: what the rename changes
+            let mut held: BTreeMap<String, String> = BTreeMap::new();
+            let sites = found.sites.iter().map(|s| match s {
+                Site::Proven { path, .. } | Site::Ambiguous { path, .. } => path,
+            });
+            for path in sites.chain([&found.def.path]) {
+                if !held.contains_key(path)
+                    && let Some(text) = view.text(path)?
+                {
+                    held.insert(path.clone(), text);
+                }
+            }
+            let (changes, done) = rename::plan(&held, &found, &rename)?;
+            let Some(approved) = approved else {
+                return Ok(done);
+            };
+            if done.paths().iter().any(|p| !approved.contains(p)) {
+                return Err(villa::Error::conflict(
+                    "the files changed during the call: call again. Nothing is changed",
+                ));
+            }
+            // a path that the overlay has not touched has the disk's text here
+            let disk = held
+                .into_iter()
+                .map(|(path, text)| (path, Some(text)))
+                .collect();
+            edit_in(b, st, &seat, |_| Ok((changes, ())), &disk, now)?;
+            Ok(done)
+        })
+        .await?
     }
 
     /// Each file that the overlay of SEAT touched: its text on the disk when it was first touched, and its text now.

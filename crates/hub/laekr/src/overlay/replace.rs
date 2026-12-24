@@ -64,7 +64,7 @@ pub struct Place {
 
 impl Place {
     /// The place that S names: a handle, `PATH:LINE`, `PATH:A-B` or `PATH:all`.
-    fn parse(s: &str) -> Result<Place, String> {
+    pub(super) fn parse(s: &str) -> Result<Place, String> {
         let bad = || {
             format!(
                 "not a handle or a place (path:line, path:line@hash, path:A-B, path:all): {s:?}"
@@ -315,14 +315,14 @@ fn label(path: &str, start: usize, end: usize) -> String {
 }
 
 /// One replacement in a file: the bytes `from..to` become `new`.
-struct Hit {
-    from: usize,
-    to: usize,
-    new: String,
+pub(super) struct Hit {
+    pub(super) from: usize,
+    pub(super) to: usize,
+    pub(super) new: String,
 }
 
 /// A file as the call found it.
-struct File<'a> {
+pub(super) struct File<'a> {
     path: &'a str,
     text: &'a str,
     /// Where each line begins, and the end of the text.
@@ -330,7 +330,7 @@ struct File<'a> {
 }
 
 impl<'a> File<'a> {
-    fn new(path: &'a str, text: &'a str) -> File<'a> {
+    pub(super) fn new(path: &'a str, text: &'a str) -> File<'a> {
         let mut at = vec![0];
         for line in text.split_inclusive('\n') {
             at.push(at.last().copied().unwrap_or(0) + line.len());
@@ -340,6 +340,11 @@ impl<'a> File<'a> {
 
     fn count(&self) -> usize {
         self.at.len() - 1
+    }
+
+    /// The byte where line N (from 1) begins.
+    pub(super) fn start_of(&self, n: usize) -> usize {
+        self.at.get(n - 1).copied().unwrap_or(self.text.len())
     }
 
     /// Line N (from 1) with its end.
@@ -379,7 +384,11 @@ impl<'a> File<'a> {
     }
 
     /// The line ranges that PLACES name, in order, each proved as far as it can be: no two share a line.
-    fn resolve(&self, places: &[&Lines], seen: &[Sent]) -> villa::Result<Vec<(usize, usize)>> {
+    pub(super) fn resolve(
+        &self,
+        places: &[&Lines],
+        seen: &[Sent],
+    ) -> villa::Result<Vec<(usize, usize)>> {
         let refuse = |m: String| Err(villa::Error::invalid(format!("{m}. Nothing is changed")));
         let mut ranges = Vec::with_capacity(places.len());
         for place in places {
@@ -501,7 +510,7 @@ impl<'a> File<'a> {
     }
 
     /// HITS as changes of whole lines: hits that share a line are one change.
-    fn blocks(&self, hits: &[Hit], changes: &mut Vec<Change>, shown: &mut Vec<Shown>) {
+    pub(super) fn blocks(&self, hits: &[Hit], changes: &mut Vec<Change>, shown: &mut Vec<Shown>) {
         let last_line = |h: &Hit| self.line_of(h.to.max(h.from + 1) - 1);
         let mut i = 0;
         while i < hits.len() {

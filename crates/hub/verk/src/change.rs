@@ -9,7 +9,7 @@ use super::Ctx;
 use super::code::{root_of, session_of};
 
 /// The ops of `change`, in the order the schema lists them.
-pub const OPS: [&str; 3] = ["edit", "patch", "replace"];
+pub const OPS: [&str; 4] = ["edit", "patch", "replace", "rename"];
 
 /// The `change` tool.
 struct Change;
@@ -20,7 +20,7 @@ impl Tool<Ctx> for Change {
     }
 
     fn description(&self) -> &str {
-        "Change files in your overlay. op: edit, patch, replace."
+        "Change files in your overlay. op: edit, patch, replace, rename."
     }
 
     fn input_schema(&self) -> Value {
@@ -30,7 +30,7 @@ impl Tool<Ctx> for Change {
                 "op": {"type": "string", "enum": OPS},
                 "args": {
                     "type": "object",
-                    "description": "edit: changes (handle or path+lines/after/create, new). patch: patch. replace: handles (path:line@hex), old,new,word or pattern,rewrite."
+                    "description": "edit: changes (handle or path+lines/after/create, new). patch: patch. replace: handles (path:line@hex), old,new,word or pattern,rewrite. rename: def (path:line), to, include, skip."
                 }
             },
             "required": ["op"],

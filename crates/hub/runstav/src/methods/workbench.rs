@@ -42,6 +42,18 @@ pub struct WorkbenchParams {
     /// `change/replace`: change the places that match when others do not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partial: Option<bool>,
+    /// `change/rename`: the place of the definition (`PATH:LINE`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub def: Option<String>,
+    /// `change/rename`: the new name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// `change/rename`: the places of the unproven uses that are uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include: Option<Vec<String>>,
+    /// `change/rename`: the places of the unproven uses that are not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip: Option<Vec<String>>,
     /// `tx/commit`: the token that `tx/check` gave.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
@@ -124,6 +136,12 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User], writes: false,
             doc: "one matcher over a list of handles or places, into the overlay; answers the changed lines",
+        ),
+        method!(
+            "change/rename", ChangeRename(WorkbenchParams) -> WorkbenchAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "rename a Rust definition and every proven use into the overlay; an unproven use refuses the call until it is included or skipped",
         ),
         method!(
             "tx/check", TxCheck(WorkbenchParams) -> WorkbenchAnswer,

@@ -69,6 +69,7 @@ pub async fn serve(
         ("change", "edit") => edit(f, &svc, &seat, &args).await,
         ("change", "patch") => patch(f, &svc, &seat, &args).await,
         ("change", "replace") => replace(f, &svc, &seat, &args).await,
+        ("change", "rename") => rename(f, &svc, &seat, &args).await,
         ("tx", "check") => {
             let commands = Commands {
                 format: f.settings().workbench_format_command(),
@@ -160,6 +161,9 @@ pub async fn wire(
             }
             a
         }
+        "rename" => serde_json::json!({
+            "def": p.def, "to": p.to, "include": p.include, "skip": p.skip,
+        }),
         "commit" => {
             let mut a = serde_json::json!({"token": p.token.unwrap_or_default()});
             if let Some(m) = p.message {
@@ -202,6 +206,45 @@ async fn replace(
     let seen = f.seen(seat.key.clone()).await?;
     let done = svc
         .overlay_replace(seat, replace, f.parser_set(), seen)
+        .await?;
+    Ok(ok(done.text()))
+}
+
+async fn rename(
+    f: &dyn Host,
+    svc: &Service,
+    seat: &Seat,
+    args: &Value,
+) -> villa::Result<WorkbenchAnswer> {
+    let rename = super::rename::from_args(args)?;
+    if let Err(why) = super::door::paths(f, &seat.root, [rename.def.path.clone()]).await {
+        return Ok(refused(why));
+    }
+    // a file on the deny list is no part of the project that the resolver reads
+    let mut files = Vec::new();
+    for path in svc.overlay_listing(seat).await? {
+        if f.denied(seat.root.join(&path)).await.is_none() {
+            files.push(path);
+        }
+    }
+    let seen = f.seen(seat.key.clone()).await?;
+    let would = svc
+        .overlay_rename(
+            seat,
+            rename.clone(),
+            f.parser_set(),
+            seen.clone(),
+            files.clone(),
+            None,
+        )
+        .await?;
+    let paths = would.paths();
+    if let Err(why) = super::door::paths(f, &seat.root, paths.clone()).await {
+        return Ok(refused(why));
+    }
+    let approved = Some(paths.into_iter().collect());
+    let done = svc
+        .overlay_rename(seat, rename, f.parser_set(), seen, files, approved)
         .await?;
     Ok(ok(done.text()))
 }

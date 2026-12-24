@@ -563,6 +563,7 @@ params! {
     ChangeEdit(workbench::WorkbenchParams),
     ChangePatch(workbench::WorkbenchParams),
     ChangeReplace(workbench::WorkbenchParams),
+    ChangeRename(workbench::WorkbenchParams),
     TxCheck(workbench::WorkbenchParams),
     TxCommit(workbench::WorkbenchParams),
     TxDiscard(workbench::WorkbenchParams),

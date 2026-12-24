@@ -199,6 +199,14 @@ pub const TOOL_TABLE: &[ToolRow] = &[
         "replaces in the named places in the caller's overlay; a chat changes no file",
     ),
     op(
+        "change",
+        "change",
+        "rename",
+        CORE,
+        Writes::BoundNotChat,
+        "renames a definition and its proven uses in the caller's overlay; a chat changes no file",
+    ),
+    op(
         "tx",
         "tx",
         "check",

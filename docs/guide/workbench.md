@@ -74,6 +74,16 @@ that drgnx runs): commit or discard first.
     after the search, so look at the lines that the answer shows.
   - The answer shows each changed line before and after, in short form (at most 30), and names each file that changed
     since the session read it.
+- **`change rename`** renames one Rust definition and its uses in one call. `def` is the place of the definition
+  (`path:line`, or the place or handle that a search gave), `to` is the new name. It also changes the name in the code
+  spans of comments (`` `name` ``) in the files that it changes. The answer gives counts and paths, not text.
+  - A use is changed only when the module tree proves it. Every other place that has the name is listed with a reason
+    (in a macro, a method name that another type also has, a glob import, a local of the same name, a file that is not
+    Rust), and nothing changes. Call again with each listed place in `include` (it is a use) or in `skip` (it is not).
+  - The resolver reads syntax, not types. A method that is called on a value counts as proven when no other type of the
+    project has a method of that name, also when the value is of a type from a library. Check the result with
+    `tx check` and your build before you rely on a method rename.
+  - A file on the deny list, and a link that leaves the worktree, are not read.
 - **`code` reads the overlay.** `read`, `symbols`, `outline`, `usages`, exact `search` and structural `pattern` search
   of the agent answer from the overlay text of a changed file (parsed at read time), and from the disk for every other
   file. Another agent and you do not see the overlay. A structural answer says how many overlay files have no vectors.
@@ -118,9 +128,9 @@ that drgnx runs): commit or discard first.
 After a commit, the files are reported as the agent's edit (the same record that a report of edited files makes), so the Work
 cockpit shows them.
 
-The same ops are open to you from a terminal: `ratatoskr change edit|patch|replace --session KEY FILE` and
+The same ops are open to you from a terminal: `ratatoskr change edit|patch|replace|rename --session KEY FILE` and
 `ratatoskr tx check|commit|discard|rebase|status --session KEY` (the methods `change/edit`, `change/patch`,
-`change/replace`, `tx/check`,
+`change/replace`, `change/rename`, `tx/check`,
 `tx/commit`, `tx/discard`, `tx/rebase`, `tx/status`, user class).
 
 ### The format and rules commands
