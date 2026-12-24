@@ -320,25 +320,46 @@ fn the_deploy_key_is_asked_for_with_the_offer() {
     .unwrap();
 }
 
-// a runner that is `shared` gets no key, so none is asked for it, of the hub or of the user: not with the offer, and not
-// when it lacks the commit
+/// Job x1 of a public commit, with the deploy key `DEPLOY`, is offered to r1, which is `shared`.
+fn offered_to_shared(l: &Leasing) -> (Heard, tokio::io::DuplexStream) {
+    let link = up_heard(&l.q, "r1", &[], 100);
+    trusted(&l.q, "r1", Some(RunnerTrust::Shared));
+    let mut s = with_origin();
+    if let Some(inputs) = &mut s.inputs {
+        inputs.visibility = sync::Visibility::Public;
+    }
+    l.q.submit_on_owner(s, 100);
+    assert_eq!(placed(&l.q, 100).as_deref(), Some("r1"));
+    link
+}
+
+// a runner that is `shared` gets no key, so none is asked for it, of the hub or of the user
 #[test]
-fn no_deploy_key_is_asked_for_a_shared_runner() {
+fn no_deploy_key_is_asked_for_with_the_offer_to_a_shared_runner() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let l = Leasing::new(b, dir.path(), &["DEPLOY"]);
-            let (_heard, _answer) = up_heard(&l.q, "r1", &[], 100);
-            trusted(&l.q, "r1", Some(RunnerTrust::Shared));
-            let mut s = with_origin();
-            if let Some(inputs) = &mut s.inputs {
-                inputs.visibility = sync::Visibility::Public;
-            }
-            l.q.submit_on_owner(s, 100);
-            assert_eq!(placed(&l.q, 100).as_deref(), Some("r1"));
-            assert_eq!(l.asked(), [], "with the offer");
+            let _link = offered_to_shared(&l);
+            assert_eq!(l.asked(), []);
+            assert!(saman::lock(&l.told).is_empty(), "the user is asked");
+        })
+    })
+    .unwrap();
+}
+
+#[test]
+fn no_deploy_key_is_asked_for_the_commit_of_a_shared_runner() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let l = Leasing::new(b, dir.path(), &["DEPLOY"]);
+            let _link = offered_to_shared(&l);
+            l.asked();
+            // new names: what the offer asked for, if anything, hides no second one
+            l.names(2, &["DEPLOY"]);
             lacks_the_commit(&l, 101);
-            assert_eq!(l.asked(), [], "for the commit");
+            assert_eq!(l.asked(), []);
             assert!(saman::lock(&l.told).is_empty(), "the user is asked");
         })
     })

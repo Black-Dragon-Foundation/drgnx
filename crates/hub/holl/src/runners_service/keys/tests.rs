@@ -251,28 +251,32 @@ fn an_answer_that_does_not_read_is_not_quoted() {
     })
 }
 
-// the hub goes away while it is asked: that is no refusal, which would end the job. What was leased goes with the link
+// the hub goes away while it is asked: that is no refusal, which would end the job
 #[test]
-fn the_end_of_the_link_refuses_nothing_and_drops_what_was_leased() {
+fn a_hub_that_goes_away_refuses_nothing() {
+    crate::clock::on_virtual(async {
+        let rig = rig();
+        rig.names(1, &["TOKEN"]);
+        let link = rig.jobs.0.link.get().unwrap().clone();
+        rig.keys().leases(|l| l.want([token()]));
+        rig.hub.close();
+        crate::clock::real_timeout(WITHIN, rig.jobs.0.lease(&link, token()))
+            .await
+            .expect("it waits for a hub that is gone");
+        let look = rig.keys().look("x1", "TOKEN", KeyPurpose::Job);
+        assert!(matches!(look, Look::Missing), "refused by no hub");
+    })
+}
+
+#[test]
+fn the_end_of_the_link_drops_what_was_leased() {
     crate::clock::on_virtual(async {
         let mut rig = rig();
-        rig.names(1, &["TOKEN", "OTHER"]);
+        rig.names(1, &["TOKEN"]);
         let waits = rig.waits();
         let (id, _) = rig.asked().await;
         rig.answer(id, given(1, "v1"));
         assert!(ended(waits).await.is_ok());
-        let link = rig.jobs.0.link.get().unwrap().clone();
-        let other = SecretLease {
-            name: "OTHER".into(),
-            ..token()
-        };
-        rig.keys().leases(|l| l.want([other.clone()]));
-        rig.hub.close();
-        crate::clock::real_timeout(WITHIN, rig.jobs.0.lease(&link, other))
-            .await
-            .expect("it waits for a hub that is gone");
-        let look = rig.keys().look("x1", "OTHER", KeyPurpose::Job);
-        assert!(matches!(look, Look::Missing), "refused by no hub");
         assert!(rig.has_token());
         rig.jobs.ended();
         assert!(!rig.has_token(), "the value outlives the link");
