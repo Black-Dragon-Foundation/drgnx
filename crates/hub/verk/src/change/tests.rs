@@ -16,7 +16,7 @@ fn a_call_names_one_of_the_ops_and_an_object_of_arguments() {
     assert!(t.check(&json!({"op": "patch"})).is_ok());
     for (call, path) in [
         (json!({}), "op"),
-        (json!({"op": "rename"}), "op"),
+        (json!({"op": "move"}), "op"),
         (json!({"op": "edit", "args": "x"}), "args"),
         (json!({"op": "edit", "root": "/"}), "root"),
         (json!("edit"), "arguments"),

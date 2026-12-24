@@ -75,14 +75,20 @@ that drgnx runs): commit or discard first.
   - The answer shows each changed line before and after, in short form (at most 30), and names each file that changed
     since the session read it.
 - **`change rename`** renames one Rust definition and its uses in one call. `def` is the place of the definition
-  (`path:line`, or the place or handle that a search gave), `to` is the new name. It also changes the name in the code
-  spans of comments (`` `name` ``) in the files that it changes. The answer gives counts and paths, not text.
-  - A use is changed only when the module tree proves it. Every other place that has the name is listed with a reason
-    (in a macro, a method name that another type also has, a glob import, a local of the same name, a file that is not
-    Rust), and nothing changes. Call again with each listed place in `include` (it is a use) or in `skip` (it is not).
-  - The resolver reads syntax, not types. A method that is called on a value counts as proven when no other type of the
-    project has a method of that name, also when the value is of a type from a library. Check the result with
-    `tx check` and your build before you rely on a method rename.
+  (`path:line`, or the place or handle that a search gave), `to` is the new name. The answer shows each changed line
+  before and after (at most 30).
+  - A use is changed only when the text itself decides it: an import, a path (`module::name`, `Type::name`), a bare use
+    in the definition's file or in a file that imports it, and `self.name()` or `Self::name` in an `impl` of the type in
+    its own file. **A method that is called on a value is never proven**: the resolver reads no types, so `v.len()` can
+    be a call on any type.
+  - Every other place that has the name is listed, and nothing changes: a method on a value, the body of a macro, a
+    glob import, a local of the same name, a path of another crate, a file that is not Rust. Each comes as
+    `path:line@hash` with its line. Copy each into `include` (it is a use) or `skip` (it is not) and call again. A place
+    that you left out is named again. A line that changed since the answer is refused.
+  - A string that holds the name is not a use and does not change (an attribute such as `default = "name"` too: your
+    type check finds it). A comment is not a use: the name changes in a code span or a doc link written as `` `name` ``
+    (for a method only as `` `Type::name` ``), in the files where code changes. A link without backticks stays.
+  - Run `tx check` and then your type check: they are the proof of the rename.
   - A file on the deny list, and a link that leaves the worktree, are not read.
 - **`code` reads the overlay.** `read`, `symbols`, `outline`, `usages`, exact `search` and structural `pattern` search
   of the agent answer from the overlay text of a changed file (parsed at read time), and from the disk for every other

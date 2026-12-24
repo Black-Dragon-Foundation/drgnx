@@ -59,6 +59,7 @@
   "cards/settle": ["user"],
   "change/edit": ["user"],
   "change/patch": ["user"],
+  "change/rename": ["user"],
   "change/replace": ["user"],
   "comments/add": ["user"],
   "comments/list": ["user"],

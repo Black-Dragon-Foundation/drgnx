@@ -205,6 +205,33 @@ fn a_method_on_a_value_is_not_proven() {
     .unwrap();
 }
 
+/// Rust names no method through `value.name` without a call, so a field of the method's name is no use of it; a call
+/// with type arguments is one.
+#[test]
+fn a_field_of_the_methods_name_is_not_a_use() {
+    saman::entry(|b| {
+        let v = view(&[
+            (
+                "src/a.rs",
+                "pub struct A;\nimpl A {\n    pub fn size(&self) {}\n}\n",
+            ),
+            (
+                "src/b.rs",
+                "struct B {\n    size: u8,\n}\n\nfn run(b: B, a: crate::a::A) {\n    let B { size } = B { size: 1 };\n    let _ = b.size + size;\n    a.size::<u8>();\n}\n",
+            ),
+        ]);
+        let def = DefRef {
+            path: "src/a.rs".into(),
+            name: "size".into(),
+            definer: Some("A".into()),
+        };
+        let sites = uses_of(b, crate::set(b), &v, &def).unwrap();
+        let lines: Vec<u32> = spots(&sites).iter().map(|s| s.1).collect();
+        assert_eq!(lines, [8], "{sites:?}");
+    })
+    .unwrap();
+}
+
 /// `crate::` in another crate is that crate: its uses are not proven to be of this one.
 #[test]
 fn a_crate_path_in_another_crate_is_not_proven() {

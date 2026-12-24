@@ -319,6 +319,25 @@ fn definer_of(p: &Parsed, n: Node<'_>) -> Option<String> {
     None
 }
 
+/// The folder of the crate that holds PATH: what stands before its last `src`. A file outside any `src` is its own.
+fn crate_root(path: &str) -> &str {
+    match path.rfind("/src/") {
+        Some(at) => &path[..at],
+        None if path.starts_with("src/") => "",
+        None => path,
+    }
+}
+
+/// Whether N stands in an `impl` of the type NAME that implements no trait: there `self` and `Self` are that type, and
+/// its own methods come first.
+fn in_own_impl(p: &Parsed, n: Node<'_>, name: &str) -> bool {
+    std::iter::successors(n.parent(), |a| a.parent())
+        .find(|a| a.kind() == "impl_item")
+        .is_some_and(|a| {
+            a.child_by_field_name("trait").is_none() && definer_of(p, n).as_deref() == Some(name)
+        })
+}
+
 /// The items whose name a definition is.
 const ITEMS: [&str; 9] = [
     "function_item",
@@ -418,6 +437,9 @@ struct Scope<'a> {
     in_sight: bool,
     /// Whether a local or another item of the file may hide it.
     hidden: bool,
+    /// The type whose `impl` in this file makes `self` and `Self` name it: the definer of a method of an inherent
+    /// `impl`, in the definition's own file.
+    own_type: Option<&'a str>,
 }
 
 /// Every other occurrence of the name of DEF in P: proven where the module tree shows it, else listed with a reason. So a
@@ -459,6 +481,17 @@ fn remaining(
             }
             return;
         }
+        // Rust names no method through `value.name` without a call: any other field of the name is another thing
+        if field {
+            let called = parent.kind() == "field_expression"
+                && parent
+                    .parent()
+                    .is_some_and(|g| matches!(g.kind(), "call_expression" | "generic_function"));
+            if called {
+                add(spot(n), Some(AmbiguousWhy::MethodCall));
+            }
+            return;
+        }
         if is_name
             && matches!(
                 parent.kind(),
@@ -470,9 +503,13 @@ fn remaining(
                 .split("::")
                 .map(|s| s.trim().to_owned())
                 .collect();
-            let reached = if let Some(definer) = &def.definer {
-                full.len() >= 2 && full[full.len() - 2] == *definer
+            let reached = if full.len() == 2
+                && full[0] == "Self"
+                && let Some(own) = scope.own_type
+            {
+                in_own_impl(p, n, own)
             } else {
+                // `alias::name`, with a `use` bringing the alias
                 if let Some(first) = full.first()
                     && let Some(imp) = scope.imports.iter().find(|i| !i.glob && &i.local == first)
                 {
@@ -485,7 +522,11 @@ fn remaining(
             add(spot(n), (!reached).then_some(AmbiguousWhy::Unproven));
             return;
         }
-        let proven = def.definer.is_none() && !field && scope.in_sight && !scope.hidden;
+        // nor through a bare name: a method is reached by a receiver or a path
+        if def.definer.is_some() {
+            return;
+        }
+        let proven = scope.in_sight && !scope.hidden;
         add(spot(n), (!proven).then_some(AmbiguousWhy::Unproven));
     });
 }
@@ -562,21 +603,39 @@ pub fn uses_of(
             }
         }
     }
+    // a method of an inherent `impl`: `self` and `Self` in the definition's file can name its type
+    let inherent = def.definer.as_deref().filter(|definer| {
+        parsed.iter().any(|(path, p)| {
+            let mut found = false;
+            walk(p.tree.root_node(), &mut |n| {
+                found |= path == &def.path
+                    && n.kind() == "function_item"
+                    && n.child_by_field_name("name").map(|x| p.src(x)) == Some(def.name.as_str())
+                    && in_own_impl(p, n, definer);
+            });
+            found
+        })
+    });
     for (path, p) in &parsed {
         let m = module_of(path);
         let imps = imports(p);
+        // `crate::` of another crate is that crate: from there, no path of this one is seen
+        let same_crate = crate_root(path) == crate_root(&def.path);
+        let target: &[String] = if same_crate { &target } else { &[] };
+        let target_module: &[String] = if same_crate { &target_module } else { &[] };
+        let own_type = inherent.filter(|_| path == &def.path);
         let mut local: BTreeSet<String> = BTreeSet::new();
         let mut other_glob = false;
         let mut module_glob = false;
         if def.definer.is_none() {
             for i in &imps {
                 if i.glob {
-                    if names(&m, &i.path, &target_module) {
+                    if names(&m, &i.path, target_module) {
                         module_glob = true;
                     } else {
                         other_glob = true;
                     }
-                } else if names(&m, &i.path, &target) {
+                } else if names(&m, &i.path, target) {
                     // under another name, the file's uses are of that name and not of this one
                     if i.local == def.name {
                         local.insert(i.local.clone());
@@ -617,44 +676,22 @@ pub fn uses_of(
                                 sites.insert((path.clone(), l, c, Some(AmbiguousWhy::GlobImport)));
                             }
                         }
-                        "scoped_identifier" => {
-                            let segs: Vec<String> =
-                                p.src(f).split("::").map(|s| s.trim().to_owned()).collect();
-                            if segs.last().map(String::as_str) != Some(def.name.as_str()) {
-                                return;
-                            }
-                            let name_node = f.child_by_field_name("name").unwrap_or(f);
-                            let (l, c) = (
-                                name_node.start_position().row as u32 + 1,
-                                name_node.start_position().column as u32 + 1,
-                            );
-                            if def.definer.is_some() {
-                                // `Type::method(…)`: the qualifier names the definer
-                                let q = segs.get(segs.len().wrapping_sub(2));
-                                if q.map(String::as_str) == def.definer.as_deref() {
-                                    sites.insert((path.clone(), l, c, None));
-                                }
-                                return;
-                            }
-                            // `alias::name`, with `use crate::a;` bringing the alias
-                            let mut full = segs.clone();
-                            if let Some(first) = segs.first()
-                                && let Some(imp) =
-                                    imps.iter().find(|i| !i.glob && &i.local == first)
-                            {
-                                full = imp.path.clone();
-                                full.extend(segs[1..].iter().cloned());
-                            }
-                            if names(&m, &full, &target) {
-                                sites.insert((path.clone(), l, c, None));
-                            }
-                        }
+                        // the resolver reads no types: a method on a value is proven for `self` in the
+                        // type's own `impl`, and for nothing else
                         "field_expression" if def.definer.is_some() => {
                             let Some(field) = f.child_by_field_name("field") else {
                                 return;
                             };
                             if p.src(field) == def.name {
-                                let why = others.then_some(AmbiguousWhy::SameNameOtherType);
+                                let own = f.child_by_field_name("value").is_some_and(|v| {
+                                    v.kind() == "self"
+                                        && own_type.is_some_and(|own| in_own_impl(p, v, own))
+                                });
+                                let why = (!own).then_some(if others {
+                                    AmbiguousWhy::SameNameOtherType
+                                } else {
+                                    AmbiguousWhy::MethodCall
+                                });
                                 sites.insert((
                                     path.clone(),
                                     field.start_position().row as u32 + 1,
@@ -673,7 +710,7 @@ pub fn uses_of(
                             sites.insert((
                                 path.clone(),
                                 c.start_position().row as u32 + 1,
-                                0,
+                                c.start_position().column as u32 + 1,
                                 Some(AmbiguousWhy::MacroBody),
                             ));
                         }
@@ -692,8 +729,9 @@ pub fn uses_of(
             imports: &imps,
             in_sight,
             hidden,
+            own_type,
         };
-        remaining(p, &scope, def, &target, is_type, |(l, c), why| {
+        remaining(p, &scope, def, target, is_type, |(l, c), why| {
             if !listed.contains(&(l, c)) {
                 sites.insert((path.clone(), l, c, why));
             }

@@ -6152,8 +6152,10 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
     only other proof is the seen ledger (`laekr::host::Host::seen`), which records what `code read` sent and not what a search showed.
   - **Rename** (`laekr::overlay::rename`, on `hrafn::resolve`): `def_at` names the definition on a line, `uses_of`
     lists every occurrence of its name in the project as proven or ambiguous (a file that does not hold the name is not
-    parsed). No occurrence is left out: what no rule proves is `Unproven`. The plan applies only when every ambiguous
-    site is in `include` or `skip`. The files that the resolver reads are those of `git ls-files` and the overlay, less
+    parsed). No occurrence is left out: what no rule proves is listed. The resolver reads no types, so a method on a
+    value is never proven (`self` in the type's own `impl` of its file excepted), and `crate::` of another crate folder
+    is not this crate. The plan applies only when every ambiguous site is in `include` or `skip`, each by a place with
+    the hash of its line. The files that the resolver reads are those of `git ls-files` and the overlay, less
     the ones the door refuses and the deny list denies. The call resolves once to learn the files, asks the door, then
     resolves again in the store job that writes, and refuses when the set of files changed in between.
   - **One door for each write for an agent** (`laekr::overlay::door`): a path that the hub never writes (`.git` in any

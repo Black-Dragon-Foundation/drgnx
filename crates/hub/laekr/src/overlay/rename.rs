@@ -8,10 +8,7 @@ use hrafn::chunk::ParserSet;
 use hrafn::resolve::{AmbiguousWhy, DefRef, ResolveView, Site, def_at, uses_of};
 use serde_json::Value;
 
-use super::replace::{File, Hit, Lines, Place};
-
-/// The most ambiguous sites that a refusal names.
-const LISTED: usize = 30;
+use super::replace::{File, Hit, Lines, Place, Proof, Shown, changed_lines, short};
 
 /// One rename: the place of the definition, the new name, and what the agent says of the ambiguous uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,10 +38,12 @@ pub struct Renamed {
     pub to: String,
     /// The changes of each file.
     pub files: BTreeMap<String, usize>,
+    /// The changed blocks, in file order.
+    pub shown: Vec<Shown>,
 }
 
 impl Renamed {
-    /// The answer that the agent reads: counts and paths, no text.
+    /// The answer that the agent reads: the counts, the changed lines before and after, and what proves them.
     pub fn text(&self) -> String {
         let changes: usize = self.files.values().sum();
         let mut out = format!(
@@ -53,12 +52,10 @@ impl Renamed {
             self.to,
             self.files.len()
         );
-        for (path, n) in self.files.iter().take(LISTED) {
-            out.push_str(&format!("{path} {n}\n"));
-        }
-        if self.files.len() > LISTED {
-            out.push_str(&format!("and {} more\n", self.files.len() - LISTED));
-        }
+        changed_lines(&self.shown, &mut out);
+        out.push_str(
+            "The resolver reads no types: `tx check`, then your type check, is the proof.\n",
+        );
         out
     }
 
@@ -190,21 +187,52 @@ fn words_at(line: &str, name: &str) -> Vec<u32> {
         .collect()
 }
 
-/// The columns of NAME in the code spans of a comment LINE: `` `name` ``, `` `name()` `` and `` `…::name` ``.
-fn spans_at(line: &str, name: &str) -> Vec<u32> {
+/// The columns of the name in the code spans of a comment LINE that name the definition: `` `name` `` and `` `name()` ``,
+/// and for a method only `` `Type::name` ``, because a bare method name can be another type's.
+fn spans_at(line: &str, def: &DefRef) -> Vec<u32> {
     if !line.trim_start().starts_with("//") {
         return Vec::new();
     }
-    words_at(line, name)
+    let opening = match &def.definer {
+        Some(definer) => format!("`{definer}::"),
+        None => "`".to_owned(),
+    };
+    words_at(line, &def.name)
         .into_iter()
         .filter(|&col| {
             let from = col as usize - 1;
-            let before = &line[..from];
-            let after = &line[from + name.len()..];
-            (before.ends_with('`') || before.ends_with("::"))
-                && (after.starts_with('`') || after.starts_with("()`"))
+            let after = &line[from + def.name.len()..];
+            line[..from].ends_with(&opening) && (after.starts_with('`') || after.starts_with("()`"))
         })
         .collect()
+}
+
+/// The refusal of a rename that has unproven uses that the agent did not answer: each as the place that `include` and
+/// `skip` take, with its line and why.
+fn unanswered(
+    name: &str,
+    proven: usize,
+    left: &BTreeMap<(&str, u32), (BTreeSet<u32>, &AmbiguousWhy)>,
+    texts: &BTreeMap<String, String>,
+) -> villa::Error {
+    let mut out = format!(
+        "Nothing is changed: {} uses of `{name}` are not proven ({proven} are). Copy each place below into `include` (it \
+         is a use) or `skip` (it is not) and call again:",
+        left.len()
+    );
+    for ((path, line), (_, why)) in left {
+        let held = texts
+            .get(*path)
+            .and_then(|t| t.lines().nth(*line as usize - 1))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "\n{path}:{line}@{}: {}  [{}]",
+            hefill::handle::line_hash(held),
+            short(held),
+            why_of(why)
+        ));
+    }
+    villa::Error::invalid(out)
 }
 
 /// The changes that make RENAME over TEXTS, the files of the sites of FOUND.
@@ -221,10 +249,13 @@ pub(super) fn plan(
         .entry(found.line)
         .or_default()
         .insert(found.col);
-    let mut ambiguous: BTreeMap<(&str, u32), &AmbiguousWhy> = BTreeMap::new();
+    // the unproven lines, with the columns where the resolver saw the name
+    let mut ambiguous: BTreeMap<(&str, u32), (BTreeSet<u32>, &AmbiguousWhy)> = BTreeMap::new();
+    let mut proven = 0;
     for site in &found.sites {
         match site {
             Site::Proven { path, line, col } => {
+                proven += 1;
                 at.entry(path)
                     .or_default()
                     .entry(*line)
@@ -232,64 +263,77 @@ pub(super) fn plan(
                     .insert(*col);
             }
             Site::Ambiguous {
-                path, line, why, ..
+                path,
+                line,
+                col,
+                why,
             } => {
-                ambiguous.insert((path, *line), why);
+                ambiguous
+                    .entry((path, *line))
+                    .or_insert_with(|| (BTreeSet::new(), why))
+                    .0
+                    .insert(*col);
             }
         }
     }
-    // what the agent says of the ambiguous ones
-    let mut included = Vec::new();
+    // what the agent says of the unproven ones
     for (key, list) in [("include", &rename.include), ("skip", &rename.skip)] {
         for place in list {
             let line = line_of(place)?;
-            let Some(((path, _), _)) = ambiguous.remove_entry(&(place.path.as_str(), line)) else {
+            let label = format!("{}:{line}", place.path);
+            if !matches!(
+                place.lines,
+                Lines::Range {
+                    proof: Proof::Shown(_),
+                    ..
+                }
+            ) {
                 return Err(bad(format!(
-                    "args: `{key}`: {}:{line}: no ambiguous use of `{name}` there",
-                    place.path
+                    "args: `{key}`: {label}: copy the place as the answer gives it, path:line@hash"
+                )));
+            }
+            let Some(((path, _), (cols, _))) = ambiguous.remove_entry(&(place.path.as_str(), line))
+            else {
+                return Err(bad(format!(
+                    "args: `{key}`: {label}: no ambiguous use of `{name}` there"
                 )));
             };
-            if key == "include" {
-                included.push((path, line));
+            let text = texts.get(path).map(String::as_str).unwrap_or_default();
+            // the hash of the line: a line that changed since the agent saw it is not the one it answered
+            File::new(path, text).resolve(&[&place.lines], &[])?;
+            if key == "skip" {
+                continue;
             }
+            let held = text.lines().nth(line as usize - 1).unwrap_or_default();
+            let cols: BTreeSet<u32> = if cols.contains(&0) {
+                // not Rust: every word of the line that is the name
+                words_at(held, name).into_iter().collect()
+            } else {
+                cols
+            };
+            at.entry(path)
+                .or_default()
+                .entry(line)
+                .or_default()
+                .extend(cols);
         }
     }
     if !ambiguous.is_empty() {
-        let mut list: Vec<String> = ambiguous
-            .iter()
-            .take(LISTED)
-            .map(|((path, line), why)| format!("{path}:{line} ({})", why_of(why)))
-            .collect();
-        if ambiguous.len() > LISTED {
-            list.push(format!("and {} more", ambiguous.len() - LISTED));
-        }
-        return Err(bad(format!(
-            "{} uses of `{name}` are not proven: {}. Call again with each in `include` (it is a use) or `skip` (it is not)",
-            ambiguous.len(),
-            list.join(", ")
-        )));
-    }
-    for (path, line) in included {
-        let text = texts.get(path).map(String::as_str).unwrap_or_default();
-        let held = text.lines().nth(line as usize - 1).unwrap_or_default();
-        at.entry(path)
-            .or_default()
-            .entry(line)
-            .or_default()
-            .extend(words_at(held, name));
+        return Err(unanswered(name, proven, &ambiguous, texts));
     }
     let mut changes = Vec::new();
     let mut done = Renamed {
         from: name.to_owned(),
         to: rename.to.clone(),
         files: BTreeMap::new(),
+        shown: Vec::new(),
     };
     for (path, lines) in &mut at {
         let Some(text) = texts.get(*path) else {
             return Err(bad(format!("{path}: no such file")));
         };
         for (i, line) in text.lines().enumerate() {
-            let cols = spans_at(line, name);
+            let cols = spans_at(line, &found.def);
             if !cols.is_empty() {
                 lines.entry(i as u32 + 1).or_default().extend(cols);
             }
@@ -313,7 +357,7 @@ pub(super) fn plan(
             }
         }
         done.files.insert((*path).to_owned(), hits.len());
-        file.blocks(&hits, &mut changes, &mut Vec::new());
+        file.blocks(&hits, &mut changes, &mut done.shown);
     }
     Ok((changes, done))
 }

@@ -155,30 +155,12 @@ const LINE_SHOWN: usize = 72;
 impl Replaced {
     /// The answer that the agent reads.
     pub fn text(&self) -> String {
-        let short = |block: &str| {
-            let one = block.lines().map(str::trim).collect::<Vec<_>>().join(" ");
-            match one.char_indices().nth(LINE_SHOWN) {
-                Some((at, _)) => format!("{}…", &one[..at]),
-                None => one,
-            }
-        };
         let matches: usize = self.files.values().sum();
         let mut out = format!(
             "replaced {matches} matches in {} files (in your overlay)\n",
             self.files.len()
         );
-        for s in self.shown.iter().take(BLOCKS_SHOWN) {
-            out.push_str(&format!(
-                "{}:{} -{} +{}\n",
-                s.path,
-                s.line,
-                short(&s.before),
-                short(&s.after)
-            ));
-        }
-        if self.shown.len() > BLOCKS_SHOWN {
-            out.push_str(&format!("and {} more\n", self.shown.len() - BLOCKS_SHOWN));
-        }
+        changed_lines(&self.shown, &mut out);
         if !self.unmatched.is_empty() {
             out.push_str(&format!(
                 "places with no match: {}\n",
@@ -189,6 +171,31 @@ impl Replaced {
             out.push_str(&format!("{path} changed since you read it\n"));
         }
         out
+    }
+}
+
+/// BLOCK on one line, cut at [`LINE_SHOWN`] characters.
+pub(super) fn short(block: &str) -> String {
+    let one = block.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+    match one.char_indices().nth(LINE_SHOWN) {
+        Some((at, _)) => format!("{}…", &one[..at]),
+        None => one,
+    }
+}
+
+/// Each changed block of SHOWN into OUT, before and after, at most [`BLOCKS_SHOWN`].
+pub(super) fn changed_lines(shown: &[Shown], out: &mut String) {
+    for s in shown.iter().take(BLOCKS_SHOWN) {
+        out.push_str(&format!(
+            "{}:{} -{} +{}\n",
+            s.path,
+            s.line,
+            short(&s.before),
+            short(&s.after)
+        ));
+    }
+    if shown.len() > BLOCKS_SHOWN {
+        out.push_str(&format!("and {} more\n", shown.len() - BLOCKS_SHOWN));
     }
 }
 

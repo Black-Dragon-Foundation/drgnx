@@ -19,7 +19,7 @@ impl Tool<Ctx> for Tx {
     }
 
     fn description(&self) -> &str {
-        "Your overlay: check it, commit what check saw, discard it, rebase it on the disk. op: check, commit, discard, rebase, status."
+        "Your overlay; commit writes what check saw. op: check, commit, discard, rebase, status."
     }
 
     fn input_schema(&self) -> Value {
