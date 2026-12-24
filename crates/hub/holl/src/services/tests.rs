@@ -417,6 +417,9 @@ fn an_ended_link_fails_the_calls_in_flight_as_sent_and_restarts() {
 fn a_service_with_no_hello_in_time_is_ended() {
     test(BUILD, false, false, async |r| {
         let _first = r.start().await;
+        // the start is told from inside the launch: the hub waits for the hello only when the launch has returned
+        r.until("the hello timer is armed", |_| crate::clock::sleepers() > 0)
+            .await;
         // the limit and no more: the backoff that follows it is 1 s, which one advance would pass too
         crate::clock::advance(Duration::from_secs(30)).await;
         r.until("backoff", |r| r.state() == ServiceState::Backoff)
