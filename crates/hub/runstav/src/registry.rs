@@ -245,8 +245,7 @@ pub fn methods_json() -> Value {
 
 /// METHOD's `served_by` word.
 fn served_by(m: &Method) -> &'static str {
-    // STUB
-    m.served_by.map_or("", crate::service::Service::name)
+    m.served_by.map_or("hub", crate::service::Service::name)
 }
 
 /// A size class as the JSON of `ratatoskr methods --json` has it.

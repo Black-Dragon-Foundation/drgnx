@@ -23,8 +23,11 @@ pub enum Service {
 
 impl Service {
     pub fn name(self) -> &'static str {
-        // STUB
-        ""
+        match self {
+            Service::Runners => "runners",
+            Service::Index => "index",
+            Service::Sessions => "sessions",
+        }
     }
 }
 
@@ -40,8 +43,12 @@ pub enum ServiceState {
 
 impl ServiceState {
     pub fn name(self) -> &'static str {
-        // STUB
-        ""
+        match self {
+            ServiceState::Starting => "starting",
+            ServiceState::Running => "running",
+            ServiceState::Backoff => "backoff",
+            ServiceState::Down => "down",
+        }
     }
 }
 

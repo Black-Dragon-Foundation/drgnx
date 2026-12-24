@@ -148,11 +148,36 @@ impl Error {
         sent: bool,
         shows: Option<&str>,
     ) -> Error {
-        // STUB
-        Error::new(
-            ErrorCode::Internal,
-            format!("{service:?} {state:?} {sent} {shows:?}"),
-        )
+        let name = service.name();
+        let message = match (sent, state) {
+            (true, _) => {
+                let shows = shows.map_or(String::new(), |read| format!(" `{read}` shows it."));
+                format!(
+                    "The link to the {name} service ended with this call in flight: its outcome is not known.{shows}"
+                )
+            }
+            // a running service refuses a call only for the calls it already has
+            (false, ServiceState::Running) => format!(
+                "The {name} service has {} calls in flight. The call did not reach it: send it again.",
+                crate::service::IN_FLIGHT
+            ),
+            (false, state) => {
+                let is = match state {
+                    ServiceState::Backoff => "in backoff",
+                    other => other.name(),
+                };
+                format!(
+                    "The {name} service is {is}. The call did not reach it: send it again when it runs."
+                )
+            }
+        };
+        let data = UnavailableData::Service {
+            service,
+            state,
+            sent,
+        };
+        let data = serde_json::json!(data);
+        Error::new(ErrorCode::Unavailable, message).with_data(data)
     }
 
     /// The error for an answer of METHOD (when known) that was BYTES long where LIMIT is the most; NARROW names the
