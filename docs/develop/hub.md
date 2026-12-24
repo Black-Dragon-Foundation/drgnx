@@ -60,7 +60,7 @@ connection too, but not a `Host`: the rule does not check it.
 | `muninn` | the hub's memory: Hrafn in the hub (`search`: where models live, the consents and the download, the engine and the embed worker, the vector caches, each project's index with its tiers, sources and gates, the battery rule), the entity embedder and its chain (`embed`, `chain`, `embed_direct`), the vector server (`embed_serve`), `search eval` (`eval_cli`) and the parse worker (`parse_worker`); the hub reaches it under those paths. The search service asks the hub through `host::Host`, and the hub asks the search through `index::Index` ([The hub and its search](#the-hub-and-its-search)). The method handlers (`search::methods`, `search::Hub`) and the hash of a file's lines (`workbench`) are here too; the MCP backend (`holl::search_mcp`), `search_cli` and `embed serve's call to the running hub (`embed_serve::run`) stay in `holl`, (the embedder's rows through the gateway are `hlid`'s `gateway::embed_tests`) | `annall`, `bifrost`, `draugr`, `dromi`, `eitri`, `eykt`, `gleipnir`, `hattr`, `hefill`, `hrafn`, `hrafn-embed`, `hulda`, `norn`, `runstav`, `saman`, `skald`, `stig`, `stofn`, `urdr`, `villa`, `vitni` |
 | `skyggna` | the debugger: the debug sessions over DAP (`session`, the hub's `Debug`), the adapters, launch.json and how an adapter is reached (`adapters`, `launch`, `launchers`), breakpoints, recorded runs, forks, bisects, heap graphs, inline values, the run files' keys, and the editor's marks (`marks`, was `editor::marks`); and the method handlers (`wire`, `agent`, `bisect_wire`, `fork_wire`, `heap_wire`, `origin_wire`, `runs_wire`). The hub reaches it as `debug`. Its `host::Host` is what the handlers ask the hub for: the matrix's answer to an agent's call, the editors' feed, `runInTerminal`'s terminals, a bisect's sealed jobs (it has no other way to start a program for a bisect) and the edit history (`host::History`); the hub's side is `holl/src/debug_hub.rs` | `annall`, `dromi`, `draugr`, `eitri`, `eykt`, `gleipnir`, `hattr`, `hrafn`, `kall`, `kanna`, `las`, `norn`, `rodd`, `runstav`, `saman`, `skald`, `stig`, `stofn`, `stund`, `urdr`, `villa`, `vitni`, `vor` |
 | `straumr` | the change bus (data-flow design §3, §8): a `Change` per commit `(store, instance_id, version, cause, delta)`, a bounded ring per store (by count and bytes, deltas joined per entity before any is dropped), a `Subscription` of cursors that resumes from them or gets one typed `Resync` (`behind`, `instance_changed`) naming the snapshot to pull, the cause rule (a change waits until its cause is applied, and resyncs on overflow), and lag and resync metrics. An owner publishes from its `transition`, after its commit, and never waits for a subscriber. The stores' versions, kept outcomes of `(actor, req)` commands and outbox are urdr's (`urdr::version`, `urdr::req`, `urdr::outbox`), in runtime.db and history.db | `saman`, `serde`, `tokio` |
-| `leidangr` | the jobs and the runners: the execution layer (`exec`: a job's unit, container, network, keys, packages, progress, log, summary and its end, `ends`: the wake text and the evidence of a job), the queue over every machine, the runners' link, sync, the returned changes, keys, the clouds (`runners`); the hub reaches it as `exec` and `runners`. Two ports keep it below the hub: `Hooks.cards` (a job's proxy asks, answered by the hub's cards) and `Hooks.history` (`ReturnedHistory`: a runner's returned changes as one version of the edit history). The method handlers (`exec`'s `start`, `get`, `list`, `stop`, `bump`, `log`, `check`, `hostgrants`; `runners::{jobs, methods}`) stay in `holl` | `aws-sigv4`, `bifrost`, `draugr`, `dromi`, `eitri`, `eykt`, `ferja`, `forseti`, `gleipnir`, `hattr`, `hlaup`, `hofr`, `jord`, `kall`, `kanna`, `las`, `mimir`, `norn`, `openssh`, `runstav`, `saman`, `sleipnir`, `stig`, `stofn`, `stund`, `urdr`, `villa`, `vitni`, `vordr` |
+| `leidangr` | the jobs and the runners: the execution layer (`exec`: a job's unit, container, network, keys, packages, progress, log, summary and its end, `ends`: the wake text and the evidence of a job), the queue over every machine, the runners' link, sync, the returned changes, keys, the clouds (`runners`); the hub reaches it as `exec` and `runners`. Two ports keep it below the hub: `Hooks.cards` (a job's proxy asks, answered by the hub's cards) and `Hooks.history` (`ReturnedHistory`: a runner's returned changes as one version of the edit history). Its method handlers (`exec::methods`, `exec::check`, `runners::{methods, jobs, controls}`) reach the hub only through `host::Host` (which `holl::Front` implements); `holl` keeps what composes them: the runner's opening, the registry's making and first links, the sealed jobs' start, `log_watch` and `hostgrants`: each row asks for one answer (the worktree of a call, the matrix's verdict, one setting of the closed `HandlerSetting` list, the send mode judged and written in one call), a hub that does not answer is an error that no handler takes for a yes, and the handle of an ended call is refused | `aws-sigv4`, `bifrost`, `draugr`, `dromi`, `eitri`, `eykt`, `ferja`, `forseti`, `gleipnir`, `hattr`, `hlaup`, `hofr`, `jord`, `kall`, `kanna`, `las`, `mimir`, `norn`, `openssh`, `runstav`, `saman`, `sleipnir`, `stig`, `stofn`, `stund`, `urdr`, `villa`, `vitni`, `vordr` |
 | `hofr` | the protocol between the hub and its runners: the frames, their wire (`FrameReader`, `FrameWriter`) and `PROTO_VERSION`; pure, no file, process, thread or clock ([sleipnir.md](sleipnir.md#the-protocol)) | `forseti` |
 | `jord` | the host layer: what the hub and the runners ask of the machine they are on (`linux`: the probe, the slices and units, the pressure files, the network, the one podman argv, the mounts a job gets; `darwin`: the same questions on a Mac and an attempt's process there), with no pool, slot or attempt in it: a caller gives it paths and plain values ([sleipnir.md](sleipnir.md#the-machine-probe-linuxprobe)) | `annall`, `draugr`, `eitri`, `forseti`, `gleipnir` (feature `runner`), `hofr`, `njosn`, `saman`, `stig`, `stund`, `villa` |
 | `stjorn` | the control layer: plan runs (`runner`: jobs, their git and merge gate, clashes, reviews, huddles, predictions, fallbacks), orchestration (`orch`), the records importer and their views (`records`), the graph's stores and backups (`graph`, `store`, `backup_timer`, `history_backup`: the edit histories' nightly copies), forecasts, budgets and the subscriptions' pace (`forecast`, `budget`, `budget_detail`), planning with the user (`say`), briefs (`brief`), the manager role (`manager`), the supervisor (`supervisor`), the permissions matrix (`matrix_gate`), outside agents (`outside`), the hook points, plugins and abilities (`hook_points`, `plugins`, `abilities`), worktree bases (`bases`), the checkout a file is in (`checkout`) and the proxy's pinned names (`pins`); the hub reaches each under its old path. Its code takes a `host::Host` (the hub's parts at or below it) and reaches what is above it through ports: `Agents` and `AgentSession` (the sessions), `Timeline`, `History` (a merge's record, the base commits predictions read), and the closure `records::Views::set_reanchor` (the comments' re-anchoring); `holl::Front` implements them (`front/hosts.rs`). The tests that build a front stay in `holl` beside the re-exports (`runner`, `runner::{effects, huddle, predict}`, `records::{disk, write}`, `forecast`, `budget`, `say`, `brief`, `matrix_gate`, `outside`, `abilities`); feature `test-support` gives them `records::fixture` | `brokkr`, `dromi`, `eitri`, `eykt`, `forseti`, `gleipnir`, `hattr`, `hrafn`, `kall`, `kanna`, `las`, `leidangr` (the disk register and the backup policy only, until they move to `forseti`; the jobs are the `host::Jobs` port), `mimir`, `norn`, `runstav`, `saga`, `saman`, `spegill`, `stig`, `stofn`, `urdr`, `verk`, `villa`, `vitni`, `vordr` |
@@ -83,15 +83,21 @@ the open. The parts below the hub read the list through the port `stjorn::host::
 
 | State | Carries | Leaves by |
 |---|---|---|
-| `Opening` | why (asked for, or again and for what), the epoch, whether the index process was told, the holders | open, failed, a reason to open again, a delete, a stop |
-| `Open` | the epoch, the holders | a reason to open again, a delete, a stop, the end of the index process |
-| `Closing` | why (deleted, the hub stops, or again), the epoch that ends, the holders | the end of the close |
+| `Opening` | why (asked for, or again and for what), the epoch, whether the index process was told | open, failed, a reason to open again, a delete, a stop |
+| `Open` | the epoch | a reason to open again, a delete, a stop, the end of the index process |
+| `Closing` | why (deleted, the hub stops, or again), the epoch that ends | the end of the close |
 | `Closed` | why (deleted, the hub stopped, the open failed and how, the index process is down) | somebody asks for it |
 
 - **An epoch** is the number of one opening. A report names its epoch, so a late one is refused and changes nothing.
-- **A holder** is an agent's session or an editor, with the checkout it needs. A checkout is followed while it has a
-  holder. The last release does not close the project. The end of a connection and the end of a session release what
-  they hold.
+- **A holder** is an agent's session or an editor, with the checkout it needs. The entry has the holders beside its state,
+  in every state: a session and an editor hold only once, so a project that closed (its open failed, it ended the index
+  process, its index was deleted) and opens later follows the checkout of each holder that lives. A checkout is followed
+  while the project is open and the checkout has a holder. A hold does not open a project, and the last release does not
+  close it. The end of a connection and the end of a session release what they hold.
+- **A hold of a project whose opening never began** (the user's deny file is broken when the hub starts, and the sessions
+  resume) makes its entry first: `Closed`, with the reason that the open failed. The project's id comes from its
+  repository, not from its index. When the file is repaired and the project is asked for, the opening follows the held
+  checkout. A folder without an id cannot be held.
 - **The followers** wake on the bus store `projects`, read the list and follow each new epoch, so a project that closed
   and opened again (a change of the deny list, a new engine, a new base) is followed as before. There are two: the
   merge queue's ref watcher (`stjorn::refs::follow`), and the task that brings each held checkout into the watcher of
@@ -2182,15 +2188,16 @@ event and performs what it answers; the entries, steps and transcript stay with 
   a Stop's deadline for its turn), `PermissionAsked` (with the turn it came in), `PermissionAnswered`,
   `ToolCompleted`, `EmitTick`, `QueueEdited` (deliver, unqueue, requeue, the freshness gate's notice), `Changed`,
   `Exited`, `Sending` (the turn's task is about to hand its prompt to the agent), `Written` (the prompt's line is on
-  its way to the agent), and `Detach` / `Reattach` (a rewind
-  swaps the conversation: [Rewind and fork](#rewind-and-fork)). `PromptDone` and `PromptFailed` name their turn.
+  its way to the agent), `NotSent` (the prompt could not go: see [Before the send](#before-the-send)), and `Detach` /
+  `Reattach` (a rewind swaps the conversation: [Rewind and fork](#rewind-and-fork)). `PromptDone` and `PromptFailed`
+  name their turn.
 - Effects: start a turn with the next prompt, send its prompt now (`Prompt`) or put it back (`PutBack`, the hub's
   end), name what a user's kill drops (`Discard`), end it (waiting on a job, or held), tell the agent to cancel, arm a
   Stop's deadline, end the process group, hold a permission request for the user, answer it or answer it cancelled,
   keep the queue on disk, announce a change, arm and send the event pair; and the refusals (exited, not free, no
   turn running, no such queued prompt, no such request).
-- The shell asks it `status()`, `queue()`, `kept()` (what the queue on disk holds), `paused()`, `turn()`, `ending()`
-  and `is_free()`.
+- The shell asks it `status()`, `queue()`, `kept()` (what the queue on disk holds), `paused()`, `turn()`, `ending()`,
+  `writes()` (the turn's prompt may still go) and `is_free()`.
 
 What the core keeps:
 
@@ -2222,12 +2229,13 @@ What the core keeps:
   a Stop comes or the agent's process exits between a turn's start and that step, the turn is put back: its prompt
   goes back to the front of the queue, on disk too (held, after a Stop; for the next start or resume, after an exit),
   and the shell drops the turn's entries (the transcript file holds a turn's entries
-  only once its prompt was sent). Between `Sending` and `Written` the turn's task still awaits (the tree's snapshot,
-  the transcript): a Stop then sends its `session/cancel` at `Written`, after the prompt's line, and its 2 s deadline
+  only once its prompt was sent). Between `Sending` and `Written` the turn's task still awaits (the transcript and the
+  row, on the disk): a Stop then sends its `session/cancel` at `Written`, after the prompt's line, and its 2 s deadline
   runs from there (an agent reads its input in order; a cancel ahead of the prompt would be lost, and the deadline
-  would end a turn the agent was never told to stop). When the
-  user's kill comes there instead, the prompt is dropped with the queue, and `Discard` names both, so a peer's
-  message among them goes back to `queued` in the store.
+  would end a turn the agent was never told to stop). The hub's end, the agent's exit and a swap that come there put
+  the prompt back at the front of the queue, and the line does not go (`writes()`); the turn's entry stays, because the
+  transcript file can have it. When the user's kill comes before the send, the prompt is dropped with the queue, and
+  `Discard` names both, so a peer's message among them goes back to `queued` in the store.
 - A turn ends once, at its agent's answer. A second Stop of a stopped turn changes nothing; a Stop's deadline ends
   the process only if the turn it stopped still runs.
 - Each permission request is answered or answered cancelled once. A Stop, the pause after a tool call, the turn's end,
@@ -2245,6 +2253,35 @@ What the core keeps:
 
 The shell acts on a turn's end as the step decided it: whether the hub is ending is read under the step's lock, never
 again after it.
+
+#### Before the send
+
+The turn's task (`Session::turn`) does four things for a prompt. Each has an end, also when the disk, git or the store
+gives no answer:
+
+| Step | When it fails | When it gives no answer |
+|---|---|---|
+| The tree's snapshot, before `Sending`: the prompt is still in the queue | the turn goes on without a checkpoint | a Stop, an exit or the hub's end puts the turn back at once; after 60 s (`SNAPSHOT_WITHIN`) the turn goes on without a checkpoint |
+| The turn's entry in the transcript file, after `Sending` | a log line; the turn goes on | after 30 s (`DISK_WITHIN`, for this step and the next one) `NotSent` ends the turn |
+| The row's commit, without the prompt | `NotSent` ends the turn: the row on the disk still has the prompt, so a hub that died later would run it again | as above |
+| The line to the agent, with `Written` in one step under the lock | `NotSent` ends the turn | the line is queued at once; the agent's answer has the Stop's deadline and the supervisor's `silent` card |
+
+`NotSent` puts the prompt back at the front of the queue and holds the queue with an error (`not-sent`). The session is
+idle, and its transcript has an `error` entry that says why. A delivery or the user's next prompt sends it. The exit of the
+agent lifts that hold: the exit says why, and the next process takes the prompt. The two limits are one-shot deadlines,
+because a disk that does not answer sends no event.
+
+What a hub that ends here does to the prompt (`test/conformance/restart/`):
+
+| The end | The prompt |
+|---|---|
+| The hub stops (TERM) anywhere before the line | back at the front of the queue; the next hub sends it once (`a-prompt-that-did-not-go-runs-once`) |
+| The hub is killed before the row's commit without the prompt | still in the row; the next hub sends it once (`a-killed-hub-keeps-the-prompt-of-a-snapshot`) |
+| The hub is killed after that commit | the row cannot say whether the line went, so the next hub never sends it again: the transcript has the prompt and an `Interrupted` stop (`a-killed-hub-never-sends-a-prompt-again`) |
+
+The row is written before the line, never after it, and without the row no line goes: a prompt that went has its record,
+so no prompt goes twice. The price is the last line of the table: between the commit and the line a kill loses the prompt
+for the agent, and the user sees it and sends it again.
 
 `einherjar/src/session/turn_core/tests.rs` runs the core in every order (skuld, exhaustive) of:
 
@@ -2269,6 +2306,10 @@ again after it.
   agent's exit, then a resume from the queue on disk (every prompt reaches an agent once);
 - a user who sends, stops and delivers, the turn's task that sends each prompt in a step of its own, an agent, and
   the stop's deadline (no prompt goes after its turn was told to cancel);
+- the hub's end, and the agent's exit with a resume, with the prompt's line in a step of its own after `Sending` (every
+  prompt reached an agent once or waits);
+- a user who sends, stops and delivers, and the turn's task that cannot send one prompt and sends the next one (the turn
+  ends, and each prompt ran or waits);
 - a sender, the hub's delivery (`sending`, the prompt, the mark), an agent, and the user's kill, then the exit (a
   message marked delivered ran; one the kill discarded is `queued` again).
 
@@ -4391,7 +4432,7 @@ reading and fallbacks; `profiles.rs`, `providers.rs`: the types), which the hub 
 
 ## Jobs (`exec/*`)
 
-`leidangr/src/exec/` (Task 11; its method handlers in `holl/src/exec.rs`): `Runner::{start, get, list, stop, log_slice, log_tail}` (`exec/log`'s slice
+`leidangr/src/exec/` (Task 11; its method handlers in `leidangr/src/exec/methods.rs`): `Runner::{start, get, list, stop, log_slice, log_tail}` (`exec/log`'s slice
 reads lines only up to the last it answers; its `tail_bytes` form seeks to the file's end; both replace bytes that are
 not UTF-8). A job's folder
 `<state>/hub/exec/<id>/` holds `meta.json`, `log`, `exit` (written by the wrapper shell through a rename), `why`

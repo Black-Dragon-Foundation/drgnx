@@ -6,8 +6,11 @@
 
 use super::Front;
 use crate::agents::session;
+use crate::matrix_gate::{ActionCtx, Gate};
 use einherjar::port::held;
 use hattr::host::{Base, Boxed};
+use leidangr::exec::feed::Delivery;
+use leidangr::host::{Facts, HandlerSetting, Verdict};
 use leidangr::runners::queue::{Machine, Moved};
 use muninn::host::texts;
 use runstav::methods::agents::{ById, DoParams, MoveParams, Snapshot, Started, Transcript};
@@ -1003,6 +1006,236 @@ impl skyggna::host::Host for Front {
     }
     fn debug_seen<'a>(&'a self, roots: Vec<String>) -> Boxed<'a, ()> {
         Box::pin(self.mcp.debug_seen(roots))
+    }
+}
+
+/// The events' way to the editor connections, for a feed of the jobs.
+struct EditorTell(Arc<kall::editors::Editors>);
+
+impl leidangr::host::Tell for EditorTell {
+    fn tell(&self, conn: u64, event: &str, data: Value, lossy: bool) -> Delivery {
+        if !lossy {
+            return if self.0.send_to(conn, event, data) {
+                Delivery::Sent
+            } else {
+                Delivery::Gone
+            };
+        }
+        match self.0.send_to_lossy(conn, event, data) {
+            kall::Delivery::Sent => Delivery::Sent,
+            kall::Delivery::Dropped => Delivery::Backed,
+            kall::Delivery::Gone => Delivery::Gone,
+        }
+    }
+}
+
+/// The jobs' handlers' rows: the hub decides here, the handlers ask.
+impl leidangr::host::Host for Front {
+    type Call = crate::call::Call;
+
+    fn exec(&self) -> &leidangr::exec::Runner {
+        &self.core.exec
+    }
+
+    fn worktree<'a>(&'a self, call: &'a Self::Call) -> Boxed<'a, villa::Result<Option<PathBuf>>> {
+        Box::pin(async move {
+            let c = call.caller()?;
+            Ok(c.sid
+                .as_deref()
+                .and_then(|sid| self.core.agents.worktree(sid)))
+        })
+    }
+
+    fn judge<'a>(
+        &'a self,
+        call: &'a Self::Call,
+        action: norn::matrix::Action,
+        facts: Facts,
+    ) -> Boxed<'a, villa::Result<Verdict>> {
+        Box::pin(async move {
+            let c = call.caller()?;
+            let Some(sid) = c.sid.as_deref() else {
+                // an agent's class with no session id is never the user's; with no one to name it is refused
+                return Ok(if matches!(c.class, runstav::registry::Class::Agent) {
+                    Verdict::Never {
+                        why: format!(
+                            "{}: a connection with no session cannot name who asks",
+                            action.id()
+                        ),
+                    }
+                } else {
+                    Verdict::Allow {
+                        who: leidangr::runners::queue::USER.to_string(),
+                    }
+                });
+            };
+            let who = self.core.agents.who(sid).unwrap_or(norn::matrix::Who {
+                role: Some(runstav::methods::matrix::Role::Worker),
+                ..Default::default()
+            });
+            let name = crate::runners::controls::who_text(who.agent.as_deref(), sid);
+            let mut ctx = ActionCtx::of_session(&self.core.runs.scopes(), sid);
+            if facts.command.is_some() || !facts.paths.is_empty() {
+                let paths: Vec<_> = facts.paths.iter().map(|p| p.to_string_lossy()).collect();
+                ctx.facts = serde_json::from_value(
+                    serde_json::json!({"command": facts.command, "paths": paths}),
+                )
+                .unwrap_or_default();
+            }
+            Ok(
+                match self
+                    .core
+                    .matrix
+                    .decide(&self.settings, &self.writer, who, action, ctx)
+                    .await
+                {
+                    Gate::Allow => Verdict::Allow { who: name },
+                    Gate::Never(why) => Verdict::Never { why },
+                    Gate::Ask(card) => Verdict::Ask {
+                        card: card.to_string(),
+                    },
+                },
+            )
+        })
+    }
+
+    fn keys_protected(&self) -> Boxed<'_, villa::Result<Result<(), Error>>> {
+        Box::pin(async move { Ok(self.gate.protects_keys()) })
+    }
+
+    fn key_env_names(&self) -> Boxed<'_, villa::Result<Vec<String>>> {
+        Box::pin(async move { Ok(self.provider_key_envs()) })
+    }
+
+    fn push_refusal<'a>(&'a self, argv: &'a [String]) -> Boxed<'a, villa::Result<Option<String>>> {
+        Box::pin(async move {
+            Ok((crate::orch::push::parse(&argv.join(" ")) != crate::orch::push::Parsed::NotPush)
+                .then(|| {
+                    "argv: a job never pushes; push from your shell tool, where the push gate judges each ref it sends"
+                        .to_string()
+                }))
+        })
+    }
+
+    fn project_names<'a>(&'a self, cwd: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
+        Box::pin(Front::project_names(self, cwd))
+    }
+
+    fn setting<'a>(
+        &'a self,
+        projects: &'a [String],
+        key: HandlerSetting,
+    ) -> Boxed<'a, villa::Result<Option<Value>>> {
+        Box::pin(async move {
+            let name = key.key();
+            Ok(projects
+                .iter()
+                .find_map(|pr| {
+                    self.settings
+                        .effective(name, Some(pr))
+                        .filter(|(_, seen)| *seen)
+                })
+                .or_else(|| self.settings.effective(name, None))
+                .map(|(v, _)| v))
+        })
+    }
+
+    fn local_send_mode<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Option<Value>>> {
+        Box::pin(async move {
+            let (settings, at) = (self.settings.clone(), at.to_path_buf());
+            Ok(crate::clock::blocking(move |b| {
+                settings.project_local_value(b, &at, "runners.send")
+            })
+            .await
+            .ok()
+            .flatten())
+        })
+    }
+
+    fn set_send_mode<'a>(
+        &'a self,
+        call: &'a Self::Call,
+        folders: Vec<PathBuf>,
+        mode: String,
+    ) -> Boxed<'a, villa::Result<Result<String, Error>>> {
+        Box::pin(async move {
+            let action = norn::matrix::Action::JobSendMode;
+            let by = match self.judge(call, action, Facts::default()).await? {
+                Verdict::Allow { who } => who,
+                refused => return Ok(Err(crate::runners::controls::refusal(action, refused))),
+            };
+            let settings = self.settings.clone();
+            let value = serde_json::json!(mode);
+            let written = crate::clock::blocking(move |b| {
+                let mut last =
+                    villa::Error::refused("no checkout of the project is known on this machine");
+                for root in folders {
+                    match settings.set_project_local_for_root(
+                        b,
+                        &root,
+                        "runners.send",
+                        value.clone(),
+                    ) {
+                        Ok(()) => return Ok(()),
+                        Err(e) => last = e,
+                    }
+                }
+                Err(last)
+            })
+            .await
+            .map_err(|e| villa::Error::internal(e.to_string()))?;
+            if let Err(e) = written {
+                return Ok(Err(Error::new(
+                    runstav::wire::ErrorCode::InvalidParams,
+                    e.message().to_string(),
+                )
+                .with_path("project")));
+            }
+            // the project's jobs that wait already go by the new mode
+            self.apply_send_modes();
+            Ok(Ok(by))
+        })
+    }
+
+    fn checks_shown(&self) -> Boxed<'_, villa::Result<usize>> {
+        Box::pin(
+            async move { Ok(self.settings.current().loaded.values.jobs_checks_shown as usize) },
+        )
+    }
+
+    fn container_caps(&self) -> Boxed<'_, villa::Result<jord::linux::podman::Caps>> {
+        Box::pin(async move {
+            Ok(hattr::containers::caps(
+                &self.settings.current().loaded.values,
+            ))
+        })
+    }
+
+    fn key_audit(&self) -> Boxed<'_, villa::Result<Vec<runstav::methods::runners::AuditRow>>> {
+        Box::pin(leidangr::runners::keys::graph_audit(&self.writer.db))
+    }
+
+    fn teller(&self) -> Arc<dyn leidangr::host::Tell> {
+        Arc::new(EditorTell(self.editors.clone()))
+    }
+
+    #[cfg(all(unix, not(target_os = "android")))]
+    fn registry(&self) -> Option<Arc<leidangr::runners::registry::Registry>> {
+        self.core.runners.get()
+    }
+
+    fn runners_changed(
+        &self,
+        runners: Vec<runstav::methods::runners::Runner>,
+    ) -> Boxed<'_, villa::Result<()>> {
+        Box::pin(async move {
+            crate::runners::methods::publish(self, &runners);
+            Ok(())
+        })
+    }
+
+    fn runners_cursor(&self) -> Boxed<'_, villa::Result<straumr::Cursor>> {
+        Box::pin(async move { Ok(self.bus.runners.cursor()) })
     }
 }
 

@@ -17,6 +17,7 @@
 //! `ratatoskr`'s `exec`; they reach this module through its re-export.
 
 pub mod ask;
+pub mod check;
 pub mod container;
 pub mod disk;
 pub mod ends;
@@ -26,6 +27,8 @@ mod freeze;
 pub mod keys;
 pub mod kind;
 pub mod logbytes;
+pub mod methods;
+pub use methods::*;
 pub mod net;
 pub mod packages;
 pub mod progress;
