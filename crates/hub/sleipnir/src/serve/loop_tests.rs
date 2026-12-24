@@ -654,14 +654,24 @@ fn rested(b: &saman::Blocking, hub: &Hub, root: &Path, n: &mut u64, tries: u32) 
     None
 }
 
-/// The pump passes of the loop on ROOT once they stop coming. Bounded; a loop that never rests fails here.
+/// The pump passes of the loop on ROOT once they stop coming. Bounded by time, not by round trips: a round trip takes
+/// microseconds, and on a loaded machine one call is in flight for longer than hundreds of them. A loop that never rests
+/// fails here, with the call that is in flight.
 fn settled(b: &saman::Blocking, hub: &Hub, root: &Path, n: &mut u64) -> u64 {
-    rested(b, hub, root, n, 200).unwrap_or_else(|| {
-        panic!(
-            "the pump never rests: {} passes and still counting",
-            passes_of(root)
-        )
-    })
+    let start = stund::real::Instant::now();
+    loop {
+        if let Some(passes) = rested(b, hub, root, n, 200) {
+            return passes;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(20) {
+            *n += 1;
+            panic!(
+                "the pump never rests: {} passes, in flight: {:?}",
+                passes_of(root),
+                barrier_slow(b, hub, *n).map(|s| s.label)
+            );
+        }
+    }
 }
 
 /// The real loop with one running attempt j1 (its log has one line, it has no result), whose folder has told the loop all it
