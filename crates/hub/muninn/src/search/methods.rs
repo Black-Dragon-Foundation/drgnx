@@ -446,12 +446,6 @@ fn scope_of(s: Option<w::Scope>) -> Scope {
     }
 }
 
-/// `.drgnx/search.toml` of ROOT as a layer ([`hrafn::files::read_repo`], at most 64 KiB, read as data). No file is an
-/// empty layer; a file that does not read is an `Err`.
-pub fn config_file(b: &saman::Blocking, root: &Path) -> villa::Result<hrafn::rules::RuleSet> {
-    hrafn::files::read_repo(b, root).map_err(|e| villa::Error::invalid(e.to_string()))
-}
-
 impl Hub {
     /// Hrafn's state in the hub whose one-shot tasks are owned by TREE (the hub's stop tree).
     pub fn new(tree: &saman::tree::Tree) -> Arc<Hub> {
@@ -2496,6 +2490,22 @@ async fn symbol_at(
 const FILES_N: u32 = 100;
 const FILES_MAX: u32 = 200;
 
+/// The rules that a search by file name takes for the project that ROOT is in: its main checkout, its settings, and the
+/// `.drgnx/search.toml` of its base checkout. A file of them that does not read is an error, as for each other question of
+/// the search: never a list of names that the rules should have cut. This is the one place that decides it.
+async fn rules_of_names(
+    host: &dyn Host,
+    root: &Path,
+) -> Result<(PathBuf, OfProject, hrafn::rules::RuleSet), Error> {
+    let (main, said) = OfProject::at(host, root).await?;
+    let base = said.base.clone().unwrap_or_else(|| main.clone());
+    let read = crate::clock::blocking(move |b| {
+        hrafn::files::read_repo(b, &base).map_err(|e| format!("search: {}: {e}", base.display()))
+    });
+    let of_repository = read.await.map_err(internal)?.map_err(internal)?;
+    Ok((main, said, of_repository))
+}
+
 /// `search/files` (MCP tiers design §5): ROOT's names ranked for QUERY off the runtime's threads, as an agent sees them
 /// (no dot path, no secret-looking name), less what the rules of its project keep out of the search ([`NamesOut`]) and the
 /// files on the deny-list. A project whose search is off still has its names: they come from the disk, not from the index.
@@ -2530,7 +2540,7 @@ async fn files(hub: &Hub, host: &dyn Host, p: w::FilesParams) -> Result<w::Files
             Some("root"),
         ));
     }
-    let (main, said) = OfProject::at(host, &root).await?;
+    let (main, said, of_repository) = rules_of_names(host, &root).await?;
     let (query, by_name) = (p.query, p.name.unwrap_or(false));
     crate::clock::blocking(move |b| {
         let real = eitri::fs::canonicalize(b, &root).map_err(internal)?;
@@ -2539,8 +2549,6 @@ async fn files(hub: &Hub, host: &dyn Host, p: w::FilesParams) -> Result<w::Files
             .ancestors()
             .find(|d| eitri::fs::present(b, d.join(".git")))
             .unwrap_or(&main);
-        let of_repository = config_file(b, said.base.as_deref().unwrap_or(&main))
-            .map_err(|e| internal(format!("search: {e}")))?;
         let out = NamesOut::new(
             &of_repository,
             &said.config.user,

@@ -47,6 +47,8 @@ use stofn::arm;
 pub struct Core {
     pub agents: crate::agents::Hub,
     pub exec: crate::exec::Runner,
+    /// The job keys the user handed over, in memory only, and their audit (`runners/keys`).
+    pub job_keys: std::sync::Arc<crate::runners::keys::Keys>,
     pub runs: crate::runner::Runs,
     pub matrix: crate::matrix_gate::MatrixGate,
     pub timeline: crate::timeline::Timeline,

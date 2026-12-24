@@ -1,14 +1,15 @@
 //! Jobs: the execution layer lives in `leidangr` (`leidangr::exec`); this module re-exports it, so every
 //! `crate::exec::…` path still holds.  What stays in the hub: the `exec/*` method handlers below (they read the front:
-//! its settings, its sessions' worktrees, the matrix), [`check`] (`jobs check`) and [`hostgrants`] (a session's
-//! networked job's host-port cards).
+//! its settings, its sessions' worktrees, the matrix), [`check`] (`jobs check`) and [`hostcards`] (the hub's half of
+//! a session's networked job's host-port cards; the loop is `leidangr::exec::hostgrants`).
 
 pub use leidangr::exec::*;
 
-pub(crate) mod hostgrants;
+pub(crate) mod hostcards;
 pub(crate) mod log_watch;
 
 use crate::front::Front;
+use hattr::host::Boxed;
 use runstav::methods::exec::{StartParams, Started};
 use runstav::wire::{Error, ErrorCode};
 use std::path::Path;
@@ -102,15 +103,80 @@ impl ReturnedHistory for Histories {
     }
 }
 
-/// [`Hooks::cards`]' loop for job JOB of session SID (an `async fn`: the task it answers is itself awaitable).
-async fn cards_loop(
-    cards: hostgrants::Hub,
-    job: String,
-    sid: String,
-    web: Arc<gleipnir::net::proxy::WebState>,
-    events: tokio::sync::mpsc::Receiver<gleipnir::net::proxy::ProxyEvent>,
-) -> crate::clock::Spawned<()> {
-    hostgrants::start(cards, &job, &sid, web, events).await.0
+/// The hub's work graph as the jobs write it ([`Work`]).
+struct Records(crate::coord::Writer);
+
+impl Work for Records {
+    fn started(&self, new: norn::write::exec::ExecNew) -> Boxed<'_, villa::Result<String>> {
+        Box::pin(async move {
+            let meta = urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "exec/start");
+            let written = self
+                .0
+                .db
+                .write(meta, move |tx| norn::write::exec::create(tx, new));
+            written
+                .await
+                .map_err(|e| villa::Error::internal(e.to_string()))
+        })
+    }
+
+    fn ended(
+        &self,
+        entity: String,
+        end: norn::write::exec::ExecEnd,
+    ) -> Boxed<'_, villa::Result<()>> {
+        Box::pin(async move {
+            let meta = urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "exec/end");
+            let written = self
+                .0
+                .db
+                .write(meta, move |tx| norn::write::exec::finish(tx, &entity, end));
+            written
+                .await
+                .map_err(|e| villa::Error::internal(e.to_string()))
+        })
+    }
+}
+
+/// The jobs' events, to the user's connections ([`Events`]).
+struct Told(Arc<crate::settings::agents::Editors>);
+
+impl Events for Told {
+    fn broadcast(&self, event: &str, data: serde_json::Value) {
+        self.0.broadcast(event, data);
+    }
+}
+
+/// The sessions' store, for the machine a session is moved to ([`SessionMachines`]).
+struct Sessions {
+    db: urdr::Handle,
+    shots: crate::clock::Shots,
+}
+
+impl SessionMachines for Sessions {
+    fn read(&self) -> Boxed<'_, villa::Result<Vec<(String, String)>>> {
+        Box::pin(async move {
+            let rows = self.db.read(|c| {
+                let mut st =
+                    c.prepare("select sid, machine from asession where machine is not null")?;
+                let rows = st
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            });
+            rows.await
+                .map_err(|e| villa::Error::internal(e.to_string()))
+        })
+    }
+
+    fn keep(&self, sid: &str, machine: &str) {
+        let (db, sid, machine) = (self.db.clone(), sid.to_owned(), machine.to_owned());
+        self.shots.spawn("exec:keep-machine", async move {
+            if let Err(e) = einherjar::session::store::set_machine(&db, &sid, &machine).await {
+                tracing::warn!(sid, "the session's machine is not kept: {e}");
+            }
+        });
+    }
 }
 
 /// Opens the runner from the front's folders, store and subscribers ([`ensure_open`]); an open runner is kept.
@@ -122,7 +188,7 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a
             .get()
             .ok_or_else(|| error(ErrorCode::Internal, "exec: the store is not open yet"))?;
         let settings = f.settings.clone();
-        let cards = hostgrants::Hub {
+        let cards = hostcards::Hub {
             settings: f.settings.clone(),
             writer: f.writer.clone(),
             gate: f.core.matrix.clone(),
@@ -141,14 +207,12 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a
             },
         };
         let mut hooks = Hooks {
-            writer: Some(f.writer.clone()),
-            editors: Some(f.editors.clone()),
+            projects: Some(norn::project::Door::new(f.writer.db.clone())),
+            work: Some(Arc::new(Records(f.writer.clone()))),
+            events: Some(Arc::new(Told(f.editors.clone()))),
             shell_env: f.shell_env.clone(),
             nevers: Some(f.browser_nevers.clone()),
-            cards: Some(Arc::new(move |job: String, sid: String, web, events| {
-                let cards = cards.clone();
-                Box::pin(cards_loop(cards, job, sid, web, events))
-            })),
+            cards: Some(Arc::new(cards)),
             // read at each start, so a provider added since is left out too (as `Front::provider_key_envs`)
             key_envs: Arc::new(move || {
                 crate::settings::providers::effective(
@@ -171,7 +235,11 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a
         {
             hooks.memory = m;
         }
-        hooks.runtime = f.core.agents.db().cloned();
+        hooks.sessions = f.core.agents.db().cloned().map(|db| {
+            // one owner of the hub's tree for every write, ended before the store's thread: none queues behind its stop
+            let shots = crate::clock::Shots::new(&f.tree, "exec:keep-machine");
+            Arc::new(Sessions { db, shots }) as Arc<dyn SessionMachines>
+        });
         // read at each of the queue's transitions, so a change applies to the next wait at once
         let settings = f.settings.clone();
         hooks.wait_limit = Some(Arc::new(move || {
@@ -223,31 +291,17 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a
         if let Some(n) = stig::var("DRGNX_TEST_JOB_SLOTS").and_then(|n| n.parse().ok()) {
             hooks.admission = crate::runners::local::Admission::Fixed(n);
         }
+        // the job keys are the hub's: their events go to the user's connections, their audit to the graph
+        let editors = f.editors.clone();
+        f.core
+            .job_keys
+            .set_tell(move |event, data| editors.broadcast(event, data));
+        f.core
+            .job_keys
+            .set_sink(crate::runners::keys::graph_sink(f.writer.db.clone()));
+        hooks.keys = f.core.job_keys.clone();
         // the open's restore asks the kernel about each job's process in jobs.db: it adopts or ends each (store batch 6d)
         r.open(b, dirs.hub.join("exec"), hooks);
-        // the job keys' events go to the user's connections, their audit to the graph
-        if let Some(q) = r.queue() {
-            let editors = f.editors.clone();
-            q.keys()
-                .set_tell(move |event, data| editors.broadcast(event, data));
-            q.keys()
-                .set_sink(crate::runners::keys::graph_sink(f.writer.db.clone()));
-            // the machine a session is moved to is kept with its row, in the sessions' store
-            if let Some(db) = f.core.agents.db().cloned() {
-                // one owner of the hub's tree for every write, ended before the store's thread: none queues behind its stop
-                let shots = crate::clock::Shots::new(&f.tree, "exec:keep-machine");
-                q.keep_machines_with(Arc::new(move |sid: &str, machine: &str| {
-                    let (db, sid, machine) = (db.clone(), sid.to_owned(), machine.to_owned());
-                    shots.spawn("exec:keep-machine", async move {
-                        if let Err(e) =
-                            einherjar::session::store::set_machine(&db, &sid, &machine).await
-                        {
-                            tracing::warn!(sid, "the session's machine is not kept: {e}");
-                        }
-                    });
-                }));
-            }
-        }
     }
     Ok(r)
 }

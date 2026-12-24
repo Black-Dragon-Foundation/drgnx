@@ -3,7 +3,7 @@
 //!
 //! test-pattern: pure (A). Texts built into the binary in, a list of problems out.
 
-use ratatoskr::agents_kit::process::{EXTRAS, MAX_BYTES, PROCESS, problems};
+use holl::agents_kit::process::{EXTRAS, MAX_BYTES, PROCESS, problems};
 
 #[test]
 fn each_skill_is_under_20000_bytes_and_its_description_starts_use_when() {
@@ -99,7 +99,7 @@ fn each_skill_names_only_ops_the_process_tier_serves() {
 
 #[test]
 fn no_shipped_text_names_an_old_tool() {
-    use ratatoskr::agents_kit::events::{ASK, BOOTSTRAP, CAPTURE_ASK};
+    use holl::agents_kit::events::{ASK, BOOTSTRAP, CAPTURE_ASK};
     let old = verk::table::retired_names();
     let skills = PROCESS
         .iter()
@@ -117,10 +117,10 @@ fn no_shipped_text_names_an_old_tool() {
             "agents/kit/knowledge.md",
             include_str!("../../../../agents/kit/knowledge.md"),
         ),
-        ("ratatoskr --help", ratatoskr::cli::USAGE),
+        ("ratatoskr --help", holl::cli::USAGE),
         (
             "ratatoskr card|task|decision… --help",
-            ratatoskr::door_cli::USAGE,
+            holl::door_cli::USAGE,
         ),
     ];
     // every page of the user guide: shipped text that tells a person which tool an agent calls. The tool table (between

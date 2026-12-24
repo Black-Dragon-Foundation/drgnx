@@ -13,8 +13,8 @@
 //! `summary.json` (what it read of the log: the summary and the rows).  A folder without `summary.json` has no recorded
 //! end; the hub's monitor (or, after a restart, the re-attached one) writes it once.
 //!
-//! The `exec/*` method handlers, `check` (`jobs check`) and `hostgrants` (a session's host-port cards) stay in
-//! `ratatoskr`'s `exec`; they reach this module through its re-export.
+//! The `exec/*` method handlers, `check` (`jobs check`) and the hub's half of [`hostgrants`] (`hostcards`) stay in
+//! `holl`'s `exec`; they reach this module through its re-export.
 
 pub mod ask;
 pub mod check;
@@ -24,6 +24,7 @@ pub mod ends;
 pub mod feed;
 mod finish;
 mod freeze;
+pub mod hostgrants;
 pub mod keys;
 pub mod kind;
 pub mod logbytes;
@@ -52,6 +53,7 @@ use crate::runners::queue::{
 use crate::runners::sync;
 use crate::sandbox::SessionShape;
 use gleipnir::{Refusal, Rule};
+use hattr::host::Boxed;
 use jord::linux::progress::{self as pguard, GuardLimits};
 use runstav::methods::exec::{ExecDone, ExecRow, ExecStatus, ExecSummary};
 use runstav::wire::{Error, ErrorCode};
@@ -306,8 +308,12 @@ pub type GuardRead = Arc<
 /// memory cap and whether a user systemd carries the units.
 #[derive(Clone)]
 pub struct Hooks {
-    pub writer: Option<crate::coord::Writer>,
-    pub editors: Option<Arc<crate::settings::agents::Editors>>,
+    /// The door of the hub's project table (in `work.db`); none: no project is known (tests).
+    pub projects: Option<norn::project::Door>,
+    /// Where a job's record in the hub's work graph is written; none: no record (tests).
+    pub work: Option<Arc<dyn Work>>,
+    /// The hub's event feed to the user's connections; none: nobody listens (tests).
+    pub events: Option<Arc<dyn Events>>,
     /// `MemoryMax` of a unit (`agents-job-memory`).
     pub memory: String,
     pub systemd: bool,
@@ -323,17 +329,20 @@ pub struct Hooks {
     /// How this machine admits the queue's jobs (`runners::local`): live on Linux, else by count.  The user's servers
     /// (no time box) never queue.
     pub admission: Admission,
-    /// `runtime.db`: what the queue reads of the sessions' rows once, at its restart story (the machine a session was
-    /// moved to, `asession.machine`); none: no such preference.
-    pub runtime: Option<urdr::Handle>,
+    /// The machine each session was moved to, kept in the hub's sessions' store: the queue reads it once, at its restart
+    /// story, and writes each move; none: no such preference.
+    pub sessions: Option<Arc<dyn SessionMachines>>,
     /// The login shell's variables (`env/set`): the base environment of every job and podman the hub starts.
     pub shell_env: crate::shell_env::ShellEnv,
     /// The hub's host addresses and never-set (the browser's watches), which a networked job's proxy judges
     /// `host.drgnx.internal` by; none: fresh empty sets (tests).
     pub nevers: Option<crate::browser::nevers::Nevers>,
-    /// What a session's networked job asks the user through (a host port on a card, `ratatoskr::exec::hostgrants`);
+    /// What a session's networked job asks the user through (a host port on a card, [`hostgrants`]);
     /// none: its proxy's refusals ask nothing.
     pub cards: Option<Cards>,
+    /// The job keys the hub holds and their audit: the hub's one, with its event and audit sinks set. The queue reads
+    /// them; none given (tests): an empty set.
+    pub keys: Arc<crate::runners::keys::Keys>,
     /// The providers' key variables (`key_env`) as the settings say now: never in a user's job's environment.
     pub key_envs: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     /// The cgroup folder of a local job's slice, by job id, for the progress guard; none: the job's
@@ -413,19 +422,33 @@ pub type ScopeOf = Arc<dyn Fn(&str) -> Option<(i32, u64)> + Send + Sync>;
 #[cfg(any(test, feature = "test-support"))]
 pub type Freezer = Arc<dyn Fn(&Path) -> villa::Result<sync::Frozen> + Send + Sync>;
 
-/// [`Hooks::cards`]: for job JOB of session SID, the loop that turns its proxy's EVENTS into cards, the session's
-/// grants set on WEB first; answers the loop's task (abort it when the job ends).
-pub type Cards = Arc<
-    dyn Fn(
-            String,
-            String,
-            Arc<gleipnir::net::proxy::WebState>,
-            tokio::sync::mpsc::Receiver<gleipnir::net::proxy::ProxyEvent>,
-        )
-            -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::clock::Spawned<()>> + Send>>
-        + Send
-        + Sync,
->;
+/// [`Hooks::work`]: the job's record in the hub's work graph.
+pub trait Work: Send + Sync {
+    /// The job NEW starts: its entity's id.
+    fn started(&self, new: norn::write::exec::ExecNew) -> Boxed<'_, villa::Result<String>>;
+    /// The job of ENTITY ended as END says.
+    fn ended(
+        &self,
+        entity: String,
+        end: norn::write::exec::ExecEnd,
+    ) -> Boxed<'_, villa::Result<()>>;
+}
+
+/// [`Hooks::events`]: an event of the jobs, to every connection that listens.
+pub trait Events: Send + Sync {
+    fn broadcast(&self, event: &str, data: serde_json::Value);
+}
+
+/// [`Hooks::sessions`]: the machine each session's next jobs go to.
+pub trait SessionMachines: Send + Sync {
+    /// Each session that was moved, with its machine.
+    fn read(&self) -> Boxed<'_, villa::Result<Vec<(String, String)>>>;
+    /// Session SID was moved to MACHINE: kept with its row. It does not wait for the write.
+    fn keep(&self, sid: &str, machine: &str);
+}
+
+/// [`Hooks::cards`]: the hub's half of the host-port cards ([`hostgrants`]).
+pub type Cards = Arc<dyn hostgrants::CardHub>;
 
 /// [`Hooks::history`]: the projects' edit histories, where a runner's applied changes are one version.
 pub trait ReturnedHistory: Send + Sync {
@@ -460,8 +483,9 @@ impl Hooks {
 impl Default for Hooks {
     fn default() -> Hooks {
         Hooks {
-            writer: None,
-            editors: None,
+            projects: None,
+            work: None,
+            events: None,
             memory: "4G".into(),
             systemd: false,
             podman: None,
@@ -477,10 +501,11 @@ impl Default for Hooks {
             } else {
                 Admission::default()
             },
-            runtime: None,
+            sessions: None,
             shell_env: crate::shell_env::ShellEnv::default(),
             nevers: None,
             cards: None,
+            keys: Arc::default(),
             key_envs: Arc::new(Vec::new),
             guard_slice: None,
             guard_read: None,
@@ -1116,7 +1141,7 @@ impl Runner {
         let local = LocalRunner::new(b, hooks.admission, &root);
         #[cfg(all(unix, not(target_os = "android")))]
         crate::runners::registry::seed_local(hooks.local.as_ref(), &local);
-        let (owner, links) = match Queue::open(
+        let (owner, links) = match Queue::open_keyed(
             b,
             QueueCfg {
                 hub_id: "hub".into(),
@@ -1125,6 +1150,7 @@ impl Runner {
                 store: crate::runners::job::store::file_beside(&root),
                 disks: hooks.disks.clone(),
             },
+            hooks.keys.clone(),
         ) {
             Ok(q) => q,
             Err(e) => {
@@ -1200,14 +1226,21 @@ impl Runner {
                 owner: Mutex::new(Some(owner)),
             });
             inner.freezing.start(&self.owners);
+            if let Some(sessions) = inner.hooks.sessions.clone() {
+                inner
+                    .queue
+                    .keep_machines_with(Arc::new(move |sid: &str, machine: &str| {
+                        sessions.keep(sid, machine)
+                    }));
+            }
             // a check that ended: its freeze goes, and the editors hear it (`runners/check-ended`)
             let weak = Arc::downgrade(&inner);
-            let editors = inner.hooks.editors.clone();
+            let events = inner.hooks.events.clone();
             inner.queue.on_check_ended(Box::new(move |e| {
                 if let Some(i) = weak.upgrade() {
                     saman::lock(&i.frozen).remove(&e.check);
                 }
-                if let Some(ed) = &editors {
+                if let Some(ed) = &events {
                     ed.broadcast("runners/check-ended", json!(e));
                 }
             }));

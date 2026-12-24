@@ -186,7 +186,10 @@ impl Inner {
             if let (Some(_), Starter::Session(sid), Some(cards), Some(events)) =
                 (n, &spec.starter, &self.hooks.cards, jn.take_events())
             {
-                let task = cards(id.to_string(), sid.clone(), jn.web().clone(), events).await;
+                let web = jn.web().clone();
+                let task = super::hostgrants::start(cards.as_ref(), id, sid, web, events)
+                    .await
+                    .0;
                 jn.set_asker(task);
             }
             relay = Some(jn);
@@ -665,7 +668,7 @@ impl Inner {
         let Some(file) = progress::file_of(argv) else {
             return;
         };
-        if self.hooks.editors.is_none() {
+        if self.hooks.events.is_none() {
             return;
         }
         saman::lock(&self.progress).insert(id.to_owned(), (file, progress::Watch::default()));
@@ -710,7 +713,7 @@ impl Inner {
             all.remove(id);
         }
         drop(all);
-        if let Some(ed) = &self.hooks.editors {
+        if let Some(ed) = &self.hooks.events {
             for e in events {
                 ed.broadcast("exec-progress", e);
             }

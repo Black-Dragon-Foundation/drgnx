@@ -89,6 +89,47 @@ fn no_file_of_the_repository_beats_a_line_of_the_user() {
     });
 }
 
+/// Catches: a search by file name that answers with an empty list, or with names that the rules should cut, while a file of
+/// the rules does not read; and an error that does not name the file and the line.
+#[test]
+fn names_come_with_no_answer_while_a_file_of_the_rules_does_not_read() {
+    run(async |b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, host, _runtime, _kept) = rig(dir.path()).await;
+        let root = repo(b, dir.path());
+        write(b, &root.join("stoat.rs"), "pub fn stoat_run() {}\n");
+        let names = async || {
+            let p = serde_json::from_value(json!({"root": root, "query": "stoat"})).unwrap();
+            let answer = super::files(&hub, &*host, p).await;
+            answer.map(|a| a.files).map_err(|e| e.message)
+        };
+        let found = Ok(vec!["stoat.rs".to_owned()]);
+        assert_eq!(names().await, found);
+        for (file, text, place) in [
+            (
+                ".drgnx/search.toml",
+                "\nignore = 7\n",
+                ".drgnx/search.toml cannot be read: line 2: ",
+            ),
+            (
+                ".drgnx/settings.toml",
+                "\nsearch.rules = 7\n",
+                ".drgnx/settings.toml:2 ",
+            ),
+        ] {
+            write(b, &root.join(file), text);
+            host.settings.refresh().await;
+            let why = names().await.unwrap_err();
+            assert!(why.contains(place), "{file}: {why}");
+            eitri::fs::remove_file(b, root.join(file)).unwrap();
+            host.settings.refresh().await;
+            assert_eq!(names().await, found, "{file} is gone");
+        }
+        hub.close_projects().await;
+        host.end().await;
+    });
+}
+
 /// A repository names its base by a path from its own root: nobody who writes that file knows where the checkout is. The
 /// base stays inside the project after each `..` and link: a path that leaves it when the file is read is skipped, and one
 /// that a link takes out later is an error, never a base.

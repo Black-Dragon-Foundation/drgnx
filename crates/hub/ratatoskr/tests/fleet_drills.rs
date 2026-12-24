@@ -32,15 +32,15 @@ use forseti::{
     Expect, JobSpec, JobTrust, Kind, Lane, Priority, Range, RunnerTrust, WaitReason, Weight,
 };
 use hofr::Frame;
-use ratatoskr::jobs_db;
-use ratatoskr::runners::link::{LinkEvent, Session};
-use ratatoskr::runners::local::{Admission, LocalRunner};
-use ratatoskr::runners::queue::{
+use holl::jobs_db;
+use holl::runners::link::{LinkEvent, Session};
+use holl::runners::local::{Admission, LocalRunner};
+use holl::runners::queue::{
     self as rq, Outcome, Placement, Queue, QueueCfg, RemoteRunner, SendMode, Submit,
 };
-use ratatoskr::runners::ssh_config as generated;
-use ratatoskr::runners::transport::{Channels, LinkError, OpensshTransport, Transport};
-use ratatoskr::runners::{Remote, RunnerCfg};
+use holl::runners::ssh_config as generated;
+use holl::runners::transport::{Channels, LinkError, OpensshTransport, Transport};
+use holl::runners::{Remote, RunnerCfg};
 use runstav::methods::runners::AuditKind;
 use secrecy::SecretString;
 use serde_json::{Value, json};
@@ -156,8 +156,8 @@ macro_rules! row_in_own_home {
     }};
 }
 
-fn ssh(b: &saman::Blocking, runner: &str, script: &str) -> ratatoskr::proc::Output {
-    ratatoskr::proc::Command::new("ssh")
+fn ssh(b: &saman::Blocking, runner: &str, script: &str) -> holl::proc::Output {
+    holl::proc::Command::new("ssh")
         .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
         .arg(script)
         .output(b)
@@ -252,7 +252,7 @@ struct Drill {
     img: String,
     dir: tempfile::TempDir,
     t: Arc<OpensshTransport>,
-    q: ratatoskr::runners::queue::TestQueue,
+    q: holl::runners::queue::TestQueue,
     events: UnboundedReceiver<LinkEvent>,
     outcomes: Vec<Outcome>,
     lost: Vec<String>,
@@ -315,7 +315,7 @@ impl Drill {
         dir: &Path,
         hub: &str,
     ) -> (
-        ratatoskr::runners::queue::TestQueue,
+        holl::runners::queue::TestQueue,
         UnboundedReceiver<LinkEvent>,
     ) {
         let (q, events) = Queue::for_test(
@@ -885,7 +885,7 @@ mod drill {
                 let before = d.masters(b);
                 assert_eq!(before.len(), 1, "{before:?}");
                 let config = generated::path(&d.dir.path().join("run"), "r1");
-                let stop = ratatoskr::proc::Command::new("ssh")
+                let stop = holl::proc::Command::new("ssh")
                     .arg("-F")
                     .arg(&config)
                     .arg("-o")
@@ -1362,7 +1362,7 @@ mod drill {
                 let known = d.dir.path().join("known_hosts");
                 let good = eitri::fs::read_to_string_async(&known).await.unwrap();
                 let other = d.dir.path().join("other");
-                let made = ratatoskr::proc::Command::new("ssh-keygen")
+                let made = holl::proc::Command::new("ssh-keygen")
                     .args(["-q", "-t", "ed25519", "-N", ""])
                     .arg("-f")
                     .arg(&other)
@@ -1855,8 +1855,8 @@ mod net {
 mod artifact_rows {
     use super::*;
     use forseti::{ArtifactBuild, ArtifactKey, ArtifactUse, CacheSpec, ImageBuild, Role, Sharing};
+    use holl::runners::sync::{self, Frozen, Visibility};
     use jord::linux::podman::Feature;
-    use ratatoskr::runners::sync::{self, Frozen, Visibility};
     use std::collections::BTreeSet;
 
     fn key(c: char) -> ArtifactKey {
@@ -1905,7 +1905,7 @@ mod artifact_rows {
     /// A git tree of FILES the runner can be sent (its origin a bare folder beside it), frozen as a job's inputs.
     fn tree(b: &saman::Blocking, dir: &Path, files: &[(&str, &str)]) -> (Frozen, JobTrust) {
         let git = |args: &[&str]| {
-            let out = ratatoskr::proc::Command::new("git")
+            let out = holl::proc::Command::new("git")
                 .args(["-C", dir.join("work").to_str().unwrap()])
                 .args(args)
                 .output(b)
@@ -1915,7 +1915,7 @@ mod artifact_rows {
         let origin = dir.join("origin.git");
         if !eitri::fs::present(b, &origin) {
             eitri::fs::create_dir_all(b, dir.join("work")).unwrap();
-            let o = ratatoskr::proc::Command::new("git")
+            let o = holl::proc::Command::new("git")
                 .args(["init", "-q", "--bare", origin.to_str().unwrap()])
                 .output(b)
                 .expect("git");
@@ -2230,7 +2230,7 @@ mod artifact_rows {
                 let project = c.spec.project.clone();
                 d.submit(c);
                 // the image would be made on r1, the one runner
-                let build = ratatoskr::runners::queue::artifact_build_id(
+                let build = holl::runners::queue::artifact_build_id(
                     &project.0,
                     &k.0,
                     forseti::artifact::variant_of("image", Role::Author),

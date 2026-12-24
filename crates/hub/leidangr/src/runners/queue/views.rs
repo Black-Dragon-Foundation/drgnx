@@ -1374,7 +1374,7 @@ impl Queue {
     }
 
     /// A hub-side producer's items join the disk register (`R/server.rs`, one line per source).
-    pub(super) fn add_disk_source_in(&self, st: &mut Core, s: Arc<dyn super::disk::DiskSource>) {
+    pub(super) fn add_disk_source_in(&self, st: &mut Core, s: Arc<dyn forseti::disk::DiskSource>) {
         st.disk.add_source(s);
     }
 }

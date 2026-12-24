@@ -1,8 +1,8 @@
 //! A line through the dispatcher's steps 1 to 4 (no handler), for every class and a few protocol states.
 #![no_main]
 
+use holl::dispatch::prelude;
 use libfuzzer_sys::fuzz_target;
-use ratatoskr::dispatch::prelude;
 use runstav::registry::Class;
 
 fuzz_target!(|line: &str| {

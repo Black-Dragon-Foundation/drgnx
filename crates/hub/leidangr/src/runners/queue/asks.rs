@@ -403,7 +403,7 @@ impl Queue {
     }
 
     /// A hub-side producer's items join the disk register: a registration at the hub's start, so a `tell`.
-    pub fn add_disk_source(&self, s: Arc<dyn super::disk::DiskSource>) {
+    pub fn add_disk_source(&self, s: Arc<dyn forseti::disk::DiskSource>) {
         self.tell_owner(move |_, q, st| q.add_disk_source_in(st, s));
     }
 
@@ -445,6 +445,12 @@ impl Queue {
     ) -> villa::Result<Vec<String>> {
         let pairs: Vec<_> = pairs.into_iter().collect();
         self.ask_owner(move |b, q, st| q.take_keys_in(b, st, pairs, now))
+            .await
+    }
+
+    /// The hub's [`Keys`](crate::runners::keys::Keys) took some: the attempts that wait for one get it.
+    pub async fn keys_came(&self, now: u64) -> villa::Result<()> {
+        self.ask_owner(move |b, q, st| q.keys_came_in(b, st, now))
             .await
     }
 

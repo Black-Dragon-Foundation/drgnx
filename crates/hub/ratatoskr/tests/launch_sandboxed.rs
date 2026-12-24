@@ -6,9 +6,9 @@
 #![cfg(target_os = "linux")]
 
 use gleipnir::{Sandbox, Tier};
-use ratatoskr::agents::launch::{NetCell, chat_launch, launch_on, scratch_dir, with_stdin};
-use ratatoskr::agents::lock::{Enforced, LaunchPlan};
-use ratatoskr::sandbox::{SessionShape, helper_at};
+use holl::agents::launch::{NetCell, chat_launch, launch_on, scratch_dir, with_stdin};
+use holl::agents::lock::{Enforced, LaunchPlan};
+use holl::sandbox::{SessionShape, helper_at};
 use runstav::paths::{self, Env};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -236,16 +236,16 @@ fn mock_llm(b: &saman::Blocking, fx: &Fx) -> (draugr::StdChild, u16, PathBuf) {
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../test/conformance/fixtures/llm-messages.json");
     let log = fx.p("llm.log");
-    let mut llm = ratatoskr::proc::Command::new(&mock)
+    let mut llm = holl::proc::Command::new(&mock)
         .args(["llm", "--script"])
         .arg(&script)
         .arg("--log")
         .arg(&log)
         .spawn(
             b,
-            ratatoskr::proc::Io::Inherit,
-            ratatoskr::proc::Io::Pipe,
-            ratatoskr::proc::Io::Inherit,
+            holl::proc::Io::Inherit,
+            holl::proc::Io::Pipe,
+            holl::proc::Io::Inherit,
         )
         .expect("ratatoskr-mock llm");
     let mut line = String::new();
@@ -269,7 +269,7 @@ fn mock_llm(b: &saman::Blocking, fx: &Fx) -> (draugr::StdChild, u16, PathBuf) {
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn a_gateway_session_reaches_the_hubs_gateway_through_its_relay() {
     saman::entry(|b| {
-    use ratatoskr::client::Client;
+    use holl::client::Client;
     use serde_json::json;
     let fx = Fx::new(b);
     let env = fx.env();
@@ -280,7 +280,7 @@ fn a_gateway_session_reaches_the_hubs_gateway_through_its_relay() {
         use std::os::unix::fs::PermissionsExt;
         eitri::fs::set_permissions(b, fx.p("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let mut hub = ratatoskr::proc::Command::new(RATATOSKR)
+    let mut hub = holl::proc::Command::new(RATATOSKR)
         .args(["serve", "--foreground", "--parent-pid", &me.to_string()])
         .env_clear()
         .envs([
@@ -292,9 +292,9 @@ fn a_gateway_session_reaches_the_hubs_gateway_through_its_relay() {
         ])
         .current_dir(fx.p(""))
         .spawn(b,
-            ratatoskr::proc::Io::Null,
-            ratatoskr::proc::Io::Null,
-            ratatoskr::proc::Io::file(eitri::create_exclusive(b, &fx.p("hub.err"), 0o666).unwrap()),
+            holl::proc::Io::Null,
+            holl::proc::Io::Null,
+            holl::proc::Io::file(eitri::create_exclusive(b, &fx.p("hub.err"), 0o666).unwrap()),
         )
         .expect("the hub");
     let within = Duration::from_secs(10);
@@ -392,7 +392,7 @@ exit 0
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn hub_socket_identifies_its_session() {
     saman::entry(|b| {
-        use ratatoskr::client::Client;
+        use holl::client::Client;
         use serde_json::json;
         let fx = Fx::new(b);
         let env = fx.env();
@@ -402,7 +402,7 @@ fn hub_socket_identifies_its_session() {
             eitri::fs::set_permissions(b, fx.p("run"), std::fs::Permissions::from_mode(0o700))
                 .unwrap();
         }
-        let mut hub = ratatoskr::proc::Command::new(RATATOSKR)
+        let mut hub = holl::proc::Command::new(RATATOSKR)
             .args(["serve", "--foreground", "--parent-pid", &me.to_string()])
             .env_clear()
             .envs([
@@ -415,11 +415,9 @@ fn hub_socket_identifies_its_session() {
             .current_dir(fx.p(""))
             .spawn(
                 b,
-                ratatoskr::proc::Io::Null,
-                ratatoskr::proc::Io::Null,
-                ratatoskr::proc::Io::file(
-                    eitri::create_exclusive(b, &fx.p("hub.err"), 0o666).unwrap(),
-                ),
+                holl::proc::Io::Null,
+                holl::proc::Io::Null,
+                holl::proc::Io::file(eitri::create_exclusive(b, &fx.p("hub.err"), 0o666).unwrap()),
             )
             .expect("the hub");
         let within = Duration::from_secs(10);
@@ -499,7 +497,7 @@ fn hub_socket_identifies_its_session() {
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn a_session_reaches_its_provider_through_the_proxy() {
     saman::entry(|b| {
-        use ratatoskr::agents::net::SessionNet;
+        use holl::agents::net::SessionNet;
         let fx = Fx::new(b);
         let env = fx.env();
         let (mut llm, port, log) = mock_llm(b, &fx);
@@ -790,7 +788,7 @@ fn a_project_chat_reads_the_project_and_writes_only_its_scratch() {
     // a linked worktree of a repository elsewhere (made by git, with HOME in the fixture): `git log` and `git diff`
     // work, and the common git folder cannot be written
     let git = |args: &[&str]| {
-        let ok = ratatoskr::proc::Command::new("git")
+        let ok = holl::proc::Command::new("git")
             .args([
                 "-c",
                 "user.name=t",
@@ -928,7 +926,7 @@ fn a_codex_session_records_into_a_sessions_folder_of_its_own() {
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn a_worker_under_the_hub_run_root_cannot_write_the_protected_files() {
     saman::entry(|b| {
-    use ratatoskr::agents::lock::PROTECTED_RO;
+    use holl::agents::lock::PROTECTED_RO;
     let fx = Fx::new(b);
     let env = fx.env();
     let wt = paths::state_dir(&env).join("hub/runs/w1");

@@ -1818,6 +1818,7 @@ dependencies = [
 name = "forseti"
 version = "0.1.0"
 dependencies = [
+ "saman",
  "serde",
  "sha2 0.11.1",
  "styri",
@@ -3415,11 +3416,11 @@ dependencies = [
  "ferja",
  "gleipnir",
  "heimdall",
+ "holl",
  "http",
  "libfuzzer-sys",
  "mimir",
  "norn",
- "ratatoskr",
  "runstav",
  "saga",
  "saman",
@@ -4117,7 +4118,6 @@ dependencies = [
  "hrafn",
  "hulda",
  "las",
- "leidangr",
  "muninn",
  "norn",
  "runstav",
@@ -4209,7 +4209,6 @@ dependencies = [
  "http-body-util",
  "inventory",
  "jord",
- "kall",
  "kanna",
  "las",
  "libc",
@@ -5398,60 +5397,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ratatoskr"
-version = "0.1.0"
-dependencies = [
- "annall",
- "bifrost",
- "bytes",
- "draugr",
- "einherjar",
- "eitri",
- "eykt",
- "fastwebsockets",
- "forseti",
- "fylgja",
- "gleipnir",
- "glugg",
- "hattr",
- "heimdall",
- "hlaup",
- "hofr",
- "holl",
- "hrafn",
- "hrafn-embed",
- "hulda",
- "jord",
- "kvedja",
- "laekr",
- "libc",
- "mimir",
- "muninn",
- "norn",
- "regex",
- "runstav",
- "rustix",
- "saman",
- "secrecy",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "skald",
- "skra",
- "sleipnir",
- "stig",
- "stofn",
- "straumr",
- "stund",
- "tokio",
- "tracing",
- "urdr",
- "verk",
- "villa",
- "vitni",
-]
-
-[[package]]
 name = "raw-cpuid"
 version = "11.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6633,7 +6578,6 @@ dependencies = [
  "kall",
  "kanna",
  "las",
- "leidangr",
  "libc",
  "mimir",
  "norn",

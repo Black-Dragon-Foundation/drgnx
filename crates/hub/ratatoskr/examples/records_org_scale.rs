@@ -6,9 +6,9 @@
 //! on a fresh store, times the cold import, the second (idempotent) import, `sync_all` and `records/status`. OUT gets
 //! the medians in milliseconds, the peak RSS and the tree's size, as one JSON object. TREE is removed at the end.
 
+use holl::records::{Ears, Mirrors, Pick, ViewEvent, import_core, status_core};
 use norn::deny::SharedDeny;
 use norn::store::CoordDb;
-use ratatoskr::records::{Ears, Mirrors, Pick, ViewEvent, import_core, status_core};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -154,12 +154,12 @@ fn peak_rss_kib(b: &saman::Blocking) -> f64 {
 async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
     let fail = |e: runstav::wire::Error| villa::Error::internal(e.message);
     let file = state.join(urdr::graph::WORK_DB);
-    let db = ratatoskr::clock::blocking(move |b| CoordDb::spawn(b, file)).await?;
+    let db = holl::clock::blocking(move |b| CoordDb::spawn(b, file)).await?;
     let mirrors = Mirrors::default();
     // the hub's own start does this: no read and no mirror move runs before its owner
     let owners = saman::tree::Tree::new("records-rep", saman::tree::Mode::InOrder);
     let (home, config) = (state.join("home"), state.join("config"));
-    let deny = ratatoskr::clock::blocking(move |b| SharedDeny::load(b, &home, &config)).await?;
+    let deny = holl::clock::blocking(move |b| SharedDeny::load(b, &home, &config)).await?;
     mirrors.start(&owners, deny.clone());
     let hub = state.join("hub");
     let quiet = |_e: ViewEvent| {};

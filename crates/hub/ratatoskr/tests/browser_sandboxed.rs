@@ -6,9 +6,9 @@
 
 use gleipnir::{BROWSER_DIR_FULL, Net, RelayPort, Sandbox, SpecBrowser, Tier};
 use heimdall::codec::{Frame, FrameDecoder, KIND_CDP, KIND_CONTROL};
-use ratatoskr::agents::launch::{NetCell, scratch_dir};
-use ratatoskr::agents::lock::{Enforced, LaunchPlan};
-use ratatoskr::sandbox::{self, SessionShape, helper_at};
+use holl::agents::launch::{NetCell, scratch_dir};
+use holl::agents::lock::{Enforced, LaunchPlan};
+use holl::sandbox::{self, SessionShape, helper_at};
 use runstav::paths::Env;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
@@ -212,7 +212,7 @@ fn the_host_starts_under_its_layer() {
 struct Launched {
     _dir: tempfile::TempDir,
     b: PathBuf,
-    launch: ratatoskr::agents::launch::Launch,
+    launch: holl::agents::launch::Launch,
 }
 
 fn launch_with_browser(b: &saman::Blocking, agent: &str) -> Launched {
@@ -278,18 +278,18 @@ fn launch_with(b2: &saman::Blocking, agent: &str, probe: bool) -> Launched {
         sockets: vec![],
         browser: Some(sandbox::BrowserShape {
             program: data.join("fake-chromium.sh"),
-            kind: ratatoskr::browser::resolve::Kind::Full,
+            kind: holl::browser::resolve::Kind::Full,
             web_port: sandbox::WEB_PORT,
             cdp_port: sandbox::CDP_PORT,
             local_ports: vec![3000],
             max_message: 1 << 20,
-            secret: ratatoskr::browser::Secret::new(b2).unwrap(),
+            secret: holl::browser::Secret::new(b2).unwrap(),
         }),
         resume: None,
     };
     let sb = Sandbox::detect(b2, Tier::Full, helper_at(Path::new(RATATOSKR)), None)
         .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"));
-    let launch = ratatoskr::agents::launch::launch_on(b2, &env, &sb, &plan, &shape)
+    let launch = holl::agents::launch::launch_on(b2, &env, &sb, &plan, &shape)
         .unwrap_or_else(|r| panic!("refused: {r}"));
     assert!(launch.browser.is_some(), "the hub's end of the socketpair");
     Launched {
@@ -497,7 +497,7 @@ fn there_is_no_listening_cdp_port_inside() {
 #[ignore = "needs bwrap, user namespaces and Landlock ABI 9 (the VM)"]
 fn the_check_takes_a_screenshot() {
     saman::entry(|b2| {
-        use ratatoskr::client::Client;
+        use holl::client::Client;
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::Builder::new()
             .prefix("glp-")
@@ -519,7 +519,7 @@ fn the_check_takes_a_screenshot() {
             rustix::process::geteuid().as_raw(),
         );
         let me = std::process::id();
-        let mut hub = ratatoskr::proc::Command::new(RATATOSKR)
+        let mut hub = holl::proc::Command::new(RATATOSKR)
             .args(["serve", "--foreground", "--parent-pid", &me.to_string()])
             .env_clear()
             .envs([
@@ -532,9 +532,9 @@ fn the_check_takes_a_screenshot() {
             .current_dir(&b)
             .spawn(
                 b2,
-                ratatoskr::proc::Io::Null,
-                ratatoskr::proc::Io::Null,
-                ratatoskr::proc::Io::file(
+                holl::proc::Io::Null,
+                holl::proc::Io::Null,
+                holl::proc::Io::file(
                     eitri::create_exclusive(b2, &b.join("hub.err"), 0o666).unwrap(),
                 ),
             )

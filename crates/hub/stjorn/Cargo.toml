@@ -10,7 +10,7 @@ publish = false
 [features]
 # The hub's test-only surfaces (`DRGNX_TEST_PROXY_PINS`, the plugins' and the plan runner's seams).
 # `ratatoskr/test-hooks` forwards to it.
-test-hooks = ["eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "leidangr/test-hooks", "urdr/test-hooks"]
+test-hooks = ["eykt/test-hooks", "dromi/test-hooks", "gleipnir/test-hooks", "urdr/test-hooks"]
 # Other crates' tests: the helpers the hub's tests that build a front reach.
 test-support = ["dep:tempfile"]
 
@@ -24,7 +24,6 @@ spegill = { path = "../spegill", version = "0.1.0" }  # a recording's folder (re
 las = { path = "../las", version = "0.1.0" }  # the lock's protected paths and the hook tool's name
 kanna = { path = "../kanna", version = "0.1.0" }  # the browser's never-set a plugin's proxy judges by
 dromi = { path = "../dromi", version = "0.1.0" }  # a plugin's sandbox and the session's network cell
-leidangr = { path = "../leidangr", version = "0.1.0" }  # the disk register and the backup policy (`runners`), until they move to forseti; the jobs are `host::Jobs`
 runstav = { path = "../runstav", version = "0.1.0" }
 urdr = { path = "../urdr", version = "0.1.0" }
 straumr = { path = "../straumr", version = "0.1.0" }  # the plugins' changes on the bus (`Plugins::publish_to`)

@@ -2,8 +2,8 @@
 //! for the client's nonce, on a main socket and on an agent socket.
 #![no_main]
 
+use holl::hello::{Session, Socket, hello};
 use libfuzzer_sys::fuzz_target;
-use ratatoskr::hello::{Session, Socket, hello};
 use runstav::methods::hub::HelloParams;
 use runstav::proof::{self, Cap};
 use runstav::types::Hex64;

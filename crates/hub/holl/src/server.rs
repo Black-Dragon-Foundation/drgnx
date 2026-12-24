@@ -181,6 +181,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             "ratatoskr: cannot resolve its own path ({e}): restart-when-idle is off"
         ));
     }
+    let exe_watch = idle::start_watch().await;
     if let Err(e) = urdr::check_floor(SQLITE_FLOOR) {
         let have = urdr::sqlite_version_number();
         annall::err_line(&format!(
@@ -1017,7 +1018,9 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     );
     // after the test hub's quiet time is set: the task reads it once
     long.spawn("server:embed-step", embed_step(front.clone()));
-    long.spawn("idle:run", idle::run(front.clone()));
+    if let Some(watch) = exe_watch {
+        long.spawn("idle:run", idle::run(front.clone(), watch));
+    }
     // the stores that grow are bounded by settings: pruned once the start is done (the stores are open), then each day
     long.spawn("retention:run", crate::retention::run(front.clone()));
     for (l, s) in agents {

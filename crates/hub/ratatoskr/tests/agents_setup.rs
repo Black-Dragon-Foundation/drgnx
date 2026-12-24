@@ -4,9 +4,9 @@
 //!
 //! test-pattern: pure (D). Files in a temporary folder in, files out; nothing runs.
 
-use ratatoskr::agents_kit::hook::Served;
-use ratatoskr::agents_kit::setup::{self, BEGIN, END, Kind, Scope, Setup};
-use ratatoskr::agents_kit::texts::TEXTS;
+use holl::agents_kit::hook::Served;
+use holl::agents_kit::setup::{self, BEGIN, END, Kind, Scope, Setup};
+use holl::agents_kit::texts::TEXTS;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -466,7 +466,7 @@ fn opencode_and_zed_share_one_block_in_agents_md() {
 #[test]
 fn opencode_and_zed_get_skills_in_agents_skills_and_a_listing_block() {
     saman::entry(|b2| {
-        use ratatoskr::agents_kit::process::{EXTRAS, PROCESS};
+        use holl::agents_kit::process::{EXTRAS, PROCESS};
         for kind in [Kind::Opencode, Kind::Zed] {
             let p = place(b2);
             let s = project(&p, kind, BIN);
@@ -506,7 +506,7 @@ fn opencode_and_zed_get_skills_in_agents_skills_and_a_listing_block() {
 #[test]
 fn setups_apply_outside_writes_the_eight_skills_and_a_second_apply_changes_nothing() {
     saman::entry(|b| {
-        use ratatoskr::agents_kit::process::{EXTRAS, PROCESS};
+        use holl::agents_kit::process::{EXTRAS, PROCESS};
         let p = place(b);
         let s = project(&p, Kind::Claude, BIN);
         run(b, &s);

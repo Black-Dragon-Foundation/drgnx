@@ -2560,7 +2560,8 @@ fn a_sessions_machine_comes_back_after_a_restart() {
             // one writer per file: the last hub's queue ends before the next one opens, as a hub's stop does
             assert!(q.end(b2).is_some(), "the last queue ended");
             let (again, _rx2) = test_queue(b2, dir.path(), None, true);
-            again.restore_kept_on_owner(kept(&again, Some(&db)).await);
+            let sessions = SessionRows(db.clone());
+            again.restore_kept_on_owner(kept(&again, Some(&sessions)).await);
             two_runners(&again, 200);
             again.submit_on_owner(job("x1", Priority::P3, 64), 200);
             again.tick(200);
@@ -2971,4 +2972,26 @@ fn a_stop_writes_a_report_and_one_notice() {
         .unwrap();
     })
     .unwrap();
+}
+
+/// The sessions' store as the restart reads it, over the test's own rows.
+struct SessionRows(urdr::Handle);
+
+impl crate::exec::SessionMachines for SessionRows {
+    fn read(&self) -> hattr::host::Boxed<'_, villa::Result<Vec<(String, String)>>> {
+        Box::pin(async move {
+            let rows = self.0.read(|c| {
+                let mut st =
+                    c.prepare("select sid, machine from asession where machine is not null")?;
+                let rows = st
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            });
+            rows.await
+                .map_err(|e| villa::Error::internal(e.to_string()))
+        })
+    }
+
+    fn keep(&self, _: &str, _: &str) {}
 }

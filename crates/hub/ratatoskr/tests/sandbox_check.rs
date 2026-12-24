@@ -3,7 +3,7 @@
 // Linux only: the reduced tier is Linux's (Android: no backend; fails closed).
 #![cfg(target_os = "linux")]
 
-use ratatoskr::proc::Output;
+use holl::proc::Output;
 use std::process::Stdio;
 
 const RATATOSKR: &str = env!("CARGO_BIN_EXE_ratatoskr");
@@ -20,7 +20,7 @@ fn abi_9(test: &str) -> bool {
 
 fn run(b: &saman::Blocking, args: &[&str]) -> Output {
     let home = tempfile::tempdir().unwrap();
-    ratatoskr::proc::Command::new(RATATOSKR)
+    holl::proc::Command::new(RATATOSKR)
         .args(args)
         .env_clear()
         .env(stig::HOME_VAR, home.path())
@@ -50,10 +50,7 @@ fn the_reduced_tier_passes_the_real_probe() {
         assert_eq!(v["layers"]["seccomp"], true);
         assert!(v["landlock_abi"].as_u64().unwrap() >= 9);
 
-        assert_eq!(
-            v["pins_note"],
-            ratatoskr::sandbox_settings::REDUCED_CANNOT_PIN
-        );
+        assert_eq!(v["pins_note"], holl::sandbox_settings::REDUCED_CANNOT_PIN);
 
         // the backend's line, then the note on what the reduced tier cannot pin (design §13)
         let out = run(b, &["sandbox", "check", "--tier", "reduced"]);
@@ -67,7 +64,7 @@ fn the_reduced_tier_passes_the_real_probe() {
         assert!(first.ends_with(", seccomp)"), "{text}");
         assert_eq!(
             lines.collect::<Vec<_>>(),
-            [ratatoskr::sandbox_settings::REDUCED_CANNOT_PIN],
+            [holl::sandbox_settings::REDUCED_CANNOT_PIN],
             "{text}"
         );
     })
@@ -82,7 +79,7 @@ fn the_probe_dir_is_removed() {
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
-        let out = ratatoskr::proc::Command::new(RATATOSKR)
+        let out = holl::proc::Command::new(RATATOSKR)
             .args(["sandbox", "check", "--tier", "reduced"])
             .env_clear()
             .env("TMPDIR", tmp.path())

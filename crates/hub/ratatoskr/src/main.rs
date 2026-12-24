@@ -6,8 +6,8 @@
 //! The command line and every command that needs no hub code are `kvedja`'s (`kvedja::run_client`); what is left here
 //! needs the hub's own crates: `serve`, `status`, `doctor`, `restart`, the sandbox helpers and Hrafn's workers.
 
-use ratatoskr::cli::{self, Command, Supervisor};
-use ratatoskr::{doctor, idle, server, version};
+use holl::cli::{self, Command, Supervisor};
+use holl::{doctor, idle, server, version};
 use runstav::paths::Env;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -59,7 +59,7 @@ fn run(b: &saman::Blocking, command: Command) -> ExitCode {
     match command {
         Command::Status { json } => code(doctor::status(b, &Env::process(), json)),
         Command::Doctor { json } => code(doctor::doctor(b, &Env::process(), json)),
-        Command::SandboxCheck(args) => code(ratatoskr::sandbox::check_command(b, args)),
+        Command::SandboxCheck(args) => code(holl::sandbox::check_command(b, args)),
         Command::Restart => code(doctor::restart(b, &Env::process())),
         // Before any thread or runtime exists: the helper asserts it is single-threaded. Not Linux: it exits 125 with
         // "the inner helper is Linux only" (Android: no backend; apps get no user namespaces; fails closed).
@@ -93,15 +93,15 @@ fn run(b: &saman::Blocking, command: Command) -> ExitCode {
         }
         // Test builds only: one command under the sandbox, judged by its --result file.
         #[cfg(feature = "test-hooks")]
-        Command::SandboxRun(args) => code(ratatoskr::sandbox::run(b, args)),
+        Command::SandboxRun(args) => code(holl::sandbox::run(b, args)),
         // Test builds only: the mock language server for the lsp-command debug rows.
         #[cfg(feature = "test-hooks")]
         Command::DebugLspMock { mode, arg } => {
-            code(ratatoskr::debug::lsp_mock::main(&mode, arg.as_deref()))
+            code(holl::debug::lsp_mock::main(&mode, arg.as_deref()))
         }
         // Test builds only: the mock debug adapter on stdio.
         #[cfg(feature = "test-hooks")]
-        Command::DebugMock { script } => ratatoskr::debug::mock_main(b, &script),
+        Command::DebugMock { script } => holl::debug::mock_main(b, &script),
         Command::Serve(args) => serve(args),
         // `kvedja::run_client` ran every other command: none is left to reach this arm
         other => {
@@ -119,8 +119,8 @@ fn serve(args: cli::ServeArgs) -> ExitCode {
         // the virtual clock's look at the workers: a parked worker holds no deferred wake
         #[cfg(feature = "test-hooks")]
         _builder
-            .on_thread_park(ratatoskr::clock::worker_parks)
-            .on_thread_unpark(ratatoskr::clock::worker_unparks);
+            .on_thread_park(holl::clock::worker_parks)
+            .on_thread_unpark(holl::clock::worker_unparks);
     }) {
         Ok(r) => r,
         Err(e) => {
@@ -154,9 +154,9 @@ fn reexec() -> ExitCode {
     };
     let mut env: Vec<_> = stig::vars()
         .into_iter()
-        .filter(|(k, _)| k != ratatoskr::lock::RESTARTED)
+        .filter(|(k, _)| k != holl::lock::RESTARTED)
         .collect();
-    env.push((ratatoskr::lock::RESTARTED.into(), "1".into()));
+    env.push((holl::lock::RESTARTED.into(), "1".into()));
     let err = draugr::exec(&draugr::Spec {
         program: exe.to_path_buf(),
         args: std::env::args_os().skip(1).collect(),

@@ -13,7 +13,7 @@
 //! broker event, a process's end), each under a deadline that only fails the test.
 #![cfg(all(target_os = "linux", feature = "test-hooks"))]
 
-use ratatoskr::proc::{Command, Io};
+use holl::proc::{Command, Io};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -23,10 +23,10 @@ use std::time::Duration;
 use fastwebsockets::{FragmentCollector, Frame, OpCode, Payload, Role, WebSocket};
 use heimdall::BrokerEvent;
 use heimdall::codec::{FrameDecoder, KIND_CDP};
+use holl::browser::Secret;
+use holl::browser::broker::{self, BrokerCfg, GateFn};
+use holl::matrix_gate::Gate;
 use mimir::BoxFuture;
-use ratatoskr::browser::Secret;
-use ratatoskr::browser::broker::{self, BrokerCfg, GateFn};
-use ratatoskr::matrix_gate::Gate;
 use serde_json::{Value, json};
 use stund::real::timeout;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -657,7 +657,7 @@ fn run(b: &saman::Blocking, kind: &Kind) {
     let status = saman::recv_timeout(b, &rx, Duration::from_secs(20))
         .expect("the browser host exits within 20 s of the broker's close");
     assert_eq!(status.code(), Some(0), "the browser host's exit");
-    let left = ratatoskr::proc::Command::new("pgrep")
+    let left = holl::proc::Command::new("pgrep")
         .args(["-f", "--", &format!("--user-data-dir={OWN_DIR}/profile")])
         .output(b)
         .unwrap();

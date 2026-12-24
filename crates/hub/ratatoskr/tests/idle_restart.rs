@@ -1,8 +1,8 @@
 //! The idle watch and an update's swap of `current`: the hub runs `versions/<id>/bin/ratatoskr`, a file no swap changes,
 //! so the watch takes the install's stable path, whose target the swap moves.
 
-use ratatoskr::idle::{ExeWatch, watch_path, watch_target};
-use ratatoskr::update::swap::{Layout, swap};
+use holl::idle::{ExeWatch, watch_path, watch_target};
+use holl::update::swap::{Layout, swap};
 
 fn version(b: &saman::Blocking, layout: &Layout, id: &str) {
     eitri::fs::create_dir_all(b, layout.version(id).join("bin")).unwrap();

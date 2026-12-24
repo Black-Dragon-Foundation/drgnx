@@ -10,11 +10,11 @@
 
 use crate::search_prefer::{Server, gate, tei, tei_chain};
 use bifrost::engine::{Ledger, SpendRow};
+use holl::embed_serve::{self, CacheServe, Running, ServeSpec, key_hex};
 use hrafn::{KeyKind, VectorCache};
 use hrafn_embed::fingerprint::{Identity, builtin_record};
 use muninn::search::caches::Caches;
 use muninn::search::{DocEmbedder, EMBED_TEXT_VERSION, TEST_TINY};
-use ratatoskr::embed_serve::{self, CacheServe, Running, ServeSpec, key_hex};
 /// A test process's vector caches by state directory: `Caches::shared(state)` is the one [`Caches`] of a state while
 /// any test holds it (the hub holds its own, [`Caches::new`]).
 mod shared_caches {
@@ -54,7 +54,7 @@ fn t0() -> Instant {
 /// A machine that serves: its state (cache, `embed-serve/`), TEI as its embedder, the server, and the first token.
 struct Machine {
     /// The embedder reaches TEI through it.
-    _gate: ratatoskr::gateway::Gate,
+    _gate: holl::gateway::Gate,
     _dir: TempDir,
     state: TempDir,
     tei: Server,

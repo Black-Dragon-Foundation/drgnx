@@ -7,8 +7,8 @@
 #![cfg(feature = "test-hooks")]
 
 use draugr::StdChild as Child;
+use holl::proc::{Command, Io};
 use hrafn::Scope;
-use ratatoskr::proc::{Command, Io};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader};
@@ -103,7 +103,7 @@ impl Server {
 }
 
 fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
-    let st = ratatoskr::proc::Command::new("git")
+    let st = holl::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
@@ -169,7 +169,7 @@ fn eval_run(
     let home = dir.join("home");
     eitri::fs::create_dir_all(b, &home).unwrap();
     let out = dir.join(format!("{tag}.json"));
-    let run = ratatoskr::proc::Command::new(env!("CARGO_BIN_EXE_ratatoskr"))
+    let run = holl::proc::Command::new(env!("CARGO_BIN_EXE_ratatoskr"))
         .args(["search", "eval", "run"])
         .arg(root)
         .arg("--rows")

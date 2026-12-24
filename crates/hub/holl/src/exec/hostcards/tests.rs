@@ -3,7 +3,10 @@ use crate::dispatch::Caller;
 use crate::front::Front;
 use gleipnir::net::host::parse_target;
 use gleipnir::net::policy::Class;
+use gleipnir::net::policy::PrivateGrant;
 use gleipnir::net::proxy;
+use gleipnir::net::proxy::ProxyEvent;
+use leidangr::exec::hostgrants::{Core, Effect, Ev, start};
 use norn::matrix::Role;
 use norn::store::CoordDb;
 use norn::write::cards::card_settle;
@@ -13,6 +16,7 @@ use std::time::Duration;
 use stund::real::timeout;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
+use tokio::sync::{mpsc, watch};
 
 /// A failure guard only: each wait ends as soon as what it waits for happened.
 const WAIT: Duration = Duration::from_secs(10);
@@ -254,7 +258,7 @@ fn private(target: &str) -> ProxyEvent {
 async fn job_loop(f: &Front, held: bool) -> (mpsc::Sender<ProxyEvent>, watch::Receiver<u64>) {
     let (tx, rx) = mpsc::channel(16);
     let web = crate::exec::net::job_web(Some(&f.browser_nevers)).await;
-    let (_task, steps, _seen) = start(hub(f, held), "j1", "s1", web, rx).await;
+    let (_task, steps, _seen) = start(&hub(f, held), "j1", "s1", web, rx).await;
     (tx, steps)
 }
 
@@ -424,7 +428,7 @@ fn a_settled_card_opens_the_port_for_the_next_request() {
             proxy::Listener::Unix(crate::sessions::bind_socket_async(&sock).await.unwrap()),
             1,
         );
-        let (_task, mut s, mut seen) = start(hub(&f, true), "j1", "s1", web, prx).await;
+        let (_task, mut s, mut seen) = start(&hub(&f, true), "j1", "s1", web, prx).await;
         let (_c, code) = connect_to(&sock, &target).await;
         assert_eq!(code, 403);
         steps(&mut s, 1).await;

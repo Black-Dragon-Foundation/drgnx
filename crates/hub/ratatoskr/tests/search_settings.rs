@@ -159,7 +159,7 @@ fn a_wrong_value_stops_the_search_of_its_own_project_only() {
             &["init", "-q"][..],
             &["commit", "-q", "--allow-empty", "-m", "other"],
         ] {
-            let done = ratatoskr::proc::Command::new("git")
+            let done = holl::proc::Command::new("git")
                 .arg("-C")
                 .arg(&other)
                 .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])

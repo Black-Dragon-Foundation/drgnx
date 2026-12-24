@@ -498,7 +498,7 @@ pub async fn disk<H: Host>(f: &H, _: &Caller, p: DiskParams) -> Result<Disks, Er
                         // an item the runner refused to remove says why, until the runner reports it changed
                         state: match v.refused.get(&i.id) {
                             Some(why) => format!("refused: {why}"),
-                            None => crate::runners::disk::state_word(*s).into(),
+                            None => forseti::disk::state_word(*s).into(),
                         },
                         reason: v.reasons.get(&i.id).cloned(),
                         value: value.map(|x| x.per_gb),
@@ -687,7 +687,8 @@ pub async fn telemetry_range<H: Host>(
 pub async fn keys<H: Host>(f: &H, _: &Caller, p: KeysParams) -> Result<bool, Error> {
     f.keys_protected().await.map_err(unanswered)??;
     let q = crate::exec::queue(f)?;
-    q.take_keys(p.keys.into_pairs(), crate::clock::wall_secs() as u64)
+    f.job_keys().take(p.keys.into_pairs());
+    q.keys_came(crate::clock::wall_secs() as u64)
         .await
         .map_err(super::jobs::owner_error)?;
     Ok(true)
@@ -695,7 +696,7 @@ pub async fn keys<H: Host>(f: &H, _: &Caller, p: KeysParams) -> Result<bool, Err
 
 /// `runners/keys-held`: the names of the job keys the hub holds, never a value.
 pub async fn keys_held<H: Host>(f: &H, _: &Caller, _: Empty) -> Result<KeyNames, Error> {
-    Ok(crate::exec::queue(f)?.keys().held())
+    Ok(f.job_keys().held())
 }
 
 /// `runners/audit`: the graph's `key_sent` and `key_use` rows (the hub's memory of them when the graph can't be read),
@@ -707,7 +708,7 @@ pub async fn audit<H: Host>(f: &H, _: &Caller, p: AuditParams) -> Result<Audit, 
         Ok(rows) => rows,
         Err(e) => {
             tracing::warn!("runners: the key audit in the graph: {e}");
-            crate::exec::queue(f)?.keys().audit(None, None)
+            f.job_keys().audit(None, None)
         }
     };
     let scope = format!("runners/audit|{}|{}", job.unwrap_or(""), key.unwrap_or(""));

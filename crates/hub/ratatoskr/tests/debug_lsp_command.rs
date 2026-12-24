@@ -5,9 +5,9 @@
 //! test-pattern: pure (D) for the failures (each wait has a short deadline of its own), process (the mock is a child).
 #![cfg(feature = "test-hooks")]
 
-use ratatoskr::debug::Launcher;
-use ratatoskr::debug::lsp_command::{LspLauncher, Within};
-use ratatoskr::debug::session::Sig;
+use holl::debug::Launcher;
+use holl::debug::lsp_command::{LspLauncher, Within};
+use holl::debug::session::Sig;
 use serde_json::{Value, json};
 use skald::manifest::{Fill, LspCommand, Put, Select};
 use std::path::{Path, PathBuf};

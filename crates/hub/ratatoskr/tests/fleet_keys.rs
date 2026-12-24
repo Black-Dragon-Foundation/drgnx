@@ -16,12 +16,10 @@
 #![cfg(target_os = "linux")]
 
 use forseti::{Expect, JobSpec, JobTrust, Kind, Lane, Priority, Range, RunnerTrust, Weight};
-use ratatoskr::runners::link::{LinkEvent, Session};
-use ratatoskr::runners::local::{Admission, LocalRunner};
-use ratatoskr::runners::queue::{
-    Outcome, Placement, Queue, QueueCfg, RemoteRunner, SendMode, Submit,
-};
-use ratatoskr::runners::transport::{Channel, Channels};
+use holl::runners::link::{LinkEvent, Session};
+use holl::runners::local::{Admission, LocalRunner};
+use holl::runners::queue::{Outcome, Placement, Queue, QueueCfg, RemoteRunner, SendMode, Submit};
+use holl::runners::transport::{Channel, Channels};
 use runstav::methods::runners::AuditKind;
 use secrecy::SecretString;
 use std::hash::{BuildHasher, Hasher};
@@ -41,7 +39,7 @@ fn ssh_config() -> String {
 
 /// SCRIPT's stdout on RUNNER; panics when it fails.
 fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
-    let out = ratatoskr::proc::Command::new("ssh")
+    let out = holl::proc::Command::new("ssh")
         .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
         .arg(script)
         .output(b)
@@ -76,8 +74,8 @@ fn serve(
     root: &str,
     prefix: &str,
     hub: &str,
-) -> (Channels, ratatoskr::proc::Piped) {
-    let mut child = ratatoskr::proc::Command::new("ssh")
+) -> (Channels, holl::proc::Piped) {
+    let mut child = holl::proc::Command::new("ssh")
         .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
         .arg(format!(
             "{root}/bin/test/sleipnir serve --root {root} --prefix {prefix} --hub-id {hub}"
@@ -104,9 +102,7 @@ fn swallowed(t: &str) -> bool {
 
 /// W with every `key` frame held back: the hub sends it (its audit says so) and the link stays up (pings, offers and
 /// everything else go through), but the runner never sees it. Lines and length-prefixed chunks are copied whole.
-fn without_key_frames(
-    mut w: ratatoskr::runners::transport::Writer,
-) -> ratatoskr::runners::transport::Writer {
+fn without_key_frames(mut w: holl::runners::transport::Writer) -> holl::runners::transport::Writer {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
     #[derive(serde::Deserialize)]
     struct Head {
@@ -213,9 +209,9 @@ fn queue_r1(
     img: &str,
     trust: RunnerTrust,
 ) -> (
-    ratatoskr::runners::queue::TestQueue,
+    holl::runners::queue::TestQueue,
     UnboundedReceiver<LinkEvent>,
-    ratatoskr::proc::Piped,
+    holl::proc::Piped,
 ) {
     let r1 = R1 {
         root,
@@ -245,9 +241,9 @@ fn queue_r1_with(
     dir: &Path,
     r1: &R1<'_>,
 ) -> (
-    ratatoskr::runners::queue::TestQueue,
+    holl::runners::queue::TestQueue,
     UnboundedReceiver<LinkEvent>,
-    ratatoskr::proc::Piped,
+    holl::proc::Piped,
 ) {
     let R1 {
         root,

@@ -3,7 +3,7 @@
 //! are real; only the hub's own task graph is a stand-in (`Hooks::declared`).
 
 use super::*;
-use leidangr::runners::disk::DiskSource;
+use forseti::disk::DiskSource;
 use runstav::methods::streams::{EditParams, SettingSetParams, StreamRef};
 use skra::{DocId, Event, EventId, Journal, Op, Version, WriterId};
 use spor::{WriterKind, WriterSpec};

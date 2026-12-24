@@ -23,13 +23,13 @@
 #[path = "support/fleet_root.rs"]
 mod fleet_root;
 
-use ratatoskr::runners::cloud::aws::{Aws, AwsCfg};
-use ratatoskr::runners::cloud::ca::{Agent, Ca, UserKey, pin};
-use ratatoskr::runners::cloud::creds::{Resolver, Source};
-use ratatoskr::runners::cloud::{InstanceState, Market, Provider, StartReq};
-use ratatoskr::runners::ssh_config;
-use ratatoskr::runners::transport::{Channel, Channels, LinkError, OpensshTransport, Transport};
-use ratatoskr::runners::{CloudSsh, Remote, RunnerCfg};
+use holl::runners::cloud::aws::{Aws, AwsCfg};
+use holl::runners::cloud::ca::{Agent, Ca, UserKey, pin};
+use holl::runners::cloud::creds::{Resolver, Source};
+use holl::runners::cloud::{InstanceState, Market, Provider, StartReq};
+use holl::runners::ssh_config;
+use holl::runners::transport::{Channel, Channels, LinkError, OpensshTransport, Transport};
+use holl::runners::{CloudSsh, Remote, RunnerCfg};
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
@@ -247,7 +247,7 @@ impl Machine {
 
     /// SCRIPT's stdout on the machine, or its stderr as the error.
     fn try_sh(&self, b: &saman::Blocking, script: &str) -> Result<String, String> {
-        let out = ratatoskr::proc::Command::new("ssh")
+        let out = holl::proc::Command::new("ssh")
             .arg("-F")
             .arg(self.ssh_config(b))
             .arg(&self.cfg.host)
@@ -328,8 +328,8 @@ impl Machine {
         root: &str,
         hub: &str,
         wd: &str,
-    ) -> (Channels, ratatoskr::proc::Piped) {
-        let mut child = ratatoskr::proc::Command::new("ssh")
+    ) -> (Channels, holl::proc::Piped) {
+        let mut child = holl::proc::Command::new("ssh")
             .arg("-F")
             .arg(self.ssh_config(b))
             .arg(&self.cfg.host)
@@ -483,12 +483,12 @@ mod ca {
 mod cloud {
     use super::*;
     use forseti::{Expect, JobSpec, JobTrust, Kind, Lane, Priority, Range, Weight};
-    use ratatoskr::runners::cloud::CloudError;
-    use ratatoskr::runners::cloud::meter::{CapState, Meter, Rates, StartCost, needs_login_text};
-    use ratatoskr::runners::cloud::sweep::{Bounds, Ended, Pass, Sweeper};
-    use ratatoskr::runners::link::{LinkEvent, Session};
-    use ratatoskr::runners::local::{Admission, LocalRunner};
-    use ratatoskr::runners::queue::{
+    use holl::runners::cloud::CloudError;
+    use holl::runners::cloud::meter::{CapState, Meter, Rates, StartCost, needs_login_text};
+    use holl::runners::cloud::sweep::{Bounds, Ended, Pass, Sweeper};
+    use holl::runners::link::{LinkEvent, Session};
+    use holl::runners::local::{Admission, LocalRunner};
+    use holl::runners::queue::{
         Outcome, Placement, Queue, QueueCfg, RemoteRunner, SendMode, Submit,
     };
     use std::path::{Path, PathBuf};
@@ -511,7 +511,7 @@ mod cloud {
         dir: &Path,
         hub: &str,
     ) -> (
-        ratatoskr::runners::queue::TestQueue,
+        holl::runners::queue::TestQueue,
         UnboundedReceiver<LinkEvent>,
     ) {
         let (q, events) = Queue::for_test(
@@ -537,7 +537,7 @@ mod cloud {
         hub: &str,
         wd: &str,
         img: &str,
-    ) -> ratatoskr::proc::Piped {
+    ) -> holl::proc::Piped {
         let (channels, child) = m.serve(b, root, hub, wd);
         let session = Session::start(
             m.name(),

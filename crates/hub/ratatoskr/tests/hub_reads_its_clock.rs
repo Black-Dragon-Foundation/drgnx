@@ -198,7 +198,7 @@ const RAW_SPAWN: &[&str] = &["tokio::spawn(", "tokio::task::spawn(", "spawn_untr
 const RAW_SPAWNS: &[(&str, usize, &str)] = &[
     // never write to a client
     (
-        "exec/hostgrants.rs",
+        "leidangr/exec/hostgrants.rs",
         1,
         "drains the proxy's asks of a job no session started",
     ),

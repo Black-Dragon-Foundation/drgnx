@@ -135,7 +135,7 @@ fn the_search_comes_back_with_its_projects_after_its_process_ends() {
         assert!(status["result"]["pid"].is_number(), "{status}");
 
         // a command has nobody to ask it again: it waits for the search
-        let asked = ratatoskr::proc::Command::new(env!("CARGO_BIN_EXE_ratatoskr"))
+        let asked = holl::proc::Command::new(env!("CARGO_BIN_EXE_ratatoskr"))
             .args(["search", "symbols"])
             .arg(&proj)
             .arg("quokka_dig")

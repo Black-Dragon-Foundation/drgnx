@@ -26,6 +26,7 @@ pub mod pass;
 pub mod plan;
 pub mod policy;
 pub mod roles;
+pub mod source;
 pub mod state;
 pub mod value;
 
@@ -55,6 +56,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::JobTrust;
 
 pub use freed::{Measure, Sizing};
+pub use source::{DiskSource, HUB_MACHINE};
 
 /// The compiler cache's budget, GB (the shared `sccache` of a machine).
 pub const COMPILER_CACHE_GB: u64 = 15;
@@ -173,6 +175,16 @@ pub enum ItemState {
     Evictable,
     /// Kept by a pin (a queued job's, the user's, or its kind's): the owner's quota never takes it.
     Pinned,
+}
+
+/// A state as `disk_items.state` and the CLI write it.
+pub fn state_word(s: ItemState) -> &'static str {
+    match s {
+        ItemState::Active => "active",
+        ItemState::Idle => "idle",
+        ItemState::Evictable => "evictable",
+        ItemState::Pinned => "pinned",
+    }
 }
 
 /// One item drgnx put on a machine's disk. Times are epoch seconds; `id` is unique on its machine.

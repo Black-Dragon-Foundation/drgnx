@@ -13,11 +13,11 @@
 //! on the state the hub announces (the queue's runner row), never on time.
 #![cfg(target_os = "linux")]
 
-use ratatoskr::runners::link::LinkEvent;
-use ratatoskr::runners::local::{Admission, LocalRunner};
-use ratatoskr::runners::queue::{Queue, QueueCfg};
-use ratatoskr::runners::registry::{Cfg, MemStore, RegError, Registry, Store};
-use ratatoskr::runners::transport::OpensshTransport;
+use holl::runners::link::LinkEvent;
+use holl::runners::local::{Admission, LocalRunner};
+use holl::runners::queue::{Queue, QueueCfg};
+use holl::runners::registry::{Cfg, MemStore, RegError, Registry, Store};
+use holl::runners::transport::OpensshTransport;
 use runstav::methods::runners::AddParams;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -33,7 +33,7 @@ fn ssh_config() -> String {
 
 /// SCRIPT's stdout on RUNNER; panics when it fails.
 fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
-    let out = ratatoskr::proc::Command::new("ssh")
+    let out = holl::proc::Command::new("ssh")
         .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
         .arg(script)
         .output(b)
@@ -48,7 +48,7 @@ fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
 
 /// Whether SCRIPT succeeds on RUNNER.
 fn ok(b: &saman::Blocking, runner: &str, script: &str) -> bool {
-    ratatoskr::proc::Command::new("ssh")
+    holl::proc::Command::new("ssh")
         .args(["-F", &ssh_config(), "-o", "BatchMode=yes", runner])
         .arg(script)
         .status(b)
@@ -69,7 +69,7 @@ fn image(b: &saman::Blocking, runner: &str) -> String {
 struct Hub {
     _owners: saman::tree::Tree,
     reg: Arc<Registry>,
-    queue: ratatoskr::runners::queue::TestQueue,
+    queue: holl::runners::queue::TestQueue,
     events: UnboundedReceiver<LinkEvent>,
     store: Arc<MemStore>,
     _dir: tempfile::TempDir,

@@ -62,7 +62,7 @@ impl Inner {
 
     /// The graph entity of a job that starts (best effort: a store that is not ready loses the record, not the job).
     pub(super) async fn record_start(&self, m: &Meta) -> Option<String> {
-        let w = self.hooks.writer.as_ref()?;
+        let w = self.hooks.work.as_ref()?;
         let new = norn::write::exec::ExecNew {
             project: None,
             starter: m.session.clone(),
@@ -73,12 +73,7 @@ impl Inner {
             timebox_s: m.timebox_s.unwrap_or(0) as i64,
             started: m.started,
         };
-        let meta = urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "exec/start");
-        match w
-            .db
-            .write(meta, move |tx| norn::write::exec::create(tx, new))
-            .await
-        {
+        match w.started(new).await {
             Ok(id) => Some(id),
             Err(e) => {
                 tracing::warn!("job {}: not recorded: {e}", m.id);
@@ -449,18 +444,14 @@ impl Inner {
         if let Err(e) = written {
             tracing::warn!("job {id}: summary not written: {e}");
         }
-        if let (Some(w), Some(entity)) = (self.hooks.writer.as_ref(), meta.entity.clone()) {
+        if let (Some(w), Some(entity)) = (self.hooks.work.as_ref(), meta.entity.clone()) {
             let e = norn::write::exec::ExecEnd {
                 status: word.into(),
                 exit,
                 ended: end.ended,
                 summary: serde_json::to_value(&end.summary).ok(),
             };
-            let tx = urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "exec/end");
-            if let Err(err) =
-                w.db.write(tx, move |tx| norn::write::exec::finish(tx, &entity, e))
-                    .await
-            {
+            if let Err(err) = w.ended(entity, e).await {
                 tracing::warn!("job {id}: end not recorded: {err}");
             }
         }
@@ -495,7 +486,7 @@ impl Inner {
         };
         // the job's last step goes before its end
         self.look_progress(id, true).await;
-        if let Some(ed) = &self.hooks.editors {
+        if let Some(ed) = &self.hooks.events {
             ed.broadcast("exec-done", json!(done));
         }
         annall::done(self.queue.release(id).await, "release");

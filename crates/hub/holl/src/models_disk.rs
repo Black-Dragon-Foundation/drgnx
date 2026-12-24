@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use forseti::JobTrust;
+use forseti::disk::DiskSource;
 use forseti::disk::{DiskItem, ItemKind};
-use leidangr::runners::disk::DiskSource;
 
 /// The `models` source.
 pub struct ModelsSource {

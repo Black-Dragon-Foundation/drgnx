@@ -10,8 +10,8 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use forseti::JobTrust;
+use forseti::disk::DiskSource;
 use forseti::disk::{DiskItem, ItemKind};
-use leidangr::runners::disk::DiskSource;
 
 use crate::front::Front;
 

@@ -7,8 +7,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use forseti::JobTrust;
+use forseti::disk::DiskSource;
 use forseti::disk::{DiskItem, ItemKind};
-use leidangr::runners::disk::DiskSource;
 
 /// One item of KIND named NAME (its id is `PREFIX/NAME`) of BYTES, last changed at MD's mtime.
 fn item(prefix: &str, name: &str, kind: ItemKind, bytes: u64, md: &std::fs::Metadata) -> DiskItem {

@@ -16,7 +16,7 @@ bytes = "1"
 tokio-util = { version = "0.7", features = ["codec"] }
 serde_json = { version = "1", features = ["raw_value"] }
 runstav = { path = "../runstav" }
-ratatoskr = { path = "../ratatoskr", features = ["fuzzing"] }
+holl = { path = "../holl", features = ["fuzzing"] }
 saga = { path = "../saga" }
 heimdall = { path = "../heimdall" }
 gleipnir = { path = "../gleipnir", features = ["fuzzing"] }

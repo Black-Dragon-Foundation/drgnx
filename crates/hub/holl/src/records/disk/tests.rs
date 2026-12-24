@@ -1,7 +1,8 @@
 //! The records' bytes on the disk register: both sources, against a temp state folder and a temp git repository.
 
 use super::*;
-use crate::runners::disk::{DiskRegister, DiskSource};
+use crate::runners::disk::DiskRegister;
+use forseti::disk::DiskSource;
 use forseti::disk::{Evicted, ItemKind};
 use sleipnir::sync::guard::{self, Df};
 use std::path::{Path, PathBuf};
@@ -146,7 +147,7 @@ fn the_engine_never_removes_a_backup() {
         let done = run(b, &mut reg);
         assert!(done.is_empty(), "below the stop floor too: {done:?}");
         assert!(eitri::fs::present(b, &old) && nightly.iter().all(|p| eitri::fs::present(b, p)));
-        let hub = reg.machine(crate::runners::disk::HUB_MACHINE).unwrap();
+        let hub = reg.machine(forseti::disk::HUB_MACHINE).unwrap();
         let mut ids: Vec<&str> = hub.items.keys().map(String::as_str).collect();
         ids.sort_unstable();
         assert_eq!(

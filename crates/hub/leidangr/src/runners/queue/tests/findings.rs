@@ -258,7 +258,7 @@ impl StuckSource {
     const WAIT: Duration = Duration::from_secs(5);
 }
 
-impl crate::runners::disk::DiskSource for StuckSource {
+impl forseti::disk::DiskSource for StuckSource {
     fn name(&self) -> &'static str {
         "stuck"
     }

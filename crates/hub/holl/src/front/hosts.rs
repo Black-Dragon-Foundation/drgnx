@@ -120,8 +120,11 @@ impl Host for Front {
     fn outside_refresh(&self) {
         self.mcp.outside_refresh();
     }
-    fn exec_queue(&self) -> Result<Arc<leidangr::runners::queue::Queue>, Error> {
-        crate::exec::queue(self)
+    fn add_disk_source(&self, s: Arc<dyn forseti::disk::DiskSource>) -> Result<(), Error> {
+        crate::exec::queue(self).map(|q| q.add_disk_source(s))
+    }
+    fn on_check_ended(&self, cb: stjorn::host::CheckEndedCb) -> Result<(), Error> {
+        crate::exec::queue(self).map(|q| q.on_check_ended(cb))
     }
     fn start_sealed<'a>(
         &'a self,
@@ -1064,6 +1067,10 @@ impl leidangr::host::Host for Front {
 
     fn exec(&self) -> &leidangr::exec::Runner {
         &self.core.exec
+    }
+
+    fn job_keys(&self) -> &Arc<leidangr::runners::keys::Keys> {
+        &self.core.job_keys
     }
 
     fn worktree<'a>(&'a self, call: &'a Self::Call) -> Boxed<'a, villa::Result<Option<PathBuf>>> {

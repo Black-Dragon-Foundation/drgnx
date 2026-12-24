@@ -479,7 +479,7 @@ fn worktree_search_p95() {
             let path = format!("src/m{f}.rs");
             let (chunks, symbols) =
                 hrafn::chunk::chunk_file(b,
-                    &ratatoskr::parse_worker::test_set(b),
+                    &holl::parse_worker::test_set(b),
                     &path,
                     Lang::Rust,
                     false,
@@ -766,7 +766,7 @@ fn usages_steps_at_50k_chunks() {
                     "one",
                 ],
             ] {
-                let st = ratatoskr::proc::Command::new("git")
+                let st = holl::proc::Command::new("git")
                     .arg("-C")
                     .arg(&root)
                     .args(args)
@@ -783,7 +783,7 @@ fn usages_steps_at_50k_chunks() {
                 caches: muninn::search::caches::Caches::new(&state),
                 state,
                 deny: SharedDeny::load(b, &home, &home.join(".config/drgnx")),
-                parsers: ratatoskr::parse_worker::test_parsers(b),
+                parsers: holl::parse_worker::test_parsers(b),
                 config: hrafn::Config::default(),
                 embedders: Vec::new(),
                 power_root: PathBuf::from("/nonexistent"),

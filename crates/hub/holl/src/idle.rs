@@ -293,12 +293,12 @@ fn watch_file(path: &Path) -> villa::Result<crate::dirwatch::DirWatch> {
     crate::dirwatch::DirWatch::of(&[dir.to_path_buf()], move |n| n == name.as_os_str())
 }
 
-/// The task: look when the executable's folder changed, and when a session changed while a new build waits for the
-/// hub to be idle; send the notice; ask the front for a restart when idle.  Ends when it has.  Never on an interval.
-pub async fn run(front: Arc<Front>) {
+/// The watch with the executable's first stamp.  The hub takes it before it serves: a binary that changes after a client
+/// can see the hub is a change, never the baseline.  None: restart-when-idle is off, and the log says why.
+pub async fn start_watch() -> Option<ExeWatch> {
     let Some(path) = start_exe() else {
         tracing::warn!("no resolved executable path: restart-when-idle is off");
-        return;
+        return None;
     };
     let exe = path.to_path_buf();
     let data = runstav::paths::data_dir(&runstav::paths::Env::process());
@@ -308,20 +308,25 @@ pub async fn run(front: Arc<Front>) {
         ExeWatch::new(b, &path).map_err(|e| (path, e))
     })
     .await;
-    let watch = match found {
-        Ok(Ok(w)) => w,
+    match found {
+        Ok(Ok(w)) => Some(w),
         Ok(Err((path, e))) => {
             tracing::warn!(
                 "cannot stat {}: {e}: restart-when-idle is off",
                 path.display()
             );
-            return;
+            None
         }
         Err(e) => {
             tracing::warn!("cannot stat the executable: {e}: restart-when-idle is off");
-            return;
+            None
         }
-    };
+    }
+}
+
+/// The task: look when the executable's folder changed, and when a session changed while a new build waits for the
+/// hub to be idle; send the notice; ask the front for a restart when idle.  Ends when it has.  Never on an interval.
+pub async fn run(front: Arc<Front>, watch: ExeWatch) {
     let mut state = Watcher::new(Some(watch.start()));
     let src = Real {
         watch,

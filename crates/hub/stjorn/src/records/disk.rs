@@ -25,7 +25,7 @@ use forseti::disk::policy::DiskPolicy;
 use forseti::disk::{DiskItem, ItemKind, state_of};
 use serde_json::Value;
 
-use crate::runners::disk::{DiskSource, state_word};
+use forseti::disk::{DiskSource, state_word};
 
 const DAY: u64 = 24 * 3600;
 const MAX_MANIFEST: u64 = 16 << 20;
@@ -553,30 +553,30 @@ pub fn add_sources(f: &dyn crate::host::Host, data: &Path) {
     let Some(dirs) = f.dirs().get() else {
         return;
     };
-    let Ok(queue) = f.exec_queue() else {
+    // the job runner is not open: no source joins and no check is heard
+    let records = RecordsSource::new(dirs.hub.clone(), data.join("backup"));
+    if f.add_disk_source(Arc::new(records)).is_err() {
         return;
-    };
-    queue.add_disk_source(Arc::new(RecordsSource::new(
-        dirs.hub.clone(),
-        data.join("backup"),
-    )));
+    }
     let settings = f.settings().clone();
-    queue.on_check_ended(Box::new(super::runs::on_check_ended(f.writer().db.clone())));
-    queue.add_disk_source(Arc::new(
-        RecordingsSource::new(
-            Box::new(move || match settings.effective("recordings.root", None) {
-                Some((Value::String(p), _)) if Path::new(&p).is_absolute() => {
-                    Some(PathBuf::from(p))
-                }
-                _ => None,
-            }),
-            Box::new(|| {
-                spegill::status()
-                    .filter(|s| s.mode == runstav::methods::hub::RecordingMode::Record)
-                    .map(|s| PathBuf::from(s.dir))
-            }),
-            dirs.hub.join("recording-pins"),
-        )
-        .with_runs(f.writer().db.clone()),
-    ));
+    let checks = super::runs::on_check_ended(f.writer().db.clone());
+    if f.on_check_ended(Box::new(checks)).is_err() {
+        return;
+    }
+    let recordings = RecordingsSource::new(
+        Box::new(move || match settings.effective("recordings.root", None) {
+            Some((Value::String(p), _)) if Path::new(&p).is_absolute() => Some(PathBuf::from(p)),
+            _ => None,
+        }),
+        Box::new(|| {
+            spegill::status()
+                .filter(|s| s.mode == runstav::methods::hub::RecordingMode::Record)
+                .map(|s| PathBuf::from(s.dir))
+        }),
+        dirs.hub.join("recording-pins"),
+    )
+    .with_runs(f.writer().db.clone());
+    if f.add_disk_source(Arc::new(recordings)).is_err() {
+        tracing::warn!("the recordings are not in the disk register");
+    }
 }

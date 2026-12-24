@@ -623,7 +623,7 @@ fn a_job_not_yet_launched_when_the_panic_hits_runs_again_after_the_restart() {
 fn a_rebuild_keeps_the_disk_sources_the_watchers_and_the_upgrade_drain() {
     saman::entry(|b2| {
         struct NoItems;
-        impl crate::runners::disk::DiskSource for NoItems {
+        impl forseti::disk::DiskSource for NoItems {
             fn name(&self) -> &'static str {
                 "streams"
             }

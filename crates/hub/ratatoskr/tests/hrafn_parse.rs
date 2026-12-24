@@ -9,10 +9,10 @@
 //!
 //! test-pattern: process (P). The waits are the worker's deadlines, set to what a failing grammar needs, never more.
 
+use holl::proc::{Command, Io};
 use hrafn::Lang;
 use hrafn::chunk::worker::{Init, Launch, Started, Worker, WorkerError, WorkerSpec};
 use hrafn::chunk::{BUDGET, chunk_file_refs};
-use ratatoskr::proc::{Command, Io};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -146,7 +146,7 @@ fn the_worker_chunks_a_file_exactly_as_the_in_process_chunker_does() {
         let (chunks, symbols, refs) = w.chunk(b, "Cache.cs", false, &text, BUDGET).unwrap();
         let (c2, s2, r2) = chunk_file_refs(
             b,
-            &ratatoskr::parse_worker::test_set(b),
+            &holl::parse_worker::test_set(b),
             "Cache.cs",
             Lang::Csharp,
             false,
@@ -315,7 +315,7 @@ manifest = \"{dir}/packs/gone/pack.toml\"
         eitri::fs::create_dir_all(b2, state_dir(&env).join("packs")).unwrap();
         eitri::fs::write(b2, state_dir(&env).join("packs/active.toml"), active).unwrap();
 
-        let got = ratatoskr::parse_worker::fetched(b2, &env);
+        let got = holl::parse_worker::fetched(b2, &env);
         assert_eq!(got.len(), 1, "csharp is built in and gone has no folder");
         let f = &got[0];
         assert_eq!(f.spec.pack, "csx");
@@ -332,7 +332,7 @@ manifest = \"{dir}/packs/gone/pack.toml\"
         );
         // no library, no pack
         eitri::fs::remove_file(b2, libdir.join(&lib_name)).unwrap();
-        assert!(ratatoskr::parse_worker::fetched(b2, &env).is_empty());
+        assert!(holl::parse_worker::fetched(b2, &env).is_empty());
     })
     .unwrap();
 }
@@ -381,7 +381,7 @@ fn the_worker_finds_and_scans_exactly_as_the_built_in_c_sharp_does() {
         let (mut w, _) = worker("csharp", "c-sharp", lib, sha, csharp_init(b));
         let found = w.find(b, "Foo($A)", PROBE_TEXT).unwrap();
         let own = hrafn::structural::Pattern::new(
-            &ratatoskr::parse_worker::test_set(b),
+            &holl::parse_worker::test_set(b),
             Lang::Csharp,
             "Foo($A)",
             None,

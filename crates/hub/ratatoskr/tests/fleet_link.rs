@@ -15,10 +15,10 @@
 //! DRGNX_FLEET_TEST_BIN=<binary> fleet.sh test --exact transport::needs_login_from_a_forcecommand_banner
 //! ```
 
-use ratatoskr::proc::{Command, Io};
-use ratatoskr::runners::ssh_config as generated;
-use ratatoskr::runners::transport::{LinkError, Login, OpensshTransport, Transport, effective};
-use ratatoskr::runners::{Remote, RunnerCfg};
+use holl::proc::{Command, Io};
+use holl::runners::ssh_config as generated;
+use holl::runners::transport::{LinkError, Login, OpensshTransport, Transport, effective};
+use holl::runners::{Remote, RunnerCfg};
 use std::ffi::{CStr, OsStr};
 use std::io::{BufRead, Read};
 use std::os::unix::ffi::OsStrExt;
@@ -591,7 +591,7 @@ exec sleep 600
 /// runner. Written 2026-12-14 with no desktop that can run a fleet and no run yet: the first run is the manager's.
 mod jump {
     use super::*;
-    use ratatoskr::runners::hostkey::UserFile;
+    use holl::runners::hostkey::UserFile;
 
     /// The fingerprints of r1's own host keys, read over the jump host with a connection that trusts nothing.
     async fn real_fingerprints(h: &Harness) -> Vec<String> {

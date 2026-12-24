@@ -5,13 +5,13 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ratatoskr::lock::HoldError;
-use ratatoskr::update::host::RealHost;
-use ratatoskr::update::kits::KitDrift;
-use ratatoskr::update::manifest::{self, Manifest};
-use ratatoskr::update::plan::{self, Act, Applied, StorePlan};
-use ratatoskr::update::swap::{Layout, swap, version_id};
-use ratatoskr::update::{Args, Checked, Host, HubNow, RunnersMode, Step, UpdateEnd, clean, run};
+use holl::lock::HoldError;
+use holl::update::host::RealHost;
+use holl::update::kits::KitDrift;
+use holl::update::manifest::{self, Manifest};
+use holl::update::plan::{self, Act, Applied, StorePlan};
+use holl::update::swap::{Layout, swap, version_id};
+use holl::update::{Args, Checked, Host, HubNow, RunnersMode, Step, UpdateEnd, clean, run};
 use runstav::paths::{self, Env};
 use serde_json::{Value, json};
 use urdr::schema::{Class, Place, Refill, Root, Schema, Step as SchemaStep, Up};
@@ -435,7 +435,7 @@ impl Host for Fake {
     fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()> {
         self.note("editor-check");
         // the real check: runs the new version's `bin/drgnx` when it has one
-        ratatoskr::update::editor::check(b, layout)
+        holl::update::editor::check(b, layout)
     }
 
     fn runners(&self, _b: &saman::Blocking, _: &Layout) -> villa::Result<Vec<String>> {
@@ -514,7 +514,7 @@ fn a_second_update_exits_3_with_the_first_pid() {
         let fake = Fake::new(d.path());
         eitri::fs::create_dir_all(b2, &fake.layout.root).unwrap();
         // the first update holds the lock
-        let _first = ratatoskr::lock::acquire(b2, &fake.layout.lock()).unwrap();
+        let _first = holl::lock::acquire(b2, &fake.layout.lock()).unwrap();
         let b = build(b2, d.path(), "c1");
         match fake.update(b2, &fake.from(&b)) {
             UpdateEnd::Refused { at, code, why } => {
@@ -765,7 +765,7 @@ fn an_update_whose_hub_keeps_the_lock_says_that_it_is_still_held() {
         let d = tempfile::tempdir().unwrap();
         let (fake, lock) = with_the_real_lock(b, d.path());
         paths::private_dir(b, lock.parent().unwrap()).unwrap();
-        let _hub = ratatoskr::lock::acquire(b, &lock).unwrap();
+        let _hub = holl::lock::acquire(b, &lock).unwrap();
         let why = stopped_at_the_lock(b, d.path(), &fake);
         assert!(why.contains("the hub's lock is still held"), "{why}");
         assert!(
@@ -1170,11 +1170,9 @@ fn an_update_whose_editor_fails_its_self_check_rolls_back_and_keeps_the_session(
         );
         assert_eq!(eitri::fs::read(b, &session).unwrap(), before);
         // the editor reads how it ended: the version and the step
-        let last = eitri::fs::read_to_string(
-            b,
-            ratatoskr::update::last::path(&paths::data_dir(&fake.env)),
-        )
-        .unwrap();
+        let last =
+            eitri::fs::read_to_string(b, holl::update::last::path(&paths::data_dir(&fake.env)))
+                .unwrap();
         assert!(
             last.contains(r#"result = "rolled-back""#) && last.contains(r#"version = "c2""#),
             "{last}"
@@ -1203,11 +1201,11 @@ fn the_desktop_entry_points_at_current_and_is_rewritten_only_when_changed() {
         );
         assert!(text.contains("Icon=drgnx"), "{text}");
         // the same content again: nothing is written
-        let again = ratatoskr::update::editor::install_entries(b, &fake.env, &fake.layout).unwrap();
+        let again = holl::update::editor::install_entries(b, &fake.env, &fake.layout).unwrap();
         assert!(again.is_empty(), "{again:?}");
         // a changed entry is written back, and only it
         eitri::fs::write(b, &entry, "changed").unwrap();
-        let fixed = ratatoskr::update::editor::install_entries(b, &fake.env, &fake.layout).unwrap();
+        let fixed = holl::update::editor::install_entries(b, &fake.env, &fake.layout).unwrap();
         assert_eq!(fixed, vec![entry.clone()]);
         assert_eq!(eitri::fs::read_to_string(b, &entry).unwrap(), text);
     })
@@ -1254,7 +1252,7 @@ fn ratatoskr_update_installs_and_rolls_back_the_editor() {
         let entry = data_home(&fake).join("applications/drgnx.desktop");
         assert!(eitri::fs::is_file(b, &entry));
         let last = |f: &Fake| {
-            eitri::fs::read_to_string(b, ratatoskr::update::last::path(&paths::data_dir(&f.env)))
+            eitri::fs::read_to_string(b, holl::update::last::path(&paths::data_dir(&f.env)))
                 .unwrap()
         };
         assert!(
@@ -1664,7 +1662,7 @@ fn store_cli_and_update_know_jobs_db() {
             .find(|s| s.file == "jobs.db")
             .expect("jobs.db is in the registry");
         assert!(matches!(jobs.class, Class::Live), "a live store");
-        assert_eq!(ratatoskr::version::schemas()["jobs.db"], jobs.target());
+        assert_eq!(holl::version::schemas()["jobs.db"], jobs.target());
         let d = tempfile::tempdir().unwrap();
         let fake = Fake::new(d.path());
         let file = plan::files_of(b, &fake.env, jobs).remove(0);
@@ -1674,7 +1672,7 @@ fn store_cli_and_update_know_jobs_db() {
             file.display()
         );
         assert!(
-            ratatoskr::version::schemas()["runtime.db"] >= 12,
+            holl::version::schemas()["runtime.db"] >= 12,
             "runtime.db is past step 12"
         );
     })
@@ -1883,7 +1881,7 @@ fn a_relative_from_is_resolved_against_the_current_folder() {
             .collect::<Vec<_>>()
     };
     let cwd = Path::new("/work/tree");
-    let a = ratatoskr::update::parse(
+    let a = holl::update::parse(
         cwd,
         args(&["--from", ".claude/tmp/hub-install-X", "--force"]).into_iter(),
     )
@@ -1894,7 +1892,7 @@ fn a_relative_from_is_resolved_against_the_current_folder() {
     );
     assert!(a.force);
     // an absolute one stays as it is
-    let a = ratatoskr::update::parse(cwd, args(&["--from", "/opt/build"]).into_iter()).unwrap();
+    let a = holl::update::parse(cwd, args(&["--from", "/opt/build"]).into_iter()).unwrap();
     assert_eq!(a.from.as_deref(), Some(Path::new("/opt/build")));
 }
 
@@ -1928,7 +1926,7 @@ fn an_update_keeps_a_phase_row_for_each_step_that_takes_time() {
         fake.runners = vec!["a".into(), "b".into()];
         let b = build(b2, d.path(), "c1");
         let (end, rows) =
-            ratatoskr::update::run_timed(b2, &fake, &fake.env, &fake.layout, &fake.from(&b));
+            holl::update::run_timed(b2, &fake, &fake.env, &fake.layout, &fake.from(&b));
         assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
         let names: Vec<&str> = rows.iter().map(|r| r.phase.as_str()).collect();
         assert_eq!(
@@ -2417,7 +2415,7 @@ fn clean_lists_then_removes_the_old_debris_once() {
 
 #[test]
 fn version_json_names_runner_proto_and_schemas() {
-    let v = ratatoskr::version::json();
+    let v = holl::version::json();
     assert_eq!(v["runner_proto"], hofr::PROTO_VERSION);
     let schemas = v["schemas"].as_object().expect("a map");
     for kind in ["work.db", "runtime.db"] {
@@ -2487,20 +2485,14 @@ fn a_hub_started_by_ensure_runs_the_stable_path() {
         swap(b, &layout, "v1").unwrap();
         // the supervisor's unit names the stable path, so a swap of `current` is what its restart starts
         let exe = eitri::fs::canonicalize(b, layout.stable()).unwrap();
-        assert_eq!(
-            ratatoskr::supervise::unit_exe(b, &env, &exe),
-            layout.stable()
-        );
+        assert_eq!(holl::supervise::unit_exe(b, &env, &exe), layout.stable());
         // a binary outside the install gets the stable path too, whatever binary asked; only a data folder with no install
         // keeps the path of the binary that runs (a development tree)
         let dev = d.path().join("target/ratatoskr");
-        assert_eq!(
-            ratatoskr::supervise::unit_exe(b, &env, &dev),
-            layout.stable()
-        );
+        assert_eq!(holl::supervise::unit_exe(b, &env, &dev), layout.stable());
         let bare = tempfile::tempdir().unwrap();
         assert_eq!(
-            ratatoskr::supervise::unit_exe(b, &env_in(bare.path()), &dev),
+            holl::supervise::unit_exe(b, &env_in(bare.path()), &dev),
             dev
         );
     })
@@ -2608,7 +2600,7 @@ fn a_bin_folder_outside_path_is_said_with_the_line_that_adds_it() {
         assert!(fake.said().contains(&line), "{}", fake.said());
         assert!(matches!(end, UpdateEnd::Done { warnings: 1 }), "{end:?}");
         // the doctor says the same, and reads only
-        let report = ratatoskr::update::links::inspect(b, &fake.env, &fake.layout);
+        let report = holl::update::links::inspect(b, &fake.env, &fake.layout);
         assert!(
             report.warnings().iter().any(|w| w.contains(&line)),
             "{report:?}"

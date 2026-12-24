@@ -11,10 +11,10 @@
 #![cfg(target_os = "linux")]
 
 use gleipnir::{Sandbox, Tier};
+use holl::parse_worker::Sandboxed;
 use hrafn::Lang;
 use hrafn::chunk::worker::{Init, Launch, Worker, WorkerError, WorkerSpec};
 use hrafn::chunk::{BUDGET, chunk_file_refs};
-use ratatoskr::parse_worker::Sandboxed;
 use runstav::paths::Env;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -60,9 +60,9 @@ impl Fx {
 
 fn launcher(b: &saman::Blocking, fx: &Fx) -> Sandboxed {
     let bin = PathBuf::from(BIN);
-    let sb = Sandbox::detect(b, Tier::Full, ratatoskr::sandbox::helper_at(&bin), None)
+    let sb = Sandbox::detect(b, Tier::Full, holl::sandbox::helper_at(&bin), None)
         .unwrap_or_else(|r| panic!("the full tier is not usable here: {r}"));
-    Sandboxed::new(sb, ratatoskr::sandbox::context(b, &fx.env()), bin)
+    Sandboxed::new(sb, holl::sandbox::context(b, &fx.env()), bin)
 }
 
 /// (library path, sha256) of the grammar NAME the pack job built, or of `fixture:NAME` beside the lock.
@@ -125,7 +125,7 @@ fn the_worker_chunks_inside_the_sandbox_exactly_as_the_in_process_chunker_does()
         let (chunks, symbols, refs) = got.unwrap_or_else(|e| panic!("{e}"));
         let (c2, s2, r2) = chunk_file_refs(
             b,
-            &ratatoskr::parse_worker::test_set(b),
+            &holl::parse_worker::test_set(b),
             "Cache.cs",
             Lang::Csharp,
             false,
@@ -136,7 +136,7 @@ fn the_worker_chunks_inside_the_sandbox_exactly_as_the_in_process_chunker_does()
         // structural search and inline values over the same sandboxed process
         let probe = "class G { void M() { Foo(2); Foo(3); } }";
         let own = hrafn::structural::Pattern::new(
-            &ratatoskr::parse_worker::test_set(b),
+            &holl::parse_worker::test_set(b),
             Lang::Csharp,
             "Foo($A)",
             None,
@@ -200,7 +200,7 @@ fn bait(b: &saman::Blocking, fx: &Fx) -> Bait {
 #[ignore = "the sandbox lane: a real Gleipnir child"]
 fn the_probe_started_plainly_reaches_what_it_tries_so_its_silence_in_the_sandbox_means_something() {
     saman::entry(|b2| {
-        use ratatoskr::proc::Command;
+        use holl::proc::Command;
         let fx = Fx::new(b2);
         let b = bait(b2, &fx);
         let w = spec(b2, "probe", "probe", "fixture:probe");
@@ -313,7 +313,7 @@ fn the_load_check_of_a_fetched_library_runs_in_the_sandbox() {
             min_abi: 14,
             queries: Vec::new(),
         };
-        let launch = ratatoskr::parse_worker::check_launch_on(l);
+        let launch = holl::parse_worker::check_launch_on(l);
         let start = launch(b2, &job).unwrap_or_else(|e| panic!("{e}"));
         let out = draugr::run(b2, start.spec, Duration::from_secs(20)).unwrap();
         drop(start.hold);
@@ -336,12 +336,11 @@ fn the_load_check_on_the_reduced_tier_starts_nothing_and_says_why() {
     saman::entry(|b| {
         let fx = Fx::new(b);
         let bin = PathBuf::from(BIN);
-        let Ok(sb) = Sandbox::detect(b, Tier::Reduced, ratatoskr::sandbox::helper_at(&bin), None)
-        else {
+        let Ok(sb) = Sandbox::detect(b, Tier::Reduced, holl::sandbox::helper_at(&bin), None) else {
             annall::err_line("SKIP: no reduced tier here");
             return;
         };
-        let l = Sandboxed::new(sb, ratatoskr::sandbox::context(b, &fx.env()), bin);
+        let l = Sandboxed::new(sb, holl::sandbox::context(b, &fx.env()), bin);
         let (lib, _) = lib_of(b, "c-sharp");
         let job = skald::job::CheckJob {
             lib,
@@ -349,7 +348,7 @@ fn the_load_check_on_the_reduced_tier_starts_nothing_and_says_why() {
             min_abi: 14,
             queries: Vec::new(),
         };
-        let launch = ratatoskr::parse_worker::check_launch_on(l);
+        let launch = holl::parse_worker::check_launch_on(l);
         match launch(b, &job) {
             Ok(_) => panic!("a check started on the reduced tier"),
             Err(e) => assert!(e.contains("reduced tier"), "{e}"),
@@ -365,12 +364,11 @@ fn the_reduced_tier_starts_nothing_and_says_why() {
     saman::entry(|b| {
         let fx = Fx::new(b);
         let bin = PathBuf::from(BIN);
-        let Ok(sb) = Sandbox::detect(b, Tier::Reduced, ratatoskr::sandbox::helper_at(&bin), None)
-        else {
+        let Ok(sb) = Sandbox::detect(b, Tier::Reduced, holl::sandbox::helper_at(&bin), None) else {
             annall::err_line("SKIP: no reduced tier here");
             return;
         };
-        let l = Sandboxed::new(sb, ratatoskr::sandbox::context(b, &fx.env()), bin);
+        let l = Sandboxed::new(sb, holl::sandbox::context(b, &fx.env()), bin);
         let w = spec(b, "csharp", "c-sharp", "c-sharp");
         match l.start(b, &w) {
             Ok(_) => panic!("a worker started on the reduced tier"),

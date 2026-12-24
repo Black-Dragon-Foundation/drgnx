@@ -27,7 +27,7 @@ fn a_git_dir_of_the_hub_is_not_the_projects_and_the_users_config_still_counts() 
         let home = root.dir.path().join("h");
         let other = home.join("other");
         eitri::fs::create_dir_all(b, &other).unwrap();
-        let done = ratatoskr::proc::Command::new("git")
+        let done = holl::proc::Command::new("git")
             .arg("-C")
             .arg(&other)
             .args(["init", "-q"])

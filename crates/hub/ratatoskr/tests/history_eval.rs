@@ -79,7 +79,7 @@ fn history_questions_recall_at_5() {
                 caches: muninn::search::caches::Caches::new(&state),
                 state,
                 deny: SharedDeny::load(b, home.path(), &home.path().join(".config/drgnx")),
-                parsers: ratatoskr::parse_worker::test_parsers(b),
+                parsers: holl::parse_worker::test_parsers(b),
                 config: hrafn::Config::default(),
                 embedders: Vec::new(),
                 power_root: PathBuf::from("/nonexistent"),
