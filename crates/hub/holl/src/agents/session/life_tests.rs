@@ -150,7 +150,7 @@ fn a_kill_leaves_a_tombstone_and_no_live_session() {
 /// is told of a project here; no search opens one.)
 #[test]
 fn a_session_that_ends_holds_no_checkout() {
-    use crate::projects::{Asker, Event, Holder, State};
+    use crate::projects::{Asker, Event, Holder};
     saman::block_on_current(async move {
         let fx = Fx::open().await;
         let sid = start(&fx).await;
@@ -167,12 +167,7 @@ fn a_session_that_ends_holds_no_checkout() {
             checkout,
         };
         assert!(opens.hold("p", holder, || agents.find_cell(&sid).is_ok()));
-        let holders = || {
-            opens.read(|l| match &l.get("p")?.state {
-                State::Opening { holders, .. } => Some(holders.len()),
-                _ => None,
-            })
-        };
+        let holders = || opens.read(|l| Some(l.get("p")?.holders.len()));
         assert_eq!(holders(), Some(1), "the session holds it");
         agents.kill(&sid).await.unwrap();
         assert_eq!(holders(), Some(0), "the session ended");
@@ -202,11 +197,9 @@ fn a_resumed_session_holds_its_checkout_again() {
             .await;
             let held = || {
                 fx.front.opens.read(|l| {
-                    l.iter().any(|(_, p)| match &p.state {
-                        State::Open { holders, .. } => holders
-                            .iter()
-                            .any(|h| matches!(h, Holder::Session { id, .. } if *id == sid)),
-                        _ => false,
+                    let ours = |h: &Holder| matches!(h, Holder::Session { id, .. } if *id == sid);
+                    l.iter().any(|(_, p)| {
+                        matches!(p.state, State::Open { .. }) && p.holders.iter().any(ours)
                     })
                 })
             };

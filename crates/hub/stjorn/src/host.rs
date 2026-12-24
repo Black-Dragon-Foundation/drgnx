@@ -212,7 +212,8 @@ pub trait Projects: Send + Sync {
     /// The checkout TREE joins the project's watcher; the checkout that the index takes as its base is in it already. False:
     /// it is not watched.
     fn join<'a>(&'a self, id: &'a str, epoch: u64, tree: hrafn::TreeSpec) -> Boxed<'a, bool>;
-    /// The project of CHECKOUT is open and BY holds the checkout. False: it is not (it does not open, or BY has ended).
+    /// BY holds CHECKOUT until BY ends, and its project is open or opens. False: it is not followed now (its project does not
+    /// open, or BY has ended). A project that was asked for before keeps the hold, and follows the checkout when it opens.
     fn hold<'a>(&'a self, checkout: &'a Path, by: HeldBy) -> Boxed<'a, bool>;
     /// The session SID ended: it holds nothing any more.
     fn release(&self, sid: &str);
