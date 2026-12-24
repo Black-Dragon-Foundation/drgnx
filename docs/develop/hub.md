@@ -91,8 +91,11 @@ the open. The parts below the hub read the list through the port `stjorn::host::
   in every state: a session and an editor hold only once, so a project that closed (its open failed, it ended the index
   process, its index was deleted) and opens later follows the checkout of each holder that lives. A checkout is followed
   while the project is open and the checkout has a holder. A hold does not open a project, and the last release does not
-  close it. The end of a connection and the end of a session release what they hold. A hold of a project that nobody
-  asked for since the hub started is refused (the list has no entry for it).
+  close it. The end of a connection and the end of a session release what they hold.
+- **A hold of a project whose opening never began** (the user's deny file is broken when the hub starts, and the sessions
+  resume) makes its entry first: `Closed`, with the reason that the open failed. The project's id comes from its
+  repository, not from its index. When the file is repaired and the project is asked for, the opening follows the held
+  checkout. A folder without an id cannot be held.
 - **The followers** wake on the bus store `projects`, read the list and follow each new epoch, so a project that closed
   and opened again (a change of the deny list, a new engine, a new base) is followed as before. There are two: the
   merge queue's ref watcher (`stjorn::refs::follow`), and the task that brings each held checkout into the watcher of

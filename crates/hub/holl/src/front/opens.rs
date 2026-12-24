@@ -7,6 +7,7 @@ use crate::projects::{
 };
 use hattr::host::Boxed;
 use muninn::host::{OpenFail, ProjectMove, Reopen};
+use runstav::wire::ErrorCode;
 use std::path::Path;
 use std::sync::Mutex;
 use stjorn::host::{HeldBy, OpenProject, Projects};
@@ -214,10 +215,23 @@ impl Projects for Front {
                         e.message
                     );
                     // it is followed when its project opens, so the hold is known from now on
-                    match muninn::search::project::project_id(&self.door(), checkout).await {
-                        Ok((_, id)) => id,
-                        Err(_) => return false,
-                    }
+                    let named = muninn::search::project::project_id(&self.door(), checkout).await;
+                    let Ok((root, id)) = named else {
+                        return false;
+                    };
+                    // a project whose opening never began (a deny file that is broken from the hub's start) gets its
+                    // entry here
+                    let unopened = Event::Unopened {
+                        id: id.clone(),
+                        root,
+                        kind: if e.code == ErrorCode::NotAllowed {
+                            FailKind::Denied
+                        } else {
+                            FailKind::Index
+                        },
+                    };
+                    annall::done(self.opens.apply(unopened), "a project that did not open");
+                    id
                 }
             };
             let checkout = checkout.to_path_buf();

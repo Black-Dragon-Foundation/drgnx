@@ -356,7 +356,21 @@ impl OpenProjects {
                 }),
                 _ => Err(Refused::Late),
             }),
-            Event::Unopened { .. } => Ok(Vec::new()),
+            Event::Unopened { id, root, kind } => {
+                if self.list.contains_key(&id) {
+                    return Ok(Vec::new());
+                }
+                let closed = Project {
+                    root,
+                    state: State::Closed {
+                        why: ClosedWhy::OpenFailed(kind),
+                    },
+                    suspect: false,
+                    holders: BTreeSet::new(),
+                };
+                self.list.insert(id.clone(), closed);
+                Ok(vec![id])
+            }
             // an opening that was not sent opens with what is true when it is sent
             Event::Reopen { id, why } => self.known(&id, |s| match s {
                 State::Opening {
