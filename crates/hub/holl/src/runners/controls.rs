@@ -7,9 +7,8 @@
 //! refuses it with the matrix's reason, Ask refuses it with the matrix card until the user says yes, as `exec/start`'s
 //! `job.keys` does. Every use names who did it (the job's record, one WARN line of the hub): [`who_text`].
 
-use super::jobs::{error, is_session};
-use crate::dispatch::Caller;
-use crate::front::Front;
+use super::jobs::error;
+use leidangr::host::{Facts, Host, Verdict, unanswered};
 use norn::matrix::Action;
 use runstav::wire::{Error, ErrorCode};
 
@@ -22,41 +21,28 @@ pub fn who_text(agent: Option<&str>, sid: &str) -> String {
     }
 }
 
-/// The matrix's verdict on ACTION for C, and who C is: `user` for the user's own connection (no gate), else the session's
-/// name from [`who_text`]. A refusal is `not-allowed` with the matrix's reason (Never), or with its card (Ask).
-pub async fn gate_control(f: &Front, c: &Caller, action: Action) -> Result<String, Error> {
-    use crate::matrix_gate::{ActionCtx, Gate};
-    let Some(sid) = c.sid.as_deref() else {
-        // an agent's class with no session id is never the user's; with no one to name it is refused
-        if is_session(c) {
-            return Err(error(
-                ErrorCode::NotAllowed,
-                format!(
-                    "{}: a connection with no session cannot name who asks",
-                    action.id()
-                ),
-            ));
-        }
-        return Ok(crate::runners::queue::USER.to_string());
-    };
-    let who = f.core.agents.who(sid).unwrap_or(norn::matrix::Who {
-        role: Some(runstav::methods::matrix::Role::Worker),
-        ..Default::default()
-    });
-    let name = who_text(who.agent.as_deref(), sid);
-    let ctx = ActionCtx::of_session(&f.core.runs.scopes(), sid);
+/// The hub's verdict on ACTION for CALL, and who it is: `user` for the user's own connection (no gate), else the
+/// session's name from [`who_text`]. A refusal is `not-allowed` with the matrix's reason (Never), or with its card (Ask).
+pub async fn gate_control<H: Host>(f: &H, call: &H::Call, action: Action) -> Result<String, Error> {
     match f
-        .core
-        .matrix
-        .decide(&f.settings, &f.writer, who, action, ctx)
+        .judge(call, action, Facts::default())
         .await
+        .map_err(unanswered)?
     {
-        Gate::Allow => Ok(name),
-        Gate::Never(why) => Err(error(ErrorCode::NotAllowed, why)),
-        Gate::Ask(card) => Err(error(
+        Verdict::Allow { who } => Ok(who),
+        refused => Err(refusal(action, refused)),
+    }
+}
+
+/// The refusal of the control ACTION that VERDICT gives (not an [`Verdict::Allow`]).
+pub fn refusal(action: Action, verdict: Verdict) -> Error {
+    match verdict {
+        Verdict::Never { why } => error(ErrorCode::NotAllowed, why),
+        Verdict::Ask { card } => error(
             ErrorCode::NotAllowed,
             format!("{} needs the user's yes (matrix card {card})", action.id()),
-        )),
+        ),
+        Verdict::Allow { who } => error(ErrorCode::Internal, format!("{who} is allowed")),
     }
 }
 

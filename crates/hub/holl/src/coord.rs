@@ -403,7 +403,7 @@ impl Hub for ToolHub {
                 around: around.and_then(|a| serde_json::from_value(Value::String(a)).ok()),
                 depth: None,
             };
-            let a = crate::runners::jobs::graph(&front, &caller, p)
+            let a = crate::runners::jobs::graph(&*front, &caller, p)
                 .await
                 .map_err(|e| e.message)?;
             serde_json::to_value(a).map_err(|e| e.to_string())

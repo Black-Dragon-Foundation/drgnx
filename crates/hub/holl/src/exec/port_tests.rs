@@ -1,0 +1,278 @@
+//! The rows of the jobs' handlers' port (`leidangr::host::Host`) that no other test holds: the handle of an ended call,
+//! the one call that judges and writes the send mode, and a hub that does not answer.
+
+use super::*;
+use crate::call::{Call, Open};
+use hattr::host::{Base, Boxed};
+use leidangr::host::Tell;
+use serde_json::{Value, json};
+
+fn agent_with_no_session() -> Caller {
+    Caller {
+        class: runstav::registry::Class::Agent,
+        sid: None,
+        job: None,
+        conn_id: 0,
+    }
+}
+
+fn user() -> Caller {
+    Caller {
+        class: runstav::registry::Class::User,
+        sid: None,
+        job: None,
+        conn_id: 0,
+    }
+}
+
+/// [D] A handle kept past its call is refused by every row that finds the caller.
+#[test]
+fn a_handle_of_an_ended_call_is_refused() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let f = crate::runner::graph_plan_tests::front(d.path()).await;
+        let open = Open::new(&user());
+        let kept: Call = (*open).clone();
+        let action = norn::matrix::Action::JobMove;
+        let held = f.judge(&kept, action, Facts::default()).await.unwrap();
+        assert_eq!(
+            held,
+            Verdict::Allow {
+                who: leidangr::runners::queue::USER.into()
+            }
+        );
+        drop(open);
+        f.judge(&kept, action, Facts::default())
+            .await
+            .expect_err("the call has ended");
+        f.worktree(&kept).await.expect_err("the call has ended");
+        f.set_send_mode(&kept, vec![], "all".into())
+            .await
+            .expect_err("the call has ended");
+        f.end_now().await;
+    })
+}
+
+/// [D] The hub judges the send mode in the call that writes it: a caller the matrix refuses changes no file.
+#[test]
+fn set_send_mode_writes_nothing_when_the_matrix_says_no() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let f = crate::runner::graph_plan_tests::front(d.path()).await;
+        let at = d.path().join("alpha");
+        eitri::fs::create_dir_async(&at).await.unwrap();
+        let ok = crate::proc::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&at)
+            .status_async()
+            .await
+            .unwrap();
+        assert!(ok.success());
+        let call = Open::new(&agent_with_no_session());
+        let answer = f
+            .set_send_mode(&call, vec![at.clone()], "all".into())
+            .await
+            .unwrap();
+        let refused = answer.expect_err("an agent with no session is refused");
+        assert_eq!(refused.code, ErrorCode::NotAllowed, "{}", refused.message);
+        assert_eq!(f.local_send_mode(&at).await.unwrap(), None);
+        // the user's own call writes it
+        let call = Open::new(&user());
+        let by = f
+            .set_send_mode(&call, vec![at.clone()], "all".into())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(by, leidangr::runners::queue::USER);
+        assert_eq!(f.local_send_mode(&at).await.unwrap(), Some(json!("all")));
+        f.end_now().await;
+    })
+}
+
+/// The row of the port that a [`Silent`] hub does not answer.
+#[derive(Clone, Copy, PartialEq)]
+enum Row {
+    Judge,
+    PushRefusal,
+    ProjectNames,
+    KeysProtected,
+}
+
+/// A hub that answers every row but one, as a hub at the end of a lost link would.
+struct Silent {
+    front: Front,
+    row: Row,
+}
+
+impl Silent {
+    fn or<'a, T: 'a>(
+        &'a self,
+        row: Row,
+        answer: Boxed<'a, villa::Result<T>>,
+    ) -> Boxed<'a, villa::Result<T>> {
+        if self.row == row {
+            return Box::pin(async { Err(villa::Error::internal("the link ended")) });
+        }
+        answer
+    }
+}
+
+impl Base for Silent {
+    fn settings(&self) -> &Arc<hattr::Settings> {
+        Base::settings(&self.front)
+    }
+    fn bus(&self) -> &straumr::Bus {
+        Base::bus(&self.front)
+    }
+    fn broadcast(&self, event: &str, data: Value) {
+        Base::broadcast(&self.front, event, data);
+    }
+}
+
+impl Host for Silent {
+    type Call = Call;
+    fn exec(&self) -> &Runner {
+        Host::exec(&self.front)
+    }
+    #[cfg(all(unix, not(target_os = "android")))]
+    fn registry(&self) -> Option<Arc<leidangr::runners::registry::Registry>> {
+        self.front.registry()
+    }
+    fn worktree<'a>(&'a self, call: &'a Call) -> Boxed<'a, villa::Result<Option<PathBuf>>> {
+        // every session of these rows is held, in the folder of the front's socket
+        Box::pin(async move {
+            call.caller()?;
+            Ok(Some(PathBuf::from("/")))
+        })
+    }
+    fn judge<'a>(
+        &'a self,
+        call: &'a Call,
+        action: norn::matrix::Action,
+        facts: Facts,
+    ) -> Boxed<'a, villa::Result<Verdict>> {
+        self.or(Row::Judge, self.front.judge(call, action, facts))
+    }
+    fn keys_protected(&self) -> Boxed<'_, villa::Result<Result<(), Error>>> {
+        self.or(Row::KeysProtected, self.front.keys_protected())
+    }
+    fn key_env_names(&self) -> Boxed<'_, villa::Result<Vec<String>>> {
+        self.front.key_env_names()
+    }
+    fn push_refusal<'a>(&'a self, argv: &'a [String]) -> Boxed<'a, villa::Result<Option<String>>> {
+        self.or(Row::PushRefusal, self.front.push_refusal(argv))
+    }
+    fn project_names<'a>(&'a self, cwd: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
+        self.or(Row::ProjectNames, Host::project_names(&self.front, cwd))
+    }
+    fn setting<'a>(
+        &'a self,
+        projects: &'a [String],
+        key: HandlerSetting,
+    ) -> Boxed<'a, villa::Result<Option<Value>>> {
+        self.front.setting(projects, key)
+    }
+    fn local_send_mode<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Option<Value>>> {
+        self.front.local_send_mode(at)
+    }
+    fn set_send_mode<'a>(
+        &'a self,
+        call: &'a Call,
+        folders: Vec<PathBuf>,
+        mode: String,
+    ) -> Boxed<'a, villa::Result<Result<String, Error>>> {
+        self.front.set_send_mode(call, folders, mode)
+    }
+    fn checks_shown(&self) -> Boxed<'_, villa::Result<usize>> {
+        self.front.checks_shown()
+    }
+    fn container_caps(&self) -> Boxed<'_, villa::Result<jord::linux::podman::Caps>> {
+        self.front.container_caps()
+    }
+    fn key_audit(&self) -> Boxed<'_, villa::Result<Vec<runstav::methods::runners::AuditRow>>> {
+        self.front.key_audit()
+    }
+    fn teller(&self) -> Arc<dyn Tell> {
+        self.front.teller()
+    }
+    fn runners_changed(
+        &self,
+        runners: Vec<runstav::methods::runners::Runner>,
+    ) -> Boxed<'_, villa::Result<()>> {
+        self.front.runners_changed(runners)
+    }
+    fn runners_cursor(&self) -> Boxed<'_, villa::Result<straumr::Cursor>> {
+        self.front.runners_cursor()
+    }
+}
+
+async fn silent(dir: &Path, row: Row) -> Silent {
+    Silent {
+        front: crate::runner::graph_plan_tests::front(dir).await,
+        row,
+    }
+}
+
+fn unanswered_answer(e: Error) {
+    assert_eq!(e.code, ErrorCode::Internal, "{}", e.message);
+    assert!(
+        e.message.starts_with("the hub does not answer"),
+        "{}",
+        e.message
+    );
+}
+
+/// [D] No answer is not a yes: a start that cannot ask whether its command pushes, or what the matrix says, or which
+/// project it is in, and a key handover that cannot ask whether keys are protected, are all refused before any job.
+#[test]
+fn a_hub_that_does_not_answer_starts_no_job() {
+    saman::block_on_current(async move {
+        let agent = Caller {
+            class: runstav::registry::Class::Agent,
+            sid: Some("s1".into()),
+            job: None,
+            conn_id: 0,
+        };
+        let d = tempfile::tempdir().unwrap();
+        let start_params: StartParams =
+            serde_json::from_value(json!({"argv": ["true"], "cwd": "/"})).unwrap();
+
+        let h = silent(d.path(), Row::PushRefusal).await;
+        let call = Open::new(&agent);
+        let e = start(&h, &call, &agent, start_params.clone())
+            .await
+            .expect_err("no answer on the push");
+        unanswered_answer(e);
+        h.front.end_now().await;
+
+        let h = silent(d.path(), Row::Judge).await;
+        let e = crate::runners::controls::gate_control(&h, &call, norn::matrix::Action::JobMove)
+            .await
+            .expect_err("no answer on the matrix");
+        unanswered_answer(e);
+        h.front.end_now().await;
+
+        let h = silent(d.path(), Row::ProjectNames).await;
+        let c = user();
+        let e = placement(
+            &h,
+            &Open::new(&c),
+            &c,
+            &Ask::from(&start_params),
+            Machine::Auto,
+            false,
+        )
+        .await
+        .expect_err("no answer on the project");
+        unanswered_answer(e);
+        h.front.end_now().await;
+
+        let h = silent(d.path(), Row::KeysProtected).await;
+        let p = serde_json::from_value(json!({"keys": {}})).unwrap();
+        let e = crate::runners::methods::keys(&h, &user(), p)
+            .await
+            .expect_err("no answer on the keys");
+        unanswered_answer(e);
+        h.front.end_now().await;
+    })
+}

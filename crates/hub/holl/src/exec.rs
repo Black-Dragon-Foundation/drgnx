@@ -13,6 +13,7 @@ use crate::dispatch::Caller;
 use crate::front::Front;
 use crate::runners::projects::Projects;
 use crate::runners::queue::{self, Machine, Placement, Queue};
+use leidangr::host::{Facts, HandlerSetting, Host, Verdict, unanswered};
 use runstav::methods::exec::{
     ById, ExecKind, ExecRow, ExecStatus, Jobs, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT, ListParams,
     LogParams, LogSlice, StartParams, Started,
@@ -56,14 +57,14 @@ pub async fn local_record(f: &Front) -> LocalRecord {
 pub async fn local_record(_: &Front) -> LocalRecord {}
 
 /// The queue of every machine (the runner opened at the hub's start, [`ensure_open`]).
-pub fn queue(f: &Front) -> Result<Arc<Queue>, Error> {
+pub fn queue<H: Host>(f: &H) -> Result<Arc<Queue>, Error> {
     runner(f)?
         .queue()
         .ok_or_else(|| error(ErrorCode::Internal, "exec: the queue is not open yet"))
 }
 
 /// The project registry (the runner opened at the hub's start, [`ensure_open`]).
-pub async fn projects(f: &Front) -> Result<&Projects, Error> {
+pub async fn projects<H: Host>(f: &H) -> Result<&Projects, Error> {
     runner(f)?
         .projects()
         .await
@@ -138,8 +139,8 @@ async fn cards_loop(
 }
 
 /// The runner, once [`ensure_open`] has opened it; a runner that is down is refused with its reason.
-fn runner(f: &Front) -> Result<&Runner, Error> {
-    let r = &f.core.exec;
+fn runner<H: Host>(f: &H) -> Result<&Runner, Error> {
+    let r = f.exec();
     if let Some(why) = r.down() {
         return Err(error(
             ErrorCode::Internal,
@@ -295,8 +296,9 @@ fn open<'a>(b: &saman::Blocking, f: &'a Front, local: LocalRecord) -> Result<&'a
 }
 
 /// Where the request asks its job to run, and what its project's settings and the starter's `machines` cell say.
-async fn placement(
-    f: &Front,
+async fn placement<H: Host>(
+    f: &H,
+    call: &H::Call,
     c: &Caller,
     p: &Ask,
     m: Machine,
@@ -305,23 +307,11 @@ async fn placement(
     // the project's own value (the set the editor sent for it, under its id or slug), else the global one
     let projects = match p.cwd.clone() {
         // a git that cannot answer refuses the start: the global settings are never used in its project's place
-        Some(at) => f
-            .project_names(&at)
-            .await
-            .map_err(|e| error(ErrorCode::Internal, e.to_string()))?,
+        Some(at) => f.project_names(&at).await.map_err(unanswered)?,
         None => vec![],
     };
-    let setting = |name: &str| {
-        projects
-            .iter()
-            .find_map(|pr| {
-                f.settings
-                    .effective(name, Some(pr))
-                    .filter(|(_, seen)| *seen)
-            })
-            .or_else(|| f.settings.effective(name, None))
-            .map(|(v, _)| v)
-    };
+    let mac_tools = setting(f, &projects, HandlerSetting::MacTools).await?;
+    let mac_toolchains = setting(f, &projects, HandlerSetting::MacToolchains).await?;
     // a Mac job needs the Command Line Tools, the project's Homebrew packages and its toolchains; it can't run here,
     // so it is heavy
     let os = match p.os {
@@ -329,10 +319,7 @@ async fn placement(
         _ => forseti::Os::Linux,
     };
     let features: Vec<String> = if os == forseti::Os::Macos {
-        leidangr::runners::check::mac_features(
-            setting("runners.mac-tools"),
-            setting("runners.mac-toolchains"),
-        )
+        leidangr::runners::check::mac_features(mac_tools, mac_toolchains)
     } else {
         vec![]
     };
@@ -343,31 +330,34 @@ async fn placement(
         .collect();
     // the project's own file is read from disk: a project no session has served since the hub started has its choice too
     let in_file = match p.cwd.clone() {
-        Some(at) => {
-            let settings = f.settings.clone();
-            crate::clock::blocking(move |b| settings.project_local_value(b, &at, "runners.send"))
-                .await
-                .ok()
-                .flatten()
-        }
+        Some(at) => f.local_send_mode(&at).await.map_err(unanswered)?,
         None => None,
     };
-    let send = send::send_mode_from(in_file, setting("runners.send"));
-    let image = setting("runners.image").and_then(|v| v.as_str().map(String::from));
-    let weight = setting("runners.weight")
+    let send = send::send_mode_from(in_file, setting(f, &projects, HandlerSetting::Send).await?);
+    let image = setting(f, &projects, HandlerSetting::Image)
+        .await?
+        .and_then(|v| v.as_str().map(String::from));
+    let weight = setting(f, &projects, HandlerSetting::Weight)
+        .await?
         .and_then(|v| v.as_f64())
         .unwrap_or(1.0);
-    let visibility = setting("runners.project-visibility")
+    let visibility = setting(f, &projects, HandlerSetting::ProjectVisibility)
+        .await?
         .and_then(|v| v.as_str().map(crate::runners::sync::Visibility::parse))
         .unwrap_or_default();
-    let shared_overlay = setting("runners.shared-overlay").and_then(|v| v.as_bool()) == Some(true);
-    let origin_key = setting("runners.origin-key")
+    let shared_overlay = setting(f, &projects, HandlerSetting::SharedOverlay)
+        .await?
+        .and_then(|v| v.as_bool())
+        == Some(true);
+    let origin_key = setting(f, &projects, HandlerSetting::OriginKey)
+        .await?
         .and_then(|v| v.as_str().map(String::from))
         .filter(|s| !s.is_empty());
     // the project's heavy patterns mark a job whose command line holds one; nothing else marks a job heavy
     let line = p.argv.join(" ");
     let marked = os == forseti::Os::Macos
-        || setting("runners.heavy")
+        || setting(f, &projects, HandlerSetting::Heavy)
+            .await?
             .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
             .unwrap_or_default()
             .iter()
@@ -382,18 +372,19 @@ async fn placement(
     let machines_cell = match &c.sid {
         None => true,
         Some(_) if !could_leave => true,
-        Some(sid) => {
+        Some(_) => {
             let cwd = p.cwd.clone().unwrap_or_default();
             matches!(
-                decide_session_job(f, sid, &cwd, &p.argv, norn::matrix::Action::Machines).await,
-                crate::matrix_gate::Gate::Allow
+                decide_session_job(f, call, &cwd, &p.argv, norn::matrix::Action::Machines).await?,
+                Verdict::Allow { .. }
             )
         }
     };
     // the project's own `jobs.sizing` table, when its settings set one that differs from the global one: the queue lets it
     // make the rules safer and never looser
-    let global_sizing = f.settings.effective("jobs.sizing", None).map(|(v, _)| v);
-    let sizing = setting("jobs.sizing")
+    let global_sizing = setting(f, &[], HandlerSetting::Sizing).await?;
+    let sizing = setting(f, &projects, HandlerSetting::Sizing)
+        .await?
         .filter(|v| Some(v) != global_sizing.as_ref())
         .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()));
     Ok(Placement {
@@ -435,76 +426,82 @@ async fn placement(
     })
 }
 
+/// KEY for the project of PROJECTS, asked of the hub.
+async fn setting<H: Host>(
+    f: &H,
+    projects: &[String],
+    key: HandlerSetting,
+) -> Result<Option<serde_json::Value>, Error> {
+    f.setting(projects, key).await.map_err(unanswered)
+}
+
 /// The keys REQUESTED by name, when each is on the project's `runners.job-keys` list and, for a session's job,
 /// the matrix's `job.keys` allows it (an Ask refuses the start with its card, as `code.edit`'s does).
-async fn job_keys(f: &Front, c: &Caller, p: &Ask, cwd: &std::path::Path) -> Result<(), Error> {
+async fn job_keys<H: Host>(
+    f: &H,
+    call: &H::Call,
+    c: &Caller,
+    p: &Ask,
+    cwd: &std::path::Path,
+) -> Result<(), Error> {
     let names = &p.keys;
     if names.is_empty() {
         return Ok(());
     }
-    let list = f
-        .settings
-        .effective("runners.job-keys", None)
-        .and_then(|(v, _)| serde_json::from_value::<Vec<String>>(v).ok())
+    let list = setting(f, &[], HandlerSetting::JobKeys)
+        .await?
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
         .unwrap_or_default();
     crate::runners::keys::on_the_project_list(names, &list)
         .map_err(|why| error(ErrorCode::InvalidParams, format!("keys: {why}")))?;
-    if let Some(sid) = &c.sid {
-        gate_session_job(f, sid, cwd, &p.argv, norn::matrix::Action::JobKeys).await?;
+    if c.sid.is_some() {
+        gate_session_job(f, call, cwd, &p.argv, norn::matrix::Action::JobKeys).await?;
     }
     Ok(())
 }
 
 /// A session's job runs commands in its worktree: the matrix's `code.edit` decides, as for the session's own tool
 /// calls.  An ask is refused here with its card, so the agent tries again once the user said yes.
-async fn gate_session_job(
-    f: &Front,
-    sid: &str,
+async fn gate_session_job<H: Host>(
+    f: &H,
+    call: &H::Call,
     cwd: &std::path::Path,
     argv: &[String],
     action: norn::matrix::Action,
 ) -> Result<(), Error> {
-    use crate::matrix_gate::Gate;
-    match decide_session_job(f, sid, cwd, argv, action).await {
-        Gate::Allow => Ok(()),
-        Gate::Never(why) => Err(error(ErrorCode::NotAllowed, why)),
-        Gate::Ask(card) => Err(error(
+    match decide_session_job(f, call, cwd, argv, action).await? {
+        Verdict::Allow { .. } => Ok(()),
+        Verdict::Never { why } => Err(error(ErrorCode::NotAllowed, why)),
+        Verdict::Ask { card } => Err(error(
             ErrorCode::NotAllowed,
             format!("running this job needs the user's yes (matrix card {card})"),
         )),
     }
 }
 
-/// The matrix's verdict on ACTION for the job SID starts.
-async fn decide_session_job(
-    f: &Front,
-    sid: &str,
+/// The hub's verdict on ACTION for the job the call's session starts.
+async fn decide_session_job<H: Host>(
+    f: &H,
+    call: &H::Call,
     cwd: &std::path::Path,
     argv: &[String],
     action: norn::matrix::Action,
-) -> crate::matrix_gate::Gate {
-    use crate::matrix_gate::ActionCtx;
-    let who = f.core.agents.who(sid).unwrap_or(norn::matrix::Who {
-        role: Some(runstav::methods::matrix::Role::Worker),
-        ..Default::default()
-    });
-    let command = argv.join(" ");
-    let ctx = ActionCtx {
-        facts: serde_json::from_value(
-            serde_json::json!({"command": command, "paths": [cwd.to_string_lossy()]}),
-        )
-        .unwrap_or_default(),
-        ..ActionCtx::of_session(&f.core.runs.scopes(), sid)
+) -> Result<Verdict, Error> {
+    let facts = Facts {
+        command: Some(argv.join(" ")),
+        paths: vec![cwd.to_path_buf()],
     };
-    f.core
-        .matrix
-        .decide(&f.settings, &f.writer, who, action, ctx)
-        .await
+    f.judge(call, action, facts).await.map_err(unanswered)
 }
 
-pub async fn start(f: &Front, c: &Caller, p: StartParams) -> Result<Started, Error> {
+pub async fn start<H: Host>(
+    f: &H,
+    call: &H::Call,
+    c: &Caller,
+    p: StartParams,
+) -> Result<Started, Error> {
     // boxed: the start holds a whole job spec across its awaits, over the dispatch arm's bound (`stofn::arm::ARM_MAX`)
-    Box::pin(start_as(f, c, p, None)).await
+    Box::pin(start_as(f, call, c, p, None)).await
 }
 
 // a job the hub starts for a command it doesn't trust: in `stjorn::host` (the orchestration gates make it)
@@ -525,31 +522,41 @@ pub async fn start_sealed(f: &Front, s: &Sealed, mut p: StartParams) -> Result<S
     }
     // a runner elsewhere would not run it in this sandbox
     p.local_only = Some(true);
-    start_as(f, &crate::runner::user(), p, Some(s)).await
+    let user = crate::runner::user();
+    let call = crate::call::Open::new(&user);
+    let gate = SealedRun {
+        tree: s.tree.clone(),
+        label: s.label.clone(),
+    };
+    start_as(f, &call, &user, p, Some(&gate)).await
 }
 
-async fn start_as(
-    f: &Front,
+/// A sealed job of the hub's own: the detached tree it works in and its label.
+struct SealedRun {
+    tree: PathBuf,
+    label: String,
+}
+
+async fn start_as<H: Host>(
+    f: &H,
+    call: &H::Call,
     c: &Caller,
     p: StartParams,
-    gate: Option<&Sealed>,
+    gate: Option<&SealedRun>,
 ) -> Result<Started, Error> {
     // a session's start is on its way until it answers: the merge gates wait for the run it brings (`orch::gates`)
-    let _starting = match (gate, &c.sid) {
-        (None, Some(sid)) => f
-            .core
-            .agents
-            .worktree(sid)
-            .map(|wt| f.core.exec.starting(wt)),
+    let session_tree = match (gate, &c.sid) {
+        (None, Some(_)) => f.worktree(call).await.map_err(unanswered)?,
         _ => None,
     };
+    let _starting = session_tree.clone().map(|wt| f.exec().starting(wt));
     // `RATATOSKR_TEST_EXEC_START_HELD` (test-hooks): a session's start answers only after a merge gate has found it on
     // its way and waits for it, as a slow machine's does; held on that event, not on a clock, so load changes nothing
     #[cfg(feature = "test-hooks")]
     if c.sid.is_some() && gate.is_none() {
         static HELD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if *HELD.get_or_init(|| stig::var_os("RATATOSKR_TEST_EXEC_START_HELD").is_some()) {
-            f.core.exec.held_start().await;
+            f.exec().held_start().await;
         }
     }
     // the hub sets an agent's job's priority; only the user's connections choose one
@@ -564,11 +571,8 @@ async fn start_as(
     if c.sid.is_some() || gate.is_some() {
         let argv: Vec<String> = p.argv.iter().map(|a| a.to_string()).collect();
         // nor pushes: a push goes through the session's shell tool, where the push gate and the matrix see it
-        if crate::orch::push::parse(&argv.join(" ")) != crate::orch::push::Parsed::NotPush {
-            return Err(error(
-                ErrorCode::NotAllowed,
-                "argv: a job never pushes; push from your shell tool, where the push gate judges each ref it sends",
-            ));
+        if let Some(why) = f.push_refusal(&argv).await.map_err(unanswered)? {
+            return Err(error(ErrorCode::NotAllowed, why));
         }
         if let Some(why) = packages::changes_packages(&argv) {
             return Err(error(
@@ -600,7 +604,7 @@ async fn start_as(
     };
     let user = user_job(&c.sid, kind, &ask)?;
     // a provider's key variable is refused as a key-like name is (the registry's check knows only the names)
-    let key_envs = f.provider_key_envs();
+    let key_envs = f.key_env_names().await.map_err(unanswered)?;
     if let Some(i) = user.env.iter().position(|(n, _)| key_envs.contains(n)) {
         return Err(crate::agents::session::invalid(
             &format!("env[{i}].name"),
@@ -624,7 +628,7 @@ async fn start_as(
     // A gate's run works in its detached tree.
     let worktree = match (gate, &c.sid) {
         (Some(g), _) => Some(g.tree.clone()),
-        (None, Some(sid)) => Some(f.core.agents.worktree(sid).ok_or_else(|| {
+        (None, Some(sid)) => Some(session_tree.ok_or_else(|| {
             error(
                 ErrorCode::NotAllowed,
                 format!("session {sid} is not held by this hub"),
@@ -645,12 +649,12 @@ async fn start_as(
     // each phase's real time, logged when the start took over a second (macOS round 5: an agent's start took ~15 s,
     // and the review overtook it)
     let mut phases = Phases::new();
-    if let Some(sid) = &c.sid {
+    if c.sid.is_some() {
         let argv: Vec<String> = p.argv.iter().map(|a| a.to_string()).collect();
-        gate_session_job(f, sid, &cwd, &argv, action).await?;
+        gate_session_job(f, call, &cwd, &argv, action).await?;
         phases.end("matrix");
     }
-    job_keys(f, c, &ask, &cwd).await?;
+    job_keys(f, call, c, &ask, &cwd).await?;
     phases.end("keys");
     // a confined user_u login can't run rootless podman: refused here, with the cause and an admin's fix
     let confined = if kind == CheckKind::Container {
@@ -667,13 +671,12 @@ async fn start_as(
     // Ask refuses the start with the card (the matrix keeps one open card per question, so a start while it is open
     // finds it and makes no second).  A job the user starts has no cell: it gets the proxy only when it asks.
     let net = match (&c.sid, kind) {
-        (Some(sid), CheckKind::Container) => {
-            use crate::matrix_gate::Gate;
+        (Some(_), CheckKind::Container) => {
             let argv: Vec<String> = p.argv.iter().map(|a| a.to_string()).collect();
-            match decide_session_job(f, sid, &cwd, &argv, norn::matrix::Action::Network).await {
-                Gate::Allow => Some(crate::agents::launch::NetCell::ProviderAndPackages),
-                Gate::Never(_) => None,
-                Gate::Ask(card) => {
+            match decide_session_job(f, call, &cwd, &argv, norn::matrix::Action::Network).await? {
+                Verdict::Allow { .. } => Some(crate::agents::launch::NetCell::ProviderAndPackages),
+                Verdict::Never { .. } => None,
+                Verdict::Ask { card } => {
                     return Err(error(
                         ErrorCode::NotAllowed,
                         format!("this job's network needs the user's yes (matrix card {card})"),
@@ -689,7 +692,7 @@ async fn start_as(
     let container = match (&p.image, kind) {
         (Some(image), CheckKind::Container) => Some(ContainerJob {
             image: image.to_string(),
-            caps: crate::settings::containers::caps(&f.settings.current().loaded.values),
+            caps: f.container_caps().await.map_err(unanswered)?,
             net,
         }),
         (None, CheckKind::Container) => {
@@ -701,7 +704,7 @@ async fn start_as(
         _ => None,
     };
     phases.end("network");
-    let place = placement(f, c, &ask, machine, runners).await?;
+    let place = placement(f, call, c, &ask, machine, runners).await?;
     phases.end("placement");
     // a Mac job runs on a Mac runner as a host job: never in a container, never on this machine
     if place.os == forseti::Os::Macos && (container.is_some() || place.local_only) {
@@ -790,14 +793,14 @@ impl Phases {
     }
 }
 
-pub async fn get(f: &Front, c: &Caller, p: ById) -> Result<ExecRow, Error> {
+pub async fn get<H: Host>(f: &H, c: &Caller, p: ById) -> Result<ExecRow, Error> {
     let r = runner(f)?;
     // after a restart the queue is put back in the background: a queued job read before that has no `waiting`
     r.restored().await;
     visible(r, c, p.id.as_str()).await
 }
 
-pub async fn list(f: &Front, _: &Caller, p: ListParams) -> Result<Jobs, Error> {
+pub async fn list<H: Host>(f: &H, _: &Caller, p: ListParams) -> Result<Jobs, Error> {
     let r = runner(f)?;
     r.restored().await;
     let scope = format!(
@@ -826,14 +829,14 @@ pub async fn list(f: &Front, _: &Caller, p: ListParams) -> Result<Jobs, Error> {
     })
 }
 
-pub async fn stop(f: &Front, c: &Caller, p: ById) -> Result<ExecRow, Error> {
+pub async fn stop<H: Host>(f: &H, c: &Caller, p: ById) -> Result<ExecRow, Error> {
     let r = runner(f)?;
     visible(r, c, p.id.as_str()).await?;
     r.stop(p.id.as_str()).await
 }
 
 /// `exec/bump`: a queued job raised to priority 1 (classes `[User]`: the registry refuses every other connection).
-pub async fn bump(f: &Front, _: &Caller, p: ById) -> Result<ExecRow, Error> {
+pub async fn bump<H: Host>(f: &H, _: &Caller, p: ById) -> Result<ExecRow, Error> {
     let id = p.id.as_str();
     runner(f)?.bump(id).await.ok_or_else(|| {
         error(
@@ -843,7 +846,7 @@ pub async fn bump(f: &Front, _: &Caller, p: ById) -> Result<ExecRow, Error> {
     })
 }
 
-pub async fn log(f: &Front, c: &Caller, p: LogParams) -> Result<LogSlice, Error> {
+pub async fn log<H: Host>(f: &H, c: &Caller, p: LogParams) -> Result<LogSlice, Error> {
     let r = runner(f)?;
     let id = p.id.as_str();
     let row = visible(r, c, id).await?;
@@ -935,14 +938,14 @@ const LOG_BYTES: u64 = 64 * 1024;
 
 /// `exec/log/subscribe`: the caller's connection hears job ID's log from byte AT on (`exec/log-chunk`, `exec/log-resync`
 /// and `exec/log-end` events), docs/develop/hub.md, "The log feed".
-pub async fn log_subscribe(
-    f: &Front,
+pub async fn log_subscribe<H: Host>(
+    f: &H,
     c: &Caller,
     p: runstav::methods::exec::LogSubscribe,
 ) -> Result<runstav::methods::exec::LogSubscribed, Error> {
     let r = runner(f)?;
     let row = visible(r, c, p.id.as_str()).await?;
-    let editors = f.editors.clone();
+    let teller = f.teller();
     let conn = c.conn_id;
     let sink: leidangr::exec::feed::Sink = Box::new(move |e| {
         use leidangr::exec::feed::{Delivery, FeedEvent};
@@ -954,11 +957,7 @@ pub async fn log_subscribe(
         let Ok(data) = data else {
             return Delivery::Sent;
         };
-        match editors.send_to_lossy(conn, name, data) {
-            kall::Delivery::Sent => Delivery::Sent,
-            kall::Delivery::Dropped => Delivery::Backed,
-            kall::Delivery::Gone => Delivery::Gone,
-        }
+        teller.tell(conn, name, data, true)
     });
     let s = r.follow_log(conn, p.id.as_str(), p.at, sink).await?;
     Ok(runstav::methods::exec::LogSubscribed {
@@ -970,7 +969,7 @@ pub async fn log_subscribe(
 
 /// `exec/log/unsubscribe`: the caller's connection no longer hears job ID's log. A job the hub does not know is refused;
 /// the answer says whether the connection followed it.
-pub async fn log_unsubscribe(f: &Front, c: &Caller, p: ById) -> Result<bool, Error> {
+pub async fn log_unsubscribe<H: Host>(f: &H, c: &Caller, p: ById) -> Result<bool, Error> {
     let r = runner(f)?;
     visible(r, c, p.id.as_str()).await?;
     Ok(r.queue()
@@ -979,5 +978,7 @@ pub async fn log_unsubscribe(f: &Front, c: &Caller, p: ById) -> Result<bool, Err
 
 mod send;
 
+#[cfg(test)]
+mod port_tests;
 #[cfg(test)]
 mod tests;

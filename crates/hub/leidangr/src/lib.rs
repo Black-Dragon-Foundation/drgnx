@@ -41,6 +41,7 @@ mod idle {
 }
 
 pub mod exec;
+pub mod host;
 pub mod jobs_db;
 pub mod runners;
 

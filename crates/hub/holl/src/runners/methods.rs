@@ -6,6 +6,7 @@
 
 use crate::dispatch::Caller;
 use crate::front::Front;
+use leidangr::host::{HandlerSetting, Host, unanswered};
 use runstav::line::REPLY_BUDGET;
 use runstav::methods::Empty;
 use runstav::methods::jobs_q::{
@@ -29,26 +30,33 @@ fn error(code: ErrorCode, message: impl ToString) -> Error {
 }
 
 /// The wire's view of a registered project.
-fn project_view(f: &Front, p: crate::runners::projects::Project) -> Project {
-    Project {
-        send: send_of(f, &p.id.0),
+async fn project_view<H: Host>(
+    f: &H,
+    p: crate::runners::projects::Project,
+) -> Result<Project, Error> {
+    Ok(Project {
+        send: send_of(f, &p.id.0).await?,
         id: p.id.0,
         name: p.name,
         origin: p.origin,
         roots: p.roots,
-    }
+    })
 }
 
 /// `jobs/project-add`: the repository at the path registered (the user's alone; refusals are `invalid-params` at
 /// `path` with the reason and its fix).
-pub async fn project_add(f: &Front, _: &Caller, p: ProjectAddParams) -> Result<Project, Error> {
+pub async fn project_add<H: Host>(
+    f: &H,
+    _: &Caller,
+    p: ProjectAddParams,
+) -> Result<Project, Error> {
     let projects = crate::exec::projects(f).await?;
     let name = p.name.map(|n| n.into_inner());
     let r = projects
         .add(std::path::Path::new(p.path.as_str()), name.as_deref())
         .await;
-    r.map(|p| project_view(f, p))
-        .map_err(|e| invalid_at(e, "path"))
+    let added = r.map_err(|e| invalid_at(e, "path"))?;
+    project_view(f, added).await
 }
 
 /// A refused input as the wire says it: `invalid-params` at PATH, with the reason and its fix.
@@ -57,18 +65,19 @@ fn invalid_at(e: villa::Error, path: &str) -> Error {
 }
 
 /// `jobs/project-list`: every registered project.
-pub async fn project_list(f: &Front, _: &Caller, _: Empty) -> Result<Projects, Error> {
+pub async fn project_list<H: Host>(f: &H, _: &Caller, _: Empty) -> Result<Projects, Error> {
     let projects = crate::exec::projects(f).await?;
-    let list = projects.list().await;
-    Ok(Projects {
-        projects: list.into_iter().map(|p| project_view(f, p)).collect(),
-    })
+    let mut shown = Vec::new();
+    for p in projects.list().await {
+        shown.push(project_view(f, p).await?);
+    }
+    Ok(Projects { projects: shown })
 }
 
 /// `jobs/allow`: a value added to or removed from PROJECT's allow-list of a class, or the list read. The method is the
 /// user's alone (an agent connection is refused by its class before this runs), so no class needs a check of its own:
 /// `host` included.
-pub async fn allow(f: &Front, _: &Caller, p: AllowParams) -> Result<Allowed, Error> {
+pub async fn allow<H: Host>(f: &H, _: &Caller, p: AllowParams) -> Result<Allowed, Error> {
     let queue = crate::exec::queue(f)?;
     // the queue keys a list by the project's id: a name is turned into it, and a text no project has is refused
     let projects = crate::exec::projects(f).await?;
@@ -127,7 +136,11 @@ pub async fn allow(f: &Front, _: &Caller, p: AllowParams) -> Result<Allowed, Err
 }
 
 /// `jobs/project-remove`: a project and its clones' mappings removed.
-pub async fn project_remove(f: &Front, _: &Caller, p: ProjectRemoveParams) -> Result<bool, Error> {
+pub async fn project_remove<H: Host>(
+    f: &H,
+    _: &Caller,
+    p: ProjectRemoveParams,
+) -> Result<bool, Error> {
     let projects = crate::exec::projects(f).await?;
     let id = forseti::ProjectId(p.id.into_inner());
     let r = projects.remove(&id).await;
@@ -226,11 +239,8 @@ mod on {
 
     impl Hub {
         /// The registry, once [`start`] has made it; never made here.
-        pub(super) fn get(&self, _f: &Front) -> Result<Arc<Registry>, Error> {
-            self.reg
-                .get()
-                .cloned()
-                .ok_or_else(|| error(ErrorCode::Internal, "runners: the registry is not open yet"))
+        pub(crate) fn get(&self) -> Option<Arc<Registry>> {
+            self.reg.get().cloned()
         }
 
         /// Makes the registry (the link folder made and checked, the boot id, the executable's path read); a made one
@@ -388,7 +398,7 @@ mod on {
                 reg.seed_played(&dir).await;
             }
             reg.connect_all().await;
-            super::changed(&f).await;
+            super::changed(&*f).await;
             // the hub's own address changes (a laptop that moved) dial the lost runners at once
             reg.redial_lost(f.browser_nevers.host_addrs.subscribe())
                 .await;
@@ -480,15 +490,6 @@ mod on {
 
     pub(super) struct Registry;
 
-    impl Hub {
-        pub(super) fn get(&self, _: &Front) -> Result<Arc<Registry>, Error> {
-            Err(error(
-                ErrorCode::Internal,
-                "runners are reached over OpenSSH, which this platform doesn't have",
-            ))
-        }
-    }
-
     pub fn start(_: &Arc<Front>) {}
 }
 
@@ -531,36 +532,43 @@ fn map_fact(r: &runstav::methods::runners::Runner) -> vegvisir::RunnerFact {
     }
 }
 
-/// The runners now, published as one change of `runners` on the bus and given to the machine registry.
+/// The runners now, given to the hub as one change.
 #[cfg(all(unix, not(target_os = "android")))]
-async fn changed(f: &Front) {
-    if let Ok(reg) = f.core.runners.get(f)
+async fn changed<H: Host>(f: &H) {
+    if let Some(reg) = f.registry()
         && let Ok(list) = reg.list().await
+        && let Err(e) = f.runners_changed(list).await
     {
-        crate::work::machines::set_runners(
-            f,
-            list.iter()
-                .map(|r| (r.name.clone(), map_fact(r), r.cores))
-                .collect(),
-        );
-        f.bus.runners.transition(straumr::Delta::Runners {
-            names: list.iter().map(|r| r.name.clone()).collect(),
-        });
+        tracing::warn!("runners: the hub did not hear the change: {e}");
     }
 }
 
+/// Publishes LIST as one change of `runners` on the bus and gives it to the machine registry (the hub's side of
+/// [`leidangr::host::Host::runners_changed`]).
+pub(crate) fn publish(f: &Front, list: &[runstav::methods::runners::Runner]) {
+    crate::work::machines::set_runners(
+        f,
+        list.iter()
+            .map(|r| (r.name.clone(), map_fact(r), r.cores))
+            .collect(),
+    );
+    f.bus.runners.transition(straumr::Delta::Runners {
+        names: list.iter().map(|r| r.name.clone()).collect(),
+    });
+}
+
+/// The runners' registry, or why there is none.
 #[cfg(all(unix, not(target_os = "android")))]
-macro_rules! reg {
-    ($f:expr) => {
-        $f.core.runners.get($f)?
-    };
+fn registry<H: Host>(f: &H) -> Result<std::sync::Arc<crate::runners::registry::Registry>, Error> {
+    f.registry()
+        .ok_or_else(|| Error::new(ErrorCode::Internal, "runners: the registry is not open yet"))
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
-pub async fn list(f: &Front, _: &Caller, _: Empty) -> Result<Runners, Error> {
+pub async fn list<H: Host>(f: &H, _: &Caller, _: Empty) -> Result<Runners, Error> {
     // the store's place first: a change after the rows are read comes to a client that follows from it
-    let at = f.bus.runners.cursor();
-    let mut runners = reg!(f).list().await.map_err(on::map)?;
+    let at = f.runners_cursor().await.map_err(unanswered)?;
+    let mut runners = registry(f)?.list().await.map_err(on::map)?;
     // the link is the queue's fact, not the registry's
     if let Ok(q) = crate::exec::queue(f)
         && let Ok(links) = q.link_health().await
@@ -576,56 +584,67 @@ pub async fn list(f: &Front, _: &Caller, _: Empty) -> Result<Runners, Error> {
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
-pub async fn probe_host(f: &Front, _: &Caller, p: ProbeParams) -> Result<Probed, Error> {
+pub async fn probe_host<H: Host>(f: &H, _: &Caller, p: ProbeParams) -> Result<Probed, Error> {
     let pin: Vec<String> = p.pin.iter().map(|s| s.as_str().to_string()).collect();
-    reg!(f)
+    registry(f)?
         .probe_host(p.host.as_str(), &pin)
         .await
         .map_err(on::map)
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
-pub async fn add(f: &Front, _: &Caller, p: AddParams) -> Result<Runner, Error> {
-    let r = reg!(f).add(p).await.map_err(on::map)?;
+pub async fn add<H: Host>(f: &H, _: &Caller, p: AddParams) -> Result<Runner, Error> {
+    let r = registry(f)?.add(p).await.map_err(on::map)?;
     changed(f).await;
     Ok(r)
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
-pub async fn check(f: &Front, _: &Caller, p: ByName) -> Result<Runner, Error> {
-    let r = reg!(f).check(p.name.as_str()).await.map_err(on::map)?;
+pub async fn check<H: Host>(f: &H, _: &Caller, p: ByName) -> Result<Runner, Error> {
+    let r = registry(f)?.check(p.name.as_str()).await.map_err(on::map)?;
     changed(f).await;
     Ok(r)
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
-pub async fn bench(f: &Front, c: &Caller, p: ByName) -> Result<Runner, Error> {
-    let by = super::controls::gate_control(f, c, norn::matrix::Action::RunnerBench).await?;
+pub async fn bench<H: Host>(f: &H, call: &H::Call, _: &Caller, p: ByName) -> Result<Runner, Error> {
+    let by = super::controls::gate_control(f, call, norn::matrix::Action::RunnerBench).await?;
     tracing::warn!("runners: {} benched again by {by}", p.name.as_str());
-    let r = reg!(f).bench(p.name.as_str()).await.map_err(on::map)?;
+    let r = registry(f)?.bench(p.name.as_str()).await.map_err(on::map)?;
     changed(f).await;
     Ok(r)
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
-pub async fn upgrade(f: &Front, _: &Caller, p: ByName) -> Result<Runner, Error> {
-    let r = reg!(f).upgrade(p.name.as_str()).await.map_err(on::map)?;
+pub async fn upgrade<H: Host>(f: &H, _: &Caller, p: ByName) -> Result<Runner, Error> {
+    let r = registry(f)?
+        .upgrade(p.name.as_str())
+        .await
+        .map_err(on::map)?;
     changed(f).await;
     Ok(r)
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
-pub async fn set(f: &Front, _: &Caller, p: SetParams) -> Result<Runner, Error> {
-    let r = reg!(f).set(p).await.map_err(on::map)?;
+pub async fn set<H: Host>(f: &H, _: &Caller, p: SetParams) -> Result<Runner, Error> {
+    let r = registry(f)?.set(p).await.map_err(on::map)?;
     changed(f).await;
     Ok(r)
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
-pub async fn unbench(f: &Front, c: &Caller, p: ByName) -> Result<Runner, Error> {
-    let by = super::controls::gate_control(f, c, norn::matrix::Action::RunnerBench).await?;
+pub async fn unbench<H: Host>(
+    f: &H,
+    call: &H::Call,
+    _: &Caller,
+    p: ByName,
+) -> Result<Runner, Error> {
+    let by = super::controls::gate_control(f, call, norn::matrix::Action::RunnerBench).await?;
     tracing::warn!("runners: {} unbenched by {by}", p.name.as_str());
-    let r = reg!(f).unbench(p.name.as_str()).await.map_err(on::map)?;
+    let r = registry(f)?
+        .unbench(p.name.as_str())
+        .await
+        .map_err(on::map)?;
     changed(f).await;
     Ok(r)
 }
@@ -633,10 +652,13 @@ pub async fn unbench(f: &Front, c: &Caller, p: ByName) -> Result<Runner, Error> 
 /// `runners/pause`: the user's connection, or an agent's session the matrix's `runner.switch` lets through (never, by
 /// default). The runner's record keeps who paused it; one WARN line names them.
 #[cfg(all(unix, not(target_os = "android")))]
-pub async fn pause(f: &Front, c: &Caller, p: ByName) -> Result<Runner, Error> {
-    let by = super::controls::gate_control(f, c, norn::matrix::Action::RunnerSwitch).await?;
+pub async fn pause<H: Host>(f: &H, call: &H::Call, _: &Caller, p: ByName) -> Result<Runner, Error> {
+    let by = super::controls::gate_control(f, call, norn::matrix::Action::RunnerSwitch).await?;
     tracing::warn!("runners: {} paused by {by}", p.name.as_str());
-    let r = reg!(f).pause(p.name.as_str(), &by).await.map_err(on::map)?;
+    let r = registry(f)?
+        .pause(p.name.as_str(), &by)
+        .await
+        .map_err(on::map)?;
     changed(f).await;
     Ok(r)
 }
@@ -644,29 +666,37 @@ pub async fn pause(f: &Front, c: &Caller, p: ByName) -> Result<Runner, Error> {
 /// This machine's switches (`runners/switch`, its caller already checked): the ones P gives kept by the registry in this
 /// machine's record (BY at NOW), then all of them as they stand.
 #[cfg(all(unix, not(target_os = "android")))]
-pub async fn switch_local(
-    f: &Front,
+pub async fn switch_local<H: Host>(
+    f: &H,
     p: runstav::methods::runners::SwitchParams,
     by: &str,
     now: u64,
 ) -> Result<runstav::methods::runners::Switches, Error> {
-    let s = reg!(f).switch(p, by, now).await.map_err(on::map)?;
+    let s = registry(f)?.switch(p, by, now).await.map_err(on::map)?;
     changed(f).await;
     Ok(s)
 }
 
 /// `runners/resume`: as [`pause`].
 #[cfg(all(unix, not(target_os = "android")))]
-pub async fn resume(f: &Front, c: &Caller, p: ByName) -> Result<Runner, Error> {
-    let by = super::controls::gate_control(f, c, norn::matrix::Action::RunnerSwitch).await?;
+pub async fn resume<H: Host>(
+    f: &H,
+    call: &H::Call,
+    _: &Caller,
+    p: ByName,
+) -> Result<Runner, Error> {
+    let by = super::controls::gate_control(f, call, norn::matrix::Action::RunnerSwitch).await?;
     tracing::warn!("runners: {} resumed by {by}", p.name.as_str());
-    let r = reg!(f).resume(p.name.as_str()).await.map_err(on::map)?;
+    let r = registry(f)?
+        .resume(p.name.as_str())
+        .await
+        .map_err(on::map)?;
     changed(f).await;
     Ok(r)
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
-pub async fn feature(f: &Front, _: &Caller, mut p: FeatureParams) -> Result<Runner, Error> {
+pub async fn feature<H: Host>(f: &H, _: &Caller, mut p: FeatureParams) -> Result<Runner, Error> {
     // a job carries its project's id, and the placer and the runner match the opt-in against it: the name the user knows
     // is turned into the id here, as `jobs/allow` does, and a text no project has is refused
     let projects = crate::exec::projects(f).await?;
@@ -675,14 +705,17 @@ pub async fn feature(f: &Front, _: &Caller, mut p: FeatureParams) -> Result<Runn
         .await
         .map_err(|e| invalid_at(e, "project"))?;
     p.project = runstav::types::Bounded(id.0);
-    let r = reg!(f).feature(p).await.map_err(on::map)?;
+    let r = registry(f)?.feature(p).await.map_err(on::map)?;
     changed(f).await;
     Ok(r)
 }
 
 #[cfg(all(unix, not(target_os = "android")))]
-pub async fn remove(f: &Front, _: &Caller, p: RemoveParams) -> Result<Removed, Error> {
-    reg!(f).remove(p.name.as_str()).await.map_err(on::map)?;
+pub async fn remove<H: Host>(f: &H, _: &Caller, p: RemoveParams) -> Result<Removed, Error> {
+    registry(f)?
+        .remove(p.name.as_str())
+        .await
+        .map_err(on::map)?;
     changed(f).await;
     Ok(Removed {
         name: p.name.as_str().to_string(),
@@ -783,7 +816,7 @@ fn held_by(h: forseti::disk::plan::HeldBy) -> HeldBy {
 }
 
 /// `runners/disk`: each runner's disk as it last reported it (the disk register, editing-model design §4.8).
-pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> {
+pub async fn disk<H: Host>(f: &H, _: &Caller, p: DiskParams) -> Result<Disks, Error> {
     let q = crate::exec::queue(f)?;
     let now = crate::clock::wall_secs() as u64;
     let machines = q
@@ -867,7 +900,7 @@ pub async fn disk(f: &Front, _: &Caller, p: DiskParams) -> Result<Disks, Error> 
 
 /// `runners/net`: each runner's network facts as its last probe read them (runner networking design §4.3); an unknown
 /// runner is `invalid-params` at `name`.
-pub async fn net(f: &Front, _: &Caller, p: NetParams) -> Result<Nets, Error> {
+pub async fn net<H: Host>(f: &H, _: &Caller, p: NetParams) -> Result<Nets, Error> {
     let q = crate::exec::queue(f)?;
     let runners = q
         .net_view(p.name.as_ref().map(|n| n.as_str()))
@@ -877,7 +910,7 @@ pub async fn net(f: &Front, _: &Caller, p: NetParams) -> Result<Nets, Error> {
 }
 
 /// `runners/disk/why`: why one item is in its state.
-pub async fn disk_why(f: &Front, _: &Caller, p: DiskWhyParams) -> Result<DiskWhy, Error> {
+pub async fn disk_why<H: Host>(f: &H, _: &Caller, p: DiskWhyParams) -> Result<DiskWhy, Error> {
     let q = crate::exec::queue(f)?;
     let lines = q
         .disk_why(
@@ -893,7 +926,7 @@ pub async fn disk_why(f: &Front, _: &Caller, p: DiskWhyParams) -> Result<DiskWhy
 /// `runners/reclaim`: a runner's items past their age, not pinned or in use, ordered removed (or listed, dry). The answer
 /// has the plan's `total`; a dry run's `offset` answers the items from that place on, so a client pages past the list's
 /// cap. A real order with an offset is refused: it is sent once and removes the whole plan.
-pub async fn reclaim(f: &Front, _: &Caller, p: ReclaimParams) -> Result<Reclaimed, Error> {
+pub async fn reclaim<H: Host>(f: &H, _: &Caller, p: ReclaimParams) -> Result<Reclaimed, Error> {
     if p.offset > 0 && !p.dry_run {
         return Err(invalid_at(
             villa::Error::invalid("an offset pages a dry run only"),
@@ -918,7 +951,7 @@ pub async fn reclaim(f: &Front, _: &Caller, p: ReclaimParams) -> Result<Reclaime
 }
 
 /// `runners/pin`: an item on a runner's disk kept or let go; the runner hears its pins again.
-pub async fn pin(f: &Front, _: &Caller, p: PinParams) -> Result<bool, Error> {
+pub async fn pin<H: Host>(f: &H, _: &Caller, p: PinParams) -> Result<bool, Error> {
     let q = crate::exec::queue(f)?;
     q.disk_pin(p.name.as_str(), p.id.as_str(), p.on)
         .await
@@ -934,17 +967,18 @@ fn telemetry_level(word: &str) -> Result<hofr::telemetry::Level, Error> {
 
 /// `runners/telemetry/subscribe`: the caller's connection hears RUNNER's LEVEL samples as `runners-telemetry` events
 /// until it goes; the runner keeps one sampler for all its viewers, at the fastest rate any of them asked.
-pub async fn telemetry_subscribe(
-    f: &Front,
+pub async fn telemetry_subscribe<H: Host>(
+    f: &H,
     c: &Caller,
     p: TelemetrySubscribe,
 ) -> Result<TelemetryWatching, Error> {
     let q = crate::exec::queue(f)?;
     let level = telemetry_level(&p.level)?;
-    let editors = f.editors.clone();
+    let teller = f.teller();
     let conn = c.conn_id;
-    let sink: crate::runners::telemetry::Sink =
-        Box::new(move |data| editors.send_to(conn, "runners-telemetry", data));
+    let sink: crate::runners::telemetry::Sink = Box::new(move |data| {
+        teller.tell(conn, "runners-telemetry", data, false) == leidangr::exec::feed::Delivery::Sent
+    });
     let watch = q
         .telemetry_watch(p.runner.as_str(), level, p.ids.clone(), p.every_ms, sink)
         .await
@@ -961,8 +995,8 @@ pub async fn telemetry_subscribe(
 const RANGE_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// `runners/telemetry/range`: RUNNER's stored history, asked of the runner (it keeps it).
-pub async fn telemetry_range(
-    f: &Front,
+pub async fn telemetry_range<H: Host>(
+    f: &H,
     _: &Caller,
     p: TelemetryRange,
 ) -> Result<TelemetryHistory, Error> {
@@ -1031,8 +1065,8 @@ pub async fn telemetry_range(
 
 /// `runners/keys`: job keys to the hub's memory, nowhere else (refused, taking nothing, while the hub can't keep other
 /// processes out of its memory); the started attempts waiting for one get it now.
-pub async fn keys(f: &Front, _: &Caller, p: KeysParams) -> Result<bool, Error> {
-    f.gate.protects_keys()?;
+pub async fn keys<H: Host>(f: &H, _: &Caller, p: KeysParams) -> Result<bool, Error> {
+    f.keys_protected().await.map_err(unanswered)??;
     let q = crate::exec::queue(f)?;
     q.take_keys(p.keys.into_pairs(), crate::clock::wall_secs() as u64)
         .await
@@ -1041,16 +1075,16 @@ pub async fn keys(f: &Front, _: &Caller, p: KeysParams) -> Result<bool, Error> {
 }
 
 /// `runners/keys-held`: the names of the job keys the hub holds, never a value.
-pub async fn keys_held(f: &Front, _: &Caller, _: Empty) -> Result<KeyNames, Error> {
+pub async fn keys_held<H: Host>(f: &H, _: &Caller, _: Empty) -> Result<KeyNames, Error> {
     Ok(crate::exec::queue(f)?.keys().held())
 }
 
 /// `runners/audit`: the graph's `key_sent` and `key_use` rows (the hub's memory of them when the graph can't be read),
 /// of one job or one key when asked.
-pub async fn audit(f: &Front, _: &Caller, p: AuditParams) -> Result<Audit, Error> {
+pub async fn audit<H: Host>(f: &H, _: &Caller, p: AuditParams) -> Result<Audit, Error> {
     let job = p.job.as_ref().map(|j| j.as_str());
     let key = p.key.as_ref().map(|k| k.as_str());
-    let rows = match crate::runners::keys::graph_audit(&f.writer.db).await {
+    let rows = match f.key_audit().await {
         Ok(rows) => rows,
         Err(e) => {
             tracing::warn!("runners: the key audit in the graph: {e}");
@@ -1084,58 +1118,56 @@ pub async fn audit(f: &Front, _: &Caller, p: AuditParams) -> Result<Audit, Error
 mod off {
     use super::*;
 
-    fn no(f: &Front) -> Error {
-        f.core.runners.get(f).err().unwrap_or_else(|| {
-            error(
-                ErrorCode::Internal,
-                "runners are not available on this platform",
-            )
-        })
+    fn no() -> Error {
+        error(
+            ErrorCode::Internal,
+            "runners are reached over OpenSSH, which this platform doesn't have",
+        )
     }
 
-    pub async fn list(f: &Front, _: &Caller, _: Empty) -> Result<Runners, Error> {
-        Err(no(f))
+    pub async fn list<H: Host>(f: &H, _: &Caller, _: Empty) -> Result<Runners, Error> {
+        Err(no())
     }
-    pub async fn probe_host(f: &Front, _: &Caller, _: ProbeParams) -> Result<Probed, Error> {
-        Err(no(f))
+    pub async fn probe_host<H: Host>(f: &H, _: &Caller, _: ProbeParams) -> Result<Probed, Error> {
+        Err(no())
     }
-    pub async fn add(f: &Front, _: &Caller, _: AddParams) -> Result<Runner, Error> {
-        Err(no(f))
+    pub async fn add<H: Host>(f: &H, _: &Caller, _: AddParams) -> Result<Runner, Error> {
+        Err(no())
     }
-    pub async fn check(f: &Front, _: &Caller, _: ByName) -> Result<Runner, Error> {
-        Err(no(f))
+    pub async fn check<H: Host>(f: &H, _: &Caller, _: ByName) -> Result<Runner, Error> {
+        Err(no())
     }
-    pub async fn bench(f: &Front, _: &Caller, _: ByName) -> Result<Runner, Error> {
-        Err(no(f))
+    pub async fn bench<H: Host>(f: &H, _: &Caller, _: ByName) -> Result<Runner, Error> {
+        Err(no())
     }
-    pub async fn upgrade(f: &Front, _: &Caller, _: ByName) -> Result<Runner, Error> {
-        Err(no(f))
+    pub async fn upgrade<H: Host>(f: &H, _: &Caller, _: ByName) -> Result<Runner, Error> {
+        Err(no())
     }
-    pub async fn set(f: &Front, _: &Caller, _: SetParams) -> Result<Runner, Error> {
-        Err(no(f))
+    pub async fn set<H: Host>(f: &H, _: &Caller, _: SetParams) -> Result<Runner, Error> {
+        Err(no())
     }
-    pub async fn unbench(f: &Front, _: &Caller, _: ByName) -> Result<Runner, Error> {
-        Err(no(f))
+    pub async fn unbench<H: Host>(f: &H, _: &Caller, _: ByName) -> Result<Runner, Error> {
+        Err(no())
     }
-    pub async fn pause(f: &Front, _: &Caller, _: ByName) -> Result<Runner, Error> {
-        Err(no(f))
+    pub async fn pause<H: Host>(f: &H, _: &Caller, _: ByName) -> Result<Runner, Error> {
+        Err(no())
     }
-    pub async fn switch_local(
-        f: &Front,
+    pub async fn switch_local<H: Host>(
+        f: &H,
         _: runstav::methods::runners::SwitchParams,
         _: &str,
         _: u64,
     ) -> Result<runstav::methods::runners::Switches, Error> {
-        Err(no(f))
+        Err(no())
     }
-    pub async fn resume(f: &Front, _: &Caller, _: ByName) -> Result<Runner, Error> {
-        Err(no(f))
+    pub async fn resume<H: Host>(f: &H, _: &Caller, _: ByName) -> Result<Runner, Error> {
+        Err(no())
     }
-    pub async fn feature(f: &Front, _: &Caller, _: FeatureParams) -> Result<Runner, Error> {
-        Err(no(f))
+    pub async fn feature<H: Host>(f: &H, _: &Caller, _: FeatureParams) -> Result<Runner, Error> {
+        Err(no())
     }
-    pub async fn remove(f: &Front, _: &Caller, _: RemoveParams) -> Result<Removed, Error> {
-        Err(no(f))
+    pub async fn remove<H: Host>(f: &H, _: &Caller, _: RemoveParams) -> Result<Removed, Error> {
+        Err(no())
     }
 }
 
@@ -1143,18 +1175,24 @@ mod off {
 pub use off::*;
 
 /// Project ID's send mode as the settings say it now (`runners.send`, its project-local value first), as a word.
-fn send_of(f: &Front, id: &str) -> String {
-    f.settings
-        .effective("runners.send", Some(id))
-        .and_then(|(v, _)| v.as_str().map(String::from))
-        .unwrap_or_else(|| "heavy".into())
+async fn send_of<H: Host>(f: &H, id: &str) -> Result<String, Error> {
+    Ok(f.setting(&[id.to_string()], HandlerSetting::Send)
+        .await
+        .map_err(unanswered)?
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_else(|| "heavy".into()))
 }
 
 /// `jobs/move`: a waiting job pinned to a machine, a running one left running. The user's connection always may; an
 /// agent's session needs the matrix's `job.move`. The job's record and one WARN line name who did it.
-pub async fn job_move(f: &Front, c: &Caller, p: MoveJobParams) -> Result<JobMoved, Error> {
+pub async fn job_move<H: Host>(
+    f: &H,
+    call: &H::Call,
+    _: &Caller,
+    p: MoveJobParams,
+) -> Result<JobMoved, Error> {
     use super::queue::Moved;
-    let by = super::controls::gate_control(f, c, norn::matrix::Action::JobMove).await?;
+    let by = super::controls::gate_control(f, call, norn::matrix::Action::JobMove).await?;
     let machine = p.machine.as_str();
     if machine == "auto"
         || machine
@@ -1172,7 +1210,7 @@ pub async fn job_move(f: &Front, c: &Caller, p: MoveJobParams) -> Result<JobMove
         .as_str()
         .strip_prefix("job:")
         .unwrap_or(p.job.as_str());
-    let moved = f.core.exec.move_job(id, to, &by).await.map_err(|e| {
+    let moved = f.exec().move_job(id, to, &by).await.map_err(|e| {
         let at = if e.message().starts_with("no job") {
             "job"
         } else {
@@ -1193,8 +1231,7 @@ pub async fn job_move(f: &Front, c: &Caller, p: MoveJobParams) -> Result<JobMove
             if !p.restart {
                 return Err(super::controls::running_move_refusal(id, &on, machine));
             }
-            f.core
-                .exec
+            f.exec()
                 .restart_on(id, super::queue::Machine::parse(Some(machine)), &by)
                 .await
                 .map_err(|e| invalid_at(e, "machine"))?;
@@ -1208,15 +1245,19 @@ pub async fn job_move(f: &Front, c: &Caller, p: MoveJobParams) -> Result<JobMove
 
 /// `jobs/force`: a waiting job started past the soft holds of the machines. The user's connection always may; an
 /// agent's session needs the matrix's `job.force`. The job's record and one WARN line name who did it.
-pub async fn job_force(f: &Front, c: &Caller, p: ForceParams) -> Result<JobForced, Error> {
-    let by = super::controls::gate_control(f, c, norn::matrix::Action::JobForce).await?;
+pub async fn job_force<H: Host>(
+    f: &H,
+    call: &H::Call,
+    _: &Caller,
+    p: ForceParams,
+) -> Result<JobForced, Error> {
+    let by = super::controls::gate_control(f, call, norn::matrix::Action::JobForce).await?;
     let id = p
         .job
         .as_str()
         .strip_prefix("job:")
         .unwrap_or(p.job.as_str());
-    f.core
-        .exec
+    f.exec()
         .force_job(id, &by)
         .await
         .map_err(|e| invalid_at(e, "job"))?;
@@ -1228,8 +1269,13 @@ pub async fn job_force(f: &Front, c: &Caller, p: ForceParams) -> Result<JobForce
 
 /// `jobs/pause`: a queued job held, a running one frozen. The user's connection always may; an agent's session needs
 /// the matrix's `job.force`. One WARN line names who did it.
-pub async fn job_pause(f: &Front, c: &Caller, p: PauseParams) -> Result<JobPaused, Error> {
-    let by = super::controls::gate_control(f, c, norn::matrix::Action::JobForce).await?;
+pub async fn job_pause<H: Host>(
+    f: &H,
+    call: &H::Call,
+    _: &Caller,
+    p: PauseParams,
+) -> Result<JobPaused, Error> {
+    let by = super::controls::gate_control(f, call, norn::matrix::Action::JobForce).await?;
     let id = p
         .job
         .as_str()
@@ -1237,8 +1283,7 @@ pub async fn job_pause(f: &Front, c: &Caller, p: PauseParams) -> Result<JobPause
         .unwrap_or(p.job.as_str());
     tracing::warn!("runners: job {id} paused by {by}");
     let now = f
-        .core
-        .exec
+        .exec()
         .pause_job(id, &by)
         .await
         .map_err(|e| invalid_at(e, "job"))?;
@@ -1250,8 +1295,13 @@ pub async fn job_pause(f: &Front, c: &Caller, p: PauseParams) -> Result<JobPause
 }
 
 /// `jobs/resume`: a paused job queued again, or its frozen attempt let go on.
-pub async fn job_resume(f: &Front, c: &Caller, p: PauseParams) -> Result<JobPaused, Error> {
-    let by = super::controls::gate_control(f, c, norn::matrix::Action::JobForce).await?;
+pub async fn job_resume<H: Host>(
+    f: &H,
+    call: &H::Call,
+    _: &Caller,
+    p: PauseParams,
+) -> Result<JobPaused, Error> {
+    let by = super::controls::gate_control(f, call, norn::matrix::Action::JobForce).await?;
     let id = p
         .job
         .as_str()
@@ -1259,8 +1309,7 @@ pub async fn job_resume(f: &Front, c: &Caller, p: PauseParams) -> Result<JobPaus
         .unwrap_or(p.job.as_str());
     tracing::warn!("runners: job {id} resumed by {by}");
     let now = f
-        .core
-        .exec
+        .exec()
         .resume_job(id)
         .await
         .map_err(|e| invalid_at(e, "job"))?;
@@ -1273,12 +1322,13 @@ pub async fn job_resume(f: &Front, c: &Caller, p: PauseParams) -> Result<JobPaus
 
 /// `jobs/priority`: the live jobs of a job id, or of a check's tag, at a new scheduler priority. The user's connection
 /// always may; an agent's session needs the matrix's `job.move`.
-pub async fn job_priority(
-    f: &Front,
-    c: &Caller,
+pub async fn job_priority<H: Host>(
+    f: &H,
+    call: &H::Call,
+    _: &Caller,
     p: PriorityParams,
 ) -> Result<Reprioritized, Error> {
-    let by = super::controls::gate_control(f, c, norn::matrix::Action::JobMove).await?;
+    let by = super::controls::gate_control(f, call, norn::matrix::Action::JobMove).await?;
     let Some(word) = runstav::methods::runners::CheckPriority::parse(p.priority.as_str()) else {
         return Err(invalid_at(
             villa::Error::invalid("urgent, gate, author or background"),
@@ -1299,8 +1349,7 @@ pub async fn job_priority(
         ));
     }
     let jobs = f
-        .core
-        .exec
+        .exec()
         .reprioritize(job, tag, word.number())
         .await
         .map_err(|e| invalid_at(e, "job"))?;
@@ -1324,12 +1373,12 @@ pub async fn job_priority(
 
 /// `jobs/project-send`: a project's send mode, in its project-local settings (kept across a restart). The user's
 /// connection always may; an agent's session needs the matrix's `job.send-mode`.
-pub async fn project_send(
-    f: &Front,
-    c: &Caller,
+pub async fn project_send<H: Host>(
+    f: &H,
+    call: &H::Call,
+    _: &Caller,
     p: ProjectSendParams,
 ) -> Result<ProjectSend, Error> {
-    let by = super::controls::gate_control(f, c, norn::matrix::Action::JobSendMode).await?;
     let mode = p.mode.into_inner();
     if super::queue::SendMode::parse(&mode).is_none() {
         return Err(invalid_at(
@@ -1343,23 +1392,11 @@ pub async fn project_send(
         .await
         .map_err(|e| invalid_at(e, "project"))?;
     let folders = projects.checkouts(&id).await;
-    let settings = f.settings.clone();
-    let value = serde_json::json!(mode);
-    crate::clock::blocking(move |b| {
-        let mut last = villa::Error::refused("no checkout of the project is known on this machine");
-        for root in folders {
-            match settings.set_project_local_for_root(b, &root, "runners.send", value.clone()) {
-                Ok(()) => return Ok(()),
-                Err(e) => last = e,
-            }
-        }
-        Err(last)
-    })
-    .await
-    .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
-    .map_err(|e| invalid_at(e, "project"))?;
-    // the project's jobs that wait already go by the new mode
-    f.apply_send_modes();
+    // the hub judges, writes and tells the queue in one call
+    let by = f
+        .set_send_mode(call, folders, mode.clone())
+        .await
+        .map_err(unanswered)??;
     tracing::warn!("runners: project {} send mode set to {mode} by {by}", id.0);
     Ok(ProjectSend {
         project: id.0,

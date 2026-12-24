@@ -101,6 +101,7 @@ pub mod brief;
 pub mod browser;
 pub mod budget;
 pub mod bus;
+pub mod call;
 pub use kvedja::cli;
 pub use kvedja::client;
 pub use muninn::chain;

@@ -65,10 +65,17 @@ fn a_projects_own_runner_settings_reach_its_jobs_only() {
         let overlay = async |p: &str| {
             let cwd = d.path().join(p).join("");
             let p = params(json!({"cwd": cwd.to_str().unwrap()}));
-            placement(&f, &c, &p, Machine::Auto, false)
-                .await
-                .unwrap()
-                .shared_overlay
+            placement(
+                &f,
+                &crate::call::Open::new(&c),
+                &c,
+                &p,
+                Machine::Auto,
+                false,
+            )
+            .await
+            .unwrap()
+            .shared_overlay
         };
         assert!(overlay("alpha").await);
         assert!(!overlay("beta").await);
@@ -118,8 +125,10 @@ fn a_mac_job_needs_its_projects_homebrew_packages() {
             conn_id: 0,
         };
         let cwd = at.join("");
+        let call = crate::call::Open::new(&c);
         let mac = placement(
             &f,
+            &call,
             &c,
             &params(json!({"cwd": cwd.to_str().unwrap(), "os": "macos"})),
             Machine::Auto,
@@ -144,6 +153,7 @@ fn a_mac_job_needs_its_projects_homebrew_packages() {
 
         let linux = placement(
             &f,
+            &call,
             &c,
             &params(json!({"cwd": cwd.to_str().unwrap()})),
             Machine::Auto,
