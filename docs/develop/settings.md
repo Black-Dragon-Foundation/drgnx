@@ -18,6 +18,10 @@ ships, reads or writes. The user's side is [docs/guide/settings.md](../guide/set
 - **The store.** `hattr::Settings` holds the stack, serves a root (`serve`, which attaches the two project levels),
   keeps the last good values in `runtime.db` (kv) and answers `RuntimeValues`. A file that does not parse or a value of
   the wrong kind is a `Problem` (one notice, the last good value stays).
+- **A folder's own project.** `integration_branches_in(folder)` and `flake_proof_runs_in(folder)` answer for the project
+  the folder is in, and serve it when nothing did before. They answer an error, never the values of no project, when the
+  project's own files cannot be read for that key, when the folder matches two projects, and when git says nothing of a
+  folder that is new. The merge queue, the ref watchers, a ledger's branch and the flake proof read them.
 - **Overrides.** `config/settings` sets the override level and persists it in `decisions.db` (a source store that an update never makes again; `kv` of `runtime.db` held it before).
   `Settings::set_overrides` is the trusted internal path.
 - **Trust.** `hattr::trust::CLASSES` lists the keys a repository's project file may not set (Deny) and the ones that

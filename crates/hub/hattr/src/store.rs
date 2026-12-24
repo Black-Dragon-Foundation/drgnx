@@ -1057,8 +1057,45 @@ impl Settings {
     /// another project: a folder that matches two projects, a new folder that git cannot say anything about, and a
     /// project's file that is refused or whose entry of KEY is.
     async fn values_in(self: &Arc<Self>, folder: &Path, key: &str) -> villa::Result<RuntimeValues> {
-        tracing::trace!(folder = %folder.display(), key, "settings: the project's values");
-        Ok(self.values_for(None))
+        let unknown = |why: &str| {
+            villa::Error::invalid(format!(
+                "`{key}` of the project of {} is not known: {why}",
+                folder.display()
+            ))
+        };
+        let Some(door) = self.door.get() else {
+            return Err(unknown("the hub has no table of projects"));
+        };
+        let Some(who) = door.identify_repo(folder).await? else {
+            return Ok(self.values_for(None));
+        };
+        if let (Some(why), norn::project::State::Provisional(_)) = (&who.git_error, &who.state) {
+            return Err(unknown(why));
+        }
+        let id = who.id.clone();
+        if !saman::lock(&self.served).contains_key(&id) {
+            let me = self.clone();
+            let read = saman::blocking::FS
+                .run("settings-serve", move |b| {
+                    let root = who.root.clone();
+                    me.serve_as(b, who, &root)
+                })
+                .await;
+            let (_, problems) = read
+                .map_err(|e| unknown(&e.to_string()))?
+                .map_err(|e| unknown(&e.to_string()))?;
+            for p in problems {
+                tracing::warn!(project = %id, "settings: {p}");
+            }
+        }
+        // the value and whether a file can say another one are read from one snapshot
+        let snap = self.stack.snapshot();
+        let at = scope(Some(&id));
+        match snap.unread_in(key, &at) {
+            Some((skipan::Level::Project | skipan::Level::ProjectLocal, why)) => Err(unknown(why)),
+            // a file of the user or the machine keeps its last good value, for every project alike
+            _ => Ok(load::values_in(&snap, &at)),
+        }
     }
 
     /// NAME's value in effect for PROJECT (none: global), as JSON of its runtime type, and whether PROJECT has ever

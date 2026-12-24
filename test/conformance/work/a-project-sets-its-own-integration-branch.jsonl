@@ -9,6 +9,6 @@
 {"do": "write_file", "path": "$ROOT/work/.drgnx/settings.toml", "text": "work.integration-branches = [\"develop\"]\n"}
 {"do": "poll", "conn": "c", "json": {"id": 2, "method": "queue/write", "params": {"op": "add", "repo": "$ROOT/work", "branch": "task/x", "head": "4958c6dec518dedffca8035d5892bbe1c5ab1856", "target": "develop"}}, "expect": {"id": 2, "result": {"id": "$string"}}, "within_ms": 15000, "every_ms": 200}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "streams/open", "params": {"root": "$ROOT/work", "branch": "develop"}}}
-{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"trunk": "$string"}}, "within_ms": 15000}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"trunk": "$number"}}, "within_ms": 15000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/work && git merge -q --ff-only task/x"], "expect_code": 0}
 {"do": "poll", "conn": "c", "json": {"id": 4, "method": "queue/list", "params": {}}, "expect": {"id": 4, "result": {"merges": [{"target": "develop", "state": "landed"}]}}, "within_ms": 30000, "every_ms": 200}

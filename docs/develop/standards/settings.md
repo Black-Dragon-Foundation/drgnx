@@ -103,6 +103,11 @@ announces the keys that changed (for the global stack and for every project). St
 values belong to one stream, language, document or pane: `snap.get_in(key, &Scope { language: Some("rust".into()), .. })`
 reads for that scope.
 
+A file that does not parse and an entry that is refused leave another value in effect (the last good one, or the level
+below). `snap.unread_in(key, &scope)` says so: the level whose file can say another value of the key, and the problem.
+It is none when a more specific level holds the value. A reader whose act cannot be taken back asks it and stops. The
+values and the problems are of one snapshot.
+
 **Extensions** set values through `Settings::set_by_extension(extension, key, value, level, scope_id)`, which takes
 the stream, language, document and pane levels only: every other level is refused. The value is kept in memory, never
 written to a file, and its provenance names the extension.

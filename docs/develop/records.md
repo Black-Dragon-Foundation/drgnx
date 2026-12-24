@@ -392,6 +392,8 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   It watches the integration branches' refs themselves (`refs/heads/<branch>` in the repository's git dir, the
   watcher's `Ref` event), so a merge made in a worktree the hub does not watch lands at once too.
   A ledger's branch counts as merged once it is in one of the same branches.
+  The branches are those of the repository's own project. While its settings file cannot be read, no merge is queued,
+  landed or refused, and what a plan says of its branch stays as it was.
 - **The notice** (`norn::tracker::notices::wait_cleared`): when a wait clears, "B2 landed in rel/0.1.0 at SHA; A3 is
   ready" (or "B2 is now in-review; …") goes to each attached outside agent the user bound as manager and to the
   waiting task's assignee, and a `wait-cleared` note on the waiting task wakes a hub-run manager through its digest.

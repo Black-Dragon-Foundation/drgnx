@@ -480,8 +480,27 @@ impl SettingsSnapshot {
     /// the file, or its entry of KEY. None when no such file can change the value (a more specific level holds it, or
     /// every file was read). For a reader that must not go on with a fallback.
     pub fn unread_in(&self, key: &str, scope: &Scope) -> Option<(Level, &str)> {
-        let none = self.unread.is_empty() && self.value_in(key, scope).is_err();
-        none.then_some((Level::BuiltIn, ""))
+        let def = self.defs.get(key)?;
+        for level in Level::ALL.into_iter().rev() {
+            if level == Level::BuiltIn {
+                break;
+            }
+            for tag in scope.tags(level).into_iter().flatten() {
+                let problem = match self.unread.get(&(level, tag.to_string())) {
+                    Some(Unread::File(why)) => Some(why),
+                    Some(Unread::Keys(keys)) => keys.get(key),
+                    None => None,
+                };
+                if let Some(why) = problem {
+                    return Some((level, why));
+                }
+                // this value holds, whatever a file below says; a union takes every level
+                if def.merge == Merge::Replace && self.entry(key, level, tag).is_some() {
+                    return None;
+                }
+            }
+        }
+        None
     }
 
     /// Note what the read of the file of LEVEL and TAG refused, in place of what an earlier read did.

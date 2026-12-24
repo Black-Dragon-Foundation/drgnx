@@ -186,10 +186,13 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
 - **`work.integration-branches`** (default `["rel/0.1.0", "main"]`): the branches a merge of the merge queue lands in.
   When a repository's refs move, a queued merge whose head is in one of them is marked landed, and the tasks waiting
   for it to land are ready (`ratatoskr queue list` shows the queue). A plan's ledger branch counts as merged once it is
-  in one of them.
+  in one of them. Each project has its own value: the hub takes the project of the repository that the merge is in. When
+  that project's settings file cannot be read, or its entry of this key is refused, no merge is queued or judged until
+  you repair the file; the message names the file and the line.
 
 - **`work.flake-proof-runs`** (default `3`): how many green runs after `ratatoskr flake fixed TEST COMMIT` prove a
-  flake fixed. A failure before then opens it again.
+  flake fixed. A failure before then opens it again. Each project has its own value. While the project's settings file
+  cannot be read, a green run does not count, and a failure is still kept.
 
 - **`workbench.seen-max-calls`** (default `40`): the hub tells each agent which ranges of code it sent, so that a second
   `code op=read` of a range that did not change answers one short line. An agent's context may drop old answers with

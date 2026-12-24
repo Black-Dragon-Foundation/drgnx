@@ -23,11 +23,16 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 
 /// A repository with one commit in DIR.
 fn repo(b: &saman::Blocking, dir: &Path) {
+    repo_from(b, dir, "one");
+}
+
+/// [`repo`] whose first commit says WHAT: two repositories with one first commit are clones of one project.
+fn repo_from(b: &saman::Blocking, dir: &Path, what: &str) {
     eitri::fs::create_dir_all(b, dir).unwrap();
     git(b, dir, &["init", "-q", "-b", "main"]);
     eitri::fs::write(b, dir.join("a.txt"), "a").unwrap();
     git(b, dir, &["add", "."]);
-    git(b, dir, &["commit", "-q", "-m", "one"]);
+    git(b, dir, &["commit", "-q", "-m", what]);
 }
 
 fn project_file(b: &saman::Blocking, worktree: &Path, text: &str) {
@@ -156,8 +161,8 @@ fn a_folder_reads_the_settings_of_its_own_project() {
         let work = tempfile::tempdir().unwrap();
         let at = |name: &str| work.path().join(name);
         let (shipped, team, mine) = (at("shipped"), at("team"), at("mine"));
-        for r in [&shipped, &team, &mine] {
-            repo(b, r);
+        for (r, what) in [(&shipped, "shipped"), (&team, "team"), (&mine, "mine")] {
+            repo_from(b, r, what);
         }
         project_file(
             b,
@@ -209,8 +214,8 @@ fn a_projects_settings_that_cannot_be_read_are_an_error() {
         let h = hub(b);
         let work = tempfile::tempdir().unwrap();
         let (a, other) = (work.path().join("a"), work.path().join("other"));
-        repo(b, &a);
-        repo(b, &other);
+        repo_from(b, &a, "a");
+        repo_from(b, &other, "other");
         let write = |text: &str| {
             project_file(b, &a, text);
             on(&h.s, h.s.refresh());
