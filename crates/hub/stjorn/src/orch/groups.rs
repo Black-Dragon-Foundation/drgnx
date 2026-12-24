@@ -135,6 +135,7 @@ fn listing_end(
 ) -> Result<Vec<Check>, Class> {
     match status {
         ExecStatus::TimedOut => Err(Class::Timeout),
+        ExecStatus::Stopped => Err(Class::Stopped),
         ExecStatus::Lost | ExecStatus::Infra => Err(Class::Infra),
         ExecStatus::Done if exit == Some(0) => text.and_then(|t| parse(t).ok()).ok_or(Class::Error),
         _ => Err(Class::Error),
@@ -142,9 +143,13 @@ fn listing_end(
 }
 
 /// Whether the listings that ended without groups (ENDS: class and what the run said, oldest first) hold the batch:
-/// an error at once (the same command fails the same way), a timeout or the machine's end the second time.
+/// an error at once (the same command fails the same way), a timeout or the machine's end the second time, a run
+/// that somebody stopped never.
 fn listing_hold(ends: &[(Class, String)]) -> Option<String> {
     let (class, said) = ends.last()?;
+    if *class == Class::Stopped {
+        return None;
+    }
     if *class == Class::Error {
         return Some(format!("the groups command failed (error): {said}"));
     }
@@ -591,6 +596,12 @@ mod tests {
             Err(Class::Timeout)
         );
         assert_eq!(listing_end(ExecStatus::Lost, None, None), Err(Class::Infra));
+        assert_eq!(
+            listing_end(ExecStatus::Stopped, None, None),
+            Err(Class::Stopped)
+        );
+        let stopped = (Class::Stopped, "said".to_string());
+        assert_eq!(listing_hold(&[stopped.clone(), stopped]), None);
         assert_eq!(
             listing_end(ExecStatus::Done, Some(2), Some("")),
             Err(Class::Error)
