@@ -442,6 +442,9 @@ impl Services {
         true
     }
 
+    /// SERVICE's process did useful work since its last start: its handled ends are counted from none again.
+    pub fn progress(&self, _service: Service) {} // stub of the red run
+
     /// SERVICE's start is at STEP from now.
     fn step(&self, service: Service, step: StartStep) {
         let now = crate::clock::wall()
