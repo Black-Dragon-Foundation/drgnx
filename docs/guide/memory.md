@@ -37,7 +37,9 @@ A memory can name the files that it is about, as anchors (`file:PATH` or `symbol
   at most five. A last line says how many more there are.
 - When the content of an anchored file changes, or the file goes away, the memory becomes stale. It is still recalled,
   and its line says which anchor changed. Confirm it, or write it again, when it is still true. This works for `file:`
-  anchors of a project that is open in the hub.
+  anchors of a project that is open in the hub. A search opens a project; a `code` read alone does not.
+- The hub notes the content of a file the first time it looks, after the memory was written. A change before that first
+  look is not seen.
 
 ## Candidates
 

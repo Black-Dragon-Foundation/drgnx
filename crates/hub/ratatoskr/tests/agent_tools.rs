@@ -2,6 +2,8 @@
 //! by meaning, changes five places in three files in one call, checks, commits, and finds the new text with both searches.
 //! The row counts its calls and bytes beside the same change with plain reads and edits.
 
+#![cfg(feature = "test-hooks")]
+
 use crate::control::{Bridge, tool_text};
 use crate::support::{Client, FAILED_AFTER, Hub, Root, wait_with_hub};
 use serde_json::{Value, json};
