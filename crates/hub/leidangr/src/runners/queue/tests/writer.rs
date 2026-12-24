@@ -743,6 +743,61 @@ fn an_ask_past_its_bound_names_the_message_the_owner_is_in() {
     .unwrap();
 }
 
+// [D] pure: the owner was idle for the whole bound and the writer is held; a message that the owner took only as the bound
+// ends is not the reason of the silence, so the ask's error names the store. The message is a real one, held on the owner's
+// thread (in the hub: the end of a disk pass, a runner's frame).
+#[test]
+fn an_ask_past_its_bound_names_the_store_when_a_message_has_just_begun() {
+    saman::entry(|b2| {
+        saman::block_on_current(async move {
+            let (clock, _on) = clock();
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b2, dir.path(), None, false);
+            let hold = q.pause_writer(b2);
+            let q2 = q.clone();
+            let mut ask = Box::pin(async move {
+                q2.ask_owner(|b, q, st| q.submit_in(b, st, job("xn", Priority::P4, T0), T0))
+                    .await
+            });
+            assert!(polled(&mut ask).is_none(), "the answer waits for the ack");
+            q.job_on_owner("xn");
+            // the end of the disk pass that the restore started is a message too: it comes before the windows
+            q.disk_idle(b2);
+            owner_idle(&q);
+            let past = forseti::sizing::StoreBounds::default().ask_bound()
+                + std::time::Duration::from_secs(1);
+            clock.advance(past);
+            assert!(polled(&mut ask).is_none(), "the first window had progress");
+            // the second window is silent to its end; then the owner takes a message, and is in it when the ask looks
+            clock.advance(past);
+            let (reached, here) = std::sync::mpsc::channel::<()>();
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            q.tell_owner(move |b, _, _| {
+                saman::delivered(reached.send(()), "the owner is in the message");
+                // held until the test drops its sender: the wait's error is the release
+                if saman::recv(b, &wait).is_ok() {
+                    tracing::debug!("the message was released by a word");
+                }
+            });
+            saman::recv_timeout(b2, &here, std::time::Duration::from_secs(10))
+                .expect("the owner took the message");
+            let err = bounded("the ask's end", ask)
+                .await
+                .expect_err("past its bound");
+            drop(go);
+            hold.release();
+            q.settle(b2);
+            assert_eq!(err.kind(), villa::Kind::Timeout);
+            assert!(
+                err.message().contains(super::super::owner::STORE_TOO_SLOW),
+                "{}",
+                err.message()
+            );
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure (M12, test 16): a blocking setup ask (the hub's start and the hand-fed tests ask from a thread with no
 // runtime) whose batch is not acknowledged within the same bound gets the same `StoreTooSlow`, on the asker's clock and
 // with no tokio timer; its transition stays.
