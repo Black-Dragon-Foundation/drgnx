@@ -31,6 +31,8 @@ const WAIT: u64 = 120;
 
 /// How long a row's real hub may be held before the harness ends the row as hung.
 const MAC_HUB_HELD: std::time::Duration = std::time::Duration::from_secs(600);
+/// How long one `jobs check` of a row may take.
+const MAC_CHECK_HELD: std::time::Duration = std::time::Duration::from_secs(360);
 
 fn host() -> String {
     stig::var("DRGNX_TEST_MAC_RUNNER").expect("DRGNX_TEST_MAC_RUNNER: the macOS lane sets it")
@@ -606,15 +608,47 @@ impl OnMac {
         let out = self.root.dir.path().join(format!("out-{tag}"));
         let (w, o) = (wt.display().to_string(), out.display().to_string());
         let tag = format!("tag={tag}");
-        let (rc, mut text) = self.cli(
-            b,
-            wt,
-            &["jobs", "check", &w, &tag, stage, "--wait", "--out", &o],
+        let ran = ratatoskr::proc::Command::new(BIN)
+            .args(["jobs", "check", &w, &tag, stage, "--wait", "--out", &o])
+            .env_clear()
+            .envs(self.root.vars())
+            .current_dir(wt)
+            // the row's own bound, under the harness's: a check that hangs still says what the queue and the Mac see
+            .deadline(MAC_CHECK_HELD)
+            .output(b)
+            .unwrap_or_else(|e| panic!("jobs check {stage}: {e}\n{}", self.held(b, wt)));
+        let rc = ran.status.code().unwrap_or(-1);
+        let mut text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&ran.stdout),
+            String::from_utf8_lossy(&ran.stderr)
         );
         for entry in eitri::fs::read_dir(b, &out).into_iter().flatten().flatten() {
             text.push_str(&eitri::fs::read_to_string(b, entry.path()).unwrap_or_default());
         }
         (rc, text)
+    }
+
+    /// What a check that hangs leaves to read: the queue's jobs with why they wait, the hub's log, and on the Mac the
+    /// runner account's processes with the open files and a sample of its `serve`.
+    fn held(&self, b: &saman::Blocking, wt: &Path) -> String {
+        let (_, jobs) = self.cli(b, wt, &["jobs", "--once"]);
+        let on_mac = "ps -axo pid,ppid,etime,stat,command; for p in $(pgrep -f 'sleipnir serve'); do lsof -p $p; \
+                      sample $p 3 -file /dev/stdout; done";
+        let mac = ratatoskr::proc::Command::new("ssh")
+            .args([host().as_str(), on_mac])
+            .env_clear()
+            .envs(self.root.vars())
+            .deadline(std::time::Duration::from_secs(60))
+            .output(b)
+            .map_or_else(
+                |e| format!("the Mac did not answer: {e}"),
+                |o| String::from_utf8_lossy(&o.stdout).into_owned(),
+            );
+        format!(
+            "== jobs\n{jobs}\n== hub\n{}\n== mac\n{mac}",
+            self.hub.stderr_text(b)
+        )
     }
 
     /// The project of [`SMALL`], added to the hub.
