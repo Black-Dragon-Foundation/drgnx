@@ -136,3 +136,11 @@ tarball; MIT OR Apache-2.0, accepted by `deny.toml`): `regex-lite` 0.1.6, no def
   - tsx and typescript: tree-sitter-javascript (as above) and
     tree-sitter/tree-sitter-typescript@8e13e1db35b941fc57f2bd2dd4628180448c17d5
   - yaml: tree-sitter-grammars/tree-sitter-yaml@b733d3f5f5005890f324333dd57e1f0badec5c87
+
+## https://github.com/likec4/likec4@v1.62.0
+
+- URL: https://github.com/likec4/likec4
+- Commit: the release v1.62.0 (npm `likec4` 1.62.0)
+- Licence: MIT; the libraries and the font inside the page are MIT and OFL-1.1 (`LICENSES/third-party/LICENSE-likec4-page`)
+- Files: `docs/architecture/map.html` (the interactive architecture map: LikeC4's page with the model
+  `docs/architecture/drgnx.c4`)

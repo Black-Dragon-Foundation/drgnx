@@ -298,21 +298,15 @@ the window](docs/guide/customising.md). These describe the design. They do not m
 The hub is the centre of the system. Every other part, whether an editor window, an agent CLI or a runner, talks to
 the hub.
 
-```text
- editor window        agent CLIs (MCP)        runners (other machines)
-      |                     |                          |
-      +---------------------+--------------------------+
-                            |
-                  ratatoskr  (the hub, one per user)
-      +-----------+-----------+-----------+-----------+
-      | agents    | jobs and  | code      | records   |
-      | + sandbox | runners   | search    | + memory  |
-      | (hermod,  | (leidangr,| (hrafn,   | (norn,    |
-      | gleipnir) | sleipnir) | muninn)   | urdr)     |
-      +-----------+-----------+-----------+-----------+
-                            |
-                the standards crates (crates/std)
-```
+<a href="https://black-dragon-foundation.github.io/drgnx/architecture/map.html">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.png">
+    <img src="docs/assets/architecture-light.png" alt="The programs of drgnx: the editor and the command line talk to the hub. The hub starts helper processes and agents, sends jobs to runners over SSH, keeps its data in SQLite, and forwards model calls to the providers.">
+  </picture>
+</a>
+
+**[Open the interactive map](https://black-dragon-foundation.github.io/drgnx/architecture/map.html)**: click a box to
+go inside it, from the whole system down to the crates. A dashed border means that the part is still in development.
 
 - **The hub** (`ratatoskr`) is one service for each user. It serves the hub protocol, and it serves the same tools to
   agents through an MCP server.
