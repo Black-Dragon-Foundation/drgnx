@@ -170,12 +170,15 @@ fn a_hold_ends_with_its_holder() {
     .unwrap();
 }
 
-/// Catches: a project that a late question opens behind the hub's stop, which nobody closes then.
+/// Catches: a project that a late question opens behind the hub's stop, which nobody closes then. The project that was open
+/// has no turns any more. One that was never open gets its first turn only then, and the list refuses it.
 #[test]
 fn nothing_opens_after_the_stop() {
-    saman::entry(|_b| {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other");
+        repo(b, &other);
         saman::Executor::new(2).unwrap().block_on(async move {
-            let dir = tempfile::tempdir().unwrap();
             let (front, root, _stores) = rig(dir.path()).await;
             let project = front.search.project(&*front, &root).await.unwrap();
             let id = project.id().to_owned();
@@ -184,7 +187,9 @@ fn nothing_opens_after_the_stop() {
             let closed = front.opens.read(|l| l.get(&id).map(|p| p.state.clone()));
             let why = ClosedWhy::HubStop;
             assert_eq!(closed, Some(State::Closed { why }));
-            let Err(e) = front.search.project(&*front, &root).await else {
+            let again = front.search.project(&*front, &root).await;
+            assert!(again.is_err(), "a project opened again after the stop");
+            let Err(e) = front.search.project(&*front, &other).await else {
                 panic!("a project opened after the stop");
             };
             assert!(e.message.contains("the hub stops"), "{e:?}");
