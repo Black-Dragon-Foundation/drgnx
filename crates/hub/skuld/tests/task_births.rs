@@ -3,7 +3,8 @@
 //!
 //! test-pattern: D (the workspace's own sources, read as text).
 //!
-//! Every `EntityNew { … }` in the production code of `norn`, `stjorn` and `ratatoskr` is checked by its `kind`:
+//! Every `EntityNew { … }` in the production code of every crate of the hub but `urdr` (the store itself) is checked by
+//! its `kind`, so code that moves to another crate is still read:
 //! - `"task"` is built only by `norn::lifecycle::task::born` (the exit from none; a job's own tasks are born through
 //!   it too, `BirthFrom::Job`);
 //! - `"plan"` only by `norn::plan::write`;
@@ -19,9 +20,6 @@
 //! items and the files their `mod NAME;` names).
 
 use std::path::{Path, PathBuf};
-
-/// The crates scanned, under `crates/hub/`.
-const CRATES: &[&str] = &["norn", "stjorn", "ratatoskr", "holl"];
 
 /// The one writer of each kind: (kind, file under `crates/hub/`, fn).
 const WRITERS: &[(&str, &str, &str)] = &[
@@ -340,8 +338,10 @@ fn read_text(b: &saman::Blocking, path: &Path) -> String {
 /// The production files of the scanned crates, as (path under `crates/hub/`, text).
 fn sources(b: &saman::Blocking, hub: &Path) -> Vec<(String, String)> {
     let mut files = Vec::new();
-    for c in CRATES {
-        rust_files(b, &hub.join(c).join("src"), &mut files);
+    for e in eitri::fs::read_dir(b, hub).unwrap().flatten() {
+        if e.file_name() != "urdr" {
+            rust_files(b, &e.path().join("src"), &mut files);
+        }
     }
     files.sort();
     let mut test_files = Vec::new();
