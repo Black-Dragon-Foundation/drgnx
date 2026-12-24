@@ -54,6 +54,7 @@ straumr = { clean = true, state = true }
 brokkr = { clean = true, state = true }
 sleipnir = { clean = true, platform = true, state = true, lean = true, state_later = ["no-poll"] }
 hofr = { clean = true, state = true, platform = true }
+jord = { clean = true, state = true, platform = true }
 gleipnir = { clean = true, state = true, lean = true }
 njosn = { clean = true, state = true }
 gleipnir-escape = { clean = true, state = true, state_later = ["no-poll"] }
@@ -1068,7 +1069,7 @@ loop_later = ["loop-fixed-const"]
 [[signal]]
 name = "psi"
 source = ["/proc/pressure", "pressure/cpu", "pressure/memory", "pressure/io", "cpu.pressure", "memory.pressure", "io.pressure"]
-readers = ["crates/hub/sleipnir/src/linux/psi.rs"]
+readers = ["crates/hub/jord/src/linux/psi.rs"]
 views = ["crates/hub/sleipnir/src/serve/telemetry.rs"]
 # saman's stall judge reads the hub's own pressure before the runner's reader can serve it (std below hub)
 later = ["crates/std/saman/src/stall/evidence.rs"]

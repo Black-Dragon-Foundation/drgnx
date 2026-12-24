@@ -1,0 +1,43 @@
+[package]
+name = "jord"
+description = "Jord, the earth under the runners: the host layer (the machine probe, the slices and units, the one podman argv, the mounts a job gets), on Linux and on a Mac"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# what only a running `serve` asks the machine: logind's sessions, Homebrew, and Gleipnir's search for `sandbox-exec`
+runner = ["dep:gleipnir"]
+# test-only entry points (the machine's figures from a file); compiled away otherwise
+test-hooks = []
+
+# Blocking, no tokio: the job helper, `drgnx-key` and `drgnx-njosn` build with it for the static runner bundle.
+[dependencies]
+forseti = { path = "../forseti", version = "0.1.0" }  # a job's spec, its outputs and the machine's facts
+hofr = { path = "../hofr", version = "0.1.0" }  # the probe's facts are the protocol's
+njosn = { path = "../njosn", version = "0.1.0" }  # the mount table of a traced job
+gleipnir = { path = "../gleipnir", version = "0.1.0", optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true  # the name of a program's entry in the view table
+rustix = { workspace = true, features = ["event"] }
+libc.workspace = true
+villa.workspace = true
+eitri.workspace = true
+draugr.workspace = true
+stund.workspace = true
+saman.workspace = true
+annall.workspace = true
+stig.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+raun.workspace = true  # a test that needs its own environment runs in a child of its binary (`raun::proc::rerun_test`)
+hlaup = { path = "../hlaup", version = "0.1.0" }  # stand-in scripts written and run, never busy (ETXTBSY)
+skuld = { path = "../skuld", version = "0.1.0" }
+tempfile.workspace = true
+
+[lints]
+workspace = true
