@@ -39,7 +39,7 @@ Found by the spike (rootless podman as the outer engine):
 | `--security-opt unmask=ALL` | without it the inner crun cannot mount `/proc` ("mount `proc` to `proc`: Operation not permitted") |
 | `--security-opt label=disable` | as `ctr.sh` |
 | `--device /dev/fuse`, `--device /dev/net/tun` | fuse-overlayfs storage; slirp4netns |
-| `--memory` = `--memory-swap` | runners 3g, harness 2g |
+| `--memory`, `--memory-swap` | runners 3g and 4g: 1 GiB of swap, which a paused job's memory goes to; harness 2g and no swap |
 
 The image also needs `newuidmap` and `newgidmap` made setuid (a rootless image build drops their file capabilities), a
 subuid and subgid ranges for `runner` inside the 65536 ids the outer container maps (`1:999` and `1001:64535`: every id

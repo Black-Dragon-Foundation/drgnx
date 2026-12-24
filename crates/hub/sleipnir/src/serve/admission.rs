@@ -245,6 +245,7 @@ impl Ctx {
             input_key: o.input_key,
             slot: None,
             no_trace: None,
+            test_job: false,
         };
         // R1: the register entry first, then the folder; an entry that cannot be written refuses the offer
         if let Err(e) = self.register_job(b, &dir, &meta.spec) {
@@ -534,6 +535,7 @@ mod tests {
                 input_key: key.into(),
                 slot: started.then_some(slot),
                 no_trace: None,
+                test_job: false,
             },
         )
     }

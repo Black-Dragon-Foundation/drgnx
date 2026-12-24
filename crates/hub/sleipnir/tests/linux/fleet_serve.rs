@@ -365,14 +365,23 @@ impl Link {
         })
     }
 
-    /// Waits until JOB's log, as received, shows TEXT.
+    /// Waits until JOB's log, as received, shows TEXT. A job that ends without it fails the row at once, with its result
+    /// and its log.
     fn log_until(&mut self, job: &str, text: &str) {
         let what = format!("{job}'s log to show {text:?}");
-        while !String::from_utf8_lossy(&self.log(job)).contains(text) {
-            self.next(&what, |f| match f {
-                Frame::Log { r, .. } if r.job == job => Some(()),
+        loop {
+            let log = String::from_utf8_lossy(&self.log(job)).into_owned();
+            if log.contains(text) {
+                return;
+            }
+            let ended = self.next(&what, |f| match f {
+                Frame::Log { r, .. } if r.job == job => Some(None),
+                Frame::Finished { r, result } if r.job == job => Some(Some(result.clone())),
                 _ => None,
             });
+            if let Some(result) = ended {
+                panic!("{job} ended without {text:?}: {result}\n{log}");
+            }
         }
     }
 
@@ -461,6 +470,119 @@ mod serve {
             );
             b.send(&Frame::Done { r });
             b.bye();
+        })
+        .unwrap();
+    }
+
+    /// [C] (the allocator design, 5.3.5) A machine that is short of memory pauses a job and does not end it, on a real cgroup:
+    /// the younger of two jobs holds 300 MiB of its own, its cgroup is frozen, and that memory goes to swap; when the
+    /// memory is there again the job goes on, reads what it wrote, and passes. Its slice has the weights of its priority.
+    /// The shortage is the machine frame's reserve: more than the machine has.
+    #[test]
+    #[ignore = "fleet"]
+    fn a_paused_jobs_memory_goes_to_swap_and_it_goes_on_and_passes() {
+        const HOLDS: &str = "head -c 314572800 /dev/zero | tr '\\0' x > /tmp/held; echo started; mkfifo /tmp/gate; \
+             read x < /tmp/gate; test \"$(tr -d x < /tmp/held | wc -c)\" = 0 && test \"$(wc -c < /tmp/held)\" = 314572800";
+        // with ACTS each window is one at the shortage's target while the memory is short; no other rule acts
+        let machine = |reserve_mib: u64, acts: bool| {
+            let mut sizing = forseti::SizingSettings {
+                dedicated_reserve_mib: reserve_mib,
+                ..Default::default()
+            };
+            let always =
+                std::collections::BTreeMap::from([(forseti::control::Signal::MemFullWork, 0.0)]);
+            sizing.control.dedicated.hold = always.clone();
+            sizing.control.dedicated.shed = if acts { always } else { Default::default() };
+            sizing.control.dedicated.slow.clear();
+            Frame::Machine {
+                role: forseti::MachineRole::Dedicated,
+                sizing: Box::new(sizing),
+            }
+        };
+        saman::entry(|b| {
+            let (r1, prefix) = ("r1", "fspau");
+            // the tree's layer: an overlay's upper can't be on the fake runner's own overlay
+            let base = sh(
+                b,
+                r1,
+                "test -w /fleet/storage && echo /fleet/storage || echo /tmp",
+            );
+            let root = root_in(b, r1, &base, "fs-pause", &[BUNDLE]);
+            let img = image(b, r1);
+            let mut a = Link::open(b, r1, &root, BUNDLE, "hubpa", prefix);
+            a.hello();
+            let (old, young) = (jr("other", 1), jr("held", 2));
+            a.offer_when_free(&old, &spec(PARKED));
+            a.start(&old, &img);
+            let mut holds = spec(HOLDS);
+            holds.mem_mib = Range {
+                min: 64,
+                max: 1024,
+            };
+            a.offer_when_free(&young, &holds);
+            a.start(&young, &img);
+            a.log_until("other", "started\n");
+            a.log_until("held", "started\n");
+            let of_slice = |file: &str| {
+                let slice = "$(systemctl --user show -p ControlGroup --value drgnx-runner-work-held_1.slice)";
+                sh(
+                    b,
+                    r1,
+                    &format!("f=/sys/fs/cgroup{slice}/{file}; [ ! -e $f ] || cat $f"),
+                )
+            };
+            assert_eq!(of_slice("cpu.weight"), "20");
+            // a disk weight has the file of the scheduler that reads it, or none
+            for file in ["io.weight", "io.bfq.weight"] {
+                let w = of_slice(file);
+                assert!(w.is_empty() || w == "default 20", "{file}: {w:?}");
+            }
+
+            a.send(&machine(1_000_000, true));
+            a.send(&Frame::JobWaiting {
+                yes: true,
+                head: None,
+            });
+            let frozen = a.next("the pause", |f| match f {
+                Frame::Froze { r, signal, .. } => Some((r.clone(), *signal)),
+                Frame::Finished { r, result } => panic!("{r:?} ended: {result}"),
+                _ => None,
+            });
+            assert_eq!(
+                frozen,
+                (young.clone(), Some(forseti::control::Signal::MemFullWork))
+            );
+            // the machine stays short by that reserve, whatever a reclaim frees: from here on only the reclaim goes on, and no
+            // window ends the paused job for the shortage that stays
+            a.send(&machine(1_000_000, false));
+            assert!(of_slice("cgroup.events").contains("populated 1"));
+            skuld::wait_until("200 MiB of the paused job to be in swap", WAIT, || {
+                let swapped: u64 = of_slice("memory.swap.current").parse().unwrap();
+                (swapped >= 200 << 20).then_some(())
+            });
+            // and the runner's own reclaim took it there, not the pressure of the machine that the fake runner is on
+            let stat = of_slice("memory.stat");
+            let pages: u64 = stat
+                .lines()
+                .find_map(|l| l.strip_prefix("pgsteal_proactive "))
+                .unwrap_or_else(|| panic!("no pages of a reclaim that was asked for: {stat}"))
+                .parse()
+                .unwrap();
+            assert!(pages * 4096 >= 200 << 20, "{pages} pages: {stat}");
+
+            a.send(&machine(0, false));
+            a.next("the job to go on", |f| match f {
+                Frame::Thawed { r, .. } if *r == young => Some(()),
+                Frame::Finished { r, result } => panic!("{r:?} ended: {result}"),
+                _ => None,
+            });
+            for (r, job) in [(&young, "held"), (&old, "other")] {
+                release(b, r1, prefix, job);
+                let result = a.finished(r);
+                assert_eq!(verdict(&result), "Pass", "{result}");
+                a.send(&Frame::Done { r: r.clone() });
+            }
+            a.bye();
         })
         .unwrap();
     }

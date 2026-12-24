@@ -126,7 +126,7 @@ impl Probe {
         let mut read = PressureRead {
             avail_mib: mem.available_mib,
             mem_total_mib: mem.total_mib,
-            swap: self.swap(b).usable(),
+            swap_free_mib: self.swap(b).free_mib,
             user_need_mib: self.user_session_need_mib(b),
             mem_some_system_us: system(mem_k, false),
             io_full_system_us: system(psi::Kind::Io, true),
@@ -157,6 +157,7 @@ impl Probe {
                         need_mib: s.need_mib(),
                         current_mib: s.current / (1024 * 1024),
                         peak_mib: s.peak / (1024 * 1024),
+                        swap_mib: s.swap / (1024 * 1024),
                         mem_some_us: s.memory_pressure.some.total,
                     },
                 );
@@ -543,13 +544,6 @@ pub struct Swap {
     pub free_mib: u64,
 }
 
-impl Swap {
-    /// Whether the machine has swap with room: a controller may then rely on a freeze-and-swap-out.
-    pub fn usable(&self) -> bool {
-        self.total_mib > 0 && self.free_mib > 0
-    }
-}
-
 pub fn parse_swap(text: &str) -> Swap {
     let kib = |key: &str| {
         text.lines()
@@ -572,6 +566,8 @@ pub struct JobRead {
     pub current_mib: u64,
     /// Its slice's `memory.peak`, MiB (0 on a kernel without it): the controller's owed growth stops at it.
     pub peak_mib: u64,
+    /// Its `memory.swap.current`, MiB: what a freeze pushed out and it has not read back.
+    pub swap_mib: u64,
     /// `total` of its slice's `memory.pressure` `some`, µs.
     pub mem_some_us: u64,
 }
@@ -583,8 +579,8 @@ pub struct JobRead {
 pub struct PressureRead {
     pub avail_mib: u64,
     pub mem_total_mib: u64,
-    /// Swap or zram with free space.
-    pub swap: bool,
+    /// The free swap or zram, MiB (0: none): what a freeze can push out here.
+    pub swap_free_mib: u64,
     /// What the user session needs: `app.slice` and `session.slice` summed (memory adds, pressure does not).
     pub user_need_mib: u64,
     pub mem_some_system_us: u64,
@@ -644,6 +640,8 @@ pub struct CgroupStat {
     pub shmem: u64,
     /// `memory.stat`'s `slab_reclaimable` (kernel caches that the kernel gives back under pressure: part of `kernel`).
     pub slab_reclaimable: u64,
+    /// `memory.swap.current` (0 on a kernel without it).
+    pub swap: u64,
     /// `memory.events`' `oom`: how often the cgroup's own limit stopped an allocation that the kernel's OOM killer then
     /// judged (here or below).
     pub oom: u64,
@@ -693,6 +691,7 @@ impl CgroupStat {
             kernel,
             shmem: key(&stat, "shmem"),
             slab_reclaimable: key(&stat, "slab_reclaimable"),
+            swap: read("memory.swap.current").map(|s| num(&s)).unwrap_or(0),
             oom: key(&events, "oom"),
             peak: read("memory.peak").map(|s| num(&s)).unwrap_or(0),
             oom_kill: key(&events, "oom_kill"),
@@ -719,6 +718,12 @@ impl CgroupStat {
     /// [`Self::need_bytes`] in MiB.
     pub fn need_mib(&self) -> u64 {
         self.need_bytes() / (1024 * 1024)
+    }
+
+    /// The job's need with what the kernel or a pause moved to swap, bytes: what its history row's peak counts, so a job
+    /// that was pushed out does not teach a smaller need.
+    pub fn need_with_swap_bytes(&self) -> u64 {
+        self.need_bytes() + self.swap
     }
 }
 

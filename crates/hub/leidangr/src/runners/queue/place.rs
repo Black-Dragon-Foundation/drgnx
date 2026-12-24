@@ -222,6 +222,7 @@ impl Queue {
             .map(|j| Self::forseti_job(j))
             .collect();
         let eff = Self::effective_in(st, &all);
+        Self::tell_priorities(st, &eff);
         Self::drains(st, &eff, now);
         t.evict = self.drain_evict(b, st, &eff, now, &mut t.outcomes);
         if queued.is_empty() {
@@ -300,6 +301,42 @@ impl Queue {
             .collect();
         self.tell_runners(st, &waiting, now);
         t
+    }
+
+    /// Tells each runner the priority that its jobs count with now, by EFF (the effective priorities): a job that a more
+    /// important one waits for counts as that one, for the runner's rank and for the job's CPU and disk weights. Only a
+    /// change is sent.
+    fn tell_priorities(st: &mut Core, eff: &HashMap<JobId, Priority>) {
+        let mut open: HashMap<String, BTreeSet<String>> = HashMap::new();
+        for j in st.store.live_arcs() {
+            let Some((attempt, a)) = st.attempts.current(&j.id) else {
+                continue;
+            };
+            if !a.state.open() || is_canary(&j.id) {
+                continue;
+            }
+            let (runner, nonce) = (a.runner.clone(), a.nonce);
+            let priority = eff.get(&JobId(j.id.clone())).copied().unwrap_or(j.own);
+            if let Some(rr) = st.runners.get_mut(&runner)
+                && rr.prio_told.get(&j.id) != Some(&(attempt, priority))
+            {
+                rr.session.send(Frame::Priority {
+                    r: JobRef {
+                        job: j.id.clone(),
+                        attempt,
+                        nonce,
+                    },
+                    priority,
+                });
+                rr.prio_told.insert(j.id.clone(), (attempt, priority));
+            }
+            open.entry(runner).or_default().insert(j.id.clone());
+        }
+        for (name, rr) in &mut st.runners {
+            let here = open.get(name);
+            rr.prio_told
+                .retain(|job, _| here.is_some_and(|h| h.contains(job)));
+        }
     }
 
     /// This tick's drains (design §5.6, `forseti::drain`): a whole-machine timing run waits while any P1–P2 job is
@@ -481,11 +518,12 @@ impl Queue {
                         0,
                         !q.oom_grants.is_empty(),
                     );
+                    let need = est.counted_mib(st.pause_swap_of(&c.name)).unwrap_or(0);
                     room.insert(
                         c.name.clone(),
                         forseti::control::RoomHead {
                             prio: *prio,
-                            need_mib: est.mem_p95_mib.unwrap_or(0).max(job.spec.mem_mib.min),
+                            need_mib: need.max(job.spec.mem_mib.min),
                         },
                     );
                 }
@@ -557,16 +595,18 @@ impl Queue {
     /// Why a runner whose last state is RD (none until it has told one) may not be given job JOB (none: a build that
     /// is no queued job) that needs DISK_NEED_MIB of disk, if it may not: its controller holds it (its reason; a drain
     /// for JOB itself holds nothing, nor for a job with estimate EST that may backfill, nor the disk's pressure a light
-    /// one: [`forseti::control::holds_for`]), or its disk does not cover the job. A hint from the last state; the pull is
-    /// what gives a job ([`Self::pull_refusal`]).
+    /// one, nor a paused job one of a higher effective priority: [`forseti::control::holds_for`]), or its disk does not
+    /// cover the job. A hint from the last state; the pull is what gives a job ([`Self::pull_refusal`]).
     pub(super) fn hint_refusal(
         rd: Option<&ReadyNow>,
-        job: Option<(&Job, &forseti::estimate::KeyEstimate)>,
+        job: Option<(&Job, Priority, &forseti::estimate::KeyEstimate)>,
         disk_need_mib: u64,
     ) -> Option<WaitReason> {
         let rd = rd?;
         let held = match job {
-            Some((j, est)) => forseti::control::holds_for(&rd.state, &j.id, est, j.spec.heavy()),
+            Some((j, eff, est)) => {
+                forseti::control::holds_for(&rd.state, &j.id, eff, est, j.spec.heavy())
+            }
             None => rd.state.state.holds(&JobId(String::new())),
         };
         if let Some(reason) = held {
@@ -578,10 +618,15 @@ impl Queue {
         None
     }
 
-    /// Why runner NAME (R) has no pull that JOB (QJOB in the store) fits, if it has none: it said no state yet, its
-    /// controller is not in `fill`, its disk does not cover the job, it has no standing pull, or its pull's free
-    /// figure does not cover the job's need by the start rule ([`forseti::control::fits`]).
-    fn pull_refusal(st: &Core, name: &str, r: &Remote, job: &Job, q: &QJob) -> Option<WaitReason> {
+    /// Why runner NAME (R) has no pull that JOB (QJOB in the store) of effective priority EFF fits, if it has none: it
+    /// said no state yet, its controller is not in `fill`, its disk does not cover the job, it has no standing pull, or
+    /// its pull's free figure does not cover the job's need by the start rule ([`forseti::control::fits`]).
+    fn pull_refusal(
+        st: &Core,
+        (name, r): (&str, &Remote),
+        (job, eff): (&Job, Priority),
+        q: &QJob,
+    ) -> Option<WaitReason> {
         let min = job.spec.mem_mib.min;
         let Some(rd) = r.ready.as_ref() else {
             return Some(WaitReason::NoRoom {
@@ -597,7 +642,7 @@ impl Queue {
             q.evictions,
             !q.oom_grants.is_empty(),
         );
-        if let Some(why) = Self::hint_refusal(Some(rd), Some((job, &est)), disk_mib) {
+        if let Some(why) = Self::hint_refusal(Some(rd), Some((job, eff, &est)), disk_mib) {
             return Some(why);
         }
         let free = r.pull.unwrap_or(rd.state.free_for_jobs_mib);
@@ -654,7 +699,8 @@ impl Queue {
         let cores = r
             .and_then(|r| r.probe_facts.as_ref())
             .map_or(u32::MAX, |p| p.cores);
-        crate::runners::local::in_place(&job.id, spec, &est, &rd.state, pulling, cores)
+        let eff = effs.get(&job.id).copied().unwrap_or(job.own);
+        crate::runners::local::in_place((&job.id, eff), spec, &est, &rd.state, pulling, cores)
     }
 
     /// The machines that might take JOB (QJOB in the store): this machine (a keyed job's keys reach it through the
@@ -662,15 +708,17 @@ impl Queue {
     /// time its inputs take to be made present there, and one where an input can't be is kept off
     /// ([`Self::cost_inputs`]). The second value is every machine kept off before placement, each with its refusal. Each runner's transfer counts its overlay's bytes unless an attempt there synced these inputs
     /// before. The hub does not judge memory here: the runner is the one admitter, and a refusal it made is held by
-    /// its room: a runner whose last `room` does not cover the job's minimum is not offered it (a call with no AT, the
-    /// head's reservation, ignores that).
+    /// its room: a runner whose last `room` does not cover the job's minimum is not offered it. AT is the time and the
+    /// job's effective priority (a call with none, the head's reservation, ignores the room).
     pub(super) fn candidates(
         &self,
         st: &Core,
         job: &Job,
         q: &QJob,
-        at: Option<u64>,
+        at: Option<(u64, Priority)>,
     ) -> (Vec<Candidate>, Vec<Refusal>) {
+        let eff = at.map(|(_, eff)| eff);
+        let at = at.map(|(now, _)| now);
         // the job's runs on every machine: each candidate's estimate reads them, with what placement learned
         let history = st.history_of(&forseti::history_key(&job.spec));
         // the kind pin: a job that acts in place (a session's, a sealed, a keyed, a progress-watched one, a server) is
@@ -796,13 +844,13 @@ impl Queue {
             // the runner's controller is the one that decides it can start one. A call without AT (a move's check) does
             // not need the pull. The health canary is no job of its work: never held off for it.
             // (a runner away has no pull: the filter below says it is away, which is the word that tells the user)
-            if at.is_some()
+            if let Some(eff) = eff
                 && !is_canary(&job.id.0)
                 && !matches!(
                     state,
                     RunnerState::Unreachable { .. } | RunnerState::Sleeping { .. }
                 )
-                && let Some(why) = Self::pull_refusal(st, name, r, job, q)
+                && let Some(why) = Self::pull_refusal(st, (name, r), (job, eff), q)
             {
                 off.push(refusal(name, why, Class::Transient, None));
                 continue;
@@ -1231,7 +1279,7 @@ impl Queue {
             self.carry(b, st, fx, None, now, &mut t.outcomes);
             return;
         }
-        let (mut cands, off) = self.candidates(st, job, &q, Some(now));
+        let (mut cands, off) = self.candidates(st, job, &q, Some((now, eff)));
         // what the pick met on each machine, for the wait's words
         let mut seen: BTreeMap<String, WaitReason> = BTreeMap::new();
         // a drained machine takes no job but its whole-machine run
@@ -1552,6 +1600,7 @@ impl Queue {
         // the job answers the pull: it is used up, and the runner pulls again when it fills
         if let Some(rr) = st.runners.get_mut(name) {
             rr.pull = None;
+            rr.prio_told.insert(id.clone(), (r.attempt, eff));
         }
         Self::put_attempts(st, &id);
         // the offer leaves after the ack of the batch that holds the job's `Starting`; once it is out, the job is offered

@@ -363,7 +363,8 @@ fn learned_placement_comes_back_after_a_restart() {
         let runs = [
             ("desktop", ran("Pass", 600.0, false), 10),
             ("laptop", ran("Red", 900.0, false), 20),
-            // a disturbed run teaches nothing; a timeout is kept (a censored row, job-sizing design §5.1)
+            // a run that was paused teaches its memory and no time; a timeout is kept (a censored row, job-sizing design
+            // §5.1)
             ("laptop", ran("Pass", 9000.0, true), 30),
             ("laptop", ran("Timeout", 9000.0, false), 40),
         ];
@@ -385,18 +386,112 @@ fn learned_placement_comes_back_after_a_restart() {
                 st.learned.clone(),
                 st.history_of(&key)
                     .iter()
-                    .map(|r| r.io_mib)
+                    .map(|r| (r.io_mib, r.disturbed))
                     .collect::<Vec<_>>(),
             )
         });
         assert_eq!(learned, live);
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(
+            rows.iter().filter(|(_, disturbed)| *disturbed).count(),
+            1,
+            "a restart still knows which run was paused: {rows:?}"
+        );
         assert!(
-            rows.iter().all(|io| *io == 1200),
+            rows.iter().all(|(io, _)| *io == 1200),
             "the IO a job read and wrote survives a restart"
         );
     })
 }).unwrap();
+}
+
+/// The schema number of the file at PATH, its jobs, its pass records and its history rows.
+fn number_and_rows(path: &std::path::Path) -> (String, [i64; 3]) {
+    let c = urdr::open_scratch(path).unwrap();
+    let count = |table: &str| -> i64 {
+        c.query_row(&format!("select count(*) from {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    let number = c
+        .query_row("select value from meta where key = 'schema'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    (
+        number,
+        [count("job"), count("job_unit_pass"), count("rq_history")],
+    )
+}
+
+// [D] pure (jobs.db 15 to 16, `rq_history.disturbed`): a file at 15 with a job in its queue, a pass record and a history
+// opens at 16 with every row, no run of it was paused, and the job is placed. The copy that the step made first, put back
+// as `ratatoskr update --back` does, is a file at 15 with the same rows
+#[test]
+fn a_filled_jobs_db_at_15_keeps_its_queue_and_its_history() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("jobs.db");
+            let waiting = job("x1", Priority::P3, 64);
+            let key = forseti::history_key(&waiting.spec);
+            {
+                let (q, _rx) = test_queue(b, dir.path(), None, true);
+                let spec = waiting.spec.clone();
+                q.submit_on_owner(waiting, 100);
+                q.hand(move |_, q, st| {
+                    for (peak, at) in [(100, 10), (200, 20)] {
+                        let ran = json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": peak});
+                        q.record_run(st, &spec, "r1", &ran, at);
+                    }
+                });
+                q.flush().await;
+                assert!(q.end(b).is_some(), "the queue ended");
+            }
+            {
+                // the file as the version before wrote it
+                let c = urdr::open_scratch(&path).unwrap();
+                c.execute_batch(
+                    "alter table rq_history drop column disturbed; \
+                     update meta set value = '15' where key = 'schema'; \
+                     insert into job_unit_pass(stage, unit, key, job, at, tests) values ('s', 'u', 'k', 'xp', 1, 5);",
+                )
+                .unwrap();
+            }
+            let (number, before) = number_and_rows(&path);
+            assert_eq!(number, "15");
+            assert!(before.iter().all(|n| *n > 0), "the file is filled: {before:?}");
+
+            let (q, _rx) = test_queue_unrestored(b, dir.path(), None, true);
+            let alive = ["xbusy".to_string()].into_iter().collect();
+            // what the file held, as the hub's start reads it
+            let was = kept(&q, None).await;
+            q.restore_owned(was, alive).await.unwrap();
+            let rows = q.core(move |st| {
+                st.history_of(&key)
+                    .iter()
+                    .map(|r| (r.mem_peak_mib, r.disturbed))
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            assert!(rows.iter().all(|(_, disturbed)| !disturbed), "{rows:?}");
+            add(&q, "r1", 600);
+            hello(&q, "r1", true, 100);
+            assert_eq!(placed(&q, 102).as_deref(), Some("r1"), "the job goes on");
+            assert!(q.end(b).is_some(), "the queue ended");
+            // read once the queue let go of the file: it has one writer. The health check of r1 is one more job
+            let [jobs, passes, runs] = before;
+            assert_eq!(
+                number_and_rows(&path),
+                ("16".to_string(), [jobs + 1, passes, runs])
+            );
+
+            let install = urdr::schema::install(&path);
+            let copy = urdr::schema::snapshot_path(&path, &install.backup_root, install.commit);
+            urdr::schema::restore(b, &copy, &path).unwrap();
+            assert_eq!(number_and_rows(&path), ("15".to_string(), before));
+        })
+    })
+    .unwrap();
 }
 
 // [D] pure (Task 10b): what a result says its cgroup read and wrote becomes the job's expected IO, per runner

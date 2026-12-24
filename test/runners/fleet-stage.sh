@@ -32,6 +32,8 @@ DEFAULT=(
   "host:runner_host::fleet_a_stage_writes_its_tree_in_its_own_layer"
   # and a restart of `serve` takes away those of a job whose job-exec died
   "sleipnir:fleet_serve::serve::a_restart_unmounts_the_layers_of_a_job_whose_executor_died"
+  # a job that holds memory is paused in a real cgroup, its memory goes to swap, and it goes on and passes
+  "sleipnir:fleet_serve::serve::a_paused_jobs_memory_goes_to_swap_and_it_goes_on_and_passes"
   # a nested-containers job tries to write each read-only folder it has, and none changes
   "host:runner_host::fleet_a_nested_job_writes_no_read_only_folder"
   # R-G 12: the jump-host row

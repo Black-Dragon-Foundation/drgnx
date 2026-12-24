@@ -132,7 +132,7 @@ fn a_unit_the_controller_killed_ends_shed_not_killed() {
     .unwrap();
 }
 
-/// [D] (5.3.5) A job that grows on an away machine until the work slice stalls on memory is shed by the controller
+/// [D] (5.3.5) A job that grows on an away machine with no swap until the work slice stalls on memory is shed by the controller
 /// before the kernel's OOM kill: the kill reason `evicted` is written first, then the job is killed.
 #[test]
 fn a_slow_grower_away_is_shed_before_a_kernel_oom() {
@@ -154,7 +154,7 @@ fn a_slow_grower_away_is_shed_before_a_kernel_oom() {
             jobexec::read_kill_reason(b, &dir).as_deref(),
             Some(jobexec::EVICTED)
         );
-        assert!(saman::lock(&calls).paused.is_empty(), "away never freezes");
+        assert!(saman::lock(&calls).paused.is_empty(), "no swap: no freeze");
     })
     .unwrap();
 }
@@ -473,11 +473,17 @@ fn a_serve_restart_keeps_a_frozen_job_frozen() {
             up,
         );
         {
-            // the job needs more than the memory has: the new controller's own rule keeps it frozen too
+            // the job has more in swap than the memory has room for: the new controller's own rule keeps it frozen too
             let mut c = saman::lock(&calls2);
             c.psi_trigger = true;
             c.swap = true;
-            c.used_mib = Some(20_000);
+            c.job_reads.insert(
+                "j1_1".into(),
+                jord::linux::probe::JobRead {
+                    swap_mib: 20_000,
+                    ..Default::default()
+                },
+            );
         }
         s2.presence.apply(&here());
         hello(b, &mut s2);

@@ -423,6 +423,15 @@ impl Services {
         }
     }
 
+    /// Sends the running SERVICE each feed that is newer than the one it has: what is put on its link after this call
+    /// comes after those lines. A call into the service does the same on its way; this is for an answer to a call of the
+    /// service that must be after them.
+    pub fn push_feeds(&self, service: Service) {
+        if let Some(row) = saman::lock(&self.rows).get_mut(&service) {
+            row.push_feeds();
+        }
+    }
+
     /// The client's connection CONN has ended: no service's link waits for its calls any more.
     pub fn conn_ended(&self, conn: u64) {
         for row in saman::lock(&self.rows).values() {

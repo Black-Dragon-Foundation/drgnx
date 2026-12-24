@@ -154,7 +154,7 @@ fn the_need_line_and_the_grant_read_the_same_estimate() {
             q.hand(move |_, q, st| q.record_run(st, &s2, LOCAL, &ran, 150));
             let s3 = spec.clone();
             let est = q.core(move |st| st.estimate_on(&s3, None, LOCAL, 0, false));
-            let est_mib = forseti::grant::reserve_mib(&est, spec.mem_mib.min);
+            let est_mib = forseti::grant::reserve_mib(&est, spec.mem_mib.min, 0);
             let (grant, _) = forseti::grant::grant_for(&spec, est_mib, 8192, 8);
             assert_eq!(grant.reserve_mib, 4000);
             let lines = q.wait_lines_on_owner("x1", 200);
@@ -169,6 +169,82 @@ fn the_need_line_and_the_grant_read_the_same_estimate() {
             );
         })
         .unwrap();
+    })
+    .unwrap();
+}
+
+/// Ten runs of SPEC on r1, eight of 10,000 MiB and two of 16,000.
+fn ten_runs(q: &Queue, spec: &JobSpec) {
+    let spec = spec.clone();
+    q.hand(move |_, q, st| {
+        for i in 0..10 {
+            let peak = if i < 8 { 10_000 } else { 16_000 };
+            let ran =
+                json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": peak});
+            q.record_run(st, &spec, "r1", &ran, 10 + i);
+        }
+    });
+}
+
+/// [D] pure (the allocator design, 5.2.1): the usual need is for a job that a freeze can help: a keyed job cannot be
+/// frozen for memory, and a job that ran out of memory starts again with the careful figure.
+#[test]
+fn a_job_that_a_freeze_cannot_help_has_no_usual_need() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let spec = blank_spec("x1");
+            ten_runs(&q, &spec);
+            let mut keyed = spec.clone();
+            keyed.keys = vec!["a-key".into()];
+            let (plain, keyed, oomed) = q.core(move |st| {
+                let of = |s: &JobSpec, oomed| st.estimate_on(s, None, "r1", 0, oomed).mem_usual_mib;
+                (of(&spec, false), of(&keyed, false), of(&spec, true))
+            });
+            assert_eq!(plain, Some(10_000));
+            assert_eq!(keyed, None);
+            assert_eq!(oomed, None);
+        })
+    })
+    .unwrap();
+}
+
+/// [D] pure (the allocator design, 5.2.1): a pull of a machine that can pause a job is answered with a job whose usual
+/// need fits, and `jobs why` names both figures; on a machine without swap the p95 counts.
+#[test]
+fn a_pull_is_answered_by_the_usual_need_where_a_job_can_be_paused() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for (swap, starts) in [(0, false), (8000, true)] {
+                let dir = tempfile::tempdir().unwrap();
+                let (q, _rx) = test_queue(b, dir.path(), None, true);
+                add(&q, "r1", 600);
+                hello(&q, "r1", true, 100);
+                let x = job("x1", Priority::P3, 64);
+                ten_runs(&q, &x.spec);
+                say_state(&q, "r1", 100, false, None, |s| s.free_mib = 12_000);
+                q.core(move |st| {
+                    let r = st.runners.get_mut("r1").and_then(|r| r.ready.as_mut());
+                    r.expect("r1 said its state").state.pause_swap_mib = swap;
+                });
+                q.submit_on_owner(x, 100);
+                q.tick(100);
+                let on = q.row_on_owner("x1").unwrap().machine;
+                assert_eq!(on.is_some(), starts, "swap {swap}");
+                let need = q
+                    .wait_lines_on_owner("x1", 100)
+                    .into_iter()
+                    .find(|l| l.starts_with("need: "))
+                    .unwrap_or_default();
+                let words = if starts {
+                    "need: about 10000 MiB"
+                } else {
+                    "need: 16000 MiB"
+                };
+                assert!(need.starts_with(words), "swap {swap}: {need}");
+            }
+        })
     })
     .unwrap();
 }
@@ -258,7 +334,7 @@ fn a_stage_on_a_tree_of_another_size_bucket_reads_its_siblings_rows() {
             });
             assert_eq!(estimate.mem_p95_mib, Some(3730), "{estimate:?}");
             assert_eq!(basis, estimate, "`jobs why` reads the same figure");
-            let est_mib = forseti::grant::reserve_mib(&estimate, grown.mem_mib.min);
+            let est_mib = forseti::grant::reserve_mib(&estimate, grown.mem_mib.min, 0);
             let (grant, _) = forseti::grant::grant_for(&grown, est_mib, 8192, 8);
             assert_eq!(
                 grant.reserve_mib, 3730,

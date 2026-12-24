@@ -28,6 +28,10 @@ pub struct ShedHistory {
 pub struct KeyEstimate {
     /// The `need` p95; none: the key has no rows at all, of any basis.
     pub mem_p95_mib: Option<u64>,
+    /// The usual `need`: the figure that three of four runs stay under (the design, 5.2.1). None: too few runs measured
+    /// it, or the job can't be frozen (it has keys, or it is protected), or it ran out of memory before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_usual_mib: Option<u64>,
     pub wall_p50_s: Option<f64>,
     pub wall_p95_s: Option<f64>,
     /// The median of `cpu_s / wall_s`.
@@ -35,6 +39,20 @@ pub struct KeyEstimate {
     pub par_peak: Option<u32>,
     /// Shed `evict-max` times: the runner never sheds, freezes or kills it.
     pub protected: bool,
+}
+
+impl KeyEstimate {
+    /// The memory a job with this estimate counts with on a machine where a freeze may push PAUSE_SWAP_MIB to swap (0: the
+    /// machine freezes no job for memory). The one place that decides which figure counts: the start rule, the room for a
+    /// waiting head, the backfill, the grant and `owed` read it. None: the key has no rows.
+    pub fn counted_mib(&self, pause_swap_mib: u64) -> Option<u64> {
+        let p95 = self.mem_p95_mib?;
+        // a run that is larger than usual must fit what a freeze can push out
+        let usual = self
+            .mem_usual_mib
+            .filter(|u| *u < p95 && pause_swap_mib >= p95 - u);
+        Some(usual.unwrap_or(p95))
+    }
 }
 
 /// The estimate of a key from its ROWS (one key, any order) for MODE (design 5.2). Every figure reads the newest
@@ -65,15 +83,22 @@ pub fn of(
     let live = bounding(&in_mode, &all, n);
     // a mode with no row of its own reads the other rows by the same rule (manager's call, 2026-12-21: the desktop's
     // nextest key had only warm runs, so its cold mode read `1.5 x` the largest peak of all rows, a stale censored one,
-    // and reserved 21942 MiB for runs that peaked at 11003): their p95, and `1.5 x max` only for rows of an older basis
-    let mut mem = mem_of(&live, n);
-    if mem.is_none() {
-        mem = mem_of(&bounding(&all, &all, n), n);
-    }
+    // and reserved 21942 MiB for runs that peaked at 11003): their p95, and `1.5 x max` only for rows of an older basis.
+    // A run that was paused gives a bound and no measure, so a mode with only such rows has none of its own
+    let own = mem_rows(&live, n).0.iter().any(|r| !r.disturbed);
+    let need = if own {
+        mem_of(&live, n)
+    } else {
+        mem_of(&bounding(&all, &all, n), n)
+    };
+    let mut mem = need.map(|m| m.p95);
+    let mut usual = need.and_then(|m| m.usual);
     let protected = evict_max > 0 && shed.sheds >= evict_max;
     if protected {
         let need = shed.last_need_mib.unwrap_or(0);
         mem = Some(mem.unwrap_or(0).max(need));
+        // no freeze ever takes it, so its start plans with its whole need
+        usual = None;
     }
     let walls: Vec<f64> = passes.iter().map(|r| r.wall_s).collect();
     let cpu: Vec<f64> = passes
@@ -100,6 +125,7 @@ pub fn of(
         .max();
     KeyEstimate {
         mem_p95_mib: mem,
+        mem_usual_mib: usual,
         wall_p50_s: rank_f(walls.clone(), 50),
         wall_p95_s: rank_f(walls, 95),
         cpu_p50: rank_f(cpu, 50),
@@ -108,16 +134,21 @@ pub fn of(
     }
 }
 
-/// The rows of PICK that may bound an estimate: every row that is not censored, and a censored one only while it is
-/// among the newest N rows of ALL (the key's rows of every mode). A censored peak is a lower bound of a run
-/// that was stopped; once a window of later runs measured the key, it bounds nothing. The one censored rule of the
-/// estimate and of the prune ([`keep`]).
+/// The rows of PICK that may bound an estimate: every row that measured its run, and a [`bounds`] row only while it is
+/// among the newest N rows of ALL (the key's rows of every mode). Its peak is a lower bound of a run that was stopped or
+/// paused; once a window of later runs measured the key, it bounds nothing. The one rule of bounds of the estimate and of
+/// the prune ([`keep`]).
 fn bounding<'a>(pick: &[&'a HistRow], all: &[&HistRow], n: usize) -> Vec<&'a HistRow> {
     let recent = newest(all, n, |_| true);
     pick.iter()
         .copied()
-        .filter(|r| !r.sz.censored_mem || recent.iter().any(|x| std::ptr::eq(*x, *r)))
+        .filter(|r| !bounds(r) || recent.iter().any(|x| std::ptr::eq(*x, *r)))
         .collect()
+}
+
+/// A row whose peak is only a lower bound of the need: the run was stopped, or it was paused while it ran.
+fn bounds(r: &HistRow) -> bool {
+    r.sz.censored_mem || r.disturbed
 }
 
 /// A row of a warm run: it borrowed a folder of the same epoch and ran to the end. The one rule of the estimate's mode
@@ -134,52 +165,78 @@ fn newest<'a>(rows: &[&'a HistRow], n: usize, pick: impl Fn(&HistRow) -> bool) -
     v
 }
 
-/// The `need` p95 of the newest rows of ROWS (one mode). A row that says little (shed or contention-oom, or disturbed,
-/// and not censored) does not count. Rows of the current basis give the nearest-rank p95 of the uncensored peaks, at
-/// least the highest censored bound ([`censored_bound`]); with none of them, rows of an older basis give `1.5 × max` as
-/// a lower bound.
-fn mem_of(rows: &[&HistRow], n: usize) -> Option<u64> {
+/// The percentile of the usual need: three of four runs stay under it (the design, 5.2.1).
+const USUAL_PCT: usize = 75;
+
+/// The runs that the usual need asks for at least: with fewer the start keeps the careful figure.
+const USUAL_RUNS: usize = 8;
+
+/// The two memory figures of a set of rows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Need {
+    p95: u64,
+    usual: Option<u64>,
+}
+
+/// The `need` figures of the newest rows of ROWS (one mode). A row that says little (shed or contention-oom, and not
+/// censored) does not count. Rows of the current basis give the nearest-rank p95 of the peaks that measured their run, at
+/// least the highest bound ([`bound_of`]); with none of them, rows of an older basis give `1.5 × max` as a lower bound,
+/// and no usual need.
+fn mem_of(rows: &[&HistRow], n: usize) -> Option<Need> {
     let (read, fresh) = mem_rows(rows, n);
     if read.is_empty() {
         return None;
     }
     if !fresh {
-        return read
-            .iter()
-            .map(|r| r.mem_peak_mib)
-            .max()
-            .map(|m| up(m as f64 * 1.5));
+        return read.iter().map(|r| r.mem_peak_mib).max().map(|m| Need {
+            p95: up(m as f64 * 1.5),
+            usual: None,
+        });
     }
-    let clean: Vec<u64> = read
-        .iter()
-        .filter(|r| !r.sz.censored_mem)
-        .map(|r| r.mem_peak_mib)
-        .collect();
-    let bound = read
-        .iter()
-        .filter(|r| r.sz.censored_mem)
-        .map(|r| censored_bound(r))
-        .max();
-    Some(rank(clean, 95).max(bound.unwrap_or(0)))
+    let (lower, clean): (Vec<&HistRow>, Vec<&HistRow>) = read.into_iter().partition(|r| bounds(r));
+    let clean: Vec<u64> = clean.iter().map(|r| r.mem_peak_mib).collect();
+    let lower: Vec<u64> = lower.iter().map(|r| bound_of(r)).collect();
+    let most = lower.iter().copied().max().unwrap_or(0);
+    let p95 = rank(clean.clone(), 95).max(most);
+    Some(Need {
+        p95,
+        usual: usual_of(clean, &lower).map(|u| u.min(p95)),
+    })
+}
+
+/// The usual need: the nearest-rank [`USUAL_PCT`] of the CLEAN peaks and of each bound in LOWER that is over the figure of
+/// the clean ones (a bound under it says nothing: that run was stopped or paused before it was large). None: fewer than
+/// [`USUAL_RUNS`] values, or no clean peak.
+fn usual_of(clean: Vec<u64>, lower: &[u64]) -> Option<u64> {
+    if clean.is_empty() {
+        return None;
+    }
+    let floor = rank(clean.clone(), USUAL_PCT);
+    let mut values = clean;
+    values.extend(lower.iter().copied().filter(|b| *b > floor));
+    (values.len() >= USUAL_RUNS).then(|| rank(values, USUAL_PCT))
 }
 
 /// The rows of ROWS that [`mem_of`] reads: the newest N that say something of memory and are of the current
-/// basis (true), else the newest of an older basis (false).
+/// basis, with the paused ones beside them (true), else the newest of an older basis (false). Paused rows alone are read
+/// only when there is nothing else.
 fn mem_rows<'a>(rows: &[&'a HistRow], n: usize) -> (Vec<&'a HistRow>, bool) {
     let says = |r: &HistRow| {
-        r.sz.censored_mem
-            || !(matches!(r.verdict, Verdict::Shed | Verdict::ContentionOom) || r.disturbed)
+        r.sz.censored_mem || !matches!(r.verdict, Verdict::Shed | Verdict::ContentionOom)
     };
-    let fresh = newest(rows, n, |r| {
-        says(r) && r.sz.mem_basis >= crate::history::MEM_BASIS
-    });
-    if !fresh.is_empty() {
-        return (fresh, true);
+    let now = |r: &HistRow| says(r) && r.sz.mem_basis >= crate::history::MEM_BASIS;
+    let mut fresh = newest(rows, n, |r| now(r) && !r.disturbed);
+    let paused = newest(rows, n, |r| now(r) && r.disturbed);
+    if fresh.is_empty() {
+        let older = newest(rows, n, |r| {
+            says(r) && !r.disturbed && r.sz.mem_basis < crate::history::MEM_BASIS
+        });
+        if !older.is_empty() {
+            return (older, false);
+        }
     }
-    let older = newest(rows, n, |r| {
-        says(r) && r.sz.mem_basis < crate::history::MEM_BASIS
-    });
-    (older, false)
+    fresh.extend(paused);
+    (fresh, true)
 }
 
 /// The newest N passes of ROWS that the wall, CPU and parallelism figures of [`of`] read.
@@ -187,10 +244,10 @@ fn pass_rows<'a>(rows: &[&'a HistRow], n: usize) -> Vec<&'a HistRow> {
     newest(rows, n, |r| r.verdict == Verdict::Pass && !r.disturbed)
 }
 
-/// The lower bound a censored row R gives (the manager's call, 2026-12-21): a run that died of memory (`oom`,
-/// `contention-oom`) needed more than its peak, so `peak × OOM_BUMP`; any other censored run (the runner shed it)
-/// stopped at a peak it did reach, so its peak.
-fn censored_bound(r: &HistRow) -> u64 {
+/// The lower bound a [`bounds`] row R gives (the manager's call, 2026-12-21): a run that died of memory (`oom`,
+/// `contention-oom`) needed more than its peak, so `peak × OOM_BUMP`; any other one (the runner shed it, or paused it)
+/// gives a peak it did reach, so its peak.
+fn bound_of(r: &HistRow) -> u64 {
     if matches!(r.verdict, Verdict::Oom | Verdict::ContentionOom) {
         up(r.mem_peak_mib as f64 * OOM_BUMP)
     } else {
@@ -209,7 +266,7 @@ fn rank_f(mut values: Vec<f64>, pct: usize) -> Option<f64> {
 }
 
 /// What the peak of a run that died of memory counts as: `peak × OOM_BUMP` (a fixed figure; the dead key `oom-bump`
-/// set it; [`censored_bound`]).
+/// set it; [`bound_of`]).
 pub const OOM_BUMP: f64 = 1.5;
 
 /// X rounded up, without the float noise of a product that is whole (`17000 × 1.2`).

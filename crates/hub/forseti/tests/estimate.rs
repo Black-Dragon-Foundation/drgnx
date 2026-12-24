@@ -270,3 +270,84 @@ fn the_window_and_the_kept_rows_are_the_settings() {
     assert_eq!(e.mem_p95_mib, Some(100));
     assert!(!keep(&rows, &s)[0], "the oldest is outside every count");
 }
+
+/// A key's peaks on the desktop on 2026-12-24, in the order of their size; the last run was shed, so its peak is a lower
+/// bound.
+fn builds() -> Vec<HistRow> {
+    let peaks = [
+        10_533, 10_846, 12_251, 12_969, 13_210, 14_091, 14_985, 19_929, 20_056,
+    ];
+    let mut rows: Vec<HistRow> = (0..).zip(peaks).map(|(i, p)| mem(i, p, false)).collect();
+    if let Some(last) = rows.last_mut() {
+        last.verdict = Verdict::Shed;
+        last.sz.censored_mem = true;
+    }
+    rows
+}
+
+/// [D] pure (the user, 2026-12-24: a start plans with the usual need): the usual need is the figure that three of four runs
+/// stay under; the careful one stays the p95.
+#[test]
+fn the_usual_need_is_what_three_of_four_runs_stay_under() {
+    let e = est(&builds(), RunMode::Cold);
+    assert_eq!(e.mem_usual_mib, Some(14_985));
+    assert_eq!(e.mem_p95_mib, Some(20_056));
+}
+
+/// [D] pure: a key with few measured runs, one whose rows are of an older basis and a protected job have no usual need.
+#[test]
+fn a_key_with_few_runs_keeps_the_careful_figure() {
+    let rows = builds();
+    let usual = |rows: &[HistRow]| est(rows, RunMode::Cold).mem_usual_mib;
+    assert_eq!(usual(&rows[..7]), None, "seven runs");
+    assert_eq!(usual(&rows[..8]), Some(14_091), "eight runs");
+    let mut older = rows.clone();
+    older
+        .iter_mut()
+        .for_each(|r| r.sz.mem_basis = MEM_BASIS - 1);
+    assert_eq!(usual(&older), None, "an older basis");
+    let shed = ShedHistory {
+        sheds: 2,
+        last_need_mib: None,
+    };
+    let e = of(&rows, RunMode::Cold, &shed, 2, &Default::default());
+    assert_eq!((e.protected, e.mem_usual_mib), (true, None));
+}
+
+/// [D] pure (the manager, 2026-12-24: the start must learn from a pair that freezes each time): a run that was paused
+/// counts with the peak it did reach, so a kind that is paused for its size gets a larger usual need; a paused run that
+/// stayed small lowers nothing, and its time counts for nothing.
+#[test]
+fn a_paused_run_raises_the_usual_need_and_never_lowers_it() {
+    let with = |peak: u64| {
+        let mut rows: Vec<HistRow> = (0..8).map(|i| mem(i, 10_000, false)).collect();
+        rows.extend((8..11).map(|i| {
+            let mut r = row(i, peak, 5000.0, 10.0, false);
+            r.disturbed = true;
+            r
+        }));
+        est(&rows, RunMode::Cold)
+    };
+    let big = with(20_000);
+    assert_eq!(big.mem_usual_mib, Some(20_000));
+    assert_eq!(big.mem_p95_mib, Some(20_000));
+    assert_eq!(big.wall_p95_s, Some(10.0));
+    let small = with(100);
+    assert_eq!(small.mem_usual_mib, Some(10_000));
+    assert_eq!(small.mem_p95_mib, Some(10_000));
+}
+
+/// [D] pure: the usual need counts only where a freeze can push out what the run may need more than it: the free swap holds
+/// the difference of the two figures.
+#[test]
+fn the_usual_need_counts_only_where_a_freeze_can_help() {
+    let e = KeyEstimate {
+        mem_p95_mib: Some(21_000),
+        mem_usual_mib: Some(15_000),
+        ..KeyEstimate::default()
+    };
+    assert_eq!(e.counted_mib(0), Some(21_000), "no freeze here");
+    assert_eq!(e.counted_mib(5999), Some(21_000));
+    assert_eq!(e.counted_mib(6000), Some(15_000));
+    assert_eq!(KeyEstimate::default().counted_mib(6000), None);
+}

@@ -44,8 +44,14 @@ pub(crate) enum Order {
     RunnerWeights { cpu: u32, io: u32 },
     /// The controller's slow of a job (the allocator design, 5.3.5): its CPU weight at 1, and no limit on its memory (a
     /// limit at its use makes the kernel take its page cache back again and again, and that stall is what the controller
-    /// reads as pressure). Not slow: the weight back to the start, and `MemoryHigh` off, which an older `serve` set.
-    JobSlow { slice: String, slow: bool },
+    /// reads as pressure).
+    JobSlow { slice: String },
+    /// A job's CPU and IO weights by its priority: at a change of the priority, and at the end of a slow. `MemoryHigh` goes
+    /// off with them, which an older `serve` set.
+    JobWeights {
+        slice: String,
+        priority: forseti::Priority,
+    },
 }
 
 impl Order {
@@ -67,34 +73,48 @@ impl Order {
                     ("MemoryLow", "0".into()),
                 ],
             ),
-            Order::JobSlow { slice, slow } => (
-                Unit::Named(slice.clone()),
-                if *slow {
-                    vec![("CPUWeight", "1".into())]
-                } else {
-                    vec![
-                        ("MemoryHigh", "infinity".into()),
-                        ("CPUWeight", WEIGHT_START.to_string()),
-                    ]
-                },
-            ),
+            Order::JobSlow { slice } => {
+                (Unit::Named(slice.clone()), vec![("CPUWeight", "1".into())])
+            }
+            Order::JobWeights { slice, priority } => {
+                (Unit::Named(slice.clone()), job_shares(*priority))
+            }
         }
     }
 }
 
-/// The weight of a CPU or IO share that nobody changed.
-pub(crate) const WEIGHT_START: u32 = 100;
+/// The CPU and the IO weight of a job of PRIORITY: a job counts at least twice as much as one of the next priority, and a
+/// machine with one job gives it all, whatever its weight. The top is 100: over it systemd no longer writes an `IOWeight`
+/// to BFQ one to one.
+// fixed: invariant — only the ratios between two jobs count, and they are the priorities' meaning
+pub(crate) fn weight_of(priority: forseti::Priority) -> u32 {
+    use forseti::Priority::{P1, P2, P3, P4, P5};
+    match priority {
+        P1 => 100,
+        P2 => 50,
+        P3 => 20,
+        P4 => 10,
+        P5 => 5,
+    }
+}
+
+/// The properties that a job's PRIORITY sets on its slice; `MemoryHigh` is off: a job never sits throttled below its limit.
+fn job_shares(priority: forseti::Priority) -> Props {
+    let weight = weight_of(priority).to_string();
+    vec![
+        ("MemoryHigh", "infinity".to_string()),
+        ("CPUWeight", weight.clone()),
+        ("IOWeight", weight),
+    ]
+}
 
 /// A job slice's limits at its start, the whole of its guard: `MemoryMax` is MAX_MIB (the machine's ceiling less the runaway
-/// margin), so a runaway job meets its own limit before the work slice's, and the kernel ends it alone. `MemoryHigh` is off:
-/// a job never sits throttled below its limit. The weights are the normal ones.
-pub(crate) fn job_limits(max_mib: u64) -> Props {
-    vec![
-        ("MemoryMax", format!("{max_mib}M")),
-        ("MemoryHigh", "infinity".to_string()),
-        ("CPUWeight", WEIGHT_START.to_string()),
-        ("IOWeight", WEIGHT_START.to_string()),
-    ]
+/// margin), so a runaway job meets its own limit before the work slice's, and the kernel ends it alone. The weights are
+/// those of its PRIORITY.
+pub(crate) fn job_limits(max_mib: u64, priority: forseti::Priority) -> Props {
+    let mut props = vec![("MemoryMax", format!("{max_mib}M"))];
+    props.extend(job_shares(priority));
+    props
 }
 
 /// One sizing to do: the job, its pool and the pool's turn, and the processes the job may run.
@@ -308,7 +328,7 @@ impl<W: Write + 'static> Serve<W> {
             };
             jobs.push(forseti::alloc::PoolJob {
                 id: id.clone(),
-                priority: l.meta.priority,
+                priority: l.priority(),
                 dependents: l.meta.spec.derived.dependents,
                 // the one estimate (the allocator design 5.2): the key's wall p50 in this mode, as the controller's
                 // "near its end" reads it (L2 of the 2026-12-21 old-code audit)
@@ -447,18 +467,29 @@ impl<W: Write + 'static> Serve<W> {
         });
     }
 
-    /// Asks the kernel to reclaim MIB of the frozen attempt ID's memory (ID: its run id) (`memory.reclaim` of its container's cgroup; the
-    /// allocator design, 5.3.5), on the control class. A reclaim that fails is said; the freeze stands.
-    pub(super) fn pool_reclaim(&mut self, id: &str, mib: u64) {
-        let (platform, job) = (self.platform.clone(), id.to_string());
+    /// The next step of the push that stands for the frozen attempt ID (its run id; [`super::push::Pushes`]): asks the kernel
+    /// to reclaim the step's MiB (`memory.reclaim` of its container's cgroup; the allocator design, 5.3.5), on a class of its
+    /// own. The end of a step starts the next one of the same ask, or asks for a look at once, which reads what it moved. A
+    /// write that reclaimed less than it asked for fails: that is said, and the ask ends; the freeze stands.
+    pub(super) fn pool_reclaim(&mut self, id: &str) {
+        let Some((turn, mib)) = self.link.pushes.step(id) else {
+            return;
+        };
+        let (platform, job, id) = (self.platform.clone(), id.to_string(), id.to_string());
         self.call(
-            &calls::CONTROL,
+            &calls::RECLAIM,
             "pool-reclaim",
             None,
             move |b| platform.reclaim(b, &job, RECLAIM_FILE, mib),
-            move |_s, _b, done| {
-                if let Err(e) = done.and_then(|d| d) {
-                    annall::eline!("sleipnir serve: the reclaim: {e}");
+            move |s, _b, done| {
+                let done = done.and_then(|d| d);
+                if let Err(e) = &done {
+                    annall::eline!("sleipnir serve: the reclaim of {id}: {e}");
+                }
+                if s.link.pushes.landed(&id, turn, done.is_ok()) {
+                    s.pool_reclaim(&id);
+                } else {
+                    s.ready_due = true;
                 }
                 Next::Go
             },
