@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::host::{Facts, HandlerSetting, Host, Verdict, unanswered};
+use crate::runners::job::publish::Request;
 use crate::runners::projects::Projects;
 use crate::runners::queue::{self, Machine, Placement, Queue};
 use runstav::methods::exec::{
@@ -264,6 +265,43 @@ pub async fn start<H: Host>(
 pub struct SealedRun {
     pub tree: PathBuf,
     pub label: String,
+    /// The name of this start, when its asker may send it again (its answer was lost): one job for one name.
+    pub request: Option<String>,
+}
+
+/// The request of a sealed start that has a name: what it asks is its tree, its label and its params.
+fn request_of(gate: Option<&SealedRun>, p: &StartParams) -> Result<Option<Request>, Error> {
+    use sha2::Digest as _;
+    let Some((g, req)) = gate.and_then(|g| Some((g, g.request.as_ref()?))) else {
+        return Ok(None);
+    };
+    let asked = serde_json::to_vec(&(&g.tree, &g.label, p))
+        .map_err(|e| error(ErrorCode::Internal, format!("the start's params: {e}")))?;
+    let what = sha2::Sha256::digest(asked);
+    Ok(Some(Request {
+        req: req.clone(),
+        what: what.iter().map(|b| format!("{b:02x}")).collect(),
+    }))
+}
+
+/// What a start says of job ID.
+async fn started(r: &Runner, id: String) -> Started {
+    let text = if r.is_queued(&id).await {
+        let why = r
+            .get(&id)
+            .await
+            .and_then(|row| {
+                row.waiting
+                    .or(row.machine.map(|m| format!("it runs on {m}")))
+            })
+            .unwrap_or_else(|| "it waits for room".into());
+        format!(
+            "job {id} is queued ({why}); it starts when a machine admits it: end your turn, you will be woken with the result"
+        )
+    } else {
+        format!("job {id} runs: end your turn; you will be woken with the result")
+    };
+    Started { text, id }
 }
 
 pub async fn start_as<H: Host>(
@@ -273,6 +311,16 @@ pub async fn start_as<H: Host>(
     p: StartParams,
     gate: Option<&SealedRun>,
 ) -> Result<Started, Error> {
+    let request = request_of(gate, &p)?;
+    // asked again after the job was made: its gates judged it then
+    if let Some(request) = &request
+        && let Some(id) = runner(f)?
+            .made(request)
+            .await
+            .map_err(|r| error(ErrorCode::InvalidParams, r.message))?
+    {
+        return Ok(started(runner(f)?, id).await);
+    }
     // a session's start is on its way until it answers: the merge gates wait for the run it brings (`orch::gates`)
     let session_tree = match (gate, &c.sid) {
         (None, Some(_)) => f.worktree(call).await.map_err(unanswered)?,
@@ -456,28 +504,14 @@ pub async fn start_as<H: Host>(
         user,
         place,
     };
-    let id = r
-        .start(spec)
-        .await
-        .map_err(|r| error(ErrorCode::InvalidParams, r.message))?;
+    let id = match request {
+        Some(request) => r.start_once(spec, request).await,
+        None => r.start(spec).await,
+    }
+    .map_err(|r| error(ErrorCode::InvalidParams, r.message))?;
     phases.end("start");
     phases.log_if_slow(&id);
-    let text = if r.is_queued(&id).await {
-        let why = r
-            .get(&id)
-            .await
-            .and_then(|row| {
-                row.waiting
-                    .or(row.machine.map(|m| format!("it runs on {m}")))
-            })
-            .unwrap_or_else(|| "it waits for room".into());
-        format!(
-            "job {id} is queued ({why}); it starts when a machine admits it: end your turn, you will be woken with the result"
-        )
-    } else {
-        format!("job {id} runs: end your turn; you will be woken with the result")
-    };
-    Ok(Started { text, id })
+    Ok(started(r, id).await)
 }
 
 /// An `exec/start`'s phases in real time: each [`Phases::end`] closes one; [`Phases::log_if_slow`] logs them all when

@@ -333,6 +333,8 @@ pub async fn start_sealed(f: &Front, s: &Sealed, mut p: StartParams) -> Result<S
     let gate = SealedRun {
         tree: s.tree.clone(),
         label: s.label.clone(),
+        // a call in this process: its answer is not lost, so nothing asks it again
+        request: None,
     };
     start_as(f, &call, &user, p, Some(&gate)).await
 }

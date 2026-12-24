@@ -5,7 +5,15 @@ use super::wake::{LinkWake, Wake};
 use super::*;
 
 /// A submit's reply: its own start, or why the job may not enter.
-pub(super) type SubmitReply = tokio::sync::oneshot::Sender<Result<Option<Slot>, String>>;
+pub(super) type SubmitReply = tokio::sync::oneshot::Sender<Result<Submitted, String>>;
+
+/// What the owner did with a job that was sent to it.
+pub enum Submitted {
+    /// It entered: its own start (its slot) when the batch's tick placed it here, none when it waits.
+    New(Option<Slot>),
+    /// Its request made a job before: that job's id.
+    Before(String),
+}
 
 /// Whether a job whose process is gone left its own whole exit, for the job layer to end it by.
 pub type LeftExit = Box<dyn Fn(&saman::Blocking, &jb::Job) -> bool + Send>;
@@ -61,9 +69,12 @@ pub(super) enum Msg {
     Sample,
     /// A runner's link event ([`Queue::link_in`]).
     Link(Box<LinkEvent>),
-    /// A job enters the queue; the reply is its own start (its slot) when the batch's tick placed it here, none when it
-    /// waits, or why it may not enter.
-    Submit { s: Box<Submit>, reply: SubmitReply },
+    /// A job enters the queue, unless its REQUEST made one before; the reply is [`Submitted`], or why it may not enter.
+    Submit {
+        s: Box<Submit>,
+        request: Option<Request>,
+        reply: SubmitReply,
+    },
     /// A closure that sends its own reply ([`Queue::ask_owner`]); it holds the state for its turn.
     Ask(OwnerFn),
     /// A closure run at once, even before the restore has run ([`Queue::setup_ask`]): what the hub's start reads and

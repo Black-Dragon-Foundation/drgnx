@@ -27,13 +27,34 @@ pub struct Cmd<'a> {
     pub req: &'a str,
 }
 
+/// A request to make a job that may come again (its answer was lost): `req` names it, `what` is the fingerprint of
+/// what it asks, so a name that is used again for something else is refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub req: String,
+    pub what: String,
+}
+
 /// What a command did, kept with its `(actor, req)` for a duplicate: the effects it caused and the store's version
 /// after it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Outcome {
     pub effects: Vec<(String, Effect)>,
     pub version: u64,
+    /// The job that a [`Request`] made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<Made>,
 }
+
+/// What a [`Request`] made: the job, and the fingerprint that it came with.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Made {
+    pub job: String,
+    pub what: String,
+}
+
+/// The actor of a [`Request`]: the hub starts these jobs.
+pub const HUB: &str = "hub";
 
 /// What a start of the store finds in its outbox ([`Store::replay`]).
 #[derive(Clone, Debug, Default, PartialEq)]
