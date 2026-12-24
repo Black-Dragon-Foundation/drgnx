@@ -54,7 +54,7 @@ fn project(b: &saman::Blocking, root: &Root) -> PathBuf {
         &["add", "-A"],
         &["commit", "-q", "-m", "one"],
     ] {
-        let done = ratatoskr::proc::Command::new("git")
+        let done = holl::proc::Command::new("git")
             .arg("-C")
             .arg(&dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
