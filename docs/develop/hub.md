@@ -465,6 +465,11 @@ registry knows. In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the pla
   carries one JSON value per line (`runstav::service`), with the line limit of the wire and at most 256 calls in flight
   each way. No client sees these lines. The `Debug` text of a line shows its id and size, never its params or result,
   which can hold a key; a line that cannot be read is reported by its size and column only, and ends the link.
+- **The order.** Requests and events reach the other side in one queue, in the order that they were sent, so a call
+  sees what was sent before it when the handler applies an event in `Handler::event` itself. An answer does not go into
+  that queue: it goes to its caller at once, and can overtake an event that was sent before it. An answer that depends on
+  state carries the generation or version of that state, and its reader waits for it, with a bound. A side that owns the
+  queue can instead take what is queued when the answer arrives, which holds all that was sent before it.
 - **The start.** The service says `link/hello` with its build, its name and the bus stores that it follows. A service
   of another build is `down`. Then the hub sends the lines that come first, its feeds (the settings, then what else the
   service must hold at each change) before all others, and each of them must be answered before the service is
@@ -487,14 +492,16 @@ registry knows. In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the pla
   A service names it in `Needs.secrets`, and the hub sends those that are set as `link/secrets`, one of the feeds. The
   service gets them as `hulda::Secret` values (`Handler::secrets`); the text of a line of the link shows no value.
 - **Its children.** The service names the process groups of its own children to the hub (`link/groups`), at each
-  change and before the answer of the call that started one. The hub's one writer of the process rows records them
+  change and before it answers the call that started one. The answer can reach its caller before the hub has taken the
+  names from its queue. The hub's one writer of the process rows records them
   under `service:NAME`, and the supervisor ends them when the service's run ends, before it launches the next one. A
   group that cannot be ended puts the service `down`. A job's process is never named: it outlives its service. A child
   that was started just before the service was killed can be unrecorded, as a child of a killed hub can.
 - **Memory.** The service raises its `oom_score_adj` to 500 (it never lowers it), so the kernel ends it before the hub;
   each child that it starts gets the hub's value back (`draugr::oom`). Linux only.
 - **The stop.** Before the hub ends the link on its own stop or on a restart, it sends no more calls, asks the service
-  `link/prepare-stop` (`Handler::prepare_stop`) and waits for the answer for at most 5 s.
+  `link/prepare-stop` (`Handler::prepare_stop`) and waits for the answer for at most 5 s. Then it takes each event that
+  is queued, so what the service said before its answer (its groups too) is not lost.
 - **A call.** A row of the registry that a service serves is not decoded by the hub: after the checks of class and
   protocol, the client's params cross as they came (`dispatch`, step 3). No code of the hub may read the params of such a
   row; a test holds this. The connection does not wait for the answer.
