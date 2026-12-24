@@ -352,6 +352,11 @@ impl VectorCache {
         self.handle.pressure_watch()
     }
 
+    /// The cache's disk and the store that holds it ([`urdr::Handle::disk_view`]).
+    pub fn disk_view(&self) -> Option<urdr::disk::DiskView> {
+        self.handle.disk_view()
+    }
+
     /// The cache thread's pressure is the fact `store-pressure/vectors/<file>` on BUS from now on.
     pub fn publish_pressure(&self, bus: &straumr::Bus) {
         self.handle.publish_pressure(bus);

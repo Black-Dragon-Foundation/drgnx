@@ -3,7 +3,7 @@
 //! the test owns.
 //!
 //! After every sequence, once the events stop and the clock passes every settle: the base is the tree (every file's
-//! row at its version, nothing of a deleted file), nothing is dirty, the pass is `Idle`, and a catch-up finds nothing.
+//! row at its version, nothing of a deleted file), nothing is dirty or due, and the pass is `Idle`.
 //! At every step: a pass that a cut left `Building` is the only `Building` state, and it ends at the next pass.
 //!
 //! test-pattern: property (P) over the pure store API: every time is an argument, nothing sleeps; a cut is a future
@@ -37,7 +37,7 @@ enum Ev {
     Tick(u16),
     /// A pass over everything, cut after this many polls; then the store opened again.
     Cut(u8),
-    /// The hub ends and opens again: the catch-up.
+    /// The hub ends and opens again: a pass over everything is due.
     Restart,
 }
 
@@ -232,9 +232,7 @@ async fn run(b: &saman::Blocking, events: Vec<Ev>) {
             }
             Ev::Restart => {
                 s = reopen(b, s, &db).await;
-                state::catch_up(&s, &m.listed(), m.now).await.unwrap();
-                let again = state::catch_up(&s, &m.listed(), m.now).await.unwrap();
-                assert_eq!(again, 0, "a second catch-up marks nothing");
+                state::mark_due(&s, Cause::Startup, m.now).await.unwrap();
             }
         }
         let st = state::index_state(&s).await.unwrap();
@@ -244,7 +242,7 @@ async fn run(b: &saman::Blocking, events: Vec<Ev>) {
     }
     // the events stop: the hub opens again and the clock passes every settle
     let s = reopen(b, s, &db).await;
-    state::catch_up(&s, &m.listed(), m.now).await.unwrap();
+    state::mark_due(&s, Cause::Startup, m.now).await.unwrap();
     for _ in 0..4 {
         m.now += 10_000;
         run_due(&s, &m).await;
@@ -257,7 +255,7 @@ async fn run(b: &saman::Blocking, events: Vec<Ev>) {
     assert_eq!(rows(&s).await, want, "the base is the tree");
     assert!(state::dirty(&s).await.unwrap().is_empty(), "nothing dirty");
     assert_eq!(state::index_state(&s).await.unwrap(), IndexState::Idle);
-    assert_eq!(state::catch_up(&s, &m.listed(), m.now).await.unwrap(), 0);
+    assert_eq!(state::due(&s, m.now, &SETTLE, false).await.unwrap(), None);
 }
 
 /// One event for the snapshot owner (Hrafn h6 T1): the base's events above, a worktree's own writes, and restarts.
@@ -272,8 +270,8 @@ enum Sev {
     TreeUnput(usize),
     /// The worktree is dropped, then registered again (seeding, no rows).
     TreeDrop,
-    /// The watcher lost events: the tree is stale.
-    TreeLost,
+    /// The worktree's rows are to be made again.
+    TreeAgain,
 }
 
 fn sev() -> impl Strategy<Value = Sev> {
@@ -283,7 +281,7 @@ fn sev() -> impl Strategy<Value = Sev> {
         1 => (0..NAMES.len()).prop_map(Sev::TreeHide),
         1 => (0..NAMES.len()).prop_map(Sev::TreeUnput),
         1 => Just(Sev::TreeDrop),
-        1 => Just(Sev::TreeLost),
+        1 => Just(Sev::TreeAgain),
     ]
 }
 
@@ -329,6 +327,7 @@ async fn run_snapshots(b: &saman::Blocking, events: Vec<Sev>) {
     let mut t = open_tree(&s).await;
     // the worktree's own rows: path to blob, None a tombstone
     let mut own: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut stage = hrafn::TreeStage::Seeding(hrafn::SeedWhy::New);
     let mut last = s.epoch().await.unwrap();
     assert!(last > 0, "the first pass published");
     for e in events {
@@ -338,10 +337,9 @@ async fn run_snapshots(b: &saman::Blocking, events: Vec<Sev>) {
         );
         match e {
             Sev::Base(Ev::Restart) | Sev::Base(Ev::Cut(_)) => {
-                // a restart of either kind: the trees are reopened (the hub's open does it), the base caught up
+                // a restart of either kind: the hub's open makes a pass due
                 s = reopen(b, s, &db).await;
-                s.trees_reopened().await.unwrap();
-                state::catch_up(&s, &m.listed(), m.now).await.unwrap();
+                state::mark_due(&s, Cause::Startup, m.now).await.unwrap();
             }
             Sev::Base(Ev::Edit(i)) => {
                 m.bump(NAMES[i]);
@@ -395,14 +393,16 @@ async fn run_snapshots(b: &saman::Blocking, events: Vec<Sev>) {
                 own.remove(NAMES[i]);
             }
             Sev::TreeDrop => {
-                s.tree_drop(t).await.unwrap();
+                let rows = s.trees().await.unwrap();
+                let row = rows.iter().find(|r| r.id == t).expect("the worktree's row");
+                assert!(s.tree_drop(row).await.unwrap(), "nobody used it since");
                 t = open_tree(&s).await;
                 own.clear();
+                stage = hrafn::TreeStage::Seeding(hrafn::SeedWhy::New);
             }
-            Sev::TreeLost => {
-                s.tree_mark(t, hrafn::TreeState::Stale(hrafn::StaleWhy::LostEvents))
-                    .await
-                    .unwrap();
+            Sev::TreeAgain => {
+                stage = hrafn::TreeStage::Seeding(hrafn::SeedWhy::Again);
+                s.tree_seeding(t, hrafn::SeedWhy::Again).await.unwrap();
             }
         }
         // the epoch is durable and monotonic, and is the snapshot's
@@ -434,14 +434,10 @@ async fn run_snapshots(b: &saman::Blocking, events: Vec<Sev>) {
         if of(&base) != before_base || of(&tree) != before_tree {
             assert!(epoch > last, "a published change moves the epoch");
         }
-        // every state but live carries its reason, and a reopened tree is never live
-        for r in s.trees().await.unwrap() {
-            assert!(
-                r.state == hrafn::TreeState::Live || r.state.why().is_some(),
-                "{:?} has no reason",
-                r.state
-            );
-        }
+        // the stage with its reason is the last one written, over restarts too
+        let trees = s.trees().await.unwrap();
+        assert_eq!(trees.len(), 1);
+        assert_eq!(trees[0].stage, stage);
         last = epoch;
     }
 }
@@ -457,7 +453,7 @@ proptest! {
 
     /// Property (h6 T1): whatever the order of base and worktree writes, drops and restarts, each view's snapshot is
     /// the store at the store's epoch, the epoch never goes back (a restart included) and moves with every published
-    /// change, and no tree is in a state without its reason.
+    /// change, and the worktree's stage and reason are the last ones written.
     #[test]
     fn snapshots_are_the_store_at_its_epoch(events in proptest::collection::vec(sev(), 1..40)) {
         saman::entry(|b| saman::block_on_current(run_snapshots(b, events))).unwrap();

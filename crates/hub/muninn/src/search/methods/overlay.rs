@@ -4,6 +4,7 @@
 //! it did not rank.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use hrafn::aside::{Asides, Source};
 use hrafn::exact::{Case, ExactAnswer, ExactError, ExactQuery};
@@ -11,7 +12,7 @@ use runstav::methods::search as w;
 use runstav::wire::{Error, ErrorCode};
 
 use super::{Hub, ViewOf, error, internal, project_error};
-use crate::host::Host;
+use crate::host::{EditorTexts, Host};
 use crate::search::project::Project;
 
 /// Q's exact question in MODE, over the files that CUT allows. The wire's caller is an agent's admission: a secret-looking
@@ -59,6 +60,29 @@ pub(super) fn lag_line(asides: &Asides) -> String {
     )
 }
 
+/// How long a query waits for the unsaved text of the editor. The read is a look at a few journals; only with text to take
+/// it is a job of the stream store's writer too, which other work or a slow disk can hold.
+pub(super) const EDITOR_WAIT: Duration = Duration::from_secs(1);
+
+/// What ASKED says that the editor holds; none when it fails or does not end within [`EDITOR_WAIT`]. Why goes to the log
+/// only: an error names its file, which the deny-list can keep out of an answer.
+async fn editor_texts(
+    asked: impl Future<Output = villa::Result<EditorTexts>>,
+) -> Option<EditorTexts> {
+    // timer: deadline — the query's own limit: a store that is held or a disk that is stuck sends no event about it
+    match crate::clock::timeout(EDITOR_WAIT, asked).await {
+        Ok(Ok(texts)) => Some(texts),
+        Ok(Err(e)) => {
+            tracing::warn!("search: the editor's unsaved text is not read: {e}");
+            None
+        }
+        Err(stund::Elapsed) => {
+            tracing::warn!("search: the editor's unsaved text did not come within {EDITOR_WAIT:?}");
+            None
+        }
+    }
+}
+
 /// The wire's name of SOURCE.
 pub(super) fn wire_source(source: Source) -> w::TextSource {
     match source {
@@ -81,19 +105,30 @@ pub(super) fn sourced(hit: w::SymbolHit, live: &hrafn::live::Live) -> w::SymbolH
 }
 
 impl Hub {
-    /// The texts that are not on disk for a query of SESSION (none: the user) in OF's view, made anew for each query.
+    /// The texts that are not on disk for a query of SESSION (none: the user) in OF's view, made anew for each query. What
+    /// cannot be known of the editor's texts goes into OF, which the answer tells.
     pub(super) async fn asides_for(
         &self,
         host: &dyn Host,
         p: &Arc<Project>,
-        of: &ViewOf,
+        of: &mut ViewOf,
         session: Option<&str>,
     ) -> Result<Asides, Error> {
         let overlay = match session {
             Some(key) => host.overlay_texts(key, &of.root).await.map_err(internal)?,
             None => Vec::new(),
         };
-        let unsaved = host.unsaved_texts(&of.root).await.map_err(internal)?.texts;
+        let editor = editor_texts(host.unsaved_texts(&of.root)).await;
+        if editor.is_none() {
+            of.fresh
+                .lags
+                .push(hrafn::Lagging::of(hrafn::LagWhy::EditorUnread));
+        }
+        let EditorTexts {
+            texts: unsaved,
+            unplaced,
+        } = editor.unwrap_or_default();
+        of.fresh.unplaced = u32::try_from(unplaced.len()).unwrap_or(u32::MAX);
         if overlay.is_empty() && unsaved.is_empty() {
             return Ok(Asides::default());
         }
@@ -107,12 +142,13 @@ impl Hub {
             .map_err(internal)
     }
 
-    /// What the view OF owes, closed at read time, with the texts of the asking caller in place of the index.
+    /// What the view OF owes, closed at read time, with the texts of the asking caller in place of the index
+    /// ([`Hub::asides_for`]).
     pub(super) async fn live_for(
         &self,
         host: &dyn Host,
         p: &Arc<Project>,
-        of: &ViewOf,
+        of: &mut ViewOf,
         session: Option<&str>,
     ) -> Result<hrafn::live::Live, Error> {
         let asides = self.asides_for(host, p, of, session).await?;

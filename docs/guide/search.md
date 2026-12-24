@@ -25,6 +25,10 @@ query. The answer's view line then says what it was made from and whether it is 
   the worktree is being indexed for the first time (the base answers), its check did not end within 2 seconds (its
   stored rows answer), git is writing the index (`index.lock`), the base's pass has not ended, or saved files are not
   parsed yet (the text and regex modes still find them).
+- `lags: these files cannot be read now, what the index has of them can be old: ...`: the files are there, but their
+  permissions or the disk refuse the read. Hrafn keeps what it read last of them. The text and regex modes read the files
+  themselves, so they do not find anything there. Make the files readable: the next search has them again
+  (with more than 64 such files, a file can wait until you save it or the folder is listed again).
 
 A file that changed after the snapshot is searched in the bytes it has now. Past 64 changed files in one query the
 rest are named in `changed since the index read them, past the read budget, not searched`, and the answer is not
@@ -34,6 +38,16 @@ complete.
 its bytes as they are on disk at that moment, so its definitions are in the answer at the lines they have now. At most
 32 such files and 150 ms of parsing go into one answer; a file past that is left out of the answer, and the lag
 `saved files are not parsed yet` names it.
+
+### Text that you have not saved
+
+A search reads the text of your editor as you see it, before you save it. Your agents see that text too, and each hit in
+it ends in `[not saved]`, so an agent knows that the file on disk is different. An agent's own model reads the hits that the agent gets. Hrafn
+gives the text to no embedding provider and to no reranker, so a ranked answer names these files as `not ranked`.
+
+- `lags: the editor's unsaved text could not be read, the saved text answers`: the search looked only at the files on disk.
+- `the editor has 2 unsaved texts with no known file (a new file, or one that is gone)`: the search cannot show them. Save
+  a new file, and the search has it. The text of a file that you deleted stays in the editor's history, and does no harm.
 
 ## Narrowing a search: globs and git scopes
 

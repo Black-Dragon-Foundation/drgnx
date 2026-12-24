@@ -21,7 +21,9 @@
 /// refused (the row, and its `seq`, went with the file).
 /// 15: the view stamp (`stamp.rs`): `tree.index_stat`, the status of the worktree's index file its rows were made at, read
 /// again at every query beside `tree.head`.
-pub const SCHEMA_VERSION: u32 = 15;
+/// 16: `tree.state` is `seeding` or `seeded` alone: what the watcher missed is not a fact of the store (a restart begins
+/// with a doubt of every tree). `unreadable`: the files that are there and cannot be read (`unread.rs`).
+pub const SCHEMA_VERSION: u32 = 16;
 
 /// The folder of the projects' stores under the hub's state: `<state>/code/<id>.db`.
 pub const CODE_DIR: &str = "code";
@@ -105,7 +107,7 @@ pub(crate) use new_instance;
 ///   when the last `file` row naming the key goes (the reference sweep, `snapshot::sweep`). A path is the `file` row's.
 /// - `file.parsed`: 0 for a file listed for the exact modes alone (`files::Listed::parsed`): it has a row and no
 ///   chunks, symbols or references. `file.edit_at`: when an edit's pass wrote the base row.
-/// - `tree.why`: the reason of every state but `live` (`tree::TreeState`).
+/// - `tree.state`: whether the tree's rows are made (`tree::TreeStage`); `tree.why`: why a tree is `seeding`.
 /// - `chunk_fts` is contentless (`contentless_delete=1`, SQLite 3.43 or later) with rowid = `chunk.id`, so a chunk's
 ///   text is stored once, in `chunk.embed_text`. FTS5 has one tokenizer per table, so the symbol column is encoded
 ///   (see [`encode_symbol`]). Triggers keep `symbol_fts` with `symbol`, and take a chunk's FTS row and symbols with it.
@@ -119,6 +121,9 @@ pub(crate) use new_instance;
 /// - `file.seq`: the watcher's sequence of the save the row holds (a pass keeps it); `file.owed`: the row is a save's and
 ///   its chunks, symbols and references come with the next pass; `dev`, `ino`, `stat_size`, `mtime_ns`, `ctime_ns` and
 ///   `stat_at` are the file's status when the row's bytes were read and when (git's racy-clean rule, `exact.rs`).
+/// - `unreadable`: a tree's files that are there and cannot be read, since when and why (`unread::Unread`), with the
+///   status that a refused file had (`unread::Status`) and the sequence of the save that found it (0: a pass did). Their
+///   `file` rows keep the text of the last read.
 /// - `dirty` and `key_state` are tier 1's (`state.rs`): the paths changed on disk and not yet written, and the keys a
 ///   source refused alone, per fingerprint.
 /// - `meta` `instance`: a UUID made with the store and again when it is rebuilt (`Change::Reset`), so a reader's
@@ -134,7 +139,7 @@ create table tree(
   head text,
   seeded_from text,
   door text not null check (door in ('cli', 'gix')),
-  state text not null default 'seeding' check (state in ('seeding', 'live', 'stale', 'unwatched')),
+  state text not null default 'seeding' check (state in ('seeding', 'seeded')),
   last_used integer not null default 0,
   why text,
   index_stat text
@@ -264,6 +269,16 @@ create index ngram_post_seg on ngram_post(seg, gram);
 create table gone(
   path text primary key,
   seq integer not null
+) without rowid;
+
+create table unreadable(
+  tree integer not null,
+  path text not null,
+  since integer not null,
+  why text not null,
+  status text,
+  seq integer not null default 0,
+  primary key(tree, path)
 ) without rowid;
 
 create table dirty(

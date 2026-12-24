@@ -23,6 +23,7 @@ straumr = { path = "../straumr", version = "0.1.0" }   # each published snapshot
 draugr.workspace = true  # git and the grep fallbacks run through it
 saman.workspace = true  # the chunk workers' threads, the stderr reader
 stund.workspace = true  # clocks
+styri.workspace = true  # the wait after a failed pass (`state::RETRIES`)
 villa.workspace = true  # the errors of the public functions
 annall.workspace = true  # the worker process prints its failure through it
 stig.workspace = true  # the names of the environment a child sees

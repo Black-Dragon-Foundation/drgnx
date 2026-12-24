@@ -230,6 +230,8 @@ pub struct Backfill {
     pub waiting: Option<String>,
     /// Only the battery or the load rule kept a local source from them.
     pub held: bool,
+    /// A cache's disk was saturated, and its chain was not asked ([`Slot::saturated`]).
+    pub slow: bool,
 }
 
 /// What a project's history index says of itself.
@@ -331,6 +333,11 @@ impl History {
     /// A receiver of the history's disk pressure (the one state of every store on that disk), for the waits of tier 2.
     pub fn pressure_watch(&self) -> urdr::pressure::Watch {
         self.handle.pressure_watch()
+    }
+
+    /// The history's disk and the store that holds it ([`urdr::Handle::disk_view`]).
+    pub fn disk_view(&self) -> Option<urdr::disk::DiskView> {
+        self.handle.disk_view()
     }
 
     /// The index's thread ends (what is queued to it is written first) and is joined, on the blocking pool; the file is
@@ -499,6 +506,10 @@ impl History {
             for slot in slots.iter_mut().filter(|s| s.chain.is_builtin() == builtin) {
                 let items = self.missing(&slot.cache, limit).await?;
                 if items.is_empty() {
+                    continue;
+                }
+                if slot.saturated() {
+                    out.slow = true;
                     continue;
                 }
                 match slot.chain.fill(&slot.cache, &items, now).await {

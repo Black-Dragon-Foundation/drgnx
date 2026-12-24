@@ -456,8 +456,10 @@ struct Job {
     out: Vec<Vec<f32>>,
     /// The device was looked at for the batch at `at` and is free.
     looked: bool,
-    /// The device is held: the next step waits ([`engine_hold::hold_wait`]).
-    waits: bool,
+    /// The device is held: the next step waits until this instant ([`engine_hold::hold_wait`] after the look), then looks
+    /// again. Set before the word "held" is out, as [`idle_for`] has an instant: with the time left, a move of the virtual
+    /// clock between that word and the wait's making would end the wait one move late.
+    waits: Option<stund::Deadline>,
     /// The looks in a row that found the device held: the wait grows with them.
     hold_looks: u32,
     /// The batch at `at` was sent again after its process died.
@@ -479,7 +481,7 @@ impl Job {
             pacer: Pacer::fixed(ubatch as usize),
             at: 0,
             looked: false,
-            waits: false,
+            waits: None,
             hold_looks: 0,
             restarted: false,
         }
@@ -1563,12 +1565,11 @@ impl Owner {
         if !job.question
             && let Some(device) = s.device.clone().filter(|d| d != "none")
         {
-            if job.waits {
-                let wait = engine_hold::hold_wait(job.hold_looks);
+            if let Some(next_look) = job.waits {
                 return Next::Step(Box::pin(async move {
                     // timer: peer-may-vanish — another program's use of the GPU or its memory sends no event; one
                     // look after a wait that grows while the device stays held, and only while a request waits
-                    crate::clock::sleep(wait).await;
+                    crate::clock::sleep_until(next_look.moment()).await;
                     Step::Waited
                 }));
             }
@@ -1656,11 +1657,12 @@ impl Owner {
             }
             Step::Looked(Some(why)) => {
                 tracing::info!("search: {} waits: {why}", self.spec.label);
-                job.waits = true;
                 job.hold_looks = job.hold_looks.saturating_add(1);
+                let wait = engine_hold::hold_wait(job.hold_looks);
+                job.waits = Some(stund::Deadline::after(crate::clock::now(), wait));
                 self.set_held(Some(why));
             }
-            Step::Waited => job.waits = false,
+            Step::Waited => job.waits = None,
             Step::Batch(ids, Ok(v), _) => {
                 for (&i, v) in ids.iter().zip(v) {
                     job.out[i] = v;

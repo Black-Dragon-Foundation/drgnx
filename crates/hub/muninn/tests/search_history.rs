@@ -559,6 +559,13 @@ fn a_cherry_pick_reuses_the_hunk_vector() {
             let id = ident("main");
             let src = Gated::new(SourceKind::Embed, &id);
             let cache = caches.get(&id).await.unwrap();
+            // the loop below ends when nothing is filled: a slow disk must not be the reason
+            cache
+                .observe_pressure(urdr::pressure::Event::JudgeBy(
+                    urdr::pressure::Limits::never_moved(),
+                ))
+                .await
+                .unwrap();
             let mut slots = vec![Slot::new(
                 SourceChain::new(id.fp, vec![src.clone() as Arc<dyn Source>]),
                 cache,

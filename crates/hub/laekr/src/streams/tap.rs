@@ -174,6 +174,7 @@ mod tests {
         );
         for other in [
             WatchEvent::Git { tree: "t1".into() },
+            WatchEvent::Rules { tree: "t1".into() },
             WatchEvent::Lock {
                 tree: "t1".into(),
                 held: true,

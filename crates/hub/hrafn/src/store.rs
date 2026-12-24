@@ -4,7 +4,7 @@
 //!
 //! Every write of the corpus goes through [`CodeStore::apply`] (`snapshot.rs`, the one writer). [`CodeStore::handle`]
 //! is for reads: its closures run with `query_only` set, so a read that tries to write fails. The methods below that
-//! write (`put_file`, `write_file`, `tree_mark`, …) are shapes of one [`Change`] each.
+//! write (`put_file`, `write_file`, `tree_seeding`, …) are shapes of one [`Change`] each.
 
 use crate::snapshot::{Change, Content, Outcome};
 use crate::tree::View;
@@ -459,6 +459,11 @@ impl CodeStore {
     /// The thread's readings for a producer that waits on them (read the value, then wait for a change).
     pub fn pressure_watch(&self) -> urdr::pressure::Watch {
         self.reader.0.pressure_watch()
+    }
+
+    /// The store's disk and the store that holds it ([`urdr::Handle::disk_view`]).
+    pub fn disk_view(&self) -> Option<urdr::disk::DiskView> {
+        self.reader.0.disk_view()
     }
 
     /// The store thread takes EVENT as a measurement of its own: a test's way to put the store under pressure.

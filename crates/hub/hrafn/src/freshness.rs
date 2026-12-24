@@ -23,12 +23,17 @@ pub enum LagWhy {
     Owed,
     /// Files changed since the rows were written, and not read at query time within the budget.
     Budget,
+    /// Files that are there and cannot be read (their permissions, the disk): the index has the text of the last read, or
+    /// nothing of a file that was never read (`unread.rs`).
+    Unreadable,
     /// Tier 1 is behind (a pass is due, a save is owed) and the store thread says its disk is saturated
     /// (`urdr::pressure`): the pass goes on, and the rows come when the disk can take them.
     StoreBusy,
     /// A built-in pack's grammar is not built in this hub: the files of its language read as text, so a structural answer
     /// (symbols, outline, map, usages) has no definitions from them. The paths of the lag are the packs.
     NoGrammar,
+    /// The unsaved text of the user's editor could not be read, or not in time: the saved text answers.
+    EditorUnread,
 }
 
 impl LagWhy {
@@ -42,8 +47,10 @@ impl LagWhy {
             LagWhy::BasePass => "base-pass",
             LagWhy::Owed => "owed",
             LagWhy::Budget => "budget",
+            LagWhy::Unreadable => "unreadable",
             LagWhy::StoreBusy => "store-busy",
             LagWhy::NoGrammar => "no-grammar",
+            LagWhy::EditorUnread => "editor-unread",
         }
     }
 }
@@ -84,11 +91,17 @@ impl Lagging {
     pub fn with_files(why: LagWhy, mut files: Vec<String>) -> Lagging {
         files.sort();
         files.dedup();
-        let more = files.len().saturating_sub(LAG_FILES);
-        files.truncate(LAG_FILES);
+        let all = files.len();
+        Lagging::of_first(why, files, all)
+    }
+
+    /// A lag of ALL files, of which FIRST, sorted, are the first.
+    pub fn of_first(why: LagWhy, mut first: Vec<String>, all: usize) -> Lagging {
+        first.truncate(LAG_FILES);
+        let more = all.saturating_sub(first.len());
         Lagging {
             why,
-            files,
+            files: first,
             more: u32::try_from(more).unwrap_or(u32::MAX),
         }
     }
@@ -102,6 +115,9 @@ pub struct Freshness {
     /// The base's commit its rows were built from.
     pub base: Option<String>,
     pub lags: Vec<Lagging>,
+    /// How many documents of the user's editor have unsaved text and no file that the hub knows: a new file, or the old
+    /// journal of one that is gone. It is no lag: nobody can say that the answer misses anything.
+    pub unplaced: u32,
 }
 
 impl Freshness {

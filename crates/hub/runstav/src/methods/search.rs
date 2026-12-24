@@ -161,6 +161,10 @@ pub struct QueryView {
     /// was brought up to the checkout's git state when it was asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lags: Vec<QueryViewLag>,
+    /// How many documents of the user's editor have unsaved text and no file that the hub knows, so the answer cannot
+    /// show it: a new file, or the old journal of one that is gone. It does not make the answer less than exact.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unplaced: u32,
 }
 
 /// One thing that lags in an answer.
@@ -168,8 +172,9 @@ pub struct QueryView {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_256)]
 pub struct QueryViewLag {
-    /// Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed`, `budget` or
-    /// `no-grammar` (the packs whose grammar is not built are the `files`).
+    /// Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `store-busy`, `owed`, `budget`,
+    /// `unreadable` (the `files` are there and cannot be read), `no-grammar` (the packs whose grammar is not built are
+    /// the `files`) or `editor-unread` (the unsaved text of the user's editor could not be read: the saved text answers).
     pub why: String,
     /// The first paths it concerns (none where they are not known).
     pub files: Vec<String>,
@@ -204,6 +209,13 @@ impl QueryView {
             out.push_str("; lags: ");
             out.push_str(&lags.join("; "));
         }
+        if self.unplaced > 0 {
+            out.push_str(&format!(
+                "; the editor has {} unsaved text{} with no known file (a new file, or one that is gone)",
+                self.unplaced,
+                if self.unplaced == 1 { "" } else { "s" }
+            ));
+        }
         out
     }
 }
@@ -223,6 +235,10 @@ impl QueryViewLag {
             "owed" => "saved files not parsed yet",
             "no-grammar" => "these packs' grammars are not built, their files read as text",
             "budget" => "files changed since the last pass and not read in time",
+            "unreadable" => "these files cannot be read now, what the index has of them can be old",
+            "editor-unread" => {
+                "the editor's unsaved text could not be read, the saved text answers"
+            }
             other => other,
         };
         if self.files.is_empty() && self.more == 0 {
@@ -357,9 +373,13 @@ pub struct StatusAnswer {
     pub files: u64,
     pub chunks: u64,
     pub per_class: Vec<ClassCount>,
-    /// Classes with listed files and no chunks, and non-empty files with none (storage design §12A.3 item 9).
+    /// Classes with listed files and no chunks, and non-empty files with none (storage design §12A.3 item 9); or that the
+    /// files cannot be listed now.
     pub coverage_errors: Vec<String>,
     pub lag: Lag,
+    /// The last pass over the files failed, so what is indexed can be old (none: it did not fail).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_pass: Option<FailedPass>,
     /// Models that have vectors here: the model, and how many.
     pub models: Vec<ModelCount>,
     /// Where each fingerprint's vectors come from here: its chain of sources as the last pass of tier 2 left it.
@@ -380,6 +400,19 @@ pub struct StatusAnswer {
     /// The project's worktree overlays.
     pub trees: Vec<TreeInfo>,
     pub watch: SearchWatch,
+}
+
+/// A pass over a root's files that failed. A change of a file, of the rules or of git, and `search/index` with `now`, end
+/// the wait for the next try at once.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FailedPass {
+    /// What failed, in words.
+    pub why: String,
+    /// How many passes failed in a row, the last one too.
+    pub failures: u32,
+    /// Seconds until the next try, at the latest.
+    pub retry_in_s: u64,
 }
 
 /// One fingerprint's chain of sources, in the order they are asked.
@@ -2712,7 +2745,35 @@ mod tests {
             at: worktree.map(|_| "9f863b648aa0".into()),
             base: Some("a96363f2d11e".into()),
             lags,
+            unplaced: 0,
         }
+    }
+
+    /// The line says that the editor's unsaved text was not read, and how many unsaved texts have no known file: that
+    /// number leaves an exact answer exact.
+    #[test]
+    fn the_view_line_tells_what_it_could_not_show_of_the_editor() {
+        let unread = QueryViewLag {
+            why: "editor-unread".into(),
+            files: vec![],
+            more: 0,
+        };
+        assert_eq!(
+            view_of(None, vec![unread]).line(),
+            "base at a96363f; lags: the editor's unsaved text could not be read, the saved text answers"
+        );
+        let of = |unplaced| QueryView {
+            unplaced,
+            ..view_of(None, vec![])
+        };
+        assert_eq!(
+            of(1).line(),
+            "base at a96363f; exact; the editor has 1 unsaved text with no known file (a new file, or one that is gone)"
+        );
+        assert_eq!(
+            of(2).line(),
+            "base at a96363f; exact; the editor has 2 unsaved texts with no known file (a new file, or one that is gone)"
+        );
     }
 
     /// The line says the commits the view was made at, and `exact` only when nothing lags; a lag is named with its
@@ -2754,5 +2815,27 @@ mod tests {
         assert!(view_of(None, vec![packs]).line().ends_with(
             "; lags: these packs' grammars are not built, their files read as text: go, rust"
         ));
+        let closed = QueryViewLag {
+            why: "unreadable".into(),
+            files: vec!["a.rs".into()],
+            more: 0,
+        };
+        assert!(view_of(None, vec![closed]).line().ends_with(
+            "; lags: these files cannot be read now, what the index has of them can be old: a.rs"
+        ));
+    }
+
+    /// A reason that this build does not know (a newer hub's) is still a lag with its files, and never an exact answer.
+    #[test]
+    fn a_reason_that_is_not_known_is_still_a_lag() {
+        let lag: QueryViewLag = serde_json::from_value(
+            serde_json::json!({"why": "a-later-reason", "files": ["a.rs"], "more": 2}),
+        )
+        .expect("the reason is a word of the wire, not a closed list");
+        let line = view_of(None, vec![lag]).line();
+        assert!(
+            line.ends_with("; lags: a-later-reason: a.rs (+2 more)"),
+            "{line}"
+        );
     }
 }

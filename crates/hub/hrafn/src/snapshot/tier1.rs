@@ -4,15 +4,14 @@
 //! reads are `state.rs`'s.
 
 use crate::state::{
-    Cause, IndexState, META_STAMP, META_STATE, POISON_MAX, POISON_RETRY, Pass, SkipReason,
-    dirty_causes, encode, ms, newest_stamp, read_state,
+    Cause, FailKind, Failure, IndexState, META_STAMP, META_STATE, POISON_MAX, POISON_RETRY, Pass,
+    SkipReason, encode, ms, newest_stamp, read_state, retry_after,
 };
 use crate::store::KeyKind;
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::{HashMap, HashSet};
 
 /// The pass's state as its meta row has it.
-pub(super) fn write_state(c: &Connection, s: &IndexState) -> urdr::Result<()> {
+fn write_state(c: &Connection, s: &IndexState) -> urdr::Result<()> {
     c.execute(
         "insert or replace into meta(key, value) values (?1, ?2)",
         params![META_STATE, encode(s)],
@@ -64,10 +63,53 @@ pub(super) fn mark(
 /// PASS begins to write: it is `Building` from here on, so a kill resumes it at the next open. A `Due` marked after its
 /// listing began stays: that pass over everything is still to come, and it does the work of a resumed one too.
 pub(super) fn begin_pass(c: &Connection, pass: &Pass) -> urdr::Result<()> {
-    match read_state(c)? {
-        IndexState::Due { seq, .. } if seq > pass.served => Ok(()),
-        _ => write_state(c, &IndexState::Building { since: pass.at }),
+    let failures = match read_state(c)? {
+        IndexState::Due { seq, .. } if seq > pass.served => return Ok(()),
+        s => failures_of(&s),
+    };
+    write_state(
+        c,
+        &IndexState::Building {
+            since: pass.at,
+            failures,
+        },
+    )
+}
+
+/// How many passes in a row had failed when the state was S.
+fn failures_of(s: &IndexState) -> u32 {
+    match s {
+        IndexState::Building { failures, .. } => *failures,
+        IndexState::Failed { failure, .. } => failure.count,
+        IndexState::Idle | IndexState::Due { .. } => 0,
     }
+}
+
+/// PASS failed: it is `Failed`, one more in a row, and tried again after the wait of that many. A `Due` marked after its
+/// listing began stays, as in [`begin_pass`]: that pass comes sooner than a retry, and its cause is not lost.
+pub(super) fn pass_failed(
+    c: &Connection,
+    pass: &Pass,
+    kind: FailKind,
+    detail: &str,
+) -> urdr::Result<()> {
+    let count = match read_state(c)? {
+        IndexState::Due { seq, .. } if seq > pass.served => return Ok(()),
+        s => failures_of(&s).saturating_add(1),
+    };
+    let failure = Failure {
+        kind,
+        detail: detail.to_owned(),
+        count,
+        served: pass.served,
+    };
+    write_state(
+        c,
+        &IndexState::Failed {
+            failure,
+            retry_at: pass.at.saturating_add(ms(retry_after(count))),
+        },
+    )
 }
 
 /// The end of PASS, inside its last transaction: the marks it served go (those up to its ticket), and the state is
@@ -103,32 +145,6 @@ pub(super) fn due(c: &Connection, stamps: &mut Stamps, cause: Cause, at: i64) ->
         _ => IndexState::Due { cause, at, seq },
     };
     write_state(c, &next)
-}
-
-/// The catch-up at open: every path where NOW (path, blob) and the base's rows differ (new, changed or gone) is marked dirty
-/// for [`Cause::Startup`] at AT. A path dirty already keeps its row. How many it marked.
-pub(super) fn catch_up(
-    c: &Connection,
-    stamps: &mut Stamps,
-    now: &HashMap<String, String>,
-    at: i64,
-) -> urdr::Result<u32> {
-    let known = crate::index::known_blobs(c)?;
-    let dirty = dirty_causes(c)?;
-    let mut changed: Vec<&String> = now
-        .iter()
-        .filter(|(p, b)| known.get(*p) != Some(*b))
-        .map(|(p, _)| p)
-        .chain(known.keys().filter(|p| !now.contains_key(*p)))
-        .filter(|p| !dirty.contains_key(*p))
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    changed.sort();
-    for p in &changed {
-        mark(c, stamps, p, Cause::Startup, at)?;
-    }
-    Ok(u32::try_from(changed.len()).unwrap_or(u32::MAX))
 }
 
 /// KEY of KIND is skipped for the fingerprint FP (hex) for REASON at NOW (milliseconds): a skip in force, its attempts
@@ -211,14 +227,6 @@ mod tests {
         }
     }
 
-    /// The catch-up of N files that the store does not know.
-    fn catch_up_of(n: usize) -> Vec<Change> {
-        vec![Change::CatchUp {
-            listed: (0..n).map(|i| (name(i), "b".to_string())).collect(),
-            at: 1,
-        }]
-    }
-
     fn apply(c: &Connection, changes: &[Change]) {
         let (applied, _) = apply_in(c, changes).unwrap();
         assert!(matches!(applied, Applied::Published { .. }));
@@ -259,18 +267,7 @@ mod tests {
         rows
     }
 
-    /// The first open of a large folder: the work for one file does not grow with the number of files.
-    #[test]
-    fn a_catch_up_of_many_files_costs_the_same_for_each_file() {
-        let few = steps_for_each(&catch_up_of(100), 100);
-        let many = steps_for_each(&catch_up_of(2_000), 2_000);
-        assert!(
-            many <= 2 * few,
-            "steps for each file: {few} of 100 files, {many} of 2000 files"
-        );
-    }
-
-    /// The same for a batch of the watcher's paths.
+    /// A batch of the watcher's paths: the work for one path does not grow with the number of paths.
     #[test]
     fn a_batch_of_many_dirty_paths_costs_the_same_for_each_path() {
         let batch = |n: usize| (0..n).map(|i| dirty(&name(i))).collect::<Vec<_>>();
@@ -290,14 +287,8 @@ mod tests {
         apply(&c, &[dirty("b"), dirty("a"), dirty("b")]);
         let first = stamps(&c);
         assert_eq!(first.iter().map(|r| &r.0).collect::<Vec<_>>(), ["a", "b"]);
-        let mut second = vec![dirty("a")];
-        second.extend(catch_up_of(2));
-        second.push(dirty("c"));
-        apply(&c, &second);
+        apply(&c, &[dirty("a"), dirty("c")]);
         let paths: Vec<String> = stamps(&c).into_iter().map(|r| r.0).collect();
-        assert_eq!(
-            paths,
-            ["b".to_string(), "a".into(), name(0), name(1), "c".into()]
-        );
+        assert_eq!(paths, ["b", "a", "c"]);
     }
 }
