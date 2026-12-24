@@ -292,32 +292,12 @@ impl Terms {
             }
         }
         let begun = crate::clock::real_now();
-        let mut child = crate::clock::blocking(move |b| {
-            cmd.spawn(
-                b,
-                crate::proc::Io::Null,
-                crate::proc::Io::Null,
-                crate::proc::Io::file(log),
-            )
-        })
-        .await?
-        .map_err(|e| villa::Error::invalid(format!("{program}: {e}")))?;
-        let pid = child.id() as i32;
-        // reaped by a thread of its own while this hub lives; after a restart, by init. A start still waiting hears of it
-        let (tell_end, ended) = oneshot::channel();
-        saman::spawn_thread("ratatoskr:mod", move |_b| {
-            saman::delivered(tell_end.send(child.wait().ok()), "a worker's end");
-        })
-        .unwrap();
-        let start_time = saman::blocking::FS
-            .run("start-time", move |b| draugr::start_time(b, pid))
-            .await?
-            .unwrap_or(0);
-        let mut rec = Record {
+        let rec = Record {
             id: id.clone(),
             unit: systemd.then(|| scope::unit_name(&id)),
-            pid,
-            start_time,
+            // the process's own, once it is there
+            pid: 0,
+            start_time: 0,
             shell_pid: None,
             socket: socket.clone(),
             view: format!("term:{id}"),
@@ -329,11 +309,30 @@ impl Terms {
             place: s.place.clone(),
             remote: s.remote.clone(),
         };
-        let (written, to) = (rec.clone(), dir.clone());
-        let recorded = saman::blocking::FS
-            .run("write", move |b2| written.write(b2, &to))
-            .await
-            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+        // the process and its record in one step, which runs to its end also when this call is dropped (the hub stops):
+        // the next hub finds each worker that runs
+        let to = dir.clone();
+        let (mut child, mut rec, recorded) = crate::clock::blocking(move |b| {
+            let child = cmd.spawn(
+                b,
+                crate::proc::Io::Null,
+                crate::proc::Io::Null,
+                crate::proc::Io::file(log),
+            )?;
+            let mut rec = rec;
+            rec.pid = child.id() as i32;
+            rec.start_time = draugr::start_time(b, rec.pid).unwrap_or(0);
+            let recorded = rec.write(b, &to);
+            Ok::<_, std::io::Error>((child, rec, recorded))
+        })
+        .await?
+        .map_err(|e| villa::Error::invalid(format!("{program}: {e}")))?;
+        // reaped by a thread of its own while this hub lives; after a restart, by init. A start still waiting hears of it
+        let (tell_end, ended) = oneshot::channel();
+        saman::spawn_thread("ratatoskr:mod", move |_b| {
+            saman::delivered(tell_end.send(child.wait().ok()), "a worker's end");
+        })
+        .unwrap();
         // the worker binds its socket once it runs
         let started = match recorded {
             Ok(()) => adopt::connect_started(&socket, ended, how.limit).await,

@@ -227,7 +227,8 @@ A terminal's worker outlives the hub that started it (`crates/hub/holl/src/term/
 drgnx-term-<id>`, with `MemoryMax` and `TasksMax` from the `linux-cgroup*` settings: a hub unit stopped with
 `KillMode=mixed` kills its own cgroup, not the scope. Elsewhere the worker gets a process group of its own. The worker
 binds `<state>/term/<id>.sock`; its stderr goes to `<state>/term/<id>.log`. The hub finds the binary at
-`DRGNX_TERM_BIN`, else beside its own.
+`DRGNX_TERM_BIN`, else beside its own. The process, its start time and its record are one step on a blocking thread. It
+runs to its end also when the hub stops in the middle, so the next hub has a record of each worker that runs.
 
 **Start** (`term/start.rs`): `term/open` waits for the first of three events. The folder's watch says that the socket
 came, and the worker says its hello: the terminal is open. The worker's process ends: the answer comes at once, with
