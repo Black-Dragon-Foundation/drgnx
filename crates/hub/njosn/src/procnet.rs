@@ -120,9 +120,9 @@ mod tests {
             .unwrap()
             .expect("an owner");
         assert_eq!(owner.tgid, std::process::id());
-        let other: SocketAddr = format!("127.0.0.1:{}", addr.port().wrapping_add(1))
-            .parse()
-            .unwrap();
+        // no socket is ever in a net table with port 0, so no other process can own this address (another port could be
+        // the listener of any process on the machine)
+        let other: SocketAddr = "127.0.0.1:0".parse().unwrap();
         assert_eq!(
             saman::entry(|b| loopback_owner(b, tid, other)).unwrap(),
             None
