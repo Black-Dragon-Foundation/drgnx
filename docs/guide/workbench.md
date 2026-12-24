@@ -68,16 +68,33 @@ that drgnx runs): commit or discard first.
 - **`tx check`** answers the problems on the changed lines (the parser's errors, the unresolved names, and the
   problems of the format and rules commands below) and a `token`. The token binds a commit to exactly these texts.
 - **`tx commit`** takes the `token`, and an optional `message`. It writes the files only when the token is the one
-  `check` gave for the overlay as it is now, and each file on the disk is as it was when the overlay first touched it.
-  The write is read back; a write that does not read back is an error. When the overlay is in a git worktree, the files
-  are committed in one git commit. When the editor holds
-  unsaved text of one of these files that differs from the disk, `check` names the file and `commit` writes nothing:
-  save or drop that text first. A refusal writes nothing and keeps the overlay. When git does not take the commit after
-  the write, the answer names the files, says that they are written to the disk and NOT committed, and gives git's
-  words; the overlay is over then.
+  `check` gave for the overlay as it is now, and each file on the disk is as it was when the overlay first touched it,
+  or has the overlay's text already. Each file is compared again just before its own write. The write is read back.
+  When the overlay is in a git worktree, the files are committed in one git commit. When your editor holds unsaved text
+  of one of these files that differs from the disk, `check` names the file and `commit` writes nothing: save or drop
+  that text first. When the hub cannot read the unsaved text of a file, `check` and `commit` refuse and name it.
+  - While a commit runs, the session's `change` is refused. When the hub stops in the middle, the overlay is open again:
+    `check` and `commit` once more.
+  - A refusal before the first write writes nothing and keeps the overlay. When a write fails or does not read back,
+    the answer names the files that were not written and the files that were written and not committed. Commit again
+    after you repair the cause.
+  - When git does not take the commit after the write, the answer names the files, says that they are written to the
+    disk and NOT committed, and gives git's words; the overlay is over then.
 - **`tx rebase`** applies the overlay again on the disk's text now (a three-way merge by lines). A file that meets a change
   of the disk on the same lines keeps the overlay text, and the overlay is `diverged` until the agent changes it.
 - **`tx discard`** ends the overlay and drops its texts. **`tx status`** names its state and its files.
+
+### What the hub does not write for an agent
+
+`change` and `tx` ask what the agent's own edit tool asks, before the hub reads or writes a file:
+
+- A path under `.git` (in any case form), the agents' own configuration (`.claude`, `.codex`, `.gemini`, `.envrc`,
+  `mise.toml`), a secret file, and a link that leads to one of these or out of the worktree are refused.
+- A file on your deny list is refused, with the words of a denied `code` read. `commit` asks again, so a list that you
+  change after the edit stops it.
+- `commit` asks the permissions matrix for the agent: `code.edit`, `code.ci-config` when a file is a CI or build file,
+  and `commit` when there is a `message`. When the matrix asks you, the commit is refused and names your card; after you
+  settle it, the agent commits again. A refusal writes nothing.
 
 After a commit, the files are reported as the agent's edit (the same record that a report of edited files makes), so the Work
 cockpit shows them.

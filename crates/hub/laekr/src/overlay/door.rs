@@ -1,0 +1,136 @@
+//! The door of the hub's writes for an agent: which paths the hub never writes for one, and whether the user's matrix lets
+//! this agent commit these files. Every write of `change` and `tx` goes through here, before a text is read and again
+//! before it is written.
+
+use std::path::{Component, Path, PathBuf};
+
+use runstav::methods::matrix::Facts;
+use stofn::caller::Caller;
+
+use super::BASE_DIR;
+use crate::host::Host;
+
+/// What a refusal of [`never`] says after the path.
+const NEVER: &str =
+    "the hub never writes it for an agent (.git, the agents' own configuration, secret files)";
+
+/// Whether REL, a path below a worktree, is one that the hub never writes for an agent: under `.git` in any case form, under
+/// the overlay's own folder, or one that no restore of the hub writes (`las::restorable`).
+fn never(rel: &Path) -> bool {
+    let named = |c: Component<'_>, name: &str| c.as_os_str().eq_ignore_ascii_case(name);
+    rel.components()
+        .any(|c| named(c, ".git") || named(c, BASE_DIR))
+        || !las::restorable(rel, &[])
+}
+
+/// The path below the real ROOT that a write of ASKED (relative to ROOT) reaches: the links of the part that exists are
+/// followed, so a linked folder cannot lead a write elsewhere. Refused (why) when it leaves ROOT or is one that the hub
+/// never writes, by its asked name or by its real one.
+pub(crate) fn real_path(b: &saman::Blocking, root: &Path, asked: &str) -> Result<PathBuf, String> {
+    let refuse = |why: &str| Err(format!("{asked}: {why}"));
+    let rel = Path::new(asked);
+    if rel
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return refuse("not a path inside the worktree");
+    }
+    if never(rel) {
+        return refuse(NEVER);
+    }
+    let Ok(real_root) = eitri::fs::canonicalize(b, root) else {
+        return refuse("the worktree cannot be resolved");
+    };
+    let full = real_root.join(rel);
+    let mut there = full.as_path();
+    while eitri::fs::symlink_metadata(b, there).is_err() {
+        match there.parent() {
+            Some(p) => there = p,
+            None => break,
+        }
+    }
+    // a link with no target does not resolve: what it would write is unknown
+    let Ok(real) = eitri::fs::canonicalize(b, there) else {
+        return refuse("a link that does not resolve");
+    };
+    let real = match full.strip_prefix(there) {
+        Ok(rest) if !rest.as_os_str().is_empty() => real.join(rest),
+        _ => real,
+    };
+    let Ok(below) = real.strip_prefix(&real_root) else {
+        return refuse("a link that leaves the worktree");
+    };
+    if never(below) {
+        return refuse(NEVER);
+    }
+    Ok(below.to_path_buf())
+}
+
+/// Each of PATHS (relative to ROOT) may be read and written for an agent: none is one that the hub never writes, and none is
+/// on the deny list. A path that `hefill::apply` refuses by itself (absolute, `..`) is left to it.
+pub(super) async fn paths(
+    f: &dyn Host,
+    root: &Path,
+    paths: impl IntoIterator<Item = String>,
+) -> Result<(), String> {
+    for asked in paths {
+        if super::outside(&asked) {
+            continue;
+        }
+        let (at, name) = (root.to_path_buf(), asked.clone());
+        let real = crate::clock::blocking(move |b| real_path(b, &at, &name))
+            .await
+            .map_err(|e| format!("{asked}: {e}"))??;
+        for p in [root.join(&asked), root.join(real)] {
+            if let Some(why) = f.denied(p).await {
+                return Err(format!("{asked}: {why}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The matrix's answer for the agent KEY committing FILES of ROOT: the same decision that its own edit tool gets
+/// (`code.edit`, `code.ci-config` for a CI or build file, `commit` when a git commit is made). A card that waits for the
+/// user is a refusal that names it; TOKEN binds the answer to these texts.
+pub(super) async fn commit(
+    f: &dyn Host,
+    key: &str,
+    root: &Path,
+    files: &[String],
+    git: bool,
+    token: &str,
+) -> Result<(), String> {
+    use norn::matrix::Action;
+    let sid = key.strip_prefix("session:").unwrap_or(key);
+    let caller = Caller {
+        class: runstav::registry::Class::Agent,
+        sid: Some(sid.to_owned()),
+        job: None,
+        conn_id: 0,
+    };
+    let (who, base) = stjorn::outside::who_for(f, &caller)
+        .await
+        .map_err(|e| e.message)?;
+    let mut actions = vec![Action::CodeEdit];
+    if files.iter().any(|p| stjorn::runner::git::is_ci_or_build(p)) {
+        actions.push(Action::CodeCiConfig);
+    }
+    if git {
+        actions.push(Action::Commit);
+    }
+    let paths: Vec<String> = files
+        .iter()
+        .map(|p| root.join(p).to_string_lossy().into_owned())
+        .collect();
+    let facts: Facts = serde_json::from_value(serde_json::json!({
+        "command": "tx commit", "paths": paths, "diff_hash": token,
+    }))
+    .map_err(|e| e.to_string())?;
+    for a in actions {
+        stjorn::manager::gate_in(f, sid, &who, base.clone(), a, None, &facts)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}

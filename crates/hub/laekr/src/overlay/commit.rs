@@ -92,8 +92,13 @@ pub enum Refusal {
     Unsaved { files: Vec<String> },
     /// The disk's text of these files is not the text the overlay was made on: nothing was written.
     DiskDiffers { files: Vec<String> },
-    /// These files were written and do not read back as the overlay's text.
-    NotWritten { files: Vec<String> },
+    /// These FILES were not written, or do not read back as the overlay's text; WRITTEN were.
+    NotWritten {
+        files: Vec<String>,
+        written: Vec<String>,
+    },
+    /// A commit of this overlay is running.
+    Running,
     /// These files are written and read back, and git did not take the commit: they are on the disk, not committed, and the
     /// overlay is over.
     GitFailed { files: Vec<String>, why: String },
@@ -109,7 +114,17 @@ impl fmt::Display for Refusal {
                 files.join(", ")
             ),
             Refusal::DiskDiffers { files } => write!(f, "the disk changed: {}", files.join(", ")),
-            Refusal::NotWritten { files } => write!(f, "not written: {}", files.join(", ")),
+            Refusal::NotWritten { files, written } => write!(
+                f,
+                "not written: {}; written to the disk and not committed: {}",
+                files.join(", "),
+                if written.is_empty() {
+                    "no file".to_owned()
+                } else {
+                    written.join(", ")
+                }
+            ),
+            Refusal::Running => f.write_str("a commit of this overlay is running"),
             Refusal::GitFailed { files, why } => write!(
                 f,
                 "written to the disk and not committed ({}): git did not make the commit: {why}",
@@ -164,24 +179,24 @@ pub fn write_all(
         .texts
         .keys()
         .filter(|path| {
-            let now = match files.read(b, req.root, path) {
-                Ok(Some(bytes)) => Some(spor::overlay::text_hash(&String::from_utf8_lossy(&bytes))),
-                Ok(None) => Some(spor::overlay::ABSENT.to_owned()),
-                Err(_) => None,
-            };
-            now.is_none() || now.as_ref() != req.base.get(*path)
+            // the disk may have the overlay's own text already (a commit that failed in part wrote it)
+            !may_write(b, files, req, path)
         })
         .cloned()
         .collect();
     if !differs.is_empty() {
         return Err(Refusal::DiskDiffers { files: differs });
     }
-    // 4) every file is written, a failure is kept and the others go on (the answer names the files)
+    // 4) every file is written, a failure is kept and the others go on (the answer names both). Each is compared again
+    // just before its own write, so that a save of the user since step 3 is not lost, and its path is judged again, so
+    // that a folder that became a link leads no write elsewhere
     let mut failed: BTreeSet<String> = BTreeSet::new();
     for (path, text) in req.texts {
-        if files
-            .write(b, req.root, path, text.as_deref().map(str::as_bytes))
-            .is_err()
+        if super::door::real_path(b, req.root, path).is_err()
+            || !may_write(b, files, req, path)
+            || files
+                .write(b, req.root, path, text.as_deref().map(str::as_bytes))
+                .is_err()
         {
             failed.insert(path.clone());
         }
@@ -199,13 +214,35 @@ pub fn write_all(
         }
     }
     if !failed.is_empty() {
+        let written = req
+            .texts
+            .keys()
+            .filter(|p| !failed.contains(*p))
+            .cloned()
+            .collect();
         return Err(Refusal::NotWritten {
             files: failed.into_iter().collect(),
+            written,
         });
     }
     Ok(Written {
         files: req.texts.keys().cloned().collect(),
     })
+}
+
+/// Whether the disk's text of PATH is the one the overlay was made on, or the overlay's own. A text that cannot be read
+/// is no proof.
+fn may_write(b: &saman::Blocking, files: &dyn Files, req: &Request<'_>, path: &str) -> bool {
+    let now = match files.read(b, req.root, path) {
+        Ok(Some(bytes)) => spor::overlay::text_hash(&String::from_utf8_lossy(&bytes)),
+        Ok(None) => spor::overlay::ABSENT.to_owned(),
+        Err(_) => return false,
+    };
+    let ours = match req.texts.get(path) {
+        Some(Some(text)) => spor::overlay::text_hash(text),
+        _ => spor::overlay::ABSENT.to_owned(),
+    };
+    req.base.get(path) == Some(&now) || ours == now
 }
 
 /// One git commit of exactly PATHS (under ROOT) with MESSAGE, the repository's hooks running; the commit's id. Never

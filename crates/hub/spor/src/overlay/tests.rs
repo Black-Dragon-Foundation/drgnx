@@ -93,7 +93,26 @@ fn a_commit_needs_a_check_and_ends_the_overlay_for_good() {
         },
     )
     .unwrap();
-    let ended = step(&checked, &commit).unwrap();
+    // the commit begins only from the check's own token, and takes no change while it writes
+    let start = |t: &str| OverlayEvent::CommitStarted { token: t.into() };
+    assert!(step(&checked, &start("other")).is_err());
+    assert!(step(&checked, &commit).is_err());
+    let writing = step(&checked, &start("t")).unwrap();
+    assert!(step(&writing, &changed("a.rs", "h")).is_err());
+    assert!(step(&writing, &start("t")).is_err());
+    assert_eq!(
+        step(&writing, &OverlayEvent::CommitFailed).unwrap(),
+        checked
+    );
+    // a restart in the middle: open again, so a new check reads the disk
+    assert_eq!(
+        step(&writing, &OverlayEvent::Restart).unwrap(),
+        OverlayState::Open {
+            changes: 1,
+            base: base(&[("a.rs", "h1")])
+        }
+    );
+    let ended = step(&writing, &commit).unwrap();
     assert_eq!(
         ended,
         OverlayState::Ended {
@@ -210,6 +229,11 @@ fn a_state_reads_back_as_it_was_written() {
             files: vec!["a.rs".into()],
             base: base(&[("a.rs", "h1")]),
         },
+        OverlayState::Committing {
+            token: "t".into(),
+            at: 2,
+            base: base(&[("a.rs", "h1")]),
+        },
         OverlayState::Ended {
             why: EndWhy::Committed { commit: None },
         },
@@ -232,6 +256,9 @@ fn event() -> impl Strategy<Value = OverlayEvent> {
         1 => path.clone().prop_map(|p| OverlayEvent::DiskDiffers { files: vec![p.into()] }),
         1 => Just(OverlayEvent::Rebased { base: base(&[("a.rs", "h9")]) }),
         2 => Just(OverlayEvent::Committed { commit: None }),
+        3 => prop::sample::select(vec!["t1", "t2"])
+            .prop_map(|t| OverlayEvent::CommitStarted { token: t.into() }),
+        1 => Just(OverlayEvent::CommitFailed),
         1 => Just(OverlayEvent::Discarded),
         2 => Just(OverlayEvent::SessionGone),
         2 => Just(OverlayEvent::Restart),
@@ -252,7 +279,11 @@ proptest! {
                 Err(_) => prop_assert_eq!(&s, &was),
             }
             if ev == OverlayEvent::Restart {
-                prop_assert_eq!(&s, &was);
+                if matches!(was, OverlayState::Committing { .. }) {
+                    prop_assert_eq!(s.word(), "open");
+                } else {
+                    prop_assert_eq!(&s, &was);
+                }
                 prop_assert_eq!(step(&s, &OverlayEvent::Restart).unwrap(), s.clone());
             }
             if let OverlayState::Diverged { files, .. } = &s {

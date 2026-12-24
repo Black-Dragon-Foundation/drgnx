@@ -14,6 +14,7 @@
 
 pub mod check;
 pub mod commit;
+pub mod door;
 pub mod serve;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -109,6 +110,7 @@ fn base_of(s: &OverlayState) -> BTreeMap<String, String> {
     match s {
         OverlayState::Open { base, .. }
         | OverlayState::Checked { base, .. }
+        | OverlayState::Committing { base, .. }
         | OverlayState::Diverged { base, .. } => base.clone(),
         OverlayState::Empty | OverlayState::Ended { .. } => BTreeMap::new(),
     }
@@ -257,6 +259,12 @@ fn edit_in(
     let worktree = seat.root.to_string_lossy().into_owned();
     let s = st.overlay_open(b, &seat.key, &worktree, &seat.branch)?;
     let state = st.overlay_state(s)?;
+    // refused before a text of the fork is written: the state would refuse the change only after
+    if matches!(state, OverlayState::Committing { .. }) {
+        return Err(villa::Error::conflict(
+            "a commit of this overlay is running: call again when it has answered",
+        ));
+    }
     let base = base_of(&state);
     // the texts the call finds: the overlay's for a path it has touched, the disk's for any other
     let mut before: BTreeMap<String, String> = BTreeMap::new();
@@ -310,6 +318,36 @@ fn edit_in(
         st.overlay_event(s, &OverlayEvent::Changed { paths: touched })?;
     }
     Ok(out)
+}
+
+/// What a commit that has begun works from: the overlay's stream, its files and their base.
+type Started = (StreamId, Vec<Changed>, BTreeMap<String, String>);
+
+/// The start of a commit of TOKEN: the overlay's stream, its files and their base, with the overlay marked as being
+/// committed; a refusal when the token is not the one of the last check.
+fn commit_starts(
+    b: &saman::Blocking,
+    st: &mut Store,
+    seat: &Seat,
+    token: &str,
+) -> villa::Result<Result<Started, Refusal>> {
+    let Some(s) = find(st, seat)? else {
+        return Ok(Err(Refusal::StaleToken));
+    };
+    let state = st.overlay_state(s)?;
+    match &state {
+        OverlayState::Checked { token: checked, .. } if checked == token => {}
+        OverlayState::Committing { .. } => return Ok(Err(Refusal::Running)),
+        _ => return Ok(Err(Refusal::StaleToken)),
+    }
+    let files = files_in(b, st, seat)?;
+    st.overlay_event(
+        s,
+        &OverlayEvent::CommitStarted {
+            token: token.to_owned(),
+        },
+    )?;
+    Ok(Ok((s, files, base_of(&state))))
 }
 
 /// Each file that the overlay touched, on the store's thread.
@@ -458,16 +496,18 @@ impl Service {
         message: Option<String>,
         unsaved: hrafn::aside::Unsaved,
     ) -> villa::Result<Result<Committed, Refusal>> {
-        let files = self.overlay_files(seat).await?;
-        let state = self.overlay_state(seat).await?;
-        let OverlayState::Checked { token: checked, .. } = &state else {
-            return Ok(Err(Refusal::StaleToken));
+        // one step of the store's writer: no change of this session goes in between the check of the token, the texts
+        // that are written and the state that says so
+        let (seat_at, of) = (seat.clone(), token.clone());
+        let started = self
+            .call(move |b, st| commit_starts(b, st, &seat_at, &of))
+            .await??;
+        let (stream, files, base) = match started {
+            Ok(x) => x,
+            Err(refusal) => return Ok(Err(refusal)),
         };
-        if *checked != token {
-            return Ok(Err(Refusal::StaleToken));
-        }
-        let (texts, base, root) = (texts_of(&files), base_of(&state), seat.root.clone());
-        let written = crate::clock::blocking(move |b| {
+        let (texts, root) = (texts_of(&files), seat.root.clone());
+        let done = crate::clock::blocking(move |b| {
             write_all(
                 b,
                 &Disk,
@@ -480,21 +520,24 @@ impl Service {
                 },
             )
         })
-        .await?;
-        let written = match written {
-            Ok(w) => w,
-            Err(Refusal::DiskDiffers { files }) => {
-                let (seat, named) = (seat.clone(), files.clone());
-                self.call(move |_, st| match find(st, &seat)? {
-                    Some(s) => st
-                        .overlay_event(s, &OverlayEvent::DiskDiffers { files: named })
-                        .map(|_| ()),
-                    None => Ok(()),
-                })
-                .await??;
-                return Ok(Err(Refusal::DiskDiffers { files }));
+        .await;
+        let written = match done {
+            Ok(Ok(w)) => w,
+            Ok(Err(refusal)) => {
+                let ev = match &refusal {
+                    Refusal::DiskDiffers { files } => OverlayEvent::DiskDiffers {
+                        files: files.clone(),
+                    },
+                    _ => OverlayEvent::CommitFailed,
+                };
+                self.commit_event(stream, ev).await?;
+                return Ok(Err(refusal));
             }
-            Err(other) => return Ok(Err(other)),
+            Err(e) => {
+                self.commit_event(stream, OverlayEvent::CommitFailed)
+                    .await?;
+                return Err(e);
+            }
         };
         // the files are on the disk now: the overlay is over, whether or not git takes the commit
         let committed = match &message {
@@ -508,14 +551,8 @@ impl Service {
             None => Ok(None),
         };
         let commit = committed.as_ref().ok().cloned().flatten();
-        let seat2 = seat.clone();
-        self.call(move |_, st| match find(st, &seat2)? {
-            Some(s) => st
-                .overlay_event(s, &OverlayEvent::Committed { commit })
-                .map(|_| ()),
-            None => Ok(()),
-        })
-        .await??;
+        self.commit_event(stream, OverlayEvent::Committed { commit })
+            .await?;
         match committed {
             Ok(commit) => Ok(Ok(Committed {
                 files: written.files,
@@ -526,6 +563,18 @@ impl Service {
                 why: e.to_string(),
             })),
         }
+    }
+
+    /// EV, the end of the commit of overlay stream STREAM. An overlay that a discard ended meanwhile takes no more events:
+    /// the files are written all the same.
+    async fn commit_event(&self, stream: StreamId, ev: OverlayEvent) -> villa::Result<()> {
+        self.call(move |_, st| {
+            if matches!(st.overlay_state(stream)?, OverlayState::Ended { .. }) {
+                return Ok(());
+            }
+            st.overlay_event(stream, &ev).map(|_| ())
+        })
+        .await?
     }
 
     /// `rebase`: the overlay's changes applied again on the disk's text now.

@@ -198,9 +198,100 @@ fn a_write_that_does_not_read_back_is_an_error_never_success() {
             },
         );
         match r {
-            Err(Refusal::NotWritten { files }) => assert_eq!(files, ["a.rs", "c.rs"]),
+            Err(Refusal::NotWritten { files, .. }) => assert_eq!(files, ["a.rs", "c.rs"]),
             other => panic!("a torn write was not an error: {other:?}"),
         }
+    })
+    .unwrap();
+}
+
+/// A disk on which the write of one file fails; or on which, as `a.rs` is written, the user saves another.
+struct Faulty {
+    fails: &'static str,
+    user_saves: Option<&'static str>,
+}
+
+impl Files for Faulty {
+    fn read(&self, b: &saman::Blocking, root: &Path, path: &str) -> villa::Result<Option<Vec<u8>>> {
+        Disk.read(b, root, path)
+    }
+
+    fn write(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        path: &str,
+        bytes: Option<&[u8]>,
+    ) -> villa::Result<()> {
+        if let Some(other) = self.user_saves
+            && path == "a.rs"
+        {
+            put(b, root, other, "fn by_the_user() {}\n");
+        }
+        if path == self.fails {
+            return Err(villa::Error::invalid("the disk refused the write"));
+        }
+        Disk.write(b, root, path, bytes)
+    }
+}
+
+/// Some files written and one not: the answer names both lists, and the next commit of the same overlay writes the rest.
+#[test]
+fn a_commit_that_failed_in_part_names_both_lists_and_can_be_made_again() {
+    saman::entry(|b| {
+        let (_d, root) = on_disk(b);
+        let (texts, base) = overlay();
+        let token = overlay_hash(&texts);
+        let req = Request {
+            root: &root,
+            token: &token,
+            texts: &texts,
+            base: &base,
+            unsaved: &[],
+        };
+        let faulty = Faulty {
+            fails: "c.rs",
+            user_saves: None,
+        };
+        let why = write_all(b, &faulty, &req).unwrap_err().to_string();
+        assert!(why.contains("not written: c.rs"), "{why}");
+        assert!(why.contains("a.rs, b.rs"), "{why}");
+        // the two that were written are the overlay's own text: no difference of the disk
+        let again = write_all(b, &Disk, &req);
+        assert!(again.is_ok(), "{again:?}");
+        assert_eq!(text(b, &root, "c.rs").as_deref(), Some("fn c() {}\n"));
+    })
+    .unwrap();
+}
+
+/// The user saves a file after the commit compared the files and before its own write: the user's text stays.
+#[test]
+fn a_save_between_the_compare_and_the_write_is_not_lost() {
+    saman::entry(|b| {
+        let (_d, root) = on_disk(b);
+        let (texts, base) = overlay();
+        let token = overlay_hash(&texts);
+        let faulty = Faulty {
+            fails: "",
+            user_saves: Some("c.rs"),
+        };
+        let r = write_all(
+            b,
+            &faulty,
+            &Request {
+                root: &root,
+                token: &token,
+                texts: &texts,
+                base: &base,
+                unsaved: &[],
+            },
+        );
+        assert_eq!(
+            text(b, &root, "c.rs").as_deref(),
+            Some("fn by_the_user() {}\n")
+        );
+        let why = r.unwrap_err().to_string();
+        assert!(why.contains("not written: c.rs"), "{why}");
     })
     .unwrap();
 }

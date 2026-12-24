@@ -641,6 +641,16 @@ impl laekr::host::Host for Front {
     fn parser_set(&self) -> Arc<hrafn::chunk::ParserSet> {
         self.search.parsers().current()
     }
+    fn denied<'a>(&'a self, path: std::path::PathBuf) -> Boxed<'a, Option<String>> {
+        Box::pin(async move {
+            // a deny list that cannot be read refuses, with its own words
+            self.search
+                .refuse_denied(path, "path")
+                .await
+                .err()
+                .map(|e| e.message)
+        })
+    }
     fn editor_unsaved<'a>(
         &'a self,
         root: &'a Path,
@@ -725,10 +735,15 @@ impl muninn::host::Host for Front {
     }
     fn unsaved_texts<'a>(
         &'a self,
-        _root: &'a Path,
+        root: &'a Path,
     ) -> Boxed<'a, villa::Result<hrafn::aside::Unsaved>> {
-        // the hub holds no editor text that is not saved
-        Box::pin(async { Ok(Vec::new()) })
+        // the editors' journals, which the streams service reads: the one source, for searches and for `tx`
+        Box::pin(async move {
+            match laekr::streams::service_of(self) {
+                Some(svc) => svc.unsaved_texts(root).await,
+                None => Err(villa::Error::conflict("the hub is starting")),
+            }
+        })
     }
 }
 

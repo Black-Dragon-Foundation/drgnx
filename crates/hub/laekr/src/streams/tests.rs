@@ -1133,3 +1133,36 @@ fn the_seal_key_is_made_only_when_there_is_none() {
     })
     .unwrap();
 }
+
+/// The unsaved texts of a checkout come from the editors' journals. A document that the intake cannot take in full is an
+/// error that names it, never a list without it: its file would else count as saved.
+#[test]
+fn a_journal_that_is_not_taken_in_full_is_an_error_that_names_the_file() {
+    saman::entry(|b2| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let w = editor_writer(&svc).await;
+            let mut good = Editor::new(b2, &root, w, 1, "a.txt", None);
+            good.type_text(b2, "good\n");
+            let other = person(&svc, "second window").await;
+            let mut bad = Editor::new(b2, &root, other, 2, "b.txt", None);
+            bad.type_text(b2, "bad\n");
+            let texts = svc.unsaved_texts(d.path()).await.unwrap();
+            let names: Vec<&str> = texts.iter().map(|(p, _)| p.as_str()).collect();
+            assert_eq!(names, ["a.txt", "b.txt"]);
+            drop(bad);
+            let mut bytes = Vec::new();
+            skra::frame(&[1, 99, 0], &mut bytes);
+            let segment = root.join(format!("{:016x}", 2)).join("0000.seg");
+            let mut f = eitri::open_append_async(&segment, None).await.unwrap();
+            std::io::Write::write_all(&mut f, &bytes).unwrap();
+            drop(f);
+            let e = svc.unsaved_texts(d.path()).await.unwrap_err().to_string();
+            assert!(e.contains("b.txt"), "{e}");
+        })
+    })
+    .unwrap();
+}

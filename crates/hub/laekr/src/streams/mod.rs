@@ -181,7 +181,16 @@ impl Service {
         disks: &urdr::disk::Disks,
     ) -> villa::Result<Service> {
         eitri::fs::create_dir_all(b, dir)?;
-        let store = Store::open_on(b, dir, seal_key(b, dir)?, bus, disks)?;
+        let mut store = Store::open_on(b, dir, seal_key(b, dir)?, bus, disks)?;
+        // a commit that the last hub did not finish: the overlay is open again, and a new check reads the disk
+        for (_, _, s) in store.overlays_live()? {
+            if matches!(
+                store.overlay_state(s)?,
+                spor::overlay::OverlayState::Committing { .. }
+            ) {
+                store.overlay_event(s, &spor::overlay::OverlayEvent::Restart)?;
+            }
+        }
         Ok(Service {
             owner: Owner::start(store)?,
             dir: dir.to_path_buf(),

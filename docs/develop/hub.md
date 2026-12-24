@@ -6135,14 +6135,24 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   the task's `files` do not name is refused (`not-allowed`) and writes no event. `OUTSIDE_STREAM_METHODS` is the streams'
   slice of the outside methods.
 - **The overlay (`change/*`, `tx/*`).** An agent session's overlay is a fork of the worktree's trunk, one for each
-  `(session key, worktree)`. Its state is one enum (`spor::overlay::OverlayState`: empty, open, checked, diverged, ended),
+  `(session key, worktree)`. Its state is one enum (`spor::overlay::OverlayState`: empty, open, checked, committing, diverged, ended),
   changed only by `spor::overlay::step` through the stream store's one writer (`StreamEvent::Overlay`). The service is in
   `laekr::overlay`; `laekr::overlay::serve` answers the tools `change` and `tx` (through `verk::Hub::workbench`) and the
   user's methods alike. A commit writes the files from the overlay texts after the token and the per-file disk hash match,
-  reads each back, then makes one git commit. No timer ends an overlay. The agent's other edit tools are refused for a
+  reads each back, then makes one git commit. The check of the token, the texts to write and the `committing` state
+  are one job of the store's writer, so no change goes in between; a service that opens finds no commit running and makes
+  such an overlay `open` again. No timer ends an overlay. The agent's other edit tools are refused for a
   file that the overlay holds: the hook of an outside agent asks `tx/holds` (the file, the agent's kind and the process
   ids of the hook's parents), and the file requests of a hub-run session ask the same of their own session key through
   `einherjar::host::Host::overlay_holds`.
+  - **One door for each write for an agent** (`laekr::overlay::door`): a path that the hub never writes (`.git` in any
+    case form, the overlay's base folder, `las::restorable`, also after links are followed), the deny list
+    (`laekr::host::Host::denied`, the check of `code read`) before a text is read and again at `check` and `commit`, and
+    at `commit` the permissions matrix through `stjorn::manager::gate_in` (`code.edit`, `code.ci-config`, `commit`). A new
+    tool that writes files goes through it.
+  - **Unsaved editor text** comes from one reader, `laekr::streams::Service::unsaved_texts(root)`, which search and `tx`
+    share: the editors' journals of that checkout, taken into the branch's trunk. A journal that cannot be taken in full
+    is an error that names its file.
 - **Texts that are not on disk.** A query takes one `hrafn::aside::Asides` value at its start (the asking session's
   overlay, then the editor's unsaved texts, through `muninn::host::Host`) and reads these texts in place of the stored rows
   of the same paths: the structural answers parse them (`hrafn::live::read_asides`), the exact engine scans them

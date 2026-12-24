@@ -33,6 +33,13 @@ pub enum OverlayState {
         at: u64,
         base: BTreeMap<String, String>,
     },
+    /// A commit of the texts of TOKEN is writing the files: no change goes in until it ends. It ends by `Committed`,
+    /// `CommitFailed` or `DiskDiffers`; a restart of the hub makes it `Open`.
+    Committing {
+        token: String,
+        at: u64,
+        base: BTreeMap<String, String>,
+    },
     /// The disk's text of FILES is not the text the overlay was made on: a `commit` refuses, a `rebase` or a `discard` goes on.
     Diverged {
         files: Vec<String>,
@@ -72,6 +79,12 @@ pub enum OverlayEvent {
     Rebased {
         base: BTreeMap<String, String>,
     },
+    /// A commit of the texts that `check` gave TOKEN begins.
+    CommitStarted {
+        token: String,
+    },
+    /// The commit wrote nothing, or not all: the overlay is as `check` saw it.
+    CommitFailed,
     /// The files were written (COMMIT is the git commit, when there is one).
     Committed {
         commit: Option<String>,
@@ -107,6 +120,7 @@ impl OverlayState {
             OverlayState::Empty => "empty",
             OverlayState::Open { .. } => "open",
             OverlayState::Checked { .. } => "checked",
+            OverlayState::Committing { .. } => "committing",
             OverlayState::Diverged { .. } => "diverged",
             OverlayState::Ended { .. } => "ended",
         }
@@ -121,6 +135,8 @@ impl OverlayEvent {
             OverlayEvent::Checked { .. } => "checked",
             OverlayEvent::DiskDiffers { .. } => "disk-differs",
             OverlayEvent::Rebased { .. } => "rebased",
+            OverlayEvent::CommitStarted { .. } => "commit-started",
+            OverlayEvent::CommitFailed => "commit-failed",
             OverlayEvent::Committed { .. } => "committed",
             OverlayEvent::Discarded => "discarded",
             OverlayEvent::SessionGone => "session-gone",
@@ -135,9 +151,16 @@ pub fn step(s: &OverlayState, ev: &OverlayEvent) -> Result<OverlayState, Refused
         state: s.word(),
         event: ev.word(),
     };
-    // a restart changes nothing, whatever the state
+    // a restart changes nothing, but a commit that it cut off: the files may be written in part, so the overlay is open
+    // again and a new `check` reads the disk
     if matches!(ev, OverlayEvent::Restart) {
-        return Ok(s.clone());
+        return Ok(match s {
+            OverlayState::Committing { base, .. } => OverlayState::Open {
+                changes: base.len().max(1) as u32,
+                base: base.clone(),
+            },
+            _ => s.clone(),
+        });
     }
     match s {
         OverlayState::Ended { .. } => Err(refused()),
@@ -194,11 +217,35 @@ pub fn step(s: &OverlayState, ev: &OverlayEvent) -> Result<OverlayState, Refused
                 changes: base.len().max(1) as u32,
                 base: base.clone(),
             }),
+            OverlayEvent::CommitStarted { token: of } => match s {
+                OverlayState::Checked { token, at, base } if of == token => {
+                    Ok(OverlayState::Committing {
+                        token: token.clone(),
+                        at: *at,
+                        base: base.clone(),
+                    })
+                }
+                _ => Err(refused()),
+            },
+            _ => common(s, ev, refused),
+        },
+        OverlayState::Committing { token, at, base } => match ev {
             OverlayEvent::Committed { commit } => Ok(OverlayState::Ended {
                 why: EndWhy::Committed {
                     commit: commit.clone(),
                 },
             }),
+            OverlayEvent::CommitFailed => Ok(OverlayState::Checked {
+                token: token.clone(),
+                at: *at,
+                base: base.clone(),
+            }),
+            OverlayEvent::DiskDiffers { files } if !files.is_empty() => {
+                Ok(OverlayState::Diverged {
+                    files: files.clone(),
+                    base: base.clone(),
+                })
+            }
             _ => common(s, ev, refused),
         },
         OverlayState::Diverged { files: held, base } => match ev {
@@ -291,6 +338,9 @@ pub(crate) fn to_json(s: &OverlayState) -> Value {
         OverlayState::Checked { token, at, base: b } => {
             json!({ "s": "checked", "token": token, "at": at, "base": base(b) })
         }
+        OverlayState::Committing { token, at, base: b } => {
+            json!({ "s": "committing", "token": token, "at": at, "base": base(b) })
+        }
         OverlayState::Diverged { files, base: b } => {
             json!({ "s": "diverged", "files": files, "base": base(b) })
         }
@@ -318,6 +368,11 @@ fn from_value(v: &Value) -> Option<OverlayState> {
             base: base(v)?,
         },
         "checked" => OverlayState::Checked {
+            token: v.get("token")?.as_str()?.to_owned(),
+            at: v.get("at")?.as_u64()?,
+            base: base(v)?,
+        },
+        "committing" => OverlayState::Committing {
             token: v.get("token")?.as_str()?.to_owned(),
             at: v.get("at")?.as_u64()?,
             base: base(v)?,

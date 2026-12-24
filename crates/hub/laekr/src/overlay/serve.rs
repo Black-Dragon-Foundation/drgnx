@@ -32,9 +32,18 @@ fn refused(text: impl Into<String>) -> WorkbenchAnswer {
     }
 }
 
+/// Who calls: the agent itself, whose commit asks the user's matrix, or the user (the wire methods, user class), who is
+/// the one that the matrix asks. Paths, the deny list and unsaved text hold for both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    Agent,
+    User,
+}
+
 /// The op OP of the tool TOOL for the overlay of SESSION in the project at ROOT, with ARGS.
 pub async fn serve(
     f: &dyn Host,
+    by: By,
     root: PathBuf,
     session: Option<String>,
     tool: &str,
@@ -65,6 +74,9 @@ pub async fn serve(
                 rules: f.settings().workbench_file_rules_command(),
                 dir: Some(seat.root.clone()),
             };
+            if let Err(why) = door_of_files(f, &svc, &seat).await {
+                return refused(why);
+            }
             match f.editor_unsaved(&seat.root).await {
                 Ok(unsaved) => svc
                     .overlay_check(&seat, f.parser_set(), commands, unsaved)
@@ -73,7 +85,7 @@ pub async fn serve(
                 Err(e) => Err(e),
             }
         }
-        ("tx", "commit") => commit(f, &svc, &seat, &args).await,
+        ("tx", "commit") => commit(f, by, &svc, &seat, &args).await,
         ("tx", "discard") => svc
             .overlay_discard(&seat)
             .await
@@ -142,7 +154,7 @@ pub async fn wire(
             Error::new(ErrorCode::InvalidParams, "root: an absolute folder").with_path("root"),
         );
     }
-    Ok(serve(f, root, Some(p.session), tool, op, args).await)
+    Ok(serve(f, By::User, root, Some(p.session), tool, op, args).await)
 }
 
 async fn edit(
@@ -164,6 +176,18 @@ async fn patch(
     let Some(text) = args.get("patch").and_then(Value::as_str) else {
         return Err(villa::Error::invalid("patch: the text of a patch"));
     };
+    // no text of a file that the door refuses is read, not even to find the patch's context in it
+    if let Err(why) = super::door::paths(
+        f,
+        &seat.root,
+        hefill::apply::patch_paths(text)
+            .into_iter()
+            .collect::<Vec<_>>(),
+    )
+    .await
+    {
+        return Ok(refused(why));
+    }
     // the texts the patch's context is found in: the overlay's, else the disk's
     let mut texts: BTreeMap<String, String> = BTreeMap::new();
     for c in svc.overlay_files(seat).await? {
@@ -188,6 +212,14 @@ async fn outcomes(
     seat: &Seat,
     changes: Vec<Change>,
 ) -> villa::Result<WorkbenchAnswer> {
+    // collected: an iterator that borrows the changes does not live across the awaits of the wire's future
+    let paths: Vec<String> = changes
+        .iter()
+        .map(|c| super::target_path(&c.at).to_owned())
+        .collect();
+    if let Err(why) = super::door::paths(f, &seat.root, paths).await {
+        return Ok(refused(why));
+    }
     let unsaved = f.editor_unsaved(&seat.root).await?;
     let mut out = svc.overlay_edit(seat, changes.clone()).await?;
     hefill::apply::name_unsaved(&changes, &mut out, &unsaved);
@@ -228,6 +260,7 @@ async fn report_edit(f: &dyn Host, seat: &Seat, files: &[String]) {
 
 async fn commit(
     f: &dyn Host,
+    by: By,
     svc: &Service,
     seat: &Seat,
     args: &Value,
@@ -241,6 +274,22 @@ async fn commit(
         .get("message")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    // the files that this commit writes, at the door again (the deny list may have changed), then the user's matrix
+    let files: Vec<String> = svc
+        .overlay_files(seat)
+        .await?
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    if let Err(why) = door_of_files(f, svc, seat).await {
+        return Ok(refused(format!("nothing is written: {why}")));
+    }
+    if by == By::Agent
+        && let Err(why) =
+            super::door::commit(f, &seat.key, &seat.root, &files, message.is_some(), token).await
+    {
+        return Ok(refused(format!("nothing is written: {why}")));
+    }
     let unsaved = f.editor_unsaved(&seat.root).await?;
     Ok(
         match svc
@@ -272,6 +321,12 @@ async fn commit(
             )),
         },
     )
+}
+
+/// [`super::door::paths`] of the files that the overlay of SEAT holds.
+async fn door_of_files(f: &dyn Host, svc: &Service, seat: &Seat) -> Result<(), String> {
+    let files = svc.overlay_files(seat).await.map_err(|e| e.to_string())?;
+    super::door::paths(f, &seat.root, files.into_iter().map(|c| c.path)).await
 }
 
 async fn status(svc: &Service, seat: &Seat) -> villa::Result<WorkbenchAnswer> {

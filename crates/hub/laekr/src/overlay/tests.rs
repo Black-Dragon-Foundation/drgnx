@@ -390,3 +390,45 @@ fn unsaved_text_is_named_by_check_and_stops_commit_with_the_overlay_kept() {
         assert_eq!(svc.overlay_files(&s).await.unwrap().len(), 1);
     });
 }
+
+/// While a commit writes, a change of the same session is refused and says why; a hub that starts again finds the overlay
+/// open, so a new check reads the disk.
+#[test]
+fn a_change_during_a_commit_is_refused_and_a_restart_opens_the_overlay() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.rs", A).await;
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        svc.overlay_edit(&s, vec![line("a.rs", 2, "TWO\n")])
+            .await
+            .unwrap();
+        let v = svc
+            .overlay_check(&s, set().await, check::Commands::default(), Vec::new())
+            .await
+            .unwrap();
+        let (at, token) = (s.clone(), v.token.clone());
+        svc.call(move |_, st| {
+            let stream = find(st, &at)?.expect("the overlay");
+            st.overlay_event(stream, &OverlayEvent::CommitStarted { token })
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let e = svc
+            .overlay_edit(&s, vec![line("a.rs", 3, "THREE\n")])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("a commit of this overlay is running"), "{e}");
+        let again = svc
+            .overlay_commit(&s, v.token, None, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(again, Err(Refusal::Running));
+        crate::clock::blocking(move |b| svc.stop(b)).await.unwrap();
+        let svc = service(d.path()).await;
+        assert_eq!(svc.overlay_state(&s).await.unwrap().word(), "open");
+    })
+}

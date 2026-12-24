@@ -660,7 +660,16 @@ impl Hub for ToolHub {
             let Some(f) = front else {
                 return mimir::ToolResult::Err("the hub is starting".into());
             };
-            let done = laekr::overlay::serve::serve(&*f, root, session, &tool, &op, args).await;
+            let done = laekr::overlay::serve::serve(
+                &*f,
+                laekr::overlay::serve::By::Agent,
+                root,
+                session,
+                &tool,
+                &op,
+                args,
+            )
+            .await;
             match done.refused {
                 true => mimir::ToolResult::Err(done.text),
                 false => mimir::ToolResult::Ok {
