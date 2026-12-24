@@ -12,6 +12,7 @@ mod folds;
 pub mod highlight;
 mod layout;
 mod lines;
+pub mod minimap;
 pub mod tabs;
 pub mod wrap;
 

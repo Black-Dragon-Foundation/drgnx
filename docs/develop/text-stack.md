@@ -42,6 +42,16 @@ a change of size or family shows at once and never mixes old masks into new text
 `LineCache::get` is keyed by the text's hash, the role, the effective scale, the language and the generation. An entry of
 an old generation is a miss, never a stale hit. The bound is a count of lines (least recently used first), never a time.
 
+## Minimap bars
+
+`skuggsja::minimap::bars(map, marks, visible, height_px)` turns marks into the bars of a minimap. A `Mark` is a
+`MarkLayer` (search, selection, diff, problems; the last is drawn on top) over buffer lines. A mark covers the display
+rows of its lines, so a fold moves the marks under it up and a wrapped line is as tall as its rows. Rows map to pixels in
+proportion to the whole display (`row * height / rows`). Each bar is at least one pixel high. The bars of one layer that
+touch in pixels are one bar, so the count of bars of a layer never goes past the height, however many marks there are.
+`Bars::version` is the display map's version: the caller derives the bars again when it changes and never on a frame
+that left it alone. `Bars::viewport` is the visible rows as `(y, h)` pixels.
+
 ## Tests and measurements
 
 `crates/ui/stafr/tests/text.rs` runs against the fonts of the check image (DejaVu, Noto Sans CJK, Noto Color Emoji,

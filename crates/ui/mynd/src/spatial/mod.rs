@@ -2,6 +2,8 @@
 //! alignment's anchor pairs, a `stack` whose children sit at free positions (a `place`d child on a layer of its own, so
 //! a move is a property change), and a `canvas` that draws shapes with a [`Pen`]; a shape may present an object.
 
+pub mod graph;
+
 use std::sync::Arc;
 
 use glitnir::path::Path;

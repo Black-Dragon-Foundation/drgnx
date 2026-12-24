@@ -335,6 +335,8 @@ pub fn step(wb: &mut Draft, rng: &mut Rng) -> Step {
                 K::Completion,
                 K::Minibuffer,
                 K::Side,
+                K::Jump,
+                K::Sheet,
             ];
             let k = ks[rng.below(ks.len())];
             let spec = if rng.below(2) == 0 { "left" } else { "right" };
