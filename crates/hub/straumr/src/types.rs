@@ -67,6 +67,8 @@ pub enum Delta {
         streams: BTreeSet<String>,
         docs: BTreeSet<String>,
     },
+    /// The hub's services (the processes it keeps): the ones whose state changed, by name. `services/list` reads them.
+    Services { names: BTreeSet<String> },
     /// A published snapshot (Hrafn): the change's version is its epoch; there is nothing to name.
     Snapshot,
     /// The editor's open documents (`mynd::DocStore`, in the editor's own process): the documents (by id) edited.
@@ -148,6 +150,7 @@ impl Delta {
             }
             Delta::State { roots } => Some(roots),
             Delta::Snapshot
+            | Delta::Services { .. }
             | Delta::Pressure { .. }
             | Delta::DiskPressure { .. }
             | Delta::Readers { .. } => None,
@@ -319,4 +322,23 @@ pub struct Resync {
 pub enum Delivery {
     Change(Change),
     Resync(Resync),
+}
+
+#[cfg(test)]
+mod services_tests {
+    use super::*;
+
+    fn services(names: &[&str]) -> Delta {
+        Delta::Services {
+            names: names.iter().map(|n| n.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_change_of_services_names_them_and_two_join() {
+        let mut d = services(&["runners"]);
+        assert_eq!(d.entities().collect::<Vec<_>>(), ["runners"]);
+        assert!(d.join(&services(&["index"])));
+        assert_eq!(d, services(&["index", "runners"]));
+    }
 }
