@@ -493,7 +493,12 @@ impl Inner {
         let wrapped = wrap(
             inner,
             dir,
-            name.as_deref().map(|n| (n, memory, slice.as_str())),
+            name.as_deref().map(|n| unit::Scope {
+                name: n,
+                memory,
+                slice: &slice,
+                time_box: spec.time_box(),
+            }),
             spec.user.nice,
             &self.hooks.shell_env,
         );

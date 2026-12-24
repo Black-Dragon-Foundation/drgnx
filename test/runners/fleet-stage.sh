@@ -9,6 +9,7 @@
 #   nested                the job's own rows (sleipnir's `nested_job` `nested::`)
 #   up                    the fleet comes up, and nothing else: no test binary is compiled
 #   host:BIN[::FILTER]    a runner-host test binary of sleipnir (runner_host, runner_host_sync, …) in every fake runner
+#   hub:BIN[::FILTER]     a fleet binary of ratatoskr in every fake runner, with the hub's program in the runners' share
 #   BIN[::FILTER]         a fleet binary of ratatoskr (fleet, fleet_link, …) in the fleet's harness
 #   sleipnir:BIN[::FILTER]  one of sleipnir (fleet_serve) there
 # No row named: every row of DEFAULT, or, in the `fleet-fixtures` stage (DRGNX_FLEET_FIXTURE_TOOLS), the fixtures' rows.
@@ -44,6 +45,7 @@ fixture_tools=${DRGNX_FLEET_FIXTURE_TOOLS:-}
 # why a test (BIN::NAME, or the BIN of a row) does not run in this stage: no word when it runs. Such a test is never "ok"
 cannot_run() {
   case $1 in
+    fleet::fleet_hub::*) echo "it runs inside a fake runner: name the row hub:fleet::fleet_hub::" ;;
     fleet::fleet_fixtures::*) [ -n "$fixture_tools" ] || echo "the \`fleet-fixtures\` stage runs it: it has the image of the fixtures' tools" ;;
     fleet::fleet_runners::watchdog::a_spot_notice_*) [ -n "$mock" ] || echo "it needs the mock cloud: name the row fleet::fleet_runners::" ;;
     fleet::fleet_real_path::a_filtered_run_of_an_output_keyed_*) echo "output keys are off until after v1 (docs/guide/job-packs.md)" ;;
@@ -108,6 +110,7 @@ for r in "$@"; do
     up) need_up=1 ;;
     host:*) b=${r#host:}; hosts="$hosts ${b%%::*}"; need_fleet=1 ;;
     sleipnir:*) b=${r#sleipnir:}; serves="$serves ${b%%::*}"; need_fleet=1 ;;
+    hub:*) b=${r#hub:}; fleets="$fleets ${b%%::*}"; need_fleet=1 ;;
     *) fleets="$fleets ${r%%::*}"; need_fleet=1 ;;
   esac
 done
@@ -245,6 +248,16 @@ if [ $need_fleet = 1 ] || [ $need_up = 1 ]; then
           exe=$(built "$b")
           if [ -z "$exe" ]; then echo "fleet-stage: cargo named no test binary $b" >&2; fail "$r"; continue; fi
           if $F host "$exe" ${filt:+"$filt"}; then ok "$r"; else fail "$r"; fi ;;
+        hub:*)
+          b=${r#hub:}; filt=""; case $b in *::*) filt=${b#*::}; b=${b%%::*} ;; esac
+          echo "== $r"
+          exe=$(built "$b")
+          if [ -z "$exe" ]; then echo "fleet-stage: cargo named no test binary $b" >&2; fail "$r"; continue; fi
+          # a filter that names no test is no pass
+          named=$("$exe" --ignored --list ${filt:+"$filt"} | grep -c ': test$') || true
+          if [ "${named:-0}" = 0 ]; then fail "$r (no test of it ran)"; continue; fi
+          $F put "$target/debug/ratatoskr"
+          if $F host "$exe" ${filt:+"$filt"}; then ok "$r ($named tests in each runner)"; else fail "$r"; fi ;;
         *)
           b=${r#sleipnir:}; filt=""; case $b in *::*) filt=${b#*::}; b=${b%%::*} ;; esac
           exe=$(built "$b")

@@ -656,6 +656,9 @@ pub enum Lost {
     ProcessGone,
     /// The machine started again since: its boot id is not this boot's.
     Rebooted,
+    /// Its process is gone, and its time box ended while no hub ran: what holds the limit without the hub (its scope's
+    /// `RuntimeMaxSec`) ended it at the latest.
+    TimeBoxOver,
 }
 
 impl Phase {

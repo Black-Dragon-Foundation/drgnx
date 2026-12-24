@@ -10,6 +10,7 @@
 use draugr::Spec;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// What a job is, as the job store says (its `pending`, its process): built at each read ([`super::Inner::meta`]), kept
 /// nowhere. Where it is, its priority and whether it waits are the store's too (`runners::job`).
@@ -76,13 +77,35 @@ pub fn job_slice_name(id: &str) -> String {
     format!("drgnx-job-{plain}.slice")
 }
 
-/// Wrap INNER (the starter's launch, or the bare command) in the logging shell and, with `unit` (name, memory,
-/// slice), in a transient scope with `MemoryMax=MEMORY` inside SLICE.  The child leads a session of its own either way.
+/// The transient scope a job runs in.
+#[derive(Clone, Copy, Debug)]
+pub struct Scope<'a> {
+    /// [`unit_name`].
+    pub name: &'a str,
+    /// Its `MemoryMax`.
+    pub memory: &'a str,
+    /// [`job_slice_name`].
+    pub slice: &'a str,
+    /// The job's time box; none: it has none.
+    pub time_box: Option<Duration>,
+}
+
+/// How long after a job's time box what outlives the hub ends the job (its scope, its container): the hub's own timer
+/// ends it first and writes the verdict.
+pub const BOX_SLACK_S: u64 = jord::linux::unit::UNIT_SLACK_S;
+
+/// Tells the wrapper of CHILD, which [`wrap`] made, to start its command.
+pub async fn go(_child: &mut draugr::Child) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Wrap INNER (the starter's launch, or the bare command) in the logging shell and, with `unit`, in that transient
+/// scope.  The child leads a session of its own either way.
 /// NICE runs the command under `nice -n` (a scope takes no `Nice=`; the same line works with and without a unit).
 pub fn wrap(
     inner: Spec,
     dir: &Path,
-    unit: Option<(&str, &str, &str)>,
+    unit: Option<Scope<'_>>,
     nice: Option<i8>,
     shell: &crate::shell_env::ShellEnv,
 ) -> Spec {
@@ -94,7 +117,7 @@ pub fn wrap(
 pub fn wrap_to_hub(
     inner: Spec,
     dir: &Path,
-    unit: Option<(&str, &str, &str)>,
+    unit: Option<Scope<'_>>,
     nice: Option<i8>,
     shell: &crate::shell_env::ShellEnv,
 ) -> Spec {
@@ -105,23 +128,23 @@ fn wrap_with(
     script: &str,
     inner: Spec,
     dir: &Path,
-    unit: Option<(&str, &str, &str)>,
+    unit: Option<Scope<'_>>,
     nice: Option<i8>,
     shell: &crate::shell_env::ShellEnv,
 ) -> Spec {
     let mut args: Vec<OsString> = Vec::new();
     let program = match unit {
-        Some((name, memory, slice)) => {
+        Some(s) => {
             for a in [
                 "--user",
                 "--scope",
                 "--quiet",
                 "--collect",
                 "--unit",
-                name,
-                &format!("--slice={slice}"),
+                s.name,
+                &format!("--slice={}", s.slice),
                 "-p",
-                &format!("MemoryMax={memory}"),
+                &format!("MemoryMax={}", s.memory),
                 "--",
                 "sh",
             ] {
@@ -300,7 +323,12 @@ mod tests {
         let s = wrap(
             bare(&["a"]),
             Path::new("/d"),
-            Some(("drgnx-exec-x", "4G", "drgnx-job-x.slice")),
+            Some(Scope {
+                name: "drgnx-exec-x",
+                memory: "4G",
+                slice: "drgnx-job-x.slice",
+                time_box: None,
+            }),
             None,
             &shell,
         );
@@ -315,6 +343,39 @@ mod tests {
         );
         assert_eq!(unit_name("x"), "drgnx-exec-x");
         assert_eq!(job_slice_name("x1a"), "drgnx-job-x1a.slice");
+    }
+
+    /// Nobody ends a job at its time box while no hub runs, so its scope does, a little later than the hub would; a job
+    /// with no time box has no such end.
+    #[test]
+    fn a_scope_ends_by_itself_a_little_after_the_time_box() {
+        let limits = |time_box: Option<Duration>| -> Vec<String> {
+            let s = wrap(
+                bare(&["a"]),
+                Path::new("/d"),
+                Some(Scope {
+                    name: "drgnx-exec-x",
+                    memory: "4G",
+                    slice: "drgnx-job-x.slice",
+                    time_box,
+                }),
+                None,
+                &crate::shell_env::ShellEnv::default(),
+            );
+            let args: Vec<_> = s.args.iter().map(|a| a.to_string_lossy()).collect();
+            // systemd-run's own words only
+            let own = args.iter().position(|a| a == "--").unwrap();
+            args[..own]
+                .windows(2)
+                .filter(|w| w[0] == "-p")
+                .map(|w| w[1].to_string())
+                .collect()
+        };
+        assert_eq!(
+            limits(Some(Duration::from_secs(600))),
+            ["MemoryMax=4G", "RuntimeMaxSec=660"]
+        );
+        assert_eq!(limits(None), ["MemoryMax=4G"]);
     }
 
     #[test]

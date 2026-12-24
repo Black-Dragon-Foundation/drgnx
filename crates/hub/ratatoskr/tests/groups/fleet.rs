@@ -4,6 +4,8 @@
 
 #[path = "../fleet_fixtures.rs"]
 mod fleet_fixtures;
+#[path = "../fleet_hub.rs"]
+mod fleet_hub;
 #[path = "../fleet_keys.rs"]
 mod fleet_keys;
 #[path = "../fleet_real_path.rs"]
