@@ -264,8 +264,10 @@ grace: that session lives.
 A record with no shell's pid is a start that no hub finished: the hub stopped, or was killed, between the worker's
 process and its hello. Its scope can be not registered yet, so only its process says whether it runs. It has the time of
 a start (`START_WITHIN`) to say its hello, in a task of its own, so the other terminals do not wait for it. Then it is
-adopted, and its record gets the shell's pid. A worker that ended, or that does not serve by then, ends as at a start
-that fails, and its record goes. A worker whose start was finished is never ended for a hello that does not come.
+adopted, and its record gets the shell's pid. The record of a start also holds the first settings of the terminal until
+its worker has them, so the hub that adopts it gives them. A worker that ended, or that does not serve by then, ends as
+at a start that fails, and its record goes. A worker whose start was finished is never ended for a hello that does not
+come.
 
 **Session end:** an editor's `hello` names its editor session. When the last connection carrying a session closes, its
 terminals are **orphaned** at once (the worker is told `detach`: it draws nothing) and wait 60 seconds for a hello with
@@ -274,7 +276,8 @@ every live session hears `term/detached {ids}`. Neither ends the program. A clea
 the session's terminals at once, but those it names in `keep`, which detach at once (their record keeps no session).
 A terminal draws on the subscribed connection of its session (the editor's `drgnx-hub-session`): until one subscribes
 again, an adopted terminal or one whose editor dropped its socket draws nowhere; the subscription re-attaches it
-(after the grace too), and its next patch is a reset. A hello alone (the editor's call connection) moves nothing. A
+(after the grace too), and its next patch is a reset. A terminal that is adopted after its session subscribed draws on
+the newest such connection at once, from a reset too. A hello alone (the editor's call connection) moves nothing. A
 hub restart while terminals are detached changes nothing: the records say so, and the grace does not start again.
 
 **Reattach:** `term/attach` takes an orphaned or detached terminal into the asking connection's session (never one

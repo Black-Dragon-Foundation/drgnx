@@ -1,12 +1,15 @@
 //! The start of a worker: its limits, and what becomes of one that fails (docs/develop/terminal.md, "Lifetime"). A start
 //! that gives up ends its worker, so no terminal lives on that no hub knows.
 
-use super::adopt::Failed;
+use super::adopt::{Failed, Hello};
+use glugg::proto::In;
 use glugg::registry::Record;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
+use tokio::net::unix::OwnedWriteHalf;
 
 /// How long a worker may take from its start until it has said its hello. The connection that asked reads no other call
 /// until then, so this is also the longest time that a worker that hangs holds up its editor.
@@ -95,6 +98,24 @@ fn without(line: &str, secrets: &[String]) -> String {
     all.sort_by_key(|s| std::cmp::Reverse(s.len()));
     all.iter()
         .fold(line.to_owned(), |l, s| l.replace(s.as_str(), "[hidden]"))
+}
+
+/// Give the worker of REC, which said HELLO on W, its first settings, and take them out of REC. It comes before the record
+/// says that the start is finished: a hub that ends in between leaves them there, and the next one gives them again, which
+/// changes nothing for the worker.
+pub async fn first_settings(w: &mut OwnedWriteHalf, rec: &mut Record, hello: &Hello) {
+    if rec.config.is_empty() || hello.old() {
+        return;
+    }
+    let config = rec.config.clone();
+    let sent = match serde_json::to_string(&In::Config { config }) {
+        Ok(line) => w.write_all(format!("{line}\n").as_bytes()).await,
+        Err(e) => Err(e.into()),
+    };
+    match sent {
+        Ok(()) => rec.config.clear(),
+        Err(e) => tracing::warn!(id = %rec.id, error = %e, "a terminal has not its first settings"),
+    }
 }
 
 /// End the worker REC of a start that failed, and its record and socket in DIR. The worker leads a group of its own; its
