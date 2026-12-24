@@ -15,5 +15,8 @@ serde_json.workspace = true
 secrecy = { workspace = true, features = ["serde"] }  # a key's value
 zeroize.workspace = true  # the line that carried a key
 
+[dev-dependencies]
+proptest.workspace = true  # the reader never panics, whatever bytes arrive
+
 [lints]
 workspace = true
