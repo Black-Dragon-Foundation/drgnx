@@ -9,64 +9,16 @@
 //! file, and a file on the deny list (the index has no row for it) give no verdict. A file that is not there is certain
 //! without an index.
 
-use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 use std::sync::Weak;
 
 use hrafn::tree::View;
 use norn::write::memory::ANCHOR_HASH_HEX;
 use norn::write::memory::anchors::{FileAnchor, Found, Verdict};
 
+use crate::anchored::{At, locate, repos};
 use crate::host::{Anchored, Host};
 use crate::search::project::Project;
-
-/// Where an anchor's file is.
-enum At {
-    /// Below the project's checkout, at this path.
-    Here(String),
-    /// Nowhere below the records' folder.
-    Gone,
-    /// In another project, or not to be told.
-    Elsewhere,
-}
-
-/// The file of the anchor path REL below RECORDS, seen from the project at ROOT: RECORDS' own file, else that of the
-/// first repository directly below RECORDS that has it (the anchor rule of the weekly check).
-fn locate(b: &saman::Blocking, records: &Path, repos: &[PathBuf], root: &Path, rel: &str) -> At {
-    if !Path::new(rel)
-        .components()
-        .all(|c| matches!(c, Component::Normal(_)))
-    {
-        return At::Elsewhere;
-    }
-    for base in std::iter::once(records).chain(repos.iter().map(PathBuf::as_path)) {
-        let at = base.join(rel);
-        match eitri::fs::symlink_metadata(b, &at) {
-            Ok(_) => {
-                return at
-                    .strip_prefix(root)
-                    .ok()
-                    .and_then(Path::to_str)
-                    .map_or(At::Elsewhere, |p| At::Here(p.to_owned()));
-            }
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
-            Err(_) => return At::Elsewhere,
-        }
-    }
-    At::Gone
-}
-
-/// The repositories directly below RECORDS, in name order; none when the folder cannot be read.
-fn repos(b: &saman::Blocking, records: &Path) -> Option<Vec<PathBuf>> {
-    let mut out: Vec<PathBuf> = eitri::fs::read_dir(b, records)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| eitri::fs::present(b, p.join(".git")))
-        .collect();
-    out.sort();
-    Some(out)
-}
 
 /// What SNAP and the disk say of ANCHORS, for the project at ROOT whose records are about the files below RECORDS.
 fn look(

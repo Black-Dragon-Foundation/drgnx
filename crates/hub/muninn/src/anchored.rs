@@ -65,6 +65,73 @@ pub(crate) fn repos(b: &saman::Blocking, records: &Path) -> Option<Vec<PathBuf>>
     Some(out)
 }
 
+/// The main checkout of the repository that the checkout at DIR belongs to: DIR itself, or for a linked worktree the
+/// folder of the repository's `.git`. None for a `.git` that tells neither.
+fn main_checkout(b: &saman::Blocking, dir: &Path) -> Option<PathBuf> {
+    let (git_dir, common) = stofn::gitdirs::git_dirs(b, dir)?;
+    let git_dir = eitri::fs::canonicalize(b, &git_dir).ok()?;
+    let main = if git_dir == common {
+        dir
+    } else if common.file_name().is_some_and(|n| n == ".git") {
+        common.parent()?
+    } else {
+        return None;
+    };
+    eitri::fs::canonicalize(b, main).ok()
+}
+
+/// The checkout that PATH is in: PATH itself or the nearest folder above it with a `.git`.
+fn checkout_of<'a>(b: &saman::Blocking, path: &'a Path) -> Option<&'a Path> {
+    path.ancestors()
+        .find(|a| eitri::fs::present(b, a.join(".git")))
+}
+
+/// The name of a repository's project: that of its main checkout's folder.
+fn name_of(main: &Path) -> Option<String> {
+    main.file_name().map(|n| n.to_string_lossy().into_owned())
+}
+
+/// The project that the folder DIR stands for: that of the repository around it, so a linked worktree stands for its
+/// repository's project. None outside a repository.
+pub fn project_of(b: &saman::Blocking, dir: &Path) -> Option<String> {
+    name_of(&main_checkout(b, checkout_of(b, dir)?)?)
+}
+
+/// FILE as an anchor means it: its project, and the same file in the repository's main checkout (that of a file in no
+/// repository is itself, with no project). None when the repository cannot be told.
+fn place(b: &saman::Blocking, file: &Path) -> Option<(Option<String>, PathBuf)> {
+    let Some(checkout) = checkout_of(b, file.parent()?) else {
+        let dir = eitri::fs::canonicalize(b, file.parent()?).ok()?;
+        return Some((None, dir.join(file.file_name()?)));
+    };
+    let main = main_checkout(b, checkout)?;
+    let below = file.strip_prefix(checkout).ok()?;
+    Some((name_of(&main), main.join(below)))
+}
+
+/// Of PATHS, those that mean FILE: the file of the path, seen from the records' folder RECORDS, is FILE itself.
+fn meaning(
+    b: &saman::Blocking,
+    records: &Path,
+    file: &Path,
+    mut paths: Vec<String>,
+) -> Vec<String> {
+    let Ok(records) = eitri::fs::canonicalize(b, records) else {
+        return Vec::new();
+    };
+    // a file outside the records' folder is meant by no anchor
+    let Some(below) = file.strip_prefix(&records).ok().and_then(Path::to_str) else {
+        return Vec::new();
+    };
+    let Some(repos) = repos(b, &records) else {
+        return Vec::new();
+    };
+    paths.retain(
+        |p| matches!(locate(b, &records, &repos, &records, p), At::Here(at) if at == below),
+    );
+    paths
+}
+
 /// The lines that a read of FILE (absolute) adds: one for each memory in DB that is about it. RECORDS is asked for the
 /// records' folder only when an anchor can mean the file.
 pub async fn of_read(
@@ -72,8 +139,37 @@ pub async fn of_read(
     file: PathBuf,
     records: impl Future<Output = Option<PathBuf>> + Send,
 ) -> villa::Result<Vec<String>> {
-    drop((db, file, records));
-    Ok(Vec::new())
+    let placed = crate::clock::blocking(move |b| place(b, &file)).await?;
+    let Some((project, file)) = placed else {
+        return Ok(Vec::new());
+    };
+    let unread = |e: norn::store::CoordError| {
+        villa::Error::unavailable(format!("the anchored memories are not read: {e}"))
+    };
+    let at = file.clone();
+    let paths = db
+        .read(move |c| Ok(norn::write::memory::anchors::ending(c, &at)?))
+        .await
+        .map_err(unread)?;
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(records) = records.await else {
+        return Ok(Vec::new());
+    };
+    let paths = crate::clock::blocking(move |b| meaning(b, &records, &file, paths)).await?;
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    db.read(move |c| {
+        Ok(norn::write::memory::anchors::about(
+            c,
+            &paths,
+            project.as_deref(),
+        )?)
+    })
+    .await
+    .map_err(unread)
 }
 
 #[cfg(test)]

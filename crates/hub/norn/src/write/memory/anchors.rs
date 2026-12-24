@@ -5,12 +5,15 @@
 //! the files as they are now; the next look pins the content id of each file. A later look that finds another content
 //! (or no file) makes the record stale.
 
+use std::collections::BTreeSet;
+use std::path::Path;
+
 use serde_json::json;
 use urdr::Connection;
 use urdr::graph::entity::{self, Changes};
 use urdr::graph::{Class, Tx};
 
-use super::{Anchor, Memory, list, live_row, read};
+use super::{Anchor, Memory, Scope, list, live_row, read};
 use crate::lifecycle::Refused;
 use crate::lifecycle::validity::{self, Event, State};
 use crate::scope::Caller;
@@ -54,17 +57,52 @@ pub fn anchored(conn: &Connection) -> Result<Vec<FileAnchor>, Refused> {
 /// The most memories that a read names; the rest are a count.
 const ABOUT_LINES: usize = 5;
 
-/// What a read of the files PATHS says about them: one line for each current memory that anchors one of them, at most
-/// [`ABOUT_LINES`], then how many more there are and the first of those. A memory that must not be recalled is not
-/// named.
-pub fn about(conn: &Connection, paths: &[String]) -> Result<Vec<String>, Refused> {
+/// The paths of the current memories' file and symbol anchors that FILE ends with, component by component: the only
+/// ones that can mean it. Each path once.
+pub fn ending(conn: &Connection, file: &Path) -> Result<Vec<String>, Refused> {
+    let mut out = BTreeSet::new();
+    for m in list(conn, None, Some("active"))? {
+        out.extend(
+            m.fields
+                .anchors
+                .iter()
+                .filter_map(anchored_path)
+                .filter(|p| file.ends_with(p))
+                .map(str::to_owned),
+        );
+    }
+    Ok(out.into_iter().collect())
+}
+
+/// The file that A names, of a file or a symbol anchor.
+fn anchored_path(a: &Anchor) -> Option<&str> {
+    match a {
+        Anchor::File { path, .. } | Anchor::Symbol { path, .. } => Some(path),
+        Anchor::Commit(_) | Anchor::Flag(_) | Anchor::Crate(_) => None,
+    }
+}
+
+/// What a read of a file of PROJECT says about it, when the anchor paths PATHS mean it: one line for each current memory
+/// that anchors one of them, at most [`ABOUT_LINES`], then how many more there are and the first of those. A memory of
+/// another project and a memory that must not be recalled are not named.
+pub fn about(
+    conn: &Connection,
+    paths: &[String],
+    project: Option<&str>,
+) -> Result<Vec<String>, Refused> {
     let mut found = Vec::new();
     for m in list(conn, None, Some("active"))? {
-        let anchored = m.fields.anchors.iter().any(|a| match a {
-            Anchor::File { path, .. } | Anchor::Symbol { path, .. } => paths.contains(path),
-            Anchor::Commit(_) | Anchor::Flag(_) | Anchor::Crate(_) => false,
-        });
-        if anchored && !m.fields.do_not_recall {
+        let anchored = m
+            .fields
+            .anchors
+            .iter()
+            .filter_map(anchored_path)
+            .any(|path| paths.iter().any(|p| p == path));
+        let here = match &m.fields.scope {
+            Scope::Org => true,
+            Scope::Project(name) => Some(name.as_str()) == project,
+        };
+        if anchored && here && !m.fields.do_not_recall {
             found.push(m);
         }
     }

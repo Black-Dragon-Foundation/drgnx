@@ -26,6 +26,7 @@ use runstav::methods::coord as api;
 use runstav::registry::{self, Class};
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 #[cfg(test)]
@@ -298,6 +299,28 @@ impl Hub for ToolHub {
             } else {
                 format!("{}: {}", r.path, r.message)
             }
+        })
+    }
+
+    /// Which memories are about FILE is [`muninn::anchored`]'s rule; the records' folder is asked only when an anchor can
+    /// mean the file.
+    fn read_memories(&self, file: PathBuf) -> BoxFuture<'_, Vec<String>> {
+        let front = self.front();
+        Box::pin(async move {
+            let Some(front) = front else {
+                return Vec::new();
+            };
+            let db = front.tools().db();
+            let records = async {
+                let live = stjorn::records::mirror::live(db).await.ok()?;
+                stjorn::records::memories::memory_root(&live, None).ok()
+            };
+            muninn::anchored::of_read(db, file, records)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!("code: {e}");
+                    Vec::new()
+                })
         })
     }
 
