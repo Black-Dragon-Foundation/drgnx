@@ -243,12 +243,37 @@ pub struct Unstored {
 /// The chunks of BYTES as the file PATH that would be embedded, cut and keyed as tier 1 cuts the file: a chunk that the
 /// text did not change has the key of the stored one, so its vector is in the cache.
 pub async fn unstored_chunks(
-    _set: &Arc<ParserSet>,
-    _path: &str,
-    _bytes: &[u8],
-    _counter: Option<&dyn crate::tokens::TokenCount>,
+    set: &Arc<ParserSet>,
+    path: &str,
+    bytes: &[u8],
+    counter: Option<&dyn crate::tokens::TokenCount>,
 ) -> Result<Vec<Unstored>, StoreError> {
-    Ok(Vec::new())
+    let (lang, class) = crate::files::classify(path, bytes);
+    let listed = Listed {
+        path: path.to_owned(),
+        blob: String::new(),
+        class,
+        lang,
+        generated: false,
+        embed: true,
+        size: bytes.len() as u64,
+        digest: None,
+        parsed: true,
+    };
+    let built = build_fitted(set, &listed, bytes, counter).await?;
+    Ok(built
+        .chunks
+        .into_iter()
+        .filter(|c| c.embed)
+        .map(|c| Unstored {
+            line_start: c.line_start,
+            line_end: c.line_end,
+            symbol: c.symbol,
+            class: class.as_str(),
+            embed_text: c.embed_text,
+            key: c.key,
+        })
+        .collect())
 }
 
 fn build_with(
