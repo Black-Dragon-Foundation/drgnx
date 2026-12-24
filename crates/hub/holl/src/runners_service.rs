@@ -20,10 +20,17 @@ use std::time::Duration;
 mod compose;
 mod host;
 mod live;
+mod settings;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+use compose::{Jobs, compose};
 pub use compose::{NEEDS, composed};
+
+/// The bound of a question to the hub that only reads. A call that writes has none: it ends with the link, and is sent
+/// again by the same key.
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 
 /// The bound of a wait for a generation that an answer carries.
 pub const GENERATION_WITHIN: Duration = Duration::from_secs(10);
@@ -97,7 +104,12 @@ impl Records {
 impl Store for Records {
     fn list(&self) -> BoxFuture<'_, Result<Vec<Record>, String>> {
         Box::pin(async move {
-            let rows = self.ask(hub::RUNNER_ROWS, Value::Null).await?;
+            let asked = self.ask(hub::RUNNER_ROWS, Value::Null);
+            // timer: deadline — a hub that lives and does not answer sends no event
+            let rows = match crate::clock::timeout(ANSWER_WITHIN, asked).await {
+                Ok(rows) => rows?,
+                Err(_elapsed) => return Err("the hub did not answer in time".to_string()),
+            };
             serde_json::from_value(rows).map_err(|e| e.to_string())
         })
     }

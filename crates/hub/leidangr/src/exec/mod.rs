@@ -1316,6 +1316,8 @@ impl Runner {
             return;
         };
         self.owners.stop(&saman::Cancel::new()).await;
+        // the restore is one of the tasks below, and the queue answers nothing before it has run
+        self.restored().await;
         let end = inner.tasks.stop().await;
         if !end.is_clean() {
             tracing::warn!("runners: a task did not end cleanly: {end}");
