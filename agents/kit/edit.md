@@ -1,9 +1,29 @@
 ---
 name: drgnx-edit
-description: How to change files: your Read, Edit and Write tools, never a sed, perl or python script for one file or a few. Use before any change to a file.
+description: How to change files: drgnx's `change` tool for many places, your Read, Edit and Write tools for one, never a sed, perl or python script. Use before any change to a file.
 ---
 
 # Editing files
+
+## Several places or files: one `change` call
+
+A change goes into your overlay, not to the disk. `tx op=check` shows the problems on the changed lines and gives a
+token; `tx op=commit args={token}` writes the files. `tx op=discard` drops them.
+
+| You want | Use |
+|---|---|
+| edit ranges that `code` showed | `change op=edit args={changes: [{handle, new}]}`; no read between: every hit ends with its handle |
+| one replacement in a list of places | `change op=replace args={handles, old, new, word}` or `{handles, pattern, rewrite}`; a place is a handle, `path:line@hash` from a search, `path:12-40`, `path:all` or `crates/**/*.rs:all` |
+| rename a Rust definition and its uses | `change op=rename args={def: "path:line", to}` |
+| add, remove or move parameters, with every call | `change op=signature args={def, edits: [{add: {at, decl, value}}, {remove: {at}}, {move: {from, to}}]}` |
+| move an item to another file, with its imports and users | `change op=move args={def, to}` |
+| add, remove or prune `use` lines | `change op=imports args={add, remove, prune}` |
+
+- `rename`, `signature` and `move` change only what they prove. For each other use the call refuses and lists it: put it
+  in `include` or `skip`. A line "not proven" in an answer is yours to check.
+- The answer shows what changed: do not read the files again to see it.
+
+## One place
 
 - Change a file with Read, then Edit (the exact old and new text), or Write for a new file.
 - Never write a `sed -i`, `perl -pi` or `python3` script to change one file or a few, and never a heredoc into a
