@@ -2,7 +2,7 @@
 //! served by the job's own job-exec on a loopback port for the job's life (a Mac has no network namespace and no relay
 //! sidecar). `serve` binds the port when it launches the attempt ([`bind`]), so the job's profile names it before
 //! anything runs and no other process can take it in between; job-exec inherits the listener
-//! ([`super::attempt::launch`]'s kept descriptor), closes it to the job ([`take`]) and serves it until the job ends.
+//! ([`jord::darwin::attempt::launch`]'s kept descriptor), closes it to the job ([`take`]) and serves it until the job ends.
 //! The job's profile lets it reach `localhost` on that port only ([`super::sandbox`]), and its proxy variables name
 //! it.
 //!

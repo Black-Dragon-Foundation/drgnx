@@ -6,11 +6,11 @@
 //! the reference machine, 2.0 twice as fast. The whole run is bounded at [`LIMIT`]; past it the bench fails and its
 //! container is removed. The hub records the result in the runner's registry record.
 
-use crate::linux::{run, slices};
 use jord::linux::podman::{
     self, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
 };
 use jord::linux::probe::Probe;
+use jord::linux::{run, slices};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;

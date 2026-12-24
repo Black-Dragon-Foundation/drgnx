@@ -1,9 +1,9 @@
-//! job-exec on a Mac: the process [`super::attempt::launch`] starts in a session of its own. It runs the job's
+//! job-exec on a Mac: the process [`jord::darwin::attempt::launch`] starts in a session of its own. It runs the job's
 //! command, always under `sandbox-exec` (never unconfined: a command that isn't is refused), with its output on a pipe
 //! job-exec copies into the attempt's log (the job can't touch its attempt folder's files); keeps the Mac from idle sleep while it runs (`caffeinate -i -w`); stops it at its timeout, counted
 //! on `CLOCK_MONOTONIC` (which counts sleep: Rust's `Instant` on macOS doesn't), or when a kill reason appears; and
 //! writes `result.json` judged as on Linux (`forseti::classify`). On a stop the verdict is written first, then the
-//! whole process group goes, job-exec with it. Its memory cap is [`super::memwatch`]'s: past it every process of the
+//! whole process group goes, job-exec with it. Its memory cap is [`jord::darwin::memwatch`]'s: past it every process of the
 //! job is killed, the verdict is `oom` and the overshoot is recorded. It watches the runner folder's disk too (Linux's
 //! job helper does it there, [`disk`]): below the floor, the running job that grew most is stopped `infra: disk`.
 //!
@@ -14,13 +14,13 @@
 //! It reads the same `job.json` ([`JobExec`]) as Linux's: the slice is unused, and a keyed job or one with a helper
 //! is refused (a Mac runner never gets keys). Plain Unix: the rows run on Linux.
 
-use super::memwatch::{self, MARKER};
 use crate::jobs::parse;
 use crate::jobs::result::{ResultJson, RowResult};
 use crate::linux::disk;
 use crate::linux::jobexec::{HelperSpec, JobExec, KILL_REASON, read_kill_reason};
 use forseti::Verdict;
 use forseti::classify::{ExitEvidence, infra};
+use jord::darwin::memwatch::{self, MARKER};
 use jord::linux::probe::Probe;
 use std::fs;
 use std::io::Read;

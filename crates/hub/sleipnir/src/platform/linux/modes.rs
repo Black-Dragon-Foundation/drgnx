@@ -133,7 +133,7 @@ pub fn as_shim(_b: &saman::Blocking, _args: &[String]) -> Option<ExitCode> {
 }
 
 /// The kernel's announcements of a change of the host's network (a netlink route socket), as a running watch.
-pub use jord::linux::netwatch::NetWatch;
+pub type NetWatch = jord::linux::netwatch::NetWatch;
 
 /// Starts the watch of the host's network: CHANGED gets the interfaces' facts, read again, on the watch's own thread at
 /// each change the kernel announces. None when the watch cannot start (the host then reports its network at each probe).

@@ -47,10 +47,10 @@ use jord::linux::podman::{
     self, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
 };
 use jord::linux::probe::Probe;
+use jord::linux::{slices, unit};
 use sleipnir::jobs::parse::Parser;
 use sleipnir::jobs::result::ResultJson;
 use sleipnir::linux::jobexec::{JobExec, OwnStart, container_start};
-use sleipnir::linux::{slices, unit};
 
 /// The fake runner's base image, preloaded in its store.
 const BASE: &str = "registry.fedoraproject.org/fedora:45";

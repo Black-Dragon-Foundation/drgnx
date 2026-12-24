@@ -9,8 +9,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::linux::{probe, psi};
 use hofr::telemetry::{Level, Marker, Range, Ranged, Sample};
+use jord::linux::{probe, psi};
 
 /// The rates the runner keeps (`runner.conf` `[telemetry]`, applied at once).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

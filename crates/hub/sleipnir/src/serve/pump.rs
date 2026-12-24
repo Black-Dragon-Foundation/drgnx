@@ -17,6 +17,7 @@ use crate::sync::outputs::Left;
 use forseti::Verdict;
 use forseti::classify::infra;
 use hofr::{Frame, JobRef, MAX_CHUNK};
+use jord::linux::unit::UnitState;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -199,13 +200,14 @@ impl Ctx {
             .flatten();
         let mut look_failed = p.look_failed;
         if p.check_unit && meta.started().is_some() && !eitri::fs::present(b, dir.join(RESULT)) {
-            let state = meta.unit.as_deref().map_or(platform::UnitState::Down, |u| {
-                self.platform.unit_state(b, u)
-            });
+            let state = meta
+                .unit
+                .as_deref()
+                .map_or(UnitState::Down, |u| self.platform.unit_state(b, u));
             match state {
                 // the controller's kill (shed, the one-job kill) can stop the unit before job-exec writes its result:
                 // the end is then the controller's reason, which the hub requeues, not a kill from outside
-                platform::UnitState::Down if !eitri::fs::present(b, dir.join(RESULT)) && p.shed => {
+                UnitState::Down if !eitri::fs::present(b, dir.join(RESULT)) && p.shed => {
                     log_line(
                         b,
                         dir,
@@ -213,7 +215,7 @@ impl Ctx {
                     );
                     self.write_result(b, dir, meta, Verdict::Shed);
                 }
-                platform::UnitState::Down if !eitri::fs::present(b, dir.join(RESULT)) => {
+                UnitState::Down if !eitri::fs::present(b, dir.join(RESULT)) => {
                     log_line(
                         b,
                         dir,
@@ -224,7 +226,7 @@ impl Ctx {
                 // a look that failed is no word that the unit ended: the attempt stays as it is, and the next event
                 // (the unit's exit, a frame) looks again; said once in its log (the bit is the owner's, not a file in the
                 // watched folder: a file written there would be a change that asks for one more pass)
-                platform::UnitState::Unknown if !look_failed => {
+                UnitState::Unknown if !look_failed => {
                     log_line(
                         b,
                         dir,

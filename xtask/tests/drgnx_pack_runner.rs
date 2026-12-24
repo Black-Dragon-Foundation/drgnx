@@ -165,8 +165,8 @@ fn runner_refusal(
     use jord::linux::podman::{
         CacheMount, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
     };
+    use jord::linux::{overlay, podman};
     use sleipnir::artifact::{art_inside, command, expand};
-    use sleipnir::linux::{overlay, podman};
     let mut ctx = expand::Ctx {
         src: "/work".into(),
         jobs: 4,
@@ -277,10 +277,8 @@ fn every_stage_of_the_pack_passes_the_runners_setup() {
     use jord::linux::podman::{
         CacheMount, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
     };
-    use sleipnir::{
-        jobs::cachestats,
-        linux::{overlay, podman},
-    };
+    use jord::linux::{overlay, podman};
+    use sleipnir::jobs::cachestats;
     saman::entry(|b| {
         let f = found(b);
         let names: Vec<&str> = f.pack.stages.iter().map(|s| s.name.as_str()).collect();

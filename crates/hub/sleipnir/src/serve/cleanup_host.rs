@@ -4,7 +4,7 @@
 
 use super::attempts;
 use super::cleanup::{self, Host, Owner, Remove, Scope, Seen, SliceTree};
-use crate::linux::{run, unit};
+use jord::linux::{run, unit};
 use std::path::{Path, PathBuf};
 
 /// The cleanup of one hub on the real machine.

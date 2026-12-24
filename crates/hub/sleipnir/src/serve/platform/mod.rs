@@ -10,6 +10,7 @@ use super::cleanup;
 use crate::serve::pool;
 use forseti::{Limits, MachineRole, MachineState};
 use hofr::{Facts, Missing};
+use jord::linux::unit::UnitState;
 use jord::ownvar::OwnVar;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -197,7 +198,7 @@ pub struct LaunchReq {
     pub parser: String,
     /// The read-only git dir of a `git = "ro"` job (outside its slot), mounted read-only as the source's `.git`, and the mirror
     /// objects it borrows.
-    pub git_ro: Option<crate::sync::slot::GitRo>,
+    pub git_ro: Option<jord::gitro::GitRo>,
     /// The machine's jobserver fifo, for a job that takes part in it.
     pub jobserver: Option<PathBuf>,
     /// The folders the output pool lent the attempt (`Lease::path`), by output name: mounted for those outputs.
@@ -291,10 +292,6 @@ pub enum ArtifactEnd {
     /// with the reason `already-present`.
     AlreadyPresent,
 }
-
-/// What a look at an attempt's unit found ([`Platform::unit_state`]); the type is the `linux` module's, which builds
-/// without `serve`.
-pub use jord::linux::unit::UnitState;
 
 /// The machine under `serve`. A call may block (a busy machine makes a short call long); none prompts. A platform is
 /// `Send + Sync`: its shared state is behind a lock and each call owns its inputs, so a call can run on a worker thread

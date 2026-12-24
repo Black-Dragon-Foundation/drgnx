@@ -6,11 +6,12 @@ use super::super::Config;
 use super::super::attempts::{self, LOG};
 use super::super::cleanup;
 use super::{LaunchReq, Platform};
-use crate::darwin::{attempt, jobexec, memwatch, pressure, probe, proxy, sandbox, tools};
+use crate::darwin::{jobexec, proxy, sandbox};
 use crate::jobs::parse::Parser;
 use crate::linux::jobexec::{HelperSpec, JobExec};
 use forseti::{Limits, MachineRole, MachineState};
 use hofr::{Facts, Missing};
+use jord::darwin::{attempt, memwatch, pressure, probe, tools};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
@@ -165,7 +166,7 @@ impl DarwinPlatform {
         spec.write.extend(stage.write.iter().cloned());
         // the stage's variables stand over the box's; the marker is the runner's
         for (name, value) in &stage.env {
-            if name != crate::darwin::sandbox::MARKER {
+            if name != memwatch::MARKER {
                 spec.env.retain(|(n, _)| n != name);
                 spec.env.push((name.clone(), value.clone()));
             }

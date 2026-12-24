@@ -388,7 +388,7 @@ struct Prepared {
     net: Vec<String>,
     pins: Pins,
     parser: String,
-    git_ro: Option<slot::GitRo>,
+    git_ro: Option<jord::gitro::GitRo>,
     jobserver: Option<PathBuf>,
     /// The job's guard, MiB ([`Ctx::guard_mib`]).
     guard_mib: u64,
@@ -406,7 +406,7 @@ struct CheckedOut {
     src: PathBuf,
     slot: String,
     held: Option<slot::Held>,
-    git_ro: Option<slot::GitRo>,
+    git_ro: Option<jord::gitro::GitRo>,
     tree: Vec<(String, String)>,
     /// Why the job is not recorded: its slot does not hold the tree the hub keyed ([`crate::sync::listing`]).
     no_trace: Option<forseti::recorded::NoTraceReason>,

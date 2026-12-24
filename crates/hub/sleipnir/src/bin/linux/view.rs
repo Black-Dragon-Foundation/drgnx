@@ -15,8 +15,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use jord::viewtable::{FAILURES_DIR, SEEN_DIR, TABLE_DIR};
 use sleipnir::view::{
-    self, FAILURES_DIR, SEEN_DIR, TABLE_DIR,
+    self,
     sys::{Real, Sys},
 };
 

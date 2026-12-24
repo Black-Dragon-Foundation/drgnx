@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 use forseti::JobTrust;
 use forseti::disk::{DiskItem, ItemKind};
+use jord::gitro::{GIT_OBJECTS_INSIDE, GitRo};
 use rustix::fs::FlockOperation;
 use sha2::{Digest, Sha256};
 
@@ -957,8 +958,6 @@ pub fn git_ro(
         objects: mirror_git.join("objects"),
     })
 }
-
-pub use jord::gitro::{GIT_OBJECTS_INSIDE, GitRo};
 
 fn touch(b: &saman::Blocking, path: &Path) -> io::Result<()> {
     let f = eitri::open_lock(b, std::path::Path::new(&path), 0o666)?;

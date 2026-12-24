@@ -9,18 +9,17 @@
 //! killed the job (written before the kill; `evicted` for an eviction), `disturbed` when the scheduler paused or
 //! evicted it (its red is then `Suspect`), and `result.json`.
 
-use super::jobwait;
-use super::podman::DEADLINE_ENV;
-use super::probe::CgroupStat;
-use super::progress::{self, GuardLimits, Tracker};
-use super::slices;
-use super::unit;
 use crate::jobs::parse::{self, Parser};
 use crate::jobs::phases;
 use crate::jobs::result::{ResultJson, RowResult};
 use forseti::classify::{ExitEvidence, infra};
 use forseti::phase_row::name;
 use forseti::{Expect, Grant, Verdict};
+use jord::linux::jobwait;
+use jord::linux::podman::{self, DEADLINE_ENV};
+use jord::linux::probe::CgroupStat;
+use jord::linux::progress::{self, GuardLimits, Tracker};
+use jord::linux::{run, slices, unit};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read};
 use std::os::unix::process::ExitStatusExt;
@@ -114,14 +113,13 @@ pub struct OwnStart {
 /// How the container named CONTAINER of REQ (under CAPS, placed by RA) starts: the command line (`podman run …`), or, with
 /// layers of the runner's own, `podman start -a CONTAINER` and what comes before it ([`JobExec::own`]).
 pub fn container_start(
-    req: &super::podman::ContainerReq,
-    caps: &super::podman::Caps,
-    ra: &super::podman::RunnerArgs,
+    req: &podman::ContainerReq,
+    caps: &podman::Caps,
+    ra: &podman::RunnerArgs,
     container: &str,
 ) -> villa::Result<(Vec<String>, Option<OwnStart>)> {
     let mut args = vec![];
-    let (words, mounts) =
-        super::podman::built(req, caps, ra).map_err(super::podman::Refusal::into_error)?;
+    let (words, mounts) = podman::built(req, caps, ra).map_err(podman::Refusal::into_error)?;
     for a in words {
         args.push(
             a.into_string()
@@ -464,7 +462,7 @@ fn who_killed(
 ) -> Option<String> {
     let name = container?;
     let since = format!("{}s", since.as_secs() + 5);
-    let out = match super::run::limited(
+    let out = match run::limited(
         b,
         program,
         &[
