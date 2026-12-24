@@ -326,6 +326,9 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         }
     };
     let hardened = harden();
+    if let Err(why) = &hardened {
+        tracing::warn!("{why}: provider keys are refused");
+    }
     // `ratatoskr debug stacks`: the hub dumps its own state on SIGUSR2, from a thread that needs neither the runtime nor
     // the socket (a hub that stops answering is why it exists); a hub without it still serves
     match saman::Handle::current() {
@@ -1192,33 +1195,36 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
 
 /// The process made not dumpable, before it holds a key (design §6.2): no core file, and no other process of the user
 /// may `ptrace` it or read its memory.  Linux and Android: `PR_SET_DUMPABLE 0`; macOS: `PT_DENY_ATTACH` (it fails
-/// when the hub was started under a debugger or tracer); elsewhere nothing can be done.  An `Err` says why: the hub
-/// then serves, but refuses every key (`Gate::set_hardened`, fail closed), and `status`/`doctor` say so.
+/// when the process was started under a debugger or tracer); elsewhere nothing can be done.  An `Err` says why: the hub
+/// then serves, but refuses every key (`Gate::set_hardened`, fail closed), and `status`/`doctor` say so; a service
+/// does not start (`service_child::run`).
 pub fn harden() -> villa::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    let r = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
-        .map_err(|e| villa::Error::invalid(format!("cannot make the hub not dumpable: {e}")));
+    {
+        rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
+            .map_err(|e| {
+                villa::Error::invalid(format!("cannot make the process not dumpable: {e}"))
+            })
+    }
     #[cfg(target_os = "macos")]
-    let r = {
+    {
         // SAFETY: PT_DENY_ATTACH takes no address or data
         let denied = unsafe { libc::ptrace(libc::PT_DENY_ATTACH, 0, std::ptr::null_mut(), 0) };
         if denied != 0 {
             Err(villa::Error::invalid(format!(
-                "cannot deny debuggers the hub: {}",
+                "cannot deny debuggers the process: {}",
                 std::io::Error::last_os_error()
             )))
         } else {
             Ok(())
         }
-    };
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
-    let r = Err(villa::Error::io(
-        "this platform cannot keep other processes out of the hub's memory",
-    ));
-    if let Err(why) = &r {
-        tracing::warn!("{why}: provider keys are refused");
     }
-    r
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    {
+        Err(villa::Error::io(
+            "this platform cannot keep other processes out of the process's memory",
+        ))
+    }
 }
 
 /// One round of `control:publish`: the queue's depth and the session count go to `status`. A locked session table keeps

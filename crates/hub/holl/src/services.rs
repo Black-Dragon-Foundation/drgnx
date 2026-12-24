@@ -242,6 +242,9 @@ struct Row {
     starting: Option<(StartStep, String)>,
     /// Counts the user's restarts.
     restart: watch::Sender<u64>,
+    /// It did useful work ([`Services::progress`]), which its task has not told the supervisor yet: taken with the end
+    /// of its run.
+    progress: bool,
 }
 
 impl Row {
@@ -294,6 +297,7 @@ impl Services {
                 sent: Vec::new(),
                 starting: None,
                 restart: watch::channel(0).0,
+                progress: false,
             },
         );
         self.changed(service);
@@ -442,8 +446,13 @@ impl Services {
         true
     }
 
-    /// SERVICE's process did useful work since its last start: its handled ends are counted from none again.
-    pub fn progress(&self, _service: Service) {} // stub of the red run
+    /// SERVICE's process did useful work since its last start: its handled ends are counted from none again. It counts
+    /// before the end of the run that it is told in, so that end is the first of the new count.
+    pub fn progress(&self, service: Service) {
+        if let Some(row) = saman::lock(&self.rows).get_mut(&service) {
+            row.progress = true;
+        }
+    }
 
     /// SERVICE's start is at STEP from now.
     fn step(&self, service: Service, step: StartStep) {
@@ -649,8 +658,8 @@ impl Services {
             }
             Start::Ended(_) => {}
         }
-        // what the service said before its answer to prepare is still queued when the answer is taken (link.rs); its
-        // requests are not taken: no link is left for their answers
+        // what the service said before its answer to prepare is still queued when the answer is taken (link.rs), so what
+        // is queued now holds it all; its requests are not taken: no link is left for their answers
         take_queued(&mut incoming, |message| {
             if matches!(message, Incoming::Event(_)) {
                 self.take(&mut run, message);
@@ -662,21 +671,32 @@ impl Services {
         }
         link.close();
         // once for each run with a link, after its last line and before the next process is launched
-        spec.hub.ended();
+        let handled = spec.hub.ended();
         let how = process.end(END_WITHIN).await;
         // a group that outlives this is tried again before the next launch
         end_groups(spec).await;
+        let progress = saman::lock(&self.rows)
+            .get_mut(&service)
+            .is_some_and(|row| std::mem::take(&mut row.progress));
+        if progress {
+            child.progress();
+        }
         // an end that the user asked for counts for nothing
         if !*stopping.borrow() && !restarts.pending() {
-            match outcome {
+            let how = match outcome {
                 // it is down for good: its end changes nothing
-                Start::Refused(_) => {}
-                Start::Ended(Some(why)) => {
-                    child.ended_as(why);
+                Start::Refused(_) => None,
+                Start::Ended(Some(why)) => Some(why),
+                Start::Ready | Start::Ended(None) => Some(how),
+            };
+            match how {
+                Some(how) if handled => {
+                    child.handled_end(how);
                 }
-                Start::Ready | Start::Ended(None) => {
+                Some(how) => {
                     child.ended_as(how);
                 }
+                None => {}
             }
         }
         self.show(service, child, None);
@@ -879,10 +899,13 @@ struct Run {
     groups: Groups,
 }
 
-/// Gives TAKE each line that is queued now.
+/// Gives TAKE each line that is queued now, and none that comes meanwhile: a service that sends without a pause must not
+/// hold its hub.
 fn take_queued<T>(queue: &mut mpsc::Receiver<T>, mut take: impl FnMut(T)) {
-    // the red run's form: it takes until the queue is empty
-    while let Ok(message) = queue.try_recv() {
+    for _ in 0..queue.len() {
+        let Ok(message) = queue.try_recv() else {
+            return;
+        };
         take(message);
     }
 }
