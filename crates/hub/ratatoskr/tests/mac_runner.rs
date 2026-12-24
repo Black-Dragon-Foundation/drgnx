@@ -825,6 +825,26 @@ mod rows {
     #[test]
     #[ignore = "macos-runner"]
     fn a_rust_project_is_tested_on_this_mac_with_the_toolchain_it_names() {
+        a_rust_project_passes(RUST);
+    }
+
+    /// [C] The same project as the guide writes a Rust stage: `preset = "cargo"` and `cargo test`.
+    #[test]
+    #[ignore = "macos-runner"]
+    fn a_rust_project_with_the_cargo_preset_is_tested_on_this_mac() {
+        let pack = (
+            ".drgnx/jobs.toml",
+            "jobs = 1\nproject = \"mac-preset\"\n\n[[stage]]\nname = \"test\"\nos = \"macos\"\npreset = \"cargo\"\n\
+             run = [\"cargo\", \"test\", \"--offline\"]\nparser = 'regex:^test (?P<name>\\S+) \\.\\.\\. (?P<verdict>ok|FAILED|ignored)$'\n\n\
+             [pipelines]\ndefault = [\"test\"]\n",
+        );
+        let files: Vec<_> = std::iter::once(pack)
+            .chain(RUST.iter().copied().skip(1))
+            .collect();
+        a_rust_project_passes(&files);
+    }
+
+    fn a_rust_project_passes(files: &[(&str, &str)]) {
         saman::entry(|b| {
             let mac = OnMac::new(b);
             let top = mac.root.dir.path().to_path_buf();
@@ -844,7 +864,7 @@ mod rows {
             at("the toolchain is named");
             let checked = mac.ok(b, &top, &["runner", "check", "mac"]);
             at(&format!("checked: {checked}"));
-            let wt = mac.project(b, "mac-rust", RUST);
+            let wt = mac.project(b, "mac-rust", files);
             let (rc, first) = mac.check(b, &wt, "first", "test");
             at("the first check ended");
             assert_eq!(rc, 0, "{first}");
