@@ -933,6 +933,11 @@ impl Handle {
         self.pressure.clone()
     }
 
+    /// The store's disk: which one it is, its reading and the store that holds it; none once the disk has ended.
+    pub fn disk_view(&self) -> Option<crate::disk::DiskView> {
+        self.disk.view()
+    }
+
     /// The store's pressure is the fact `store-pressure/<folder>/<file>` on BUS from now on: the store thread publishes one
     /// change for each move of its pressure (never a repeat), as the owner of that fact (made for this run of the hub).
     /// A store whose pressure never leaves `normal` publishes nothing: the fact is absent. Once only; a second call

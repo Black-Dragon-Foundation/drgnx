@@ -37,7 +37,7 @@ use muninn::search::engine_pick::WaitCause;
 use muninn::search::engine_pool::EnginePool;
 use muninn::search::manage::{self, PauseWhy, RootState};
 use muninn::search::project::tier2::PROBE_BACKOFF;
-use muninn::search::project::{Project, ProjectSpec, Tier2, Wait};
+use muninn::search::project::{Project, ProjectSpec, Slow, Tier2, Wait};
 use muninn::search::sources::{Item, Source, SourceKind};
 use muninn::search::{EMBED_TEXT_VERSION, TEST_TINY};
 use shared_caches::Shared as _;
@@ -1456,9 +1456,10 @@ fn a_slow_store_holds_tier_2_until_its_pressure_clears() {
             until(&p, "held by the store", |t| {
                 matches!(
                     t,
-                    Tier2::Waiting(Wait::StoreSlow(urdr::pressure::PressureWhy::QueueAge {
-                        ms: 5000
-                    }))
+                    Tier2::Waiting(Wait::StoreSlow(Slow {
+                        why: urdr::pressure::PressureWhy::QueueAge { ms: 5000 },
+                        held_by: Some(store),
+                    })) if store.contains("code/")
                 )
             })
             .await;
@@ -1528,9 +1529,10 @@ fn a_slow_commit_holds_tier_2_and_fast_commits_end_it() {
             until(&p, "held by the slow commit", |t| {
                 matches!(
                     t,
-                    Tier2::Waiting(Wait::StoreSlow(
-                        urdr::pressure::PressureWhy::CommitSlow { .. }
-                    ))
+                    Tier2::Waiting(Wait::StoreSlow(Slow {
+                        why: urdr::pressure::PressureWhy::CommitSlow { .. },
+                        ..
+                    }))
                 )
             })
             .await;
@@ -1638,9 +1640,10 @@ fn index_now_stops_at_a_saturated_store() {
             until(&p, "held by the saturated store", |t| {
                 matches!(
                     t,
-                    Tier2::Waiting(Wait::StoreSlow(
-                        urdr::pressure::PressureWhy::CheckpointBehind { .. }
-                    ))
+                    Tier2::Waiting(Wait::StoreSlow(Slow {
+                        why: urdr::pressure::PressureWhy::CheckpointBehind { .. },
+                        ..
+                    }))
                 )
             })
             .await;

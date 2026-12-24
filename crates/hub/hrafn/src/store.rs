@@ -461,6 +461,11 @@ impl CodeStore {
         self.reader.0.pressure_watch()
     }
 
+    /// The store's disk and the store that holds it ([`urdr::Handle::disk_view`]).
+    pub fn disk_view(&self) -> Option<urdr::disk::DiskView> {
+        self.reader.0.disk_view()
+    }
+
     /// The store thread takes EVENT as a measurement of its own: a test's way to put the store under pressure.
     #[cfg(feature = "test-hooks")]
     pub async fn observe_pressure(&self, event: urdr::pressure::Event) -> Result<(), StoreError> {

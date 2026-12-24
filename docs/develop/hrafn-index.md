@@ -40,10 +40,13 @@ limit: two btrfs subvolumes of one physical disk have two device ids, so they ar
 disk that left `normal`, with the store whose level holds it; the fact is `disk-pressure/<device>` on the bus.
 
 Tier 2 holds while a disk of a store it writes to (the code store, a vector cache, the history) is `elevated`
-(`store-slow`, with the reason); `index now` goes through `elevated` and stops at `saturated`, like the disk floor. The
-hold ends when the disk's reading moves, or when the reading that holds is older than `urdr::pressure::STALE` (60 s): an old
-reading is no evidence of the disk now, so tier 2 goes on and its next write measures again. The code store writes
-a pass's batches on the background lane (`hrafn::snapshot::lane_of`); a batch of metadata (the user's pause bit) is on the
+(`store-slow`, with the reason and the store that gave it); it asks each disk once, however many of its stores are on
+it (`project::pressure::by_disk`). A pass that runs when a cache's or the history's disk becomes `saturated` asks no
+source for it (`Slot::saturated`) and goes back to the hold, so there is one place that waits. `index now` goes
+through `elevated` and stops at `saturated`, like the disk floor. The hold ends when the disk's reading
+moves, or when the reading that holds is older than `urdr::pressure::STALE` (60 s): an old reading is no evidence of the
+disk now, so tier 2 goes on and its next write measures again. The code store writes a pass's batches on
+the background lane (`hrafn::snapshot::lane_of`); a batch of metadata (the user's pause bit) is on the
 interactive lane.
 
 The hub's own type is `muninn::search::manage::RootState`; `From<&RootState>` for the wire's enum is the one mapping (an

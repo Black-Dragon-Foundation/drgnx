@@ -119,7 +119,7 @@ impl Inner {
             })
             .await
             .unwrap_or_default();
-            let stores = self.stores().await;
+            let disks = pressure::by_disk(self.stores().await);
             let facts = tier2::Facts {
                 user,
                 deny_bypassed: self.deny_bypassed(),
@@ -129,7 +129,7 @@ impl Inner {
                 battery_engine: self
                     .battery_engine
                     .load(std::sync::atomic::Ordering::Relaxed),
-                readings: stores.iter().map(|s| s.1).collect(),
+                disks: disks.iter().map(|s| s.disk.clone()).collect(),
             };
             // one reading of the clock for the whole decision: what holds, and for how long
             let now = clock::now();
@@ -146,7 +146,7 @@ impl Inner {
                 self.host_watched.load(std::sync::atomic::Ordering::Relaxed),
             );
             let mut watches: Vec<_> = match wait {
-                Wait::StoreSlow(_) => stores.into_iter().map(|s| s.2).collect(),
+                Wait::StoreSlow(_) => disks.into_iter().map(|s| s.watch).collect(),
                 _ => Vec::new(),
             };
             tokio::select! {
@@ -375,6 +375,8 @@ impl Inner {
                         self.status.send_modify(|s| s.embedded += out.chunks as u64);
                         sent = true;
                     }
+                    // a disk that saturated since the gates: they wait for it, and say so
+                    Ok(out) if out.slow => continue,
                     Ok(out) if out.held => {
                         // only the battery or the load keeps a local source from the work: wait for it to clear,
                         // `index now` or a change
@@ -396,6 +398,7 @@ impl Inner {
                                 self.status.send_modify(|s| s.embedded += b.embedded as u64);
                                 sent = true;
                             }
+                            Ok(b) if b.slow => continue,
                             Ok(b) if b.held => {
                                 self.publish(hold.unwrap_or(Tier2::Waiting(Wait::Battery)));
                                 self.wait_hold(&decision, &slots).await;

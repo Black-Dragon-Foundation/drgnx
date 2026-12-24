@@ -1,14 +1,89 @@
 //! Tier 2 and the stores' pressure (Hrafn redesign, disk pressure design 4.5 and 4.6).
 //!
-//! Each store thread judges its own disk and publishes a [`Reading`] ([`urdr::pressure`]); this module only reads them.
-//! Tier 2 holds while a store it writes to is under pressure, with the reason (`Wait::StoreSlow`), and goes on when the
-//! thread's reading moves or goes stale: it keeps no copy of the state and polls nothing.
+//! urdr judges each disk ([`urdr::disk`]) and says it to every store on it ([`Reading`]); nothing is judged here.
+//! Tier 2 holds while a disk that it writes to is under pressure, with the reason and the store that holds the disk
+//! ([`Slow`]), and goes on when the disk's reading moves or goes stale: it keeps no copy of the state and polls nothing.
 
 use runstav::methods::hub::StorePressure;
 use stund::Instant;
-use urdr::pressure::{Pressure, Reading};
+use urdr::pressure::{Pressure, PressureWhy, Reading};
 
-pub(super) use urdr::pressure::{holds, recheck_in};
+/// What a disk says of itself: its reading, and the store whose level it is (none: `normal`, or the disk has ended).
+#[derive(Clone, Debug)]
+pub struct Disk {
+    pub reading: Reading,
+    pub held_by: Option<String>,
+}
+
+/// Why a disk holds tier 2: the reason, and the store of that disk that gave it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Slow {
+    pub why: PressureWhy,
+    pub held_by: Option<String>,
+}
+
+impl Slow {
+    pub fn text(&self) -> String {
+        match &self.held_by {
+            Some(store) => format!("{}, {store}", self.why.text()),
+            None => self.why.text(),
+        }
+    }
+}
+
+/// What holds tier 2 now of DISKS, by urdr's rule ([`urdr::pressure::holds`]), and when that reading goes stale.
+pub(super) fn held(
+    disks: &[Disk],
+    overriding: bool,
+    now: Instant,
+) -> Option<(Slow, Option<Instant>)> {
+    let readings: Vec<Reading> = disks.iter().map(|d| d.reading).collect();
+    let why = urdr::pressure::holds(&readings, overriding, now)?;
+    let held_by = disks
+        .iter()
+        .find(|d| d.reading.effective(now).why() == Some(why))
+        .and_then(|d| d.held_by.clone());
+    let stale = urdr::pressure::recheck_in(&readings, overriding, now).map(|d| now + d);
+    Some((Slow { why, held_by }, stale))
+}
+
+/// One store that tier 2 writes to, with its disk and the watch of that disk.
+pub(super) struct StoreAt {
+    pub name: String,
+    /// The disk's id; none once the disk has ended.
+    pub device: Option<u64>,
+    pub disk: Disk,
+    pub watch: urdr::pressure::Watch,
+}
+
+impl StoreAt {
+    /// The reading is taken from the watch, so the watch tells only what moves after it.
+    pub fn new(
+        name: String,
+        mut watch: urdr::pressure::Watch,
+        view: Option<urdr::disk::DiskView>,
+    ) -> StoreAt {
+        let reading = *watch.borrow_and_update();
+        StoreAt {
+            name,
+            device: view.as_ref().map(|v| v.device),
+            disk: Disk {
+                reading,
+                held_by: view.and_then(|v| v.held_by),
+            },
+            watch,
+        }
+    }
+}
+
+/// STORES with one for each disk: the stores of one disk share its reading and its watch.
+pub(super) fn by_disk(stores: Vec<StoreAt>) -> Vec<StoreAt> {
+    let mut seen = std::collections::BTreeSet::new();
+    stores
+        .into_iter()
+        .filter(|s| s.device.is_none_or(|d| seen.insert(d)))
+        .collect()
+}
 
 /// Returns once STORE's disk is not saturated ([`urdr::pressure::calm`]): the index's merges wait here between steps.
 pub(super) async fn calm(store: &hrafn::CodeStore) {
@@ -37,7 +112,60 @@ mod tests {
     //! test-pattern: pure (no store, no process): readings at instants on a clock the test moves.
     use super::*;
     use std::time::Duration;
-    use urdr::pressure::PressureWhy;
+    use urdr::pressure::{holds, recheck_in};
+
+    fn store(name: &str, device: Option<u64>, held_by: Option<&str>, reading: Reading) -> StoreAt {
+        StoreAt {
+            name: name.to_owned(),
+            device,
+            disk: Disk {
+                reading,
+                held_by: held_by.map(str::to_owned),
+            },
+            watch: tokio::sync::watch::channel(reading).1,
+        }
+    }
+
+    /// The stores of one disk are one entry. A store whose disk has ended has no id, and stays.
+    #[test]
+    fn stores_are_kept_one_for_each_disk() {
+        let r = reading(Pressure::Normal, Instant::ORIGIN);
+        let kept: Vec<String> = by_disk(vec![
+            store("code/a.db", Some(1), None, r),
+            store("vectors/x.db", Some(1), None, r),
+            store("history/a.db", Some(2), None, r),
+            store("vectors/y.db", None, None, r),
+            store("vectors/z.db", None, None, r),
+        ])
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+        assert_eq!(
+            kept,
+            ["code/a.db", "history/a.db", "vectors/y.db", "vectors/z.db"]
+        );
+    }
+
+    /// The wait names the store that holds the disk whose reason it says, also when another disk is under pressure too.
+    #[test]
+    fn the_store_that_holds_the_slow_disk_is_named() {
+        let now = Instant::ORIGIN;
+        let disk = |held_by: &str, p: Pressure| Disk {
+            reading: reading(p, now),
+            held_by: Some(held_by.to_owned()),
+        };
+        let disks = [
+            disk("code/a.db", slow(now)),
+            disk("vectors/x.db", jammed(now)),
+        ];
+        let (why, stale) = held(&disks, false, now).expect("a disk is saturated");
+        assert_eq!(why.held_by.as_deref(), Some("vectors/x.db"));
+        assert_eq!(why.text(), "the WAL holds 80 MiB, vectors/x.db");
+        assert_eq!(stale, Some(now + urdr::pressure::STALE));
+        let (why, _) = held(&disks[..1], false, now).expect("a disk is elevated");
+        assert_eq!(why.held_by.as_deref(), Some("code/a.db"));
+        assert_eq!(held(&disks[..1], true, now), None, "index now goes through");
+    }
 
     fn reading(p: Pressure, at: Instant) -> Reading {
         Reading {

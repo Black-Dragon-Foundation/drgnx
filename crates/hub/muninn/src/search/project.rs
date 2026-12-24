@@ -52,7 +52,7 @@ mod user;
 mod watcher;
 
 pub use fresh::{FreshEmbed, FreshWhy};
-pub use pressure::wire as store_pressure_wire;
+pub use pressure::{Slow, wire as store_pressure_wire};
 pub use track::{Doubt, TreeState, UnwatchedWhy};
 
 use super::caches::Caches;
@@ -338,10 +338,9 @@ pub enum Wait {
     Load,
     /// The state directory's disk is near its floor ([`super::host::below_floor`]).
     DiskFloor,
-    /// A store thread says its disk is slow (its pressure, [`urdr::pressure`]): `elevated` holds tier 2, `saturated`
-    /// holds it even for `index now`. It ends when the thread's reading moves, or when the reading is older than
-    /// [`urdr::pressure::STALE`].
-    StoreSlow(urdr::pressure::PressureWhy),
+    /// A disk of the stores is slow (its pressure, [`urdr::disk`]): `elevated` holds tier 2, `saturated` holds it even for
+    /// `index now`. It ends when the disk's reading moves, or when the reading is older than [`urdr::pressure::STALE`].
+    StoreSlow(Slow),
     /// The user bypasses a problem of the deny-list ([`norn::deny::SharedDeny::bypass`]).
     DenyList,
     /// No source answers its probe (none set up, or none that answers now); the engine's reason when it has one.
@@ -870,7 +869,7 @@ impl Project {
         let now = clock::now();
         stores
             .iter()
-            .map(|(name, r, _)| store_pressure_wire(name, r, now))
+            .map(|s| store_pressure_wire(&s.name, &s.disk.reading, now))
             .collect()
     }
 
@@ -1651,16 +1650,14 @@ impl Inner {
         Ok(())
     }
 
-    /// The stores tier 2 writes to: this project's code store and the vector caches opened. Each with its name, the
-    /// thread's reading and its watch; the reading is taken from the watch (`borrow_and_update`), so the watch tells only
-    /// what moves after it.
-    async fn stores(&self) -> Vec<(String, urdr::pressure::Reading, urdr::pressure::Watch)> {
-        let mut out = Vec::new();
-        let mut take = |name: String, mut w: urdr::pressure::Watch| {
-            let r = *w.borrow_and_update();
-            out.push((name, r, w));
-        };
-        take(format!("code/{}.db", self.id), self.store.pressure_watch());
+    /// The stores tier 2 writes to: this project's code store, the vector caches opened and the history. Several can be on
+    /// one disk ([`pressure::by_disk`]).
+    async fn stores(&self) -> Vec<pressure::StoreAt> {
+        let mut out = vec![pressure::StoreAt::new(
+            format!("code/{}.db", self.id),
+            self.store.pressure_watch(),
+            self.store.disk_view(),
+        )];
         for c in self.caches.opened().await {
             // a test that took the disk's speed out of the code store's judgement takes it out of the vectors' too
             #[cfg(feature = "test-hooks")]
@@ -1675,11 +1672,19 @@ impl Inner {
                 .path()
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            take(format!("vectors/{file}"), c.pressure_watch());
+            out.push(pressure::StoreAt::new(
+                format!("vectors/{file}"),
+                c.pressure_watch(),
+                c.disk_view(),
+            ));
         }
         // the history's own store (`history/<id>.db`) is one tier 2 writes to, once opened
         if let Some(h) = self.history_opened() {
-            take(format!("history/{}.db", self.id), h.pressure_watch());
+            out.push(pressure::StoreAt::new(
+                format!("history/{}.db", self.id),
+                h.pressure_watch(),
+                h.disk_view(),
+            ));
         }
         out
     }

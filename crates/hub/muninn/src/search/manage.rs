@@ -33,8 +33,8 @@ pub enum PauseWhy {
     Load,
     /// The disk is near its floor.
     DiskFloor,
-    /// A store's disk is slow: its thread's pressure holds tier 2 (the reason is the thread's own).
-    StoreSlow(urdr::pressure::PressureWhy),
+    /// A store's disk is slow and holds tier 2: urdr's own reason, and the store that gave it.
+    StoreSlow(super::project::Slow),
     /// The user bypasses a problem of the deny-list.
     DenyList,
     /// No source answers.
@@ -403,7 +403,10 @@ mod tests {
             (PauseWhy::Load, Wire::Load),
             (PauseWhy::DiskFloor, Wire::DiskFloor),
             (
-                PauseWhy::StoreSlow(urdr::pressure::PressureWhy::BackgroundFull),
+                PauseWhy::StoreSlow(crate::search::project::Slow {
+                    why: urdr::pressure::PressureWhy::BackgroundFull,
+                    held_by: None,
+                }),
                 Wire::StoreSlow,
             ),
             (PauseWhy::DenyList, Wire::DenyList),

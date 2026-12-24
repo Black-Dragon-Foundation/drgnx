@@ -642,10 +642,11 @@ fn a_pass_steps_the_chains_under_the_real_pressure_gauge() {
             let main = Fake::embedder("main", &id);
             let mut slots = vec![slot(&p, &id, &[&main]).await];
             let mut reads = 0;
-            run_pass(&mut slots, p.store(), &[], t0(), &mut reads)
+            let out = run_pass(&mut slots, p.store(), &[], t0(), &mut reads)
                 .await
                 .unwrap();
-            assert!(!main.embeds().is_empty(), "the pass embedded nothing");
+            // the code store's real commits can saturate the disk that the cache is on too
+            assert_eq!(out.slow, main.embeds().is_empty(), "{out:?}");
             // the real gauge heard the pass's own events; what it reads is the disk's, so no speed is asserted
             let r = p.store().pressure();
             assert!(
@@ -657,8 +658,78 @@ fn a_pass_steps_the_chains_under_the_real_pressure_gauge() {
     .unwrap()
 }
 
+/// The cache of ID, which does not judge the speed of the machine's disk ([`project`] says why).
 async fn slot(p: &Project, id: &Identity, sources: &[&Arc<Fake>]) -> Slot {
-    Slot::new(chain(id, sources), p.cache(id).await.unwrap())
+    let cache = p.cache(id).await.unwrap();
+    measured(
+        &cache,
+        urdr::pressure::Event::JudgeBy(urdr::pressure::Limits::never_moved()),
+    )
+    .await;
+    Slot::new(chain(id, sources), cache)
+}
+
+/// CACHE's thread takes EVENT as a measurement of its own.
+async fn measured(cache: &VectorCache, event: urdr::pressure::Event) {
+    cache.observe_pressure(event).await.unwrap();
+}
+
+/// Waits until CACHE's disk is saturated, or until it is not.
+async fn disk_is(cache: &VectorCache, saturated: bool) {
+    let mut w = cache.pressure_watch();
+    stund::real::timeout(Duration::from_secs(10), async {
+        while matches!(
+            w.borrow_and_update().pressure,
+            urdr::pressure::Pressure::Saturated { .. }
+        ) != saturated
+        {
+            w.changed().await.expect("the cache is open");
+        }
+    })
+    .await
+    .expect("the cache's thread took the measurements");
+}
+
+/// A pass asks no chain whose cache's disk is saturated, and says so: its caller waits for the disk in one place (the
+/// gates). Once the disk is calm the next pass asks it.
+#[test]
+fn a_pass_asks_no_chain_whose_disk_is_saturated() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            use urdr::pressure::{Event, Limits};
+            let (_h, _s, p) = project(b, 20).await;
+            let id = ident("main");
+            let main = Fake::embedder("main", &id);
+            let mut slots = vec![slot(&p, &id, &[&main]).await];
+            let cache = p.cache(&id).await.unwrap();
+            // the cache judges again, and its WAL is far behind its checkpoint
+            let limits = Limits {
+                hold: Duration::ZERO,
+                ..Limits::DEFAULT
+            };
+            measured(&cache, Event::JudgeBy(limits)).await;
+            measured(&cache, Event::Wal(80 << 20)).await;
+            disk_is(&cache, true).await;
+            let mut reads = 0;
+            let out = run_pass(&mut slots, p.store(), &[], t0(), &mut reads)
+                .await
+                .unwrap();
+            assert!(out.slow && !out.filled, "{out:?}");
+            assert!(main.embeds().is_empty(), "the source was asked");
+            for _ in 0..80 {
+                measured(&cache, Event::Commit(Duration::from_millis(1))).await;
+            }
+            measured(&cache, Event::Checkpointed(0)).await;
+            disk_is(&cache, false).await;
+            measured(&cache, Event::JudgeBy(Limits::never_moved())).await;
+            let out = run_pass(&mut slots, p.store(), &[], t0(), &mut reads)
+                .await
+                .unwrap();
+            assert!(out.filled && !out.slow, "{out:?}");
+            assert!(!main.embeds().is_empty(), "the calm disk's chain was asked");
+        })
+    })
+    .unwrap()
 }
 
 /// Pattern D (MP-15). The built-in model's chain runs only when the main chain has nothing to fill: while the main one
