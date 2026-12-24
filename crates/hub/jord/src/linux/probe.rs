@@ -752,7 +752,7 @@ pub struct Devices {
     /// What `/sys` answered since the last [`Devices::forget`].
     known: Vec<(String, bool)>,
     /// The links read so far.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     pub links: u64,
 }
 
@@ -761,7 +761,7 @@ impl Devices {
         Devices {
             sys: sys.to_path_buf(),
             known: Vec::new(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-hooks"))]
             links: 0,
         }
     }
@@ -776,7 +776,7 @@ impl Devices {
         if let Some((_, is)) = self.known.iter().find(|(d, _)| d == device) {
             return *is;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         {
             self.links += 1;
         }

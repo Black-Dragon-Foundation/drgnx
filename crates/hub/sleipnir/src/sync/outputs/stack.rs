@@ -194,6 +194,26 @@ pub fn unmount(b: &saman::Blocking, at: &Path) {
     }
 }
 
+/// The mark that stands for the runner's own mount of a layer in a test, at its mount point.
+#[cfg(test)]
+pub const TEST_OWN_MARK: &str = ".own-mount";
+
+/// The runner's own mount of the layer with the work folder WORK ([`jord::linux::ownmount`]) unmounted, at the mount
+/// point that its work folder names. A test build runs no podman: it removes the mark.
+pub fn unmount_own(b: &saman::Blocking, work: &Path) {
+    let at = jord::linux::ownmount::point(work);
+    #[cfg(test)]
+    {
+        if let Err(e) = eitri::fs::remove_file(b, at.join(TEST_OWN_MARK))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            annall::eline!("the runner's own mount {}: {e}", at.display());
+        }
+    }
+    #[cfg(not(test))]
+    jord::linux::ownmount::unmount(b, &at);
+}
+
 /// The mounts of the layers of folder ID (record REC, under the runner folder ROOT) that a restart closes: of each open
 /// layer whose job is gone (not in LIVE), the runner's own mount ([`jord::linux::ownmount`]) and a view's stack are
 /// unmounted, read from the record before the restart closes it.
@@ -213,10 +233,7 @@ pub fn unmount_dead_views(
             continue;
         }
         // the runner's own mount of the layer (its job-exec died before its unmount), then a view's stack under it
-        jord::linux::ownmount::unmount(
-            b,
-            &jord::linux::ownmount::point(&layers.join(&l.id).join("work")),
-        );
+        unmount_own(b, &layers.join(&l.id).join("work"));
         if matches!(l.state, LayerState::Open { over: Some(_), .. }) {
             unmount(b, &layers.join(&l.id).join(LOWER));
         }
