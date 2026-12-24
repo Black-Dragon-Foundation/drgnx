@@ -1120,7 +1120,7 @@ fn end_text(r: &runstav::methods::runners::EndReason) -> (&'static str, String) 
         R::WaitedPast { limit_s } => ("infra", format!("it waited past its limit of {limit_s} s")),
         R::Denied => ("infra", "you denied its card".into()),
         R::RunnerLost { runner } => ("infra", format!("runner {runner} was lost")),
-        R::HubRestarted => ("infra", "the hub restarted while it ran".into()),
+        R::HubRestarted => ("infra", "the jobs service restarted while it ran".into()),
         R::Oom => (
             "infra",
             "it ran out of memory and no larger attempt was left".into(),
@@ -1635,6 +1635,8 @@ trait CheckHub {
     /// The connection again, after the hub went away (an install restarts it): once a hub serves, the same calls work;
     /// the subscription is made again by the caller. Unavailable when no hub comes back.
     fn reconnect(&mut self) -> villa::Result<()>;
+    /// Waits while the jobs service comes back by itself. Unavailable, with what the user does, when it is down.
+    fn jobs_run(&mut self) -> villa::Result<()>;
 }
 
 /// The running hub for a command that follows something: the patient connection, and the way to make it again when the
@@ -1674,15 +1676,21 @@ impl CheckHub for Hub<'_, '_> {
         self.patient.replace(client);
         Ok(())
     }
+
+    fn jobs_run(&mut self) -> villa::Result<()> {
+        self.patient.until_it_runs("jobs/check-state")
+    }
 }
 
-/// A call or a wait that ended because the hub went away: the hub is brought back, the connection made again and the job
-/// store followed again, so the loop goes on with the same check. Any other error is the caller's.
+/// A call or a wait that ended because the hub or its jobs service went away: the hub is brought back, the connection made
+/// again, the service waited for and the job store followed again, so the loop goes on with the same check. A service that
+/// is down, and any other error, is the caller's.
 fn resume(hub: &mut dyn CheckHub, e: villa::Error) -> villa::Result<()> {
     if e.kind() != villa::Kind::Unavailable {
         return Err(e);
     }
     hub.reconnect().map_err(|_| e)?;
+    hub.jobs_run()?;
     follow_jobs(hub)
 }
 
@@ -2001,6 +2009,15 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
     let Some((method, params)) = cmd.request(b, &cwd) else {
         return 2;
     };
+    // a command that has just started the hub is before its services
+    if let Err(e) = hub.jobs_run() {
+        let code = fail("the hub", e);
+        return if matches!(cmd.sub, Sub::Green { .. }) {
+            2
+        } else {
+            code
+        };
+    }
     // a frame that refreshes until interrupted
     if let Sub::Status { once: false, wide } = &cmd.sub
         && !cmd.json
