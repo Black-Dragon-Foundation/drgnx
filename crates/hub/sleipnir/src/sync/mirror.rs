@@ -178,7 +178,9 @@ impl Mirror {
     /// Waits until it is the one writer of mirror REPO_ID under ROOT.
     pub fn writer(b: &saman::Blocking, root: &Path, repo_id: &str) -> Result<Writer> {
         let path = writer_path(b, root, repo_id)?;
-        let claim = eitri::claim::hold(b, &path).map_err(claim_err)?;
+        // a writer that never lets go fails this attempt as a fault of the runner, as a git command past its limit does
+        let claim =
+            eitri::claim::hold_within(b, &path, super::git::GIT_LIMIT).map_err(claim_err)?;
         Ok(Writer {
             id: repo_id.to_string(),
             claim,

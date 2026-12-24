@@ -1,6 +1,8 @@
 //! `claim`: a shared lock on a path that shows a live holder, and the probe that tells it from a dead one.
 //! test-pattern: [D] tmpfs root with real `flock`s.
 
+use std::time::Duration;
+
 use eitri::claim::{self, Probe};
 
 /// [D] (runner disk owners design, test 27) A claim holds the inode it locked: when the path is removed and made again,
@@ -130,6 +132,22 @@ fn a_held_path_is_held_alone_and_the_next_holder_waits() {
         drop(first);
         assert_eq!(saman::join(b, second).unwrap(), Ok(()));
         assert_eq!(claim::probe(b, &path).unwrap(), Probe::Dead);
+    })
+    .unwrap();
+}
+
+/// [D] A wait for a held lock is bounded: it gives up as busy while the holder lives, and takes the lock once it went.
+/// The waiter that gave up lets the lock go when it gets it.
+#[test]
+fn a_bounded_wait_for_a_held_lock_gives_up_and_takes_it_once_free() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("writer");
+        let held = claim::take_alone(b, &path).unwrap();
+        let gave_up = claim::hold_within(b, &path, Duration::from_millis(50));
+        assert!(matches!(gave_up, Err(claim::ClaimError::Busy)));
+        drop(held);
+        drop(claim::hold_within(b, &path, Duration::from_secs(5)).unwrap());
     })
     .unwrap();
 }

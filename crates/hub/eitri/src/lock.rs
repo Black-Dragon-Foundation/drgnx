@@ -25,6 +25,12 @@ impl Drop for LockFile {
     }
 }
 
+impl std::borrow::Borrow<File> for LockFile {
+    fn borrow(&self) -> &File {
+        &self.0
+    }
+}
+
 impl Deref for LockFile {
     type Target = File;
 

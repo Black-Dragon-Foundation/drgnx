@@ -8,7 +8,6 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::FlockOperation;
 use sha2::{Digest, Sha256};
 
 use super::mirror::{Mirror, check_id};
@@ -92,7 +91,8 @@ impl Receiver {
         // not find it. So the file locked must be the one the name holds now, else we open the name again.
         let file = loop {
             let file = eitri::open_append(b, std::path::Path::new(&path), Some(0o644))?;
-            rustix::fs::flock(&file, FlockOperation::LockExclusive).map_err(io::Error::from)?;
+            let file = eitri::claim::lock_within(b, file, &path, super::git::GIT_LIMIT)
+                .map_err(|e| io::Error::other(format!("{}: {e}", path.display())))?;
             if names_file(b, &path, &file)? {
                 break file;
             }
