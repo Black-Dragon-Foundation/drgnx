@@ -1713,7 +1713,7 @@ fn the_stats_folder_is_an_output_the_runner_takes() {
         m.outputs.push(OutputMount {
             layer: None,
             host: "/r/attempt/cache-stats".into(),
-            inside: super::super::super::cachestats::INSIDE.into(),
+            inside: crate::jobs::cachestats::INSIDE.into(),
         })
     });
     let a = on_runner(&r, &rcaps()).unwrap_or_else(|e| panic!("{}", e.message));

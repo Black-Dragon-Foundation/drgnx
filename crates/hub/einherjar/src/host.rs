@@ -42,6 +42,8 @@ pub trait Host: starf::host::Host {
     fn hub_cell(&self) -> &Arc<HubCell>;
     /// The projects' edit histories (none: the hub has no state folder).
     fn edit_history(&self) -> Option<Arc<dyn crate::history::EditHistory>>;
+    /// Whether the overlay of the session KEY holds the file at the absolute PATH.
+    fn overlay_holds<'a>(&'a self, key: &'a str, path: &'a Path) -> Boxed<'a, bool>;
     /// The watcher's events for the git worktree ROOT a session works in reach its project's history.
     fn watch_folder<'a>(&'a self, root: &'a Path) -> Boxed<'a, ()>;
     /// A revert a crash cut short is finished.
@@ -102,6 +104,9 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn edit_history(&self) -> Option<Arc<dyn crate::history::EditHistory>> {
         (**self).edit_history()
+    }
+    fn overlay_holds<'a>(&'a self, key: &'a str, path: &'a Path) -> Boxed<'a, bool> {
+        (**self).overlay_holds(key, path)
     }
     fn watch_folder<'a>(&'a self, root: &'a Path) -> Boxed<'a, ()> {
         (**self).watch_folder(root)

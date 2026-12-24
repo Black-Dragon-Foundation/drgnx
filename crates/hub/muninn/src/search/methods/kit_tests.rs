@@ -18,6 +18,10 @@ pub(super) struct FakeHost {
     runtime: urdr::Handle,
     /// Each broadcast, in order: its event and its data.
     pub said: Mutex<Vec<(String, Value)>>,
+    /// What the user's editor holds and has not saved, or why nobody can say it.
+    pub editor: Mutex<Result<crate::host::EditorTexts, String>>,
+    /// What the overlay of each session holds.
+    pub overlay: Mutex<hrafn::aside::Overlaid>,
     /// The owner of the settings' turns.
     tree: saman::tree::Tree,
 }
@@ -97,6 +101,21 @@ impl Host for FakeHost {
     fn runtime_db(&self) -> Option<urdr::Handle> {
         Some(self.runtime.clone())
     }
+    fn overlay_texts<'a>(
+        &'a self,
+        _session: &'a str,
+        _root: &'a Path,
+    ) -> Boxed<'a, villa::Result<hrafn::aside::Overlaid>> {
+        let held = saman::lock(&self.overlay).clone();
+        Box::pin(async move { Ok(held) })
+    }
+    fn unsaved_texts<'a>(
+        &'a self,
+        _root: &'a Path,
+    ) -> Boxed<'a, villa::Result<crate::host::EditorTexts>> {
+        let said = saman::lock(&self.editor).clone();
+        Box::pin(async move { said.map_err(villa::Error::invalid) })
+    }
 }
 
 /// The real search hub with its folders under DIR, bound to a host with its settings. The stores stay open as long as
@@ -143,6 +162,8 @@ pub(super) async fn rig(dir: &Path) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, ur
         door,
         runtime: db,
         said: Mutex::default(),
+        editor: Mutex::new(Ok(Default::default())),
+        overlay: Mutex::default(),
         tree: tree.clone(),
     });
     let hub = Hub::new(&tree);

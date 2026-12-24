@@ -387,6 +387,44 @@ pub async fn serve(
             arm!(answer(laekr::streams::methods::settings(f, c, p).await))
         }
         Params::StreamsEdit(p) => arm!(answer(laekr::streams::methods::edit(f, c, p).await)),
+        // the workbench (`change/*`, `tx/*`): the user's door to a session's overlay
+        Params::ChangeEdit(p) => arm!(answer(
+            laekr::overlay::serve::wire(f, "change", "edit", p).await
+        )),
+        Params::ChangeReplace(p) => arm!(answer(
+            laekr::overlay::serve::wire(f, "change", "replace", p).await
+        )),
+        Params::ChangeRename(p) => arm!(answer(
+            laekr::overlay::serve::wire(f, "change", "rename", p).await
+        )),
+        Params::ChangeImports(p) => arm!(answer(
+            laekr::overlay::serve::wire(f, "change", "imports", p).await
+        )),
+        Params::ChangeSignature(p) => arm!(answer(
+            laekr::overlay::serve::wire(f, "change", "signature", p).await
+        )),
+        Params::ChangeMove(p) => arm!(answer(
+            laekr::overlay::serve::wire(f, "change", "move", p).await
+        )),
+        Params::ChangePatch(p) => arm!(answer(
+            laekr::overlay::serve::wire(f, "change", "patch", p).await
+        )),
+        Params::TxCheck(p) => arm!(answer(
+            laekr::overlay::serve::wire(f, "tx", "check", p).await
+        )),
+        Params::TxCommit(p) => arm!(answer(
+            laekr::overlay::serve::wire(f, "tx", "commit", p).await
+        )),
+        Params::TxDiscard(p) => arm!(answer(
+            laekr::overlay::serve::wire(f, "tx", "discard", p).await
+        )),
+        Params::TxRebase(p) => arm!(answer(
+            laekr::overlay::serve::wire(f, "tx", "rebase", p).await
+        )),
+        Params::TxHolds(p) => arm!(answer(laekr::overlay::serve::holds(f, p).await)),
+        Params::TxStatus(p) => arm!(answer(
+            laekr::overlay::serve::wire(f, "tx", "status", p).await
+        )),
         other => return Err(Box::new(other)),
     })
 }

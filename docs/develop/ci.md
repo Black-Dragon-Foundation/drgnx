@@ -82,7 +82,8 @@ held-inputs findings of 2026-12-20). The shard's program, `test/jobs/conformance
    report).
 2. It builds the plugin fixtures that the `hooks/*` rows install: brokkr's `host` test writes them to
    `target/plugin-fixtures` of the tree.
-3. It runs `domr` and the hub from the target folder of step 1.
+3. It runs `domr` and the hub from the target folder of step 1. A shard of a whole run (no selection) that ran no row ends
+   red with `ran no row`; a skipped row is not a run.
 
 The pack tests `the_conformance_shards_run_the_build_stages_binaries_in_a_view_of_its_folder` and
 `the_conformance_shards_run_what_build_compiles` keep this so.
@@ -117,6 +118,15 @@ workspace build never answers it, and the reverse. Its pool folder is its own (`
 because it unifies features its own way: each package set costs one more folder in the pool, and the normal eviction
 removes the old ones. Only a package that has a `scope-features` entry gets its features; a dependency that is not in the
 filter builds with its own default features, so name a package whose test hooks a test needs.
+
+## The macOS type-check
+
+The stage `clippy-macos` runs clippy for `aarch64-apple-darwin` and `x86_64-apple-darwin` over `sleipnir`,
+`leidangr`, `ratatoskr` and `draugr` (and what they depend on), with every feature (`xtask/apple-clippy.sh`). Nothing is linked and nothing runs, so it says that the macOS
+code still type-checks, and no more. Some build scripts compile C for the target (ring), and there is no Apple
+toolchain on Linux: zig's C compiler does it, against the macOS headers that zig carries. The CI image holds both
+standard libraries (`test/container/mise.toml`). It is a stage of the gate. Run it alone with
+`ratatoskr jobs check WORKTREE clippy-macos` for a change to macOS code.
 
 ## The workflows check
 

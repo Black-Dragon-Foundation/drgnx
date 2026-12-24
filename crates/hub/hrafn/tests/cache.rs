@@ -257,7 +257,7 @@ fn second_writer_is_refused_readers_continue() {
             let mut elsewhere = eitri::open_lock(b, std::path::Path::new(&lock), 0o600).unwrap();
             elsewhere.try_lock().unwrap();
             // the other process's PID, as its lease writes it into the lock file
-            std::io::Write::write_all(&mut elsewhere, b"4194305").unwrap();
+            std::io::Write::write_all(&mut *elsewhere, b"4194305").unwrap();
             match crate::open_writer_on(dir.path(), &fp('a'), REC).await {
                 Err(e @ StoreError::Busy { .. }) => {
                     let why = e.to_string();

@@ -177,9 +177,20 @@ pub(crate) async fn role_checked(
     who: &Identity,
     tool: &str,
 ) -> Result<Identity, String> {
+    let writes = super::table::row_of(tool).map_or(super::table::Writes::None, |r| r.writes);
+    role_with(coord, who, tool, writes).await
+}
+
+/// [`role_checked`] for a tool with the rule WRITES of its own: a tool with many ops (`tx`) has the rule of the op that is
+/// called, not of its first row.
+pub(crate) async fn role_with(
+    coord: &Coord,
+    who: &Identity,
+    tool: &str,
+    mut writes: super::table::Writes,
+) -> Result<Identity, String> {
     use super::table::Writes;
     use norn::matrix::Role;
-    let mut writes = super::table::row_of(tool).map_or(Writes::None, |r| r.writes);
     // the loop's records are the manager's when the user set it so (`work.loop-records-need-manager`), read now
     if writes == Writes::BoundNotChat
         && super::table::LOOP_RECORDS.contains(&tool)

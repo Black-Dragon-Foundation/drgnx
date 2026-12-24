@@ -561,6 +561,7 @@ impl Front {
                     why: why.into(),
                 }),
         );
+        rows.extend(self.core.exec.store_missing());
         if let Ok(q) = crate::exec::queue(self) {
             rows.extend(q.local_degraded());
         }
@@ -1583,7 +1584,20 @@ impl Front {
             | Params::StreamsJournal(_)
             | Params::StreamsSettingsSet(_)
             | Params::StreamsSettings(_)
-            | Params::StreamsEdit(_)) => arm!(
+            | Params::StreamsEdit(_)
+            | Params::ChangeEdit(_)
+            | Params::ChangePatch(_)
+            | Params::ChangeReplace(_)
+            | Params::ChangeRename(_)
+            | Params::ChangeImports(_)
+            | Params::ChangeSignature(_)
+            | Params::ChangeMove(_)
+            | Params::TxCheck(_)
+            | Params::TxCommit(_)
+            | Params::TxDiscard(_)
+            | Params::TxRebase(_)
+            | Params::TxStatus(_)
+            | Params::TxHolds(_)) => arm!(
                 crate::agent_core::serve(self, &caller, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))

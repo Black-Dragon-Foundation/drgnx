@@ -19,6 +19,17 @@ pub struct VectorsProvider {
     pub trusted: bool,
 }
 
+/// What the user's editor holds and has not saved.
+#[derive(Clone, Debug, Default)]
+pub struct EditorTexts {
+    /// Each file of the checkout that has such a text, by its path below the root.
+    pub texts: hrafn::aside::Unsaved,
+    /// The journal ids of the documents with such a text that the branch's trunk gives no path: a file that it does not
+    /// know yet, or the old journal of a file that is gone (nothing removes a journal). The id of a new file is
+    /// `skra::doc_id_of` of its full path.
+    pub unplaced: Vec<u64>,
+}
+
 /// What the search service asks of the hub.
 pub trait Host: Base {
     fn door(&self) -> norn::project::Door;
@@ -43,6 +54,14 @@ pub trait Host: Base {
     fn provider_base(&self, id: &str) -> Option<String>;
     fn ledger(&self) -> Arc<dyn bifrost::engine::Ledger>;
     fn runtime_db(&self) -> Option<urdr::Handle>;
+    /// The texts of the overlay that the session SESSION has in the worktree ROOT (none when it has none).
+    fn overlay_texts<'a>(
+        &'a self,
+        session: &'a str,
+        root: &'a Path,
+    ) -> Boxed<'a, villa::Result<hrafn::aside::Overlaid>>;
+    /// The texts under ROOT that the user's editor holds and has not saved.
+    fn unsaved_texts<'a>(&'a self, root: &'a Path) -> Boxed<'a, villa::Result<EditorTexts>>;
 }
 
 impl<H: Host + ?Sized> Host for Arc<H> {
@@ -78,5 +97,15 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn runtime_db(&self) -> Option<urdr::Handle> {
         (**self).runtime_db()
+    }
+    fn overlay_texts<'a>(
+        &'a self,
+        session: &'a str,
+        root: &'a Path,
+    ) -> Boxed<'a, villa::Result<hrafn::aside::Overlaid>> {
+        (**self).overlay_texts(session, root)
+    }
+    fn unsaved_texts<'a>(&'a self, root: &'a Path) -> Boxed<'a, villa::Result<EditorTexts>> {
+        (**self).unsaved_texts(root)
     }
 }

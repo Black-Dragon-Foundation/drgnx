@@ -4,6 +4,8 @@
 //!
 //! test-pattern: pure (D): the store thread answers in order, the files are on a temporary disk, nothing waits.
 
+use hrafn::aside::{Asides, Body};
+use hrafn::files::Caller;
 use hrafn::live::OWED_MAX;
 use hrafn::map::usages_in;
 use hrafn::snapshot::Change;
@@ -391,6 +393,161 @@ fn a_tree_view_reads_the_owed_files_of_its_tree() {
                 .await
                 .unwrap();
             assert!(base.files.is_empty() && base.unread.is_empty(), "{base:?}");
+        });
+    })
+    .unwrap();
+}
+
+/// The session's overlay as a query takes it: PAIRS are path and text (none: the overlay deletes the file).
+fn overlaid(b: &saman::Blocking, root: &Path, pairs: &[(&str, Option<&str>)]) -> Asides {
+    let overlay = pairs
+        .iter()
+        .map(|(p, t)| {
+            let body = t.map_or(Body::Gone, |t| Body::Text(Arc::from(t.as_bytes())));
+            ((*p).to_owned(), body)
+        })
+        .collect();
+    Asides::of(b, root, Caller::Agent, overlay, Vec::new(), &*allow_all())
+}
+
+/// `live::read` for a session: its overlay is given, and the parse has no time budget (as `unbudgeted` does).
+async fn read_for(s: &CodeStore, root: &Path, o: Option<&Asides>) -> hrafn::live::Live {
+    hrafn::live::read_asides(
+        s,
+        View::Base,
+        root,
+        allow_all(),
+        o,
+        std::time::Duration::MAX,
+    )
+    .await
+    .unwrap()
+}
+
+/// The paths and lines that `find_in` gives for the exact name NAME.
+async fn found(s: &CodeStore, l: &hrafn::live::Live, name: &str) -> Vec<(String, u32)> {
+    find_in(s, View::Base, &exact(name), l)
+        .await
+        .unwrap()
+        .hits
+        .iter()
+        .map(|h| (h.path.clone(), h.line_start))
+        .collect()
+}
+
+/// A symbol that only the overlay has is found by the session that owns it, at the line of the overlay's text, and the
+/// stored row of a file that the overlay changes does not answer for that file.
+#[test]
+fn a_symbol_added_in_the_overlay_is_found_by_its_session() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let root = tempfile::tempdir().unwrap();
+            let (_dir, s, _t) = store(b, root.path()).await;
+            let o = overlaid(
+                b,
+                root.path(),
+                &[
+                    ("src/a.rs", Some(AFTER)),
+                    ("src/new.rs", Some("\npub fn brand_new() {}\n")),
+                ],
+            );
+            let l = read_for(&s, root.path(), Some(&o)).await;
+            assert_eq!(
+                found(&s, &l, "brand_new").await,
+                [("src/new.rs".to_owned(), 2)]
+            );
+            assert_eq!(
+                found(&s, &l, "fresh_name").await,
+                [("src/a.rs".to_owned(), 3)]
+            );
+            assert!(
+                found(&s, &l, "old_name").await.is_empty(),
+                "the stored row of a changed file is out of the answer"
+            );
+            // the disk was never written: the overlay's bytes are the ones parsed
+            assert_eq!(
+                eitri::fs::read_to_string(b, root.path().join("src/a.rs")).unwrap(),
+                BEFORE
+            );
+            assert!(!eitri::fs::exists(b, root.path().join("src/new.rs")).unwrap());
+        });
+    })
+    .unwrap();
+}
+
+/// A session with no overlay of its own reads the index as it is: it finds nothing of another session's texts.
+#[test]
+fn another_session_does_not_see_the_overlay() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let root = tempfile::tempdir().unwrap();
+            let (_dir, s, _t) = store(b, root.path()).await;
+            let mine = overlaid(
+                b,
+                root.path(),
+                &[("src/new.rs", Some("pub fn brand_new() {}\n"))],
+            );
+            let mine = read_for(&s, root.path(), Some(&mine)).await;
+            assert_eq!(found(&s, &mine, "brand_new").await.len(), 1, "{mine:?}");
+            let theirs = read_for(&s, root.path(), None).await;
+            assert!(
+                theirs.files.is_empty() && theirs.removed.is_empty(),
+                "{theirs:?}"
+            );
+            assert!(found(&s, &theirs, "brand_new").await.is_empty());
+            assert_eq!(
+                found(&s, &theirs, "old_name").await.len(),
+                1,
+                "the index still answers"
+            );
+        });
+    })
+    .unwrap();
+}
+
+/// A file that the overlay deletes is not answered: not by its stored rows, not by the disk's bytes.
+#[test]
+fn a_file_deleted_in_the_overlay_is_not_answered() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let root = tempfile::tempdir().unwrap();
+            let (_dir, s, _t) = store(b, root.path()).await;
+            let o = overlaid(b, root.path(), &[("src/a.rs", None)]);
+            let l = read_for(&s, root.path(), Some(&o)).await;
+            assert_eq!(l.removed, ["src/a.rs"], "{l:?}");
+            assert!(l.holds("src/a.rs"), "{l:?}");
+            assert!(found(&s, &l, "old_name").await.is_empty());
+            let o = outline_in(&s, View::Base, "src/a.rs", &l).await;
+            assert!(o.is_err() || o.is_ok_and(|o| o.entries.is_empty()));
+        });
+    })
+    .unwrap();
+}
+
+/// A text that the parse budget does not reach is named, so its lag is never silent.
+#[test]
+fn a_text_past_the_parse_budget_is_named_in_unread() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let root = tempfile::tempdir().unwrap();
+            let (_dir, s, _t) = store(b, root.path()).await;
+            let o = overlaid(
+                b,
+                root.path(),
+                &[("src/new.rs", Some("pub fn brand_new() {}\n"))],
+            );
+            let l = hrafn::live::read_asides(
+                &s,
+                View::Base,
+                root.path(),
+                allow_all(),
+                Some(&o),
+                std::time::Duration::ZERO,
+            )
+            .await
+            .unwrap();
+            assert!(l.files.is_empty(), "{l:?}");
+            assert_eq!(l.unread, ["src/new.rs"]);
         });
     })
     .unwrap();

@@ -38,6 +38,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::sync::sources::Source;
+use eitri::LockFile;
 #[cfg(test)]
 use forseti::TrimDecl;
 use forseti::disk::folder::{Event, Owner};
@@ -126,7 +127,7 @@ pub struct Lease {
     /// The mtime of every source file as the job sees it: the folder records it at release.
     times: BTreeMap<String, Stamp>,
     dir: PathBuf,
-    hold: fs::File,
+    hold: LockFile,
 }
 
 impl Lease {
@@ -183,7 +184,7 @@ fn try_lock(_b: &saman::Blocking, f: &fs::File, op: FlockOperation) -> io::Resul
 /// The `seed` lock of folder DIR, taken exclusively: none when a copy reads the folder (it holds `seed` shared). A copy takes
 /// `seed` shared while it holds `hold`, then lets `hold` go; whoever writes in or removes a folder holds `hold` and takes
 /// this, so a folder is never written while a copy reads it.
-fn lock_unread(b: &saman::Blocking, dir: &Path) -> villa::Result<Option<fs::File>> {
+fn lock_unread(b: &saman::Blocking, dir: &Path) -> villa::Result<Option<LockFile>> {
     let seed = eitri::open_lock(b, std::path::Path::new(&dir.join("seed")), 0o600)
         .map_err(|e| io_err("a folder's seed lock", e))?;
     let free = try_lock(b, &seed, FlockOperation::NonBlockingLockExclusive)
@@ -225,7 +226,7 @@ fn number(dir: &Path) -> Option<u32> {
 /// Every file and folder under DIR made writable by its owner (read and search too, for a folder), never following a
 /// link. A tool that copies a read-only input (a vendored crate's file) keeps its mode, and the container has no right to
 /// write over a file whose write bit it lacks, so the next build in this folder would end "Permission denied". One that
-/// this user can't change is left as it is.
+/// this user can't change is left as it is, and so is what is no file and no folder (an overlay's record of a removal).
 fn make_writable(b: &saman::Blocking, dir: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let Ok(rd) = eitri::fs::read_dir(b, dir) else {
@@ -236,7 +237,7 @@ fn make_writable(b: &saman::Blocking, dir: &Path) {
         let Ok(m) = eitri::fs::symlink_metadata(b, &path) else {
             continue;
         };
-        if m.file_type().is_symlink() {
+        if !m.is_dir() && !m.is_file() {
             continue;
         }
         let want = if m.is_dir() { 0o700 } else { 0o200 };
@@ -376,7 +377,7 @@ pub use scratch::{LeaseKind, end_scratches, trash_unfinished};
 struct Picked {
     n: u32,
     dir: PathBuf,
-    hold: fs::File,
+    hold: LockFile,
     meta: Meta,
     pick: Pick,
     /// For a new folder: the free folder it starts as a copy of, held (exclusively) until the copy is made.
@@ -1106,7 +1107,7 @@ pub fn lock_hash(files: &[String], tree: &[(String, String)]) -> String {
 
 /// Takes the shared lock on every `hold` file DIR's [`POOL_HOLD`] names, for the job-exec that runs the job: the
 /// folders stay held for the job's life, whatever happens to `serve`. None named: nothing held.
-pub fn hold_for_job(b: &saman::Blocking, dir: &Path) -> villa::Result<Vec<fs::File>> {
+pub fn hold_for_job(b: &saman::Blocking, dir: &Path) -> villa::Result<Vec<LockFile>> {
     let text = match eitri::read_string(
         b,
         std::path::Path::new(&dir.join(POOL_HOLD)),

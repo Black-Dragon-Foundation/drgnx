@@ -1,0 +1,15 @@
+{"scenario": "workbench/replace-by-the-user", "requires": ["v1"], "doc": "The user reaches `change replace` of a session's overlay over the wire and with `ratatoskr change replace FILE`; a refusal exits 1; the disk is not written."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p/src && cd $ROOT/p && git init -q -b main && printf 'old_name();\\n' > src/a.rs && printf 'old_name();\\n' > src/b.rs && echo 'old_name mine' > src/private.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init && printf '{\"handles\": [\"src/b.rs:1\"], \"old\": \"old_name\", \"new\": \"new_name\"}' > $ROOT/r.json && printf '{\"handles\": [\"src/no.rs:1\"], \"old\": \"old_name\", \"new\": \"new_name\"}' > $ROOT/bad.json"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "file", "path": "$ROOT/p/src/private.txt"}]}, "mode": "0600"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "change/replace", "params": {"root": "$ROOT/p", "session": "ext:test:1-wire", "handles": ["src/a.rs:1"], "old": "old_name", "new": "new_name"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"text": {"$text": ["replaced 1 matches in 1 files", "src/a.rs:1 -old_name(); +new_name();"]}}}, "within_ms": 20000}
+{"do": "run", "args": ["change", "replace", "--session", "ext:test:1-cli", "--root", "$ROOT/p", "$ROOT/r.json"], "expect_code": 0, "expect_stdout": "src/b.rs:1 -old_name(); +new_name();"}
+{"do": "run", "args": ["tx", "status", "--session", "ext:test:1-cli", "--root", "$ROOT/p"], "expect_code": 0, "expect_stdout": "src/b.rs"}
+{"do": "run", "args": ["change", "replace", "--session", "ext:test:1-cli", "--root", "$ROOT/p", "$ROOT/bad.json"], "expect_code": 1, "expect_stdout": "no such file"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "printf '{\"handles\": [\"src/*:all\"], \"old\": \"old_name\", \"new\": \"new_name\"}' > $ROOT/glob.json"], "expect_code": 0}
+{"do": "run", "args": ["change", "replace", "--session", "ext:test:1-glob", "--root", "$ROOT/p", "$ROOT/glob.json"], "expect_code": 0, "expect_stdout": "replaced 2 matches in 2 files"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/p && ! grep -rq new_name src"], "expect_code": 0}

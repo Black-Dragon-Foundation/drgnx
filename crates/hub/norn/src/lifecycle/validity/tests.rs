@@ -163,6 +163,26 @@ fn a_row_without_typed_data_is_corrupt() {
     assert!(matches!(read(&fx.c, "memory:x"), Err(Refused::Corrupt(_))));
 }
 
+/// A change of the anchor makes an active record stale, not gone: recall still answers with it, the first change is the
+/// one it keeps, and a confirm makes it active again.
+#[test]
+fn a_changed_anchor_makes_an_active_record_stale_not_gone() {
+    let mut fx = Fx::new();
+    born(&mut fx, "memory:s", "memory", Some("fact"), active());
+    let hub = super::super::hub();
+    let send = |fx: &mut Fx, event: Event| {
+        as_(fx, &hub, |tx| transition(tx, "memory:s", event, &hub, 20.0)).unwrap()
+    };
+    let stale = send(&mut fx, Event::AnchorChanged("file:a.rs".into()));
+    assert_eq!(stale.word(), "stale");
+    assert!(stale.is_active() && stale.is("active") && stale.is("stale"));
+    assert_eq!(
+        send(&mut fx, Event::AnchorChanged("file:b.rs".into())),
+        stale
+    );
+    assert_eq!(send(&mut fx, Event::Confirm).word(), "active");
+}
+
 #[derive(Clone, Debug)]
 enum Step {
     Propose,
@@ -171,6 +191,7 @@ enum Step {
     Supersede,
     Forget,
     Flag,
+    AnchorChanged,
     Restart,
 }
 
@@ -182,6 +203,7 @@ fn step() -> impl Strategy<Value = Step> {
         Just(Step::Supersede),
         Just(Step::Forget),
         Just(Step::Flag),
+        Just(Step::AnchorChanged),
         Just(Step::Restart),
     ]
 }
@@ -214,6 +236,7 @@ proptest! {
                 Step::Supersede => Event::Supersede("memory:new".into()),
                 Step::Forget => Event::Forget(reason("forget")),
                 Step::Flag => Event::Flag(InvalidWhy::AnchorGone("a.rs".into())),
+                Step::AnchorChanged => Event::AnchorChanged("file:a.rs".into()),
                 Step::Restart => {
                     let hub = super::super::hub();
                     let before = read(&fx.c, "memory:p").unwrap();

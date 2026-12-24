@@ -291,6 +291,8 @@ pub mod deny {
         "streams.retention-days",
         "work.loop-records-need-manager",
         "work.only-user-closes",
+        "workbench.file-rules-command",
+        "workbench.format-command",
         "workbench.seen-max-calls",
     ];
 

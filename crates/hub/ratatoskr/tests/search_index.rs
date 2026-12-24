@@ -14,7 +14,8 @@
 use draugr::StdChild as Child;
 use muninn::search::DocEmbedder;
 use muninn::search::project::{
-    Project, ProjectError, ProjectSpec, Status, Tier2, Wait, project_id,
+    Doubt, Project, ProjectError, ProjectSpec, Status, Tier2, TreeState, UnwatchedWhy, Wait,
+    project_id,
 };
 use muninn::search::worker::{WorkerEmbedder, WorkerSpec};
 use norn::deny::SharedDeny;
@@ -1528,7 +1529,8 @@ fn a_lost_tree_is_unwatched_and_checked_at_the_next_query() {
             assert!(!l.watched);
             assert_eq!(
                 l.state,
-                hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::Lost)
+                TreeState::Unwatched(UnwatchedWhy::Lost),
+                "the watch was refused"
             );
             assert_eq!(row_paths(&p, &key).await, ["core/f1.el"]);
             assert!(v.fresh.exact(), "{:?}", v.fresh);
@@ -1867,6 +1869,113 @@ fn a_worktrees_folder_that_moves_leaves_no_file_at_its_old_place() {
     .unwrap()
 }
 
+/// The paths that the view of V shows: the base's rows with the tree's own over them.
+#[cfg(target_os = "linux")]
+async fn shown(p: &Project, v: &muninn::search::project::ViewOf) -> Vec<String> {
+    let tree = v.view.tree();
+    p.store()
+        .handle()
+        .read(move |c| {
+            let mut st = c.prepare(
+                "select path from file f where tree in (0, ?1) and blob is not null
+                   and (tree = ?1 or not exists (select 1 from file t where t.tree = ?1 and t.path = f.path))
+                 order by path",
+            )?;
+            Ok(st
+                .query_map([tree], |r| r.get(0))?
+                .collect::<Result<_, _>>()?)
+        })
+        .await
+        .unwrap()
+}
+
+/// Git ignored the folder `gen` of the checkout at ROOT when it joined the watch, by the rules in RULES. The rules let the
+/// folder in: the next answer has its file, and a save in the folder after it is in the answer after that (the folder had no
+/// watch, so no event told of that save, and the answer was exact).
+#[cfg(target_os = "linux")]
+async fn a_folder_that_the_rules_let_in(
+    b: &saman::Blocking,
+    p: &Project,
+    root: &Path,
+    rules: &Path,
+) {
+    eitri::fs::write(b, rules, "gen/\n").unwrap();
+    edit_new(b, root, "gen/first.el", "first-made-fn");
+    really_watched(b, p);
+    // a worktree is seeded, joins the watch and is exact
+    p.view_for(root, false).await.unwrap();
+    p.settle_trees().await;
+    let v = p.view_for(root, false).await.unwrap();
+    assert!(v.fresh.exact(), "{:?}", v.fresh);
+    assert!(!shown(p, &v).await.contains(&"gen/first.el".to_string()));
+    eitri::fs::write(b, rules, "").unwrap();
+    let v = p.view_for(root, false).await.unwrap();
+    assert!(v.fresh.exact(), "{:?}", v.fresh);
+    let paths = shown(p, &v).await;
+    assert!(paths.contains(&"gen/first.el".to_string()), "{paths:?}");
+    edit(b, root, "gen/second.el", "second-made-fn");
+    let v = p.view_for(root, false).await.unwrap();
+    assert!(v.fresh.exact(), "{:?}", v.fresh);
+    let paths = shown(p, &v).await;
+    assert!(paths.contains(&"gen/second.el".to_string()), "{paths:?}");
+}
+
+/// Pattern D. The main checkout's `.gitignore` lets a folder in.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_that_gitignore_lets_in_is_watched() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (f, p, _trees) = with_trees(b, 0).await;
+            let rules = f.root.join(".gitignore");
+            a_folder_that_the_rules_let_in(b, &p, &f.root, &rules).await;
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern D. The repository's own exclude file lets a folder in: it is no file of a checkout, and it counts for each one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_that_the_exclude_file_lets_in_is_watched() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (f, p, _trees) = with_trees(b, 0).await;
+            let rules = f.root.join(".git/info/exclude");
+            a_folder_that_the_rules_let_in(b, &p, &f.root, &rules).await;
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern D. The same in a worktree, by its own `.gitignore`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worktrees_folder_that_gitignore_lets_in_is_watched() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_f, p, trees) = with_trees(b, 1).await;
+            let rules = trees[0].join(".gitignore");
+            a_folder_that_the_rules_let_in(b, &p, &trees[0], &rules).await;
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern D. The same in a worktree, by the exclude file of the common git folder.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worktrees_folder_that_the_exclude_file_lets_in_is_watched() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (f, p, trees) = with_trees(b, 1).await;
+            let rules = f.root.join(".git/info/exclude");
+            a_folder_that_the_rules_let_in(b, &p, &trees[0], &rules).await;
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern D. On `ENOSPC` the least recently used tree is unwatched (the new one is watched), and the unwatched tree
 /// still answers right after its check.
 #[test]
@@ -1890,10 +1999,7 @@ fn watch_budget_unwatches_lru_tree() {
             );
             let la = tree_live(&p, &a).await;
             assert!(!la.watched);
-            assert_eq!(
-                la.state,
-                hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::Evicted)
-            );
+            assert_eq!(la.state, TreeState::Unwatched(UnwatchedWhy::Evicted));
             edit(b, &trees[0], "core/f2.el", "after-unwatch-fn");
             p.view_for(&trees[0], false).await.unwrap();
             p.settle_trees().await;
@@ -1919,7 +2025,7 @@ fn query_check_is_stat_bound_and_coalesced() {
         saman::Executor::new(2).unwrap().drive(async move {
             let (_f, p, trees) = with_trees(b, 1).await;
             let key = seeded(&p, &trees[0]).await;
-            let not_watched = hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::NotWatched);
+            let not_watched = TreeState::Unwatched(UnwatchedWhy::NotWatched);
             assert_eq!(tree_live(&p, &key).await.state, not_watched);
             let before = tree_live(&p, &key).await.checks;
             edit(b, &trees[0], "core/f1.el", "dirty-fn");
@@ -1996,6 +2102,75 @@ fn resident_cap_evicts_lru() {
     .unwrap()
 }
 
+/// The keys of the worktrees that P holds.
+async fn held(p: &Project) -> Vec<String> {
+    let trees = p.tree_status().await.unwrap();
+    trees.into_iter().map(|t| t.key).collect()
+}
+
+/// Until a drop of a worktree is at HOLD: the worktree is chosen, and the drop has not had its turn.
+async fn chosen(hold: &muninn::search::project::RoundHold) {
+    stund::real::timeout(Duration::from_secs(60), hold.reached(1))
+        .await
+        .expect("a worktree is chosen");
+}
+
+/// Pattern D. A worktree that is used after the cap chose it, and before its drop has its turn, stays: the cap chooses again.
+#[test]
+fn a_worktree_used_after_the_cap_chose_it_stays() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_f, p, trees) = with_trees(b, 3).await;
+            let p = Arc::new(p);
+            p.set_resident_cap(2);
+            let first = seeded(&p, &trees[0]).await;
+            let second = seeded(&p, &trees[1]).await;
+            let hold = p.hold_drop();
+            let (p2, root) = (p.clone(), trees[2].clone());
+            let asked = clock::spawn("test:third", async move { seeded(&p2, &root).await });
+            chosen(&hold).await;
+            p.view_for(&trees[0], false).await.unwrap();
+            hold.let_go();
+            let third = asked.await.unwrap();
+            let held = held(&p).await;
+            assert_eq!(held.len(), 2, "{held:?}");
+            assert!(held.contains(&first) && held.contains(&third), "{held:?}");
+            assert!(!held.contains(&second), "{held:?}");
+        })
+    })
+    .unwrap()
+}
+
+/// Pattern D. The sweep found a worktree's folder gone, and before the drop has its turn the folder is back and a query uses
+/// it: the worktree stays, with its rows.
+#[test]
+fn a_worktree_used_after_the_sweep_chose_it_stays() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let (_f, p, trees) = with_trees(b, 1).await;
+            let p = Arc::new(p);
+            edit(b, &trees[0], "core/f0.el", "stays-fn");
+            let key = seeded(&p, &trees[0]).await;
+            let away = trees[0].with_file_name("away");
+            eitri::fs::rename(b, &trees[0], &away).unwrap();
+            let hold = p.hold_drop();
+            let p2 = p.clone();
+            let swept = clock::spawn("test:sweep", async move { p2.sweep_trees().await });
+            chosen(&hold).await;
+            eitri::fs::rename(b, &away, &trees[0]).unwrap();
+            let v = p.view_for(&trees[0], false).await.unwrap();
+            hold.let_go();
+            assert_eq!(swept.await.unwrap().unwrap(), 0, "nothing is dropped");
+            assert_eq!(held(&p).await, std::slice::from_ref(&key));
+            assert_eq!(tree_rows(&p, &key).await.len(), 1);
+            let after = p.view_for(&trees[0], false).await.unwrap();
+            assert_eq!(after.view, v.view);
+            assert!(after.fresh.exact(), "{:?}", after.fresh);
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern D. `git worktree remove` drops the tree's overlay; a locked worktree whose folder is missing keeps its rows.
 #[test]
 fn removed_worktree_drops_its_overlay() {
@@ -2048,11 +2223,11 @@ fn restart_rechecks_stale_tree() {
             let p = Project::open(project_spec(b, &f, vec![], Path::new("/nonexistent")))
                 .await
                 .unwrap();
-            let reopened = hrafn::TreeState::Stale(hrafn::StaleWhy::Reopened);
-            assert_eq!(tree_live(&p, &key).await.state, reopened);
+            let opened = TreeState::Stale(Doubt::Opened);
+            assert_eq!(tree_live(&p, &key).await.state, opened);
             // the query waits for the check: the state is the one after it, and the edits are in the answer already
             let v = p.view_for(&trees[0], false).await.unwrap();
-            let not_watched = hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::NotWatched);
+            let not_watched = TreeState::Unwatched(UnwatchedWhy::NotWatched);
             assert_eq!(v.state, Some(not_watched));
             p.settle_trees().await;
             assert_eq!(

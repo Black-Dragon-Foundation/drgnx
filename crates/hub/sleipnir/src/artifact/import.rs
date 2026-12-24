@@ -722,6 +722,21 @@ mod tests {
             };
             assert_eq!(mtime("vendor/c-1.0/src/lib.rs"), 1000, "the file's time");
             assert_eq!(mtime("vendor/c-1.0/src"), 2000, "the folder's time");
+            // a copy whose files the store holds already (another key's artifact) becomes links, with the same times
+            let mut again = Import::begin(
+                &there_store,
+                "p",
+                Variant::Gate,
+                "fetch",
+                &key('f'),
+                tar.len() as u64,
+                &digest,
+            )
+            .unwrap();
+            again.write(b2, 0, &tar).unwrap();
+            let linked = again.finish(b2, &mut there_reg, 30).unwrap();
+            let src = eitri::fs::symlink_metadata(b2, linked.join("vendor/c-1.0/src")).unwrap();
+            assert_eq!(src.mtime(), 2000, "the folder's time in a copy of links");
         })
         .unwrap();
     }

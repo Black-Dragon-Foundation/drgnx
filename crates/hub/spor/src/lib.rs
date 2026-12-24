@@ -14,6 +14,7 @@ pub mod coarse;
 mod engine;
 mod log;
 mod merge;
+pub mod overlay;
 mod publish;
 mod read;
 mod redact;

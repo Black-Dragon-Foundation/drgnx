@@ -106,14 +106,19 @@ impl Fx {
     /// The scan's put: the reading list as a spec (its title the canary) and a todo of the plan file that names it (a
     /// plan's own head is the records importer's, never the scan's).
     async fn put_spec(&self, b: &saman::Blocking) {
+        self.put_titled(b, CANARY, 1.0).await;
+    }
+
+    /// [`Fx::put_spec`] with TITLE for the reading list, read at MTIME.
+    async fn put_titled(&self, b: &saman::Blocking, title: &str, mtime: f64) {
         let deny = self.list(b);
         let (r, p) = (
             self.reading(b).to_string_lossy().into_owned(),
             self.plan.clone(),
         );
         let req: PutParsed = serde_json::from_value(json!({"sources": [
-            {"source": {"kind": "spec", "path": r}, "mtime": 1.0,
-             "entities": [{"id": format!("spec:{r}"), "kind": "spec", "title": CANARY, "data": {"path": r, "line": 1}}]},
+            {"source": {"kind": "spec", "path": r}, "mtime": mtime,
+             "entities": [{"id": format!("spec:{r}"), "kind": "spec", "title": title, "data": {"path": r, "line": 1}}]},
             {"source": {"kind": "file", "path": p}, "mtime": 2.0,
              "entities": [{"id": format!("todo:{p}#1"), "kind": "todo", "title": "P",
                            "data": {"path": p, "line": 1}}],
@@ -391,15 +396,20 @@ fn a_change_by_anything_raises_a_notice() {
             let mut watch = Watch::default();
             // the first tick: nothing to apply, nothing said
             assert_eq!(
-                tick(&mut watch, &f.writer, &deny, &f.home, &f.config).await,
+                tick(&mut watch, &deny, &f.home, &f.config, |l| apply(
+                    &f.writer, l
+                ))
+                .await,
                 None
             );
             assert!(watch.started);
             // a plain write of the file, as any process of the user's may make
             f.allow(b, &[&f.reading(b)]);
-            let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
-                .await
-                .expect("a notice");
+            let r = tick(&mut watch, &deny, &f.home, &f.config, |l| {
+                apply(&f.writer, l)
+            })
+            .await
+            .expect("a notice");
             assert_eq!(
                 r.notice.as_deref(),
                 Some("personal-file opt-ins changed: +1 / −0")
@@ -411,14 +421,19 @@ fn a_change_by_anything_raises_a_notice() {
             );
             // unchanged file: no tick work
             assert_eq!(
-                tick(&mut watch, &f.writer, &deny, &f.home, &f.config).await,
+                tick(&mut watch, &deny, &f.home, &f.config, |l| apply(
+                    &f.writer, l
+                ))
+                .await,
                 None
             );
             f.put_spec(b).await;
             f.allow(b, &[]);
-            let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
-                .await
-                .expect("a notice");
+            let r = tick(&mut watch, &deny, &f.home, &f.config, |l| {
+                apply(&f.writer, l)
+            })
+            .await
+            .expect("a notice");
             assert_eq!(r.removed, [f.reading(b)]);
             assert_eq!(r.excised, 1);
             // each notice is an event row (counts only, never a path)
@@ -486,9 +501,11 @@ fn a_change_while_the_hub_was_down_is_applied_at_start() {
             f.allow(b, &[]);
             let deny = SharedDeny::new(f.list(b));
             let mut watch = Watch::default();
-            let r = tick(&mut watch, &f.writer, &deny, &f.home, &f.config)
-                .await
-                .expect("applied at start");
+            let r = tick(&mut watch, &deny, &f.home, &f.config, |l| {
+                apply(&f.writer, l)
+            })
+            .await
+            .expect("applied at start");
             assert_eq!(r.removed, [f.reading(b)]);
             assert_eq!(r.excised, 1);
             f.no_canary(b);
@@ -574,9 +591,11 @@ fn a_tick_driven_change_deletes_nothing() {
             // anything (an agent too) edits the file: the hub excises and lists, and deletes no copy
             f.allow(b, &[]);
             let deny = SharedDeny::new(f.list(b));
-            let r = tick(&mut Watch::default(), &f.writer, &deny, &f.home, &f.config)
-                .await
-                .expect("a notice");
+            let r = tick(&mut Watch::default(), &deny, &f.home, &f.config, |l| {
+                apply(&f.writer, l)
+            })
+            .await
+            .expect("a notice");
             assert_eq!(r.excised, 1);
             assert_eq!(r.backups_holding, std::slice::from_ref(&backup));
             assert!(
@@ -606,12 +625,224 @@ fn an_added_deny_entry_excises_what_came_in() {
                 f.count("select count(*) from entity where kind = 'todo' and retired_tx is null"),
                 0
             );
-            // a deny file with a mistake keeps the built-ins and drops every opt-in: the reading list goes too
+            // a deny file with a mistake drops every opt-in, but it is no decision of the user: the reading list stays
             put_file(b, f.config.join(DENY_FILE), "{not json");
             let r = apply(&f.writer, f.list(b)).await.unwrap();
-            assert_eq!(r.removed, [f.reading(b)]);
-            assert_eq!(r.excised, 1);
+            assert_eq!((r.excised, r.removed.len()), (0, 0));
+            // the file is right again and says more: the reading list goes
+            f.deny_entries(
+                b,
+                json!([{"kind": "folder", "path": docs}, {"kind": "file", "path": f.reading(b)}]),
+            );
+            let r = apply(&f.writer, f.list(b)).await.unwrap();
+            assert_eq!((r.excised, r.denied_added.len()), (1, 1));
             f.no_canary(b);
+        })
+    })
+    .unwrap();
+}
+
+/// What the store holds of records: each entity, version and link, and the applied state.
+fn records(f: &Fx) -> Vec<String> {
+    let c = f.ro();
+    let mut out = Vec::new();
+    let applied = format!("select value from meta where key = '{APPLIED_KEY}'");
+    for sql in [
+        "select id || ' ' || coalesce(title, '') || ' ' || coalesce(retired_tx, 'live') from entity order by n",
+        "select n || '.' || ver || ' ' || coalesce(title, '') from entity_hist order by n, ver",
+        "select src || ' ' || kind || ' ' || dst || ' ' || tx_to from link order by src, kind, dst, tx_to",
+        &applied,
+    ] {
+        let mut s = c.prepare(sql).unwrap();
+        out.extend(
+            s.query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(Result::unwrap),
+        );
+    }
+    out
+}
+
+/// How each notice of a file with a fault ends.
+const WAITS: &str = ": nothing is removed from the work graph until the file is right";
+
+/// A fault of one of the two files is no decision of the user, so it deletes nothing: each fault drops the opt-ins, and
+/// the records of the opted-in file stay as they are, with their versions and links.
+#[test]
+fn a_file_with_a_fault_deletes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let faults = [
+                (DENY_FILE, "{not json", 0o600),
+                (DENY_FILE, r#"{"version": 2, "entries": []}"#, 0o600),
+                (
+                    DENY_FILE,
+                    r#"{"version": 1, "entries": [{"kind": "file"}]}"#,
+                    0o600,
+                ),
+                (DENY_FILE, r#"{"version": 1, "entries": []}"#, 0o666),
+                // `/usr` is a folder: the entry holds as it stands, with a warning
+                (
+                    DENY_FILE,
+                    r#"{"version": 1, "entries": [{"kind": "file", "path": "/usr"}]}"#,
+                    0o600,
+                ),
+                (ALLOW_FILE, "{not json", 0o600),
+                (ALLOW_FILE, r#"{"version": 2, "paths": []}"#, 0o600),
+                (ALLOW_FILE, r#"{"version": 1, "paths": []}"#, 0o666),
+            ];
+            let mut wrong = Vec::new();
+            for (file, text, mode) in faults {
+                let f = fx(b).await;
+                opted_in(b, &f).await;
+                // a second version of the record
+                f.put_titled(b, &format!("{CANARY} again"), 3.0).await;
+                assert!(f.count("select count(*) from entity_hist") > 0);
+                let before = records(&f);
+                let at = f.config.join(file);
+                put_file(b, &at, text);
+                eitri::fs::set_permissions(b, &at, std::fs::Permissions::from_mode(mode)).unwrap();
+                let list = f.list(b);
+                assert!(list.opt_ins().is_empty(), "{file} {text}: no opt-in holds");
+                let r = apply(&f.writer, list).await.unwrap();
+                // the notice names the file and the wait, and no path: an agent may read it
+                let said = r.notice.as_deref().unwrap_or_default();
+                let told = said.starts_with(file)
+                    && said.ends_with(WAITS)
+                    && !said.contains("/usr")
+                    && !said.contains(f.home.to_str().unwrap());
+                if r.excised != 0 || records(&f) != before || !told {
+                    wrong.push(format!(
+                        "{file} {text} {mode:o}: {} excised, {said:?}",
+                        r.excised
+                    ));
+                }
+                assert!(!r.ignored.is_empty(), "{file} {text}: the problem is named");
+            }
+            assert!(wrong.is_empty(), "{wrong:#?}");
+        })
+    })
+    .unwrap();
+}
+
+/// The hub's tick, with no restart: the deny file breaks (nothing goes, and the user is told that it waits), then it is
+/// right again with one entry more, and an opt-in is taken out in the same moment: both are applied.
+#[test]
+fn the_repaired_file_is_applied_at_the_next_tick() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            opted_in(b, &f).await;
+            let deny = SharedDeny::new(f.list(b));
+            let mut watch = Watch::default();
+            tick(&mut watch, &deny, &f.home, &f.config, |l| apply(&f.writer, l)).await;
+            let before = records(&f);
+            put_file(b, f.config.join(DENY_FILE), "{not json");
+            let r = tick(&mut watch, &deny, &f.home, &f.config, |l| apply(&f.writer, l))
+                .await
+                .expect("the user is told");
+            assert_eq!(
+                r.notice.as_deref(),
+                Some(
+                    "personal-notes-deny.json: not JSON (key must be a string at line 1 column 2): nothing is removed from \
+                     the work graph until the file is right"
+                )
+            );
+            assert_eq!(records(&f), before);
+            // the same file: said once
+            assert_eq!(
+                tick(&mut watch, &deny, &f.home, &f.config, |l| apply(&f.writer, l)).await,
+                None
+            );
+            f.deny_entries(b, json!([{"kind": "file", "path": f.plan}]));
+            f.allow(b, &[]);
+            let r = tick(&mut watch, &deny, &f.home, &f.config, |l| apply(&f.writer, l))
+                .await
+                .expect("applied");
+            assert_eq!(r.removed, [f.reading(b)]);
+            assert_eq!((r.denied_added.len(), r.excised), (1, 2));
+            f.no_canary(b);
+        })
+    })
+    .unwrap();
+}
+
+/// A new deny entry in a file that others can write may not be the user's: it waits, the records stay, and they go at the
+/// tick after the permissions are right. The opt-in stays the user's word through all of it.
+#[test]
+fn a_deny_entry_in_a_file_that_others_can_write_waits() {
+    use std::os::unix::fs::PermissionsExt;
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            opted_in(b, &f).await;
+            let deny = SharedDeny::new(f.list(b));
+            let mut watch = Watch::default();
+            tick(&mut watch, &deny, &f.home, &f.config, |l| {
+                apply(&f.writer, l)
+            })
+            .await;
+            let before = records(&f);
+            let at = f.config.join(DENY_FILE);
+            let mode = |mode| {
+                eitri::fs::set_permissions(b, &at, std::fs::Permissions::from_mode(mode)).unwrap();
+            };
+            f.deny_entries(b, json!([{"kind": "file", "path": f.plan}]));
+            mode(0o666);
+            let r = tick(&mut watch, &deny, &f.home, &f.config, |l| {
+                apply(&f.writer, l)
+            })
+            .await
+            .expect("the user is told");
+            assert_eq!(
+                r.notice,
+                Some(format!("{DENY_FILE} is writable by group or others{WAITS}"))
+            );
+            assert_eq!((r.excised, records(&f)), (0, before));
+            mode(0o600);
+            let r = tick(&mut watch, &deny, &f.home, &f.config, |l| {
+                apply(&f.writer, l)
+            })
+            .await
+            .expect("applied");
+            assert_eq!((r.denied_added.len(), r.excised), (1, 1));
+            assert!(r.removed.is_empty(), "the opt-in stands");
+        })
+    })
+    .unwrap();
+}
+
+/// A deny file that goes away while the hub runs is a problem too: what was applied last stays the word of the user, so the
+/// file that comes back the same changes nothing.
+#[test]
+fn a_deny_file_that_goes_away_leaves_the_applied_state() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let f = fx(b).await;
+            f.deny_entries(b, json!([{"kind": "file", "path": f.plan}]));
+            let deny = SharedDeny::new(f.list(b));
+            let mut watch = Watch::default();
+            tick(&mut watch, &deny, &f.home, &f.config, |l| {
+                apply(&f.writer, l)
+            })
+            .await;
+            let before = records(&f);
+            eitri::fs::remove_file(b, f.config.join(DENY_FILE)).unwrap();
+            tick(&mut watch, &deny, &f.home, &f.config, |l| {
+                apply(&f.writer, l)
+            })
+            .await;
+            assert_eq!(records(&f), before);
+            f.deny_entries(b, json!([{"kind": "file", "path": f.plan}]));
+            assert_eq!(
+                tick(&mut watch, &deny, &f.home, &f.config, |l| apply(
+                    &f.writer, l
+                ))
+                .await,
+                None,
+                "nothing changed"
+            );
         })
     })
     .unwrap();

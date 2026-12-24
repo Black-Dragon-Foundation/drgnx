@@ -166,6 +166,8 @@ mod on {
         }
         #[cfg(target_os = "macos")]
         {
+            // a sysctl, not a file: the token is for the Linux read
+            _ = b;
             let mut buf = [0u8; 64];
             let mut len = buf.len();
             // SAFETY: a NUL-terminated name, a buffer of LEN bytes and its length; no new value
@@ -309,10 +311,14 @@ mod on {
         }
     }
 
-    /// Where the runners' ssh masters keep their sockets: under the runtime folder, whose paths must stay inside a Unix
-    /// socket's 108 bytes with the runner's name and ssh's own suffix (~65 bytes) after them. A longer one (or none)
-    /// gives a private folder under the temporary one, as the hub's own socket does; under `/tmp` when the temporary
-    /// one is long too (macOS's `/var/folders/…/T/`).
+    /// Where the runners' ssh configs and masters' sockets go: under the runtime folder, when its path is short enough to
+    /// leave room in a Unix socket's path (108 bytes with its NUL on Linux, 104 on macOS) for the runner's name and ssh's
+    /// own suffix. A longer one (or none) gives a private folder under the temporary one, as the hub's own socket does;
+    /// under `/tmp` when the temporary one is long too (macOS's `/var/folders/…/T/`). A socket that would not fit there
+    /// goes to a folder of its own (`ssh_config::control_dir_at`).
+    ///
+    /// The folder is given by its real path: the files in it are written through no link, and macOS's `/tmp` and `/var`
+    /// are links.
     pub(super) fn link_dir(b: &saman::Blocking, run: Option<PathBuf>) -> Result<PathBuf, Error> {
         link_dir_in(b, run, &std::env::temp_dir())
     }
@@ -324,13 +330,16 @@ mod on {
         tmp: &Path,
     ) -> Result<PathBuf, Error> {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-        if let Some(r) = run.filter(|r| r.as_os_str().len() <= 24) {
+        // Only a folder that holds ours is resolved. Our own folder's name never is: another account can put a link with
+        // that name in a shared temporary folder, and that link must be refused, not followed.
+        let real = |p: &Path| eitri::fs::canonicalize(b, p).unwrap_or_else(|_| p.to_path_buf());
+        if let Some(r) = run.map(|r| real(&r)).filter(|r| r.as_os_str().len() <= 24) {
             return Ok(r);
         }
         let name = format!("drgnx-hub-{}", rustix::process::getuid().as_raw());
-        let dir = Some(tmp.join(&name))
+        let dir = Some(real(tmp).join(&name))
             .filter(|d| d.as_os_str().len() <= 24)
-            .unwrap_or_else(|| Path::new("/tmp").join(&name));
+            .unwrap_or_else(|| real(Path::new("/tmp")).join(&name));
         let fail = |e: std::io::Error| {
             error(
                 ErrorCode::Internal,
@@ -415,6 +424,47 @@ mod link_dir_tests {
             let long = std::path::Path::new("/var/folders/5n/5t77mfb93jd7q8v9s6f0dn0m0000gn/T");
             let d = link_dir_in(b, None, long).unwrap();
             assert!(d.starts_with("/tmp") && d.as_os_str().len() <= 24, "{d:?}");
+        })
+        .unwrap();
+    }
+
+    /// A short folder under `/tmp`, so that a folder of ours inside it stays under the length limit.
+    fn short_tmp() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix("")
+            .rand_bytes(1)
+            .tempdir_in("/tmp")
+            .unwrap()
+    }
+
+    // [D] pure: macOS's `/tmp` is a link, and the files of a link folder are written through no link
+    #[test]
+    fn a_temporary_folder_behind_a_link_gives_one_that_can_be_written_in() {
+        saman::entry(|b| {
+            let base = short_tmp();
+            let real = base.path().join("r");
+            eitri::fs::create_dir(b, &real).unwrap();
+            let link = base.path().join("l");
+            eitri::fs::symlink(b, &real, &link).unwrap();
+            let d = link_dir_in(b, None, &link).unwrap();
+            assert!(d.starts_with(&real), "{d:?} is not the real folder");
+            eitri::fs::write(b, d.join("ssh_config"), "Host *\n").unwrap();
+        })
+        .unwrap();
+    }
+
+    // [D] pure: another account can put a link with our folder's name in a shared temporary folder
+    #[test]
+    fn a_link_with_the_folders_name_is_refused_and_not_followed() {
+        saman::entry(|b| {
+            let base = short_tmp();
+            let target = base.path().join("x");
+            eitri::fs::create_dir(b, &target).unwrap();
+            let name = format!("drgnx-hub-{}", rustix::process::getuid().as_raw());
+            eitri::fs::symlink(b, &target, base.path().join(&name)).unwrap();
+            link_dir_in(b, None, base.path()).expect_err("the link was taken as our folder");
+            let inside = eitri::fs::read_dir(b, &target).unwrap().count();
+            assert_eq!(inside, 0, "something was made behind the link");
         })
         .unwrap();
     }

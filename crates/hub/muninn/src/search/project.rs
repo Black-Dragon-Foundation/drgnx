@@ -10,9 +10,12 @@
 //! - **Tier 1** is the store's (`hrafn::state`): a watcher's save marks its path dirty in the store at once, a git
 //!   change or an overflow makes a pass over everything due, and [`Project::run_due`] runs the pass the store says is due
 //!   (git after `index.lock` and 2 s of quiet, a save after [`SAVE_DEBOUNCE`], 100 ms, a pass a kill cut at once, a
-//!   failed one at its retry); idle tier 2 takes a watched project's events itself, so a save is refreshed without a
-//!   tick from outside. At open, the catch-up marks what changed while the hub was down. Without watches,
-//!   [`Project::fresh_for_query`] diffs the blobs at query time. [`Project::refresh_now`] runs a pass now.
+//!   failed one at its retry). The project's driver ([`Project::start_driver`]) calls it when the watcher tells of
+//!   something and when a time comes; tier 2 takes no events. An open lists nothing: it makes a pass over everything due,
+//!   which finds what changed while the hub was down. Without watches, [`Project::fresh_for_query`] diffs the blobs at
+//!   query time. [`Project::refresh_now`] runs a pass now.
+//! - **Whether the rows are as new as the files** is the record's to say (`track`), for the main checkout and each
+//!   worktree, and nobody else's: the watch, the events and the listings are its inputs, and a query asks it (`gate`).
 //! - **Fresh** (Hrafn H3, batch 5): the files an edit's pass wrote within `hrafn::state::FRESH_WINDOW` whose keys a
 //!   cache lacks, a query of the store per cache (`hrafn::state::fresh_of`); the cause decides, never a count (a first
 //!   build or a branch switch is the backlog's). A query embeds their missing keys within `search.fresh-ms`
@@ -38,16 +41,19 @@ mod fresh;
 mod gate;
 mod history;
 mod overlays;
+mod pace;
 mod pressure;
 pub mod probes;
 mod run;
 mod tier1;
 pub mod tier2;
+mod track;
 mod user;
 mod watcher;
 
 pub use fresh::{FreshEmbed, FreshWhy};
-pub use pressure::wire as store_pressure_wire;
+pub use pressure::{Slow, wire as store_pressure_wire};
+pub use track::{Doubt, TreeState, UnwatchedWhy};
 
 use super::caches::Caches;
 use super::history::{Filter, History, HistoryStatus, SyncReport};
@@ -59,7 +65,7 @@ use super::{DocEmbedder, power};
 use crate::clock;
 use hrafn::state::{Cause, Due, Pass, Settle};
 use hrafn::{
-    CodeStore, Config, Git, GitCli, Lag, Listed, Refresh, StoreError, VectorCache, WatchEvent,
+    CodeStore, Config, Found, Git, GitCli, Lag, Refresh, StoreError, VectorCache, WatchEvent,
 };
 use hrafn_embed::fingerprint::Identity;
 use norn::deny::{DenyList, RootVerdict, SharedDeny, Verdict};
@@ -89,6 +95,12 @@ pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(100);
 const SETTLE: Settle = Settle {
     save: SAVE_DEBOUNCE,
     git: GIT_QUIET,
+};
+/// No quiet period: what waits for a pass at all. The quiet period is for passes that nobody waits for, so a query's gate
+/// applies none.
+const NOW: Settle = Settle {
+    save: Duration::ZERO,
+    git: Duration::ZERO,
 };
 /// The most keys of the dirty set one fresh step reads.
 pub const FRESH_KEYS: u32 = 256;
@@ -122,7 +134,7 @@ pub struct ViewOf {
     /// Where the view's files are read (`now`): the tree's root, or the main checkout's.
     pub root: PathBuf,
     /// The tree's state; none for the main checkout. While `seeding`, `view` is the base.
-    pub state: Option<hrafn::TreeState>,
+    pub state: Option<TreeState>,
     /// What the answer says about itself: the commits its rows were made at, and what the gate could not bring up to
     /// the checkout (empty: exact).
     pub fresh: hrafn::Freshness,
@@ -135,7 +147,7 @@ pub struct TreeLive {
     pub key: String,
     pub root: String,
     pub door: hrafn::DoorKind,
-    pub state: hrafn::TreeState,
+    pub state: TreeState,
     pub watched: bool,
     /// Its `file` rows: the paths where it differs from the base.
     pub rows: u32,
@@ -185,12 +197,15 @@ fn git_recency(b: &saman::Blocking, root: &Path) -> io::Result<Vec<String>> {
         .collect())
 }
 
-/// The cause of the pass DUE calls for: its own for a pass over everything; an edit's for settled saves (each dirty
-/// row says its own cause in the pass).
-fn due_cause(due: &Due) -> Cause {
-    match due {
-        Due::All(c) => *c,
-        Due::Files(_) => Cause::Edit,
+/// The main checkout as the watcher's tree: the checkout BASE, which can be a linked worktree of the project at MAIN.
+fn main_spec(b: &saman::Blocking, base: &Path, main: &Path) -> hrafn::TreeSpec {
+    match stofn::gitdirs::git_dirs(b, base) {
+        Some((gitdir, _)) if base != main => hrafn::TreeSpec {
+            key: hrafn::MAIN_TREE.into(),
+            root: base.to_path_buf(),
+            gitdir,
+        },
+        _ => hrafn::TreeSpec::main(main),
     }
 }
 
@@ -323,10 +338,9 @@ pub enum Wait {
     Load,
     /// The state directory's disk is near its floor ([`super::host::below_floor`]).
     DiskFloor,
-    /// A store thread says its disk is slow (its pressure, [`urdr::pressure`]): `elevated` holds tier 2, `saturated`
-    /// holds it even for `index now`. It ends when the thread's reading moves, or when the reading is older than
-    /// [`urdr::pressure::STALE`].
-    StoreSlow(urdr::pressure::PressureWhy),
+    /// A disk of the stores is slow (its pressure, [`urdr::disk`]): `elevated` holds tier 2, `saturated` holds it even for
+    /// `index now`. It ends when the disk's reading moves, or when the reading is older than [`urdr::pressure::STALE`].
+    StoreSlow(Slow),
     /// The user bypasses a problem of the deny-list ([`norn::deny::SharedDeny::bypass`]).
     DenyList,
     /// No source answers its probe (none set up, or none that answers now); the engine's reason when it has one.
@@ -377,31 +391,32 @@ pub struct Status {
 #[derive(Clone)]
 enum Job {
     Seed,
-    /// A re-diff: a git event, a lost event, a restart, or a query in a stale or unwatched tree.
+    /// A re-diff: a git event, a lost event, new rules, or a query whose needs the rows do not have.
     Check,
-    /// Re-check these paths (watcher and feed hints).
-    Recheck(Vec<String>),
+    /// Re-check these paths: the hints that a step took from the watcher (its number), or those of the edit history (none).
+    Recheck {
+        paths: Vec<String>,
+        step: Option<u64>,
+    },
 }
 
-/// What the hub knows of a tree beyond its registry row.
+/// What tier 1 does in its turn.
+enum Turn {
+    /// A pass over the files listed in the turn, for this cause (none: the store and the commit say it).
+    Pass(Option<Cause>),
+    /// These files were listed before the turn: a pass when the rows differ from them or something waits for one.
+    Diff(Seen),
+}
+
+/// The jobs of a tree in the hub. What is known of its watch and of the age of its rows is the record's ([`track`]).
 #[derive(Default)]
 struct Live {
-    /// The project's watcher serves it.
-    watched: bool,
-    /// Its watch was asked for since it was opened or lost: asked again after a loss, at the tree's next use.
-    tried: bool,
-    /// The watcher said it lost the tree (`Lost`): when it runs unwatched, that is the reason.
-    lost: bool,
     /// Jobs of the tree in flight (seed, check, re-checks): the gate waits for none.
     jobs: u32,
     /// A seed or check runs.
     busy: bool,
     /// A check was asked for while one ran: it runs again after.
     again: bool,
-    /// A job ended with an error, and no seed or check has ended well since: the stored rows can lack what it was for.
-    /// (After a restart every tree is checked.)
-    failed: bool,
-    checked: Option<stund::Pace>,
     checks: u64,
     last: Option<hrafn::overlay::Seed>,
 }
@@ -481,16 +496,18 @@ struct Inner {
     /// The stop tree of [`Inner::taking`] alone: [`Project::close`] ends it before it collects the trees' jobs, because a
     /// step starts them.
     intake: saman::tree::Tree,
-    /// What the last step took and could not write; the next step writes it first. Only a step reads or writes it.
+    /// What the last step took and could not write; the next step writes it first. Only a step writes it.
     untaken: Mutex<events::Taken>,
-    /// The watcher's events not taken yet; none while the project has no watcher. A thread owns the blocking read of
-    /// the watcher's stream and pushes here (see [`Project::watch`]), so no one looks at a timer for them.
-    events: Mutex<Option<Vec<WatchEvent>>>,
-    /// Counts the events pushed: each waiter holds a receiver, and one that sees it change takes [`Inner::events`].
+    /// The record of each tree, with the queue of the watcher's events not taken yet: the one owner of what is current. A
+    /// thread owns the blocking read of the watcher's stream and pushes here (see [`Project::watch`]).
+    tracks: track::Tracks,
+    /// Counts the events pushed and the cookies that came back: each waiter holds a receiver.
     arrived: watch::Sender<u64>,
+    /// When the driver may list again.
+    pace: Mutex<pace::Pace>,
     /// The project's one watcher, which more trees (worktrees) join.
     watcher: Mutex<Option<Arc<hrafn::ProjectWatch>>>,
-    /// Others reading the same events (the edit history): each event is copied to them as `tick` takes it.
+    /// Others reading the same events (the edit history): each event is copied to them as a step takes it.
     taps: Mutex<Vec<std::sync::mpsc::Sender<WatchEvent>>>,
     /// The worktree overlays' state in the hub, by tree.
     trees: Mutex<HashMap<hrafn::TreeId, Live>>,
@@ -522,8 +539,6 @@ struct Inner {
     idle: watch::Sender<u64>,
     /// The watcher's cookies that came back and no gate has taken yet: (tree key, id).
     cookies: Mutex<HashSet<(String, u64)>>,
-    /// The keys of the trees the watcher lost and the project has not marked yet.
-    lost: Mutex<HashSet<String>>,
     /// Worktree overlays held ([`RESIDENT_CAP`] unless [`Project::set_resident_cap`] moved it).
     resident_cap: std::sync::atomic::AtomicUsize,
     /// How long a query waits for the gate's checks ([`GATE_WAIT`] unless [`Project::set_gate_wait`] moved it).
@@ -560,6 +575,12 @@ struct Inner {
     /// Test-hooks: holds the next pass of tier 1 between its listing and the rest ([`Project::hold_pass`]).
     #[cfg(feature = "test-hooks")]
     pass_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: holds the next listing of a query's gate before its turn of tier 1 ([`Project::hold_listing`]).
+    #[cfg(feature = "test-hooks")]
+    listing_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: holds the next drop of a worktree between its choice and its turn ([`Project::hold_drop`]).
+    #[cfg(feature = "test-hooks")]
+    drop_hold: Mutex<Option<Arc<RoundHold>>>,
     /// Test-hooks: the next job of a worktree fails ([`Project::fail_tree_job_once`]).
     #[cfg(feature = "test-hooks")]
     tree_fail: std::sync::atomic::AtomicBool,
@@ -697,8 +718,6 @@ impl Project {
             }
             store.meta_set(META_BASE_ROOT, &named).await?;
         }
-        // edits may have happened while the hub was down: every tree is checked on its next use
-        store.trees_reopened().await?;
         let user = UserSet::parse(store.meta_get(META_STATE).await?.as_deref());
         let last_save = hrafn::save::last_seq(&store).await?;
         let (status, _) = watch::channel(Status {
@@ -755,8 +774,9 @@ impl Project {
                 taking,
                 intake,
                 untaken: Mutex::default(),
-                events: Mutex::new(None),
+                tracks: track::Tracks::new(),
                 arrived: watch::channel(0).0,
+                pace: Mutex::default(),
                 watcher: Mutex::new(None),
                 taps: Mutex::new(Vec::new()),
                 trees: Mutex::new(HashMap::new()),
@@ -773,7 +793,6 @@ impl Project {
                 swept: Mutex::new(None),
                 idle: watch::channel(0).0,
                 cookies: Mutex::new(HashSet::new()),
-                lost: Mutex::new(HashSet::new()),
                 resident_cap: RESIDENT_CAP.into(),
                 gate_wait: Mutex::new(GATE_WAIT),
                 listings: flight::Flight::new(),
@@ -795,36 +814,26 @@ impl Project {
                 #[cfg(feature = "test-hooks")]
                 pass_hold: Mutex::new(None),
                 #[cfg(feature = "test-hooks")]
+                listing_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                drop_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
                 tree_fail: false.into(),
             }),
             tier2: Mutex::new(None),
         };
         p.inner.restate();
-        // what changed while the hub was down is dirty now; with a listing that fails nobody knows what did, so a pass over
-        // everything is due (nothing else would find it: the commit did not move, and no event tells of it)
-        let inner = p.inner.clone();
-        let caught_up: Result<(), ProjectError> = async {
-            // first, so nothing that the list names is in an answer or in the catch-up
+        // edits may have happened while the hub was down: no event tells of them, and the commit may not have moved. So a pass
+        // over everything is due, and each tree's record begins with a doubt. Nothing is listed here: a listing is only good
+        // for an answer when it begins after the watch does
+        let ready: Result<(), ProjectError> = async {
+            // first, so nothing that the list names is in an answer
             p.inner.drop_denied(&list).await?;
-            match clock::blocking(move |b| inner.list(b))
-                .await
-                .map_err(io::Error::other)?
-            {
-                Ok(listed) => {
-                    hrafn::state::catch_up(&p.inner.store, &listed, now_ms()).await?;
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        "search: the catch-up of {} could not list the files: {e}",
-                        p.inner.root.display()
-                    );
-                    hrafn::state::mark_due(&p.inner.store, Cause::Startup, now_ms()).await?;
-                }
-            }
+            hrafn::state::mark_due(&p.inner.store, Cause::Startup, now_ms()).await?;
             Ok(())
         }
         .await;
-        if let Err(e) = caught_up {
+        if let Err(e) = ready {
             // the project is not returned: it ends here, its stores closed, so the next open finds the files free
             p.close().await;
             return Err(e);
@@ -852,6 +861,13 @@ impl Project {
         &self.inner.store
     }
 
+    /// Tier 1's last pass when it failed, and when it is tried again at the latest, for `search/status`.
+    pub async fn failed_pass(
+        &self,
+    ) -> Result<Option<runstav::methods::search::FailedPass>, ProjectError> {
+        self.inner.failed_pass().await
+    }
+
     /// The pressure of this project's stores, each as its thread last said it: the code store and the vector caches
     /// opened ([`store_pressure_wire`]).
     pub async fn store_pressures(&self) -> Vec<runstav::methods::hub::StorePressure> {
@@ -860,7 +876,7 @@ impl Project {
         let now = clock::now();
         stores
             .iter()
-            .map(|(name, r, _)| store_pressure_wire(name, r, now))
+            .map(|s| store_pressure_wire(&s.name, &s.disk.reading, now))
             .collect()
     }
 
@@ -897,45 +913,82 @@ impl Project {
     /// Tier 1 now: the file list, and the rows of the files whose blob changed. Its cause is the store's: a first build,
     /// a git change (the commit moved since the last pass), else an edit.
     pub async fn refresh_now(&self) -> Result<Refresh, ProjectError> {
-        self.refresh_as(None, None).await
+        // this turn always makes a pass
+        Ok(self.turn(Turn::Pass(None)).await?.unwrap_or_default())
     }
 
-    /// A pass for CAUSE (none: [`refresh_now`](Self::refresh_now)'s), over LISTED when the caller listed already: the list,
-    /// and the ticket ([`hrafn::state::ticket`]) taken before it.
-    async fn refresh_as(
-        &self,
-        cause: Option<Cause>,
-        listed: Option<(i64, Vec<Listed>)>,
-    ) -> Result<Refresh, ProjectError> {
+    /// TURN in tier 1's queue; none when it found nothing to write.
+    async fn turn(&self, turn: Turn) -> Result<Option<Refresh>, ProjectError> {
         let held = self.inner.user() == UserState::Stopped;
-        let r = self.inner.refresh_locked(cause, listed).await?;
+        let ran = self.inner.refresh_locked(turn).await?;
         // a stop holds until the next change
-        if self.inner.end_stop(held, r.files_changed).await? {
+        if let Some(r) = &ran
+            && self.inner.end_stop(held, r.files_changed).await?
+        {
             self.start_tier2();
             self.inner.wake.notify_one();
         }
-        Ok(r)
+        Ok(ran)
     }
 
-    /// Changes when the watcher pushed an event: tier 1's driver waits on it, then runs [`run_due`](Self::run_due).
+    /// Changes when the watcher told of something: tier 1's driver waits on it, then runs [`run_due`](Self::run_due).
     pub fn arrivals(&self) -> watch::Receiver<u64> {
         self.inner.arrived.subscribe()
     }
 
     /// How long until [`run_due`](Self::run_due) has something to do by time alone: the quiet period a save or a git change
-    /// still has to run, a failed pass's retry, or the worktree sweep. None when only an event or a query can start it.
+    /// still has to run, the retry of a failed pass or of events that the store refused, or the worktree sweep. None when
+    /// only an event or a query can start it.
     pub async fn tick_in(&self) -> Result<Option<Duration>, ProjectError> {
         self.inner.tick_in().await
     }
 
-    /// Tier 1 when the watcher's events are due (or the index was never built).
-    pub async fn run_due(&self) -> Result<Option<Refresh>, ProjectError> {
-        self.tick_with(&SETTLE).await
+    /// Tier 1's driver, the project's own task: it takes what the file watch noted when the watcher says so (an event), and
+    /// runs the pass that is due when its time comes (a deadline that each new event moves), never by looking again. Its
+    /// close ends it.
+    pub fn start_driver(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let mut arrivals = self.arrivals();
+        self.own_task(clock::spawn("search:driver", async move {
+            loop {
+                let Some(p) = weak.upgrade() else { return };
+                if let Err(e) = p.run_due().await {
+                    tracing::warn!("search: tier 1 of {}: {e}", p.root().display());
+                }
+                let wait = p.tick_in().await.ok().flatten();
+                drop(p);
+                tokio::select! {
+                    changed = arrivals.changed() => {
+                        // the project is gone
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                    () = async {
+                        match wait {
+                            // timer: deadline — the quiet period of a taken save or git change, or a retry; a new event
+                            // moves it
+                            Some(d) => clock::sleep(d).await,
+                            None => std::future::pending().await,
+                        }
+                    } => {}
+                }
+            }
+        }));
     }
 
-    /// [`run_due`](Self::run_due) with the settle periods SETTLE: a query's gate applies none.
-    async fn tick_with(&self, settle: &Settle) -> Result<Option<Refresh>, ProjectError> {
-        let due = self.inner.take_events(settle).await?;
+    /// Tier 1 when the watcher's events are due (or the index was never built).
+    pub async fn run_due(&self) -> Result<Option<Refresh>, ProjectError> {
+        self.inner.take_events().await?;
+        self.sweep_when_due();
+        match self.inner.due_now().await? {
+            Some(cause) => self.turn(Turn::Pass(Some(cause))).await,
+            None => Ok(None),
+        }
+    }
+
+    /// The worktrees and the state's caches are swept once per [`TREE_SWEEP`], in a task of their own.
+    fn sweep_when_due(&self) {
         let sweep = {
             let mut s = saman::lock(&self.inner.swept);
             let now = clock::now();
@@ -964,20 +1017,6 @@ impl Project {
                 let mut j = saman::lock(&self.inner.jobs);
                 j.push(h);
             }
-        }
-        let built = self
-            .inner
-            .store
-            .meta_get(hrafn::index::META_BUILT_FROM)
-            .await?
-            .is_some();
-        // a grammar built (or a pack changed) since the last pass: the files parse again, though none changed
-        let stale = due.is_none() && built && hrafn::index::langs_stale(&self.inner.store).await?;
-        match due {
-            Some(d) => Ok(Some(self.refresh_as(Some(due_cause(&d)), None).await?)),
-            None if !built => Ok(Some(self.refresh_as(Some(Cause::Startup), None).await?)),
-            None if stale => Ok(Some(self.refresh_as(Some(Cause::Parse), None).await?)),
-            None => Ok(None),
         }
     }
 
@@ -1218,7 +1257,7 @@ impl Project {
         // the edit history's taps end with their channels
         saman::lock(&self.inner.taps).clear();
         // the step that runs ends first (what it writes needs the store, and it may start a tree's job, collected below);
-        // events that come after it are found by the next open's catch-up
+        // events that come after it are found by the next open's first pass
         let ends = self.inner.intake.stop(&saman::Cancel::new()).await;
         if let Some((name, end)) = ends.iter().find(|(_, e)| !e.is_clean()) {
             tracing::warn!("search: {name} did not end cleanly: {end}");
@@ -1324,6 +1363,30 @@ impl Project {
         hold
     }
 
+    /// Test-hooks: the next listing of a query's gate, and no later one, stops before its turn of tier 1 until the test lets
+    /// it go ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_listing(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.listing_hold) = Some(hold.clone());
+        hold
+    }
+
+    /// Test-hooks: the next drop of a worktree (the sweep's, or the cap's), and no later one, stops after the worktree was
+    /// chosen until the test lets it go ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_drop(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.drop_hold) = Some(hold.clone());
+        hold
+    }
+
     /// Test-hooks: the next job of a worktree (seed, check or re-check) ends with an error before it reads anything.
     #[cfg(feature = "test-hooks")]
     pub fn fail_tree_job_once(&self) {
@@ -1410,12 +1473,27 @@ impl Project {
         self.read_now_in(b, &self.inner.base, rel)
     }
 
-    /// What is wrong with the index's coverage of the listed files (storage design §12A.3 item 9), one line each.
+    /// What is wrong with the index's coverage of the listed files (storage design §12A.3 item 9), one line each. Files that
+    /// cannot be listed are one such line: the status that asks this must still say why the passes fail.
     pub async fn coverage_errors(&self) -> Result<Vec<String>, ProjectError> {
         let inner = self.inner.clone();
-        let listed = crate::clock::blocking(move |b| inner.list(b))
+        let listed = match crate::clock::blocking(move |b| inner.list(b))
             .await
-            .map_err(io::Error::other)??;
+            .map_err(io::Error::other)?
+        {
+            Ok(found) => found.files,
+            Err(e) => {
+                // the log only: git's text can name a file outside the checkout or one that the user keeps out
+                tracing::warn!(
+                    "search: the coverage of {} is not known: {e}",
+                    self.inner.root.display()
+                );
+                return Ok(vec![
+                    "it is not known, because the files cannot be listed (the hub's log has the error)"
+                        .to_owned(),
+                ]);
+            }
+        };
         let per_file: std::collections::HashMap<String, u32> = self
             .inner
             .store
@@ -1524,13 +1602,12 @@ async fn same_path(a: &Path, b: &Path) -> bool {
         )
 }
 
-/// What tier 1's pass saw before it runs ([`Inner::refresh_locked`]'s token steps): the save MARK, the ticket SERVED
-/// ([`hrafn::state::ticket`]), the HEAD commit and the file list, LISTED.
+/// A listing of the main checkout ([`Inner::listed_now`]): the files (or why they could not be listed) and the HEAD commit,
+/// with the ticket that was taken before it began. The two stay together until the rows are written.
 struct Seen {
-    mark: u64,
-    served: i64,
+    ticket: track::Ticket,
     head: Option<String>,
-    listed: io::Result<Vec<Listed>>,
+    files: io::Result<Found>,
 }
 
 impl Inner {
@@ -1551,7 +1628,7 @@ impl Inner {
     }
 
     /// The file list (blocking: git and a read of every file).
-    fn list(&self, b: &saman::Blocking) -> io::Result<Vec<Listed>> {
+    fn list(&self, b: &saman::Blocking) -> io::Result<Found> {
         self.listing.list(
             b,
             &self.base,
@@ -1594,16 +1671,14 @@ impl Inner {
         Ok(())
     }
 
-    /// The stores tier 2 writes to: this project's code store and the vector caches opened. Each with its name, the
-    /// thread's reading and its watch; the reading is taken from the watch (`borrow_and_update`), so the watch tells only
-    /// what moves after it.
-    async fn stores(&self) -> Vec<(String, urdr::pressure::Reading, urdr::pressure::Watch)> {
-        let mut out = Vec::new();
-        let mut take = |name: String, mut w: urdr::pressure::Watch| {
-            let r = *w.borrow_and_update();
-            out.push((name, r, w));
-        };
-        take(format!("code/{}.db", self.id), self.store.pressure_watch());
+    /// The stores tier 2 writes to: this project's code store, the vector caches opened and the history. Several can be on
+    /// one disk ([`pressure::by_disk`]).
+    async fn stores(&self) -> Vec<pressure::StoreAt> {
+        let mut out = vec![pressure::StoreAt::new(
+            format!("code/{}.db", self.id),
+            self.store.pressure_watch(),
+            self.store.disk_view(),
+        )];
         for c in self.caches.opened().await {
             // a test that took the disk's speed out of the code store's judgement takes it out of the vectors' too
             #[cfg(feature = "test-hooks")]
@@ -1618,11 +1693,19 @@ impl Inner {
                 .path()
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            take(format!("vectors/{file}"), c.pressure_watch());
+            out.push(pressure::StoreAt::new(
+                format!("vectors/{file}"),
+                c.pressure_watch(),
+                c.disk_view(),
+            ));
         }
         // the history's own store (`history/<id>.db`) is one tier 2 writes to, once opened
         if let Some(h) = self.history_opened() {
-            take(format!("history/{}.db", self.id), h.pressure_watch());
+            out.push(pressure::StoreAt::new(
+                format!("history/{}.db", self.id),
+                h.pressure_watch(),
+                h.disk_view(),
+            ));
         }
         out
     }

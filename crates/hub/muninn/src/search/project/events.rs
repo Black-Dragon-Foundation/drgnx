@@ -1,6 +1,7 @@
 //! The project's queue of the watcher's events: bounded, so a burst (a build in a worktree) cannot grow it without limit.
 //! And what one step took from it ([`Taken`]), which the step writes to the store or gives back.
 
+use super::track::Batch;
 use hrafn::WatchEvent;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -8,17 +9,19 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// pass reads everything, as after the kernel's own overflow.
 pub(super) const EVENT_CAP: usize = 4096;
 
-/// EV queued behind HELD. A queue that is one overflow stays one; a queue that is full becomes one.
-pub(super) fn push_event(held: &mut Vec<WatchEvent>, ev: WatchEvent) {
+/// EV queued behind HELD. A queue that is one overflow stays one; a queue that is full becomes one. Whether an event is not
+/// in the queue after this.
+pub(super) fn push_event(held: &mut Vec<WatchEvent>, ev: WatchEvent) -> bool {
     if held.first() == Some(&WatchEvent::Overflow) {
-        return;
+        return true;
     }
     if held.len() >= EVENT_CAP {
         held.clear();
         held.push(WatchEvent::Overflow);
-        return;
+        return true;
     }
     held.push(ev);
+    false
 }
 
 /// What a step took from the queue and the store does not have yet. It is kept whole until the store has all of it: a
@@ -40,9 +43,27 @@ pub(super) struct Taken {
     pub overflow: bool,
     /// The trees the watcher lost.
     pub lost: BTreeSet<String>,
+    /// The trees whose rules moved (the main checkout too).
+    pub rules: BTreeSet<String>,
+    /// The main checkout joined the watch: what happened before is in no event, so a pass is due.
+    pub joined: bool,
 }
 
 impl Taken {
+    /// What a step took from the queue, behind what is here already.
+    pub fn take(&mut self, batch: Batch) {
+        batch.lost.into_iter().for_each(|key| self.lose(key));
+        self.rules.extend(batch.rules);
+        self.joined |= batch.joined;
+        batch.events.into_iter().for_each(|ev| self.add(ev));
+        self.bound();
+    }
+
+    /// Whether nothing waits for the store.
+    pub fn is_empty(&self) -> bool {
+        *self == Taken::default()
+    }
+
     /// EV, of the queue.
     pub fn add(&mut self, ev: WatchEvent) {
         match ev {
@@ -55,9 +76,11 @@ impl Taken {
                 self.gits.insert(tree);
             }
             WatchEvent::Overflow => self.overflow = true,
-            // the lock is read at need, by the due query's caller
+            // the lock is read at need, by the due query's caller; the lost trees and the moved rules come beside the queue
+            // ([`Batch`])
             WatchEvent::Lock { .. }
             | WatchEvent::Ref { .. }
+            | WatchEvent::Rules { .. }
             | WatchEvent::Lost { .. }
             | WatchEvent::Cookie { .. } => {}
         }
@@ -112,31 +135,38 @@ mod tests {
     fn a_burst_past_the_cap_is_one_overflow() {
         let mut q = Vec::new();
         for n in 0..EVENT_CAP {
-            push_event(&mut q, file(n));
+            assert!(!push_event(&mut q, file(n)));
         }
         assert_eq!(q.len(), EVENT_CAP, "kept up to the cap");
         assert_eq!(q[1], file(1));
-        push_event(&mut q, file(EVENT_CAP));
+        assert!(push_event(&mut q, file(EVENT_CAP)), "events are gone");
         assert_eq!(q, [WatchEvent::Overflow], "past the cap: one rescan");
         for n in 0..10 {
-            push_event(&mut q, file(n));
+            assert!(push_event(&mut q, file(n)), "and this one too");
         }
         assert_eq!(q, [WatchEvent::Overflow], "it stays one");
     }
 
-    /// What failed steps keep does not grow past the queue's cap: it is an overflow then, and the lost trees stay named.
+    /// What failed steps keep does not grow past the queue's cap: it is an overflow then, and the lost trees and the trees
+    /// with new rules stay named.
     #[test]
     fn what_failed_steps_keep_is_bounded() {
         let mut t = Taken::default();
-        t.lose("w1".into());
-        for n in 0..EVENT_CAP {
-            t.add(file(n));
-        }
-        t.bound();
+        assert!(t.is_empty());
+        t.take(Batch {
+            events: (0..EVENT_CAP).map(file).collect(),
+            lost: ["w1".to_string()].into(),
+            rules: ["w2".to_string()].into(),
+            joined: true,
+            at: 1,
+        });
         assert_eq!((t.saves.len(), t.overflow), (EVENT_CAP, false));
-        t.add(file(EVENT_CAP));
-        t.bound();
+        t.take(Batch {
+            events: vec![file(EVENT_CAP)],
+            ..Batch::default()
+        });
         assert_eq!((t.saves.len(), t.overflow), (0, true));
-        assert!(t.lost.contains("w1"));
+        assert!(t.lost.contains("w1") && t.rules.contains("w2") && t.joined);
+        assert!(!t.is_empty());
     }
 }

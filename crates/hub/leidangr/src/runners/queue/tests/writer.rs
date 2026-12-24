@@ -42,7 +42,7 @@ fn clock() -> (stund::Manual, stund::ThreadClock) {
 }
 
 /// F awaited with a bound that only a failure reaches: a lost ack fails the test in seconds, it never hangs it.
-async fn bounded<F: Future>(what: &str, f: F) -> F::Output {
+pub(super) async fn bounded<F: Future>(what: &str, f: F) -> F::Output {
     match stund::real::timeout(std::time::Duration::from_secs(10), f).await {
         Ok(v) => v,
         Err(_) => panic!("{what} never came"),
@@ -356,7 +356,7 @@ fn a_failed_commit_ends_the_owner_and_the_restart_reads_the_old_state() {
 }
 
 /// Every file of the job store at NAME in DIR moved to the name TO: `NAME`, `NAME-wal`, `NAME-shm`.
-fn move_store(b: &saman::Blocking, dir: &std::path::Path, name: &str, to: &str) {
+pub(super) fn move_store(b: &saman::Blocking, dir: &std::path::Path, name: &str, to: &str) {
     for suffix in ["", "-wal", "-shm"] {
         let from = dir.join(format!("{name}{suffix}"));
         if eitri::fs::present(b, &from) {

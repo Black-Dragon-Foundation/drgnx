@@ -217,6 +217,8 @@ impl ExecHandshake {
 
     /// Block until the child has exec'd and `/proc/PID/exe` names its new image.
     pub fn wait(mut self, b: &saman::Blocking) {
+        // Linux reads `/proc` with it; macOS has nothing to read
+        _ = b;
         let mut sink = Vec::new();
         std::io::Read::read_to_end(&mut self.pipe, &mut sink).unwrap();
         // past the exec's point of no return: the image change follows (the deadline only bounds a failure)

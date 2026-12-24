@@ -69,7 +69,8 @@ mod tests {
 
     /// `TOOL op=OP` in TEXT, as an agent would call it (`mcp__drgnx__` before the tool is dropped).
     fn calls(text: &str) -> BTreeSet<(String, String)> {
-        let re = Regex::new(r"(?:mcp__drgnx__)?\b(work|memory|hub|code) op=([a-z_]+)").unwrap();
+        let re = Regex::new(r"(?:mcp__drgnx__)?\b(work|memory|hub|code|change|tx) op=([a-z_]+)")
+            .unwrap();
         re.captures_iter(text)
             .map(|c| (c[1].to_owned(), c[2].to_owned()))
             .collect()

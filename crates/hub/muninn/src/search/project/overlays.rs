@@ -1,5 +1,5 @@
-//! The worktree overlays: each tree's state in the hub (`Live`), its seed, check and re-checks, its watch, its drop and
-//! the sweep; and the gate's view of a tree (Hrafn B3, design `2026-12-16-hrafn-project-split.md` section 2).
+//! The worktree overlays: each tree's jobs in the hub (`Live`): its seed, check and re-checks; its watch, its drop and the
+//! sweep; and the view that answers a query about a tree. How old a tree's rows are is its record's to say (`track`).
 
 use super::*;
 
@@ -16,8 +16,8 @@ impl Inner {
         }
     }
 
-    /// The tree KEY registered (evicting the least recently used tree past the resident cap), its use noted, and its
-    /// watch asked for once (again after a loss).
+    /// The tree KEY registered (evicting the least recently used tree past the resident cap), its use noted, its record open,
+    /// and its watch asked for once (again after a loss, or when the query that asked went away).
     pub(super) async fn open_tree(
         self: &Arc<Self>,
         key: &str,
@@ -25,12 +25,20 @@ impl Inner {
         git_dir: &Path,
         door: hrafn::DoorKind,
     ) -> Result<hrafn::TreeId, ProjectError> {
-        let rows = self.store.trees().await?;
-        if !rows.iter().any(|r| r.key == key)
-            && rows.len() >= self.resident_cap.load(std::sync::atomic::Ordering::SeqCst)
-            && let Some(lru) = rows.iter().min_by_key(|r| (r.last_used, r.id))
-        {
-            self.drop_tree(lru).await?;
+        loop {
+            let rows = self.store.trees().await?;
+            if rows.iter().any(|r| r.key == key)
+                || rows.len() < self.resident_cap.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                break;
+            }
+            let Some(lru) = rows.iter().min_by_key(|r| (r.last_used, r.id)) else {
+                break;
+            };
+            // one that was used meanwhile stays: another is the least recently used now
+            if self.drop_tree(lru).await? {
+                break;
+            }
         }
         let t = self
             .store
@@ -41,25 +49,27 @@ impl Inner {
                 door,
             )
             .await?;
-        self.store
-            .tree_touch(t, (clock::wall_secs() * 1000.0) as i64)
-            .await?;
-        if !self.live(t, |l| std::mem::replace(&mut l.tried, true)) {
-            self.watch_tree(t, key, root, git_dir).await;
+        self.tracks.open(key);
+        if let Some(w) = self.watcher()
+            && let Some(join) = self.tracks.join(key)
+        {
+            let runs = self.watch_tree(w, t, key, root, git_dir).await;
+            join.ended(runs);
         }
         Ok(t)
     }
 
-    /// The tree joins the project's watcher. Past the budget (or on `ENOSPC`) the least recently used other tree
-    /// gives its watch up and is checked at query time instead; a tree that still finds no room runs unwatched.
-    pub(super) async fn watch_tree(
+    /// The tree joins the project's watcher W. Past the budget (or on `ENOSPC`) the least recently used other tree
+    /// gives its watch up and is checked at query time instead; a tree that still finds no room runs unwatched. Whether the
+    /// watch runs.
+    async fn watch_tree(
         self: &Arc<Self>,
+        w: Arc<hrafn::ProjectWatch>,
         t: hrafn::TreeId,
         key: &str,
         root: &Path,
         git_dir: &Path,
-    ) {
-        let Some(w) = self.watcher() else { return };
+    ) -> bool {
         let spec = hrafn::TreeSpec {
             key: key.to_string(),
             root: root.to_path_buf(),
@@ -76,10 +86,6 @@ impl Inner {
         }
         match added {
             Ok(()) => {
-                self.live(t, |l| {
-                    l.watched = true;
-                    l.lost = false;
-                });
                 let state = hrafn::Watch::shared_state(&*w);
                 let over = || {
                     let budget = {
@@ -93,9 +99,11 @@ impl Inner {
                     budget.is_some_and(|b| used > b)
                 };
                 while over() && self.unwatch_lru(t).await {}
+                true
             }
             Err(e) => {
                 tracing::warn!("search: worktree {} runs unwatched: {e}", root.display());
+                false
             }
         }
     }
@@ -107,11 +115,13 @@ impl Inner {
         };
         let Some(lru) = rows
             .iter()
-            .filter(|r| r.id != keep && self.live(r.id, |l| l.watched))
+            .filter(|r| r.id != keep && self.tracks.watched(&r.key))
             .min_by_key(|r| (r.last_used, r.id))
         else {
             return false;
         };
+        // before the watches go: no query takes the tree for watched meanwhile
+        self.tracks.evicted(&lru.key);
         if let Some(w) = self.watcher() {
             let (w2, k) = (w.clone(), lru.key.clone());
             annall::done(
@@ -128,26 +138,22 @@ impl Inner {
                 ));
             }
         }
-        self.live(lru.id, |l| l.watched = false);
-        if !lru.state.seeding() {
-            annall::done(
-                self.store
-                    .tree_mark(
-                        lru.id,
-                        hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::Evicted),
-                    )
-                    .await,
-                "project",
-            );
-        }
         true
     }
 
-    /// The tree's rows and registry row go, and its watch.
+    /// The tree's rows and registry row go, and its watch. False, and all of it stays, when the tree was used since R was
+    /// read: who chose it judged that use, and the drop can wait for its turn behind a pass.
     pub(super) async fn drop_tree(
         self: &Arc<Self>,
         r: &hrafn::TreeRow,
-    ) -> Result<(), ProjectError> {
+    ) -> Result<bool, ProjectError> {
+        #[cfg(feature = "test-hooks")]
+        {
+            let hold = saman::lock(&self.drop_hold).take();
+            if let Some(hold) = hold {
+                hold.pass().await;
+            }
+        }
         // not under a seed or check of it, nor under a base batch
         let (me, r) = (self.clone(), r.clone());
         self.tier1
@@ -156,7 +162,12 @@ impl Inner {
             .map_err(io::Error::other)?
     }
 
-    pub(super) async fn dropped_tree(&self, r: &hrafn::TreeRow) -> Result<(), ProjectError> {
+    async fn dropped_tree(&self, r: &hrafn::TreeRow) -> Result<bool, ProjectError> {
+        if !self.store.tree_drop(r).await? {
+            return Ok(false);
+        }
+        // the record goes last: a query that opens the tree again meanwhile finds that nothing covers it, and the next one
+        // asks for its watch again
         if let Some(w) = self.watcher() {
             let (w2, k) = (w.clone(), r.key.clone());
             annall::done(
@@ -169,20 +180,20 @@ impl Inner {
                 s.unwatched.retain(|(k, _)| *k != r.key);
             }
         }
-        self.store.tree_drop(r.id).await?;
+        self.tracks.close(&r.key);
         {
             let mut t = saman::lock(&self.trees);
             t.remove(&r.id);
         }
         // the tree's rows are gone: a project held by the disk floor looks at the floor again
         self.caches.note_freed();
-        Ok(())
+        Ok(true)
     }
 
-    /// Starts JOB on tree T. A seed or check does not start while one runs (a check asked for meanwhile runs after
-    /// it); re-checks queue. Whether it started.
-    pub(super) fn start(self: &Arc<Self>, t: hrafn::TreeId, job: Job) -> bool {
-        if !matches!(job, Job::Recheck(_)) {
+    /// Starts JOB on tree T, whose key is KEY. A seed or check does not start while one runs (a check asked for meanwhile
+    /// runs after it); re-checks queue. Whether it started.
+    pub(super) fn start(self: &Arc<Self>, t: hrafn::TreeId, key: &str, job: Job) -> bool {
+        if !matches!(job, Job::Recheck { .. }) {
             let go = self.live(t, |l| {
                 if l.busy {
                     l.again |= matches!(job, Job::Check);
@@ -196,7 +207,7 @@ impl Inner {
             }
         }
         self.live(t, |l| l.jobs += 1);
-        let inner = self.clone();
+        let (inner, key) = (self.clone(), key.to_string());
         let h = clock::spawn("search:tree", async move {
             let (i2, j2) = (inner.clone(), job.clone());
             let rt = tokio::runtime::Handle::current();
@@ -214,15 +225,15 @@ impl Inner {
             if let Some(e) = failed {
                 tracing::warn!("search: worktree overlay {}: {e}", t.0);
                 // before the count falls: a gate that sees the tree idle sees this too
-                inner.live(t, |l| l.failed = true);
+                inner.tracks.doubt(&key, track::Doubt::JobFailed);
             }
-            if !matches!(job, Job::Recheck(_)) {
+            if !matches!(job, Job::Recheck { .. }) {
                 let again = inner.live(t, |l| {
                     l.busy = false;
                     std::mem::take(&mut l.again)
                 });
                 if again {
-                    inner.start(t, Job::Check);
+                    inner.start(t, &key, Job::Check);
                 }
             }
             // after the follow-up is counted: the tree is idle only when nothing is left
@@ -247,6 +258,8 @@ impl Inner {
         t: hrafn::TreeId,
         job: &Job,
     ) -> Result<(), ProjectError> {
+        // before anything is read: what happens from here on can be missing in a seed or a check
+        let at = self.tracks.ticket();
         let Some(row) = self.store.trees().await?.into_iter().find(|r| r.id == t) else {
             return Ok(());
         };
@@ -279,65 +292,54 @@ impl Inner {
         let s = match job {
             Job::Seed => hrafn::overlay::seed(&cx).await?,
             Job::Check => hrafn::overlay::rediff(&cx).await?,
-            Job::Recheck(paths) => {
+            Job::Recheck { paths, .. } => {
                 let s = hrafn::overlay::recheck(&cx, paths).await?;
                 // a worktree's saves are an edit too: fresh in the agent's worktree view (Task 34)
                 hrafn::state::stamp_edits(&self.store, t, paths, now_ms()).await?;
                 s
             }
         };
-        let (watched, lost) = self.live(t, |l| {
+        self.live(t, |l| {
             l.last = Some(s);
             if matches!(job, Job::Check) {
                 l.checks += 1;
             }
-            // a seed or a check reads the whole tree: what a failed job was for is in the rows now
-            if !matches!(job, Job::Recheck(_)) {
-                l.failed = false;
-            }
-            (l.watched, l.lost)
         });
-        // a seed or re-diff leaves the tree live: one the watcher does not serve is checked at query time
-        if !watched && !matches!(job, Job::Recheck(_)) {
-            let why = if lost {
-                hrafn::UnwatchedWhy::Lost
-            } else {
-                hrafn::UnwatchedWhy::NotWatched
-            };
-            self.store
-                .tree_mark(t, hrafn::TreeState::Unwatched(why))
-                .await?;
+        match job {
+            // each reads the whole tree
+            Job::Seed | Job::Check => self.tracks.listed(&row.key, at),
+            Job::Recheck {
+                step: Some(step), ..
+            } => self.tracks.paid(&row.key, *step),
+            Job::Recheck { step: None, .. } => {}
         }
         Ok(())
     }
 
-    /// Watcher and feed hints, by tree key: PATHS re-checked, GITS re-diffed; with STALE every tree is marked stale
-    /// and re-diffed (events were lost). Keys of trees not registered are not this project's overlays (yet).
-    pub(super) async fn hints(
+    /// The edit history's hints, by tree key: PATHS re-checked; LAGGED (hints were dropped): every tree is in doubt and
+    /// re-diffed. Keys of trees not registered are not this project's overlays (yet).
+    async fn hints(
         self: &Arc<Self>,
         paths: &HashMap<String, BTreeSet<String>>,
-        gits: &HashSet<String>,
-        stale: bool,
+        lagged: bool,
     ) -> Result<(), ProjectError> {
-        if paths.is_empty() && gits.is_empty() && !stale {
-            return Ok(());
+        if lagged {
+            self.tracks.doubt_worktrees(track::Doubt::Overflow);
         }
         for r in self.store.trees().await? {
-            if stale && !r.state.seeding() {
-                self.store
-                    .tree_mark(r.id, hrafn::TreeState::Stale(hrafn::StaleWhy::LostEvents))
-                    .await?;
-            }
-            if stale || gits.contains(&r.key) {
-                self.start(r.id, Job::Check);
+            if lagged {
+                self.start(r.id, &r.key, Job::Check);
             } else if let Some(p) = paths.get(&r.key) {
-                self.start(r.id, Job::Recheck(p.iter().cloned().collect()));
+                let paths = p.iter().cloned().collect();
+                self.start(r.id, &r.key, Job::Recheck { paths, step: None });
             }
         }
         Ok(())
     }
 
     pub(super) async fn sweep(self: &Arc<Self>) -> Result<u32, ProjectError> {
+        // before git's list: a worktree that is made and used after the list is not in question
+        let rows = self.store.trees().await?;
         let main = self.root.clone();
         let listed = clock::blocking(move |b| worktree_list(b, &main))
             .await
@@ -345,7 +347,7 @@ impl Inner {
         let now = (clock::wall_secs() * 1000.0) as i64;
         let idle = TREE_IDLE.as_millis() as i64;
         let mut dropped = 0;
-        for r in self.store.trees().await? {
+        for r in rows {
             let root = Path::new(&r.root);
             let mut found = None;
             for (p, locked) in &listed {
@@ -360,8 +362,7 @@ impl Inner {
                 Some(true) => true,
                 Some(false) => eitri::fs::is_dir_async(&root).await && now - r.last_used < idle,
             };
-            if !keep {
-                self.drop_tree(&r).await?;
+            if !keep && self.drop_tree(&r).await? {
                 dropped += 1;
             }
         }
@@ -376,21 +377,16 @@ impl Project {
     /// rows up to it and waits for that within [`GATE_WAIT`]; a tree whose seed or check has not ended in that time answers
     /// from the base or its stored rows, with the lag named. TOUCHED: an agent's sandbox worked in the tree, so its git
     /// door is gix, never the CLI.
+    ///
+    /// The order counts: the tree opens and joins the watch first, then the main checkout and the tree are proved together,
+    /// and one step takes the events of both after that.
     pub async fn view_for(&self, root: &Path, touched: bool) -> Result<ViewOf, ProjectError> {
         let (given, main) = (root.to_path_buf(), self.inner.base.clone());
         let found = clock::blocking(move |b| tree_of(b, &given, &main))
             .await
             .map_err(io::Error::other)??;
-        // the base is brought up to the checkout first: a tree's rows are a diff against it
-        let (_, base_fresh) = self.base_gate().await?;
         let Some((given_root, given_git)) = found else {
-            return Ok(ViewOf {
-                view: hrafn::View::Base,
-                worktree: None,
-                root: self.inner.base.clone(),
-                state: None,
-                fresh: base_fresh,
-            });
+            return self.base_view().await;
         };
         // the key is of the paths as given: the watcher tags the tree's events with it, and the feed names it. The
         // overlay reads and watches the true names: `eitri` refuses a link in a path, and a watcher reports true names
@@ -408,7 +404,16 @@ impl Project {
         let t = inner
             .open_tree(&key, &troot, &git_dir, hrafn::DoorKind::for_tree(touched))
             .await?;
-        let (state, fresh) = inner.tree_gate(t, &key, &troot, base_fresh).await?;
+        inner.join_main().await;
+        let (main_proved, tree_proved) =
+            tokio::join!(inner.proof(hrafn::MAIN_TREE), inner.proof(&key));
+        let main_need = inner.tracks.need(hrafn::MAIN_TREE, main_proved);
+        let tree_need = inner.tracks.need(&key, tree_proved);
+        // the base is brought up to the checkout first: a tree's rows are a diff against it
+        let (_, base_fresh) = self.base_gated(main_need).await?;
+        let (state, fresh) = inner
+            .tree_gate(t, &key, &troot, base_fresh, tree_need)
+            .await?;
         let seeding = state.seeding();
         Ok(ViewOf {
             view: if seeding {
@@ -432,9 +437,31 @@ impl Project {
     /// [`hrafn::live`]. The hub's deny-list decides which paths are read at all. The structural answers (`outline`,
     /// `symbols`, `find_usages`) close their gap with it.
     pub async fn live_of(&self, of: &ViewOf) -> Result<hrafn::live::Live, ProjectError> {
-        let (me, under) = (self.inner.clone(), of.root.clone());
-        let allow = Arc::new(move |b: &saman::Blocking, p: &str| me.allowed_at(b, &under, p));
-        Ok(hrafn::live::read(&self.inner.store, of.view, &of.root, allow).await?)
+        self.live_of_asides(of, None).await
+    }
+
+    /// [`Project::live_of`] with the texts that are not on disk: each is parsed in place of the index's rows of its path
+    /// (`hrafn::live::read_asides`).
+    pub async fn live_of_asides(
+        &self,
+        of: &ViewOf,
+        asides: Option<&hrafn::aside::Asides>,
+    ) -> Result<hrafn::live::Live, ProjectError> {
+        Ok(hrafn::live::read_asides(
+            &self.inner.store,
+            of.view,
+            &of.root,
+            self.allow_under(&of.root),
+            asides,
+            hrafn::live::OWED_BUDGET,
+        )
+        .await?)
+    }
+
+    /// The check of [`Project::allowed_under`] for ROOT, as the value that `hrafn` takes.
+    pub fn allow_under(&self, root: &Path) -> Arc<hrafn::rules::Allow<'static>> {
+        let (me, root) = (self.inner.clone(), root.to_path_buf());
+        Arc::new(move |b: &saman::Blocking, p: &str| me.allowed_at(b, &root, p))
     }
 
     /// Every worktree overlay of the project.
@@ -457,16 +484,15 @@ impl Project {
         Ok(rows
             .into_iter()
             .map(|r| {
-                let (watched, checks, last) =
-                    self.inner.live(r.id, |l| (l.watched, l.checks, l.last));
+                let (checks, last) = self.inner.live(r.id, |l| (l.checks, l.last));
                 TreeLive {
                     rows: counts.get(&r.id.0).copied().unwrap_or(0),
                     id: r.id,
+                    state: self.inner.tracks.state(&r.key, r.stage),
+                    watched: self.inner.tracks.watched(&r.key),
                     key: r.key,
                     root: r.root,
                     door: r.door,
-                    state: r.state,
-                    watched,
                     checks,
                     last,
                 }
@@ -505,8 +531,8 @@ impl Project {
     }
 
     /// The history's `file-version` feed reaches the overlays (once per project): the versions waiting are taken
-    /// together, and each tree re-checks its paths; a lag (the channel dropped versions) marks every tree stale and
-    /// re-diffs it. The task ends when the feed closes. None: the project has its feed already.
+    /// together, and each tree re-checks its paths; a lag (the channel dropped versions) is a doubt of every tree, and each
+    /// one is re-diffed. The task ends when the feed closes. None: the project has its feed already.
     pub fn feed<V: FileVersion>(
         &self,
         mut rx: tokio::sync::broadcast::Receiver<V>,
@@ -547,7 +573,7 @@ impl Project {
                 let Some(inner) = weak.upgrade() else { return };
                 // an edited file is embedded before the rest (MP-14)
                 inner.note_recent(hints.values().flatten());
-                if let Err(e) = inner.hints(&hints, &HashSet::new(), lagged).await {
+                if let Err(e) = inner.hints(&hints, lagged).await {
                     tracing::warn!("search: the history feed of {}: {e}", inner.root.display());
                 }
                 if closed {

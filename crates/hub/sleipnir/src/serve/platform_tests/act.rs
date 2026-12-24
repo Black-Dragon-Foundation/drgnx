@@ -68,7 +68,7 @@ pub(super) fn running_j1(
         b,
         Frame::Start {
             r: jr(),
-            image: Some("img".into()),
+            image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
             net: vec![],

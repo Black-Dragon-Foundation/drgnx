@@ -38,12 +38,13 @@ static WORLD: OnceLock<World> = OnceLock::new();
 fn make_world() -> World {
     let dir = std::env::temp_dir().join(format!("drgnx-fuzz-mcp-{}", std::process::id()));
     let file = dir.join("work.db");
-    saman::entry(|b| {
+    let db = saman::entry(|b| {
         eitri::fs::create_dir_all(b, &dir).unwrap();
         norn::schema::make_file(b, &file).unwrap();
+        CoordDb::spawn(b, &file)
     })
     .unwrap();
-    let coord = Arc::new(Coord::new(CoordDb::spawn(&file), Arc::new(NoHub)));
+    let coord = Arc::new(Coord::new(db, Arc::new(NoHub)));
     let who = Identity::Session {
         agent: "s-0000000a".into(),
         sid: "s1".into(),

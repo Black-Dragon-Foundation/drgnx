@@ -47,4 +47,4 @@
 {"id":"hand-47","stratum":"hand","query":"how the search modes differ: text, regex, name, pattern and meaning","targets":[["docs/guide/search.md",""]],"age_days":0,"dir":"docs","half":"dev"}
 {"id":"hand-48","stratum":"hand","query":"the setting for how long a question may wait to embed fresh edits","targets":[["crates/hub/hattr/src/lib.rs",""]],"age_days":0,"dir":"crates","half":"test"}
 {"id":"hand-49","stratum":"hand","query":"how a repository's index is laid out in tables: trees, files, chunks, symbols, references","targets":[["crates/hub/hrafn/src/schema.rs",""]],"age_days":0,"dir":"crates","half":"dev"}
-{"id":"hand-50","stratum":"hand","query":"the state of each worktree: seeding, live, stale, unwatched","targets":[["crates/hub/hrafn/src/tree.rs",""]],"age_days":0,"dir":"crates","half":"test"}
+{"id":"hand-52","stratum":"hand","query":"the state of each worktree: seeding, live, stale, unwatched","targets":[["crates/hub/muninn/src/search/project/track.rs",""]],"age_days":0,"dir":"crates","half":"test"}

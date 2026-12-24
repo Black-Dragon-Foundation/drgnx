@@ -17,6 +17,7 @@ use crate::snapshot::{Applied, Change, Content, content_ids};
 use crate::state::{Cause, Pass};
 use crate::store::{ChunkIn, CodeStore, FileRow, KeyKind, RefIn, StoreError, SymbolIn, path_text};
 use crate::tree::View;
+use crate::unread::{Found, Unread};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -229,6 +230,53 @@ pub(crate) async fn build_fitted(
     }
 }
 
+/// A chunk of a text that no store holds, with the key its vector is stored under.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unstored {
+    pub line_start: u32,
+    pub line_end: u32,
+    pub symbol: Option<String>,
+    pub class: &'static str,
+    pub embed_text: String,
+    pub key: [u8; 32],
+}
+
+/// The chunks of BYTES as the file PATH that would be embedded, cut and keyed as tier 1 cuts the file: a chunk that the
+/// text did not change has the key of the stored one, so its vector is in the cache.
+pub async fn unstored_chunks(
+    set: &Arc<ParserSet>,
+    path: &str,
+    bytes: &[u8],
+    counter: Option<&dyn crate::tokens::TokenCount>,
+) -> Result<Vec<Unstored>, StoreError> {
+    let (lang, class) = crate::files::classify(path, bytes);
+    let listed = Listed {
+        path: path.to_owned(),
+        blob: String::new(),
+        class,
+        lang,
+        generated: false,
+        embed: true,
+        size: bytes.len() as u64,
+        digest: None,
+        parsed: true,
+    };
+    let built = build_fitted(set, &listed, bytes, counter).await?;
+    Ok(built
+        .chunks
+        .into_iter()
+        .filter(|c| c.embed)
+        .map(|c| Unstored {
+            line_start: c.line_start,
+            line_end: c.line_end,
+            symbol: c.symbol,
+            class: class.as_str(),
+            embed_text: c.embed_text,
+            key: c.key,
+        })
+        .collect())
+}
+
 fn build_with(
     b: &saman::Blocking,
     set: &ParserSet,
@@ -324,7 +372,8 @@ pub fn built_refs(
 
 /// Tier 1: rows rebuilt only for the files of `listed` whose blob changed (all of them after a chunker change), and
 /// dropped for the files no longer listed; one transaction per batch of files. `read` gives a listed file's bytes
-/// ([`ReadFile`]); a file that cannot be read any more is dropped like a gone one. `caches` are
+/// ([`ReadFile`]); a file that is not there any more is dropped, one that is there and cannot be read keeps its rows and is
+/// named ([`crate::unread`]). `caches` are
 /// those of the fingerprints tier 2 fills, for `keys_missing`. This is [`crate::state::apply`] with a pass of no
 /// cause of its own (a startup's, now, with no commit), which the hub's passes name.
 ///
@@ -358,13 +407,13 @@ pub async fn refresh(
 /// that is the backlog's, not an edit's.
 pub(crate) async fn pass(
     store: &CodeStore,
-    listed: &[Listed],
+    found: &Found,
     read: &ReadFile,
     caches: &[&VectorCache],
     pass: &Pass,
 ) -> Result<(Refresh, Vec<String>), StoreError> {
     let before = store.pass_cache(TIER1_CACHE_KIB).await?;
-    let out = refresh_files(store, listed, read, caches, pass).await;
+    let out = refresh_files(store, found, read, caches, pass).await;
     store.pass_cache_end(before).await?;
     out
 }
@@ -402,11 +451,14 @@ fn batches_of<'a, 'b>(changed: &'b [&'a Listed]) -> Vec<&'b [&'a Listed]> {
 
 async fn refresh_files(
     store: &CodeStore,
-    listed: &[Listed],
+    found: &Found,
     read: &ReadFile,
     caches: &[&VectorCache],
     pass: &Pass,
 ) -> Result<(Refresh, Vec<String>), StoreError> {
+    let listed = found.files.as_slice();
+    // the files that are there and cannot be read: those of the listing, and those whose read fails in this pass
+    let mut unread = found.unread.clone();
     // the pass parses with one set, and stamps its rows with that set's stamp
     let set = store.parsers().current();
     let stamp = set.stamp().to_owned();
@@ -435,7 +487,12 @@ async fn refresh_files(
     let rebuild = chunker.as_deref() != Some(CHUNKER_VERSION.to_string().as_str())
         || parse.as_deref() != Some(PARSE_VERSION.to_string().as_str())
         || langs.as_deref() != Some(stamp.as_str());
-    let names: HashSet<&str> = listed.iter().map(|l| l.path.as_str()).collect();
+    let mut names: HashSet<&str> = listed.iter().map(|l| l.path.as_str()).collect();
+    // a file that cannot be read keeps its rows, but not over a rebuild: nothing can make them with the new chunker, and
+    // the store must not hold rows of the old one
+    if !rebuild {
+        names.extend(found.unread.iter().map(|u| u.0.as_str()));
+    }
     let mut gone: Vec<String> = known
         .keys()
         .filter(|p| !names.contains(p.as_str()))
@@ -523,8 +580,16 @@ async fn refresh_files(
                     let cause = dirty.get(&l.path).copied().unwrap_or(pass.cause);
                     marks.push((l.path.clone(), cause));
                 }
-                Err(_) if known.contains_key(&l.path) => gone.push(l.path.clone()),
-                Err(_) => {}
+                Err(e) => match Unread::of_io(&e) {
+                    Some(why) => {
+                        unread.push((l.path.clone(), why));
+                        if rebuild {
+                            gone.push(l.path.clone());
+                        }
+                    }
+                    None if known.contains_key(&l.path) => gone.push(l.path.clone()),
+                    None => {}
+                },
             }
         }
         let stamps: HashMap<String, Option<i64>> = batch
@@ -575,7 +640,10 @@ async fn refresh_files(
                         let cause = dirty.get(&l.path).copied().unwrap_or(pass.cause);
                         marks.push((l.path.clone(), cause));
                     }
-                    Err(_) => gone.push(l.path.clone()),
+                    Err(e) => match Unread::of_io(&e) {
+                        Some(why) => unread.push((l.path.clone(), why)),
+                        None => gone.push(l.path.clone()),
+                    },
                 }
             }
         }
@@ -583,7 +651,12 @@ async fn refresh_files(
     let named: Vec<String> = if rebuild {
         Vec::new()
     } else {
-        let skip: HashSet<&str> = gone.iter().chain(&moved).map(String::as_str).collect();
+        let skip: HashSet<&str> = gone
+            .iter()
+            .chain(&moved)
+            .chain(unread.iter().map(|u| &u.0))
+            .map(String::as_str)
+            .collect();
         changed
             .iter()
             .filter(|l| !skip.contains(l.path.as_str()))
@@ -592,7 +665,8 @@ async fn refresh_files(
     };
     out.files_changed += gone.len() as u32;
     let (p, head) = (pass.clone(), pass.head.clone());
-    // the last batch: the gone files, the rebuild's stamps, the commit, and the dirty rows the pass served
+    // the last batch: the gone files, those that cannot be read, the rebuild's stamps, the commit, and the dirty rows the
+    // pass served
     let mut last: Vec<Change> = gone
         .iter()
         .map(|p| Change::Remove {
@@ -601,6 +675,13 @@ async fn refresh_files(
         })
         .collect();
     last.push(Change::PathKeys(Some(gone.clone())));
+    last.push(Change::Unreads {
+        view: View::Base,
+        scope: None,
+        found: unread,
+        at: pass.at,
+        mark: pass.mark,
+    });
     if rebuild {
         last.push(Change::PathKeys(None));
         for (k, v) in [

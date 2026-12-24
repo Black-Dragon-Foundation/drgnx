@@ -1,0 +1,297 @@
+//! `change replace`: which matches of the named places change.
+//!
+//! test-pattern: pure (P), with the real grammars for the pattern rows.
+
+use super::*;
+use serde_json::json;
+use std::sync::Arc;
+
+fn set() -> Arc<ParserSet> {
+    let mut out = None;
+    saman::entry(|b| out = Some(Arc::new(muninn::parse_worker::test_set(b)))).unwrap();
+    out.unwrap()
+}
+
+/// The texts after ARGS over FILES, and the answer; SEEN is what the session read.
+fn run_seen(
+    files: &[(&str, &str)],
+    args: Value,
+    seen: &[Sent],
+) -> villa::Result<(BTreeMap<String, String>, Replaced)> {
+    let mut all: BTreeMap<String, String> = files
+        .iter()
+        .map(|(p, t)| ((*p).to_owned(), (*t).to_owned()))
+        .collect();
+    let (changes, replaced) = plan(&all, &from_args(&args)?, &set(), seen)?;
+    let out = hefill::apply::apply(&mut all, &changes, &|_| None);
+    assert!(
+        out.iter()
+            .all(|o| matches!(o, hefill::apply::Outcome::In { .. })),
+        "{out:?}"
+    );
+    Ok((all, replaced))
+}
+
+fn run(files: &[(&str, &str)], args: Value) -> villa::Result<(BTreeMap<String, String>, Replaced)> {
+    run_seen(files, args, &[])
+}
+
+fn refused(files: &[(&str, &str)], args: Value) -> String {
+    run(files, args).unwrap_err().to_string()
+}
+
+/// A glob place is each file that it matches: a file with no match is no error, a file outside it is not touched, and a
+/// file that the list also names by its path keeps that entry alone.
+#[test]
+fn a_glob_names_each_matching_file_and_no_other() {
+    let files = [
+        ("src/a.rs", "old\nold\n"),
+        ("src/b.rs", "none\n"),
+        ("src/c.rs", "old\nold\n"),
+        ("notes.txt", "old\n"),
+    ];
+    let listed: Vec<String> = files.iter().map(|(p, _)| (*p).to_owned()).collect();
+    let args = json!({"handles": ["src/*.rs:all", "src/c.rs:2"], "old": "old", "new": "n"});
+    let replace = expand(from_args(&args).unwrap(), &listed).unwrap();
+    let mut all: BTreeMap<String, String> = files
+        .iter()
+        .map(|(p, t)| ((*p).to_owned(), (*t).to_owned()))
+        .collect();
+    let (changes, done) = plan(&all, &replace, &set(), &[]).unwrap();
+    hefill::apply::apply(&mut all, &changes, &|_| None);
+    assert_eq!(all["src/a.rs"], "n\nn\n");
+    assert_eq!(all["src/c.rs"], "old\nn\n");
+    assert_eq!(all["notes.txt"], "old\n");
+    assert_eq!(done.unmatched, Vec::<String>::new());
+}
+
+#[test]
+fn a_glob_with_no_file_too_many_files_or_lines_is_refused() {
+    let args = |place: &str| json!({"handles": [place], "old": "a", "new": "b"});
+    let why = |place: &str, files: &[String]| {
+        expand(from_args(&args(place)).unwrap(), files)
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(why("*.go:all", &["a.rs".to_owned()]).contains("no file matches"));
+    let many: Vec<String> = (0..=GLOB_FILES).map(|i| format!("f{i}.rs")).collect();
+    assert!(why("*.rs:all", &many).contains("make them narrower"));
+    let lines = from_args(&args("*.rs:3")).unwrap_err().to_string();
+    assert!(lines.contains("a glob names whole files"), "{lines}");
+}
+
+#[test]
+fn a_literal_replace_changes_the_named_places_and_no_other() {
+    let a = "old_name();\nkeep old_name\nold_name_2(old_name, old_name);\n";
+    let (got, r) = run(
+        &[("a.rs", a), ("b.rs", "old_name\n")],
+        json!({"handles": ["a.rs:1", "a.rs:3", "a.rs:3"], "old": "old_name", "new": "n", "word": true}),
+    )
+    .unwrap();
+    assert_eq!(got["a.rs"], "n();\nkeep old_name\nold_name_2(n, n);\n");
+    assert_eq!(got["b.rs"], "old_name\n");
+    assert_eq!(r.files, BTreeMap::from([("a.rs".to_owned(), 3)]));
+}
+
+/// Each place is resolved on the text before the call: a change that adds lines does not move the next place.
+#[test]
+fn a_change_that_adds_lines_does_not_move_the_next_place() {
+    let (got, r) = run(
+        &[("a.rs", "one(x);\nkeep\none(y);\n")],
+        json!({"handles": ["a.rs:1", "a.rs:3"], "old": "one(", "new": "// two\ntwo("}),
+    )
+    .unwrap();
+    assert_eq!(got["a.rs"], "// two\ntwo(x);\nkeep\n// two\ntwo(y);\n");
+    assert_eq!(r.files["a.rs"], 2);
+}
+
+#[test]
+fn places_that_share_a_line_are_refused() {
+    let e = refused(
+        &[("a.rs", "x\nx\nx\n")],
+        json!({"handles": ["a.rs:1-2", "a.rs:2-3"], "old": "x", "new": "y"}),
+    );
+    assert!(e.contains("a.rs:1-2") && e.contains("a.rs:2-3"), "{e}");
+}
+
+#[test]
+fn a_long_place_is_refused_and_the_whole_file_needs_its_word() {
+    let e = refused(
+        &[("a.rs", "x\n")],
+        json!({"handles": ["a.rs:1-51"], "old": "x", "new": "y"}),
+    );
+    assert!(e.contains("a.rs:all"), "{e}");
+    let (got, r) = run(
+        &[("a.rs", "x\nz\nx\n")],
+        json!({"handles": ["a.rs:all"], "old": "x", "new": "y"}),
+    )
+    .unwrap();
+    assert_eq!(got["a.rs"], "y\nz\ny\n");
+    assert_eq!(r.files["a.rs"], 2);
+}
+
+/// One place without a match stops them all, unless the call says `partial`.
+#[test]
+fn a_place_with_no_match_changes_nothing_unless_partial() {
+    let files = [("a.rs", "old\nnew\n")];
+    let e = refused(
+        &files,
+        json!({"handles": ["a.rs:1", "a.rs:2"], "old": "old", "new": "n"}),
+    );
+    assert!(e.contains("no match") && e.contains("a.rs:2"), "{e}");
+    let (got, r) = run(
+        &files,
+        json!({"handles": ["a.rs:1", "a.rs:2"], "old": "old", "new": "n", "partial": true}),
+    )
+    .unwrap();
+    assert_eq!(got["a.rs"], "n\nnew\n");
+    assert_eq!(r.unmatched, ["a.rs:2"]);
+    let e = refused(
+        &files,
+        json!({"handles": ["a.rs:2"], "old": "old", "new": "n", "partial": true}),
+    );
+    assert!(e.contains("no match"), "{e}");
+}
+
+#[test]
+fn a_file_with_no_newline_at_its_end_keeps_that() {
+    let (got, _) = run(
+        &[("a.rs", "x\nold")],
+        json!({"handles": ["a.rs:2"], "old": "old", "new": "new"}),
+    )
+    .unwrap();
+    assert_eq!(got["a.rs"], "x\nnew");
+}
+
+#[test]
+fn a_handle_of_other_text_or_a_place_outside_the_file_changes_nothing() {
+    let h = Handle::of("a.rs", None, "old\n", 1, 1).fmt();
+    let e = refused(
+        &[("a.rs", "changed old\n")],
+        json!({"handles": [h], "old": "old", "new": "new"}),
+    );
+    assert!(e.contains("a.rs:1"), "{e}");
+    let e = refused(
+        &[("a.rs", "old\n")],
+        json!({"handles": ["a.rs:9"], "old": "old", "new": "new"}),
+    );
+    assert!(e.contains("a.rs:9"), "{e}");
+}
+
+/// The session read other text at the line that a place names: the place may be an old line number. A handle of the text
+/// now is still proof.
+#[test]
+fn a_place_that_the_session_read_with_other_text_is_refused() {
+    let was = "a\nold one\nz\n";
+    let seen = [Sent {
+        handle: Handle::of("a.rs", None, was, 1, 3),
+        call: 1,
+        text: Some(was.to_owned()),
+    }];
+    let files = [("a.rs", "old moved\nold here\nz\n")];
+    let e = run_seen(
+        &files,
+        json!({"handles": ["a.rs:2"], "old": "old", "new": "n"}),
+        &seen,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("a.rs:2") && e.contains("read"), "{e}");
+    let h = Handle::of("a.rs", None, "old here\n", 2, 2).fmt();
+    let (got, _) = run_seen(
+        &files,
+        json!({"handles": [h], "old": "old", "new": "n"}),
+        &seen,
+    )
+    .unwrap();
+    assert_eq!(got["a.rs"], "old moved\nn here\nz\n");
+    // a line that reads as the session saw it: allowed, and the file is named as changed
+    let (_, r) = run_seen(
+        &[("a.rs", "a changed\nold one\nz\n")],
+        json!({"handles": ["a.rs:2"], "old": "old", "new": "n"}),
+        &seen,
+    )
+    .unwrap();
+    assert!(r.changed_since_read.contains("a.rs"), "{r:?}");
+}
+
+#[test]
+fn a_pattern_replace_changes_every_match_in_scope_and_none_outside() {
+    let a = "fn f() {\n    log(a);\n    log(\n        b,\n    );\n    log(c);\n}\n";
+    let (got, r) = run(
+        &[("a.rs", a)],
+        json!({"handles": ["a.rs:2", "a.rs:3"], "pattern": "log($A)", "rewrite": "trace($A)"}),
+    )
+    .unwrap();
+    assert_eq!(
+        got["a.rs"],
+        "fn f() {\n    trace(a);\n    trace(b);\n    log(c);\n}\n"
+    );
+    assert_eq!(r.files, BTreeMap::from([("a.rs".to_owned(), 2)]));
+}
+
+#[test]
+fn a_pattern_with_no_grammar_is_refused_with_the_language() {
+    let e = refused(
+        &[("a.txt", "log(a)\n")],
+        json!({"handles": ["a.txt:1"], "pattern": "log($A)", "rewrite": "t($A)"}),
+    );
+    assert!(e.contains("a.txt"), "{e}");
+    assert!(e.to_lowercase().contains("grammar"), "{e}");
+}
+
+/// The answer shows the changed lines before and after, and no other line of the file.
+#[test]
+fn the_answer_shows_each_changed_line_and_no_other() {
+    let (_, r) = run(
+        &[("a.rs", "secret_value = 1;\n    let v = old;\n")],
+        json!({"handles": ["a.rs:2"], "old": "old", "new": "new"}),
+    )
+    .unwrap();
+    let text = r.text();
+    assert!(text.contains("replaced 1 matches in 1 files"), "{text}");
+    assert!(
+        text.contains("a.rs:2 -let v = old; +let v = new;"),
+        "{text}"
+    );
+    assert!(!text.contains("secret_value"), "{text}");
+}
+
+/// `PATH:LINE@HASH` is what a search shows: the hash of the line without its line end. When the line still has it, the
+/// place is taken, whatever the session read before (the search is newer).
+#[test]
+fn a_place_with_the_hash_of_the_shown_line_is_taken() {
+    let was = "x\nsomething else\n";
+    let seen = [Sent {
+        handle: Handle::of("a.rs", None, was, 1, 2),
+        call: 1,
+        text: Some(was.to_owned()),
+    }];
+    let (got, _) = run_seen(
+        &[
+            ("a.rs", "x\nold_name();\n"),
+            ("p@1/b.rs", "old_name();\r\n"),
+        ],
+        json!({"handles": ["a.rs:2@356d22", "p@1/b.rs:1@356d22"], "old": "old_name", "new": "n"}),
+        &seen,
+    )
+    .unwrap();
+    assert_eq!(got["a.rs"], "x\nn();\n");
+    assert_eq!(got["p@1/b.rs"], "n();\r\n");
+}
+
+/// The lines moved after the search and the same word stands at the named line: the hash does not agree.
+#[test]
+fn a_place_whose_line_moved_is_refused_and_says_search_again() {
+    let files = [("a.rs", "    old_name();\nold_name();\n")];
+    let e = refused(
+        &files,
+        json!({"handles": ["a.rs:1@356d22"], "old": "old_name", "new": "n"}),
+    );
+    assert!(e.contains("a.rs:1") && e.contains("search again"), "{e}");
+    let e = refused(
+        &files,
+        json!({"handles": ["a.rs:2@35"], "old": "old_name", "new": "n"}),
+    );
+    assert!(e.contains("not a handle or a place"), "{e}");
+}

@@ -59,6 +59,7 @@ impl FreezeWhy {
     /// The signal and its value, in words, for a log line: `memory pressure 12 %`.
     fn words(self) -> String {
         match self.signal {
+            Some(Signal::MemCritical) => "the machine's memory pressure is critical".to_string(),
             Some(s) => format!("{} pressure {} %", s.pressure_name(), self.pct),
             None => "no pressure named".to_string(),
         }
@@ -195,6 +196,10 @@ impl<W: Write + 'static> Serve<W> {
             } => self.slow_job(job, Some(*memory_high_mib)),
             Action::Unslow { job } => self.slow_job(job, None),
             Action::Shed { job } | Action::KillPresent { job } => self.shed(job, why),
+            Action::Unended { job } => annall::eline!(
+                "sleipnir serve: job {} did not end though it was asked to for critical memory; another job may be ended",
+                job.0
+            ),
             Action::Freeze {
                 job,
                 reclaim_mib,

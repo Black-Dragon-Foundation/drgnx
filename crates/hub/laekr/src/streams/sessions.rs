@@ -22,7 +22,7 @@ use crate::git_actions::run::{As, LOCAL, git};
 
 /// The outside writer of the text the disk held before a session's first write to a file: the base, which blame leaves out
 /// (no record wrote it).
-pub(super) const DISK_BASE: &str = "disk";
+pub(crate) const DISK_BASE: &str = "disk";
 
 /// Whether writer `spec` is the disk's outside writer (the registry names an outside tool `outside:<tool>`).
 pub(super) fn is_disk_base(spec: &spor::WriterSpec) -> bool {

@@ -38,7 +38,7 @@ Pass `worktree` (absolute path) in args when you work in a worktree. Use search 
 struct Code;
 
 /// The folder a caller's questions are about: the folder it works in.
-fn root_of(who: &Identity) -> Option<std::path::PathBuf> {
+pub(super) fn root_of(who: &Identity) -> Option<std::path::PathBuf> {
     match who {
         Identity::Session { home, .. } => Some(home.clone()),
         Identity::Outside { home, .. } => home.clone(),
@@ -48,7 +48,7 @@ fn root_of(who: &Identity) -> Option<std::path::PathBuf> {
 
 /// The key of a caller's seen ledger: an outside agent's bridge identity, a hub session's id as `session:SID`; none for no
 /// identity.
-fn session_of(who: &Identity) -> Option<String> {
+pub(super) fn session_of(who: &Identity) -> Option<String> {
     match who {
         Identity::Session { sid, .. } => Some(format!("session:{sid}")),
         Identity::Outside { id, .. } => Some(id.clone()),

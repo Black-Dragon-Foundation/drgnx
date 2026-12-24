@@ -175,6 +175,21 @@ impl Front {
 }
 
 impl einherjar::host::Host for Front {
+    fn overlay_holds<'a>(&'a self, key: &'a str, path: &'a Path) -> Boxed<'a, bool> {
+        Box::pin(async move {
+            let Some(svc) = laekr::streams::service_of(self) else {
+                return false;
+            };
+            let key = key.to_owned();
+            match svc.overlay_holds(path, move |k| k == key).await {
+                Ok(held) => held,
+                Err(e) => {
+                    tracing::warn!(error = %e, "the overlay check of a write failed");
+                    false
+                }
+            }
+        })
+    }
     fn agent_hub(&self) -> &einherjar::Hub {
         &self.core.agents
     }
@@ -630,6 +645,35 @@ impl laekr::host::Host for Front {
     fn taps(&self) -> &laekr::streams::tap::Taps {
         &self.core.taps
     }
+    fn parser_set(&self) -> Arc<hrafn::chunk::ParserSet> {
+        self.search.parsers().current()
+    }
+    fn seen<'a>(&'a self, key: String) -> Boxed<'a, villa::Result<Vec<hefill::ledger::Sent>>> {
+        Box::pin(async move {
+            let Some(db) = muninn::host::Host::runtime_db(self) else {
+                return Ok(Vec::new());
+            };
+            db.read(move |c| hefill::seen::ledger_of(c, &key))
+                .await
+                .map_err(|e| villa::Error::invalid(format!("the seen ledger: {e}")))
+        })
+    }
+    fn denied<'a>(&'a self, path: std::path::PathBuf) -> Boxed<'a, Option<String>> {
+        Box::pin(async move {
+            // a deny list that cannot be read refuses, with its own words
+            self.search
+                .refuse_denied(path, "path")
+                .await
+                .err()
+                .map(|e| e.message)
+        })
+    }
+    fn editor_unsaved<'a>(
+        &'a self,
+        root: &'a Path,
+    ) -> Boxed<'a, villa::Result<muninn::host::EditorTexts>> {
+        muninn::host::Host::unsaved_texts(self, root)
+    }
     fn remotes(&self) -> &laekr::git_actions::Remotes {
         &self.core.git
     }
@@ -693,6 +737,30 @@ impl muninn::host::Host for Front {
     }
     fn runtime_db(&self) -> Option<urdr::Handle> {
         self.gate.runtime_db()
+    }
+    fn overlay_texts<'a>(
+        &'a self,
+        session: &'a str,
+        root: &'a Path,
+    ) -> Boxed<'a, villa::Result<hrafn::aside::Overlaid>> {
+        Box::pin(async move {
+            match laekr::streams::service_of(self) {
+                Some(svc) => svc.overlay_texts(session, root).await,
+                None => Ok(Vec::new()),
+            }
+        })
+    }
+    fn unsaved_texts<'a>(
+        &'a self,
+        root: &'a Path,
+    ) -> Boxed<'a, villa::Result<muninn::host::EditorTexts>> {
+        // the editors' journals, which the streams service reads: the one source, for searches and for `tx`
+        Box::pin(async move {
+            match laekr::streams::service_of(self) {
+                Some(svc) => svc.unsaved_texts(root).await,
+                None => Err(villa::Error::conflict("the hub is starting")),
+            }
+        })
     }
 }
 

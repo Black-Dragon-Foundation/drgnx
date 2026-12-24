@@ -88,13 +88,26 @@ pub async fn search_reranked(
     now: &crate::query::NowText,
     rr: Option<&dyn Reranker>,
 ) -> Result<Answer, crate::StoreError> {
+    search_reranked_with(store, q, view, qvec, now, Default::default(), rr).await
+}
+
+/// [`search_reranked`] over the store and EXTRA ([`crate::query::search_with`]).
+pub async fn search_reranked_with(
+    store: &crate::CodeStore,
+    q: &crate::query::Query,
+    view: crate::View,
+    qvec: Option<(&crate::cache::VectorCache, &[f32])>,
+    now: &crate::query::NowText,
+    extra: std::sync::Arc<crate::query::Extra>,
+    rr: Option<&dyn Reranker>,
+) -> Result<Answer, crate::StoreError> {
     let Some(rr) = rr else {
-        return crate::query::search(store, q, view, qvec, now).await;
+        return crate::query::search_with(store, q, view, qvec, now, extra).await;
     };
     let k = q.k.max(1) as usize;
     let mut wide = q.clone();
     wide.k = q.k.max(TOP as u32);
-    let mut a = crate::query::search(store, &wide, view, qvec, now).await?;
+    let mut a = crate::query::search_with(store, &wide, view, qvec, now, extra).await?;
     if let Err(e) = apply(&mut a, &q.text, rr, TOP).await {
         a.say(crate::query::VectorsWhy::Rerank(
             crate::query::RerankWhy::Failed(e.to_string()),

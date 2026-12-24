@@ -40,10 +40,13 @@ limit: two btrfs subvolumes of one physical disk have two device ids, so they ar
 disk that left `normal`, with the store whose level holds it; the fact is `disk-pressure/<device>` on the bus.
 
 Tier 2 holds while a disk of a store it writes to (the code store, a vector cache, the history) is `elevated`
-(`store-slow`, with the reason); `index now` goes through `elevated` and stops at `saturated`, like the disk floor. The
-hold ends when the disk's reading moves, or when the reading that holds is older than `urdr::pressure::STALE` (60 s): an old
-reading is no evidence of the disk now, so tier 2 goes on and its next write measures again. The code store writes
-a pass's batches on the background lane (`hrafn::snapshot::lane_of`); a batch of metadata (the user's pause bit) is on the
+(`store-slow`, with the reason and the store that gave it); it asks each disk once, however many of its stores are on
+it (`project::pressure::by_disk`). A pass that runs when a cache's or the history's disk becomes `saturated` asks no
+source for it (`Slot::saturated`) and goes back to the hold, so there is one place that waits. `index now` goes
+through `elevated` and stops at `saturated`, like the disk floor. The hold ends when the disk's reading
+moves, or when the reading that holds is older than `urdr::pressure::STALE` (60 s): an old reading is no evidence of the
+disk now, so tier 2 goes on and its next write measures again. The code store writes a pass's batches on
+the background lane (`hrafn::snapshot::lane_of`); a batch of metadata (the user's pause bit) is on the
 interactive lane.
 
 The hub's own type is `muninn::search::manage::RootState`; `From<&RootState>` for the wire's enum is the one mapping (an
@@ -153,6 +156,14 @@ store file also goes out on the change bus as `store-pressure/<folder>/<file>`; 
 files as text, so `symbols`, `outline`, `map` and `usages` find no definitions in them. Such an answer is never `exact`:
 its lag carries `no-grammar` (`LagWhy::NoGrammar`) and names the packs whose grammar is missing.
 
+**The editor's unsaved text and the answer.** A query asks the host for the texts that the editor holds and has not saved
+(`muninn::host::Host::unsaved_texts`; see [hub.md](hub.md), "Texts that are not on disk"). A read that fails, or that does
+not end in a second (`EDITOR_WAIT`), never fails the query: the saved text answers, and the lag `editor-unread`
+(`LagWhy::EditorUnread`) says so. The answer does not repeat the error, because the error names a file, which the deny-list
+can keep out; the hub's log has it. A document that has unsaved text and no file that the hub knows cannot be shown:
+`view.unplaced` is the number of them. It is no lag, because the journal of a file that is gone stays, and each answer of
+that checkout would else never be exact again.
+
 ## The read lane and one version per query
 
 A planned read (`CodeStore::snapshot_planned`) runs on the store's read lane (`reads.rs`, `urdr::Handle::read_tx`: a
@@ -187,20 +198,28 @@ chunks, symbols and references and clears `owed`.
 
 What the fast path cannot vouch for goes to the pass: a path git converts (`core.autocrlf`, a filter, `eol`, `ident`),
 a file over 256 KiB or with over 16 Ki grams, a file the rules list unparsed, a path no row names that git does not list,
-and a burst's overflow (256 saves). A change of `.gitattributes`, `.gitignore`, `.drgnx/search.toml` or git's own config
-makes a pass over everything due.
+and a burst's overflow (256 saves). A change of `.gitattributes`, `.gitignore`, `.drgnx/search.toml`, `info/exclude` or git's own
+config makes a pass over everything due, and the tree joins its watcher again (runtime.md, "The gate").
 
 **A folder that goes away.** The kernel tells of a folder that moved by one event and names none of its files. The
 watcher sends `FolderGone`, and the step that writes the events makes of it a change of each file that the rows have below
 that folder, in the main checkout and in a worktree; each is read as it is now, so its row goes.
 
+**A file that cannot be read.** Only an error that says that no regular file is there (nothing, a link, a FIFO, a folder) is a
+deletion. Each other error (a permission, the disk) is a row of the table `unreadable` with its reason (`hrafn::Unread`),
+and the file keeps the rows of its last read. A pass and a worktree's diff write this set for all that they listed, a save
+for its one path; a later save outranks an older listing by the watcher's sequence, as for the file's row. The path is
+neither dirty nor due. It goes out when it is read or gone. There are two limits. A rebuild (a new chunker or grammar) drops
+the rows of such a file, because only its bytes can make new ones; the answers still name it. And a file that git does not
+track, below a folder that cannot be opened, counts as gone: git does not name it.
+
 **Taken means written.** The step that takes the watcher's events out of the project's queue and writes them to the
 store (`Inner::take_events`) is one job of its own ordered owner: one step at a time, each to its end, also when its
 caller stops waiting (a query's gate at its limit). A query that comes meanwhile waits for the step within the gate's
 wait, and past it the answer's lag says `base-pass`; it never reads the store without a save that another caller took.
-A step that fails keeps what it took in memory (past the queue's cap, as one overflow), and the next event, wake or
-query writes it first; until then each answer lags. After a restart the open's catch-up finds those files, and when that
-listing fails, a pass over everything is due.
+A step that fails keeps what it took in memory (past the queue's cap, as one overflow), and the next event or query writes
+it first, or the driver after 30 s; until then each answer lags. After a restart the pass that each open makes due finds
+those files.
 
 **Order.** The watcher's sequence is the save's `seq`, kept in the row (`file.seq`). A save no newer than the row's is
 refused, and a pass carries the sequence its listing began at (`Pass::mark`, `Change::Guard`): a row whose save is

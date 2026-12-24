@@ -5,6 +5,7 @@
 //! - [`streams`]: the streams service: the log of each writer's events, the views and hunks, the merges;
 //! - [`undo`]: revert, fork, take and redo of an agent's work;
 //! - [`git_actions`]: the hub's git commands and views;
+//! - [`overlay`]: a session's changes that are not on disk, their `check` and their `commit`;
 //! - [`ranges`], [`project`]: the line ranges and the project rules of an edit;
 //! - [`snapshot`]: the snapshot of a step;
 //! - [`host`]: what these services ask of the hub.
@@ -15,6 +16,7 @@ use stofn::proc;
 
 pub mod git_actions;
 pub mod host;
+pub mod overlay;
 pub mod project;
 pub mod ranges;
 pub mod snapshot;

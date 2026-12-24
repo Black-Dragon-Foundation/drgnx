@@ -30,6 +30,18 @@ pub fn hash_of(text: &str) -> String {
         .collect()
 }
 
+/// The hex characters of [`line_hash`].
+pub const LINE_HASH_HEX: usize = 6;
+
+/// The hash of one line as a search answer shows it (`PATH:LINE@HASH: text`): the first characters of [`hash_of`] the
+/// line without its line end.
+pub fn line_hash(line: &str) -> String {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    let mut hash = hash_of(line.strip_suffix('\r').unwrap_or(line));
+    hash.truncate(LINE_HASH_HEX);
+    hash
+}
+
 /// The bytes of the digest that a handle keeps (2 hex characters each).
 const HASH_BYTES: usize = 6;
 

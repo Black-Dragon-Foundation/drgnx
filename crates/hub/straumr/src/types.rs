@@ -5,6 +5,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+/// The name of the stream store (`spor`) on the bus: the edits and the agents' overlays.
+pub const STREAMS: &str = "streams";
+
 /// A store's name on the bus (`jobs`, `history`, `records`, a Hrafn index): the owner's, one per owner.
 #[derive(
     Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,

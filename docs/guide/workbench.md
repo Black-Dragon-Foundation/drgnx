@@ -44,3 +44,156 @@ call that sent it and the text). It answers a read with it:
 
 A `clear` or a compaction of the agent's context empties its ledger, and so does the end of the agent process. A hub restart
 keeps the ledger; a power loss may drop the last rows, and the text is then sent in full again.
+
+## The overlay: change, check, commit
+
+An agent does not write to the disk. Its changes go into its **overlay**: one fork of the editing model for each agent
+session and worktree. The files on the disk stay as they are until a commit. While a file is
+in an overlay, the agent's own edit of it is refused (the hook of an outside agent, and the file requests of a session
+that drgnx runs): commit or discard first.
+
+- **`change`** puts changes into the overlay. Op `edit` takes `changes`: each one names a range by `handle`, or by `path`
+  and `lines` (`"3-3"`), or `after` a line, or `create` for a new file, and gives the `new` text. Op `patch` takes a
+  patch with context lines and no line numbers. Each change has its own outcome line (`1. in H:…` or `1. refused (…)`).
+  A handle that a `code` answer gave for a file of the overlay is a handle of the overlay's text, so it is accepted by
+  an edit in that overlay. A handle of text that your editor holds and has not saved is refused by that name: save the
+  file first.
+- **`change replace`** makes one replacement in a list of places. `handles` names them: each entry is a handle, a
+  `path:line@hash` as a search answer gives it, a `path:line`, `path:12-40` (at most 50 lines), or `path:all` for a
+  whole file. A path with `*` and `:all` (`crates/**/*.rs:all`) names each file of the worktree that the glob matches:
+  no file on the deny-list, at most 500 files, and a file with no match is not an error. A glob with no `/` matches at any
+  depth. An exact line of a `code search` answer to an agent reads `path:line@hash: text`; the hash is of that line.
+  When the line has another text now, `replace` refuses the place: search again. A ranked hit ends in a handle, which
+  does the same for all its lines. Give `old` and
+  `new` (literal text; with `word`, only whole words), or a structural `pattern` and its `rewrite` (only for a language
+  with a grammar; a match belongs to a place when it begins in its lines).
+  - All places are found on the text before the call. So a place that adds lines does not move the next one. Two places
+    with different lines that share a line are refused.
+  - When one place has no match, nothing changes and the answer names each such place. With `partial: true`, the other
+    places change.
+  - A handle of other text is refused. A `path:line` place with no hash is refused when the session read other text at
+    one of its lines: read the file again, or give a handle. It proves less than a handle or a hash: the lines can move
+    after the search, so look at the lines that the answer shows.
+  - The answer shows each changed line before and after, in short form (at most 30), and names each file that changed
+    since the session read it.
+- **`change rename`** renames one Rust definition and its uses in one call. `def` is the place of the definition
+  (`path:line`, or the place or handle that a search gave), `to` is the new name. The answer shows each changed line
+  before and after (at most 30).
+  - A use is changed only when the text itself decides it: an import, a path (`module::name`, `Type::name`), a bare use
+    in the definition's file or in a file that imports it, and `self.name()` or `Self::name` in an `impl` of the type in
+    its own file. **A method that is called on a value is never proven**: the resolver reads no types, so `v.len()` can
+    be a call on any type.
+  - A path also counts from another crate of the workspace, when it starts with the crate's name in `Cargo.toml`
+    (`[lib] name`, else the package name with `-` as `_`) and that crate depends on it and does not rename it; and
+    through a `pub use` of the definition under its own name (a glob `pub use` does not count).
+  - Every other place in Rust files that has the name is listed, and nothing changes: a method on a value, the body of a
+    macro, a glob import, a local of the same name, another crate's `crate::` path. Each comes as `path:line@hash` with
+    its line. Copy each into `include` (it is a use) or `skip` (it is not) and call again. A place that you left out is
+    named again. A line that changed since the answer is refused. The answer lists at most 40 places, with a count of
+    each reason when there are more: answer these and call again for the next ones, or, for a name that many types
+    have, use `search` and `replace`.
+  - A file that is not Rust has no use that the call changes. The answer says how many of them hold the name and names
+    at most five: a document or a test case can need a change by hand.
+  - A string that holds the name is not a use and does not change (an attribute such as `default = "name"` too: your
+    type check finds it). A comment is not a use: the name changes in a code span or a doc link written as `` `name` ``
+    (for a method only as `` `Type::name` ``), in the files where code changes. A link without backticks stays.
+  - Run `tx check` and then your type check: they are the proof of the rename.
+  - A file on the deny list, and a link that leaves the worktree, are not read.
+- **`change imports`** changes the `use` declarations at the top level of Rust files. `add` and `remove` are lists of
+  `{"path": …, "item": …}`, with the item as written after `use` (`a::b::C`, `a::b::C as D`; `remove` also takes the
+  name the file uses). An added import joins the declaration of its module when there is one. `prune: true` removes the
+  unused imports of the files that the overlay has changed.
+  - A removal of an import that is not there changes nothing at all.
+  - `pub use`, a glob, `as _` and a declaration with an attribute are never pruned.
+  - A trait is used through its methods, with no mention of its name, and the tool reads no types. So an unused import
+    is removed only when it is surely no trait: a module, a function, a macro or a constant by its name, or a type that
+    the workspace declares. The answer lists each other one; put it in `remove` when you know that it is no trait.
+- **`change signature`** changes the parameters of one Rust function and the arguments of every call that the resolver
+  proves. `def` is the place of the function; `edits` is a list, applied in order, of `{"add": {"at", "decl", "value"}}`,
+  `{"remove": {"at"}}` and `{"move": {"from", "to"}}`. Positions count from 0 and leave out `self`. Every call gets
+  `value` for an added parameter.
+  - A use that is not proven refuses the call, and `include` and `skip` answer it, as for `rename`. A use as a function
+    value is not proven: its calls are not at that place.
+  - Refused: a method of a trait or of a trait's `impl`, the removal of a parameter that the body names, a list with a
+    comment, and edits with which a file does not parse.
+  - A call over several lines becomes one line: `tx check` with the format command puts it back.
+- **`change move`** moves one top-level item of a Rust file (a function, type, constant or static, with its doc
+  comments and attributes) to another file of the same crate. `def` is the place of the item; `to` is the file, which
+  must exist (`change edit` creates one, and you declare its `mod`).
+  - The item takes the imports that it names; each proven use names the new place, and the old file imports the item
+    when it still uses it. A private item becomes `pub(crate)` when a use stays outside its new module. Imports of the
+    old file that only the item used go.
+  - A use that is not proven refuses the call, and `include` and `skip` answer it, as for `rename`.
+  - Refused: a method, a move to a module that has the name, a `self::` or `super::` path in the item, a private
+    neighbour that the item uses, and a use from another crate.
+  - The answer names as "not proven" what only the types can show: a trait that the item uses through its methods, a
+    glob import, and a private field or method that the old place allowed (a field of the moved type that the old file
+    names, or a private member of the old file that the item names). The names are matched with no types, so a member of
+    another type with the same name is listed too.
+- **`code` reads the overlay.** `read`, `symbols`, `outline`, `usages`, exact `search` and structural `pattern` search
+  of the agent answer from the overlay text of a changed file (parsed at read time), and from the disk for every other
+  file. Another agent and you do not see the overlay. A structural answer says how many overlay files have no vectors.
+  An exact hit, a definition, a use and an outline of a file whose text is not the disk's say so: `source` is
+  `overlay`, or `unsaved` for text that your editor holds.
+- **Search by meaning reads the overlay too.** A ranked search never gives the old text of a changed file. It ranks the
+  new text of an overlay file when the vectors of the project come from the model engine of this machine: the first
+  search after a change embeds the changed parts in the background and does not wait for them, and a later search finds
+  them (its hits say `overlay`). The lag line says `N changed files not ranked by meaning (search exact or symbols): …`
+  and names them (at most ten): text that has no vector yet, unsaved editor text (it never gets one), every changed
+  file when another machine or the built-in model ranks the search, or files past the 64 MiB that the hub holds for
+  such vectors. The vectors are in memory only: no overlay text is written to the index or sent to another machine.
+- **`tx check`** answers the problems on the changed lines (the parser's errors, the unresolved names, and the
+  problems of the format and rules commands below) and a `token`. The token binds a commit to exactly these texts.
+- **`tx commit`** takes the `token`, and an optional `message`. It writes the files only when the token is the one
+  `check` gave for the overlay as it is now, and each file on the disk is as it was when the overlay first touched it,
+  or has the overlay's text already. Each file is compared again just before its own write. The write is read back.
+  When the overlay is in a git worktree, the files are committed in one git commit. When your editor holds unsaved text
+  of one of these files that differs from the disk, `check` names the file and `commit` writes nothing: save or drop
+  that text first. When the hub cannot read the unsaved text of a file, `check` and `commit` refuse and name it.
+  - While a commit runs, the session's `change` is refused. When the hub stops in the middle, the overlay is open again:
+    `check` and `commit` once more.
+  - A refusal before the first write writes nothing and keeps the overlay. When a write fails or does not read back,
+    the answer names the files that were not written and the files that were written and not committed. Commit again
+    after you repair the cause.
+  - When git does not take the commit after the write, the answer names the files, says that they are written to the
+    disk and NOT committed, and gives git's words; the overlay is over then.
+- **`tx rebase`** applies the overlay again on the disk's text now (a three-way merge by lines). A file that meets a change
+  of the disk on the same lines keeps the overlay text, and the overlay is `diverged` until the agent changes it.
+- **`tx discard`** ends the overlay and drops its texts. **`tx status`** names its state and its files.
+
+### What the hub does not write for an agent
+
+`change` and `tx` ask what the agent's own edit tool asks, before the hub reads or writes a file:
+
+- A path under `.git` (in any case form), the agents' own configuration (`.claude`, `.codex`, `.gemini`, `.envrc`,
+  `mise.toml`), a secret file, and a link that leads to one of these or out of the worktree are refused.
+- A file on your deny list is refused, with the words of a denied `code` read. `commit` asks again, so a list that you
+  change after the edit stops it.
+- `commit` asks the permissions matrix for the agent: `code.edit`, `code.ci-config` when a file is a CI or build file,
+  and `commit` when there is a `message`. It asks only for a commit that can happen (the token is valid and the files
+  are as they were). When the matrix asks you, the commit is refused and names your cards, one for each of these that
+  asks, each with the message and the files. After you allow them, the agent commits again with the same token. A
+  refusal writes nothing.
+- Unsaved editor text of a file that the hub does not know yet stops the commit of that file too.
+
+After a commit, the files are reported as the agent's edit (the same record that a report of edited files makes), so the Work
+cockpit shows them.
+
+The same ops are open to you from a terminal: `ratatoskr change edit|patch|replace|rename|imports|signature|move --session KEY FILE` and
+`ratatoskr tx check|commit|discard|rebase|status --session KEY` (the methods `change/edit`, `change/patch`,
+`change/replace`, `change/rename`, `change/imports`, `change/signature`,
+`change/move`, `tx/check`,
+`tx/commit`, `tx/discard`, `tx/rebase`, `tx/status`, user class).
+
+### The format and rules commands
+
+`tx check` runs two commands that you set, each for each changed file, with the file's text on stdin and its path as the
+argument: `workbench.format-command` (its output must equal the text, or the differing line is a problem) and
+`workbench.file-rules-command` (a non-zero exit puts each line of its stderr into the verdict). A command that fails is
+in the verdict; it is never skipped without a word. A repository never sets these commands (a project file cannot choose
+what the hub runs).
+
+### An overlay stays
+
+An overlay has no time limit. It ends with `tx commit` or `tx discard`. When the agent's session ends, the overlay
+stays with its texts.

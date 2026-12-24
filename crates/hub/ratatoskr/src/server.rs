@@ -325,9 +325,14 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     let disks = urdr::disk::Disks::default();
     let opened = {
         let (dir, disks) = (hub_dir.clone(), disks.clone());
-        step(move |b| runtime_db::open_on(b, &dir, &disks)).await
+        step(move |b| {
+            // a hub ran here before: read before the open makes the file
+            let ran_before = eitri::fs::present(b, dir.join("runtime.db"));
+            runtime_db::open_on(b, &dir, &disks).map(|(store, handle)| (store, handle, ran_before))
+        })
+        .await
     };
-    let (store, runtime) = match opened {
+    let (store, runtime, ran_before) = match opened {
         Ok(x) => x,
         Err(e) => {
             tracing::error!("cannot start: {e}");
@@ -342,12 +347,15 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         let dir = hub_dir.clone();
         step(move |b| leidangr::jobs_db::make(b, &dir)).await
     };
-    if let Err(e) = made {
-        tracing::error!("cannot start: {e}");
-        drop(listener);
-        sweep(&agent_paths, &socket, &cap_path).await;
-        return Exit::CannotStart;
-    }
+    let jobs_missing = match made {
+        Ok(was_there) => ran_before && !was_there,
+        Err(e) => {
+            tracing::error!("cannot start: {e}");
+            drop(listener);
+            sweep(&agent_paths, &socket, &cap_path).await;
+            return Exit::CannotStart;
+        }
+    };
     // what the user decided in the hub (the settings overrides, the budgets, the plugin approvals): a source store beside
     // runtime.db, which an update that changes its schema makes again; each owner takes over the rows runtime.db held
     let opened = {
@@ -507,6 +515,9 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         .with_stop(stop.clone())
         .with_stalls(stalls),
     );
+    if jobs_missing {
+        front.core.exec.store_was_missing();
+    }
     // the past sessions' index (history.db): its store thread, if a scan opened it, ends in the same sub-tree
     let past = front.core.past.clone();
     stores.blocking(Spec::new("history.db's thread", Kind::Store), move |b| {
@@ -1559,13 +1570,18 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
         // the personal-notes opt-ins: applied when their file changed (norn::privacy, Task 9b)
         if let (Some(g), Some(d)) = (front.tools.graph(), front.dirs.get())
             && let Some(r) =
-                norn::privacy::tick(&mut privacy, &g.writer, &g.deny, &d.home, &d.config).await
+                norn::privacy::tick(&mut privacy, &g.deny, &d.home, &d.config, |list| {
+                    let (lane, db) = (front.core.records.lane(), &front.writer.db);
+                    stjorn::records::mirror::apply_privacy(lane, db, &g.writer, list)
+                })
+                .await
         {
             tracing::info!(
                 added = r.added.len(),
                 removed = r.removed.len(),
                 excised = r.excised,
-                "the personal-notes opt-ins changed and were applied"
+                "the personal-notes files changed: {}",
+                r.notice.as_deref().unwrap_or_default()
             );
             // said to every editor, whoever changed the files (any process of the user's can: M9b2-11)
             if let Some(text) = r.notice {

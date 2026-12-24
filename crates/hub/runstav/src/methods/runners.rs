@@ -1222,7 +1222,7 @@ pub struct StageState {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs_user: Vec<NeedsUser>,
     /// What the hub says of the stage beside its verdict, one line each, as `jobs check` prints it: its listing failed, no
-    /// test matched its filter, or its run made no pass record and why. Empty: nothing to say.
+    /// test matched its filter, its run made no pass record and why, how many tests ran. Empty: nothing to say.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub warnings: Vec<String>,
     /// The phase times of its job, one line for each: `NAME start=EPOCH secs=S.S` (the hub's phases, then its runner's). The

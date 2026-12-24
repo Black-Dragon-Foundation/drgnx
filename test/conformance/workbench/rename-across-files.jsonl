@@ -1,0 +1,12 @@
+{"scenario": "workbench/rename-across-files", "requires": ["v1"], "doc": "One `change rename` call of the user changes a function and its uses in the overlay; an ambiguous use refuses the call, names itself, and is taken with `include`; the disk is not written before `tx commit`."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p/src && cd $ROOT/p && git init -q -b main && printf 'pub mod a;\\npub mod b;\\n' > src/lib.rs && printf 'pub fn helper() {}\\n' > src/a.rs && printf 'use crate::a::helper;\\n\\npub fn run() {\\n    helper();\\n    assert!(helper() == ());\\n}\\n' > src/b.rs && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "change/rename", "params": {"root": "$ROOT/p", "session": "ext:test:1-rename", "def": "src/a.rs:1", "to": "assist"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"text": {"$text": ["src/b.rs:5@4c3665: assert!(helper() == ());", "Nothing is changed"]}}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "change/rename", "params": {"root": "$ROOT/p", "session": "ext:test:1-rename", "def": "src/a.rs:1", "to": "assist", "include": ["src/b.rs:5@4c3665"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"text": {"$text": ["renamed `helper` to `assist`: 4 changes in 2 files", "src/a.rs:1 -pub fn helper() {} +pub fn assist() {}", "tx check"]}}}, "within_ms": 30000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/p && ! grep -rq assist src"], "expect_code": 0}
+{"do": "run", "args": ["tx", "status", "--session", "ext:test:1-rename", "--root", "$ROOT/p"], "expect_code": 0, "expect_stdout": "src/b.rs"}

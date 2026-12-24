@@ -6,6 +6,7 @@
 //! state (the dirty set, the pass, fresh, the skipped keys), `fresh` a query's diff of a project with no watches, and
 //! `watch` the file watcher behind a trait.
 
+pub mod aside;
 pub mod cache;
 pub mod chunk;
 pub mod coverage;
@@ -31,6 +32,7 @@ pub mod rank;
 mod reads;
 pub mod refs;
 pub mod rerank;
+pub mod resolve;
 pub mod rules;
 pub mod save;
 pub mod schema;
@@ -42,6 +44,7 @@ pub mod structural;
 pub mod symbols;
 pub mod tokens;
 pub mod tree;
+pub mod unread;
 pub mod vector_pack;
 pub mod watch;
 
@@ -76,7 +79,8 @@ pub use store::{
     SymbolIn, chunk_key, path_key, path_text,
 };
 pub use tokens::TokenCount;
-pub use tree::{SeedWhy, StaleWhy, TreeId, TreeRow, TreeState, UnwatchedWhy, View};
+pub use tree::{SeedWhy, TreeId, TreeRow, TreeStage, View};
+pub use unread::{Found, Unread};
 pub use vector_pack::{
     ExportScope, PACK_FORMAT, PackHeader, PackReader, export_keys, read_pack, write_pack,
     write_pack_with_history,

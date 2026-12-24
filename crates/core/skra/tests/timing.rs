@@ -68,7 +68,6 @@ fn append_never_waits_on_a_stalled_reader() {
         let seg_path = root.join(format!("{:016x}", 1)).join("0000.seg");
         // a reader that holds the file open and reads nothing
         let held = eitri::open_read(b, &seg_path).expect("the reader's handle");
-        sb.advance(std::time::Duration::from_secs(2));
         let mut us = Vec::with_capacity(10_000);
         for i in 0..10_000 {
             let t = stund::real::Instant::now();

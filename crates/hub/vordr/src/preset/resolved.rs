@@ -25,7 +25,8 @@ pub struct ResolvedStage {
     pub env: Vec<(String, String)>,
     /// The stage's `parser`, else the preset's.
     pub parser: Option<String>,
-    /// The preset's report; none with the parser `exit`, which reads none.
+    /// The preset's report; none with the parser `exit`, which reads none, and with another parser than the preset's, which
+    /// reads the log.
     pub report: Option<String>,
     /// The programs that the image must have: the pack's, the stage's own or else the preset's, and those of its caches.
     pub tools: Vec<String>,
@@ -86,6 +87,8 @@ fn resolve(pack: &JobPack, stage: &Entry, entry: Canon) -> villa::Result<Resolve
         unit_keys,
         // shown by whoever read the file
         notes: _,
+        // a check that uses the stage asks for them (`JobPack::refused`)
+        refusals: _,
     } = preset;
     let ResultsDecl { parser, report } = results;
     let Canon::Plist(mut kv) = entry else {
@@ -94,8 +97,10 @@ fn resolve(pack: &JobPack, stage: &Entry, entry: Canon) -> villa::Result<Resolve
             stage.name
         )));
     };
+    // the report is what the preset's own parser reads: a stage with another parser reads its rows from its log
+    let own = stage.parser.is_some() && stage.parser != parser;
     let parser = stage.parser.clone().or(parser);
-    let report = report.filter(|_| parser.as_deref().is_some_and(|p| p != "exit"));
+    let report = report.filter(|_| !own && parser.as_deref().is_some_and(|p| p != "exit"));
     let mut env = pairs(get(&kv, "env"));
     let mut caches = Caches::default();
     // a stage that names no preset keeps its key: `plain` adds nothing

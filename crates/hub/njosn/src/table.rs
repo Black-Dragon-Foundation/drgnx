@@ -97,6 +97,8 @@ pub(crate) struct Row {
     pub x86_64: i32,
     pub aarch64: i32,
     pub cond: Cond,
+    /// How the listener reads the call: only Linux has one.
+    #[cfg(target_os = "linux")]
     pub op: Op,
 }
 
@@ -108,12 +110,15 @@ const fn r(
     cond: Cond,
     op: Op,
 ) -> Row {
+    #[cfg(not(target_os = "linux"))]
+    let _unused = op;
     Row {
         name,
         kind,
         x86_64,
         aarch64,
         cond,
+        #[cfg(target_os = "linux")]
         op,
     }
 }

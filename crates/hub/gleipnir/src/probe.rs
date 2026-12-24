@@ -9,6 +9,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+#[cfg(target_os = "linux")]
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 

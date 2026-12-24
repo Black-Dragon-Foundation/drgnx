@@ -29,6 +29,7 @@ pub fn step(c: &Ctl, f: &Facts, e: &Event, t: &Targets, s: &SizingSettings) -> (
     let mut acts = Vec::new();
     let window = matches!(e, Event::Window | Event::ReRead);
     n.slowed.retain(|j| f.running.iter().any(|r| r.job == *j));
+    n.unended.retain(|j| f.running.iter().any(|r| r.job == *j));
     if matches!(e, Event::ReRead) {
         n.reread_at_ms = None;
     }
@@ -86,6 +87,9 @@ pub fn step(c: &Ctl, f: &Facts, e: &Event, t: &Targets, s: &SizingSettings) -> (
     cx.frame(&mut n, &mut acts);
     (n, acts)
 }
+
+/// The windows a job asked to end for critical memory is waited for, as many as the slow rule waits before it sheds.
+pub const UNENDED_WINDOWS: u32 = 4; // fixed: unit — the windows of the slow rule, counted, not timed
 
 /// The reason a state carries (a `Fill` has none: it is the quiet state).
 fn reason_of(state: &State) -> Reason {
@@ -535,12 +539,36 @@ impl Cx<'_> {
         }
         let thawed = self.prio_thaw(n, acts, hold.is_none()) || self.thaw(n, acts, hold.is_none());
         let mut quiet = false;
+        // at critical memory the job asked to end is still here: its memory is not back, and no second job goes
+        let mut ending = matches!(&n.state, State::Shed {
+            reason: Reason::Over { signal: Signal::MemCritical, .. },
+            job,
+            ..
+        } if f.running.iter().any(|r| r.job == *job));
         if window {
             if let State::Shed { reason, .. } = &n.state {
-                // one window after a kill: the window of the kill said nothing of its effect yet
+                // one window after a kill: the window of the kill said nothing of its effect yet (at critical memory,
+                // the window in which the job is first gone)
                 quiet = true;
                 let r = reason.clone();
-                n.state = after(n, r);
+                if !ending {
+                    n.state = after(n, r);
+                } else if let State::Shed { job, windows, .. } = &mut n.state {
+                    // it is asked again, as long as it may still end; then it is named, and another may go
+                    *windows += 1;
+                    let job = job.clone();
+                    if *windows < UNENDED_WINDOWS {
+                        acts.push(match self.mode {
+                            Mode::Away => Action::Shed { job },
+                            Mode::Present => Action::KillPresent { job },
+                        });
+                    } else {
+                        acts.push(Action::Unended { job: job.clone() });
+                        n.unended.push(job);
+                        n.state = after(n, r);
+                        (quiet, ending) = (false, false);
+                    }
+                }
             } else if let State::Slow { windows, .. } | State::Freeze { windows, .. } = &mut n.state
             {
                 *windows += 1;
@@ -571,6 +599,24 @@ impl Cx<'_> {
                 acted = self.stage_three(n, acts, reason_of(&c.state), false);
             }
         }
+        // the one rule that needs no pressure file: the machine itself says its memory is critical (a Mac), and one job
+        // ends for each window while it does, since nothing else frees memory there
+        if window
+            && !acted
+            && !quiet
+            && let Some(pct) = f.pressure.pct.get(&Signal::MemCritical).copied()
+        {
+            let reason = Reason::Over {
+                signal: Signal::MemCritical,
+                pct,
+                target: pct,
+            };
+            acted = match self.mode {
+                Mode::Away => self.stage_three(n, acts, reason, true),
+                // no slow and no freeze on such a machine, whatever its swap
+                Mode::Present => self.kill_present(n, acts, reason),
+            };
+        }
         if window
             && !acted
             && matches!(n.state, State::Fill | State::Hold(_) | State::Slow { .. })
@@ -582,7 +628,8 @@ impl Cx<'_> {
         if acted {
             // a pressure stage acted: the pressure rules own the machine now, and the room ends
             n.room = None;
-        } else if !thawed && hold.is_none() {
+        } else if !thawed && hold.is_none() && !ending {
+            // (a room would take the state, and the wait with it)
             acted = self.room(n, acts);
         }
         // no claimant left for two windows: the last slow is undone (reverse order), whatever the slowed job's own stall
@@ -666,7 +713,7 @@ impl Cx<'_> {
         let f = self.f;
         match self.mode {
             Mode::Away => {
-                let list = rank::order(f, &self.k, &[], true);
+                let list = rank::order(f, &self.k, &n.unended, true);
                 let Some(r) = list.first() else { return false };
                 acts.push(Action::Shed { job: r.job.clone() });
                 n.slowed.retain(|x| *x != r.job);
@@ -694,21 +741,23 @@ impl Cx<'_> {
                         return true;
                     }
                 }
-                if !direct {
-                    return false;
-                }
-                let list = rank::order(f, &self.k, &[], true);
-                let Some(r) = list.first() else { return false };
-                acts.push(Action::KillPresent { job: r.job.clone() });
-                n.slowed.retain(|x| *x != r.job);
-                n.state = State::Shed {
-                    reason,
-                    job: r.job.clone(),
-                    windows: 0,
-                };
-                true
+                direct && self.kill_present(n, acts, reason)
             }
         }
+    }
+
+    /// The one-job kill of a present machine: the first job of the rank.
+    fn kill_present(&self, n: &mut Ctl, acts: &mut Vec<Action>, reason: Reason) -> bool {
+        let list = rank::order(self.f, &self.k, &n.unended, true);
+        let Some(r) = list.first() else { return false };
+        acts.push(Action::KillPresent { job: r.job.clone() });
+        n.slowed.retain(|x| *x != r.job);
+        n.state = State::Shed {
+            reason,
+            job: r.job.clone(),
+            windows: 0,
+        };
+        true
     }
 
     /// Slow the first job of the rank that is not slowed: `memory.high` at its `memory.current` of now, never lower. A job

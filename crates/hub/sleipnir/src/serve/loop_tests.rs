@@ -455,7 +455,7 @@ fn a_frame_for_a_busy_attempt_waits_its_turn() {
         });
         hub.send(&Frame::Start {
             r: r("j1"),
-            image: Some("img".into()),
+            image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
             net: vec![],
@@ -622,17 +622,25 @@ fn barrier_slow(b: &saman::Blocking, hub: &Hub, n: u64) -> Option<SlowCall> {
     hub.next(b, "a pong", pong(n))
 }
 
+/// The pump passes of the `serve` of runner folder ROOT so far.
+fn passes_of(root: &Path) -> u64 {
+    saman::lock(&super::PUMP_PASSES)
+        .get(root)
+        .copied()
+        .unwrap_or(0)
+}
+
 /// The pump passes of the loop on ROOT once they stop coming, if they do within TRIES round trips: a pass is started by an
 /// event, so after a few round trips the count holds still. The count counts the passes that have started: one that is
 /// running with a word behind it is owed another when it ends, so the count rests only while no call is in flight (the
 /// `pong` names the oldest), or a pass held by a slow disk or a loaded machine would be read as the last.
 fn rested(b: &saman::Blocking, hub: &Hub, root: &Path, n: &mut u64, tries: u32) -> Option<u64> {
-    let mut last = super::passes_of(root);
+    let mut last = passes_of(root);
     let mut still = 0;
     for _ in 0..tries {
         *n += 1;
         let in_flight = barrier_slow(b, hub, *n).is_some();
-        let now = super::passes_of(root);
+        let now = passes_of(root);
         still = if now == last && !in_flight {
             still + 1
         } else {
@@ -651,7 +659,7 @@ fn settled(b: &saman::Blocking, hub: &Hub, root: &Path, n: &mut u64) -> u64 {
     rested(b, hub, root, n, 200).unwrap_or_else(|| {
         panic!(
             "the pump never rests: {} passes and still counting",
-            super::passes_of(root)
+            passes_of(root)
         )
     })
 }
@@ -678,7 +686,7 @@ fn live_and_fenced(b: &saman::Blocking, d: &Path) -> (Hub, PathBuf, PathBuf, for
     });
     hub.send(&Frame::Start {
         r: r("j1"),
-        image: Some("img".into()),
+        image: Some(TESTS_IMAGE.into()),
         env: vec![],
         net_hosts: vec![],
         net: vec![],
@@ -738,7 +746,7 @@ fn the_pump_has_not_rested_while_a_pass_is_running() {
         }
         assert!(held, "no pass ran on the pipe");
         // a file made now is a word that is owed a pass
-        let passes = super::passes_of(&root);
+        let passes = passes_of(&root);
         eitri::replace_file(b, &dir.join("word"), b"x").unwrap();
         assert!(
             super::watch::heard(&root, "word", std::time::Duration::from_secs(20)),
@@ -779,7 +787,7 @@ fn a_live_attempt_takes_a_pump_pass_only_when_its_folder_changes() {
             barrier(b, &hub, n);
         }
         assert_eq!(
-            super::passes_of(&root),
+            passes_of(&root),
             rest,
             "a pass started with no change to read"
         );
@@ -844,7 +852,7 @@ fn a_committed_artifact_is_heard_while_the_books_of_its_end_are_held() {
         });
         hub.send(&Frame::Start {
             r: r("j1"),
-            image: Some("img".into()),
+            image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
             net: vec![],
@@ -907,7 +915,7 @@ fn a_job_ends_while_two_artifact_commits_are_held() {
             });
             hub.send(&Frame::Start {
                 r: r(job),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -959,7 +967,7 @@ fn a_failed_look_at_the_unit_does_not_end_the_attempt() {
         });
         hub.send(&Frame::Start {
             r: r("j1"),
-            image: Some("img".into()),
+            image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
             net: vec![],
@@ -988,7 +996,7 @@ fn a_failed_look_at_the_unit_does_not_end_the_attempt() {
             "a failed look at the unit ended the attempt"
         );
         assert!(
-            !eitri::fs::present(b, dir.join(crate::linux::result::RESULT)),
+            !eitri::fs::present(b, dir.join(crate::jobs::result::RESULT)),
             "a result was written for a unit nobody saw end"
         );
         // the look answers: the unit is down

@@ -178,8 +178,12 @@ impl<W: std::io::Write + 'static> Serve<W> {
     ) {
         // one trigger for each signal of the controller's targets, as early as the smallest hold target; the window is the
         // probe's (2 s)
-        self.platform
-            .arm_pressure(b, &self.control_watches(), Box::new(wake));
+        if let Err(e) = self
+            .platform
+            .arm_pressure(b, &self.control_watches(), Box::new(wake))
+        {
+            annall::eline!("sleipnir serve: no memory-pressure trigger: {e}");
+        }
     }
 
     /// Arms the platform's source of presence: each change of the machine's sessions is an [`super::Event::Presence`].
@@ -188,7 +192,9 @@ impl<W: std::io::Write + 'static> Serve<W> {
         b: &saman::Blocking,
         wake: impl Fn(super::presence::Seen) -> bool + Send + 'static,
     ) {
-        self.platform.arm_presence(b, Box::new(wake));
+        if let Err(e) = self.platform.arm_presence(b, Box::new(wake)) {
+            annall::eline!("sleipnir serve: no source of presence: {e}");
+        }
     }
 
     /// The machine's sessions changed: the mode follows, and a change of it is sent as a `ready` at once.

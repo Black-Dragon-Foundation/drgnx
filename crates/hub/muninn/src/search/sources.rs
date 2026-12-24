@@ -727,6 +727,12 @@ impl Slot {
     pub fn new(chain: SourceChain, cache: Arc<VectorCache>) -> Slot {
         Slot { chain, cache }
     }
+
+    /// Whether the cache's disk takes no more now. Its chain is not asked then, in the middle of a pass too: the pass ends,
+    /// and tier 2 waits at its gates, which say why. Nothing waits here, so the user's pause or stop is heard at once.
+    pub fn saturated(&self) -> bool {
+        urdr::pressure::holds(&[self.cache.pressure()], true, crate::clock::now()).is_some()
+    }
 }
 
 /// What one [`run_pass`] did.
@@ -740,6 +746,8 @@ pub struct PassOutcome {
     pub held: bool,
     /// Nothing was filled and every source of a chain with work is down (why).
     pub down: Option<String>,
+    /// A cache's disk was saturated, and its chain was not asked ([`Slot::saturated`]).
+    pub slow: bool,
 }
 
 /// One pass over SLOTS at NOW: the main fingerprints' chains step; the built-in model's chain steps only when no main
@@ -770,6 +778,10 @@ pub async fn run_pass_with(
             break;
         }
         for slot in slots.iter_mut().filter(|s| s.chain.is_builtin() == builtin) {
+            if slot.saturated() {
+                out.slow = true;
+                continue;
+            }
             match slot
                 .chain
                 .step_with(store, &slot.cache, order, now, reads, on_work)

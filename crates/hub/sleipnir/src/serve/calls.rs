@@ -6,7 +6,8 @@
 //!
 //! - **One call at a time per attempt.** A call for an attempt holds it: a frame for that attempt waits in the
 //!   attempt's own queue, in order, and the owner hands the frames on when the call ends. Frames for other attempts,
-//!   and pings, go on.
+//!   and pings, go on. One frame does not wait for one kind of call: a stop of an attempt that has not started takes
+//!   the attempt from the calls that bring its inputs.
 //! - **A stuck call shows.** A `pong` names the oldest call in flight ([`SlowCall`]); the owner's own beat
 //!   (`serve-owner`) is read by a watchdog thread that writes one line to `serve`'s log when the loop itself stands
 //!   still past its budget.
@@ -127,6 +128,9 @@ struct Flight<W: Write + 'static> {
     started: Arc<OnceLock<stund::Pace>>,
     then: Then<W>,
 }
+
+/// The calls that bring an admitted attempt's inputs ([`super::sync_in`]).
+const INPUT_CALLS: [&str; 4] = ["sync-need", "blob", "bundle", "origin-fetch"];
 
 /// The work of a deferred call, its result boxed as a call's end is ([`Event::Done`]).
 #[cfg(any(test, feature = "fake-platform"))]
@@ -412,11 +416,34 @@ impl<W: Write + 'static> Serve<W> {
         let Some(key) = attempt_of(&f) else {
             return Some(f);
         };
+        // a stop never waits for the attempt's inputs: a fetch that does not come back would hold it for ever
+        if let Frame::Cancel { r } = &f
+            && self.syncing(r).is_some()
+        {
+            self.let_go_of_inputs(&key);
+        }
         if !self.busy(&key) && !self.calls.waiting.contains_key(&key) {
             return Some(f);
         }
         self.calls.waiting.entry(key).or_default().push_back(f);
         None
+    }
+
+    /// Attempt KEY is to be stopped before it starts: the calls that bring its inputs hold it no longer, and the frames
+    /// about its inputs that wait go. Such a call still runs on its class until it ends (a `pong` names it); its end
+    /// finds the attempt waiting for nothing and changes nothing ([`Serve::syncing`]). Nothing changes while another
+    /// call holds the attempt.
+    fn let_go_of_inputs(&mut self, key: &AttemptKey) {
+        let other = |f: &Flight<W>| f.key.as_ref() == Some(key) && !INPUT_CALLS.contains(&f.label);
+        if self.calls.flight.values().any(other) {
+            return;
+        }
+        for f in self.calls.flight.values_mut() {
+            if f.key.as_ref() == Some(key) {
+                f.key = None;
+            }
+        }
+        self.calls.waiting.remove(key);
     }
 
     /// The frames that waited for attempt KEY, in order, until a call holds it again.

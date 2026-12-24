@@ -10,20 +10,24 @@
 //! [`hold`] is the waiting, exclusive form: the one writer of what the path names (a runner's mirror), which a second
 //! writer waits for.
 
+use std::borrow::Borrow;
 use std::fmt;
 use std::fs::{File, TryLockError};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 
 use saman::Blocking;
 
-use crate::FsError;
+use crate::{FsError, LockFile};
 
-/// A shared lock on a claim path; it goes when the claim drops or the process ends.
+/// A shared lock on a claim path; it goes when the claim drops ([`LockFile`]) or the process ends, and not at an `exec` of
+/// this process after [`Claim::keep_on_exec`].
 #[derive(Debug)]
 pub struct Claim {
-    _file: File,
+    _file: LockFile,
 }
 
 /// Why a claim was not taken.
@@ -63,14 +67,12 @@ fn io_err(e: io::Error) -> ClaimError {
     ClaimError::Fs(FsError::Io(e))
 }
 
-/// The end of a claim unlocks the file before it closes it: a child that another thread starts has a copy of the
-/// descriptor until its `exec`, and the lock would stay with that copy. An unlock takes it from every copy. A claim kept
-/// through an `exec` of this process ([`Claim::keep_on_exec`]) is not ended here: an `exec` runs no drop.
-impl Drop for Claim {
-    fn drop(&mut self) {
-        if let Err(e) = self._file.unlock() {
-            tracing::warn!("a claim's lock goes only with its last descriptor: {e}");
-        }
+/// PATH opened to be locked: a directory as it is, a file made with mode `0600` when it is missing.
+fn open(b: &Blocking, path: &Path) -> Result<LockFile, ClaimError> {
+    if path.is_dir() {
+        File::open(path).map(LockFile::new).map_err(io_err)
+    } else {
+        crate::open_lock(b, path, 0o600).map_err(ClaimError::Fs)
     }
 }
 
@@ -117,11 +119,7 @@ pub fn take_alone(b: &Blocking, path: &Path) -> Result<Claim, ClaimError> {
 /// PATH names. A file is made with mode `0600` when it is missing.
 /// The thread that calls it waits: the kernel gives the lock when the holder ends or dies (no timer, no probe loop).
 pub fn hold(b: &Blocking, path: &Path) -> Result<Claim, ClaimError> {
-    let file = if path.is_dir() {
-        File::open(path).map_err(io_err)?
-    } else {
-        crate::open_lock(b, path, 0o600).map_err(ClaimError::Fs)?
-    };
+    let file = open(b, path)?;
     file.lock().map_err(io_err)?;
     let claim = Claim { _file: file };
     if !claim.names(path).map_err(io_err)? {
@@ -130,25 +128,70 @@ pub fn hold(b: &Blocking, path: &Path) -> Result<Claim, ClaimError> {
     Ok(claim)
 }
 
+/// How long a waiter for a lock is silent before it says whom it waits for.
+const SAY_AFTER: Duration = Duration::from_secs(30);
+
+/// [`hold`] that gives up after WITHIN, with [`ClaimError::Busy`].
+pub fn hold_within(b: &Blocking, path: &Path, within: Duration) -> Result<Claim, ClaimError> {
+    let claim = Claim {
+        _file: lock_within(b, open(b, path)?, path, within)?,
+    };
+    if !claim.names(path).map_err(io_err)? {
+        return Err(ClaimError::Replaced);
+    }
+    Ok(claim)
+}
+
+/// FILE (opened at PATH) with its exclusive lock, waited for at most WITHIN. A thread does the wait, as the kernel has
+/// no bounded one: after a give-up it stays until the holder lets go, then takes the lock and lets it go at once. A
+/// wait past 30 s is logged with the path.
+pub fn lock_within<F: Borrow<File> + Send + 'static>(
+    b: &Blocking,
+    file: F,
+    path: &Path,
+    within: Duration,
+) -> Result<F, ClaimError> {
+    match file.borrow().try_lock() {
+        Ok(()) => return Ok(file),
+        Err(TryLockError::WouldBlock) => {}
+        Err(TryLockError::Error(e)) => return Err(io_err(e)),
+    }
+    let (tx, rx) = mpsc::sync_channel(1);
+    saman::spawn_thread("claim-wait", move |_| {
+        // nobody left to hear it: the file, and so the lock, is dropped here
+        let locked = file.borrow().lock().map(|()| file);
+        saman::delivered(tx.send(locked), "claim-wait");
+    })
+    .map_err(|e| io_err(io::Error::other(e.message().to_string())))?;
+    let first = within.min(SAY_AFTER);
+    let got = match saman::recv_timeout(b, &rx, first) {
+        Err(RecvTimeoutError::Timeout) if within > first => {
+            tracing::warn!(
+                "claim: still waiting for the lock of {} after {first:?}",
+                path.display()
+            );
+            saman::recv_timeout(b, &rx, within - first)
+        }
+        got => got,
+    };
+    match got {
+        Ok(locked) => locked.map_err(io_err),
+        // the holder still has it: the caller gets the same answer as for a lock that it did not wait for
+        Err(RecvTimeoutError::Timeout) => Err(ClaimError::Busy),
+        Err(RecvTimeoutError::Disconnected) => {
+            Err(io_err(io::Error::other("the lock's waiter ended")))
+        }
+    }
+}
+
 /// Blocks until no process holds PATH (an exclusive lock, which the kernel gives when every holder, shared or alone, has
 /// ended or died), then lets it go at once. The thread that calls it is the waiter: the kernel is the event source.
 pub fn wait_free(b: &Blocking, path: &Path) -> Result<(), ClaimError> {
-    let file = if path.is_dir() {
-        File::open(path).map_err(io_err)?
-    } else {
-        crate::open_lock(b, path, 0o600).map_err(ClaimError::Fs)?
-    };
-    file.lock().map_err(io_err)?;
-    drop(Claim { _file: file });
-    Ok(())
+    open(b, path)?.lock().map_err(io_err)
 }
 
 fn lock(b: &Blocking, path: &Path, alone: bool) -> Result<Claim, ClaimError> {
-    let file = if path.is_dir() {
-        File::open(path).map_err(io_err)?
-    } else {
-        crate::open_lock(b, path, 0o600).map_err(ClaimError::Fs)?
-    };
+    let file = open(b, path)?;
     let got = if alone {
         file.try_lock()
     } else {
@@ -175,7 +218,7 @@ pub fn probe(_b: &Blocking, path: &Path) -> Result<Probe, ClaimError> {
     };
     match file.try_lock() {
         Ok(()) => {
-            drop(Claim { _file: file });
+            drop(LockFile::new(file));
             Ok(Probe::Dead)
         }
         Err(TryLockError::WouldBlock) => Ok(Probe::Live),

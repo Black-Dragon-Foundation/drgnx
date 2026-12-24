@@ -101,7 +101,6 @@ up() {
   # (r-fleet2, 2026-12-21): each container gets a fixed address and every fleet name in its /etc/hosts (`--add-host`)
   local hosts=() hub_ip=() run_ip
   if [ -n "$rootfs" ]; then
-    [ -z "$cloud" ] || die "up: the offline fleet has no name server, and --cloud needs one"
     netopt=(--internal --disable-dns --subnet "$OFFLINE_NET.0/24")
     hosts=(--add-host "hub:$OFFLINE_NET.2")
     hub_ip=(--ip "$OFFLINE_NET.2")
@@ -187,9 +186,28 @@ up() {
 # their metadata. Its machines get what the runners get: the devices and caps rootless podman needs, the share and the
 # base image read-only (the rows install the runner bundle from the share; jobs run in the base image). No real cloud:
 # nothing leaves the fleet's network.
+# Offline (`up`'s $rootfs; also its $base_src, $devs and $storage are read here) there is no name server: the mock is at
+# .3 and machine N, which the mock numbers from 101, at .N, each made of the runners' root file system. With no /dev/fuse
+# a machine has a storage and a /var/tmp volume of its own as a runner does, made here for the first 16: the five cloud
+# rows start seven.
 cloud_up() {
-  local bin=$1 c i
-  c=$(name cloud)
+  local bin=$1 c i at image=("$IMAGE") net=() opts=() o
+  c=$(name cloud) at=$(name cloud)
+  for o in ${devs[@]+"${devs[@]}"}; do [ "$o" = --device ] || opts+=(--run-opt "--device=$o"); done
+  if [ -n "$rootfs" ]; then
+    at=$OFFLINE_NET.3
+    image=(--rootfs "$rootfs:O"); net=(--ip "$at")
+    opts+=(--rootfs "$rootfs" --ip "$OFFLINE_NET.{n}" --run-opt --sysctl=net.ipv4.ip_unprivileged_port_start=22
+      --run-opt "--volume=$STATE/load-base-caps.conf:/etc/systemd/system/fleet-load-base.service.d/caps.conf:ro")
+  fi
+  if [ "$storage" = 1 ]; then
+    for i in $(seq 101 116); do
+      mkdir -p "$STATE/m$i-storage" "$STATE/m$i-var-tmp"
+      chown 1000:1000 "$STATE/m$i-storage"; chmod 1777 "$STATE/m$i-var-tmp"
+    done
+    opts+=(--run-opt "--volume=$STATE/m{n}-storage:/fleet/storage" --run-opt "--volume=$STATE/m{n}-var-tmp:/var/tmp"
+      --run-opt "--volume=$STATE/storage-native.conf:/fleet/storage.conf:ro")
+  fi
   cp "$bin" "$STATE/share/ratatoskr-mock"
   rm -f "$PODMAN_SOCK"
   podman system service --time=0 "unix://$PODMAN_SOCK" > "$STATE/podman-service.log" 2>&1 &
@@ -197,18 +215,17 @@ cloud_up() {
   # the service announces nothing; its socket appearing is the announcement (bounded)
   for i in $(seq 1 100); do [ -S "$PODMAN_SOCK" ] && break; sleep 0.1; done
   [ -S "$PODMAN_SOCK" ] || die "cloud: the podman service did not start: $(cat "$STATE/podman-service.log")"
-  podman run -d --name "$c" --network "$NET" --memory 512m --memory-swap 512m --init --security-opt label=disable \
-    -v "$PODMAN_SOCK:/run/podman.sock" -v "$STATE/share:/fleet/share:ro" "$IMAGE" \
+  podman run -d --name "$c" --network "$NET" ${net[@]+"${net[@]}"} --memory 512m --memory-swap 512m --init \
+    --security-opt label=disable -v "$PODMAN_SOCK:/run/podman.sock" -v "$STATE/share:/fleet/share:ro" "${image[@]}" \
     /fleet/share/ratatoskr-mock cloud --listen 0.0.0.0:8080 --podman-remote /run/podman.sock --podman /usr/bin/podman \
     --prefix "$PREFIX-$RUN" --run "$RUN" --hub hub-fleet --image "$IMAGE" --network "$NET" \
-    --metadata-url "http://$c:8080" \
-    --run-opt --systemd=always --run-opt --device=/dev/fuse --run-opt --device=/dev/net/tun \
-    --run-opt --security-opt=unmask=ALL --run-opt --cap-add=SYS_ADMIN \
-    --run-opt "--volume=$STATE/share:/fleet/share:ro" --run-opt "--volume=$STATE/base.tar:/fleet/base.tar:ro" >/dev/null
+    --metadata-url "http://$at:8080" ${opts[@]+"${opts[@]}"} \
+    --run-opt --systemd=always --run-opt --security-opt=unmask=ALL --run-opt --cap-add=SYS_ADMIN \
+    --run-opt "--volume=$STATE/share:/fleet/share:ro" --run-opt "--volume=$base_src:/fleet/base.tar:ro" >/dev/null
   # the mock's own announcement: its port line
   for i in $(seq 1 100); do podman logs "$c" 2>/dev/null | grep -q '^MOCK-CLOUD-PORT 8080' && break; sleep 0.1; done
   podman logs "$c" 2>/dev/null | grep -q '^MOCK-CLOUD-PORT 8080' || die "cloud: the mock did not start: $(podman logs "$c" 2>&1)"
-  echo "DRGNX_TEST_CLOUD_ENDPOINT_AWS=http://$c:8080/" > "$STATE/cloud.env"
+  echo "DRGNX_TEST_CLOUD_ENDPOINT_AWS=http://$at:8080/" > "$STATE/cloud.env"
 }
 
 exec_runner() {

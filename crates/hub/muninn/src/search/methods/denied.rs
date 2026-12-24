@@ -173,11 +173,7 @@ impl Hub {
 
     /// An error that names the deny-list when it keeps PATH out: the file is not read for anybody. FIELD is the parameter
     /// that named it. Else what the answer about the file says of a bypass.
-    pub(crate) async fn refuse_denied(
-        &self,
-        path: PathBuf,
-        field: &str,
-    ) -> Result<Option<String>, Error> {
+    pub async fn refuse_denied(&self, path: PathBuf, field: &str) -> Result<Option<String>, Error> {
         let list = self.deny()?;
         let notice = notice(&list);
         let why = crate::clock::blocking(move |b| list.refusal(b, &path))
@@ -238,6 +234,9 @@ impl Hub {
                 let (Some(host), Some(hub)) = (weak.upgrade(), me.upgrade()) else {
                     break;
                 };
+                // a list that changed can deny a path that has an overlay vector: they all go, and the next query makes
+                // those of the paths that the list allows
+                hub.meaning.retain(|_, _| false);
                 let stops = hub.deny().is_err();
                 let mut roots = hub.each_open(stops).await;
                 if stops {

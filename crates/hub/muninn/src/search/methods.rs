@@ -24,6 +24,7 @@ mod engine;
 #[cfg(test)]
 mod kit_tests;
 mod models;
+mod overlay;
 mod serve;
 mod slots;
 mod transfer;
@@ -33,6 +34,7 @@ use super::engine_owner::{Purpose, Reason};
 use super::engine_pool::EnginePool;
 use super::install::{Event, Refused};
 use super::manage::{PauseWhy, RootState};
+use super::meaning::{MEMORY_LIMIT, Meaning};
 use super::project::{Project, ProjectError, ProjectSpec, Tier2, ViewOf, Wait, project_id};
 use super::saved::Saved;
 use super::worker::WorkerEmbedder;
@@ -180,6 +182,10 @@ pub struct Hub {
     following: OnceLock<()>,
     /// The task that follows the deny-list was started ([`Hub::follow_deny`]).
     following_deny: OnceLock<()>,
+    /// The vectors of the agents' overlay texts ([`super::meaning`]).
+    meaning: Arc<Meaning>,
+    /// The task that drops the vectors of an overlay that ended was started ([`Hub::follow_overlays`]).
+    following_overlays: OnceLock<()>,
     /// The hub's stop tree: the search's owners of turns start in it ([`Hub::configure`]).
     owners: saman::tree::Tree,
 }
@@ -278,11 +284,12 @@ fn wire_view(of: &ViewOf, a: &hrafn::Answer) -> w::QueryView {
         differing_files: a.lag.differing_files.unwrap_or(0),
         state: of
             .state
-            .map_or("base", hrafn::TreeState::as_str)
+            .map_or("base", crate::search::project::TreeState::as_str)
             .to_string(),
         at: of.fresh.at.clone(),
         base: of.fresh.base.clone(),
         lags: wire_lags(&of.fresh),
+        unplaced: of.fresh.unplaced,
     }
 }
 
@@ -313,6 +320,7 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
                 preview: h.preview.clone(),
                 routes: h.routes.iter().map(|r| (*r).to_string()).collect(),
                 reanchored: h.reanchored,
+                source: None,
             })
             .collect(),
         lag: wire_lag(&a.lag),
@@ -341,13 +349,19 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
 
 /// EX, the exact group, put into OUT: its hits, its epoch, and whether it is complete (never while OF's view lags: a
 /// seeding worktree's base answered, a check that did not end, a pass that waits).
-fn put_exact(out: &mut w::QueryAnswer, ex: hrafn::exact::ExactAnswer, of: &ViewOf) {
+fn put_exact(
+    out: &mut w::QueryAnswer,
+    ex: hrafn::exact::ExactAnswer,
+    of: &ViewOf,
+    asides: &hrafn::aside::Asides,
+) {
     out.epoch = ex.epoch;
     out.complete = ex.complete && of.fresh.exact();
     out.exact = ex
         .hits
         .into_iter()
         .map(|h| w::ExactHit {
+            source: asides.get(&h.path).map(|a| overlay::wire_source(a.source)),
             path: h.path,
             line: h.line,
             start: h.range.start as u64,
@@ -422,6 +436,7 @@ fn wire_hit(h: hrafn::symbols::SymbolHit) -> w::SymbolHit {
         doc1: h.doc1,
         container: h.container,
         class: h.class,
+        source: None,
     }
 }
 
@@ -482,6 +497,8 @@ impl Hub {
             shots: clock::Shots::new(tree, "search:shots"),
             following: OnceLock::new(),
             following_deny: OnceLock::new(),
+            meaning: Arc::new(Meaning::new(MEMORY_LIMIT)),
+            following_overlays: OnceLock::new(),
             owners: tree.clone(),
         })
     }
@@ -498,6 +515,8 @@ impl Hub {
     pub async fn close_projects(&self) {
         end_search(&self.projects, self.dirs.get().map(|d| &*d.caches)).await;
         self.projects.end();
+        // the steps were the projects' tasks: what they made goes now
+        self.meaning.retain(|_, _| false);
         // the projects were the engines' users: now the engine's processes, the reranker and the embed worker end
         if let Some(search) = self.search.get() {
             search.stop().await;
@@ -1131,37 +1150,24 @@ impl Hub {
             hrafn::HostWatch::new(&common).map(|w| Arc::new(w) as Arc<dyn hrafn::Watch>)
         }));
         // the base checkout's events arm tier 1: it is the watcher's main tree
-        let base_root = project.base_root().to_path_buf();
-        let at = real.clone();
+        let state = hrafn::Watch::shared_state(&*watch);
+        let (w2, p2, s2) = (watch.clone(), project.clone(), state.clone());
         // reads the git files: on the blocking pool, not on a runtime worker
-        let main = clock::blocking(move |b| match stofn::gitdirs::git_dirs(b, &base_root) {
-            Some((gitdir, _)) if base_root != at => hrafn::TreeSpec {
-                key: hrafn::MAIN_TREE.into(),
-                root: base_root,
-                gitdir,
-            },
-            _ => hrafn::TreeSpec::main(&at),
-        })
-        .await
-        .map_err(internal)?;
-        let (w2, p2) = (watch.clone(), project.clone());
-        let added = crate::clock::blocking(move |b| {
-            let added = w2.add_tree(b, main);
+        crate::clock::blocking(move |b| {
+            if let Err(e) = w2.add_tree(b, p2.main_tree(b)) {
+                let mut s = saman::lock(&s2);
+                if s.error.is_none() {
+                    tracing::warn!("search: no file watch for {}: {e}", p2.root().display());
+                    s.error = Some(e.to_string());
+                }
+            }
+            // after the error is written: the project reads from it whether its main checkout is watched
             if w2.is_up() {
                 p2.watch(b, w2.clone());
             }
-            added
         })
         .await
         .map_err(internal)?;
-        let state = hrafn::Watch::shared_state(&*watch);
-        if let Err(e) = added {
-            let mut s = saman::lock(&state);
-            if s.error.is_none() {
-                tracing::warn!("search: no file watch for {}: {e}", real.display());
-                s.error = Some(e.to_string());
-            }
-        }
         let error = saman::lock(&state).error.clone();
         if let Some(e) = error {
             tracing::warn!("search: {} runs unwatched: {e}", real.display());
@@ -1173,36 +1179,7 @@ impl Hub {
         }
         project.set_battery_engine(battery_engine);
         project.start_tier2();
-        let weak = Arc::downgrade(&project);
-        let mut arrivals = project.arrivals();
-        // the project's own task: its close ends it
-        project.own_task(clock::spawn("search:driver", async move {
-            // tier 1 takes what the file watch noted when the watcher says so (an event), and when the quiet period
-            // of a save or a git change that was taken is over (a deadline each new event moves), never by looking again
-            loop {
-                let Some(p) = weak.upgrade() else { return };
-                if let Err(e) = p.run_due().await {
-                    tracing::warn!("search: tier 1 of {}: {e}", p.root().display());
-                }
-                let wait = p.tick_in().await.ok().flatten();
-                drop(p);
-                tokio::select! {
-                    changed = arrivals.changed() => {
-                        // the project is gone
-                        if changed.is_err() {
-                            return;
-                        }
-                    }
-                    () = async {
-                        match wait {
-                            // timer: deadline — the quiet period of a taken save or git change; a new event moves it
-                            Some(d) => clock::sleep(d).await,
-                            None => std::future::pending().await,
-                        }
-                    } => {}
-                }
-            }
-        }));
+        project.start_driver();
         *open = Some(Open {
             project: project.clone(),
             sig,
@@ -1257,14 +1234,18 @@ impl Hub {
     ) -> Result<w::QueryAnswer, Error> {
         let mode = q.mode.unwrap_or_default();
         let narrow = Arc::new(narrow_of(q).await?);
-        let (p, of) = self
+        let (p, mut of) = self
             .view_of(host, Path::new(q.root.as_str()), q.base == Some(true))
+            .await?;
+        let asides = self
+            .asides_for(host, &p, &mut of, q.session.as_deref())
             .await?;
         if matches!(
             mode,
             w::QueryMode::Text | w::QueryMode::Regex | w::QueryMode::Pattern
         ) {
-            let ex = self.exact_group(host, &p, &of, q, mode, &narrow).await?;
+            let mut ex = self.exact_group(host, &p, &of, q, mode, &narrow).await?;
+            self.overlay_exact(&asides, q, mode, &narrow, &mut ex)?;
             let lag = p.lag_in(None, of.view).await.map_err(project_error)?;
             let a = hrafn::Answer {
                 hits: Vec::new(),
@@ -1274,26 +1255,33 @@ impl Hub {
                 notices: vec![hrafn::VectorsWhy::NotAsked],
             };
             let mut out = wire_answer(&a, wire_view(&of, &a));
-            put_exact(&mut out, ex, &of);
+            put_exact(&mut out, ex, &of, &asides);
             return Ok(out);
         }
-        let mut out = if !narrow.is_empty() {
+        let session = q.session.as_deref();
+        let (mut out, unranked) = if !narrow.is_empty() {
             // the top 100 of the fused list, then the files in scope, then the k asked for
             let mut wide = q.clone();
             wide.k = Some(100);
-            let mut o = self.ranked(host, &wide, &p, &of).await?;
+            let (mut o, unranked) = self.ranked(host, &wide, &p, &of, &asides, session).await?;
             o.hits.retain(|h| narrow.allows(&h.path));
             o.hits.truncate(q.k.unwrap_or(10).clamp(1, 100) as usize);
-            o
+            (o, unranked)
         } else {
-            self.ranked(host, q, &p, &of).await?
+            self.ranked(host, q, &p, &of, &asides, session).await?
         };
+        // the stored chunks of an aside's path are in no list: a hit of one is of its overlay text
+        for h in &mut out.hits {
+            h.source = asides.get(&h.path).map(|a| overlay::wire_source(a.source));
+        }
         if mode == w::QueryMode::Meaning {
             out.epoch = p.store().epoch().await.map_err(internal)?;
         } else {
-            let ex = self.exact_group(host, &p, &of, q, mode, &narrow).await?;
-            put_exact(&mut out, ex, &of);
+            let mut ex = self.exact_group(host, &p, &of, q, mode, &narrow).await?;
+            self.overlay_exact(&asides, q, mode, &narrow, &mut ex)?;
+            put_exact(&mut out, ex, &of, &asides);
         }
+        out.lag_line.push_str(&overlay::lag_line(&unranked));
         Ok(out)
     }
 
@@ -1310,23 +1298,9 @@ impl Hub {
         mode: w::QueryMode,
         cut: &Arc<hrafn::files::PathGlobs>,
     ) -> Result<hrafn::exact::ExactAnswer, Error> {
-        use hrafn::exact::{Case, ExactError, ExactQuery};
+        use hrafn::exact::ExactError;
         let text = q.text.as_str().to_string();
-        let eq = ExactQuery {
-            regex: mode == w::QueryMode::Regex,
-            case: match q.case {
-                None | Some(w::QueryCase::Smart) => Case::Smart,
-                Some(w::QueryCase::Sensitive) => Case::Sensitive,
-                Some(w::QueryCase::Insensitive) => Case::Insensitive,
-            },
-            word: q.word == Some(true) || mode == w::QueryMode::Name,
-            multiline: mode == w::QueryMode::Regex && text.contains("\\n"),
-            include_ignored: q.include_ignored == Some(true),
-            caller: hrafn::files::Caller::Agent,
-            paths: (!cut.is_empty()).then(|| Arc::clone(cut)),
-            pattern: text.clone(),
-            ..ExactQuery::default()
-        };
+        let eq = overlay::exact_query(q, mode, cut);
         let pattern = if mode == w::QueryMode::Pattern {
             let name = q.lang.as_deref().unwrap_or("");
             let lang = hrafn::Lang::parse(name);
@@ -1394,14 +1368,18 @@ impl Hub {
         })
     }
 
-    /// The ranked hits of Q over OF's view of P (names, keywords, paths and vectors fused).
+    /// The ranked hits of Q over OF's view of P (names, keywords, paths and vectors fused), with ASIDES (the texts of
+    /// SESSION that are not on disk) in place of the stored chunks of their paths, and the paths of those that no vector
+    /// ranked.
     async fn ranked(
         &self,
         host: &dyn Host,
         q: &w::QueryParams,
         p: &Arc<Project>,
         of: &ViewOf,
-    ) -> Result<w::QueryAnswer, Error> {
+        asides: &hrafn::aside::Asides,
+        session: Option<&str>,
+    ) -> Result<(w::QueryAnswer, Vec<String>), Error> {
         let (text, scope, k) = (q.text.as_str(), scope_of(q.scope), q.k.unwrap_or(10));
         let builtin = if Self::builtin_on(host) {
             self.builtin().await
@@ -1595,13 +1573,24 @@ impl Hub {
         } else {
             None
         };
+        let plan = self
+            .overlay_ranking(
+                host,
+                p,
+                of,
+                (asides, session),
+                engine_pool.as_ref(),
+                qvec.as_ref().map(|(c, _)| c.as_ref()),
+            )
+            .await?;
         let (pr, at) = (p.clone(), of.root.clone());
-        let mut a = hrafn::rerank::search_reranked(
+        let mut a = hrafn::rerank::search_reranked_with(
             p.store(),
             &q,
             of.view,
             qvec.as_ref().map(|(c, v)| (c.as_ref(), v.as_slice())),
             &hrafn::now_with(move |b, rel| pr.read_now_in(b, &at, rel)),
+            Arc::new(plan.extra),
             reranker
                 .as_deref()
                 .map(|r| r as &dyn hrafn::rerank::Reranker),
@@ -1644,7 +1633,7 @@ impl Hub {
             out.lag_line = out.lag_line.replace(hex.as_str(), label);
             out.label = Some(label.clone());
         }
-        Ok(out)
+        Ok((out, plan.unranked))
     }
 
     /// ROOT's project, with tier 1 current, and the view its questions answer from: the base when BASE, else the
@@ -1695,12 +1684,21 @@ impl Hub {
                 differing_files: lag.differing_files.unwrap_or(0),
                 state: of
                     .state
-                    .map_or("base", hrafn::TreeState::as_str)
+                    .map_or("base", crate::search::project::TreeState::as_str)
                     .to_string(),
                 at: of.fresh.at.clone(),
                 base: of.fresh.base.clone(),
                 lags: wire_lags(&view_fresh),
+                unplaced: of.fresh.unplaced,
             },
+            overlay_files: u32::try_from(
+                live.files
+                    .iter()
+                    .filter(|f| f.source == Some(hrafn::aside::Source::Overlay))
+                    .count()
+                    + live.removed.len(),
+            )
+            .unwrap_or(u32::MAX),
         })
     }
 
@@ -1733,7 +1731,7 @@ impl Hub {
         if let Some(g) = &a.path {
             check_rel(g, "path")?;
         }
-        let (p, of) = self
+        let (p, mut of) = self
             .view_of(host, Path::new(a.root.as_str()), a.base == Some(true))
             .await?;
         let matched = |m: hrafn::symbols::Match| match m {
@@ -1760,7 +1758,9 @@ impl Hub {
             scope: a.scope.map_or(Scope::All, |s| scope_of(Some(s))),
             k: a.k.unwrap_or(20) as usize,
         };
-        let live = p.live_of(&of).await.map_err(project_error)?;
+        let live = self
+            .live_for(host, &p, &mut of, a.session.as_deref())
+            .await?;
         let mut groups = Vec::new();
         for name in asked {
             f.name = name.clone();
@@ -1770,7 +1770,11 @@ impl Hub {
             groups.push(w::SymbolsOfName {
                 name,
                 matched: matched(found.matched),
-                symbols: found.hits.into_iter().map(wire_hit).collect(),
+                symbols: found
+                    .hits
+                    .into_iter()
+                    .map(|h| overlay::sourced(wire_hit(h), &live))
+                    .collect(),
             });
         }
         let fresh = self.fresh(&p, &of, &live).await?;
@@ -1800,15 +1804,18 @@ impl Hub {
         a: w::OutlineParams,
     ) -> Result<w::OutlineAnswer, Error> {
         check_rel(&a.path, "path")?;
-        let (p, of) = self
+        let (p, mut of) = self
             .view_of(host, Path::new(a.root.as_str()), a.base == Some(true))
             .await?;
-        let live = p.live_of(&of).await.map_err(project_error)?;
+        let live = self
+            .live_for(host, &p, &mut of, a.session.as_deref())
+            .await?;
         let o = hrafn::symbols::outline_in(p.store(), of.view, &a.path, &live)
             .await
             .map_err(symbols_error)?;
         let docs = a.docs != Some(false);
         Ok(w::OutlineAnswer {
+            source: overlay::source_of(&live, &o.path),
             path: o.path,
             lang: o.lang,
             entries: o
@@ -1958,7 +1965,7 @@ impl Hub {
             w::USAGES_MAX_LIMIT,
             &scope,
         )?;
-        let (p, of) = self
+        let (p, mut of) = self
             .view_of(host, Path::new(a.root.as_str()), a.base == Some(true))
             .await?;
         // a page goes on where the one before it ended, at the epoch that one was read at: the key is `[epoch, offset]`
@@ -1982,7 +1989,9 @@ impl Hub {
         } else {
             USAGES_READ_ALL
         };
-        let live = p.live_of(&of).await.map_err(project_error)?;
+        let live = self
+            .live_for(host, &p, &mut of, a.session.as_deref())
+            .await?;
         let mut next = None;
         let mut groups = Vec::new();
         for name in asked {
@@ -2008,11 +2017,16 @@ impl Hub {
             }
             groups.push(w::UsagesOfName {
                 name,
-                defined: u.defined.into_iter().map(wire_hit).collect(),
+                defined: u
+                    .defined
+                    .into_iter()
+                    .map(|h| overlay::sourced(wire_hit(h), &live))
+                    .collect(),
                 usages: u
                     .usages
                     .into_iter()
                     .map(|x| w::Usage {
+                        source: overlay::source_of(&live, &x.path),
                         path: x.path,
                         line: x.line,
                         lines: x.lines,
@@ -2152,6 +2166,7 @@ impl Hub {
             per_class,
             coverage_errors,
             lag: wire_lag(&lag),
+            failed_pass: p.failed_pass().await.map_err(project_error)?,
             models,
             sources: p
                 .chains()

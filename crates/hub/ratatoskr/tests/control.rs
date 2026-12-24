@@ -83,6 +83,7 @@ fn status_answers_while_every_worker_is_blocked() {
 }
 
 /// Whether the process PID is gone: no such process, or a zombie its parent never waited for.
+#[cfg(target_os = "linux")]
 fn gone(b: &saman::Blocking, pid: u32) -> bool {
     match eitri::fs::read_to_string(b, format!("/proc/{pid}/stat")) {
         Err(_) => true,
@@ -191,11 +192,16 @@ pub(crate) struct Bridge {
 
 impl Bridge {
     pub(crate) fn start(b2: &saman::Blocking, root: &Root) -> Bridge {
+        Bridge::start_in(b2, root, root.dir.path())
+    }
+
+    /// The bridge of an outside agent that works in the folder DIR.
+    pub(crate) fn start_in(b2: &saman::Blocking, root: &Root, dir: &std::path::Path) -> Bridge {
         let mut child = Command::new(BIN)
             .args(["mcp-bridge", "--outside", "--kind", "test"])
             .env_clear()
             .envs(root.vars())
-            .current_dir(root.dir.path())
+            .current_dir(dir)
             .spawn(b2, Io::Pipe, Io::Pipe, Io::Inherit)
             .unwrap();
         let stdin = child.stdin.take().unwrap();

@@ -386,6 +386,74 @@ fn symbols_and_outline_answer_from_the_index() {
     .unwrap();
 }
 
+/// Pattern C. The plan's `commit-then-symbols` case, through a real hub (the conformance harness cannot take the token out of
+/// the text of a `tx/check` answer, as a capture is a whole value). A new file goes into a session's overlay (`change/edit`),
+/// is checked (`tx/check` gives the token) and committed (`tx/commit`); the next `search/symbols` answer finds its definition
+/// at once and says `exact`, through the closure of the files whose parse is owed. Before the commit, the disk has no such file.
+#[test]
+fn after_a_commit_the_next_symbols_answer_is_exact_through_the_owed_closure() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root, "proj");
+        let (hub, mut c) = ready(b, &root);
+        saman::Executor::new(2)
+            .unwrap()
+            .block_on(base_pass_done(b, &root, &proj));
+        let session = "ext:claude:1-ab";
+        let a = call(
+            &mut c,
+            1,
+            "change/edit",
+            json!({"root": proj, "session": session, "changes": [
+                {"path": "src/fresh.rs", "create": true, "new": "pub fn brand_new_fn() -> u32 {\n    7\n}\n"}
+            ]}),
+        );
+        assert_eq!(a["result"]["refused"], false, "{a}");
+        let fresh = proj.join("src/fresh.rs");
+        assert!(
+            eitri::fs::read_to_string(b, &fresh).is_err(),
+            "the disk is not written"
+        );
+        let a = call(
+            &mut c,
+            2,
+            "tx/check",
+            json!({"root": proj, "session": session}),
+        );
+        assert_eq!(a["result"]["refused"], false, "{a}");
+        let text = a["result"]["text"].as_str().unwrap_or_default();
+        let token = text
+            .lines()
+            .find_map(|l| l.strip_prefix("token: "))
+            .unwrap_or_else(|| panic!("no token in {text}"))
+            .trim()
+            .to_owned();
+        let a = call(
+            &mut c,
+            3,
+            "tx/commit",
+            json!({"root": proj, "session": session, "token": token}),
+        );
+        assert_eq!(a["result"]["refused"], false, "{a}");
+        assert_eq!(
+            eitri::fs::read_to_string(b, &fresh).unwrap(),
+            "pub fn brand_new_fn() -> u32 {\n    7\n}\n",
+            "the commit wrote the file"
+        );
+        let a = call(
+            &mut c,
+            4,
+            "search/symbols",
+            json!({"root": proj, "name": "brand_new_fn"}),
+        );
+        let r = &a["result"];
+        assert_eq!(r["matched"], "exact", "{a}");
+        assert_eq!(r["symbols"][0]["path"], "src/fresh.rs", "{a}");
+        hub.end(b);
+    })
+    .unwrap();
+}
+
 /// Pattern C. A file saved just now answers from the bytes on disk through the hub's tools, whether its parse is owed or
 /// done: the first call after the save has the new definition in `symbols` and in `outline`, with no `owed` lag (the
 /// hub's read-time closure, `Project::live_of`, and the lag text of `Hub::fresh`).
@@ -1184,4 +1252,116 @@ fn a_git_scope_narrows_a_worktree_query() {
     assert_eq!(stray["error"]["path"], "git_base", "{stray}");
     hub.end(b);
 }).unwrap();
+}
+
+/// What a session's searches say of a file that its overlay changed: the exact hit and the definition are the overlay's and
+/// say so, and no ranked hit gives the old text; the lag line names the file.
+#[test]
+fn a_session_search_names_the_overlay_and_never_ranks_a_changed_files_old_text() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root, "proj");
+        eitri::fs::create_dir_all(b, proj.join("src")).unwrap();
+        eitri::replace_file(
+            b,
+            &proj.join("src/brand.rs"),
+            b"pub fn brand_old_marker() -> u32 {\n    1\n}\n",
+        )
+        .unwrap();
+        let (hub, mut c) = ready(b, &root);
+        saman::Executor::new(2)
+            .unwrap()
+            .block_on(base_pass_done(b, &root, &proj));
+        let session = "ext:claude:1-ab";
+        let a = call(
+            &mut c,
+            1,
+            "change/edit",
+            json!({"root": proj, "session": session, "changes": [
+                {"path": "src/brand.rs", "lines": "1-1", "new": "pub fn brand_new_marker() -> u32 {\n"}
+            ]}),
+        );
+        assert_eq!(a["result"]["refused"], false, "{a}");
+        let a = call(
+            &mut c,
+            2,
+            "search/query",
+            json!({"root": proj, "session": session, "text": "brand_old_marker", "mode": "auto"}),
+        );
+        let r = &a["result"];
+        let paths = |v: &Value| -> Vec<String> {
+            v.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|h| h["path"].as_str().map(str::to_owned))
+                .collect()
+        };
+        assert!(!paths(&r["hits"]).iter().any(|p| p == "src/brand.rs"), "{a}");
+        assert!(
+            r["lag_line"].as_str().unwrap_or_default().contains("src/brand.rs"),
+            "{a}"
+        );
+        let a = call(
+            &mut c,
+            3,
+            "search/query",
+            json!({"root": proj, "session": session, "text": "brand_new_marker", "mode": "text"}),
+        );
+        assert_eq!(a["result"]["exact"][0]["source"], "overlay", "{a}");
+        let a = call(
+            &mut c,
+            4,
+            "search/symbols",
+            json!({"root": proj, "session": session, "name": "brand_new_marker"}),
+        );
+        assert_eq!(a["result"]["symbols"][0]["source"], "overlay", "{a}");
+        let a = call(
+            &mut c,
+            5,
+            "search/outline",
+            json!({"root": proj, "session": session, "path": "src/brand.rs"}),
+        );
+        assert_eq!(a["result"]["source"], "overlay", "{a}");
+        hub.end(b);
+    })
+    .unwrap();
+}
+
+/// The hook's question (`tx/holds`): is this file in an overlay of one of these processes of this agent kind?
+#[test]
+fn the_hub_says_that_an_overlay_holds_a_file_only_for_its_agents_process() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, _wt) = project(b, &root, "proj");
+        let (hub, mut c) = ready(b, &root);
+        saman::Executor::new(2)
+            .unwrap()
+            .block_on(base_pass_done(b, &root, &proj));
+        let a = call(
+            &mut c,
+            1,
+            "change/edit",
+            json!({"root": proj, "session": "ext:claude:4242-ab", "changes": [
+                {"path": "src/fresh.rs", "create": true, "new": "pub fn f() {}\n"}
+            ]}),
+        );
+        assert_eq!(a["result"]["refused"], false, "{a}");
+        let mut held = |id: u64, file: &str, kind: &str, pid: u32| {
+            let a = call(
+                &mut c,
+                id,
+                "tx/holds",
+                json!({"path": proj.join(file), "kind": kind, "pids": [1, pid]}),
+            );
+            a["result"]["held"].clone()
+        };
+        assert_eq!(held(2, "src/fresh.rs", "claude", 4242), json!(true));
+        assert_eq!(held(3, "src/other.rs", "claude", 4242), json!(false));
+        assert_eq!(held(4, "src/fresh.rs", "claude", 4243), json!(false));
+        assert_eq!(held(5, "src/fresh.rs", "codex", 4242), json!(false));
+        // a process id is matched whole: 424 is not 4242
+        assert_eq!(held(6, "src/fresh.rs", "claude", 424), json!(false));
+        hub.end(b);
+    })
+    .unwrap();
 }

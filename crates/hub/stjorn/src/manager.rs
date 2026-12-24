@@ -832,46 +832,75 @@ pub async fn gate_in(
     amount: Option<f64>,
     facts: &Facts,
 ) -> villa::Result<()> {
+    gate_all(f, manager, who, base, &[a], amount, facts).await
+}
+
+/// [`gate_in`] for an act that is several ACTIONS at once: each is decided, and every card that is needed is raised in
+/// this one call. A yes counts for the next call too while another card of the act still waits, so the act goes on
+/// once all are answered and none is asked again.
+pub async fn gate_all(
+    f: &dyn Host,
+    manager: &str,
+    who: &Who,
+    base: ActionCtx,
+    actions: &[Action],
+    amount: Option<f64>,
+    facts: &Facts,
+) -> villa::Result<()> {
     f.matrix().refresh(f);
-    let key = (manager.to_owned(), format!("{} {}", a.id(), json!(facts)));
-    let waiting = f.manager().st().pending.get(&key).copied();
-    let g = match waiting {
-        Some(card) => {
-            let (m, at) = (f.matrix().clone(), now());
-            f.writer()
-                .db
-                .read(move |c| Ok(m.recheck(c, card, at)))
-                .await
-                .map_err(|e| villa::Error::invalid(format!("{e:?}")))?
-        }
-        None => {
-            let ctx = ActionCtx {
-                amount,
-                facts: facts.clone(),
-                ..base
-            };
-            f.matrix()
-                .decide(f.settings(), f.writer(), who.clone(), a, ctx)
-                .await
-        }
-    };
-    match g {
-        Gate::Allow => {
-            f.manager().st().pending.remove(&key);
-            Ok(())
-        }
-        Gate::Ask(card) => {
-            f.manager().st().pending.insert(key, card);
-            Err(villa::Error::invalid(format!(
-                "{} needs the user's yes (card {card}); only their answer to that card counts, then call again",
-                a.id()
-            )))
-        }
-        Gate::Never(why) => {
-            f.manager().st().pending.remove(&key);
-            Err(villa::Error::refused(why))
+    let keys: Vec<(String, String)> = actions
+        .iter()
+        .map(|a| (manager.to_owned(), format!("{} {}", a.id(), json!(facts))))
+        .collect();
+    let mut asks = Vec::new();
+    for (&a, key) in actions.iter().zip(&keys) {
+        let waiting = f.manager().st().pending.get(key).copied();
+        let g = match waiting {
+            Some(card) => {
+                let (m, at) = (f.matrix().clone(), now());
+                f.writer()
+                    .db
+                    .read(move |c| Ok(m.recheck(c, card, at)))
+                    .await
+                    .map_err(|e| villa::Error::invalid(format!("{e:?}")))?
+            }
+            None => {
+                let ctx = ActionCtx {
+                    amount,
+                    facts: facts.clone(),
+                    ..base.clone()
+                };
+                f.matrix()
+                    .decide(f.settings(), f.writer(), who.clone(), a, ctx)
+                    .await
+            }
+        };
+        match g {
+            Gate::Allow => {}
+            Gate::Ask(card) => {
+                f.manager().st().pending.insert(key.clone(), card);
+                asks.push(format!("{} needs the user's yes (card {card})", a.id()));
+            }
+            Gate::Never(why) => {
+                let mut st = f.manager().st();
+                for key in &keys {
+                    st.pending.remove(key);
+                }
+                return Err(villa::Error::refused(why));
+            }
         }
     }
+    if !asks.is_empty() {
+        return Err(villa::Error::invalid(format!(
+            "{}; only their answer to that card counts, then call again",
+            asks.join(", ")
+        )));
+    }
+    let mut st = f.manager().st();
+    for key in &keys {
+        st.pending.remove(key);
+    }
+    Ok(())
 }
 
 /// The hub's side of a manager tool OP called as session SID.

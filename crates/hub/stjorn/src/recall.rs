@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use hattr::host::Boxed;
+use norn::lifecycle::validity::State;
 use norn::store::{CoordDb, CoordError};
 use norn::write::memory::{self as mem, Authority, MemType, Memory, Scope};
 use norn::write::research::{self as res, FindingRec, Grade};
@@ -203,7 +204,11 @@ const STOP: &[&str] = &[
 ];
 
 fn line_of(m: &Memory) -> String {
-    format!("{} — {}", m.fields.name, m.fields.description)
+    let stale = match &m.state {
+        State::Stale { anchor, .. } => format!(" (stale: {anchor} changed)"),
+        _ => String::new(),
+    };
+    format!("{} — {}{stale}", m.fields.name, m.fields.description)
 }
 
 /// What a session start may spend on the user's rules, on what is known of the user, and on the facts of the work (bytes).

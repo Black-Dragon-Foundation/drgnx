@@ -17,7 +17,17 @@ pub fn refusal(r: &Refusal) -> String {
         super::super::queue::wait_text(&r.reason)
     );
     if let Class::NeedsUser(cmd) = &r.class {
-        s.push_str(&format!(" (`{cmd}`)"));
+        let second = match &r.reason {
+            forseti::WaitReason::InputUnreachable { why, .. } => match &**why {
+                forseti::Unreach::NoAllow { value, .. } => {
+                    super::super::allow::any_image_way(cmd, value)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let second = second.map(|w| format!(", {w}")).unwrap_or_default();
+        s.push_str(&format!(" (`{cmd}`{second})"));
     }
     if let Some(at) = r.last_seen {
         s.push_str(&format!(", last heard {}", clock(at)));
@@ -159,8 +169,10 @@ pub fn phase(p: &Phase) -> String {
                 need_mib,
                 ceiling_mib,
                 jobs,
+                peak_mib,
             }) => format!(
-                "oom: it needs more than the machine gives: {need_mib} MiB at {jobs} jobs, the ceiling is {ceiling_mib} MiB"
+                "oom: it needs more than the machine gives: {need_mib} MiB at {jobs} jobs, the ceiling is {ceiling_mib} MiB{}",
+                peak_mib.map_or_else(String::new, |p| format!(" (it held {p} MiB)"))
             ),
             How::Oom(forseti::OomEnd::OomRerunsUsed { attempts }) => {
                 format!(

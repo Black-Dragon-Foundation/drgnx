@@ -857,6 +857,50 @@ fn feature_off_code_fails_in_a_crate_not_marked_lean() {
     .unwrap();
 }
 
+/// In a crate marked `platform`, a condition on the system (`target_os`, `target_family`, `target_vendor`, `unix`,
+/// `windows`, in `cfg`, `cfg_attr` and `cfg!`, tests too) is a finding of `platform-boundary` in a plain file; the same
+/// in a file under a `linux` or `platform` folder is none, and neither is a `cfg(..) mod linux;` or `use` line of a
+/// `lib.rs`; a `feature` or `test` condition is none; a crate not marked is not read.
+#[test]
+fn an_os_condition_outside_a_platform_module_fails_in_a_platform_crate() {
+    saman::entry(|b| {
+        let ws = fixture(b);
+        let (code, out) = run(b, ws.path(), &[]);
+        let rule = "[platform/platform-boundary]";
+        let hits = lines(&out, "crates/plat/src/plain.rs", rule);
+        let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+        assert_eq!(at, ["1", "4", "7", "11", "19"], "{out}");
+        for quiet in [
+            "crates/plat/src/lib.rs",
+            "crates/plat/src/linux/mod.rs",
+            "crates/plat/src/nested/platform/x.rs",
+            "crates/plat/src/nested/mod.rs",
+        ] {
+            assert!(lines(&out, quiet, rule).is_empty(), "{quiet}: {out}");
+        }
+        assert!(
+            !out.lines()
+                .any(|l| l.contains(rule) && !l.starts_with("crates/plat/")),
+            "a crate not marked is not read: {out}"
+        );
+        assert_eq!(code, 1, "{out}");
+        let table = ws.path().join("standards.toml");
+        let text = get(b, &table).unwrap();
+        put(
+            b,
+            &table,
+            text.replace(
+                "plat = { clean = true, platform = true }",
+                "plat = { clean = true }",
+            ),
+        )
+        .unwrap();
+        let (_, out) = run(b, ws.path(), &[]);
+        assert!(!out.contains("platform-boundary"), "{out}");
+    })
+    .unwrap();
+}
+
 #[test]
 fn colour_literal_fails() {
     saman::entry(|b| {

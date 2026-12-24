@@ -162,6 +162,10 @@ pub struct Mark {
     /// in any other crate.
     #[serde(default)]
     pub lean: bool,
+    /// The crate keeps every condition on the operating system in its platform modules (the rule `platform-boundary`,
+    /// docs/develop/standards/platform.md): enforced on it. A crate not marked is not read by the rule.
+    #[serde(default)]
+    pub platform: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -240,6 +244,11 @@ impl Table {
     /// Whether the places rule is enforced on KRATE.
     pub fn is_places(&self, krate: &str) -> bool {
         self.crates.get(krate).is_some_and(|m| m.places)
+    }
+
+    /// Whether the platform-boundary rule is enforced on KRATE.
+    pub fn is_platform(&self, krate: &str) -> bool {
+        self.crates.get(krate).is_some_and(|m| m.platform)
     }
 
     /// Whether the `clippy-lean` stage builds KRATE with its features off.

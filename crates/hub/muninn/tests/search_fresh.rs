@@ -225,7 +225,7 @@ struct Fx {
     _home: TempDir,
     _state: TempDir,
     root: PathBuf,
-    p: Project,
+    p: Arc<Project>,
 }
 
 async fn fixture(
@@ -287,7 +287,7 @@ async fn open_at(
     dirs: (&Path, &Path),
     power: (&Path, usize),
     limits: Option<urdr::pressure::Limits>,
-) -> Project {
+) -> Arc<Project> {
     let ((home, state), (power_root, permits)) = (dirs, power);
     let deny = SharedDeny::load(b, home, &home.join(".config/drgnx"));
     // the user bypasses the problem of a list that has one
@@ -309,6 +309,7 @@ async fn open_at(
         test_pressure: limits,
     })
     .await
+    .map(Arc::new)
     .unwrap()
 }
 
@@ -686,29 +687,16 @@ fn an_unchanged_tree_embeds_nothing_at_query_time() {
 
 /// A project watched through a [`Feed`]; the sender of its events.
 fn watched(b: &saman::Blocking, p: &Project) -> Sender<WatchEvent> {
-    watched_with(b, p, Vec::new())
-}
-
-/// [`watched`] with EVENTS already in the channel when the watcher is set (they are there when its wake runs a round).
-fn watched_with(b: &saman::Blocking, p: &Project, events: Vec<WatchEvent>) -> Sender<WatchEvent> {
-    watched_by(b, p, events, false)
+    watched_by(b, p, false)
 }
 
 /// [`watched`] by a watcher that proves its events: the gate trusts it, and lists nothing itself.
 fn watched_proved(b: &saman::Blocking, p: &Project) -> Sender<WatchEvent> {
-    watched_by(b, p, Vec::new(), true)
+    watched_by(b, p, true)
 }
 
-fn watched_by(
-    b: &saman::Blocking,
-    p: &Project,
-    events: Vec<WatchEvent>,
-    proves: bool,
-) -> Sender<WatchEvent> {
+fn watched_by(b: &saman::Blocking, p: &Project, proves: bool) -> Sender<WatchEvent> {
     let (tx, rx) = channel();
-    for e in events {
-        tx.send(e).unwrap();
-    }
     let slot = Mutex::new(Some(rx));
     let proof = proves.then(|| tx.clone());
     let w = Arc::new(hrafn::ProjectWatch::new(move || {
@@ -742,6 +730,12 @@ fn saved(rel: &str) -> WatchEvent {
     }
 }
 
+/// The pass that a new watcher makes due (what came before it is in none of its events) has run: nothing is due.
+async fn joined(p: &Project) {
+    let r = p.run_due().await.unwrap();
+    assert!(r.is_some(), "a watcher that comes makes a pass due");
+}
+
 /// Task 35. A save is embedded about 100 ms after it settles, before any question: no query, no tick from outside.
 #[test]
 fn a_saved_edit_is_embedded_before_any_query() {
@@ -755,6 +749,8 @@ fn a_saved_edit_is_embedded_before_any_query() {
             })
             .await;
             let tx = watched(b, &fx.p);
+            joined(&fx.p).await;
+            fx.p.start_driver();
             append(b, &fx.root, "core/alpha.el", SUITCASE);
             tx.send(saved("core/alpha.el")).unwrap();
             clock::advance(Duration::from_millis(100)).await;
@@ -785,9 +781,8 @@ fn a_saved_edit_is_embedded_before_any_query() {
     .unwrap()
 }
 
-/// Task 35 (mrg-h6b, 2026-11-29). The order that lost the save: tier 2 idle and already waiting (it looked for a
-/// watcher, found none and waits for a wake with no timer) when the watcher is set. Setting the watcher wakes it, so
-/// the save is still embedded with no query.
+/// Tier 2 is idle and waits for a wake with no timer, and the driver waits for an event, when the watcher is set. The
+/// watcher wakes the driver, and the pass of the save wakes tier 2, so the save is embedded with no query.
 #[test]
 fn a_watcher_set_while_tier2_waits_still_embeds_the_save() {
     saman::entry(|b| {
@@ -799,8 +794,9 @@ fn a_watcher_set_while_tier2_waits_still_embeds_the_save() {
                 s.tier2 == Tier2::Idle
             })
             .await;
-            // every task parked (the barrier, not an advance: one waits only for the tasks it woke): tier 2 is in its wait,
-            // unwatched, before the watcher comes
+            fx.p.start_driver();
+            // every task parked (the barrier, not an advance: one waits only for the tasks it woke): tier 2 and the driver
+            // are in their waits, unwatched, before the watcher comes
             let left = clock::barrier().await;
             assert!(left.is_empty(), "every task parked: {left:?}");
             let tx = watched(b, &fx.p);
@@ -823,39 +819,21 @@ fn a_watcher_set_while_tier2_waits_still_embeds_the_save() {
     .unwrap()
 }
 
-/// Task 35 (h7). The same order, read after the wait: the wake that brings the watcher ends tier 2's wait, and that
-/// round, not the next one, takes the watcher's events. With no tick of the clock the save is already the dirty set
-/// (the round had read "unwatched" before its wait and skipped the events until its next timer).
+/// The driver waits when the watcher is set, and its next round takes the join: a file that changed before the watcher came,
+/// of which no event tells, is in the index with no tick of the clock and no query.
 #[test]
-fn a_watcher_set_while_tier2_waits_takes_the_save_in_that_round() {
+fn a_watcher_set_while_the_driver_waits_brings_what_changed_before_it() {
     saman::entry(|b| {
         on_hub_runtime(async {
-            let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
-            let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 1000).await;
-            fx.p.start_tier2();
-            status_until(&fx.p, "idle after the first fill", |s| {
-                s.tier2 == Tier2::Idle
-            })
-            .await;
+            let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+            fx.p.start_driver();
             let left = clock::barrier().await;
             assert!(left.is_empty(), "every task parked: {left:?}");
-            // the save is in the watcher's channel when the watcher is set, so the round its wake runs has it to take
             append(b, &fx.root, "core/alpha.el", SUITCASE);
-            let mut arrivals = fx.p.arrivals();
-            let _tx = watched_with(b, &fx.p, vec![saved("core/alpha.el")]);
-            // the watcher's stream is read by the project's own thread, which the barrier does not cover: the save is in
-            // the project's events once that thread has counted its arrival (the barrier then waits for tier 2 to take it)
-            arrivals
-                .changed()
-                .await
-                .expect("the project outlives its events");
+            let _tx = watched(b, &fx.p);
             let left = clock::barrier().await;
             assert!(left.is_empty(), "every task parked: {left:?}");
-            assert_eq!(
-                dirty(&fx.p).await,
-                ["core/alpha.el"],
-                "the wake's round took the save"
-            );
+            assert!(has_suitcase(&fx.p).await, "the join's pass has the edit");
         })
     })
     .unwrap()
@@ -870,6 +848,7 @@ fn a_burst_of_saves_embeds_the_last_text_once() {
             let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
             let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 0).await;
             let tx = watched(b, &fx.p);
+            joined(&fx.p).await;
             for n in 1..=3 {
                 eitri::fs::write_async(
                     fx.root.join("core/alpha.el"),
@@ -920,6 +899,7 @@ fn a_branch_switch_goes_through_the_batch_path() {
             let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
             let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 0).await;
             let tx = watched(b, &fx.p);
+            joined(&fx.p).await;
             git(b, &fx.root, &["checkout", "-q", "-b", "other"]);
             eitri::fs::write_async(
                 fx.root.join("core/delta.el"),
@@ -1090,7 +1070,9 @@ fn a_store_error_after_the_take_loses_no_save_and_no_lost_tree() {
             assert!(!t.watched, "the lost tree");
             assert_eq!(
                 t.state,
-                hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::Lost)
+                muninn::search::project::TreeState::Unwatched(
+                    muninn::search::project::UnwatchedWhy::Lost
+                )
             );
         })
     })
@@ -1118,6 +1100,155 @@ fn a_query_whose_step_fails_names_a_lag_and_the_next_has_the_save() {
                 v.fresh
             );
             answers_with_the_save(&fx).await;
+        })
+    })
+    .unwrap()
+}
+
+/// The driver's step fails and nothing else comes, no event and no query: the driver tries it again at its retry.
+#[test]
+fn a_step_that_failed_is_tried_again_with_no_new_event() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (fx, _tx) = one_save(b).await;
+            fx.p.fail_events_once();
+            fx.p.start_driver();
+            let left = clock::barrier().await;
+            assert!(left.is_empty(), "every task parked: {left:?}");
+            assert!(!has_suitcase(&fx.p).await, "the step failed");
+            // the retry, then the save's quiet period. The clock does not wait for the step's file work, so the save can
+            // be written at the end of the first move, and its quiet period begins there
+            for secs in [31, 1] {
+                clock::advance(Duration::from_secs(secs)).await;
+                let left = clock::barrier().await;
+                assert!(left.is_empty(), "every task parked: {left:?}");
+            }
+            assert!(has_suitcase(&fx.p).await, "the retry wrote the save");
+        })
+    })
+    .unwrap()
+}
+
+/// The coverage of files that cannot be listed is not known, and the status says so: no error, and never the empty list of a
+/// complete coverage.
+#[test]
+fn the_coverage_of_files_that_cannot_be_listed_is_not_known() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+            fx.p.refresh_now().await.unwrap();
+            assert_eq!(fx.p.coverage_errors().await.unwrap(), Vec::<String>::new());
+            eitri::fs::rename(b, &fx.root, fx.root.with_file_name("away")).unwrap();
+            let unknown = fx.p.coverage_errors().await.unwrap();
+            assert_eq!(unknown.len(), 1, "{unknown:?}");
+            assert!(unknown[0].starts_with("it is not known"), "{unknown:?}");
+        })
+    })
+    .unwrap()
+}
+
+/// Git's error can name a file outside the checkout, or one that the user keeps out (here: a broken file that git's config
+/// includes). An agent can ask for the status, so what the status says of the failed pass and of the coverage has no text of
+/// the error.
+#[test]
+fn a_status_never_repeats_the_error_of_a_failed_pass() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+            fx.p.refresh_now().await.unwrap();
+            let outside = fx.root.with_file_name("kept-out.conf");
+            eitri::fs::write(b, &outside, "[broken\n").unwrap();
+            let path = outside.to_string_lossy();
+            git(b, &fx.root, &["config", "include.path", &path]);
+            let error = fx.p.refresh_now().await.unwrap_err().to_string();
+            assert!(error.contains("kept-out"), "git names the file: {error}");
+
+            let failed = fx.p.failed_pass().await.unwrap().expect("it failed");
+            let failed = serde_json::to_string(&failed).unwrap();
+            assert!(failed.contains("list"), "the kind is told: {failed}");
+            assert!(!failed.contains("kept-out"), "{failed}");
+            let coverage = fx.p.coverage_errors().await.unwrap();
+            assert_eq!(coverage.len(), 1, "{coverage:?}");
+            assert!(!coverage[0].contains("kept-out"), "{coverage:?}");
+        })
+    })
+    .unwrap()
+}
+
+/// The same for a pass that could not write the index: the store's error names the hub's own file, and the status gives the
+/// kind only. The error stays in the store's row, which no answer reads.
+#[test]
+fn a_status_never_repeats_the_error_of_an_index_that_cannot_be_written() {
+    use hrafn::snapshot::Change;
+    use hrafn::state::{Cause, FailKind, Pass, index_state};
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+            fx.p.refresh_now().await.unwrap();
+            let pass = Pass {
+                cause: Cause::Edit,
+                head: None,
+                at: 0,
+                mark: u64::MAX,
+                served: 0,
+            };
+            let failed = Change::PassFailed {
+                pass: pass.clone(),
+                kind: FailKind::Store,
+                detail: "/state/hub/kept-out.db: the disk is full".to_owned(),
+            };
+            for change in [Change::BeginPass(pass), failed] {
+                let done = fx.p.store().apply(vec![change]).await.unwrap();
+                done.outcomes().unwrap();
+            }
+            let stored = format!("{:?}", index_state(fx.p.store()).await.unwrap());
+            assert!(stored.contains("kept-out"), "the store has it: {stored}");
+
+            let failed = fx.p.failed_pass().await.unwrap().expect("it failed");
+            assert_eq!(failed.why, runstav::methods::search::FailedPassWhy::Store);
+            let told = serde_json::to_string(&failed).unwrap();
+            assert!(!told.contains("kept-out"), "{told}");
+        })
+    })
+    .unwrap()
+}
+
+/// A pass that failed three times waits two minutes, and the status says so. A save ends the wait: the driver runs the pass
+/// once the save has settled, and the status no longer names a failure.
+#[test]
+fn a_save_ends_the_wait_of_a_failed_pass() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+            let tx = watched_proved(b, &fx.p);
+            joined(&fx.p).await;
+            assert_eq!(fx.p.failed_pass().await.unwrap(), None);
+            let away = fx.root.with_file_name("away");
+            eitri::fs::rename(b, &fx.root, &away).unwrap();
+            for _ in 0..3 {
+                assert!(fx.p.refresh_now().await.is_err(), "nothing can be listed");
+            }
+            let failed = fx.p.failed_pass().await.unwrap().expect("it failed");
+            assert_eq!(failed.failures, 3);
+            assert!((1..=120).contains(&failed.retry_in_s), "{failed:?}");
+            assert_eq!(failed.why, runstav::methods::search::FailedPassWhy::List);
+            eitri::fs::rename(b, &away, &fx.root).unwrap();
+            fx.p.start_driver();
+            let left = clock::barrier().await;
+            assert!(left.is_empty(), "every task parked: {left:?}");
+            assert!(
+                fx.p.failed_pass().await.unwrap().is_some(),
+                "nothing told of the repair: it waits"
+            );
+            append(b, &fx.root, "core/alpha.el", SUITCASE);
+            heard(&fx.p, &tx, saved("core/alpha.el")).await;
+            let left = clock::barrier().await;
+            assert!(left.is_empty(), "every task parked: {left:?}");
+            clock::advance(Duration::from_secs(1)).await;
+            let left = clock::barrier().await;
+            assert!(left.is_empty(), "every task parked: {left:?}");
+            assert_eq!(fx.p.failed_pass().await.unwrap(), None, "the pass ran");
+            assert!(has_suitcase(&fx.p).await, "and wrote the save");
         })
     })
     .unwrap()
@@ -1459,6 +1590,7 @@ fn f1a_a_save_survives_a_kill_before_its_pass() {
             let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
             let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 0).await;
             let tx = watched(b, &fx.p);
+            joined(&fx.p).await;
             append(b, &fx.root, "core/alpha.el", SUITCASE);
             heard(&fx.p, &tx, saved("core/alpha.el")).await;
             clock::advance(Duration::from_millis(30)).await;
@@ -1479,10 +1611,11 @@ fn f1a_a_save_survives_a_kill_before_its_pass() {
     .unwrap()
 }
 
-/// Pattern B. F1b: an edit made while the hub was down is found when the project opens (the catch-up marks it dirty,
-/// once), and its pass follows without any watcher event (it stayed unseen until the next save).
+/// Pattern B. F1b: an open makes a pass over everything due, so an edit made while the hub was down is in the index with
+/// no watcher event and no tick of the clock (it stayed unseen until the next save). The pass of an open with no edit
+/// changes nothing.
 #[test]
-fn f1b_an_edit_while_the_hub_was_down_is_caught_up_at_open() {
+fn f1b_an_edit_while_the_hub_was_down_is_in_the_first_pass() {
     saman::entry(|b| {
         on_hub_runtime(async {
             let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
@@ -1498,23 +1631,23 @@ fn f1b_an_edit_while_the_hub_was_down_is_caught_up_at_open() {
                 },
             )
             .await;
-            assert_eq!(dirty(&fx.p).await, ["core/beta.el"]);
-            clock::advance(muninn::search::project::SAVE_DEBOUNCE).await;
-            let r = fx.p.run_due().await.unwrap().expect("the catch-up's pass");
+            let r = fx.p.run_due().await.unwrap().expect("the open's pass");
             assert_eq!(r.files_changed, 1);
             assert!(dirty(&fx.p).await.is_empty());
             let fx = reopen(b, fx, vec![m.clone()], Path::new("/nonexistent"), 0, |_| {}).await;
-            assert!(dirty(&fx.p).await.is_empty(), "a second open finds nothing");
+            let r = fx.p.run_due().await.unwrap().expect("the open's pass");
+            assert_eq!(r.files_changed, 0, "a second open finds nothing");
+            assert!(fx.p.run_due().await.unwrap().is_none(), "one pass");
         })
     })
     .unwrap()
 }
 
-/// Pattern B. The listing of the open fails (git cannot read its index then), so the open does not know what changed while
-/// the hub was down: a pass over everything is due, and the first answer has the edit. With nothing due and a watcher that
-/// proves its events, the answer was of the old rows and said that it is exact.
+/// Pattern B. Git cannot read its index while the project opens: the open lists nothing, and the first answer has the edit
+/// made while the hub was down. With nothing due and a watcher that proves its events, the answer was of the old rows and
+/// said that it is exact.
 #[test]
-fn an_open_that_cannot_list_the_files_answers_with_the_edit() {
+fn an_open_while_git_cannot_read_its_index_answers_with_the_edit() {
     saman::entry(|b| {
         on_hub_runtime(async {
             let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
@@ -1526,7 +1659,6 @@ fn an_open_that_cannot_list_the_files_answers_with_the_edit() {
             })
             .await;
             eitri::fs::write(b, &index, good).unwrap();
-            assert!(dirty(&fx.p).await.is_empty(), "the open's listing failed");
             let _tx = watched_proved(b, &fx.p);
             answers_with_the_save(&fx).await;
         })
@@ -1639,6 +1771,8 @@ fn f5_index_now_survives_a_restart() {
             let fx = fixture(b, vec![m.clone()], bat.path(), 1000).await;
             fx.p.index_now().await.unwrap();
             let fx = reopen(b, fx, vec![m.clone()], bat.path(), 1000, |_| {}).await;
+            // `index now` does not end while the open's pass is due
+            fx.p.run_due().await.unwrap().expect("the open's pass");
             fx.p.start_tier2();
             until("the backlog filled on battery", || {
                 m.texts().iter().any(|t| t.contains("gamma-run"))
@@ -1657,6 +1791,7 @@ fn f5_index_now_survives_a_restart() {
                 );
             })
             .await;
+            fx.p.run_due().await.unwrap().expect("the open's pass");
             fx.p.start_tier2();
             status_until(&fx.p, "the battery holds the backlog again", |s| {
                 s.tier2 == Tier2::Waiting(Wait::Battery)
@@ -1683,6 +1818,8 @@ fn a_bypass_of_the_deny_list_gives_no_text_to_a_model() {
                 eitri::fs::write(b, config.join(norn::deny::DENY_FILE), "{").unwrap();
             })
             .await;
+            // what the open's pass finds is the backlog's; the edit below is fresh
+            fx.p.run_due().await.unwrap().expect("the open's pass");
             fx.p.start_tier2();
             status_until(&fx.p, "the deny-list holds it", |s| {
                 s.tier2 == Tier2::Waiting(Wait::DenyList)

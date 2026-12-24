@@ -50,7 +50,9 @@
 //!   (0: a free one) and `-c N` from llama-server's own arguments, ignores the rest, logs `{"start": ARGS}`, prints
 //!   llama-server's line `main: server is listening on http://127.0.0.1:PORT - starting the main loop` on stderr, and
 //!   answers `GET /health`, `GET /props`, `POST /tokenize` (one token per byte; logged `{"tokenize": N}`) and `POST
-//!   /v1/embeddings` (logged `{"embed": INPUTS}`; vectors as `embed` makes them). `--perturb` gives other vectors (a GGUF
+//!   /v1/embeddings` (logged `{"embed": INPUTS}`; vectors as `embed` makes them). `--selfcheck FILE` (`{"text", "vector"}`,
+//!   the reference of the hub's engine self-check) answers that text with that vector, so the hub takes the stand-in for
+//!   a real engine. `--perturb` gives other vectors (a GGUF
 //!   whose vectors are off); `--crash-once FILE` exits inside the first embeddings request when FILE does not exist
 //!   yet, and makes it. `--list-devices` (with `--devices FILE`) prints `Available devices:` and FILE's lines, as llama.cpp
 //!   does, logs `{"list": true}` and ends: no server starts. An embeddings request is logged `{"arrive": INPUTS}` when it
@@ -108,7 +110,7 @@ fn main() {
         Some("cdp-drive") => cdp_drive(b, &args[1..]),
         Some("dbus-proxy") => dbus_proxy(b, &args[1..]),
         _ => die(
-            "usage: ratatoskr-mock embed [--dims N] [--log FILE] [--parent PID] | embed --as llama-server [--log FILE] [--dims N] [--perturb] [--crash-once FILE] ARGS... | llm --script FILE [--log FILE] [--tls CA_FILE] [--parent PID] | llm --replay DIR [--speed N] [--misses FILE] [--parent PID] | proxy [--log FILE] | acp --as claude|codex|kimi|dsh|agy [--script FILE] [--log FILE] [--llm URL] | cloud --listen ADDR --podman-remote SOCK|none --prefix P --run R [--hub ID] [--image IMG] [--network NET] [--podman PATH] [--log FILE] [--parent PID] | hf --dir DIR [--log FILE] [--cut FILE BYTES] [--bad FILE] [--location URL] [--no-range] | http-serve PORT TEXT | cdp-drive URL...",
+            "usage: ratatoskr-mock embed [--dims N] [--log FILE] [--parent PID] | embed --as llama-server [--log FILE] [--dims N] [--perturb] [--selfcheck FILE] [--crash-once FILE] ARGS... | llm --script FILE [--log FILE] [--tls CA_FILE] [--parent PID] | llm --replay DIR [--speed N] [--misses FILE] [--parent PID] | proxy [--log FILE] | acp --as claude|codex|kimi|dsh|agy [--script FILE] [--log FILE] [--llm URL] | cloud --listen ADDR --podman-remote SOCK|none --prefix P --run R [--hub ID] [--image IMG] [--network NET] [--podman PATH] [--log FILE] [--parent PID] | hf --dir DIR [--log FILE] [--cut FILE BYTES] [--bad FILE] [--location URL] [--no-range] | http-serve PORT TEXT | cdp-drive URL...",
         ),
     }
 }).unwrap_or_else(|e| panic!("{e}"));
@@ -1228,6 +1230,19 @@ fn llama_server(b: &saman::Blocking, args: &[String]) {
     });
     let ctx: u64 = value(&["-c", "--ctx-size"]).map_or(4096, |c| c.parse().unwrap_or(4096));
     let perturb = args.iter().any(|a| a == "--perturb");
+    let reference: Arc<Option<(String, Vec<f64>)>> = Arc::new(value(&["--selfcheck"]).map(|f| {
+        let text = eitri::fs::read_to_string(b, &f).unwrap_or_default();
+        let v: Value =
+            serde_json::from_str(&text).unwrap_or_else(|e| die(&format!("--selfcheck {f}: {e}")));
+        let vector: Vec<f64> = v["vector"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_f64).collect())
+            .unwrap_or_default();
+        let Some(text) = v["text"].as_str().filter(|_| !vector.is_empty()) else {
+            die("--selfcheck FILE has a `text` and a `vector`");
+        };
+        (text.to_owned(), vector)
+    }));
     let crash_once = Arc::new(value(&["--crash-once"]));
     let log = Arc::new(open_log(b, args));
     if args.iter().any(|a| a == "--list-devices") {
@@ -1259,6 +1274,7 @@ fn llama_server(b: &saman::Blocking, args: &[String]) {
     ));
     for sock in listener.incoming().flatten() {
         let (log, crash_once, order) = (log.clone(), crash_once.clone(), order.clone());
+        let reference = reference.clone();
         // each connection's thread has its own token: the caller's cannot leave its thread
         saman::spawn_thread("ratatoskr-mock", move |b| {
             let l = Llama {
@@ -1266,6 +1282,7 @@ fn llama_server(b: &saman::Blocking, args: &[String]) {
                 dims,
                 ctx,
                 perturb,
+                reference: &reference,
                 crash_once: &crash_once,
                 log: &log,
                 order: &order,
@@ -1328,6 +1345,7 @@ struct Llama<'a> {
     dims: usize,
     ctx: u64,
     perturb: bool,
+    reference: &'a Option<(String, Vec<f64>)>,
     crash_once: &'a Option<String>,
     log: &'a Option<Mutex<File>>,
     order: &'a Order,
@@ -1340,6 +1358,7 @@ fn llama_serve(b3: &saman::Blocking, mut sock: TcpStream, l: &Llama<'_>) {
         dims,
         ctx,
         perturb,
+        reference,
         crash_once,
         log,
         order,
@@ -1412,6 +1431,11 @@ fn llama_serve(b3: &saman::Blocking, mut sock: TcpStream, l: &Llama<'_>) {
                 std::process::exit(1);
             }
             let vector = |t: &str| {
+                if let Some((check, v)) = reference
+                    && check == t
+                {
+                    return v.clone();
+                }
                 let v = embed_vector(t, dims);
                 if !perturb {
                     return v;

@@ -1,0 +1,142 @@
+//! `change move` over texts that the test holds.
+//!
+//! test-pattern: pure (D): texts, the tests' grammars parse them, nothing waits.
+
+use super::*;
+use hrafn::resolve::Texts;
+use serde_json::json;
+use std::sync::Arc;
+
+fn run(files: &[(&str, &str)], args: Value) -> villa::Result<(BTreeMap<String, String>, Done)> {
+    let mut all: BTreeMap<String, String> = files
+        .iter()
+        .map(|(p, t)| ((*p).to_owned(), (*t).to_owned()))
+        .collect();
+    let moving = from_args(&args)?;
+    let view = Texts(all.clone());
+    let mut out = None;
+    saman::entry(|b| {
+        let set: Arc<ParserSet> = Arc::new(muninn::parse_worker::test_set(b));
+        out = Some(plan(b, &set, &view, &moving, &[]));
+    })
+    .unwrap();
+    let (changes, done) = out.unwrap()?;
+    let applied = hefill::apply::apply(&mut all, &changes, &|_| None);
+    assert!(
+        applied
+            .iter()
+            .all(|o| matches!(o, hefill::apply::Outcome::In { .. })),
+        "{applied:?}"
+    );
+    Ok((all, done))
+}
+
+#[test]
+fn a_moved_function_takes_its_imports_and_its_users_follow() {
+    let a = "use std::mem::take;\nuse std::mem::swap;\n\n/// Doc.\nfn helper(x: &mut u8) -> u8 {\n    take(x)\n}\n\nfn run(x: &mut u8, y: &mut u8) {\n    swap(x, y);\n    helper(x);\n}\n";
+    let b = "pub fn other() {}\n";
+    let c = "use crate::a::helper;\n\nfn go(x: &mut u8) {\n    helper(x);\n    crate::a::helper(x);\n}\n";
+    let (got, done) = run(
+        &[("src/a.rs", a), ("src/b.rs", b), ("src/c.rs", c)],
+        json!({"def": "src/a.rs:5", "to": "src/b.rs"}),
+    )
+    .unwrap();
+    assert_eq!(
+        got["src/a.rs"],
+        "use std::mem::swap;\nuse crate::b::helper;\n\nfn run(x: &mut u8, y: &mut u8) {\n    swap(x, y);\n    helper(x);\n}\n"
+    );
+    assert_eq!(
+        got["src/b.rs"],
+        "use std::mem::take;\npub fn other() {}\n\n/// Doc.\npub(crate) fn helper(x: &mut u8) -> u8 {\n    take(x)\n}\n"
+    );
+    assert_eq!(
+        got["src/c.rs"],
+        "use crate::b::helper;\n\nfn go(x: &mut u8) {\n    helper(x);\n    crate::b::helper(x);\n}\n"
+    );
+    assert_eq!(done.files.len(), 3);
+}
+
+#[test]
+fn a_move_into_a_module_that_has_the_name_is_refused() {
+    let a = "pub fn helper() {}\n";
+    let args = json!({"def": "src/a.rs:1", "to": "src/b.rs"});
+    for b in ["fn helper() {}\n", "use other::helper;\n"] {
+        let why = run(&[("src/a.rs", a), ("src/b.rs", b)], args.clone())
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("src/b.rs has a `helper`"), "{why}");
+    }
+}
+
+/// The tool reads no types: a private field or method that the old place allowed is named as not proven.
+#[test]
+fn a_private_member_that_the_move_can_hide_is_in_the_answer() {
+    let a = "pub struct Held {\n    count: u8,\n}\n\nfn read(h: &Held) -> u8 {\n    h.count\n}\n";
+    let (_, done) = run(
+        &[("src/a.rs", a), ("src/b.rs", "")],
+        json!({"def": "src/a.rs:1", "to": "src/b.rs"}),
+    )
+    .unwrap();
+    let said = done.text();
+    assert!(
+        said.contains("not proven: `Held` has private fields"),
+        "{said}"
+    );
+    assert!(
+        said.contains("src/a.rs may read or build them (`count`)"),
+        "{said}"
+    );
+
+    let a = "pub struct Held {\n    count: u8,\n}\n\npub fn read(h: &crate::a::Held) -> u8 {\n    h.count\n}\n";
+    let (_, done) = run(
+        &[("src/a.rs", a), ("src/b.rs", "")],
+        json!({"def": "src/a.rs:5", "to": "src/b.rs"}),
+    )
+    .unwrap();
+    let said = done.text();
+    assert!(said.contains("private in src/a.rs (`count`)"), "{said}");
+}
+
+#[test]
+fn a_move_that_would_lose_sight_of_a_private_name_is_refused() {
+    let a = "fn low() {}\n\npub fn helper() {\n    low();\n}\n";
+    let why = run(
+        &[("src/a.rs", a), ("src/b.rs", "")],
+        json!({"def": "src/a.rs:3", "to": "src/b.rs"}),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(why.contains("`low`, which is private"), "{why}");
+}
+
+#[test]
+fn a_use_in_another_crate_stops_a_move() {
+    let why = run(
+        &[
+            ("a/Cargo.toml", "[package]\nname = \"one\"\n"),
+            ("a/src/a.rs", "pub fn helper() {}\n"),
+            ("a/src/b.rs", ""),
+            (
+                "b/Cargo.toml",
+                "[package]\nname = \"two\"\n[dependencies]\none = { path = \"../a\" }\n",
+            ),
+            ("b/src/lib.rs", "fn go() {\n    one::a::helper();\n}\n"),
+        ],
+        json!({"def": "a/src/a.rs:1", "to": "a/src/b.rs"}),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(why.contains("b/src/lib.rs is of another crate"), "{why}");
+}
+
+#[test]
+fn an_item_with_a_super_path_stays_where_it_is() {
+    let a = "pub fn helper() {\n    super::other();\n}\n";
+    let why = run(
+        &[("src/a.rs", a), ("src/b.rs", "")],
+        json!({"def": "src/a.rs:1", "to": "src/b.rs"}),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(why.contains("`self::` or `super::` path"), "{why}");
+}

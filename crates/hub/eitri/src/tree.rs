@@ -8,15 +8,13 @@
 
 use std::ffi::OsStr;
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
 
 use crate::Links;
 
-use rustix::fs::{
-    AtFlags, Dir, FileType, Mode, OFlags, chmod, fchmod, open, openat, statat, unlinkat,
-};
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fchmod, open, openat, statat, unlinkat};
 
 /// The size of a tree, bytes, and whether the walk saw all of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -189,6 +187,29 @@ pub(crate) fn entries(dir: &OwnedFd) -> io::Result<Vec<std::ffi::OsString>> {
     Ok(names)
 }
 
+/// MODE set on the folder NAME in DIR, never through a link. An `O_PATH` handle names the folder itself (a link there
+/// fails the open), and the mode is set through it: `fchmodat(AT_SYMLINK_NOFOLLOW)` needs the `fchmodat2` call, which a
+/// container's seccomp list may lack (the 2026-12-13 proof: `Unsupported`, os 95).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn make_openable(dir: &OwnedFd, name: &OsStr, mode: Mode) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let held = openat(
+        dir,
+        name,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    rustix::fs::chmod(format!("/proc/self/fd/{}", held.as_raw_fd()), mode)?;
+    Ok(())
+}
+
+/// [`make_openable`] where the system has `fchmodat` with `AT_SYMLINK_NOFOLLOW` of its own (macOS).
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn make_openable(dir: &OwnedFd, name: &OsStr, mode: Mode) -> io::Result<()> {
+    rustix::fs::chmodat(dir, name, mode, AtFlags::SYMLINK_NOFOLLOW)?;
+    Ok(())
+}
+
 /// NAME in DIR removed, whole, or until the bytes it freed (added to FREED, `st_blocks × 512` of each entry) reach MAX and
 /// an entry is left: false then, and the next call goes on. True when NAME is gone.
 fn remove_at(dir: &OwnedFd, name: &OsStr, max: u64, freed: &mut u64) -> io::Result<bool> {
@@ -200,17 +221,9 @@ fn remove_at(dir: &OwnedFd, name: &OsStr, max: u64, freed: &mut u64) -> io::Resu
         let sub = match openat(dir, name, DIR_NOFOLLOW, Mode::empty()) {
             Ok(sub) => sub,
             Err(rustix::io::Errno::ACCESS) => {
-                // an `O_PATH` handle names the folder itself (a link there fails the open), and the mode is set through
-                // it: `fchmodat(AT_SYMLINK_NOFOLLOW)` needs the `fchmodat2` call, which a container's seccomp list may
-                // lack (the 2026-12-13 proof: `Unsupported`, os 95)
-                let held = openat(
+                make_openable(
                     dir,
                     name,
-                    OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                    Mode::empty(),
-                )?;
-                chmod(
-                    format!("/proc/self/fd/{}", held.as_raw_fd()),
                     Mode::from_raw_mode((st.st_mode & 0o7777) | 0o700),
                 )?;
                 openat(dir, name, DIR_NOFOLLOW, Mode::empty())?

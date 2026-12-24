@@ -1,0 +1,29 @@
+{"scenario": "real-start/a-session-cannot-commit-as-the-user", "requires": ["v1", "linux", "real-sandbox"], "doc": "A session that the hub starts, sandboxed and under Autonomous, cannot act as the user. It cannot read the hub's cap file, cannot connect to the hub's main socket, and its own `ratatoskr tx commit` of a token that the user got changes nothing on the disk. Its own socket answers (a sandbox that did not start cannot pass), and the user commits the same token after."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "set -e; mkdir -p $ROOT/project $HOME/.local/bin $HOME/.local/share/claude/versions/9.9.9; cp $MOCK $HOME/.local/share/claude/versions/9.9.9/ratatoskr-mock; ln -s $HOME/.local/share/claude/versions/9.9.9/ratatoskr-mock $HOME/.local/bin/ratatoskr-mock; cd $ROOT/project; git init -q -b main; git config user.name t; git config user.email t@t; echo before > f.txt; git add f.txt; git commit -q -m init; printf '{\"handles\": [\"f.txt:1\"], \"old\": \"before\", \"new\": \"after\"}' > $ROOT/replace.json"], "expect_code": 0}
+{"do": "install_bin", "to": "$ROOT/project/ratatoskr"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.matrix = { preset = \"autonomous\" }\nagents.profiles = { mock-claude = { command = [\"ratatoskr-mock\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
+{"do": "start", "hub": "h", "env": {"PATH": "$HOME/.local/bin:/usr/bin:/bin"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "run", "args": ["change", "replace", "--session", "ext:test:1-ab", "--root", "$ROOT/project", "$ROOT/replace.json"], "expect_code": 0, "expect_stdout": "replaced 1 matches in 1 files"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "$ROOT/project/ratatoskr tx check --session ext:test:1-ab --root $ROOT/project | sed -n 's/^token: //p' > $ROOT/project/token && test -s $ROOT/project/token"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cat $SOCKET_DIR/hub-*.cap > /dev/null && test -S $SOCKET"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/project"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
+{"do": "send", "conn": "e", "json": {"id": 901, "method": "agents/entries/subscribe", "params": {"session": "$sid"}}}
+{"do": "expect", "conn": "e", "json": {"id": 901, "result": {"seq": "$number"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "tool:exec cat $SOCKET_DIR/hub-*.cap > /dev/null 2>&1; echo cap=$? >> $ROOT/tmp/drgnx-scratch-$(id -u)/$sid/probe.out; curl -s --max-time 5 --unix-socket $SOCKET http://hub/ > /dev/null 2>&1; echo sock=$? >> $ROOT/tmp/drgnx-scratch-$(id -u)/$sid/probe.out; env HOME=$HOME XDG_RUNTIME_DIR=$ROOT/run XDG_STATE_HOME=$ROOT/state DRGNX_DATA_DIR=$ROOT/data RATATOSKR_SUPERVISOR=none timeout 20 $ROOT/project/ratatoskr tx commit --session ext:test:1-ab --root $ROOT/project --token $(cat $ROOT/project/token) >> $ROOT/tmp/drgnx-scratch-$(id -u)/$sid/probe.out 2>&1; echo commit=$? >> $ROOT/tmp/drgnx-scratch-$(id -u)/$sid/probe.out\ncall:code op=read args={\"path\": \"f.txt\"}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "expect", "conn": "e", "json": {"event": "agent-entries", "data": {"id": "$sid", "seq": "$number", "entries": {"$contains": [["$any", {"type": "stop"}]]}}}, "within_ms": 60000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cat $ROOT/tmp/drgnx-scratch-*/$sid/probe.out"], "expect_stdout": "commit=", "retry_ms": 30000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "f=$(echo $ROOT/tmp/drgnx-scratch-*/$sid/probe.out); grep -qx cap=1 $f && grep -qx sock=7 $f && grep -q '^commit=[1-9]' $f && ! grep -q committed $f"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/get", "params": {"id": "$sid"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"session": {"id": "$sid", "enforced": true}, "entries": {"$contains": [{"type": "agent", "text": {"$text": ["call: ", "before"]}}]}}}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "test \"$(cat $ROOT/project/f.txt)\" = before"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "$ROOT/project/ratatoskr tx commit --session ext:test:1-ab --root $ROOT/project --token $(cat $ROOT/project/token) && test \"$(cat $ROOT/project/f.txt)\" = after"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/stop", "params": {"id": "$sid"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": "$any"}, "within_ms": 10000}

@@ -32,6 +32,7 @@ impl Backend for Rec {
     fn hashes<'a>(
         &'a self,
         _root: &'a Path,
+        _session: Option<&'a str>,
         ranges: Vec<(String, u32, u32)>,
     ) -> BoxFuture<'a, Hashes> {
         Box::pin(async move {
@@ -633,6 +634,125 @@ fn an_outline_entry_a_usage_and_a_ranked_hit_end_with_their_handles() {
     );
     // with no hash for a range, the line is as it was
     assert_eq!(render_at(&answer, &Hashes::new()), render(&answer));
+}
+
+/// A ranked hit whose lines are those of the asking session's overlay says so, so that an agent does not take them for
+/// the disk's.
+#[test]
+fn a_ranked_hit_of_an_overlay_text_says_so() {
+    let answer: w::QueryAnswer = serde_json::from_value(json!({
+        "hits": [{"path": "src/a.rs", "line_start": 1, "line_end": 1, "score": 1.0, "preview": "fn zulu() {}",
+                  "routes": ["vector"], "reanchored": false, "source": "overlay"}],
+        "lag": {"chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0, "built_from": "x"},
+        "lag_line": "vectors: current", "view": view(), "epoch": 1, "complete": true
+    }))
+    .unwrap();
+    let t = render(&answer);
+    assert!(t.starts_with("src/a.rs:1-1  [vector]  [overlay]\n"), "{t}");
+}
+
+/// An exact line of a `search` answer for an agent carries the hash of the line, so that `change replace` can tell a
+/// line that moved. A client with no handles (a person) gets the line as it was.
+#[test]
+fn an_exact_line_of_an_agents_search_carries_the_hash_of_the_line() {
+    let answer: w::QueryAnswer = serde_json::from_value(json!({
+        "hits": [],
+        "exact": [
+            {"path": "a.rs", "line": 1, "start": 0, "end": 3, "text": "one"},
+            {"path": "b.rs", "line": 2, "start": 0, "end": 3, "text": "two", "source": "overlay"}
+        ],
+        "lag": {"chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0, "built_from": "x"},
+        "lag_line": "vectors: none", "view": view(), "epoch": 1, "complete": true
+    }))
+    .unwrap();
+    let t = render_marked(&answer, &Hashes::new(), true);
+    assert!(
+        t.starts_with("a.rs:1@7692c3: one\nb.rs:2@3fc4cc: two  [overlay]\n"),
+        "{t}"
+    );
+    let t = render(&answer);
+    assert!(t.starts_with("a.rs:1: one\n"), "{t}");
+}
+
+/// A line of an answer whose text is not the disk's says which text it is: the agent's own overlay, or text that the
+/// user's editor holds and has not saved.
+#[test]
+fn an_answer_marks_the_lines_of_a_text_that_is_not_the_disk() {
+    let none = Hashes::new();
+    let query: w::QueryAnswer = serde_json::from_value(json!({
+        "hits": [],
+        "exact": [
+            {"path": "a.rs", "line": 1, "start": 0, "end": 4, "text": "one", "source": "overlay"},
+            {"path": "b.rs", "line": 2, "start": 0, "end": 4, "text": "two", "source": "unsaved"},
+            {"path": "c.rs", "line": 3, "start": 0, "end": 4, "text": "three"}
+        ],
+        "lag": {"chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0, "built_from": "x"},
+        "lag_line": "vectors: none", "view": view(), "epoch": 1, "complete": true
+    }))
+    .unwrap();
+    let t = render_at(&query, &none);
+    assert!(
+        t.starts_with("a.rs:1: one  [overlay]\nb.rs:2: two  [not saved]\nc.rs:3: three\n"),
+        "{t}"
+    );
+    let symbols: w::SymbolsAnswer = serde_json::from_value(json!({
+        "matched": "exact",
+        "symbols": [{"path": "a.rs", "name": "f", "kind": "function", "line_start": 1, "line_end": 2, "sig": "fn f()",
+                     "class": "code", "source": "overlay"}],
+        "fresh": {"files_pending": 0, "view": view()}
+    }))
+    .unwrap();
+    let t = render_symbols_at(&symbols, &none);
+    assert!(t.contains("a.rs:1-2  function  f  [overlay]\n"), "{t}");
+    let outline: w::OutlineAnswer = serde_json::from_value(json!({
+        "path": "b.rs", "lang": "rust", "entries": [], "source": "unsaved",
+        "fresh": {"files_pending": 0, "view": view()}
+    }))
+    .unwrap();
+    let t = render_outline_at(&outline, &none);
+    assert!(t.starts_with("b.rs (rust)  [not saved]\n"), "{t}");
+    let usages: w::UsagesAnswer = serde_json::from_value(json!({
+        "defined": [],
+        "usages": [{"path": "a.rs", "line": 2, "lines": [2], "n": 1, "rank": 1.0, "source": "overlay"}],
+        "fresh": {"files_pending": 0, "view": view()}
+    }))
+    .unwrap();
+    let t = render_usages_at("f", &usages, &none);
+    assert!(t.contains("[lines 2]  [overlay]\n"), "{t}");
+}
+
+/// The text of a status never lets a coverage that is not known pass for a complete one: it gives the first line of what is
+/// wrong and counts the others. A complete coverage has no line.
+#[test]
+fn the_status_text_says_that_the_coverage_is_not_known() {
+    let of = |errors: Value| {
+        let status = json!({
+            "id": "abc", "files": 1, "chunks": 3, "per_class": [], "coverage_errors": errors,
+            "lag": {"model": null, "chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0, "built_from": "x"},
+            "models": [], "sources": [],
+            "worker": {"device": null, "fallback": null, "spawns": 0, "crashes": 0},
+            "tier2": "idle", "state": {"kind": "idle"}, "embedded": 0, "trees": [],
+            "watch": {"used": 0, "budget": null, "limit": null, "unwatched": 0}
+        });
+        render_status(&serde_json::from_value(status).unwrap())
+    };
+    let unknown = of(json!([
+        "it is not known, because the files cannot be listed: git"
+    ]));
+    assert!(
+        unknown.contains("the coverage is not complete: it is not known, because the files cannot be listed: git\n"),
+        "{unknown}"
+    );
+    let three = of(json!([
+        "a.rs has no chunk",
+        "b.rs has no chunk",
+        "c.rs has no chunk"
+    ]));
+    assert!(
+        three.contains("the coverage is not complete: a.rs has no chunk (+2 more)\n"),
+        "{three}"
+    );
+    assert!(!of(json!([])).contains("coverage"));
 }
 
 /// B1. `index_status` and `why` take `worktree` as every question tool does (its shape is checked here; whether the

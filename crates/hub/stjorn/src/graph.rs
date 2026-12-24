@@ -267,7 +267,7 @@ pub async fn serve(
         Params::GraphCompact(p) => compact_of(w, tools, caller, p).await,
         Params::GraphScrub(_) => scrub_of(w).await,
         Params::GraphSettings(p) => settings(hub, caller, p).await,
-        Params::GraphPrivacy(p) => privacy(w, tools, dirs, p).await,
+        Params::GraphPrivacy(p) => privacy(w, tools, moves.lane, dirs, p).await,
         Params::SettingsRecord(p) => settings_record(w, tools, caller, p).await,
         // here rather than in crate::coord: a settings card's allowed change is proposed through the tools
         Params::CardsSettle(p) => {
@@ -2151,6 +2151,7 @@ async fn settings(
 async fn privacy(
     w: &Writer,
     tools: &Coord,
+    lane: Option<&crate::records::mirror::MirrorLane>,
     dirs: Option<&StoreDirs>,
     p: api::PrivacyParams,
 ) -> Result<Value, Error> {
@@ -2162,10 +2163,13 @@ async fn privacy(
             .await
             .map_err(|e| internal(e.to_string()))?,
     );
-    g.deny.set(Arc::clone(&new));
-    let r = norn::privacy::apply(&g.writer, new)
-        .await
-        .map_err(|t| internal(format!("graph/privacy: {t}")))?;
+    g.deny.set(new);
+    // the list in force, not the one just loaded: only it knows that a deny file went away
+    let r = match lane {
+        Some(l) => crate::records::mirror::apply_privacy(l, &w.db, &g.writer, g.deny.now()).await,
+        None => norn::privacy::apply(&g.writer, g.deny.now()).await,
+    }
+    .map_err(|t| internal(format!("graph/privacy: {t}")))?;
     if r.notice.is_some() {
         w.signals.wrote();
         w.signals.notify_soon();

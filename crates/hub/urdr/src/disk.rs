@@ -198,6 +198,8 @@ impl DiskState {
 /// What the status says of a disk: its reading and the store whose level holds it.
 #[derive(Clone, Debug)]
 pub struct DiskView {
+    /// The disk's id: two stores with the same one share the disk, its reading and its watch.
+    pub device: u64,
     pub reading: Reading,
     /// The name of the member that gave the state (none: `normal`).
     pub held_by: Option<String>,
@@ -233,6 +235,19 @@ impl Disk {
             tx: watch::Sender::new(Reading::UNSEEN),
             ticker,
         })
+    }
+
+    /// The disk's reading and the store that holds it, read at once.
+    fn view(&self) -> DiskView {
+        let inner = lock(&self.inner);
+        DiskView {
+            device: self.device,
+            reading: inner.state.reading(),
+            held_by: inner
+                .state
+                .held_by()
+                .and_then(|id| inner.names.get(&id).cloned()),
+        }
     }
 
     /// The disk's one writer: F changes the state under the lock, and the watch sends when the pressure or the pending
@@ -328,14 +343,7 @@ impl Member {
 
     /// The disk's reading and the store that holds it, read at once (a status).
     pub fn view(&self) -> DiskView {
-        let inner = lock(&self.disk.inner);
-        DiskView {
-            reading: inner.state.reading(),
-            held_by: inner
-                .state
-                .held_by()
-                .and_then(|id| inner.names.get(&id).cloned()),
-        }
+        self.disk.view()
     }
 
     /// A way to give the disk's bus without keeping the disk alive ([`Viewer::publish`]).
@@ -355,6 +363,11 @@ impl Member {
 pub struct Viewer(Weak<Disk>);
 
 impl Viewer {
+    /// The disk's reading and the store that holds it, read at once; none once the disk has ended.
+    pub fn view(&self) -> Option<DiskView> {
+        self.0.upgrade().map(|d| d.view())
+    }
+
     /// The disk's pressure is the fact `disk-pressure/<device>` on BUS from now on: the disk publishes one change for each
     /// move of its pressure, as the owner of that fact. Once only; a second call changes nothing. A disk that has ended
     /// publishes nothing.

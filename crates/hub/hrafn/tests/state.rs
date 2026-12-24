@@ -5,6 +5,7 @@
 //! in order. The cancelled pass is a future dropped after a counted number of polls, so the cut falls between two of
 //! its awaits, as a kill between two transactions does.
 
+use hrafn::snapshot::Change;
 use hrafn::state::{self, Cause, DirtyRow, Due, FailKind, IndexState, Pass, Settle, SkipReason};
 use hrafn::{Class, CodeStore, KeyKind, Lang, Listed, VectorCache, lag, missing, missing_of};
 use sha2::Digest;
@@ -169,7 +170,7 @@ fn f1a_a_failed_pass_leaves_its_files_dirty() {
             .unwrap();
         let failed = state::apply(
             &fx.s,
-            Err(io::Error::other("git is not there")),
+            Err::<hrafn::Found, _>(io::Error::other("git is not there")),
             &tree.reader(),
             &[&fx.c],
             &pass(Cause::Edit, T0 + 200),
@@ -183,34 +184,154 @@ fn f1a_a_failed_pass_leaves_its_files_dirty() {
             IndexState::Failed { failure, retry_at } => {
                 assert_eq!(failure.kind, FailKind::List);
                 assert!(failure.detail.contains("git is not there"), "{failure:?}");
-                assert!(retry_at > T0 + 200, "a retry after the failure: {retry_at}");
+                assert_eq!((failure.count, retry_at), (1, T0 + 200 + 30_000));
             }
             other => panic!("the pass says it failed: {other:?}"),
         }
     })
 }
 
-/// F1b. A change made while the hub was down (one file edited, one gone, one new) is found by the catch-up at open and
-/// marked dirty for the startup; a second catch-up marks nothing and leaves the rows as they were.
+/// A pass at AT whose listing, begun at the ticket SERVED, could not be read.
+async fn listing_fails(s: &CodeStore, tree: &Arc<Tree>, at: i64, served: i64) {
+    let failed = state::apply(
+        s,
+        Err::<hrafn::Found, _>(io::Error::other("no listing")),
+        &tree.reader(),
+        &[],
+        &Pass {
+            served,
+            ..pass(Cause::Startup, at)
+        },
+    )
+    .await;
+    assert!(failed.is_err(), "{failed:?}");
+}
+
+/// The failures in a row and the time of the next try.
+async fn failed_at(s: &CodeStore) -> (u32, i64) {
+    match state::index_state(s).await.unwrap() {
+        IndexState::Failed { failure, retry_at } => (failure.count, retry_at),
+        other => panic!("the pass failed: {other:?}"),
+    }
+}
+
+/// Each failure in a row doubles the wait, up to 10 minutes, also when a store failure comes after the pass began to
+/// write. A pass that succeeds ends the row.
 #[test]
-fn f1b_a_change_while_closed_is_caught_up_once() {
+fn the_retry_of_a_pass_that_keeps_failing_waits_longer_each_time() {
+    saman::block_on_current(async {
+        let fx = store().await;
+        let tree = Tree::new();
+        let mut now = T0;
+        for (i, wait) in [30, 60, 120, 240, 480, 600, 600].into_iter().enumerate() {
+            let p = pass(Cause::Startup, now);
+            if i % 2 == 0 {
+                listing_fails(&fx.s, &tree, now, 0).await;
+            } else {
+                let failed = Change::PassFailed {
+                    pass: p.clone(),
+                    kind: FailKind::Store,
+                    detail: "the disk is full".into(),
+                };
+                for change in [Change::BeginPass(p), failed] {
+                    fx.s.apply(vec![change]).await.unwrap().outcomes().unwrap();
+                }
+            }
+            let next = now + wait * 1000;
+            let count = u32::try_from(i).unwrap() + 1;
+            assert_eq!(failed_at(&fx.s).await, (count, next));
+            let due = async |at| state::due(&fx.s, at, &SETTLE, false).await.unwrap();
+            assert_eq!(due(next - 1).await, None, "not before its time");
+            assert_eq!(due(next).await, Some(Due::All(Cause::Startup)));
+            now = next;
+        }
+        apply(&fx, &tree, &[tree.put("a.el", 1)], &pass(Cause::Edit, now)).await;
+        assert_eq!(state::index_state(&fx.s).await.unwrap(), IndexState::Idle);
+        listing_fails(&fx.s, &tree, now, 0).await;
+        assert_eq!(failed_at(&fx.s).await, (1, now + 30_000));
+    })
+}
+
+/// A save that a failed pass did not see ends the wait once it has settled, though it came before the pass failed. A save
+/// that the pass saw does not: it was there when the pass failed.
+#[test]
+fn a_save_ends_the_wait_of_a_failed_pass() {
+    saman::block_on_current(async {
+        let fx = store().await;
+        let tree = Tree::new();
+        let save = async |path: &str, at| {
+            state::mark_dirty(&fx.s, &[path.to_owned()], Cause::Edit, at)
+                .await
+                .unwrap();
+        };
+        let due = async |at| state::due(&fx.s, at, &SETTLE, false).await.unwrap();
+        let due_in = async |at| state::due_in(&fx.s, at, &SETTLE, false).await.unwrap();
+        save("seen.el", T0).await;
+        let served = state::ticket(&fx.s).await.unwrap();
+        listing_fails(&fx.s, &tree, T0 + 500, served).await;
+        assert_eq!(due(T0 + 1000).await, None, "nothing is new");
+        assert_eq!(due_in(T0 + 1000).await, Some(29_500));
+        // the listing of the next pass has begun, and has not seen this one
+        save("a.el", T0 + 1000).await;
+        listing_fails(&fx.s, &tree, T0 + 1050, served).await;
+        assert_eq!(due(T0 + 1099).await, None, "the save has not settled");
+        assert_eq!(due_in(T0 + 1060).await, Some(40));
+        assert_eq!(due(T0 + 1100).await, Some(Due::All(Cause::Startup)));
+        assert_eq!(due_in(T0 + 1100).await, Some(0));
+        assert_eq!(failed_at(&fx.s).await.0, 2, "the wait ended, not the count");
+    })
+}
+
+/// A git change that came while the listing of a pass failed is still due by its own rule, at once and with its cause.
+#[test]
+fn a_git_change_during_a_pass_that_fails_is_not_lost() {
+    saman::block_on_current(async {
+        let fx = store().await;
+        let tree = Tree::new();
+        let served = state::ticket(&fx.s).await.unwrap();
+        state::mark_due(&fx.s, Cause::Git, T0).await.unwrap();
+        listing_fails(&fx.s, &tree, T0 + 10, served).await;
+        assert_eq!(
+            state::due(&fx.s, T0 + 2000, &SETTLE, false).await.unwrap(),
+            Some(Due::All(Cause::Git))
+        );
+        // the pass that served the change and failed has it no more: it is that pass's retry
+        let served = state::ticket(&fx.s).await.unwrap();
+        listing_fails(&fx.s, &tree, T0 + 3000, served).await;
+        assert_eq!(failed_at(&fx.s).await, (1, T0 + 33_000));
+    })
+}
+
+/// F1b. A change made while the hub was down (one file edited, one gone, one new) is found by the pass that an open makes
+/// due, at once; a second open's pass changes nothing.
+#[test]
+fn f1b_a_change_while_closed_is_found_by_the_startup_pass() {
     saman::block_on_current(async {
         let fx = store().await;
         let tree = Tree::new();
         let first = vec![tree.put("a.el", 1), tree.put("b.el", 1)];
         apply(&fx, &tree, &first, &pass(Cause::Startup, T0)).await;
         let now = vec![tree.put("a.el", 2), tree.put("c.el", 1)];
-        assert_eq!(state::catch_up(&fx.s, &now, T0 + 5).await.unwrap(), 3);
-        let rows = state::dirty(&fx.s).await.unwrap();
-        let mut got = paths(&rows);
-        got.sort();
-        assert_eq!(got, ["a.el", "b.el", "c.el"]);
-        assert!(rows.iter().all(|r| r.cause == Cause::Startup), "{rows:?}");
-        assert_eq!(state::catch_up(&fx.s, &now, T0 + 9).await.unwrap(), 0);
-        assert_eq!(state::dirty(&fx.s).await.unwrap(), rows, "idempotent");
-        apply(&fx, &tree, &now, &pass(Cause::Startup, T0 + 20)).await;
-        assert!(state::dirty(&fx.s).await.unwrap().is_empty());
-        assert_eq!(state::catch_up(&fx.s, &now, T0 + 30).await.unwrap(), 0);
+        for (at, changed) in [(T0 + 5, 3), (T0 + 30, 0)] {
+            let settle = Settle {
+                save: Duration::from_millis(100),
+                git: Duration::from_secs(2),
+            };
+            state::mark_due(&fx.s, Cause::Startup, at).await.unwrap();
+            assert_eq!(
+                state::due(&fx.s, at, &settle, false).await.unwrap(),
+                Some(Due::All(Cause::Startup)),
+                "with no quiet period"
+            );
+            let r = apply(&fx, &tree, &now, &pass(Cause::Startup, at)).await;
+            assert_eq!(r.files_changed, changed);
+            assert_eq!(
+                state::due(&fx.s, at + 10_000, &settle, false)
+                    .await
+                    .unwrap(),
+                None
+            );
+        }
     })
 }
 
@@ -687,7 +808,9 @@ proptest::proptest! {
                 }
                 if let IndexState::Failed { failure, retry_at } = state::index_state(&s).await.unwrap() {
                     assert!(!failure.detail.is_empty(), "a failure has its reason");
-                    assert!(retry_at > 0);
+                    assert!(failure.count > 0, "a failure is counted");
+                    let wait = i64::try_from(state::retry_after(failure.count).as_millis()).unwrap();
+                    assert!(retry_at <= now + wait, "the wait has its bound: {retry_at}");
                 }
             }
             now += 1000;

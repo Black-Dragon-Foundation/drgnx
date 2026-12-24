@@ -161,6 +161,18 @@ gets an error that names the op and its tier.
 | `code` | core | - | op `at`: the definition around a line |
 | `code` | core | - | op `bases`: the bases of the branch scope |
 | `code` | core | - | op `searches`: the recent and saved searches |
+| `change` | core | bound, not chat | op `edit`: changes by handle go into the caller's overlay, never to the disk; a chat changes no file |
+| `change` | core | bound, not chat | op `patch`: a patch becomes changes by handle in the overlay; a chat changes no file |
+| `change` | core | bound, not chat | op `replace`: replaces in the named places in the caller's overlay; a chat changes no file |
+| `change` | core | bound, not chat | op `rename`: renames a definition and its proven uses in the caller's overlay; a chat changes no file |
+| `change` | core | bound, not chat | op `imports`: adds, removes and prunes `use` items in the caller's overlay; a chat changes no file |
+| `change` | core | bound, not chat | op `signature`: edits a function's parameters and its proven calls in the caller's overlay; a chat changes no file |
+| `change` | core | bound, not chat | op `move`: moves an item to another file of its crate, with its imports and proven uses; a chat changes no file |
+| `tx` | core | - | op `check`: the problems of the changed lines and the token; the overlay is not changed |
+| `tx` | core | bound, not chat | op `commit`: writes the overlay's files to the disk when the token is the one check gave |
+| `tx` | core | bound, not chat | op `discard`: ends the caller's overlay and drops its texts |
+| `tx` | core | bound, not chat | op `rebase`: applies the overlay again on the disk's text now |
+| `tx` | core | - | op `status`: the overlay's state and files |
 | `hello` | core | - | registers the caller and reads its brief |
 | `list_agents` | core | - | every agent sees who works |
 | `read_inbox` | core | - | the caller's own messages |
@@ -317,6 +329,9 @@ ratatoskr graph settings only-user-closes on          # "only I close my tasks" 
 
 ## Known limits
 
+- An outside agent is a plain process of yours, and so is a session of drgnx that runs with
+  `agents.allow-unsandboxed`: what such an agent may do is decided by its own permission settings, not by the class that
+  the hub gives its connection.
 - The card names the tool and the record, not the whole change; read the record (or ask the agent) before you say
   yes. A yes is used up by the retry even when the write is then refused for another reason (marking a task done,
   say).

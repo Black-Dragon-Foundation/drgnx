@@ -206,7 +206,7 @@ one admission path). `admit` keeps only the checks that are the machine's own ru
 - **`machine_checks(job, m, limits)`**, in this order, answers the first `WaitReason` that holds a start back: the
   timing lane; a light-only machine refuses a heavy job (`LightOnly`); `OnBattery` when the limits say no jobs on
   battery; the work disk's health (`DiskReadOnly`; for an `io_heavy` job also `DiskNetwork` and a btrfs disk short of
-  unallocated space); the disk's stop floor: `disk::hold::disk_hold(free, need, reserved, stop)` after the job's need
+  unallocated space, which no runner hands over while `disk::SPACE_RULES_ACT` is off); the disk's stop floor: `disk::hold::disk_hold(free, need, reserved, stop)` after the job's need
   and the running jobs' unused need (`DiskFloorStop`, `DiskNeed`). It reads the measured free space only: no disk pass
   holds a job. The runner's policy sets the floor (`limits.disk_stop_gb` from `DiskPolicy::stop_floor`).
 - **`on_battery_run`** and **`heavy_by_leave`** say whether a start ran on battery, or only because `heavy_until`
@@ -265,8 +265,12 @@ a timer or a count of runs.
   (a folder of the same epoch, not censored: the rule of the estimate's mode rows), else cold with how many of the
   newest rows in a row were warm. It is read from what the rows measured, never from what an offer predicted (every
   offer predicted cold, so no key earned the warm mode).
-- **The `oom` re-run** (`rerun::next(mode, max, prior, ceiling_mib)`, pure; the allocator design 5.3.7): a count only.
-  Every job slice has the same static `memory.max` (5.4), so a re-run runs as the first attempt did. `smart` runs
+- **The `oom` re-run** (`rerun::next(mode, max, prior, ceiling_mib, most_mib)`, pure; the allocator design 5.3.7): a
+  count, and one early end. `most_mib` is given for an attempt that held its own cap (`rerun::reached`): the largest cap
+  that any machine that may take the job gives it (the hub's `most_cap`). Where none gives more than the attempt had,
+  `smart` ends it at once. A job that ran out of memory is offered with its estimate cut to
+  `control::largest_admitted` of the machine; its history keeps the measured peak. Every job slice has the same static
+  `memory.max` (5.4), so a re-run gets no larger cap on the same machine. `smart` runs
   again up to `oom-rerun-max`, then ends `NeedsMoreThanTheMachine`; the user's `off` and `once` end
   `OomRerunsUsed` when their count is used; a protected job ends `NeedsMoreThanTheMachine` at once
   (`rerun::machine_end`). The job store carries it out (`Event::Oom`, `Requeue::Oom`, `Job::oom_grants`): its own
@@ -677,6 +681,13 @@ that declares none gets no build folder. `inside_of` (`/outputs/NAME`) remains f
 A dialect turns a set of row names into the argv items that select them: `args:TEMPLATE`, the only
 one (resolved by `dialect::by_name`; the old tool-named dialects are refused with that advice). There is no default: a job without a dialect cannot select rows, and a
 requeue runs it whole. `{rows}` must be a whole argv item; it is replaced by the selector's items.
+
+## Placeholders (`placeholder`)
+
+`placeholder::parts` is the one rule for what `{NAME}` is in a command or a variable: a lower-case word in braces, also after
+a `$`; `{{` and `}}` are literal braces; any other brace is text. The runner expands with it (`sleipnir::artifact::expand`),
+and `vordr` refuses an unknown name with it at the line of the pack or the preset, so the reader passes no text that the
+runner reads as an unknown placeholder. `placeholder::literal_way` is the hint that both errors give.
 
 ## Schema `artifact/4`
 

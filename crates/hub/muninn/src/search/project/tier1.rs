@@ -63,87 +63,121 @@ impl Inner {
         Ok(steps)
     }
 
-    /// How long until a save or a git change taken has settled, or a failed pass retries (what the store says is due
-    /// by time alone).
-    pub(super) async fn quiet_in(&self) -> Result<Option<Duration>, ProjectError> {
+    /// The pass that the store says is due, with how long the driver still waits for it. A git change waits for its quiet
+    /// period, and each pass over everything keeps its pace ([`pace`]); a save waits until it has settled, a failed pass for
+    /// its retry. No time: it is due now and no clock has to bring it back.
+    async fn next_pass(&self) -> Result<Option<(Cause, Option<Duration>)>, ProjectError> {
         let base = self.base.clone();
         let locked = clock::blocking(move |b| index_locked(b, &base))
             .await
             .map_err(io::Error::other)?;
-        // never sooner than one quiet period: a pass that failed to clear what is due is not tried again at once
-        Ok(hrafn::state::due_in(&self.store, now_ms(), &SETTLE, locked)
+        let now = now_ms();
+        let left = hrafn::state::due_in(&self.store, now, &SETTLE, locked)
             .await?
-            .map(|ms| Duration::from_millis(u64::try_from(ms).unwrap_or(0)).max(SAVE_DEBOUNCE)))
+            .map(|ms| Duration::from_millis(u64::try_from(ms).unwrap_or(0)));
+        Ok(
+            match hrafn::state::due(&self.store, now, &NOW, locked).await? {
+                Some(Due::All(cause @ (Cause::Git | Cause::Overflow | Cause::Rule))) => {
+                    let quiet = left.unwrap_or(Duration::ZERO);
+                    let wait = saman::lock(&self.pace).wait(quiet, clock::now());
+                    Some((cause, Some(wait)))
+                }
+                // a failed pass, at its retry or brought forward by a save: a listing that fails is not repeated at the
+                // speed of the saves. With no time, a pass that a kill cut or the project's first: due from the start, by
+                // no event
+                Some(Due::All(cause)) => {
+                    let wait = left.map(|quiet| saman::lock(&self.pace).wait(quiet, clock::now()));
+                    Some((cause, wait))
+                }
+                Some(Due::Files(_)) => Some((Cause::Edit, left)),
+                // a failed pass before its retry
+                None => left.map(|wait| (Cause::Startup, Some(wait))),
+            },
+        )
     }
 
-    /// How long until the events taken have something due by time alone ([`Project::tick_in`]).
+    /// The cause of the pass that the driver runs now, if one is due.
+    pub(super) async fn due_now(&self) -> Result<Option<Cause>, ProjectError> {
+        if let Some((cause, wait)) = self.next_pass().await? {
+            return Ok(wait.is_none_or(|w| w.is_zero()).then_some(cause));
+        }
+        let built = self
+            .store
+            .meta_get(hrafn::index::META_BUILT_FROM)
+            .await?
+            .is_some();
+        if !built {
+            return Ok(Some(Cause::Startup));
+        }
+        // a grammar built (or a pack changed) since the last pass: the files parse again, though none changed
+        Ok(hrafn::index::langs_stale(&self.store)
+            .await?
+            .then_some(Cause::Parse))
+    }
+
+    /// How long until the driver has something to do by time alone ([`Project::tick_in`]).
     pub(super) async fn tick_in(&self) -> Result<Option<Duration>, ProjectError> {
-        let quiet = self.quiet_in().await?;
+        // never sooner than one quiet period: a pass that did not clear what is due is not tried again at once
+        let pass = self
+            .next_pass()
+            .await?
+            .and_then(|(_, wait)| wait)
+            .map(|wait| wait.max(SAVE_DEBOUNCE));
+        // a step that failed: the store gives no event when it takes writes again, so it is tried once more by time
+        let step = (!saman::lock(&self.untaken).is_empty()).then(|| hrafn::state::retry_after(1));
         let sweep = (*saman::lock(&self.swept))
             .map(|t| TREE_SWEEP.saturating_sub(clock::now().saturating_duration_since(t)));
-        Ok([quiet, sweep].into_iter().flatten().min())
+        Ok([pass, step, sweep].into_iter().flatten().min())
     }
 
     /// The watcher's events that came (copied to the taps): the worktrees' go to their overlays (an overflow lost events
     /// of every tree), the main checkout's into the store (a save's path dirty, a git change or an overflow a pass over
-    /// everything due). The pass the store says is due now, if any.
+    /// everything due).
     ///
     /// Taken means written: the take and the write are one job of [`Inner::taking`], one at a time and to its end, whoever
     /// stops waiting for it. So a caller that comes meanwhile waits for the step before it, and reads a store that has
     /// its events. Nothing in the step waits for tier 1, the gate or this queue (a tree's job is only started).
-    pub(super) async fn take_events(
-        self: &Arc<Self>,
-        settle: &Settle,
-    ) -> Result<Option<Due>, ProjectError> {
+    pub(super) async fn take_events(self: &Arc<Self>) -> Result<(), ProjectError> {
         let me = self.clone();
         self.taking
             .run(async move { me.events_step().await })
-            .await??;
-        let base = self.base.clone();
-        let locked = clock::blocking(move |b| index_locked(b, &base))
-            .await
-            .map_err(io::Error::other)?;
-        Ok(hrafn::state::due(&self.store, now_ms(), settle, locked).await?)
+            .await?
     }
 
     /// One step: what the last one could not write and what came since, written. An error gives all of it back in memory,
-    /// so it also holds when the store is the cause; the next event, wake or query tries again, and a query that finds
-    /// the step failing says that it lags.
+    /// so it also holds when the store is the cause; the next event, the driver's retry or a query tries again, and a query
+    /// that finds the step failing says that it lags.
     async fn events_step(self: &Arc<Self>) -> Result<(), ProjectError> {
-        let taken = self.taken_now();
-        let wrote = self.write_events(&taken).await;
+        let (taken, at) = self.taken_now();
+        let wrote = self.write_events(&taken, at).await;
         if wrote.is_err() {
             *saman::lock(&self.untaken) = taken;
         }
         wrote
     }
 
-    /// The events and the lost trees out of their queues, behind what the last step gave back. Each event goes to the
-    /// taps here, once.
-    fn taken_now(&self) -> events::Taken {
+    /// The events out of their queue, behind what the last step gave back, and the step's number in the count of the
+    /// records. Each event goes to the taps here, once.
+    fn taken_now(&self) -> (events::Taken, u64) {
         let mut taken = std::mem::take(&mut *saman::lock(&self.untaken));
-        let lost: Vec<String> = saman::lock(&self.lost).drain().collect();
-        lost.into_iter().for_each(|key| taken.lose(key));
-        let events: Vec<WatchEvent> = saman::lock(&self.events)
-            .as_mut()
-            .map_or_else(Vec::new, std::mem::take);
+        let batch = self.tracks.take();
         {
             let mut taps = saman::lock(&self.taps);
-            taps.retain(|t| events.iter().all(|e| t.send(e.clone()).is_ok()));
+            taps.retain(|t| batch.events.iter().all(|e| t.send(e.clone()).is_ok()));
         }
-        events.into_iter().for_each(|e| taken.add(e));
-        taken.bound();
-        taken
+        let at = batch.at;
+        taken.take(batch);
+        (taken, at)
     }
 
-    /// TAKEN with each folder that went away as a change of the files that the rows have below it (past the queue's cap, one
-    /// overflow). A folder of that name that is there again changes nothing: each file is read as it is now.
-    async fn unfolded(&self, taken: &events::Taken) -> Result<events::Taken, ProjectError> {
+    /// TAKEN with each folder that went away as a change of the files that the rows of TREES have below it (past the queue's
+    /// cap, one overflow). A folder of that name that is there again changes nothing: each file is read as it is now.
+    async fn unfolded(
+        &self,
+        taken: &events::Taken,
+        trees: &[hrafn::TreeRow],
+    ) -> Result<events::Taken, ProjectError> {
         let mut out = taken.clone();
-        if out.folders.is_empty() {
-            return Ok(out);
-        }
-        let trees = self.store.trees().await?;
         for (key, dir) in std::mem::take(&mut out.folders) {
             let tree = trees.iter().find(|r| r.key == key).map(|r| r.id);
             // a worktree that is not registered has no rows
@@ -158,11 +192,17 @@ impl Inner {
         Ok(out)
     }
 
-    /// TAKEN into the store.
-    async fn write_events(self: &Arc<Self>, taken: &events::Taken) -> Result<(), ProjectError> {
+    /// TAKEN by the step AT, into the store; what is a worktree's goes to a job of it. The records say that the step is
+    /// written only after the last write that can fail.
+    async fn write_events(
+        self: &Arc<Self>,
+        taken: &events::Taken,
+        at: u64,
+    ) -> Result<(), ProjectError> {
         #[cfg(feature = "test-hooks")]
         self.events_hook().await?;
-        let taken = &self.unfolded(taken).await?;
+        let trees = self.store.trees().await?;
+        let taken = &self.unfolded(taken, &trees).await?;
         let now = now_ms();
         if !taken.saves.is_empty() {
             // each save is one small commit with its row, grams and snapshot; what the fast path cannot vouch for is
@@ -193,40 +233,108 @@ impl Inner {
                 hrafn::state::mark_dirty(&self.store, &out.to_pass, Cause::Edit, now).await?;
             }
             if out.full_pass {
-                hrafn::state::mark_due(&self.store, Cause::Git, now).await?;
+                self.pass_due(Cause::Git, now).await?;
             }
             self.merge_soon();
         }
+        // one mark says it: a pass over everything serves each of them
         if taken.overflow {
-            hrafn::state::mark_due(&self.store, Cause::Overflow, now).await?;
-        } else if taken.git {
-            hrafn::state::mark_due(&self.store, Cause::Git, now).await?;
+            self.pass_due(Cause::Overflow, now).await?;
+        } else if taken.joined {
+            self.pass_due(Cause::Startup, now).await?;
+        } else if taken.git || taken.rules.contains(hrafn::MAIN_TREE) {
+            self.pass_due(Cause::Git, now).await?;
         }
-        // trees the watcher lost: unwatched for a typed reason in the same step, checked now, and their watch asked for
-        // again at their next use. The main checkout's loss is a loss of events: every tree is stale and a pass is due
-        let mut gits = taken.gits.clone();
-        for key in &taken.lost {
-            if let Some(r) = self
-                .store
-                .trees()
-                .await?
-                .into_iter()
-                .find(|r| r.key == *key)
-            {
-                self.live(r.id, |l| {
-                    l.watched = false;
-                    l.tried = false;
-                    l.lost = true;
-                });
-                if !r.state.seeding() {
-                    self.store
-                        .tree_mark(r.id, hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::Lost))
-                        .await?;
+        self.watch_by_new_rules(&taken.rules, &trees).await;
+        // the main checkout's search file is a rule of each worktree
+        let all = taken.overflow || taken.saves.contains(hrafn::files::REPO_FILE);
+        let checked = |key: &String| {
+            all || taken.gits.contains(key) || taken.lost.contains(key) || taken.rules.contains(key)
+        };
+        let jobs: Vec<(&hrafn::TreeRow, Job)> = trees
+            .iter()
+            .filter_map(|r| {
+                if checked(&r.key) {
+                    return Some((r, Job::Check));
                 }
-                gits.insert(key.clone());
+                let paths = taken.hints.get(&r.key)?.iter().cloned().collect();
+                let step = Some(at);
+                Some((r, Job::Recheck { paths, step }))
+            })
+            .collect();
+        // before the step counts as written, or a query could take a tree for current whose job has only begun
+        for (r, _) in &jobs {
+            self.tracks.owes(&r.key, at);
+        }
+        self.tracks.took(at);
+        for (r, job) in jobs {
+            self.start(r.id, &r.key, job);
+        }
+        Ok(())
+    }
+
+    /// A pass over everything is due for CAUSE since NOW, and the driver's pace counts from now.
+    async fn pass_due(&self, cause: Cause, now: i64) -> Result<(), ProjectError> {
+        hrafn::state::mark_due(&self.store, cause, now).await?;
+        saman::lock(&self.pace).asked(clock::now());
+        Ok(())
+    }
+
+    /// The store's failed pass as the wire has it: its kind, never the text of its error (`failure.detail`). Git's text can
+    /// name a file outside the checkout or one that the user keeps out, and the store's text its file in the hub's folder.
+    /// The driver and the gate of a query log the text; `search/index`, which only the user calls, answers with it.
+    pub(super) async fn failed_pass(
+        &self,
+    ) -> Result<Option<runstav::methods::search::FailedPass>, ProjectError> {
+        let state = hrafn::state::index_state(&self.store).await?;
+        let hrafn::state::IndexState::Failed { failure, retry_at } = state else {
+            return Ok(None);
+        };
+        let left = u64::try_from(retry_at.saturating_sub(now_ms())).unwrap_or(0);
+        Ok(Some(runstav::methods::search::FailedPass {
+            why: match failure.kind {
+                hrafn::state::FailKind::List => runstav::methods::search::FailedPassWhy::List,
+                hrafn::state::FailKind::Store => runstav::methods::search::FailedPassWhy::Store,
+            },
+            failures: failure.count,
+            retry_in_s: left.div_ceil(1000),
+        }))
+    }
+
+    /// The trees KEYS have new rules of which files count, so a folder without a watch can count now. Each one that is watched
+    /// joins the watcher again, which keeps its watches and adds the missing ones. What changed in such a folder before that is
+    /// in no event: a second doubt says so. A tree that cannot join again is lost.
+    async fn watch_by_new_rules(&self, keys: &BTreeSet<String>, trees: &[hrafn::TreeRow]) {
+        for key in keys.iter().filter(|key| self.tracks.watched(key)) {
+            let Some(w) = self.watcher() else { return };
+            let tree = trees.iter().find(|r| r.key == *key);
+            if tree.is_none() && key != hrafn::MAIN_TREE {
+                continue;
+            }
+            let spec = tree.map(|r| hrafn::TreeSpec {
+                key: r.key.clone(),
+                root: PathBuf::from(&r.root),
+                gitdir: PathBuf::from(&r.git_dir),
+            });
+            let base = self.base.clone();
+            let main = self.root.clone();
+            let joined = clock::blocking(move |b| {
+                let spec = spec.unwrap_or_else(|| main_spec(b, &base, &main));
+                w.add_tree(b, spec)
+            })
+            .await
+            .unwrap_or_else(|e| Err(hrafn::AddError::Other(e.to_string())));
+            match joined {
+                Ok(()) => self.tracks.doubt(key, track::Doubt::Rules),
+                Err(e) => {
+                    self.tracks.push(WatchEvent::Lost {
+                        tree: key.clone(),
+                        why: e.to_string(),
+                    });
+                    self.arrived.send_modify(|n| *n += 1);
+                }
             }
         }
-        self.hints(&taken.hints, &gits, taken.overflow).await
     }
 
     /// Test-hooks: the place between the take of the watcher's events and their write ([`Project::hold_events`],
@@ -247,45 +355,54 @@ impl Inner {
         Ok(())
     }
 
+    /// The main checkout's files as they are now, with the ticket that was taken before the listing began: what happens
+    /// from then on can be missing in the files, and the ticket says so. The one place that lists them for the store.
+    pub(super) async fn listed_now(self: &Arc<Self>) -> Result<Seen, ProjectError> {
+        let begun = clock::now();
+        saman::lock(&self.pace).begins();
+        let ticket = track::Ticket {
+            at: self.tracks.ticket(),
+            stamp: hrafn::state::ticket(&self.store).await?,
+            mark: self.save_seq.load(std::sync::atomic::Ordering::SeqCst),
+        };
+        // the token steps (git and the listing) on a blocking thread of their own: they may start a runtime of their
+        // own, which they cannot inside the `block_on` that drives the pass
+        let lister = self.clone();
+        let (head, files) =
+            clock::blocking(move |b| (GitCli.head(b, &lister.base).ok(), lister.list(b)))
+                .await
+                .map_err(io::Error::other)?;
+        let now = clock::now();
+        saman::lock(&self.pace).ended(now, now.saturating_duration_since(begun));
+        Ok(Seen {
+            ticket,
+            head,
+            files,
+        })
+    }
+
     /// Tier 1 now, one pass at a time: the listing (git and a read of every file) and the chunking (CPU work) run on
-    /// the blocking pool, not on a runtime worker. A pass that changed files or left keys missing wakes tier 2.
+    /// the blocking pool, not on a runtime worker. A pass that changed files or left keys missing wakes tier 2. None: TURN
+    /// found nothing to write.
     pub(super) async fn refresh_locked(
         self: &Arc<Self>,
-        cause: Option<Cause>,
-        listed: Option<(i64, Vec<Listed>)>,
-    ) -> Result<Refresh, ProjectError> {
+        turn: Turn,
+    ) -> Result<Option<Refresh>, ProjectError> {
         let me = self.clone();
         self.tier1
-            .run(async move { me.refreshed_once(cause, listed).await })
+            .run(async move { me.refreshed_once(turn).await })
             .await
             .map_err(io::Error::other)?
     }
 
-    pub(super) async fn refreshed_once(
-        self: &Arc<Self>,
-        cause: Option<Cause>,
-        listed: Option<(i64, Vec<Listed>)>,
-    ) -> Result<Refresh, ProjectError> {
-        // a row a save wrote after this point is the save's: the pass lists the tree after it
-        let mark = self.save_seq.load(std::sync::atomic::Ordering::SeqCst);
-        // the ticket is older than the listing: what is marked while the listing runs is the next pass's
-        let (served, listed) = match listed {
-            Some((ticket, l)) => (ticket, Some(l)),
-            None => (hrafn::state::ticket(&self.store).await?, None),
+    async fn refreshed_once(self: &Arc<Self>, turn: Turn) -> Result<Option<Refresh>, ProjectError> {
+        let (cause, seen) = match turn {
+            Turn::Pass(cause) => (cause, self.listed_now().await?),
+            Turn::Diff(seen) => match self.differs(&seen).await? {
+                Some(cause) => (cause, seen),
+                None => return Ok(None),
+            },
         };
-        // the token steps (git and the listing) on a blocking thread of their own: they may start a runtime of their
-        // own, which they cannot inside the `block_on` that drives the pass below
-        let lister = self.clone();
-        let (head, listed) = crate::clock::blocking(move |b| {
-            let head = GitCli.head(b, &lister.base).ok();
-            let listed = match listed {
-                Some(l) => Ok(l),
-                None => lister.list(b),
-            };
-            (head, listed)
-        })
-        .await
-        .map_err(io::Error::other)?;
         #[cfg(feature = "test-hooks")]
         {
             let hold = saman::lock(&self.pass_hold).take();
@@ -293,18 +410,14 @@ impl Inner {
                 hold.pass().await;
             }
         }
+        let at = seen.ticket.at;
         let job = self.clone();
         let rt = tokio::runtime::Handle::current();
-        let seen = Seen {
-            mark,
-            served,
-            head,
-            listed,
-        };
         let begun = clock::now();
         let r = crate::clock::blocking(move |_b| rt.block_on(job.refresh(cause, seen)))
             .await
             .map_err(io::Error::other)??;
+        self.tracks.listed(hrafn::MAIN_TREE, at);
         // what the pass wrote made n-gram segments: the merger looks for merges after the pass has ended, never in it
         self.merge_soon();
         tracing::info!(
@@ -319,7 +432,41 @@ impl Inner {
         if r.keys_missing > 0 || r.files_changed > 0 || self.user_set().now {
             self.wake.notify_one();
         }
-        Ok(r)
+        Ok(Some(r))
+    }
+
+    /// Whether SEEN, listed before this turn of tier 1, needs a pass, and the cause when it is known (the pass finds the
+    /// others itself). It is asked in the turn: a pass that ran before it can have written the rows of an older listing.
+    async fn differs(&self, seen: &Seen) -> Result<Option<Option<Cause>>, ProjectError> {
+        // a pass with a newer listing went first: its rows cover all that this listing has
+        if self.tracks.last_listing(hrafn::MAIN_TREE) > seen.ticket.at {
+            return Ok(None);
+        }
+        let Ok(files) = &seen.files else {
+            return Ok(Some(None));
+        };
+        let differ = !hrafn::fresh::diff(&self.store, files, DIFF_LIMIT)
+            .await?
+            .is_empty();
+        // a mark goes with a pass, also when nothing differs any more: with no watcher nothing else runs that pass, and
+        // the mark would be a lag of every answer
+        let due = hrafn::state::due(&self.store, now_ms(), &NOW, false).await?;
+        let failed = matches!(
+            hrafn::state::index_state(&self.store).await?,
+            hrafn::state::IndexState::Failed { .. }
+        );
+        let built = self.store.meta_get(hrafn::index::META_BUILT_FROM).await?;
+        let moved = built.is_none() || (seen.head.is_some() && seen.head != built);
+        let languages = hrafn::index::langs_stale(&self.store).await?;
+        if !differ && due.is_none() && !failed && !moved && !languages {
+            self.tracks.listed(hrafn::MAIN_TREE, seen.ticket.at);
+            return Ok(None);
+        }
+        Ok(Some(match due {
+            Some(Due::All(cause)) => Some(cause),
+            None if languages && !differ && !failed && !moved => Some(Cause::Parse),
+            _ => None,
+        }))
     }
 
     /// The caches fresh edits are embedded into first: those of the main chains' fingerprints (the built-in model's
@@ -393,6 +540,10 @@ impl Inner {
             let items = self.fresh_items(&slot.cache, &read).await?;
             let batch = slot.chain.batch();
             for part in items.chunks(batch) {
+                // the edits stay fresh, and the gates wait for the disk
+                if slot.saturated() {
+                    break;
+                }
                 let out = slot.chain.fill_fresh(&slot.cache, part, clock::now()).await;
                 slot.chain.record_skipped(&self.store, &slot.cache).await?;
                 match out {
@@ -414,10 +565,9 @@ impl Inner {
         seen: Seen,
     ) -> Result<Refresh, ProjectError> {
         let Seen {
-            mark,
-            served,
+            ticket,
             head,
-            listed,
+            files,
         } = seen;
         let built = self.store.meta_get(hrafn::index::META_BUILT_FROM).await?;
         let cause = cause.unwrap_or(match &built {
@@ -449,10 +599,10 @@ impl Inner {
             cause,
             head,
             at: now_ms(),
-            mark,
-            served,
+            mark: ticket.mark,
+            served: ticket.stamp,
         };
-        let r = hrafn::state::apply(&self.store, listed, &read, &refs, &pass).await?;
+        let r = hrafn::state::apply(&self.store, files, &read, &refs, &pass).await?;
         // the rows the pass wrote are stamped with their files' status once the racy window has passed (git's racy-clean
         // rule), so a scan trusts their bytes without a hash
         let now_ns = (clock::wall_secs() * 1e9) as i128;

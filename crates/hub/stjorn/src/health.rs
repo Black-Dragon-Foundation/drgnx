@@ -254,7 +254,7 @@ fn anchor_findings(
         let mut changed = false;
         for a in &w.anchors {
             match a {
-                Anchor::File(p) => match locate(b, root, &repos, p) {
+                Anchor::File { path, .. } => match locate(b, root, &repos, path) {
                     None => found.push((w.id.clone(), Finding::AnchorGone(a.as_text()))),
                     Some((repo, rel)) => {
                         if let Some((since, stat)) = changed_since(b, &repo, &rel, w.confirmed) {
@@ -310,6 +310,11 @@ fn check_in(c: &urdr::Connection, now: f64) -> Result<(Found, Vec<AnchorWork>), 
             State::Active {
                 valid_from,
                 confirmed_at,
+            }
+            | State::Stale {
+                valid_from,
+                confirmed_at,
+                ..
             } => confirmed_at.unwrap_or(*valid_from),
             _ => continue,
         };

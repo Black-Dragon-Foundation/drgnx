@@ -40,7 +40,7 @@ fn the_log(b: &saman::Blocking, d: &Path) -> String {
 
 fn verdict(b: &saman::Blocking, d: &Path) -> Verdict {
     let dir = attempts::dir(&d.join("root"), "j1", 1);
-    crate::linux::result::ResultJson::read(b, &dir)
+    crate::jobs::result::ResultJson::read(b, &dir)
         .unwrap()
         .verdict
 }
@@ -207,7 +207,7 @@ fn a_red_build_ends_the_attempt_red_and_sends_no_second_units() {
         );
         assert!(saman::lock(&calls).launched.is_empty());
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
-        let result = crate::linux::result::ResultJson::read(b, &dir).unwrap();
+        let result = crate::jobs::result::ResultJson::read(b, &dir).unwrap();
         assert_eq!(result.verdict, Verdict::Red);
         let log = eitri::read_string(b, &dir.join(attempts::LOG), eitri::SMALL_FILE).unwrap();
         assert!(log.contains("the fake's build log"), "{log}");

@@ -11,10 +11,11 @@
 #   host:BIN[::FILTER]    a runner-host test binary of sleipnir (runner_host, runner_host_sync, …) in every fake runner
 #   BIN[::FILTER]         a fleet binary of ratatoskr (fleet, fleet_link, …) in the fleet's harness
 #   sleipnir:BIN[::FILTER]  one of sleipnir (fleet_serve) there
-# No row named: every row of DEFAULT. The fleet comes up once, offline (`fleet.sh up --base-tar --runner-rootfs
-# --hub-rootfs /`: nothing is pulled or built), after the `nested` rows, and always goes down. Each test of a harness row
-# runs alone with a time limit, the rows go on after one that failed, and the last lines say of each what became of it:
-# ok, FAILED, TIME LIMIT or NOT RUN with the reason. Exit 0 only when no row failed and each row named ran a test.
+# No row named: every row of DEFAULT, or, in the `fleet-fixtures` stage (DRGNX_FLEET_FIXTURE_TOOLS), the fixtures' rows.
+# The fleet comes up once, offline (`fleet.sh up --base-tar --runner-rootfs --hub-rootfs /`: nothing is pulled or built),
+# after the `nested` rows, and always goes down. Each test of a harness row runs alone with a time limit, the
+# rows go on after one that failed, and the last lines say of each what became of it: ok, FAILED, TIME LIMIT or NOT RUN
+# with the reason. Exit 0 only when no row failed and each row named ran a test.
 set -euo pipefail
 # the time of one test, its fleet's waits included: a wait of a row fails it in at most 150 s
 ROW_LIMIT=300
@@ -36,12 +37,15 @@ DEFAULT=(
   # R-G 12: the jump-host row
   "fleet_link::a_runner_behind_a_jump_host"
 )
+# the `fleet-fixtures` stage: the root file system of the fixture projects' tools (its `fixture-tools` artifact), and the rows
+# that need it are its default list
+fixture_tools=${DRGNX_FLEET_FIXTURE_TOOLS:-}
+[ -z "$fixture_tools" ] || DEFAULT=(fleet::fleet_fixtures::)
 # why a test (BIN::NAME, or the BIN of a row) does not run in this stage: no word when it runs. Such a test is never "ok"
 cannot_run() {
   case $1 in
-    fleet::fleet_fixtures::*) echo "it builds images: it needs a hub with podman and a network" ;;
-    fleet_cloud | fleet_cloud::*) echo "it needs the mock cloud and a name server: the offline fleet has none" ;;
-    fleet::fleet_runners::watchdog::a_spot_notice_*) echo "it needs the mock cloud: the offline fleet has none" ;;
+    fleet::fleet_fixtures::*) [ -n "$fixture_tools" ] || echo "the \`fleet-fixtures\` stage runs it: it has the image of the fixtures' tools" ;;
+    fleet::fleet_runners::watchdog::a_spot_notice_*) [ -n "$mock" ] || echo "it needs the mock cloud: name the row fleet::fleet_runners::" ;;
     fleet::fleet_real_path::a_filtered_run_of_an_output_keyed_*) echo "output keys are off until after v1 (docs/guide/job-packs.md)" ;;
     fleet_drills::*::a_set_spreads_*) echo "a timing test: it needs a quiet machine (drills.sh --timing)" ;;
   esac
@@ -50,10 +54,12 @@ base=${1:?usage: fleet-stage.sh FLEET_BASE_DIR FLEET_RUNNER_ROOTFS [ROW...]}
 rootfs=${2:?usage: fleet-stage.sh FLEET_BASE_DIR FLEET_RUNNER_ROOTFS [ROW...]}
 shift 2
 lines=()
+mock=""   # the mock cloud's program, when a row needs it
 if [ $# = 0 ]; then
   set -- "${DEFAULT[@]}"
-  for r in fleet::fleet_fixtures:: fleet_cloud; do lines+=("NOT RUN  $r ($(cannot_run "$r"))"); done
+  [ -n "$fixture_tools" ] || { r=fleet::fleet_fixtures::; lines+=("NOT RUN  $r ($(cannot_run "$r"))"); }
 fi
+[ -z "$fixture_tools" ] || [ -x "$fixture_tools/usr/bin/cargo" ] || { echo "fleet-stage: no /usr/bin/cargo in $fixture_tools (the fixture-tools artifact)" >&2; exit 2; }
 [ -f "$base/base.tar" ] || { echo "fleet-stage: no base.tar in $base (the fleet-base artifact)" >&2; exit 2; }
 [ -x "$rootfs/sbin/init" ] || { echo "fleet-stage: no /sbin/init in $rootfs (the fleet-runner-image artifact)" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "fleet-stage: the job is not root of its namespace: the runner gave no nested-containers" >&2; exit 2; }
@@ -126,6 +132,11 @@ if [ $need_fleet = 1 ]; then
   cargo build --locked -j "$jobs" -p ferja --bin drgnx-px --target "$musl"
   cp "$target/$musl/debug/drgnx-px" "$target/debug/drgnx-px-$(uname -m)-linux-musl"
   cargo build --locked -j "$jobs" -p ratatoskr --features test-hooks --bin ratatoskr
+  # the mock cloud, for the rows that start its machines or read its metadata
+  case " $*" in *" fleet_cloud"* | *" fleet::fleet_runners::"*)
+    cargo build --locked -j "$jobs" -p domr --bin ratatoskr-mock
+    mock=$target/debug/ratatoskr-mock ;;
+  esac
 fi
 
 rc=0
@@ -141,6 +152,20 @@ sshd_words() {
   echo "== r1's sshd"
   podman exec "$DRGNX_FLEET_PREFIX-$DRGNX_FLEET_RUN-r1" journalctl -b --no-pager -o short-precise --since "@$1" \
     -t sshd -t sshd-session 2>&1 | tail -120 || true
+}
+# the mock cloud's words (a machine that did not start), and of each machine that is left its failed units and journal
+cloud_words() {
+  [ -n "$mock" ] || return 0
+  local c=$DRGNX_FLEET_PREFIX-$DRGNX_FLEET_RUN-cloud m
+  echo "== the mock cloud"
+  podman logs --tail 40 "$c" 2>&1 || true
+  tail -20 "$DRGNX_FLEET_DIR/$DRGNX_FLEET_RUN/podman-service.log" || true
+  for m in $(podman ps -a --filter "name=^$c-" --format '{{.Names}}'); do
+    echo "== $m"
+    podman ps -a --filter "name=^$m\$" --format '{{.Status}}' || true
+    podman exec "$m" systemctl --no-pager --failed 2>&1 || true
+    podman exec "$m" journalctl -b --no-pager -p warning 2>&1 | tail -30 || true
+  done
 }
 # each test of harness binary $1 (its file $2) that FILTER $3 names, alone and in its own time; ROW $4 is the word that
 # named them
@@ -159,7 +184,7 @@ harness_row() {
     echo "== $bin::$t"
     began=$SECONDS code=0 at=$(date +%s)
     DRGNX_FLEET_ROW_LIMIT=$ROW_LIMIT DRGNX_FLEET_TEST_BIN=$exe $F test --test-threads=1 --exact "$t" || code=$?
-    [ "$code" = 0 ] || sshd_words "$at"
+    [ "$code" = 0 ] || { sshd_words "$at"; cloud_words; }
     case $code in
       0) ok "$bin::$t ($((SECONDS - began)) s)" ;;
       124 | 137) fail "$bin::$t ($ROW_LIMIT s)" "TIME LIMIT"; linger_on ;;
@@ -193,7 +218,7 @@ if [ $need_fleet = 1 ] || [ $need_up = 1 ]; then
   mkdir -p /tmp/fleet-rootfs && cp -a --reflink=auto "$rootfs/." /tmp/fleet-rootfs/
   # the drills hold the link to 3 sessions on one connection (drills.sh), and so does the real path's row for a closed link
   sessions=(); case " $*" in *" fleet_drills"* | *"::fleet_real_path::"*) sessions=(--max-sessions 3) ;; esac
-  if ! $F up --runners 2 ${sessions[@]+"${sessions[@]}"} --base-tar "$base/base.tar" --runner-rootfs /tmp/fleet-rootfs --hub-rootfs /; then
+  if ! $F up --runners 2 ${sessions[@]+"${sessions[@]}"} ${mock:+--cloud "$mock"} --base-tar "$base/base.tar" --runner-rootfs /tmp/fleet-rootfs --hub-rootfs /; then
     fail "fleet-up"
   else
     ok "fleet-up"
@@ -202,6 +227,15 @@ if [ $need_fleet = 1 ] || [ $need_up = 1 ]; then
     for b in sleipnir drgnx-key drgnx-njosn drgnx-view "drgnx-px-$(uname -m)-linux-musl"; do
       [ ! -x "$target/debug/$b" ] || $F put "$target/debug/$b"
     done
+    # the fixtures' image into r1's own podman, before the rows: its time is in no row's limit
+    if [ -n "$fixture_tools" ]; then
+      echo "== the fixtures' image into r1"
+      share=$DRGNX_FLEET_DIR/$DRGNX_FLEET_RUN/share
+      tar --numeric-owner -C "$fixture_tools" -cf "$share/fixture-tools.tar" .
+      chmod 644 "$share/fixture-tools.tar"
+      if $F exec 1 -- podman import -q /fleet/share/fixture-tools.tar localhost/fixture-tools:1; then ok "fixture-tools"; else fail "fixture-tools"; fi
+      rm "$share/fixture-tools.tar"
+    fi
     for r in "$@"; do
       case $r in
         nested|up) ;;

@@ -39,6 +39,7 @@ draugr = { path = "../draugr", version = "0.1.0" }
 vitni = { path = "../vitni", version = "0.1.0" }
 las = { path = "../las", version = "0.1.0" }
 hrafn = { path = "../hrafn", version = "0.1.0" }
+hefill = { path = "../hefill", version = "0.1.0" }  # the ordered changes by handle that an overlay takes
 stund = { path = "../stund", version = "0.1.0" }
 eitri = { path = "../eitri", version = "0.1.0" }
 annall.workspace = true

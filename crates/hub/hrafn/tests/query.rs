@@ -1360,3 +1360,140 @@ fn search_reranked_reorders_the_top_cuts_to_k_and_keeps_the_answer_when_it_fails
         );
     })
 }
+
+/// A memory chunk of PATH whose vector is V.
+fn mem_chunk(path: &str, line: u32, text: &str, v: &[f32]) -> hrafn::query::MemChunk {
+    let (mut vec, ints, scale) = hrafn::cache::quantize_around(v, None);
+    vec.extend(ints.into_iter().map(|i| i as u8));
+    hrafn::query::MemChunk {
+        path: path.into(),
+        line_start: line,
+        line_end: line + 2,
+        symbol: None,
+        class: "code".into(),
+        generated: false,
+        embed_text: text.into(),
+        row: hrafn::cache::QuantRow {
+            key: [7; 32],
+            bits: 8,
+            vec,
+            scale,
+        },
+    }
+}
+
+/// The hidden paths' stored chunks leave the answer, and the memory chunk of such a path ranks by its own vector, with
+/// its own text and lines.
+#[test]
+fn a_memory_chunk_ranks_by_its_vector_and_the_stored_chunks_of_its_path_leave() {
+    saman::block_on_current(async {
+        let (dir, store, texts) = indexed().await;
+        let c = cache(dir.path()).await;
+        let want = hrafn::missing(&store, &c, 100).await.unwrap();
+        let hub = want
+            .iter()
+            .find(|(k, _, t)| *k == KeyKind::Chunk && t.contains("drgnx-hub-call"))
+            .unwrap()
+            .1;
+        c.put(KeyKind::Chunk, 4, &[(hub, vec![0.0, 1.0, 0.0, 0.0])])
+            .await
+            .unwrap();
+        let extra = hrafn::query::Extra {
+            hidden: ["core/drgnx-hub.el".to_owned()].into(),
+            chunks: vec![mem_chunk(
+                "core/drgnx-hub.el",
+                10,
+                "(defun the-new-text ())",
+                &[1.0, 0.0, 0.0, 0.0],
+            )],
+        };
+        let a = hrafn::query::search_with(
+            &store,
+            &q("completely unrelated words", Scope::All),
+            hrafn::View::Base,
+            Some((&c, &[1.0, 0.0, 0.0, 0.0])),
+            &unchanged(texts),
+            std::sync::Arc::new(extra),
+        )
+        .await
+        .unwrap();
+        let first = &a.hits[0];
+        assert_eq!(
+            (first.path.as_str(), first.line_start, first.line_end),
+            ("core/drgnx-hub.el", 10, 12),
+            "{:?}",
+            a.hits
+        );
+        assert_eq!(first.routes, ["vector"]);
+        assert!(first.preview.contains("the-new-text"), "{}", first.preview);
+        assert!(!first.reanchored);
+        assert!(
+            a.hits.iter().all(|h| !h.preview.contains("drgnx-hub-call")),
+            "{:?}",
+            a.hits
+        );
+    })
+}
+
+/// A hidden path is in no list: not as the definition of a name, not by its keywords, not by its path.
+#[test]
+fn a_hidden_path_leaves_the_name_keyword_and_path_lists() {
+    saman::block_on_current(async {
+        let (_dir, store, texts) = indexed().await;
+        let now = unchanged(texts);
+        let query = q("drgnx-timer-fire", Scope::All);
+        let extra = hrafn::query::Extra {
+            hidden: ["core/drgnx-timer.el".to_owned()].into(),
+            chunks: Vec::new(),
+        };
+        let a = hrafn::query::search_with(
+            &store,
+            &query,
+            hrafn::View::Base,
+            None,
+            &now,
+            std::sync::Arc::new(extra),
+        )
+        .await
+        .unwrap();
+        assert!(!a.hits.is_empty());
+        assert!(
+            a.hits.iter().all(|h| h.path != "core/drgnx-timer.el"),
+            "{:?}",
+            a.hits
+        );
+    })
+}
+
+/// A chunk of a text that no store holds has the key that the same text in a stored file has, so its vector is the
+/// cached one.
+#[test]
+fn the_chunks_of_an_unstored_text_have_the_keys_that_the_store_embeds() {
+    saman::block_on_current(async {
+        let (dir, store, texts) = indexed().await;
+        let c = cache(dir.path()).await;
+        let stored: Vec<[u8; 32]> = hrafn::missing(&store, &c, 100)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|(k, ..)| *k == KeyKind::Chunk)
+            .map(|(_, key, _)| key)
+            .collect();
+        let got = hrafn::index::unstored_chunks(
+            &store.parsers().current(),
+            "core/drgnx-hub.el",
+            texts["core/drgnx-hub.el"].as_bytes(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            got.iter().any(|u| u.embed_text.contains("drgnx-hub-call")),
+            "{got:?}"
+        );
+        for u in &got {
+            assert!(stored.contains(&u.key), "{u:?}");
+            assert!(u.line_start >= 1 && u.class == "code", "{u:?}");
+        }
+    })
+}

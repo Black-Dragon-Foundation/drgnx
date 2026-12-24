@@ -10,6 +10,7 @@ mod search_fresh;
 mod search_history;
 mod search_manage;
 mod search_packs;
+mod search_record;
 mod search_rerank;
 mod search_states;
 mod search_tei_support;

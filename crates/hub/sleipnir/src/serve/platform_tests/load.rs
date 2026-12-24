@@ -27,7 +27,7 @@ fn started_j1(
         b,
         Frame::Start {
             r: jr(),
-            image: Some("img".into()),
+            image: Some(TESTS_IMAGE.into()),
             env: vec![],
             net_hosts: vec![],
             net: vec![],
@@ -119,7 +119,7 @@ fn a_restarted_serve_lists_a_job_the_user_froze_as_frozen_in_its_hello() {
             b,
             Frame::Start {
                 r: jr(),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],
@@ -284,7 +284,7 @@ fn a_user_pause_stands_across_a_restart_from_its_record_alone() {
             b,
             Frame::Start {
                 r: jr(),
-                image: Some("img".into()),
+                image: Some(TESTS_IMAGE.into()),
                 env: vec![],
                 net_hosts: vec![],
                 net: vec![],

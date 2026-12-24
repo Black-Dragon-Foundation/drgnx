@@ -1065,7 +1065,15 @@ pub struct Observed {
 
 /// The key facts of this host: every fact a pack may name, in the text of a recording.
 pub(crate) fn key_facts(b: &saman::Blocking) -> std::collections::BTreeMap<String, String> {
-    crate::helper::facts::host(b)
+    #[cfg(target_os = "linux")]
+    let facts = crate::helper::facts::host(b);
+    // the facts are the recorder's, and a system without the recorder records none
+    #[cfg(not(target_os = "linux"))]
+    let facts = {
+        let _unused = b;
+        std::collections::BTreeMap::new()
+    };
+    facts
 }
 
 /// The controllers the caps need delegated: `--memory`, `--pids-limit`, `--cpus`.
@@ -1341,9 +1349,13 @@ pub fn contract(b: &saman::Blocking, probe: &Probe, podman: &Path) -> Result<Fac
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
     facts.map(|mut f| {
-        if let Some(dir) = bundle {
-            (f.view, f.view_digest) = crate::view::host_probe(b, &dir);
+        // a per-unit view is a Linux mount namespace: elsewhere the facts name none
+        #[cfg(target_os = "linux")]
+        if let Some(dir) = &bundle {
+            (f.view, f.view_digest) = crate::view::host_probe(b, dir);
         }
+        #[cfg(not(target_os = "linux"))]
+        let _unused = (&bundle, &mut f);
         f
     })
 }
@@ -1355,6 +1367,7 @@ mod tests {
 
     mod io_stat;
     mod need;
+    #[cfg(target_os = "linux")]
     mod rk;
     mod trigger;
 

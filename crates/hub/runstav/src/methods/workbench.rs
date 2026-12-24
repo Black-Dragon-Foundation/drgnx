@@ -1,0 +1,235 @@
+//! The workbench's methods (`change/*`, `tx/*`; docs/guide/workbench.md): the user's door, from a terminal, to the overlay of
+//! an agent session. The agent's own door is the tools `change` and `tx`, which ask the hub the same question
+//! (`verk::Hub::workbench`); both end in `laekr::overlay::serve`.
+
+use super::method;
+use crate::registry::Method;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// One call of a workbench op for the overlay of one session.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkbenchParams {
+    /// The folder the session works in (its git top level is the worktree of the overlay).
+    pub root: String,
+    /// The session's key (an outside agent's `ext:KIND:PID-HASH`, or `session:SID`): one overlay for each key and worktree.
+    pub session: String,
+    /// `change/edit`: the changes, in order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<Vec<ChangeSpec>>,
+    /// `change/patch`: the patch, with context lines and no line numbers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
+    /// `change/replace`: the places, each a handle, `PATH:LINE`, `PATH:A-B` or `PATH:all`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handles: Option<Vec<String>>,
+    /// `change/replace`: the literal text to find.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old: Option<String>,
+    /// `change/replace`: the text for `old`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new: Option<String>,
+    /// `change/replace`: only where `old` is not a part of a longer name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word: Option<bool>,
+    /// `change/replace`: the structural pattern, with `$A` holes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    /// `change/replace`: what each match of `pattern` becomes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewrite: Option<String>,
+    /// `change/replace`: change the places that match when others do not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<bool>,
+    /// `change/rename`, `signature` and `move`: the place of the definition (`PATH:LINE`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub def: Option<String>,
+    /// `change/rename`: the new name; `change/move`: the file that takes the item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// `change/rename`: the places of the unproven uses that are uses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include: Option<Vec<String>>,
+    /// `change/rename`: the places of the unproven uses that are not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skip: Option<Vec<String>>,
+    /// `change/signature`: the edits of the parameters, in order (`add`, `remove` or `move`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edits: Option<Vec<ParamChange>>,
+    /// `change/imports`: the imports to add.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add: Option<Vec<ImportSpec>>,
+    /// `change/imports`: the imports to remove.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove: Option<Vec<ImportSpec>>,
+    /// `change/imports`: remove the unused imports of the changed files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prune: Option<bool>,
+    /// `tx/commit`: the token that `tx/check` gave.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    /// `tx/commit`: the message of the git commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// One change of `change/edit`: it names exactly one place (`handle`, or `path` with `lines`, `after` or `create`).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeSpec {
+    /// A handle that a `code` answer gave (it names its own path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// `START-END`: the lines to replace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<String>,
+    /// Insert after this line (0: at the top).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u32>,
+    /// A new file at `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create: Option<bool>,
+    /// The new text.
+    pub new: String,
+}
+
+/// One edit of a parameter list, for `change/signature`. Positions count from 0 and leave out `self`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "lowercase")]
+pub enum ParamChange {
+    /// A new parameter `decl` (`name: Type`) at `at`; every call gets `value` there.
+    Add {
+        at: u32,
+        decl: String,
+        value: String,
+    },
+    Remove {
+        at: u32,
+    },
+    Move {
+        from: u32,
+        to: u32,
+    },
+}
+
+/// One import of one file, for `change/imports`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportSpec {
+    pub path: String,
+    /// The path as written after `use`: `a::b::C`, `a::b::C as D`.
+    pub item: String,
+}
+
+/// What a workbench op answered: the text the agent reads.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkbenchAnswer {
+    pub text: String,
+    /// True when the op was refused or failed: TEXT says why.
+    pub refused: bool,
+}
+
+/// The question of an outside agent's edit hook: is this file in an overlay of this agent?
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HoldsParams {
+    /// The file, absolute.
+    pub path: String,
+    /// The agent's kind (`claude`, `codex`).
+    pub kind: String,
+    /// The hook's parent processes: the agent's own process is one of them.
+    pub pids: Vec<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HoldsAnswer {
+    pub held: bool,
+}
+
+pub(crate) fn methods() -> Vec<Method> {
+    vec![
+        method!(
+            "tx/holds", TxHolds(HoldsParams) -> HoldsAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "whether a file is in an overlay of one of these processes of an outside agent's kind",
+        ),
+        method!(
+            "change/edit", ChangeEdit(WorkbenchParams) -> WorkbenchAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "changes by handle, path and lines, or a new file, into a session's overlay (the disk is not written); one outcome for each change",
+        ),
+        method!(
+            "change/patch", ChangePatch(WorkbenchParams) -> WorkbenchAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "a patch with context and no line numbers, as changes in a session's overlay (the disk is not written)",
+        ),
+        method!(
+            "change/replace", ChangeReplace(WorkbenchParams) -> WorkbenchAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "one matcher over a list of handles or places, into the overlay; answers the changed lines",
+        ),
+        method!(
+            "change/rename", ChangeRename(WorkbenchParams) -> WorkbenchAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "rename a Rust definition and every proven use into the overlay; an unproven use refuses the call until it is included or skipped",
+        ),
+        method!(
+            "change/imports", ChangeImports(WorkbenchParams) -> WorkbenchAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "add, remove and prune the `use` declarations of Rust files into the overlay; an import that may be a trait is never pruned",
+        ),
+        method!(
+            "change/signature", ChangeSignature(WorkbenchParams) -> WorkbenchAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "add, remove and move the parameters of a Rust function and the arguments of every proven call, into the overlay",
+        ),
+        method!(
+            "change/move", ChangeMove(WorkbenchParams) -> WorkbenchAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "move a top-level Rust item to another file of its crate, with its imports and its proven uses, into the overlay",
+        ),
+        method!(
+            "tx/check", TxCheck(WorkbenchParams) -> WorkbenchAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "the problems of the changed lines of a session's overlay and the token that binds a commit to exactly these texts",
+        ),
+        method!(
+            "tx/commit", TxCommit(WorkbenchParams) -> WorkbenchAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "write a session's overlay to the disk when the token is the one check gave and the disk is as the overlay was made on it",
+        ),
+        method!(
+            "tx/discard", TxDiscard(WorkbenchParams) -> WorkbenchAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "end a session's overlay and drop its texts",
+        ),
+        method!(
+            "tx/rebase", TxRebase(WorkbenchParams) -> WorkbenchAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "apply a session's overlay again on the disk's text now; a file that meets a change of the disk keeps its overlay text",
+        ),
+        method!(
+            "tx/status", TxStatus(WorkbenchParams) -> WorkbenchAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "the state of a session's overlay and the files it changed",
+        ),
+    ]
+}

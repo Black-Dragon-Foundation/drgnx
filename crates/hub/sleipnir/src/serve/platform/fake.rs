@@ -4,8 +4,8 @@
 //! Compiled for this crate's tests and, behind `fake-platform`, for another crate's dev-dependency only.
 
 use super::{LaunchReq, Platform, Storage};
-use crate::linux::parse::RowVerdict;
-use crate::linux::result::{ResultJson, RowResult};
+use crate::jobs::parse::RowVerdict;
+use crate::jobs::result::{ResultJson, RowResult};
 use crate::proto::{Facts, Missing};
 use crate::serve::attempts::LOG;
 use crate::serve::cleanup;
@@ -100,6 +100,8 @@ pub struct Calls {
     pub units: Option<String>,
     /// What a units command that ran and failed left: its exit, then its words (none: it does not fail).
     pub units_err: Option<String>,
+    /// Why the units command is refused before it runs, for a fault of the pack (none: it is not).
+    pub units_refused: Option<String>,
     /// Whether output keys work on the fake: off, as on every real platform; their own rows set it.
     pub output_keys: bool,
     /// Each units command it was asked to run.
@@ -121,6 +123,9 @@ pub struct Calls {
     pub view_tables: Vec<Option<PathBuf>>,
     /// The command each launched attempt ran with, in order.
     pub commands: Vec<Vec<String>>,
+    /// The podman arguments of each container it was asked for (a units command's, a job's), in order, as the real
+    /// platform makes them. An attempt with no container, or with an artifact (the fake has no store), adds none.
+    pub containers: Vec<Vec<String>>,
     /// How many times the image store's `df` was asked for.
     pub podman_dfs: usize,
     /// The folder of each launched attempt, in order.
@@ -210,6 +215,36 @@ impl Fake {
         if let Some(g) = &self.gate {
             g.at(b, name);
         }
+    }
+
+    /// Makes the podman arguments of REQ's container, the job's or that of the command BESIDE it, and keeps them: refused
+    /// where the machine's own platform refuses. The rows of output keys (off until after v1) make none, and a Mac has no
+    /// containers.
+    #[cfg(target_os = "linux")]
+    fn contained(
+        &self,
+        b: &saman::Blocking,
+        req: &LaunchReq,
+        beside: Option<&[String]>,
+    ) -> villa::Result<()> {
+        let output_keys = saman::lock(&self.calls).output_keys;
+        if output_keys {
+            return Ok(());
+        }
+        if let Some(words) = super::container::dry(b, req, beside)? {
+            saman::lock(&self.calls).containers.push(words);
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn contained(
+        &self,
+        _b: &saman::Blocking,
+        _req: &LaunchReq,
+        _beside: Option<&[String]>,
+    ) -> villa::Result<()> {
+        Ok(())
     }
 
     /// A fake that meets the runner contract: what the hub's tests of the in-process runner run `serve` on, so the
@@ -363,15 +398,21 @@ impl Platform for Fake {
     }
     fn list_units(
         &self,
-        _b: &saman::Blocking,
-        _req: &LaunchReq,
+        b: &saman::Blocking,
+        req: &LaunchReq,
         argv: &[String],
     ) -> villa::Result<String> {
+        self.contained(b, req, Some(argv))?;
         let mut c = saman::lock(&self.calls);
         c.listed.push(argv.to_vec());
         let words = argv.join(" ");
         if let Some((_, text)) = c.answers.iter().find(|(k, _)| words.contains(k.as_str())) {
             return Ok(text.clone());
+        }
+        if let Some(err) = &c.units_refused {
+            return Err(
+                villa::Error::invalid(err.clone()).with_detail(forseti::classify::infra::PACK)
+            );
         }
         if let Some(err) = &c.units_err {
             return Err(villa::Error::invalid(err.clone()).with_detail(forseti::classify::LISTING));
@@ -417,6 +458,7 @@ impl Platform for Fake {
         if !saman::lock(&self.calls).output_keys {
             crate::ownvar::carried(&req.env)?;
         }
+        self.contained(b, req, None)?;
         let unit = format!("fake-{}", req.meta.r.job);
         {
             let mut c = saman::lock(&self.calls);
@@ -474,16 +516,43 @@ impl Platform for Fake {
         self.at(b, "artifact-commit");
         let root = saman::lock(&self.calls).commit_root.clone();
         match root {
+            #[cfg(target_os = "linux")]
             Some(root) => super::artifacts::done(b, &root, dir, spec, passed),
+            #[cfg(not(target_os = "linux"))]
+            Some(_) => {
+                let _unused = (dir, spec, passed);
+                Err(villa::Error::unavailable(
+                    "image artifacts are committed only on Linux",
+                ))
+            }
             None => Ok(super::ArtifactEnd::Committed),
         }
     }
-    fn job_procs(&self, _b: &saman::Blocking, _id: &str, comm: &str) -> u32 {
-        if comm == "rustc" {
+    fn job_procs(&self, _b: &saman::Blocking, _id: &str, comm: &str) -> Option<u32> {
+        Some(if comm == "rustc" {
             saman::lock(&self.calls).rustc
         } else {
             0
-        }
+        })
+    }
+    fn cgroups(&self) -> bool {
+        true
+    }
+    fn max_slots(&self) -> u32 {
+        crate::sync::slot::DEFAULT_MAX_SLOTS
+    }
+    /// The fake has no machine files: no series.
+    fn telemetry_source(
+        &self,
+        _b: &saman::Blocking,
+    ) -> Option<(
+        crate::serve::telemetry::Roots,
+        Option<Box<dyn crate::serve::telemetry::GpuReader>>,
+    )> {
+        None
+    }
+    fn job_cgroup(&self, _b: &saman::Blocking, _id: &str) -> Option<PathBuf> {
+        None
     }
     fn active(&self, _b: &saman::Blocking, unit: &str) -> bool {
         saman::lock(&self.up).contains(unit)
@@ -622,13 +691,13 @@ impl Platform for Fake {
         _b: &saman::Blocking,
         watches: &[crate::linux::probe::Watch],
         wake: Box<dyn Fn() -> bool + Send>,
-    ) -> bool {
+    ) -> villa::Result<()> {
         if !saman::lock(&self.calls).psi_trigger {
-            return false;
+            return Err(villa::Error::unavailable("the fake has no PSI trigger"));
         }
         saman::lock(&self.calls).armed.extend_from_slice(watches);
         *saman::lock(&self.pressure_wake) = Some(wake);
-        true
+        Ok(())
     }
     fn pressure_read(
         &self,
@@ -663,9 +732,9 @@ impl Platform for Fake {
         &self,
         _b: &saman::Blocking,
         wake: Box<dyn Fn(crate::serve::presence::Seen) -> bool + Send>,
-    ) -> bool {
+    ) -> villa::Result<()> {
         *saman::lock(&self.presence_wake) = Some(wake);
-        true
+        Ok(())
     }
     fn io_pressure_missing(&self, _b: &saman::Blocking) -> bool {
         saman::lock(&self.calls).no_psi

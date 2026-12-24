@@ -118,18 +118,53 @@ pub struct Source {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Anchor {
-    File(String),
-    Symbol { path: String, name: String },
+    /// A file, with the hash of its content when the memory was written or confirmed, when that is known.
+    File {
+        path: String,
+        hash: Option<String>,
+    },
+    Symbol {
+        path: String,
+        name: String,
+        hash: Option<String>,
+    },
     Commit(String),
     Flag(String),
     Crate(String),
 }
 
+/// TEXT and the hash at its end (`@` and [`ANCHOR_HASH_HEX`] hex digits), when it has one.
+fn hashed(text: &str) -> (String, Option<String>) {
+    match text.rsplit_once('@') {
+        Some((head, hash))
+            if !head.is_empty()
+                && hash.len() == ANCHOR_HASH_HEX
+                && hash.chars().all(|c| c.is_ascii_hexdigit()) =>
+        {
+            (head.to_owned(), Some(hash.to_owned()))
+        }
+        _ => (text.to_owned(), None),
+    }
+}
+
+/// The hex digits of an anchor's hash ([`hex12`]).
+pub const ANCHOR_HASH_HEX: usize = 12;
+
 impl Anchor {
+    /// The file PATH, with no hash.
+    pub fn file(path: impl Into<String>) -> Anchor {
+        Anchor::File {
+            path: path.into(),
+            hash: None,
+        }
+    }
+
     pub fn as_text(&self) -> String {
+        let at =
+            |hash: &Option<String>| hash.as_ref().map_or_else(String::new, |h| format!("@{h}"));
         match self {
-            Anchor::File(p) => format!("file:{p}"),
-            Anchor::Symbol { path, name } => format!("symbol:{path}#{name}"),
+            Anchor::File { path, hash } => format!("file:{path}{}", at(hash)),
+            Anchor::Symbol { path, name, hash } => format!("symbol:{path}#{name}{}", at(hash)),
             Anchor::Commit(c) => format!("commit:{c}"),
             Anchor::Flag(f) => format!("flag:{f}"),
             Anchor::Crate(c) => format!("crate:{c}"),
@@ -142,12 +177,17 @@ impl Anchor {
             return None;
         }
         Some(match k {
-            "file" => Anchor::File(v.to_owned()),
+            "file" => {
+                let (path, hash) = hashed(v);
+                Anchor::File { path, hash }
+            }
             "symbol" => {
-                let (path, name) = v.split_once('#')?;
+                let (path, rest) = v.split_once('#')?;
+                let (name, hash) = hashed(rest);
                 Anchor::Symbol {
                     path: path.to_owned(),
-                    name: name.to_owned(),
+                    name,
+                    hash,
                 }
             }
             "commit" => Anchor::Commit(v.to_owned()),
@@ -157,11 +197,12 @@ impl Anchor {
         })
     }
 
-    /// The entity this anchor links to (`file:`, `symbol:`, `commit:`); flags and crates have none.
+    /// The entity this anchor links to (`file:`, `symbol:`, `commit:`); flags and crates have none. The hash is no part
+    /// of it: one entity for a file, whatever its content.
     fn entity(&self) -> Option<(&'static str, String)> {
         match self {
-            Anchor::File(_) => Some(("file", self.as_text())),
-            Anchor::Symbol { .. } => Some(("symbol", self.as_text())),
+            Anchor::File { path, .. } => Some(("file", format!("file:{path}"))),
+            Anchor::Symbol { path, name, .. } => Some(("symbol", format!("symbol:{path}#{name}"))),
             Anchor::Commit(_) => Some(("commit", self.as_text())),
             _ => None,
         }
@@ -283,7 +324,7 @@ pub fn anchors_from_text(text: &str) -> Vec<Anchor> {
             && !tok.starts_with('-')
             && tok.rsplit('/').next().is_some_and(|f| f.contains('.'))
         {
-            Anchor::File(tok.trim_start_matches("./").to_owned())
+            Anchor::file(tok.trim_start_matches("./"))
         } else if (7..=40).contains(&tok.len())
             && tok.chars().all(|c| c.is_ascii_hexdigit())
             && tok.chars().any(|c| c.is_ascii_digit())
@@ -453,8 +494,7 @@ pub fn list(
     for id in ids {
         match read(conn, &id) {
             Ok(Some(m)) => {
-                if scope.is_none_or(|s| *s == m.fields.scope)
-                    && state.is_none_or(|w| w == m.state.word())
+                if scope.is_none_or(|s| *s == m.fields.scope) && state.is_none_or(|w| m.state.is(w))
                 {
                     out.push(m);
                 }
@@ -607,7 +647,7 @@ fn put(
                         cur.state.word()
                     )));
                 }
-                (State::Active { .. }, Some(_)) => {
+                (State::Active { .. } | State::Stale { .. }, Some(_)) => {
                     return Err(bad(format!(
                         "memory {} is active: a captured candidate does not change it",
                         f.name
@@ -638,7 +678,9 @@ fn put(
                 },
             )?;
             // a candidate that was written again as a plain write is confirmed by the writer
-            if candidate.is_none() && matches!(cur.state, State::Candidate { .. }) {
+            if candidate.is_none()
+                && matches!(cur.state, State::Candidate { .. } | State::Stale { .. })
+            {
                 validity::transition(tx, &cur.id, Event::Confirm, caller, now)?;
             } else if let (Some(why), State::Candidate { .. }) = (candidate, &cur.state) {
                 validity::transition(tx, &cur.id, Event::Propose(why), caller, now)?;

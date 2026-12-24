@@ -24,9 +24,10 @@ struct World {
 fn world() -> World {
     let dir = std::env::temp_dir().join(format!("drgnx-fuzz-put-{}", std::process::id()));
     let (home, config): (PathBuf, PathBuf) = (dir.join("home"), dir.join("config"));
-    saman::entry(|b| {
+    let deny = saman::entry(|b| {
         eitri::fs::create_dir_all(b, home.join("org")).unwrap();
         eitri::fs::create_dir_all(b, &config).unwrap();
+        DenyList::load(b, &home, &config)
     })
     .unwrap();
     let conn = urdr::open_memory().unwrap();
@@ -41,7 +42,7 @@ fn world() -> World {
     norn::grants::register(&mut guard);
     World {
         conn,
-        deny: DenyList::load(&home, &config),
+        deny,
         guard: Arc::new(guard),
     }
 }
@@ -62,17 +63,17 @@ fuzz_target!(|data: &[u8]| {
     let Ok(req) = serde_json::from_value::<PutParsed>(value) else {
         return;
     };
-    WORLD.with(|w| {
-        let w = &mut *w.borrow_mut();
+    let run = |b: &saman::Blocking, w: &mut World| {
         // a refusal is an answer: only a panic is a failure
-        if let Err(refusal) = std::hint::black_box(parsed::dirs(&w.conn, &w.deny, &req)) {
+        if let Err(refusal) = std::hint::black_box(parsed::dirs(b, &w.conn, &w.deny, &req)) {
             std::hint::black_box(refusal);
         }
         let meta = TxMeta::new("scan:/w", Class::System, "scan");
         let mut tx = Tx::for_test(&mut w.conn, meta, w.guard.clone());
-        if let Err(refusal) = std::hint::black_box(parsed::put(&mut tx, &w.deny, req)) {
+        if let Err(refusal) = std::hint::black_box(parsed::put(b, &mut tx, &w.deny, req)) {
             std::hint::black_box(refusal);
         }
         // dropped without a commit: the savepoint rolls back
-    });
+    };
+    WORLD.with(|w| saman::entry(|b| run(b, &mut w.borrow_mut())).unwrap());
 });

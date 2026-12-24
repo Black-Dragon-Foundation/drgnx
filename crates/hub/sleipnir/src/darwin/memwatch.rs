@@ -136,7 +136,7 @@ pub fn marked(b: &saman::Blocking, me: i32) -> Vec<(i32, String)> {
 mod os {
     use super::Proc;
 
-    pub fn pids() -> Vec<i32> {
+    pub fn pids(_b: &saman::Blocking) -> Vec<i32> {
         // SAFETY: a null buffer asks for the count
         let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
         let mut buf = vec![0 as libc::c_int; n.max(0) as usize + 256];
@@ -185,7 +185,7 @@ mod os {
 
     /// PID's environment (`KERN_PROCARGS2`: argc, the exec path, argv, then the environment); empty when it can't be
     /// read (another user's process).
-    pub fn environ(pid: i32) -> Vec<String> {
+    pub fn environ(_b: &saman::Blocking, pid: i32) -> Vec<String> {
         let mut argmax: libc::c_int = 0;
         let mut len = std::mem::size_of::<libc::c_int>();
         let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];

@@ -19,11 +19,12 @@ const w = JSON.parse(fs.readFileSync("package.json")).workspaces || [];
 const dirs = [];
 for (const x of Array.isArray(w) ? w : w.packages || []) {
   if (x.endsWith("/*")) {
-    const b = x.slice(0, -2);
-    for (const n of fs.readdirSync(b)) if (fs.existsSync(`${b}/${n}/package.json`)) dirs.push(`${b}/${n}`);
-  } else if (fs.existsSync(`${x}/package.json`)) dirs.push(x);
+    // no template string with a lone name here: the runner reads its braces as a placeholder
+    const b = x.slice(0, -1);
+    for (const n of fs.readdirSync(b)) if (fs.existsSync(b + n + "/package.json")) dirs.push(b + n);
+  } else if (fs.existsSync(x + "/package.json")) dirs.push(x);
 }
-const pk = dirs.map((d) => [d, JSON.parse(fs.readFileSync(`${d}/package.json`))]);
+const pk = dirs.map((d) => [d, JSON.parse(fs.readFileSync(d + "/package.json"))]);
 // no workspaces: the project is the one unit
 if (!pk.length) console.log(`${JSON.parse(fs.readFileSync("package.json")).name || "project"} .`);
 const names = pk.map(([, v]) => v.name);
