@@ -99,7 +99,7 @@ pub async fn recover(front: &dyn Host) {
             }
             // no answer: the row stays for the next sweep
             Err(e) => {
-                tracing::warn!("wake: job {job} cannot be read: {}", e.message);
+                tracing::warn!("wake: job {job} cannot be read: {}", e.message());
                 continue;
             }
         };

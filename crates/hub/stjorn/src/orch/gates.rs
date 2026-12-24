@@ -462,7 +462,7 @@ pub async fn before_merge(
     // with no answer the tree may be busy: the merge waits, and says why
     let busy = match busy {
         Ok(busy) => busy,
-        Err(e) => return Ok(Decision::Wait(e.message)),
+        Err(e) => return Ok(Decision::Wait(e.message().to_string())),
     };
     let tip = judged.map_or_else(|| tree.branch.clone(), str::to_owned);
     let (top, base) = (tree.path.clone(), tree.base.clone());
@@ -530,7 +530,7 @@ pub async fn before_merge(
                 metas.insert(e.job.clone(), m);
             }
             Ok(None) => {}
-            Err(err) => return Ok(Decision::Wait(err.message)),
+            Err(err) => return Ok(Decision::Wait(err.message().to_string())),
         }
     }
     let meta = |id: &str| metas.get(id).cloned();

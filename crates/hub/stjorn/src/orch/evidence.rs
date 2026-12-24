@@ -82,7 +82,7 @@ async fn take(front: &dyn Host, done: &runstav::methods::exec::ExecDone) -> bool
         }
         Ok(None) => {}
         Err(err) => {
-            tracing::warn!("job {}: evidence not read: {}", done.id, err.message);
+            tracing::warn!("job {}: evidence not read: {}", done.id, err.message());
             return false;
         }
     }
@@ -126,7 +126,7 @@ pub async fn settle(front: &dyn Host, id: &str, run: crate::orch::gates::Run) ->
         Err(err) => {
             tracing::warn!(
                 "job {id}: the gate's run is not settled yet: {}",
-                err.message
+                err.message()
             );
             front.orch().keep(id, run);
             return false;
@@ -142,7 +142,7 @@ pub async fn settle(front: &dyn Host, id: &str, run: crate::orch::gates::Run) ->
         }
         None => {
             let why = front.jobs().no_evidence(id).await;
-            let why = why.unwrap_or_else(|e| e.message);
+            let why = why.unwrap_or_else(|e| e.message().to_string());
             tracing::warn!(
                 task = run.task,
                 job = id,

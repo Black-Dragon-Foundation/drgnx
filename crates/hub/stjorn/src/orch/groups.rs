@@ -182,7 +182,7 @@ async fn listing(
                     "the batch's groups are being listed".into(),
                 )));
             }
-            Err(e) => return Ok(Err(Gate::Wait(e.message))),
+            Err(e) => return Ok(Err(Gate::Wait(e.message().to_string()))),
         };
         saman::lock(&front.groups().running).remove(tree);
         let text = eitri::fs::read_to_string_async(wt.join(LISTING_OUT))

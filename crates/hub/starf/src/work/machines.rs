@@ -176,7 +176,7 @@ async fn local_slots(f: &dyn Host) -> Vec<Slot> {
         Err(e) => {
             return vec![Slot {
                 id: LOCAL.to_string(),
-                holder: Some(e.message),
+                holder: Some(e.message().to_string()),
                 kind: "agent-job".to_string(),
             }];
         }
@@ -308,6 +308,7 @@ pub async fn move_to(f: &dyn Host, _: &Caller, p: MoveParams) -> Result<MoveResu
     let row = exec
         .get(id)
         .await
+        .map_err(|e| invalid("target", e))?
         .ok_or_else(|| invalid("target", format!("no job {id}")))?;
     let moved = exec.move_job(id, to, "user").await.map_err(|e| {
         let at = if e.message().starts_with("no job") {

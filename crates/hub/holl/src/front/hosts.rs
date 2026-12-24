@@ -556,7 +556,7 @@ impl Jobs for crate::agent_core::Core {
     ) -> Boxed<'a, villa::Result<Option<Evidence>>> {
         Box::pin(async move { Ok(leidangr::exec::ends::of_job(&self.exec, id, task).await) })
     }
-    fn no_evidence<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<&'static str>> {
+    fn no_evidence<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<String>> {
         Box::pin(async move {
             Ok(leidangr::exec::ends::no_evidence(&self.exec, id)
                 .await

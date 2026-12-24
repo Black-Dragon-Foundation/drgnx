@@ -387,7 +387,7 @@ impl Hub {
         })
         .await
         .map_err(|e| wire::Error::new(ErrorCode::Internal, e.to_string()))?
-        .map_err(|e| wire::Error::new(ErrorCode::Internal, e))?;
+        .map_err(|e| wire::Error::new(ErrorCode::Internal, e.to_string()))?;
         Ok(Value::Null)
     }
 
