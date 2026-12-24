@@ -252,6 +252,10 @@ A Mac has no containers, mounts or overlays. drgnx refuses a Mac stage that name
 `outputs-mode = "scratch"`. Each output folder is a link at its path in the job's source. The report is read from the
 path that the stage writes.
 
+A Mac stage cannot write its tree: it writes its temporary folder and its output folders. A build tool that writes a
+lock file or a build folder into the tree fails there: commit the lock file, and point the build folder at an output
+folder or at `$TMPDIR` (`CARGO_TARGET_DIR="$TMPDIR/target"`).
+
 A Mac does not do the things in this list. The job's log has one line for each one that the stage asks for:
 
 - a jobserver (the command keeps its own jobs flag);

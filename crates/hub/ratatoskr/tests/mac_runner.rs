@@ -442,7 +442,8 @@ project = "mac-rust"
 [[stage]]
 name = "test"
 os = "macos"
-run = ["cargo", "test", "--offline"]
+# a Mac stage writes only its temporary folder and its output folders, never its tree
+run = ["sh", "-c", 'CARGO_TARGET_DIR="$TMPDIR/target" exec cargo test --offline --locked']
 parser = 'regex:^test (?P<name>\S+) \.\.\. (?P<verdict>ok|FAILED|ignored)$'
 
 [pipelines]
@@ -452,6 +453,10 @@ default = ["test"]
     (
         "Cargo.toml",
         "[package]\nname = \"mac-rust\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    ),
+    (
+        "Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"mac-rust\"\nversion = \"0.1.0\"\n",
     ),
     (
         "src/lib.rs",
