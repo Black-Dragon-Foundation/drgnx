@@ -1810,6 +1810,35 @@ fn a_swap_file_of_an_ended_mirror_is_kept_and_told() {
     .unwrap();
 }
 
+/// Pattern D. A text that the file or a save file has already makes no new file, and nobody is told.  Another text gets the
+/// next free name, and the file that has the first name stays as it is.
+#[test]
+fn a_text_that_is_there_already_makes_no_new_file() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let p = adopted(&f, REL, SMALL).await;
+        let lane = f.mirrors.lane();
+        forget(lane, &f.db, &p, DetachWhy::Forgot).await.unwrap();
+        // not what the records render to, so only the copy in the file can answer for it
+        let now = edit(&p, "- [ ] y", "- [ ] y, my own words").await;
+        for (left, kept, told) in [
+            (now.as_str(), vec![], 0),
+            ("one", vec!["one"], 1),
+            ("one", vec!["one"], 0),
+            ("two", vec!["one", "two"], 1),
+        ] {
+            eitri::fs::write_async(swap_of(&p), left).await.unwrap();
+            restart(lane, &f.db).await.unwrap();
+            assert!(!eitri::fs::present_async(swap_of(&p)).await);
+            assert_eq!(beside(&p).await, kept, "{left}");
+            assert_eq!(lane.take_kept(), told, "{left}");
+        }
+        assert_eq!(text(&norn::hidden::save(&p, 1)).await, "one");
+        assert_eq!(text(&norn::hidden::save(&p, 2)).await, "two");
+        assert_eq!(text(&p).await, now);
+    })
+}
+
 /// Pattern D. A hub before this one stopped before the exchange and then ended the mirror, so the swap file has a render and no
 /// save.  While the records still render to exactly that text it is proved: it goes, and nobody is told.  When the records
 /// changed since, nothing proves it: it is kept, and the notice says only that it can be a save.
