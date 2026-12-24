@@ -43,12 +43,13 @@ pub struct Meta {
     pub keyed: bool,
 }
 
-/// The shell that wraps the command: `sh -c SCRIPT sh DIR PROGRAM ARGS…`.
-const SCRIPT: &str = r#"d=$1; shift; exec >"$d/log" 2>&1; "$@"; c=$?; echo "$c" > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"; exit "$c""#;
+/// The shell that wraps the command: `sh -c SCRIPT sh DIR PROGRAM ARGS…`.  It waits for the hub's line first ([`go`]);
+/// the end of its input means that the hub is gone or gave the start up: it exits, and nothing of the job has run.
+const SCRIPT: &str = r#"read -r _ || exit 125; exec </dev/null; d=$1; shift; exec >"$d/log" 2>&1; "$@"; c=$?; echo "$c" > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"; exit "$c""#;
 
 /// [`SCRIPT`] for a keyed job: its output stays on the stdout pipe the hub reads, redacted into the log by the hub
 /// (`exec::keys`), never written by the shell.
-const SCRIPT_TO_HUB: &str = r#"d=$1; shift; exec 2>&1; "$@"; c=$?; echo "$c" > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"; exit "$c""#;
+const SCRIPT_TO_HUB: &str = r#"read -r _ || exit 125; exec </dev/null; d=$1; shift; exec 2>&1; "$@"; c=$?; echo "$c" > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"; exit "$c""#;
 
 /// Whether a user systemd answers here: its runtime dir exists and `systemd-run` is on the PATH.
 pub fn systemd_user(b: &saman::Blocking) -> bool {
@@ -94,13 +95,23 @@ pub struct Scope<'a> {
 /// ends it first and writes the verdict.
 pub const BOX_SLACK_S: u64 = jord::linux::unit::UNIT_SLACK_S;
 
-/// Tells the wrapper of CHILD, which [`wrap`] made, to start its command.
-pub async fn go(_child: &mut draugr::Child) -> std::io::Result<()> {
-    Ok(())
+/// The seconds after its start at which what outlives the hub ends a job with TIME_BOX ([`BOX_SLACK_S`]).
+pub fn box_limit_s(time_box: Duration) -> u64 {
+    time_box.as_secs_f64().ceil() as u64 + BOX_SLACK_S
+}
+
+/// Tells the wrapper of CHILD, which [`wrap`] made, to start its command. The hub does it when the job store holds the
+/// process, so a job whose process no store holds has never run, on every system.
+pub async fn go(child: &mut draugr::Child) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut line = child
+        .take_stdin()
+        .ok_or_else(|| std::io::Error::other("the job's wrapper has no input"))?;
+    line.write_all(b"go\n").await
 }
 
 /// Wrap INNER (the starter's launch, or the bare command) in the logging shell and, with `unit`, in that transient
-/// scope.  The child leads a session of its own either way.
+/// scope.  The child leads a session of its own either way, and starts the command when it is told to ([`go`]).
 /// NICE runs the command under `nice -n` (a scope takes no `Nice=`; the same line works with and without a unit).
 pub fn wrap(
     inner: Spec,
@@ -145,11 +156,14 @@ fn wrap_with(
                 &format!("--slice={}", s.slice),
                 "-p",
                 &format!("MemoryMax={}", s.memory),
-                "--",
-                "sh",
             ] {
                 args.push(a.into());
             }
+            if let Some(t) = s.time_box {
+                args.push("-p".into());
+                args.push(format!("RuntimeMaxSec={}", box_limit_s(t)).into());
+            }
+            args.extend(["--", "sh"].map(OsString::from));
             PathBuf::from("systemd-run")
         }
         None => PathBuf::from("sh"),
@@ -185,7 +199,8 @@ fn wrap_with(
         args,
         env,
         cwd: inner.cwd,
-        stdin_null: true,
+        // the pipe that the wrapper waits on ([`go`]); the command itself reads `/dev/null`
+        stdin_null: false,
         pass_fds: inner.pass_fds,
         new_session: true,
     }

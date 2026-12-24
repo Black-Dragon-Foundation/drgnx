@@ -202,7 +202,11 @@ impl Inner {
         // the container runs in the job's slice beside its scope, so the slice holds all the job uses
         let slice = self.hooks.systemd.then(|| unit::job_slice_name(id));
         let args = match container::argv(&req, &caps, &owner, slice.as_deref()) {
-            Ok(a) => a,
+            // the container is beside the job's scope, so the scope's own end does not reach it: podman holds its limit
+            Ok(a) => match spec.time_box() {
+                Some(t) => container::ended_after(a, unit::box_limit_s(t)),
+                None => a,
+            },
             Err(e) => {
                 if let Some(r) = relay {
                     r.end().await;
@@ -536,28 +540,6 @@ impl Inner {
                 pump,
             }
         });
-        // The sandbox helper reports on a pipe; a launch whose status is not read hangs (Task 10).
-        if let Some(fd) = status {
-            let log = dir.join("log");
-            let read = crate::clock::blocking(move |b| {
-                gleipnir::read_status(
-                    fd,
-                    &|_| {
-                        eitri::fs::read_to_string(b, &log)
-                            .map(|t| t.lines().next().unwrap_or("").to_string())
-                            .unwrap_or_default()
-                    },
-                    Duration::from_secs(20),
-                )
-            })
-            .await
-            .map_err(|e| setup(format!("reading the sandbox status: {e}")))?;
-            if let Err(e) = read {
-                let _group_ended =
-                    draugr::kill_group(pid, Duration::from_secs(1), &draugr::RealSignaller).await;
-                return Err(e);
-            }
-        }
         let read = saman::blocking::FS
             .run("leidangr-start-time", move |b| draugr::start_time(b, pid))
             .await
@@ -631,6 +613,33 @@ impl Inner {
                 "the job's process is not kept: {}",
                 e.message()
             )));
+        }
+        // the store holds the process: the command starts now, and never before. A wrapper that is gone already (a stop
+        // came first) is the watch's to record
+        if let Err(e) = unit::go(&mut child).await {
+            tracing::info!("job {id}: its wrapper ended before its command: {e}");
+        }
+        // The sandbox helper reports on a pipe; a launch whose status is not read hangs (Task 10).
+        if let Some(fd) = status {
+            let log = dir.join("log");
+            let read = crate::clock::blocking(move |b| {
+                gleipnir::read_status(
+                    fd,
+                    &|_| {
+                        eitri::fs::read_to_string(b, &log)
+                            .map(|t| t.lines().next().unwrap_or("").to_string())
+                            .unwrap_or_default()
+                    },
+                    Duration::from_secs(20),
+                )
+            })
+            .await
+            .map_err(|e| setup(format!("reading the sandbox status: {e}")))?;
+            if let Err(e) = read {
+                let _group_ended =
+                    draugr::kill_group(pid, Duration::from_secs(1), &draugr::RealSignaller).await;
+                return Err(e);
+            }
         }
         meta.entity = self.record_start(&meta).await;
         if meta.entity.is_some() {

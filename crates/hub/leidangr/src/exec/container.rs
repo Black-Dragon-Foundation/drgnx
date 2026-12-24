@@ -117,6 +117,14 @@ pub fn argv(
     podman::argv(req, caps, &placement(owner, slice)).map_err(|r| refuse(r.message))
 }
 
+/// The `podman run` arguments ARGS ([`argv`]) of a container that ends by itself LIMIT_S seconds after its start,
+/// whether or not a hub or its podman client still lives (its monitor process holds the limit).
+pub fn ended_after(mut args: Vec<OsString>, limit_s: u64) -> Vec<OsString> {
+    // an option of the verb, which is the first word
+    args.insert(1, format!("--timeout={limit_s}").into());
+    args
+}
+
 /// Run `podman ARGS`; kill it and say so when it outlives LIMIT.
 fn run_limited(
     b: &saman::Blocking,

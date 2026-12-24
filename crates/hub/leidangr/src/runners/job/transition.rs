@@ -2,8 +2,8 @@
 //! transaction; nothing else changes a job's phase.
 
 use super::phase::{
-    CacheStats, Class, End, Failure, Found, FrozenWhy, Held, How, Job, Kind, Phase, Proc, Requeue,
-    Room, Site, Stop, Why,
+    CacheStats, Class, End, Failure, Found, FrozenWhy, Held, How, Job, Kind, Lost, Phase, Proc,
+    Requeue, Room, Site, Stop, Why,
 };
 use forseti::Verdict;
 use forseti::phase_row::PhaseRow;
@@ -279,6 +279,16 @@ pub enum Effect {
 /// How long JOB may wait on machines: its own time box, at most `jobs.wait-limit`.
 pub fn wait_limit(job: &Job, ctx: &Ctx) -> u64 {
     job.spec.timeout_s.min(ctx.wait_limit_s).max(1)
+}
+
+/// Whether, at NOW, JOB's scope here has ended it by itself: its time box and the slack are over since its process
+/// started. A job with no scope (no systemd) or no time box has nothing that ends it so.
+fn box_over(job: &Job, now: u64) -> bool {
+    job.spec.timeout_s > 0
+        && job.proc.as_ref().is_some_and(|p| {
+            p.unit.is_some()
+                && now >= p.at as u64 + job.spec.timeout_s + crate::exec::unit::BOX_SLACK_S
+        })
 }
 
 /// A new wait of JOB at CTX's now, for WHY: a card, or a wait the jobs ahead bound, has no deadline
@@ -1234,7 +1244,10 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             } else {
                 "hub restarted".into()
             }),
-            How::ProcessLost(*lost),
+            How::ProcessLost(match lost {
+                Lost::ProcessGone if box_over(job, now) => Lost::TimeBoxOver,
+                other => *other,
+            }),
         )),
         // a frozen attempt here: its unit lives (it stays frozen, and the freeze is asked again: the effect is idempotent),
         // or the machine started again and nothing of it lives: a job that may run again goes back to the queue as a new
