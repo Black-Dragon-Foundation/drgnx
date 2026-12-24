@@ -111,29 +111,84 @@ fn the_view_of_the_settings_gives_what_the_settings_give() {
             *moved.borrow() > before,
             "a change of one project's set moves the view"
         );
-        let text = serde_json::to_string(&h.s.view_data()).unwrap();
+        let all: Vec<&str> = crate::RUNTIME.iter().map(|s| s.name).collect();
+        let text = serde_json::to_string(&h.s.view_data(&all)).unwrap();
         let view = crate::View::new(&serde_json::from_str(&text).unwrap()).unwrap();
-        assert_eq!(view.values(), &h.s.current().loaded.values);
+        assert_eq!(
+            view.providers().unwrap(),
+            h.s.current().loaded.providers.clone()
+        );
         let folder = eitri::fs::canonicalize(b, &work).unwrap();
         let folder = folder.to_string_lossy();
+        let loaded = h.s.current().loaded.values.clone();
+        for s in crate::RUNTIME {
+            assert_eq!(
+                view.effective(s.name, None).ok().map(|(value, _)| value),
+                crate::overrides::to_json(s.name, &loaded),
+                "{}",
+                s.name
+            );
+        }
         for project in [None, Some(id.as_str()), Some(&*folder), Some("unknown")] {
-            assert_eq!(view.values_for(project), h.s.values_for(project));
             for s in crate::RUNTIME {
                 assert_eq!(
-                    view.effective(s.name, project),
+                    view.effective(s.name, project).ok(),
                     h.s.effective(s.name, project),
                     "{} for {project:?}",
                     s.name
                 );
                 if let Some(p) = project {
-                    assert_eq!(view.project_value(s.name, p), h.s.project_value(s.name, p));
+                    assert_eq!(
+                        view.project_value(s.name, p).unwrap(),
+                        h.s.project_value(s.name, p)
+                    );
                 }
             }
         }
         assert_eq!(
-            view.effective("search.base", Some(&folder)),
-            Some((serde_json::json!("main"), true))
+            view.effective("search.base", Some(&folder)).unwrap(),
+            (serde_json::json!("main"), true)
         );
+    })
+    .unwrap();
+}
+
+// a service gets the settings it declares and no other: the keys and passwords a user wrote in another one do not
+// cross, and the read of a name it did not declare is an error
+#[test]
+fn the_view_holds_only_what_the_service_declares() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let set = |name: &str, value: serde_json::Value| crate::overrides::Override {
+            name: name.into(),
+            value,
+            source: "test".into(),
+        };
+        let providers = serde_json::json!({"mine": {"name": "Mine", "kind": "openai",
+            "url": "https://someone:hunter2@example.invalid/v1", "key_env": "sk-pasted-0123456789"}});
+        let overrides = vec![
+            set("ai.providers", providers),
+            set("search.base", serde_json::json!("main")),
+        ];
+        saman::block_on_current(async {
+            let owners = saman::tree::Tree::strict("hattr-view", saman::tree::Mode::Together);
+            h.s.start_turns(&owners);
+            h.s.set_overrides(None, overrides).await.unwrap();
+            owners.stop(&saman::Cancel::new()).await;
+        });
+        let bytes = |names: &[&str]| serde_json::to_string(&h.s.view_data(names)).unwrap();
+        let has = |text: &str| (text.contains("hunter2"), text.contains("sk-pasted"));
+        assert_eq!(has(&bytes(&["ai.providers"])), (true, true));
+        let text = bytes(&["search.base"]);
+        assert_eq!(has(&text), (false, false), "{text}");
+        let view = crate::View::new(&serde_json::from_str(&text).unwrap()).unwrap();
+        assert_eq!(
+            view.effective("search.base", None).unwrap().0,
+            serde_json::json!("main")
+        );
+        assert!(view.effective("ai.providers", None).is_err());
+        assert!(view.project_value("ai.providers", "p").is_err());
+        assert!(view.providers().is_err());
     })
     .unwrap();
 }
@@ -305,6 +360,28 @@ fn a_projects_settings_that_cannot_be_read_are_an_error() {
             Ok(h.s.values_for(None).work_integration_branches),
             "a repaired file that sets nothing"
         );
+    })
+    .unwrap();
+}
+
+// a refused file of a project crosses as such, so that the service does not go on with a fallback; its text does not
+// cross, since it can quote a line that holds a secret
+#[test]
+fn the_view_refuses_what_a_refused_project_file_may_say() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = h.dir.path().join("p");
+        repo(b, &work);
+        project_file(b, &work, "url = \"https://u:hunter2@h\" = 1\n");
+        let (id, _) = h.s.serve(b, &work).unwrap();
+        on(&h.s, h.s.refresh());
+        let text = serde_json::to_string(&h.s.view_data(&["search.off"])).unwrap();
+        assert!(!text.contains("hunter2"), "{text}");
+        let view = crate::View::new(&serde_json::from_str(&text).unwrap()).unwrap();
+        let why = view.unread_in("search.off", &id).unwrap_or_default();
+        assert!(why.contains("settings.toml"), "{why}");
+        assert!(view.effective("search.off", Some(&id)).is_err());
+        assert!(view.effective("search.off", None).is_ok());
     })
     .unwrap();
 }

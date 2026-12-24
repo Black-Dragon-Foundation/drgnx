@@ -41,7 +41,6 @@ pub const INTO_SERVICE: &[&str] = &[SETTINGS];
 pub enum Service {
     Runners,
     Index,
-    Sessions,
 }
 
 impl Service {
@@ -49,7 +48,6 @@ impl Service {
         match self {
             Service::Runners => "runners",
             Service::Index => "index",
-            Service::Sessions => "sessions",
         }
     }
 }
@@ -294,7 +292,7 @@ mod tests {
             serde_json::to_string(&call).expect("a call encodes"),
             r#"{"id":7,"method":"exec/list","params":{"all":true},"caller":{"class":"agent","sid":"s1","conn_id":3}}"#
         );
-        for service in [Service::Runners, Service::Index, Service::Sessions] {
+        for service in [Service::Runners, Service::Index] {
             let wire = serde_json::to_value(service).expect("a name");
             assert_eq!(wire, json!(service.name()));
         }

@@ -363,6 +363,7 @@
   "embed/serve-stop": ["user"],
   "embed/serve-token": ["user"],
   "services/list": ["user"],
+  "services/restart": ["user"],
   "settings/confirm": ["user"],
   "settings/explained": ["user"],
   "settings/get": ["user"],

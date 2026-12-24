@@ -35,6 +35,7 @@ pub mod recording_cli;
 pub mod run;
 pub mod runner_cli;
 pub mod search_cli;
+pub mod services_cli;
 pub mod settings_cli;
 pub mod setups_cli;
 pub mod stacks_cli;

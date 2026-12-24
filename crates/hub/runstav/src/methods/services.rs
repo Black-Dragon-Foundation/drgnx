@@ -20,6 +20,30 @@ pub struct ServiceEntry {
     /// Why one that does not run does not: its last end, or why it is down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// The step of the start of one that is `starting`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<StartStep>,
+    /// When that step began, RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 40))]
+    pub since: Option<String>,
+}
+
+/// What a `starting` service is at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum StartStep {
+    /// Its process is started and has not said hello.
+    Hello,
+    /// It said hello, and the lines that come before `running` are not all answered.
+    FirstLines,
+}
+
+/// `services/restart`'s params.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RestartParams {
+    pub service: Service,
 }
 
 /// `services/list`'s answer.
@@ -34,10 +58,18 @@ pub struct ServicesList {
 }
 
 pub(crate) fn methods() -> Vec<Method> {
-    vec![method!(
-        "services/list", ServicesList(Empty) -> ServicesList,
-        size: Small,
-        classes: [User], writes: false,
-        doc: "the processes the hub runs for itself, each with its state",
-    )]
+    vec![
+        method!(
+            "services/list", ServicesList(Empty) -> ServicesList,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "the processes the hub runs for itself, each with its state",
+        ),
+        method!(
+            "services/restart", ServicesRestart(RestartParams) -> bool,
+            size: Small,
+            classes: [User], writes: true,
+            doc: "start a service's process again, from any state; its count of ends starts new",
+        ),
+    ]
 }

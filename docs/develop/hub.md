@@ -401,7 +401,7 @@ restarts, with one WARN in the log and one `notice` event
 ### Services
 
 A service is a part of the hub that runs as a process of its own: `ratatoskr service NAME DIR SOCKET`, started by the
-hub (`holl::services`). No product service is a process yet; `runners`, `index` and `sessions` are the names that the
+hub (`holl::services`). No product service is a process yet; `runners` and `index` are the names that the
 registry knows. In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the place of that service.
 
 - **The link.** The hub and the service have the two ends of a socket pair; the service's end is its descriptor 3. It
@@ -409,25 +409,36 @@ registry knows. In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the pla
   each way. No client sees these lines. The `Debug` text of a line shows its id and size, never its params or result,
   which can hold a key; a line that cannot be read is reported by its size and column only, and ends the link.
 - **The start.** The service says `link/hello` with its build, its name and the bus stores that it follows. A service
-  of another build is `down` until the hub restarts. Then the hub sends the lines that come first, the settings before
-  all others, and each of them must be answered before the service is `running`. No client call goes to a service before
-  that.
-- **The process.** It gets these variables of the hub and no other: `PATH`, the variables of the hub's folders, `USER`,
-  `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TMPDIR`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `KRB5CCNAME`, the proxy
-  variables and `DRGNX_*`. `DIR` holds its own daily log and its hang records. It has its own runtime, the hub's stall
-  watchdog and a control socket beside `SOCKET` with the hub's forced end, so a service that stalls ends and is started
-  again; it closes its link and ends on `SIGTERM` or `SIGINT`.
+  of another build is `down`. Then the hub sends the lines that come first, its feeds (the settings, then what else the
+  service must hold at each change) before all others, and each of them must be answered before the service is
+  `running`. No client call goes to a service before that. While it starts, `services/list` gives the step (`hello`,
+  `first-lines`) and since when; a call is answered `unavailable` at once, and stop and restart work.
+- **The process.** It gets `PATH`, the variables of the hub's folders, `LANG`, `LC_*`, `TMPDIR`, `DRGNX_PROFILE`,
+  `DRGNX_CONFIG_DIR`, `DRGNX_DATA_DIR`, `DRGNX_RATATOSKR_LOG`, `DRGNX_RATATOSKR_STALL_MS` and
+  `DRGNX_RATATOSKR_STALL_FILE`, and what the service declares (`holl::services::Needs`), a closed list in its code
+  beside its registration. It gets no other variable of the hub; a proxy URL can hold a password, so it does not cross
+  as a variable. `DIR` holds its own daily log and its hang records. It has its own runtime, the hub's stall watchdog
+  and a control socket beside `SOCKET` with the hub's forced end, so a service that stalls ends and is started again; it
+  closes its link and ends on `SIGTERM` or `SIGINT`.
 - **The settings.** A service has no settings files and no store of them. `link/settings` carries the data of a
-  `hattr::View`, which gives the same reads as the hub's `Settings` (`values_for`, `effective`, `project_value`) and
-  has no writer. The hub sends each newer generation to a running service: when the change happens, and always before
-  a call that is made after it.
+  `hattr::View` with the settings that the service declares and no other; a read of another name is an error. The view
+  gives the same reads as the hub's `Settings` (`effective`, `project_value`, and `providers` for a service that
+  declares `ai.providers`) and has no writer. A settings file that the hub refused crosses as a fixed text, not as its
+  parse error, which can quote a line with a secret; a read of a project whose refused file can say another value is an
+  error. The hub sends each newer generation to a running service: when the change happens, and always before a call
+  that is made after it.
 - **A call.** A row of the registry that a service serves is not decoded by the hub: after the checks of class and
   protocol, the client's params cross as they came (`dispatch`, step 3). No code of the hub may read the params of such a
   row; a test holds this. The connection does not wait for the answer.
   The answer says which params the service did not take (`ignored`). When the client goes, the hub waits no longer
-  for its calls: a call that only reads ends in the service too (`link/gone`), and one that writes runs to its end.
+  for its calls: a call that only reads ends in the service too (`link/gone` names it) and gives its place in the 256
+  back. One that may write runs to its end and keeps its place until the service answers it.
   A forwarded call names no project: the service reads `project` from the params itself, so each row of a service that
   works for one project has that param.
+- **Calls into the hub.** A call of the service (other than `link/register`) goes to the handler that the service's
+  `Spec` names, in the order of the lines. The hub tells that handler when the service is `running` (`linked`), and once
+  for each run with a link when that link has ended, before the next process starts (`ended`). The service's own
+  handler is told the same (`Handler::ended`) before its calls in flight are dropped.
 - **`unavailable`.** A service that is not `running` answers `unavailable` with `data.sent: false`. A link that ends with
   a call in flight gives `data.sent: true`: the call may have run. A link that has ended gives no more answers. The CLI's
   client keeps it as an `unavailable` error, not a wrong command, and the editor's client keeps `data` (`erindi::sent`).
@@ -435,7 +446,11 @@ registry knows. In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the pla
   events; the hub publishes only the changes of registered stores. A service that starts again registers a new instance,
   so each subscriber gets a `bus/resync`.
 - **State.** Each service is `starting`, `running`, `backoff` or `down` under `saman::supervise` (permanent; 30 s for the
-  hello, and only for it: a service opens its stores while the first lines wait, with no time limit). `services/list` gives the states, and the bus store `services` announces each change.
+  hello, and only for it: a service opens its stores while the first lines wait, with no time limit). `services/list`
+  gives the states, and the bus store `services` announces each change.
+- **Restart.** `ratatoskr services restart NAME` (`services/restart`, the user's only) ends the process and starts
+  another, from any state. It is the way out of `down`: the count of ends starts again. The notice of a service that is
+  down names this command.
 - **The end.** The hub closes the link, gives the process 1 s, then kills its process group.
 
 ### Debug: the hub's own state (`ratatoskr debug stacks`)

@@ -69,10 +69,19 @@ fn a_killed_service_fails_its_call_and_is_started_again() {
 /// The hub with the probe in the index's place, a client that said hello, and the running probe.
 fn with_probe(
     b: &saman::Blocking,
+    settings: Option<&str>,
     check: impl FnOnce(&Root, &std::path::Path, &mut Client, &mut u64, Value),
 ) {
     let mut root = Root::new(b);
     root.extra.push(("DRGNX_TEST_PROBE".into(), "index".into()));
+    if let Some(settings) = settings {
+        use std::os::unix::fs::PermissionsExt;
+        let config = root.dir.path().join("h/c");
+        eitri::fs::create_dir_all(b, &config).unwrap();
+        let file = config.join("settings.toml");
+        eitri::fs::write(b, &file, settings).unwrap();
+        eitri::fs::set_permissions(b, &file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let socket = root.socket(b);
     let mut hub = Hub::start(b, &root, 2);
     hub.wait_ready(b, &socket);
@@ -87,7 +96,7 @@ fn with_probe(
 #[test]
 fn a_call_that_only_reads_ends_in_its_service_when_its_client_goes() {
     saman::entry(|b| {
-        with_probe(b, |_, socket, c, ids, _| {
+        with_probe(b, None, |_, socket, c, ids, _| {
             let mut gone = Client::open(b, socket);
             gone.hello(b, socket);
             probe(&mut gone, 2, "runners/list");
@@ -111,7 +120,7 @@ fn a_call_that_only_reads_ends_in_its_service_when_its_client_goes() {
 fn a_service_has_a_control_socket_and_logs_its_stop() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     saman::entry(|b| {
-        with_probe(b, |root, socket, c, ids, first| {
+        with_probe(b, None, |root, socket, c, ids, first| {
             // its own watchdog and forced end answer beside the hub's
             let ctl = paths::ctl_path(&socket.with_extension("index.sock"));
             let line = saman::block_on_current(async {
@@ -153,6 +162,49 @@ fn a_service_has_a_control_socket_and_logs_its_stop() {
                     .any(|text| text.contains("SIGTERM"))
                     .then_some(())
             });
+        });
+    })
+    .unwrap();
+}
+
+// the bytes the hub sends a service hold the settings it declares, and nothing of the others
+#[test]
+fn a_service_is_sent_only_the_settings_it_declares() {
+    let settings = "search.base = \"base-of-the-probe\"\n\
+        [ai.providers.mine]\nname = \"Mine\"\nkind = \"openai\"\n\
+        url = \"https://someone:hunter2@example.invalid/v1\"\nkey_env = \"sk-pasted-0123456789\"\n";
+    saman::entry(|b| {
+        with_probe(b, Some(settings), |_, _, c, ids, _| {
+            skuld::wait_until("the settings file reaches the probe", 30, || {
+                *ids += 1;
+                probe(c, *ids, "probe/settings");
+                let (answer, _) = c.answer(*ids);
+                let sent = answer["result"].as_str()?.to_string();
+                sent.contains("base-of-the-probe").then(|| {
+                    assert!(
+                        !sent.contains("hunter2") && !sent.contains("sk-pasted"),
+                        "{sent}"
+                    );
+                })
+            });
+        });
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_user_restarts_a_service_from_the_command_line() {
+    saman::entry(|b| {
+        with_probe(b, None, |root, _, c, ids, first| {
+            let out = ratatoskr::proc::Command::new(crate::support::BIN)
+                .args(["services", "restart", "index"])
+                .env_clear()
+                .envs(root.vars())
+                .output(b)
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let old = first["pid"].as_u64().expect("a pid");
+            running(c, ids, old);
         });
     })
     .unwrap();

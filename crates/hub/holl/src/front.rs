@@ -1027,6 +1027,7 @@ impl Front {
             }
             Params::Ping(_) => Ok(json!({"pid": self.pid})),
             Params::ServicesList(_) => Ok(json!(self.services.list())),
+            Params::ServicesRestart(p) => Ok(json!(self.services.restart(p.service))),
             Params::Status(_) => Ok(json!(self.status_async().await)),
             Params::StallsList(_) => Ok(json!(self.stalls.list())),
             Params::Subscribe(_) => {

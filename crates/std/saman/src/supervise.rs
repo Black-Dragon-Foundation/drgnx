@@ -161,6 +161,8 @@ pub enum Event<R = Infallible> {
     BackoffOver,
     /// The hub ends the child for good.
     Stop,
+    /// The user asks for it: it starts now, from any state, and its ends count from 0.
+    Revive,
     /// The owner does not let this child run, and why.
     Refused(R),
 }
@@ -232,18 +234,24 @@ pub fn transition<R: Copy>(
 ) -> (ChildState<R>, Vec<Effect>) {
     use ChildState::{Backoff, Down, Running, Starting};
     let same = (*s, Vec::new());
-    // a child that is down for its crashes stays down: nothing restarts it before the hub does
-    if matches!(
-        s,
-        Down {
-            reason: DownReason::Intensity { .. }
-                | DownReason::Refused(_)
-                | DownReason::Handled { .. }
-        }
-    ) {
+    // a child that is down for its crashes stays down: nothing restarts it before the hub does, or its user
+    if !matches!(e, Event::Revive)
+        && matches!(
+            s,
+            Down {
+                reason: DownReason::Intensity { .. }
+                    | DownReason::Refused(_)
+                    | DownReason::Handled { .. }
+            }
+        )
+    {
         return same;
     }
     match e {
+        Event::Revive => {
+            *history = Restarts::new();
+            (Starting, vec![Effect::Start])
+        }
         Event::Started { pid } if policy.start != Start::OnSpawn && pid.is_none() => same,
         Event::Started { pid } => (Running { pid }, Vec::new()),
         Event::Refused(why) => (
@@ -944,6 +952,25 @@ mod tests {
         );
     }
 
+    // the user starts a child again from any state, a down one too, and its ends count from 0
+    #[test]
+    fn a_revived_child_starts_now_and_counts_from_zero() {
+        let policy = Policy::on_spawn(Restart::Permanent);
+        let running = ChildState::Running { pid: Some(3) };
+        let mut h = Restarts::new();
+        let mut s = running;
+        for n in 0..=u64::from(INTENSITY) {
+            s = crash(running, false, policy, &mut h, n);
+        }
+        assert!(is_down(&s), "{s:?}");
+        let (s, effects) = step(s, Event::Revive, policy, &mut h, 10);
+        assert_eq!((s, effects), (ChildState::Starting, vec![Effect::Start]));
+        for n in 0..u64::from(INTENSITY) {
+            let s = crash(running, false, policy, &mut h, 11 + n);
+            assert!(matches!(s, ChildState::Backoff { .. }), "end {n}: {s:?}");
+        }
+    }
+
     // a handled end is not one of the ends that the intensity counts, and it waits its backoff as each other end does
     #[test]
     fn a_handled_end_does_not_count_for_the_intensity() {
@@ -1047,7 +1074,8 @@ mod tests {
             let mut handled_seen = 0;
             for i in 0..60 {
                 now += rng.below(25);
-                let e = match rng.below(6) {
+                let e = match rng.below(7) {
+                    6 => Event::Revive,
                     4 => Event::Started { pid: Some(7) },
                     5 if rng.below(8) == 0 => Event::Refused(1u8),
                     0 => Event::Started { pid: None },
@@ -1073,6 +1101,7 @@ mod tests {
                 if let ChildState::Down {
                     reason: DownReason::Refused(why),
                 } = was
+                    && !matches!(e, Event::Revive)
                 {
                     assert_eq!(
                         next,
@@ -1132,7 +1161,8 @@ mod tests {
                     ChildState::Down {
                         reason: DownReason::Intensity { .. }
                     }
-                ) {
+                ) && !matches!(e, Event::Revive)
+                {
                     assert_eq!(next, was, "{ctx}");
                     assert!(effects.is_empty(), "{ctx}");
                 }

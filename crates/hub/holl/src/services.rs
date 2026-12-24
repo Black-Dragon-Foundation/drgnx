@@ -4,16 +4,18 @@
 //! - **State.** One [`saman::supervise`] machine for each service, written only by its task, which copies it into the
 //!   table that a route and `services/list` read and publishes [`Delta::Services`] in the same step.
 //! - **Start.** The process gets one end of a socket pair. It says `link/hello` (a service of another build is refused
-//!   until the hub restarts), then answers the lines its hub sends first ([`Spec::first`]: the settings, then what else
-//!   it must hold); only then is it `Running` and gets calls.
+//!   until the hub restarts), then answers the lines its hub sends first ([`Spec::feeds`]: the settings and what else it
+//!   must hold at each change; then [`Spec::first`]); only then is it `Running` and gets calls.
 //! - **End.** The end of its link ends the run: each call in flight is `unavailable` with `sent: true`, the process is
-//!   waited for and killed when it does not end, and the supervisor starts it again after its backoff.
+//!   waited for and killed when it does not end, and the supervisor starts it again after its backoff. One that ended
+//!   too often is `down` until the user starts it again ([`Services::restart`]).
 
 use crate::dispatch::Routed;
 use crate::link::{Incoming, Link, LinkAnswer, NotSent};
+use crate::service_child::Handler;
 use kall::Outbox;
 use runstav::service::{
-    CHANGE, HELLO, Hello, LinkCaller, REGISTER, RESYNC, Register, SETTINGS, Service, ServiceState,
+    CHANGE, HELLO, Hello, LinkCaller, REGISTER, RESYNC, Register, Service, ServiceState,
 };
 use runstav::wire;
 use saman::supervise::{ChildState, DownReason, Event, How, Policy, Supervised};
@@ -27,7 +29,7 @@ use straumr::Delta;
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
 
-pub use runstav::methods::services::{ServiceEntry, ServicesList};
+pub use runstav::methods::services::{ServiceEntry, ServicesList, StartStep};
 
 /// The hub's bus store of the services' states.
 pub const STORE: &str = "services";
@@ -51,35 +53,46 @@ pub trait Launch: Send + Sync {
 pub struct Exe {
     pub program: std::path::PathBuf,
     pub args: Vec<std::ffi::OsString>,
+    /// What it declares.
+    pub needs: Needs,
 }
 
-/// The variables a service's process gets by their prefix: the program's own, and the locale's.
-const SERVICE_ENV_PREFIXES: &[&str] = &["DRGNX_", "LC_"];
+/// The variables each service's process gets by their prefix: the locale's.
+const SERVICE_ENV_PREFIXES: &[&str] = &["LC_"];
 
-/// The variables a service's process gets by name, with PATH and its folders': what the programs that the hub's code
-/// starts read (ssh: the agent's socket, its proxy and ticket; podman and the user's session: the bus, who the user is).
+/// The variables each service's process gets by name, with its folders' (`stig::DIR_VARS`): the search path, the
+/// language, the scratch folder, the program's own folders and its log and watchdog. What else one needs, it declares
+/// ([`Needs`]). A proxy does not cross as a variable: its URL can hold a password.
 const SERVICE_ENV: &[&str] = &[
     "PATH",
-    "DBUS_SESSION_BUS_ADDRESS",
-    "SSH_AUTH_SOCK",
-    "KRB5CCNAME",
-    "USER",
-    "LOGNAME",
-    "SHELL",
     "LANG",
     "TMPDIR",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-    "no_proxy",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
+    "DRGNX_PROFILE",
+    "DRGNX_CONFIG_DIR",
+    "DRGNX_DATA_DIR",
+    "DRGNX_RATATOSKR_LOG",
+    "DRGNX_RATATOSKR_STALL_MS",
+    "DRGNX_RATATOSKR_STALL_FILE",
 ];
 
-fn service_env_names() -> Vec<&'static str> {
-    [SERVICE_ENV, stig::DIR_VARS].concat()
+fn service_env_names(needs: &Needs) -> Vec<&'static str> {
+    [SERVICE_ENV, stig::DIR_VARS, needs.env].concat()
+}
+
+fn service_env_prefixes(needs: &Needs) -> Vec<&'static str> {
+    [SERVICE_ENV_PREFIXES, needs.env_prefixes].concat()
+}
+
+/// What one service declares, beside what each one gets: the closed list of what its process is given. Each service
+/// keeps its own beside its registration.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Needs {
+    /// Variables of the hub's environment, by name.
+    pub env: &'static [&'static str],
+    /// Variables by their prefix, for a driver whose names are no fixed set; each says why.
+    pub env_prefixes: &'static [&'static str],
+    /// The settings it reads ([`hattr::View`]).
+    pub settings: &'static [&'static str],
 }
 
 struct Child(draugr::Child);
@@ -115,7 +128,11 @@ impl Launch for Exe {
             let spec = draugr::Spec {
                 program: self.program.clone(),
                 args: self.args.clone(),
-                env: draugr::env::build(&service_env_names(), SERVICE_ENV_PREFIXES, &[]),
+                env: draugr::env::build(
+                    &service_env_names(&self.needs),
+                    &service_env_prefixes(&self.needs),
+                    &[],
+                ),
                 cwd: None,
                 stdin_null: true,
                 pass_fds: vec![draugr::spawn::PassFd {
@@ -153,8 +170,11 @@ pub struct Spec {
     pub service: Service,
     pub policy: Policy,
     pub launch: Arc<dyn Launch>,
-    /// The settings, sent before all other lines and again at each change.
-    pub settings: Feed,
+    /// What it is sent before all other lines and again at each change, in this order: each the method of its first
+    /// line, which is the name of its event too. The settings are the first.
+    pub feeds: Vec<(&'static str, Feed)>,
+    /// Serves what the service asks or tells the hub.
+    pub hub: Arc<dyn Handler>,
     /// The lines after the settings that must be answered before `Running`, in their order.
     pub first: First,
 }
@@ -183,20 +203,26 @@ struct Row {
     state: ChildState<Refusal>,
     /// The link of a running one.
     link: Option<Arc<Link>>,
-    feed: Feed,
-    /// The generation of the settings that the running one has.
-    sent: u64,
+    feeds: Vec<(&'static str, Feed)>,
+    /// The generation of each feed that the running one has.
+    sent: Vec<u64>,
+    /// The step of the start it is at, and since when.
+    starting: Option<(StartStep, String)>,
+    /// Counts the user's restarts.
+    restart: watch::Sender<u64>,
 }
 
 impl Row {
-    /// Sends a running service the settings that are newer than the ones it has, before what is queued after this.
-    fn push_settings(&mut self) {
+    /// Sends a running service each feed that is newer than the one it has, before what is queued after this.
+    fn push_feeds(&mut self) {
         let Some(link) = &self.link else {
             return;
         };
-        let now = *self.feed.moved.borrow();
-        if now != self.sent && link.event(SETTINGS, (self.feed.data)()) {
-            self.sent = now;
+        for ((method, feed), sent) in self.feeds.iter().zip(&mut self.sent) {
+            let now = *feed.moved.borrow();
+            if now != *sent && link.event(method, (feed.data)()) {
+                *sent = now;
+            }
         }
     }
 }
@@ -232,8 +258,10 @@ impl Services {
             Row {
                 state: ChildState::Starting,
                 link: None,
-                feed: spec.settings.clone(),
-                sent: 0,
+                feeds: spec.feeds.clone(),
+                sent: Vec::new(),
+                starting: None,
+                restart: watch::channel(0).0,
             },
         );
         self.changed(service);
@@ -284,14 +312,22 @@ impl Services {
         let cursor = Some(self.store.cursor());
         let services = saman::lock(&self.rows)
             .iter()
-            .map(|(service, row)| ServiceEntry {
-                service: *service,
-                state: wire_state(&row.state),
-                pid: match row.state {
-                    ChildState::Running { pid } => pid,
-                    _ => None,
-                },
-                why: why(&row.state),
+            .map(|(service, row)| {
+                let starting = row
+                    .starting
+                    .as_ref()
+                    .filter(|_| matches!(row.state, ChildState::Starting));
+                ServiceEntry {
+                    service: *service,
+                    state: wire_state(&row.state),
+                    pid: match row.state {
+                        ChildState::Running { pid } => pid,
+                        _ => None,
+                    },
+                    why: why(*service, &row.state),
+                    step: starting.map(|(step, _)| *step),
+                    since: starting.map(|(_, since)| since.clone()),
+                }
             })
             .collect();
         ServicesList { services, cursor }
@@ -340,7 +376,7 @@ impl Services {
         let Some(row) = rows.get_mut(&service) else {
             return (ServiceState::Down, None);
         };
-        row.push_settings();
+        row.push_feeds();
         match (wire_state(&row.state), &row.link) {
             // its link has ended and its task has not said so yet
             (ServiceState::Running, None) => (ServiceState::Backoff, None),
@@ -355,6 +391,27 @@ impl Services {
                 link.forget(conn);
             }
         }
+    }
+
+    /// Starts SERVICE's process again, from any state; false when the hub keeps no such service.
+    pub fn restart(&self, service: Service) -> bool {
+        let rows = saman::lock(&self.rows);
+        let Some(row) = rows.get(&service) else {
+            return false;
+        };
+        row.restart.send_modify(|asked| *asked += 1);
+        true
+    }
+
+    /// SERVICE's start is at STEP from now.
+    fn step(&self, service: Service, step: StartStep) {
+        let now = crate::clock::wall()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        if let Some(row) = saman::lock(&self.rows).get_mut(&service) {
+            row.starting = Some((step, stund::rfc3339(now)));
+        }
+        self.changed(service);
     }
 
     /// Ends every service: its link closes, and a process that does not end is killed.
@@ -397,9 +454,24 @@ impl Services {
         let service = spec.service;
         let mut child = Supervised::<Refusal>::refusable(beat_name(service), spec.policy);
         let mut stopping = self.stopping.subscribe();
+        let asked = saman::lock(&self.rows)
+            .get(&service)
+            .map(|row| row.restart.subscribe());
+        let Some(asked) = asked else {
+            return;
+        };
+        let mut restarts = Restarts { asked, done: 0 };
         while !*stopping.borrow() {
+            if restarts.take() {
+                child.handle(Event::Revive);
+                self.show(service, &child, None);
+                continue;
+            }
             match child.state() {
-                ChildState::Starting => self.run(&spec, &mut child, &mut stopping).await,
+                ChildState::Starting => {
+                    self.run(&spec, &mut child, &mut stopping, &mut restarts)
+                        .await
+                }
                 ChildState::Backoff { until, .. } => {
                     tokio::select! {
                         // timer: deadline — a restart backoff ends at a set time; no event ends it
@@ -407,11 +479,17 @@ impl Services {
                             child.handle(Event::BackoffOver);
                             self.show(service, &child, None);
                         }
+                        () = restarts.wanted() => {}
                         () = stopped(&mut stopping) => break,
                     }
                 }
-                // nothing moves it but the hub's end
-                ChildState::Down { .. } => stopped(&mut stopping).await,
+                // nothing moves it but its user or the hub's end
+                ChildState::Down { .. } => {
+                    tokio::select! {
+                        () = restarts.wanted() => {}
+                        () = stopped(&mut stopping) => {}
+                    }
+                }
                 // `run` leaves a child that ran in another state
                 ChildState::Running { .. } => {
                     child.ended(false);
@@ -429,10 +507,12 @@ impl Services {
         spec: &Spec,
         child: &mut Supervised<Refusal>,
         stopping: &mut watch::Receiver<bool>,
+        restarts: &mut Restarts,
     ) {
         let service = spec.service;
         // a deadline and not a span, taken before the launch: it holds the launch too
         let hello_by = child.hello_within().map(|d| crate::clock::now() + d);
+        self.step(service, StartStep::Hello);
         let started = tokio::select! {
             started = spec.launch.launch() => started,
             () = stopped(stopping) => return,
@@ -452,7 +532,9 @@ impl Services {
             link: link.clone(),
             registered: BTreeSet::new(),
             follower: None,
-            settings: 0,
+            sent: Vec::new(),
+            hub: spec.hub.clone(),
+            calls: Vec::new(),
         };
         let hello = tokio::select! {
             hello = self.hello(spec, &mut run, &mut incoming) => hello,
@@ -461,12 +543,14 @@ impl Services {
                 Err(Start::Ended(Some(How::NoHello)))
             }
             () = stopped(stopping) => Err(Start::Ended(None)),
+            () = restarts.wanted() => Err(Start::Ended(None)),
         };
         // no limit from here: a service that said hello opens its stores while these lines wait, however long that
         // takes; its own watchdog ends it when it stalls
         let outcome = match hello {
             Ok(()) => tokio::select! {
                 outcome = self.first_lines(spec, &mut run, &mut incoming) => outcome,
+                () = restarts.wanted() => Start::Ended(None),
                 () = stopped(stopping) => Start::Ended(None),
             },
             Err(outcome) => outcome,
@@ -474,29 +558,34 @@ impl Services {
         match outcome {
             Start::Ready => {
                 child.hello(process.pid());
-                let mut moved = spec.settings.moved.clone();
-                moved.mark_changed();
+                let mut moved: Vec<_> = spec
+                    .feeds
+                    .iter()
+                    .map(|(_, feed)| {
+                        let mut moved = feed.moved.clone();
+                        moved.mark_changed();
+                        moved
+                    })
+                    .collect();
                 if let Some(row) = saman::lock(&self.rows).get_mut(&service) {
-                    row.sent = run.settings;
+                    row.sent = run.sent.clone();
                 }
+                // before it is published: the handler holds the link before a client's call can reach the service
+                spec.hub.linked(link.clone());
                 self.show(service, child, Some(link.clone()));
-                let mut settings_end = false;
                 loop {
                     tokio::select! {
-                        changed = moved.changed(), if !settings_end => match changed {
-                            Ok(()) => {
-                                if let Some(row) = saman::lock(&self.rows).get_mut(&service) {
-                                    row.push_settings();
-                                }
+                        () = any_moved(&mut moved) => {
+                            if let Some(row) = saman::lock(&self.rows).get_mut(&service) {
+                                row.push_feeds();
                             }
-                            // no more changes come from a source that is gone
-                            Err(_) => settings_end = true,
-                        },
+                        }
                         message = incoming.recv() => match message {
                             Some(message) => self.take(&mut run, message),
                             None => break,
                         },
                         () = stopped(stopping) => break,
+                        () = restarts.wanted() => break,
                     }
                 }
             }
@@ -510,8 +599,11 @@ impl Services {
             row.link = None;
         }
         link.close();
+        // once for each run with a link, after its last line and before the next process is launched
+        spec.hub.ended();
         let how = process.end(END_WITHIN).await;
-        if !*stopping.borrow() {
+        // an end that the user asked for counts for nothing
+        if !*stopping.borrow() && !restarts.pending() {
             match outcome {
                 // it is down for good: its end changes nothing
                 Start::Refused(_) => {}
@@ -549,6 +641,7 @@ impl Services {
             return Err(Start::Refused(Refusal::AnotherBuild));
         };
         run.link.answer(hello.id, Ok(done(hello.id)));
+        self.step(spec.service, StartStep::FirstLines);
         if !said.follows.is_empty() {
             let cursors = said
                 .follows
@@ -570,10 +663,13 @@ impl Services {
         run: &mut Run,
         incoming: &mut mpsc::Receiver<Incoming>,
     ) -> Start {
-        // read before the data: a change that comes now is sent again once it runs
-        run.settings = *spec.settings.moved.borrow();
-        let settings = (SETTINGS.to_string(), (spec.settings.data)());
-        for (method, params) in std::iter::once(settings).chain((spec.first)()) {
+        let mut lines = Vec::new();
+        for (method, feed) in &spec.feeds {
+            // read before the data: a change that comes now is sent again once it runs
+            run.sent.push(*feed.moved.borrow());
+            lines.push(((*method).to_string(), (feed.data)()));
+        }
+        for (method, params) in lines.into_iter().chain((spec.first)()) {
             let Ok(mut answer) = run.link.call(&method, params, None) else {
                 return Start::Ended(None);
             };
@@ -615,11 +711,21 @@ impl Services {
                 }
             }
             Incoming::Request(r) => {
-                let error = wire::Error::new(
-                    wire::ErrorCode::NoMethod,
-                    format!("the hub takes no such call from a service: {}", r.method),
-                );
-                run.link.answer(r.id, Err(error));
+                // called here, in the order of the lines: only its future runs in a task
+                let call = run.hub.clone().call(r.method, r.params, r.caller);
+                let link = run.link.clone();
+                run.calls.retain(|task| !task.is_finished());
+                run.calls.push(saman::spawn("service:into-hub", async move {
+                    let reply = call.await;
+                    link.answer(
+                        r.id,
+                        reply.map(|served| LinkAnswer {
+                            id: r.id,
+                            result: served.result,
+                            ignored: served.ignored,
+                        }),
+                    );
+                }));
             }
             Incoming::Event(e) if e.event == CHANGE => {
                 match serde_json::from_value::<straumr::Change>(e.data) {
@@ -633,7 +739,7 @@ impl Services {
                     Err(e) => tracing::warn!("a service's change that is no change: {e}"),
                 }
             }
-            Incoming::Event(e) => tracing::debug!(event = e.event, "a service's event"),
+            Incoming::Event(e) => run.hub.event(&e.event, e.data),
         }
     }
 }
@@ -655,8 +761,61 @@ struct Run {
     registered: BTreeSet<straumr::StoreId>,
     /// Sends it the changes of the stores it follows; dropped with the run.
     follower: Option<saman::Task<()>>,
-    /// The generation of the settings sent before `Running`.
-    settings: u64,
+    /// The generation of each feed sent before `Running`.
+    sent: Vec<u64>,
+    /// What serves the service's own calls.
+    hub: Arc<dyn Handler>,
+    /// Those in flight; they end with the run.
+    calls: Vec<saman::Task<()>>,
+}
+
+/// The user's restarts of one service, as its task sees them.
+struct Restarts {
+    asked: watch::Receiver<u64>,
+    done: u64,
+}
+
+impl Restarts {
+    /// One was asked and is not taken yet.
+    fn pending(&self) -> bool {
+        *self.asked.borrow() != self.done
+    }
+
+    /// [`Restarts::pending`], and it is taken now.
+    fn take(&mut self) -> bool {
+        let pending = self.pending();
+        self.done = *self.asked.borrow();
+        pending
+    }
+
+    /// Until one is asked.
+    async fn wanted(&mut self) {
+        let done = self.done;
+        // the sender lives as long as the row does
+        drop(self.asked.wait_for(|asked| *asked != done).await);
+    }
+}
+
+/// Until a feed of MOVED moves. One whose source is gone is waited for no more.
+async fn any_moved(moved: &mut Vec<watch::Receiver<u64>>) {
+    loop {
+        let ended = {
+            let mut waits: Vec<_> = moved.iter_mut().map(|m| Box::pin(m.changed())).collect();
+            std::future::poll_fn(|cx| {
+                for (i, wait) in waits.iter_mut().enumerate() {
+                    if let std::task::Poll::Ready(got) = wait.as_mut().poll(cx) {
+                        return std::task::Poll::Ready(got.is_err().then_some(i));
+                    }
+                }
+                std::task::Poll::Pending
+            })
+            .await
+        };
+        let Some(gone) = ended else {
+            return;
+        };
+        drop(moved.remove(gone));
+    }
 }
 
 /// The answer of a call that has nothing to give.
@@ -696,7 +855,6 @@ fn beat_name(service: Service) -> &'static str {
     match service {
         Service::Runners => "service:runners",
         Service::Index => "service:index",
-        Service::Sessions => "service:sessions",
     }
 }
 
@@ -709,8 +867,23 @@ fn wire_state(state: &ChildState<Refusal>) -> ServiceState {
     }
 }
 
+/// How the user starts the service NAME again.
+fn restart_action(name: &str) -> String {
+    format!("`ratatoskr services restart {name}`")
+}
+
+/// The notice of a down CHILD of the supervisor whose standard TEXT says it stays down until the hub restarts: a
+/// service's names the action that starts it again.
+pub(crate) fn down_notice(child: &str, text: &str) -> String {
+    let text = match child.strip_prefix("service:") {
+        Some(name) => text.replace("the hub restarts", &restart_action(name)),
+        None => text.to_string(),
+    };
+    format!("{child}: {text}")
+}
+
 /// Why a service that does not run does not.
-fn why(state: &ChildState<Refusal>) -> Option<String> {
+fn why(service: Service, state: &ChildState<Refusal>) -> Option<String> {
     let ended = |how: How| match how {
         How::OnPurpose => "it ended".to_string(),
         How::Died => "it crashed".to_string(),
@@ -726,11 +899,13 @@ fn why(state: &ChildState<Refusal>) -> Option<String> {
         ChildState::Down { reason } => Some(match reason {
             DownReason::Refused(why) => why.to_string(),
             DownReason::Intensity { how, .. } => format!(
-                "it ended too often, and stays down until the hub restarts; the last time {}",
+                "it ended too often, and stays down until {}; the last time {}",
+                restart_action(service.name()),
                 ended(*how)
             ),
             DownReason::Handled { how, .. } => format!(
-                "it ended again with no progress, and stays down until the hub restarts; the last time {}",
+                "it ended again with no progress, and stays down until {}; the last time {}",
+                restart_action(service.name()),
                 ended(*how)
             ),
             DownReason::Stopped => "the hub ended it".to_string(),

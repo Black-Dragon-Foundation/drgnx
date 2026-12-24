@@ -12,11 +12,32 @@ use std::sync::Arc;
 use tokio::net::UnixStream;
 use tokio::signal::unix::{SignalKind, signal};
 
-/// A call that the service serves.
-struct Running {
-    writes: bool,
-    /// Ends with this handle.
-    task: saman::Task<()>,
+/// The hub's handler of a service that asks it nothing.
+pub struct NoCalls;
+
+impl Handler for NoCalls {
+    fn call(
+        self: Arc<Self>,
+        method: String,
+        _: Value,
+        _: Option<LinkCaller>,
+    ) -> Boxed<'static, Result<Served, wire::Error>> {
+        Box::pin(async move {
+            Err(wire::Error::new(
+                wire::ErrorCode::NoMethod,
+                format!("the hub takes no such call from a service: {method}"),
+            ))
+        })
+    }
+}
+
+/// Says [`Handler::ended`] when the serving ends, however it ends.
+struct Ended(Arc<dyn Handler>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.ended();
+    }
 }
 
 /// What a service answers a call with.
@@ -30,11 +51,14 @@ pub struct Served {
 pub trait Handler: Send + Sync + 'static {
     /// Serves the call METHOD with PARAMS, made by CALLER.
     fn call(
-        &self,
+        self: Arc<Self>,
         method: String,
         params: Value,
         caller: Option<LinkCaller>,
-    ) -> Boxed<'_, Result<Served, wire::Error>>;
+    ) -> Boxed<'static, Result<Served, wire::Error>>;
+
+    /// The link has ended: before the calls in flight are dropped.
+    fn ended(&self) {}
 
     /// An event of the hub.
     fn event(&self, _event: &str, _data: Value) {}
@@ -64,37 +88,36 @@ pub async fn serve(
     }
     handler.linked(link.clone());
     // dropped with this future: a call runs no longer than its link
-    let mut running: BTreeMap<u64, Running> = BTreeMap::new();
+    let mut running: BTreeMap<u64, saman::Task<()>> = BTreeMap::new();
+    // declared after the calls, so dropped before them: the service takes back what it holds, then its calls drop
+    let _ended = Ended(handler.clone());
     while let Some(message) = incoming.recv().await {
         match message {
             Incoming::Request(request) => {
-                let (handler, link) = (handler.clone(), link.clone());
-                running.retain(|_, call| !call.task.is_finished());
+                let link = link.clone();
+                running.retain(|_, task| !task.is_finished());
                 let id = request.id;
-                // a method of no row may write
-                let writes = runstav::registry::find(&request.method).is_none_or(|m| m.writes);
+                // called here, in the order of the lines: only its future runs in a task
+                let call = handler
+                    .clone()
+                    .call(request.method, request.params, request.caller);
                 let task = saman::spawn("service:call", async move {
-                    let reply = handler
-                        .call(request.method, request.params, request.caller)
-                        .await;
+                    let reply = call.await;
                     link.answer(
-                        request.id,
+                        id,
                         reply.map(|served| LinkAnswer {
-                            id: request.id,
+                            id,
                             result: served.result,
                             ignored: served.ignored,
                         }),
                     );
                 });
-                running.insert(id, Running { writes, task });
+                running.insert(id, task);
             }
-            // a call that only reads ends; one that writes runs to its end, and its answer finds no call
+            // the hub names the calls that nobody waits for and that only read
             Incoming::Event(event) if event.event == GONE => {
                 for id in event.data["ids"].as_array().into_iter().flatten() {
-                    let Some(id) = id.as_u64() else {
-                        continue;
-                    };
-                    if running.get(&id).is_some_and(|call| !call.writes) {
+                    if let Some(id) = id.as_u64() {
                         running.remove(&id);
                     }
                 }
@@ -200,38 +223,52 @@ fn handler(service: Service) -> villa::Result<Arc<dyn Handler>> {
 mod probe {
     use super::{Boxed, Handler, LinkCaller, Served, Value, wire};
     use serde_json::json;
+    use std::sync::Arc;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Default)]
     pub(super) struct Probe {
         dropped: AtomicUsize,
+        /// Each settings data that reached it, as its bytes.
+        settings: Mutex<String>,
     }
 
     /// A call that is held: counted when the service gives it up.
-    struct Held<'a>(&'a AtomicUsize);
+    struct Held(Arc<Probe>);
 
-    impl Drop for Held<'_> {
+    impl Drop for Held {
         fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
+            self.0.dropped.fetch_add(1, Ordering::SeqCst);
         }
     }
 
     impl Handler for Probe {
+        fn event(&self, event: &str, data: Value) {
+            if event == runstav::service::SETTINGS {
+                saman::lock(&self.settings).push_str(&data.to_string());
+            }
+        }
+
         fn call(
-            &self,
+            self: Arc<Self>,
             method: String,
             params: Value,
             _: Option<LinkCaller>,
-        ) -> Boxed<'_, Result<Served, wire::Error>> {
+        ) -> Boxed<'static, Result<Served, wire::Error>> {
             let held = matches!(method.as_str(), "probe/hold" | "runners/list")
-                .then(|| Held(&self.dropped));
+                .then(|| Held(self.clone()));
             Box::pin(async move {
                 let result = match method.as_str() {
                     "probe/hold" | "runners/list" => {
                         let _held = held;
                         std::future::pending().await
                     }
-                    runstav::service::SETTINGS => Value::Bool(true),
+                    runstav::service::SETTINGS => {
+                        saman::lock(&self.settings).push_str(&params.to_string());
+                        Value::Bool(true)
+                    }
+                    "probe/settings" => json!(saman::lock(&self.settings).clone()),
                     "probe/echo" => json!({"echo": params, "pid": std::process::id()}),
                     "probe/dropped" => json!(self.dropped.load(Ordering::SeqCst)),
                     other => {
@@ -263,25 +300,33 @@ mod tests {
     struct Holds {
         asked: Mutex<Vec<String>>,
         dropped: Arc<Mutex<Vec<String>>>,
+        /// What happened, in its order.
+        log: Arc<Mutex<Vec<String>>>,
     }
 
-    struct Held(String, Arc<Mutex<Vec<String>>>);
+    struct Held(String, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>);
 
     impl Drop for Held {
         fn drop(&mut self) {
+            saman::lock(&self.2).push(format!("dropped {}", self.0));
             saman::lock(&self.1).push(std::mem::take(&mut self.0));
         }
     }
 
     impl Handler for Holds {
+        fn ended(&self) {
+            self.note_end();
+        }
+
         fn call(
-            &self,
+            self: Arc<Self>,
             method: String,
             _: Value,
             _: Option<LinkCaller>,
-        ) -> Boxed<'_, Result<Served, wire::Error>> {
+        ) -> Boxed<'static, Result<Served, wire::Error>> {
             saman::lock(&self.asked).push(method.clone());
-            let held = Held(method.clone(), self.dropped.clone());
+            saman::lock(&self.log).push(format!("call {method}"));
+            let held = Held(method.clone(), self.dropped.clone(), self.log.clone());
             Box::pin(async move {
                 if method == "probe/ignores" {
                     return Ok(Served {
@@ -292,6 +337,12 @@ mod tests {
                 let _held = held;
                 std::future::pending().await
             })
+        }
+    }
+
+    impl Holds {
+        fn note_end(&self) {
+            saman::lock(&self.log).push("ended".to_string());
         }
     }
 
@@ -385,6 +436,29 @@ mod tests {
                 assert!(matches!(ended, Ok(Err(_))), "it waits no longer");
             }
             drop(other);
+        });
+    }
+
+    // the service takes what it holds back before the calls of its link are dropped
+    #[test]
+    fn a_service_is_told_of_the_end_of_its_link_before_its_calls_drop() {
+        crate::clock::on_virtual(async {
+            let holds = Arc::new(Holds::default());
+            let (link, service) = served(holds.clone()).await;
+            let waiting = link.call("probe/a", json!({}), None).expect("sent");
+            until("asked", || !saman::lock(&holds.asked).is_empty()).await;
+            link.close();
+            crate::clock::real_timeout(Duration::from_secs(10), service)
+                .await
+                .expect("in time")
+                .expect("the service ends");
+            // a call that is aborted drops at the runtime's next turn
+            until("dropped", || saman::lock(&holds.log).len() == 3).await;
+            assert_eq!(
+                *saman::lock(&holds.log),
+                ["call probe/a", "ended", "dropped probe/a"]
+            );
+            assert!(waiting.await.is_err());
         });
     }
 }
