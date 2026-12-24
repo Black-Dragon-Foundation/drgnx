@@ -43,7 +43,7 @@ pub(crate) use hosts::DumpedQueue;
 #[cfg(test)]
 mod index_host_tests;
 #[cfg(test)]
-mod open_projects_tests;
+pub(crate) mod open_projects_tests;
 mod opens;
 
 /// What `status` and the doctor say of agents: every session starts in the job sandbox (`agents::launch`), and a host

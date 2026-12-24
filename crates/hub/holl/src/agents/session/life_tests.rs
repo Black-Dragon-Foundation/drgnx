@@ -180,6 +180,61 @@ fn a_session_that_ends_holds_no_checkout() {
     })
 }
 
+/// Catches: a session that is resumed after the hub's restart and whose checkout the new hub does not follow, because only
+/// a session's start holds it. The hold is made on a task of its own, so the test waits for the change of the list.
+#[test]
+fn a_resumed_session_holds_its_checkout_again() {
+    use crate::projects::{Holder, State};
+    saman::entry(|_b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let fx = Fx::open().await;
+            let sid = start(&fx).await;
+            let s = fx.front.core.agents.find_process(&sid).unwrap();
+            s.close_now().await;
+            drop(s);
+            let fx = fx.restart().await;
+            let kept = crate::front::open_projects_tests::with_search(
+                &fx.front,
+                fx.dir.path(),
+                &fx.runtime,
+                &fx.work(),
+            )
+            .await;
+            let held = || {
+                fx.front.opens.read(|l| {
+                    l.iter().any(|(_, p)| match &p.state {
+                        State::Open { holders, .. } => holders
+                            .iter()
+                            .any(|h| matches!(h, Holder::Session { id, .. } if *id == sid)),
+                        _ => false,
+                    })
+                })
+            };
+            let start = straumr::Cursor::start(straumr::PROJECTS.into());
+            let mut news = fx.front.bus.bus().subscribe([start]);
+            assert!(!held(), "a closed session holds nothing after a restart");
+
+            resume_closed(&fx.front.core.agents, &fx.front, &sid)
+                .await
+                .expect("the resume");
+            let bound = std::time::Duration::from_secs(20);
+            let seen = crate::clock::real_timeout(bound, async {
+                while !held() {
+                    news.next().await;
+                }
+            });
+            assert!(
+                seen.await.is_ok(),
+                "the resumed session does not hold the checkout it works in"
+            );
+            fx.front.close_projects().await;
+            fx.front.end_now().await;
+            drop(kept);
+        })
+    })
+    .unwrap();
+}
+
 /// The norn review's C12: a session's snapshot says when it entered its state as its row keeps it (`since`), so a hub
 /// restart that keeps the state shows the same `since` (the pure restart row is `life_tests`'s).
 #[test]

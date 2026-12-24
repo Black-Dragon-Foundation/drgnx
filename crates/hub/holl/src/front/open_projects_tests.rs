@@ -32,7 +32,20 @@ async fn rig(dir: &Path) -> (Arc<Front>, PathBuf, (urdr::Store, urdr::Store)) {
     front.start_owners();
     front.settings.open(dir.to_path_buf(), db.clone());
     front.settings.refresh().await;
-    let (kept_store, kept) = muninn::search::kept::open(dir, &db, &urdr::disk::Disks::default())
+    let root = dir.join("proj");
+    let kept_store = with_search(&front, dir, &db, &root).await;
+    (front, root, (runtime_store, kept_store))
+}
+
+/// The search hub of FRONT bound to its folders under DIR, on the hub's runtime.db DB, and a repository at ROOT.  The
+/// store given back stays open as long as the caller holds it.
+pub(crate) async fn with_search(
+    front: &Arc<Front>,
+    dir: &Path,
+    db: &urdr::Handle,
+    root: &Path,
+) -> urdr::Store {
+    let (kept_store, kept) = muninn::search::kept::open(dir, db, &urdr::disk::Disks::default())
         .await
         .unwrap();
     let home = dir.join("home");
@@ -40,8 +53,7 @@ async fn rig(dir: &Path) -> (Arc<Front>, PathBuf, (urdr::Store, urdr::Store)) {
         &[(stig::HOME_VAR, home.to_str().unwrap())],
         rustix::process::geteuid().as_raw(),
     );
-    let (at, config, root) = (home.clone(), paths::config_dir(&env), dir.join("proj"));
-    let made = root.clone();
+    let (at, config, made) = (home.clone(), paths::config_dir(&env), root.to_owned());
     let deny = crate::clock::blocking(move |b| {
         eitri::fs::create_dir_all(b, &at).unwrap();
         repo(b, &made);
@@ -49,9 +61,7 @@ async fn rig(dir: &Path) -> (Arc<Front>, PathBuf, (urdr::Store, urdr::Store)) {
     })
     .await
     .unwrap();
-    front
-        .search
-        .bind(std::sync::Arc::<Front>::downgrade(&front));
+    front.search.bind(std::sync::Arc::<Front>::downgrade(front));
     front.search.configure(
         &env,
         deny,
@@ -59,7 +69,7 @@ async fn rig(dir: &Path) -> (Arc<Front>, PathBuf, (urdr::Store, urdr::Store)) {
         Arc::new(hrafn::chunk::Parsers::text_only()),
         urdr::disk::Disks::default(),
     );
-    (front, root, (runtime_store, kept_store))
+    kept_store
 }
 
 fn repo(b: &saman::Blocking, root: &Path) {
