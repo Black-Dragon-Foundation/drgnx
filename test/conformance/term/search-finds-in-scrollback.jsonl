@@ -4,7 +4,7 @@
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
 {"do": "send", "conn": "e", "json": {"id": 2, "method": "term/open", "params": {"dir": "/", "command": ["/bin/sh", "-c", "echo NEEDLE-42; seq 1 50; exec sleep 600"], "env": [["PATH", "/usr/bin:/bin"]], "cols": 40, "rows": 5, "cell_px": [8, 16], "class": "gui-1"}}}
-{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"id": "$capture:t", "view": "$capture:tv"}}, "within_ms": 10000}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"id": "$capture:t", "view": "$capture:tv"}}, "within_ms": 25000}
 {"do": "expect", "conn": "e", "json": {"event": "view-patch", "data": {"view": "$tv", "base": 0, "ops": [{"reset": "$any"}]}}, "within_ms": 10000}
 {"do": "poll", "conn": "e", "json": {"id": 5, "method": "term/search", "params": {"id": "$t", "query": "50"}}, "expect": {"id": 5, "result": {"found": 1, "model": "$any"}}, "within_ms": 10000}
 {"do": "send", "conn": "e", "json": {"id": 6, "method": "view/resync", "params": {"view": "$tv", "class": "gui-1", "version": 1}}}

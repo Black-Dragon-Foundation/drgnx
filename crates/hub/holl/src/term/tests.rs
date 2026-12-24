@@ -779,3 +779,241 @@ fn the_grace_wait_is_none_without_a_close() {
         assert!(!ready_after_polls(&mut none).await, "no close, no wait");
     });
 }
+
+/// How a start under test goes: BIN in the worker's place, the limit and the time that counts as slow.
+fn start(bin: &Path, limit: Duration, slow: Duration) -> Start {
+    Start {
+        bin: bin.to_path_buf(),
+        limit,
+        slow,
+    }
+}
+
+/// A program at DIR/`worker` with BODY (sh); its `$2` is the socket's path.
+fn script(b: &saman::Blocking, dir: &Path, body: &str) -> PathBuf {
+    let p = dir.join("worker");
+    hlaup::write(b, &p, format!("#!/bin/sh\n{body}\n")).unwrap();
+    p
+}
+
+/// A terminal that runs COMMAND with ENV beside the PATH.
+fn ask(command: &[&str], env: &[(&str, &str)]) -> Spawn {
+    let mut all = vec![("PATH".to_owned(), stig::var("PATH").unwrap_or_default())];
+    all.extend(env.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
+    Spawn {
+        cwd: "/".into(),
+        command: command.iter().map(|&c| c.to_owned()).collect(),
+        env: all,
+        cols: 40,
+        rows: 5,
+        class: "gui".into(),
+        ..Spawn::default()
+    }
+}
+
+/// The one record in DIR, once it is written.
+async fn one_record(dir: &Path) -> Record {
+    skuld::wait_until_async("the start's record", 20, || async {
+        let at = dir.to_path_buf();
+        crate::clock::blocking(move |b| registry::read_all(b, &at).pop())
+            .await
+            .ok()
+            .flatten()
+    })
+    .await
+}
+
+/// The number that a program wrote to PATH, once it did.
+async fn number_in(path: &Path) -> i32 {
+    skuld::wait_until_async("a program's number", 20, || async {
+        eitri::fs::read_to_string_async(path)
+            .await
+            .ok()
+            .and_then(|s| s.strip_suffix('\n').and_then(|n| n.parse().ok()))
+    })
+    .await
+}
+
+/// Until the process PID has ended (one that nobody has waited for yet has ended too).
+async fn gone(what: &str, pid: i32) {
+    crate::clock::real_timeout(Duration::from_secs(20), draugr::exit::ended(pid, None))
+        .await
+        .unwrap_or_else(|_| panic!("{what}: the process still runs"))
+        .unwrap();
+}
+
+/// Until DIR holds no record.
+async fn no_record(dir: &Path) {
+    skuld::wait_until_async("the start's record goes", 20, || async {
+        let at = dir.to_path_buf();
+        crate::clock::blocking(move |b| registry::read_all(b, &at).is_empty())
+            .await
+            .unwrap()
+            .then_some(())
+    })
+    .await;
+}
+
+// a worker that ends before it serves is an answer at once, with its status and its last word; the start's
+// environment and the command's arguments can hold keys, and neither is in the answer or in the hub's log
+#[test]
+fn a_worker_that_ends_at_its_start_says_why_and_names_no_key() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let tmp = tempfile::tempdir().unwrap();
+            let bin = script(
+                b,
+                tmp.path(),
+                "for last; do :; done\necho first >&2\necho \"no engine for $API_KEY and $last\" >&2\nexit 7",
+            );
+            let dir = tmp.path().join("term");
+            let (t, _ev) = open(&dir).await;
+            let log = annall::daily::capture();
+            let e = t
+                .spawn_from(
+                    1,
+                    Some("s1".into()),
+                    ask(
+                        &["/bin/sh", "-c", "sk-canary-argument"],
+                        &[("API_KEY", "sk-canary-variable")],
+                    ),
+                    false,
+                    &start(&bin, Duration::from_secs(10), Duration::from_secs(5)),
+                )
+                .await
+                .expect_err("the worker ended")
+                .to_string();
+            assert!(
+                e.contains("ended at its start (exit 7)") && e.contains("no engine for"),
+                "the answer has the status and the last line: {e}"
+            );
+            let log = String::from_utf8_lossy(&saman::lock(&log)).into_owned();
+            assert!(log.contains("took_ms"), "the log has the time: {log}");
+            assert!(
+                !e.contains("sk-canary") && !log.contains("sk-canary"),
+                "a key: {e}\n{log}"
+            );
+            no_record(&dir).await;
+        })
+    })
+    .unwrap();
+}
+
+/// Set for the process that is the worker of the test below: where its shell writes its number.
+const HELD_WORKER: &str = "HOLL_TEST_HELD_WORKER";
+
+// a worker that runs a shell on its terminal and never serves: at the limit the start says so, and the worker, its
+// children and its shell (a session of its own) are gone; a program beside them is not touched
+#[test]
+fn a_start_at_its_limit_ends_the_worker_and_its_shell_only() {
+    if let Some(at) = stig::var(HELD_WORKER) {
+        // this process is the worker: the shell on a terminal of its own, then it hangs
+        saman::entry(|b| {
+            let env = [("PATH".to_owned(), stig::var("PATH").unwrap_or_default())];
+            let line = format!("echo $$ > '{at}'; exec sleep 1000");
+            let _pty = glugg::pty::Pty::spawn(
+                b,
+                "/bin/sh",
+                &["-c".into(), line],
+                "/",
+                &env,
+                glugg::pty::winsize(40, 5, (0, 0)),
+            )
+            .unwrap();
+            stund::real::sleep_blocking(Duration::from_secs(1000));
+        })
+        .unwrap();
+        return;
+    }
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let tmp = tempfile::tempdir().unwrap();
+            let (shell_at, child_at) = (tmp.path().join("shell"), tmp.path().join("child"));
+            let me = std::env::current_exe().unwrap();
+            let bin = script(
+                b,
+                tmp.path(),
+                &format!(
+                    "sleep 1000 &\necho $! > '{}'\nexec '{}' --exact --nocapture \
+                     term::tests::a_start_at_its_limit_ends_the_worker_and_its_shell_only",
+                    child_at.display(),
+                    me.display()
+                ),
+            );
+            let mut beside = crate::proc::Command::new("sleep");
+            beside.arg("1000").new_session();
+            let mut beside = beside
+                .spawn(
+                    b,
+                    crate::proc::Io::Null,
+                    crate::proc::Io::Null,
+                    crate::proc::Io::Null,
+                )
+                .unwrap();
+            let dir = tmp.path().join("term");
+            let (t, _ev) = open(&dir).await;
+            let how = start(&bin, Duration::from_secs(6), Duration::from_secs(60));
+            let held = shell_at.to_string_lossy().into_owned();
+            let libs = stig::var("LD_LIBRARY_PATH").unwrap_or_default();
+            let env = [(HELD_WORKER, held.as_str()), ("LD_LIBRARY_PATH", &libs)];
+            let asked = t.spawn_from(1, Some("s1".into()), ask(&["/bin/sh"], &env), false, &how);
+            let seen = async {
+                let worker = one_record(&dir).await.pid;
+                (
+                    worker,
+                    number_in(&child_at).await,
+                    number_in(&shell_at).await,
+                )
+            };
+            let (e, (worker, child, shell)) = tokio::join!(asked, seen);
+            let e = e.expect_err("the worker never serves").to_string();
+            assert!(e.contains("the terminal did not start in 6 s"), "{e}");
+            gone("the worker ends", worker).await;
+            gone("the worker's child ends", child).await;
+            gone("the shell ends", shell).await;
+            no_record(&dir).await;
+            assert!(
+                beside.try_wait().unwrap().is_none(),
+                "a program beside the terminal still runs"
+            );
+            beside.kill().unwrap();
+            annall::done(beside.wait(), "the program beside");
+        })
+    })
+    .unwrap();
+}
+
+// the time of a slow start is in the log, once; a start that is not slow says nothing
+#[test]
+fn a_slow_start_is_told_once_with_its_time() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            for (slow, told) in [(Duration::ZERO, 1), (Duration::from_secs(60), 0)] {
+                let tmp = tempfile::tempdir().unwrap();
+                let bin = script(b, tmp.path(), "exec sleep 1000");
+                let dir = tmp.path().join("term");
+                let (t, _ev) = open(&dir).await;
+                let log = annall::daily::capture();
+                let how = start(&bin, Duration::from_secs(20), slow);
+                let asked = t.spawn_from(1, Some("s1".into()), ask(&["/bin/sh"], &[]), false, &how);
+                let serves = async {
+                    use std::os::unix::fs::PermissionsExt;
+                    let rec = one_record(&dir).await;
+                    let rx = fake_worker(&rec.socket, PROTO);
+                    // as the real worker: the mode after the bind, so the folder's last word comes when it listens
+                    let mode = std::fs::Permissions::from_mode(0o600);
+                    eitri::fs::set_permissions_async(&rec.socket, mode)
+                        .await
+                        .unwrap();
+                    (rec.pid, rx)
+                };
+                let (rec, (worker, _rx)) = tokio::join!(asked, serves);
+                rec.expect("the terminal starts");
+                let log = String::from_utf8_lossy(&saman::lock(&log)).into_owned();
+                assert_eq!(log.matches("took_ms").count(), told, "{log}");
+                draugr::kill_group(worker, Duration::ZERO, &draugr::RealSignaller).await;
+            }
+        })
+    })
+    .unwrap();
+}
