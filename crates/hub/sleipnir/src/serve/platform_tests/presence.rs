@@ -3,7 +3,7 @@
 //! design, 5.3.6).
 
 use super::*;
-use crate::serve::presence::{Seen, Session};
+use jord::sessions::{Seen, Session};
 
 /// A person at the machine: an active session at a seat.
 fn here() -> Seen {

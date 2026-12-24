@@ -9,7 +9,7 @@ use std::io::BufRead;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::serve::presence::{Seen, Session};
+use crate::sessions::{Seen, Session};
 
 const BUSCTL: &str = "/usr/bin/busctl";
 const GDBUS: &str = "/usr/bin/gdbus";

@@ -508,7 +508,7 @@ enum Event {
     /// pressure that falls sends no event): `ready` is read ([`Serve::pressure_event`]).
     Pressure,
     /// The platform's source of presence says the machine's sessions ([`Serve::presence_event`]).
-    Presence(presence::Seen),
+    Presence(jord::sessions::Seen),
     /// The kernel gave this lock file of an output folder: the process of an ended job let it go ([`Serve::output_let`]).
     OutputLet(PathBuf),
     /// The kernel gave the lock of the runner folder to a start that waited for it ([`starting`]). The loop never has one:

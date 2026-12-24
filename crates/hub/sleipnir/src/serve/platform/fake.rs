@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, mpsc};
 pub type Shared<T> = Arc<Mutex<T>>;
 
 /// The wake `serve` arms for presence ([`Platform::arm_presence`]).
-pub type PresenceWake = Box<dyn Fn(crate::serve::presence::Seen) -> bool + Send>;
+pub type PresenceWake = Box<dyn Fn(jord::sessions::Seen) -> bool + Send>;
 
 /// What the fake platform was asked, in order.
 #[derive(Default)]
@@ -731,7 +731,7 @@ impl Platform for Fake {
     fn arm_presence(
         &self,
         _b: &saman::Blocking,
-        wake: Box<dyn Fn(crate::serve::presence::Seen) -> bool + Send>,
+        wake: Box<dyn Fn(jord::sessions::Seen) -> bool + Send>,
     ) -> villa::Result<()> {
         *saman::lock(&self.presence_wake) = Some(wake);
         Ok(())

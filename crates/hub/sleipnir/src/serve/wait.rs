@@ -190,7 +190,7 @@ impl<W: std::io::Write + 'static> Serve<W> {
     pub(super) fn arm_presence(
         &self,
         b: &saman::Blocking,
-        wake: impl Fn(super::presence::Seen) -> bool + Send + 'static,
+        wake: impl Fn(jord::sessions::Seen) -> bool + Send + 'static,
     ) {
         if let Err(e) = self.platform.arm_presence(b, Box::new(wake)) {
             annall::eline!("sleipnir serve: no source of presence: {e}");
@@ -198,7 +198,7 @@ impl<W: std::io::Write + 'static> Serve<W> {
     }
 
     /// The machine's sessions changed: the mode follows, and a change of it is sent as a `ready` at once.
-    pub(super) fn presence_event(&mut self, seen: &super::presence::Seen) {
+    pub(super) fn presence_event(&mut self, seen: &jord::sessions::Seen) {
         if self.presence.apply(seen) {
             self.ready_due = true;
         }

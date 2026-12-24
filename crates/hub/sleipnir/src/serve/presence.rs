@@ -7,27 +7,7 @@
 //! timer.
 
 use forseti::ceiling::Mode;
-
-/// One login session of the machine, as logind says it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Session {
-    pub id: String,
-    /// The seat the session sits at (`seat0`); none: no seat.
-    pub seat: Option<String>,
-    /// The terminal (`tty2`, `pts/3`); none: no terminal.
-    pub tty: Option<String>,
-    pub active: bool,
-    /// The desktop says the person is idle (`IdleHint`).
-    pub idle: bool,
-    /// The screen is locked (`LockedHint`).
-    pub locked: bool,
-}
-
-/// Every session of the machine now.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Seen {
-    pub sessions: Vec<Session>,
-}
+use jord::sessions::{Seen, Session};
 
 /// Whether S is a person's session: it has a seat or a terminal.
 pub fn person(s: &Session) -> bool {

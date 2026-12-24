@@ -1055,7 +1055,7 @@ fn a_pressure_event_makes_the_runner_send_a_state() {
 /// after it say away; an event that changes nothing sends none.
 #[test]
 fn a_presence_change_reaches_the_ready_frame() {
-    use super::presence::{Seen, Session};
+    use jord::sessions::{Seen, Session};
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let runtime = d.path().join("run");

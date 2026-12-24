@@ -365,7 +365,7 @@ impl Platform for LinuxPlatform {
     fn arm_presence(
         &self,
         b: &saman::Blocking,
-        wake: Box<dyn Fn(super::super::presence::Seen) -> bool + Send>,
+        wake: Box<dyn Fn(jord::sessions::Seen) -> bool + Send>,
     ) -> villa::Result<()> {
         let source = jord::linux::logind::Logind::start(b, "sleipnir-logind", wake);
         let armed = source.is_some();

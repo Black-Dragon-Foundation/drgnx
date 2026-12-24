@@ -545,7 +545,7 @@ impl Platform for DarwinPlatform {
     fn arm_presence(
         &self,
         _b: &saman::Blocking,
-        _wake: Box<dyn Fn(super::super::presence::Seen) -> bool + Send>,
+        _wake: Box<dyn Fn(jord::sessions::Seen) -> bool + Send>,
     ) -> villa::Result<()> {
         Err(villa::Error::unavailable(
             "a Mac runner has no source of sessions, so the machine is always away",

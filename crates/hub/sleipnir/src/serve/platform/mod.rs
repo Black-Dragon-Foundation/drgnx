@@ -417,7 +417,7 @@ pub trait Platform: Send + Sync {
     fn arm_presence(
         &self,
         b: &saman::Blocking,
-        wake: Box<dyn Fn(super::presence::Seen) -> bool + Send>,
+        wake: Box<dyn Fn(jord::sessions::Seen) -> bool + Send>,
     ) -> villa::Result<()>;
     /// Whether ISLAND (`--island`) may be this machine's timing island: whole L3 groups. A platform without a timing
     /// lane refuses any.
