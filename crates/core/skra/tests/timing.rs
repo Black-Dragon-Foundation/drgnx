@@ -78,8 +78,10 @@ fn append_never_waits_on_a_stalled_reader() {
             }
         }
         j.sync(b).expect("sync");
+        // A stall bound, not a speed bar: this row runs in the gate, beside every other test, and a wait for a reader
+        // that reads nothing does not end. The speed of an append is `append_p99_under_50us`, on the perf island.
         let p = p99(us);
-        assert!(p < 50.0, "append p99 is {p} us with a stalled reader");
+        assert!(p < 250_000.0, "append p99 is {p} us with a stalled reader");
         let (events, pos) =
             Journal::read_from(b, &root, DocId(1), JournalPos::default()).expect("read");
         assert_eq!(events.len(), 10_000, "a later read gets every event");
