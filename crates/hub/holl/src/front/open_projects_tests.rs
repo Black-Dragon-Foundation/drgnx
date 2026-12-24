@@ -72,11 +72,13 @@ pub(crate) async fn with_search(
     kept_store
 }
 
+/// A repository at ROOT.  Its first commit names the folder: two repositories with the same first commit are one project.
 fn repo(b: &saman::Blocking, root: &Path) {
     eitri::fs::create_dir_all(b, root).unwrap();
+    let name = root.file_name().unwrap().to_str().unwrap();
     for args in [
         &["init", "-q"][..],
-        &["commit", "-q", "--allow-empty", "-m", "one"],
+        &["commit", "-q", "--allow-empty", "-m", name],
     ] {
         let done = crate::proc::Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
