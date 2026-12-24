@@ -8,6 +8,8 @@
 //! - **The texts that are not on disk** ([`overlay_texts`], [`unsaved_texts`]) are the streams service's, for the search and
 //!   for the parts of the hub that read them themselves.
 
+#[cfg(test)]
+pub(crate) mod linked;
 mod read;
 
 use super::Front;

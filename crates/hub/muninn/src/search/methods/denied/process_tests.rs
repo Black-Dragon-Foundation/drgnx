@@ -137,6 +137,44 @@ fn the_end_of_the_link_stops_each_answer_and_the_vector_server() {
     });
 }
 
+/// A pass that still runs when the link ends holds to the list of before. One under a list that denies all would take each
+/// row out, and every restart of the hub would build the index again.
+#[test]
+fn a_pass_after_the_end_of_the_link_takes_no_row_out() {
+    run(async |b| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(b, dir.path());
+        for (name, text) in [("kept.rs", "one"), ("denied.rs", "two")] {
+            eitri::fs::write(b, root.join(name), format!("pub fn {text}() {{}}\n")).unwrap();
+        }
+        let denied = denies(&root.join("denied.rs"));
+        let deny = SharedDeny::new(list(b, dir.path(), &denied));
+        let (hub, host, _runtime, _kept) = rig_under(dir.path(), deny).await;
+        let project = hub.project(&*host, &root).await.unwrap();
+        let rows = async || {
+            let read = project.store().handle().read(|c| {
+                let mut st =
+                    c.prepare("select path from file where blob is not null order by path")?;
+                let paths = st
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(paths)
+            });
+            read.await.unwrap()
+        };
+        project.index_now().await.unwrap();
+        assert_eq!(rows().await, ["a.txt", "kept.rs"]);
+
+        hub.link_ended();
+        eitri::fs::write(b, root.join("kept.rs"), "pub fn three() {}\n").unwrap();
+        project.index_now().await.unwrap();
+        assert_eq!(rows().await, ["a.txt", "kept.rs"]);
+        drop(project);
+        hub.close_projects().await;
+        host.end().await;
+    });
+}
+
 /// The user who denied a file has an answer only when the file is out of the open project, and one who broke the file only
 /// when every project has ended.
 #[test]

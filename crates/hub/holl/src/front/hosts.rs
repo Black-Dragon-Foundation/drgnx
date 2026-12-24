@@ -707,17 +707,20 @@ impl muninn::host::WhichProject for Front {
 
 /// The search service's port ([`muninn::host::Host`]).
 impl muninn::host::Host for Front {
-    fn project_moved<'a>(
-        &'a self,
-        id: &'a str,
+    fn project_moved(
+        &self,
+        id: &str,
         m: muninn::host::ProjectMove,
-    ) -> Boxed<'a, Result<Option<u64>, String>> {
+    ) -> Boxed<'static, Result<Option<u64>, String>> {
         // now, not when the answer is awaited: the steps of a project count in the order of the calls
         let answer = self.opens.moved(id, m).map_err(|why| why.to_string());
         Box::pin(std::future::ready(answer))
     }
-    fn project_names<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
-        Box::pin(Front::project_names(self, at))
+    fn settings_of<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
+        Box::pin(async move {
+            let who = self.door().identify(at).await?;
+            self.settings.files_read(who).await
+        })
     }
     fn is_touched<'a>(&'a self, root: &'a Path) -> Boxed<'a, bool> {
         let git = self.core.runs.git();

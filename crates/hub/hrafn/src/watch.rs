@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 /// The key of the project's main checkout among the trees of its watcher.
 pub const MAIN_TREE: &str = "main";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WatchEvent {
     /// A file of tree TREE, relative to that tree's root.
     File { tree: String, rel: String },

@@ -731,7 +731,12 @@ impl Settings {
         let scope = scope(id.as_deref());
         let snap = self.stack.snapshot();
         let value = snap.value_in(key, &scope)?;
-        let from = snap.provenance_in(key, &scope)?.to_string();
+        let from: Vec<String> = snap
+            .sources_in(key, &scope)?
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let from = from.join(", joined with ");
         let mut layers = Vec::new();
         let mut push = |level: &'static str, path: Option<PathBuf>| {
             let Some(path) = path else { return };
@@ -1054,6 +1059,20 @@ impl Settings {
     pub async fn flake_proof_runs_in(self: &Arc<Self>, folder: &Path) -> villa::Result<u32> {
         let v = self.values_in(folder, "work.flake-proof-runs").await?;
         Ok(v.work_flake_proof_runs)
+    }
+
+    /// The names that the settings of the project WHO are under, after its settings files are read: its id, then the name of
+    /// its folder, under which a client may have sent values. A project that nobody asked for yet is served here, so that
+    /// its files count for who reads its settings next.
+    pub async fn files_read(
+        self: &Arc<Self>,
+        who: norn::project::Identity,
+    ) -> villa::Result<Vec<String>> {
+        let folder = who
+            .root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+        Ok(std::iter::once(who.id).chain(folder).collect())
     }
 
     /// The runtime values of the project that FOLDER is in, for a reader of KEY. The project is served when it was not,

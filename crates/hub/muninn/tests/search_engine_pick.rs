@@ -666,6 +666,14 @@ impl hattr::reads::Reads for Held {
             .map(|value| (value, true))
             .ok_or_else(|| villa::Error::internal(name))
     }
+
+    fn read_strict(&self, name: &str, project: &str) -> villa::Result<serde_json::Value> {
+        Ok(self.read(name, Some(project))?.0)
+    }
+
+    fn read_sent(&self, _: &str, _: &str) -> villa::Result<Option<serde_json::Value>> {
+        Ok(None)
+    }
 }
 
 /// B2-d (decision 6). A question on battery plans as on AC in `pause` mode and by its own rule in `igpu` and `dgpu`; only

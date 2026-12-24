@@ -167,7 +167,23 @@ pub enum Merge {
     /// For a set-like list: the levels' items are joined, and a level drops an item of a lower one with a
     /// `KEY-remove` list beside the key.
     Union,
+    /// As `Replace`, but the value of the repository's file ([`Level::Project`]) is joined with the one below it: a
+    /// repository can make the user's value stricter, and never less strict.
+    Narrow(Narrow),
 }
+
+/// The join of a [`Merge::Narrow`] setting: the repository's value, then the one below it (the user's), give the value for
+/// the project. The definer knows what stricter is for its key.
+#[derive(Clone, Copy, Debug)]
+pub struct Narrow(pub fn(&Value, &Value) -> Value);
+
+impl PartialEq for Narrow {
+    fn eq(&self, other: &Narrow) -> bool {
+        std::ptr::fn_addr_eq(self.0, other.0)
+    }
+}
+
+impl Eq for Narrow {}
 
 /// What a bad entry in a file does to its setting.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -475,6 +491,12 @@ impl SettingsSnapshot {
 
     pub fn provenance_in(&self, key: &str, scope: &Scope) -> villa::Result<Provenance> {
         Ok(self.resolve(key, scope)?.1)
+    }
+
+    /// Where the setting's value for SCOPE comes from, the most specific one first: more than one when the values of
+    /// levels are joined.
+    pub fn sources_in(&self, key: &str, scope: &Scope) -> villa::Result<Vec<Provenance>> {
+        Ok(vec![self.resolve(key, scope)?.1])
     }
 
     /// The level whose file can say another value of KEY for SCOPE than the value here, and why: the last read refused

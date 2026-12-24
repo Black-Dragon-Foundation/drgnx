@@ -393,10 +393,10 @@ pub struct EmbedderStatus {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Degraded {
-    /// The part: `runners` (every job, on every machine), `runners/local` (this machine's job admission), `search/embed`
-    /// (the built-in embedder).
+    /// The part: `runners` (every job, on every machine), `runners/local` (this machine's job admission), `search` (its
+    /// process), `search/embed` (the built-in embedder).
     pub part: String,
-    /// `down` (the job store did not open, or it ended while the hub ran), `probe-down` or `probe-missing` (jobs admitted by count), `jobs-off` (the user switched this machine's jobs off),
+    /// `down` (the job store did not open, or it ended while the hub ran; the search's process does not answer),`probe-down` or `probe-missing` (jobs admitted by count), `jobs-off` (the user switched this machine's jobs off),
     /// `cpu-fallback` (the embedder lost its GPU).
     pub kind: String,
     /// The reason in words.

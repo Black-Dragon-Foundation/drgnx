@@ -10,7 +10,7 @@
 
 use serde_json::Value;
 
-use crate::{RUNTIME_NAMES, RuntimeValues, Settings, overrides};
+use crate::{RUNTIME_NAMES, RuntimeValues, Settings, View, overrides};
 
 /// Where a part of the hub reads the settings.
 pub trait Reads: Send + Sync {
@@ -18,6 +18,14 @@ pub trait Reads: Send + Sync {
     /// PROJECT ever sent its settings (true for no project). An error when it cannot be read here: NAME is no runtime
     /// setting, or this service does not get it.
     fn read(&self, name: &str, project: Option<&str>) -> villa::Result<(Value, bool)>;
+
+    /// As [`Reads::read`] for PROJECT, for a setting whose fallback could show what the user keeps out: an error too when a
+    /// file of the project, or its entry of NAME, does not read ([`skipan::SettingsSnapshot::unread_in`]). A file of the
+    /// user or of the machine keeps its last good value, for every project alike.
+    fn read_strict(&self, name: &str, project: &str) -> villa::Result<Value>;
+
+    /// The value of NAME in the set that a client sent for PROJECT; none when the set has none, or there is no set.
+    fn read_sent(&self, name: &str, project: &str) -> villa::Result<Option<Value>>;
 }
 
 impl Reads for Settings {
@@ -32,6 +40,29 @@ impl Reads for Settings {
                 "the setting `{name}` has no value that can be read"
             ))
         })
+    }
+
+    fn read_strict(&self, name: &str, project: &str) -> villa::Result<Value> {
+        Ok(self.read(name, Some(project))?.0)
+    }
+
+    fn read_sent(&self, name: &str, project: &str) -> villa::Result<Option<Value>> {
+        Ok(self.project_value(name, project))
+    }
+}
+
+/// The settings that a service got from its hub.
+impl Reads for View {
+    fn read(&self, _name: &str, _project: Option<&str>) -> villa::Result<(Value, bool)> {
+        Err(villa::Error::internal("STUB"))
+    }
+
+    fn read_strict(&self, _name: &str, _project: &str) -> villa::Result<Value> {
+        Err(villa::Error::internal("STUB"))
+    }
+
+    fn read_sent(&self, _name: &str, _project: &str) -> villa::Result<Option<Value>> {
+        Err(villa::Error::internal("STUB"))
     }
 }
 
@@ -61,6 +92,16 @@ impl<T> Setting<T> {
     pub fn get_for(&self, from: &dyn Reads, project: &str) -> villa::Result<Option<T>> {
         let (value, seen) = from.read(self.name, Some(project))?;
         seen.then(|| self.decoded(&value)).transpose()
+    }
+
+    /// Its value in effect for the project with NAMES ([`Settings::files_read`]), whoever set it: the last one that a client
+    /// sent under one of the names, else what the files say. An error when a file of the project could say another value
+    /// ([`Reads::read_strict`]).
+    pub fn strict_for(&self, from: &dyn Reads, names: &[String]) -> villa::Result<T> {
+        let Some(id) = names.first() else {
+            return Err(villa::Error::internal("a project has no name"));
+        };
+        self.decoded(&from.read_strict(self.name, id)?)
     }
 
     fn decoded(&self, value: &Value) -> villa::Result<T> {

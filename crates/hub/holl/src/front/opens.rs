@@ -74,6 +74,7 @@ impl Opens {
                     Reopen::DenyListMoved => Again::DenyListMoved,
                     Reopen::EngineInstalled => Again::EngineInstalled,
                     Reopen::BaseMoved => Again::BaseMoved,
+                    Reopen::SettingsMoved => Again::SettingsMoved,
                 },
             })?,
             ProjectMove::Deletes => self.apply(Event::Delete { id: named })?,

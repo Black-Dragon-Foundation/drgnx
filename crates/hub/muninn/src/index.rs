@@ -13,6 +13,7 @@ use runstav::methods::Params;
 use runstav::methods::hub::{Degraded, EmbedderStatus, WatchStatus};
 use runstav::methods::search as w;
 use runstav::wire::{Error, ErrorCode};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::Arc;
@@ -23,7 +24,7 @@ use urdr::graph::search::{BoxFuture, EmbedError, Embedder};
 pub type Asked = Result<Result<Value, Error>, Box<Params>>;
 
 /// What `status` says of the search.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct IndexState {
     pub embedder: Option<EmbedderStatus>,
     pub watch: WatchStatus,
@@ -31,7 +32,7 @@ pub struct IndexState {
 }
 
 /// The models of this machine that can embed now, each by the name of the vectors that it makes.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalModels {
     /// The local engine: the provider that the `embed` role names it by, and its model.
     pub engine: Option<(String, String)>,
@@ -40,14 +41,14 @@ pub struct LocalModels {
 }
 
 /// Which of the two.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LocalModel {
     Engine,
     Builtin,
 }
 
 /// Vectors asked of a model of this machine.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmbedAsk {
     pub by: LocalModel,
     /// The model that the asker expects. Another one is an error, never vectors under the wrong name.
@@ -58,7 +59,7 @@ pub struct EmbedAsk {
 }
 
 /// The texts to embed.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EmbedTexts {
     Docs(Vec<String>),
     Question {

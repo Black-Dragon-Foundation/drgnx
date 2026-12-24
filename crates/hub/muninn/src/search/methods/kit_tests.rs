@@ -44,11 +44,52 @@ pub(super) struct FakeHost {
     pub asked_providers: Mutex<usize>,
     /// The path of each text that went to the search, in order.
     pub sent: Mutex<Vec<String>>,
+    /// The rounds that the search made to the host.
+    pub rounds: Mutex<Rounds>,
     /// The owner of the settings' turns.
     tree: saman::tree::Tree,
 }
 
+/// The questions to the host, counted as a link would take them: those that are on their way at the same time are one round.
+#[derive(Default)]
+pub(super) struct Rounds {
+    on_their_way: usize,
+    pub count: usize,
+}
+
+/// One question on its way.
+struct Asked<'a>(&'a Mutex<Rounds>);
+
+impl<'a> Asked<'a> {
+    fn new(rounds: &'a Mutex<Rounds>) -> Asked<'a> {
+        let mut now = saman::lock(rounds);
+        now.count += usize::from(now.on_their_way == 0);
+        now.on_their_way += 1;
+        Asked(rounds)
+    }
+}
+
+impl Drop for Asked<'_> {
+    fn drop(&mut self) {
+        saman::lock(self.0).on_their_way -= 1;
+    }
+}
+
 impl FakeHost {
+    /// ANSWER as the answer to one question. It takes a few turns, so the questions that go out together overlap.
+    fn round<'a, T: Send + 'a>(
+        &'a self,
+        answer: impl Future<Output = T> + Send + 'a,
+    ) -> Boxed<'a, T> {
+        Box::pin(async move {
+            let _asked = Asked::new(&self.rounds);
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+            answer.await
+        })
+    }
+
     /// Ends what the host owns.
     pub async fn end(&self) {
         self.tree.stop(&saman::Cancel::new()).await;
@@ -79,7 +120,7 @@ impl Reader for FakeHost {
 
 impl WhichProject for FakeHost {
     fn which_project<'a>(&'a self, folder: &'a Path) -> Boxed<'a, Result<ProjectIs, Unknown>> {
-        Box::pin(async move {
+        self.round(async move {
             if let Some(why) = saman::lock(&self.unknown).clone() {
                 return Err(Unknown(villa::Error::conflict(why)));
             }
@@ -90,11 +131,11 @@ impl WhichProject for FakeHost {
 
 impl Host for FakeHost {
     /// One project: its epoch is the count of its openings.
-    fn project_moved<'a>(
-        &'a self,
-        _id: &'a str,
+    fn project_moved(
+        &self,
+        _id: &str,
         m: ProjectMove,
-    ) -> Boxed<'a, Result<Option<u64>, String>> {
+    ) -> Boxed<'static, Result<Option<u64>, String>> {
         if matches!(m, ProjectMove::Opens { .. })
             && let Some(why) = saman::lock(&self.refuses).clone()
         {
@@ -109,18 +150,15 @@ impl Host for FakeHost {
         };
         Box::pin(async move { Ok((now > 0).then_some(now)) })
     }
-    fn project_names<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
-        Box::pin(async move {
-            let who = self.door.identify(at).await?;
-            let slug = who
-                .root
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned());
-            Ok(std::iter::once(who.id).chain(slug).collect())
+    fn settings_of<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
+        self.round(async move {
+            self.settings
+                .files_read(self.door.identify(at).await?)
+                .await
         })
     }
     fn is_touched<'a>(&'a self, _root: &'a Path) -> Boxed<'a, bool> {
-        Box::pin(async { false })
+        self.round(async { false })
     }
     fn commit_links(
         &self,
@@ -130,7 +168,7 @@ impl Host for FakeHost {
     }
     fn providers(&self, _chain: Vec<hattr::providers::ChainStep>) -> Boxed<'_, Providers> {
         *saman::lock(&self.asked_providers) += 1;
-        Box::pin(async {
+        self.round(async {
             Providers {
                 embedders: Ok(Vec::new()),
                 vectors: Vec::new(),
@@ -156,7 +194,7 @@ impl Host for FakeHost {
     ) -> Boxed<'a, villa::Result<Vec<HeldText>>> {
         let held = saman::lock(&self.overlay).clone();
         let told = self.sends(told(held, &known));
-        Box::pin(async move { Ok(told) })
+        self.round(async move { Ok(told) })
     }
     fn overlay_paths<'a>(
         &'a self,
@@ -179,7 +217,7 @@ impl Host for FakeHost {
                 unplaced,
             }
         });
-        Box::pin(async move { said.map_err(villa::Error::invalid) })
+        self.round(async move { said.map_err(villa::Error::invalid) })
     }
     fn file_anchors(&self) -> Boxed<'_, villa::Result<Option<Anchored>>> {
         let held = saman::lock(&self.anchors).clone();
@@ -257,6 +295,7 @@ pub(super) async fn rig_under(
         unknown: Mutex::default(),
         asked_providers: Mutex::default(),
         sent: Mutex::default(),
+        rounds: Mutex::default(),
         tree: tree.clone(),
     });
     let hub = Hub::new(&tree);

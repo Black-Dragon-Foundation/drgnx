@@ -269,6 +269,7 @@ async fn fixture_judged(
         (home.path(), state.path()),
         (power_root, permits),
         limits,
+        hrafn::Config::default(),
     )
     .await;
     p.refresh_now().await.unwrap();
@@ -281,12 +282,13 @@ async fn fixture_judged(
     }
 }
 
-/// The project of HOME/src/p with its state in STATE.
+/// The project of HOME/src/p with its state in STATE, under the settings CONFIG.
 async fn open_at(
     b: &saman::Blocking,
     dirs: (&Path, &Path),
     power: (&Path, usize),
     limits: Option<urdr::pressure::Limits>,
+    config: hrafn::Config,
 ) -> Arc<Project> {
     let ((home, state), (power_root, permits)) = (dirs, power);
     let deny = SharedDeny::load(b, home, &home.join(".config/drgnx"));
@@ -301,7 +303,7 @@ async fn open_at(
         state: state.to_path_buf(),
         deny,
         parsers: muninn::parse_worker::test_parsers(b),
-        config: hrafn::Config::default(),
+        config,
         embedders: Vec::new(),
         power_root: power_root.to_path_buf(),
         base: None,
@@ -323,6 +325,19 @@ async fn reopen(
     permits: usize,
     between: impl FnOnce(&Path),
 ) -> Fx {
+    let power = (power_root, permits);
+    reopen_under(b, fx, sources, power, hrafn::Config::default(), between).await
+}
+
+/// [`reopen`] under the settings CONFIG.
+async fn reopen_under(
+    b: &saman::Blocking,
+    fx: Fx,
+    sources: Vec<Arc<dyn Source>>,
+    power: (&Path, usize),
+    config: hrafn::Config,
+    between: impl FnOnce(&Path),
+) -> Fx {
     let Fx {
         _home: home,
         _state: state,
@@ -336,7 +351,7 @@ async fn reopen(
     between(&root);
     // the tests wait for tier 2's work: the speed of the machine's disk must not hold it (`StoreSlow`)
     let never = Some(urdr::pressure::Limits::never_moved());
-    let p = open_at(b, (home.path(), state.path()), (power_root, permits), never).await;
+    let p = open_at(b, (home.path(), state.path()), power, never, config).await;
     p.add_sources(sources);
     Fx {
         _home: home,
@@ -1915,6 +1930,79 @@ fn a_bypass_of_the_deny_list_gives_no_text_to_a_model() {
                 done.left
             );
             assert!(m.texts().is_empty(), "{:?}", m.texts());
+        })
+    })
+    .unwrap()
+}
+
+/// The files that P's index has with their content.
+async fn indexed(p: &Project) -> Vec<String> {
+    p.store()
+        .handle()
+        .read(|c| {
+            let mut st = c.prepare("select path from file where blob is not null order by path")?;
+            let paths = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            Ok(paths)
+        })
+        .await
+        .unwrap()
+}
+
+/// Pattern B. What the settings keep out now is out of the stores when the open is done, before the pass that is due then:
+/// an ignored file has no row and no vector, a `no-embed` file no vector, and the pass brings its row back without one. The
+/// vector of a file that no rule names stays. A search that is off keeps nothing.
+#[test]
+fn new_settings_take_rows_and_vectors_out_at_the_open() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let power = (Path::new("/nonexistent"), 1000);
+            let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+            let fx = fixture(b, vec![m.clone()], power.0, power.1).await;
+            fx.p.index_now().await.unwrap();
+            fx.p.start_tier2();
+            status_until(&fx.p, "idle once nothing is missing", |s| {
+                s.tier2 == Tier2::Idle
+            })
+            .await;
+            assert!(lacking(&fx.p).await.is_empty());
+            // which of the three files have the vectors of their text
+            let texts = m.texts();
+            let with_vectors = async |p: &Project| {
+                let cache = p.cache(&ident()).await.unwrap();
+                let mut out = Vec::new();
+                for word in ["alpha", "beta", "gamma"] {
+                    let keys: Vec<[u8; 32]> = texts
+                        .iter()
+                        .filter(|t| t.contains(&format!("{word}-run")))
+                        .map(|t| hrafn::chunk_key(t))
+                        .collect();
+                    assert!(!keys.is_empty(), "{word}: {texts:?}");
+                    let has = cache.has(KeyKind::Chunk, &keys).await.unwrap();
+                    if has.contains(&true) {
+                        out.push(word);
+                    }
+                }
+                out
+            };
+            assert_eq!(with_vectors(&fx.p).await, ["alpha", "beta", "gamma"]);
+
+            let mut config = hrafn::Config::default();
+            config.user.ignore = vec!["core/beta.el".into()];
+            config.user.no_embed = vec!["core/gamma.el".into()];
+            let fx = reopen_under(b, fx, vec![m.clone()], power, config, |_| {}).await;
+            assert_eq!(with_vectors(&fx.p).await, ["alpha"]);
+            assert!(!indexed(&fx.p).await.contains(&"core/beta.el".to_owned()));
+            fx.p.run_due().await.unwrap().expect("the open's pass");
+            assert_eq!(indexed(&fx.p).await, ["core/alpha.el", "core/gamma.el"]);
+            assert_eq!(lacking(&fx.p).await, Vec::<String>::new());
+
+            let off = hrafn::Config {
+                off: true,
+                ..Default::default()
+            };
+            let fx = reopen_under(b, fx, vec![m.clone()], power, off, |_| {}).await;
+            assert_eq!(indexed(&fx.p).await, Vec::<String>::new());
+            assert_eq!(with_vectors(&fx.p).await, Vec::<&str>::new());
         })
     })
     .unwrap()

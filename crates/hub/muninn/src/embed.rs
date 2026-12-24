@@ -88,6 +88,19 @@ pub struct ProviderEmbedder {
     marked: bool,
 }
 
+/// A [`ProviderEmbedder`] on its way to another process.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ToldEmbedder {
+    port: u16,
+    #[serde(with = "runstav::secret_text")]
+    token: hulda::Secret<String>,
+    provider: String,
+    base: String,
+    /// The model of an Ollama provider; none: it is a TEI provider.
+    ollama: Option<String>,
+    marked: bool,
+}
+
 /// Whether the URL BASE names this machine (`localhost`, 127.x or ::1): the only providers that receive document text
 /// unless their entry says `trusted` (Task 23).
 pub fn is_loopback(base: &str) -> bool {
@@ -140,6 +153,39 @@ impl ProviderEmbedder {
             dims_seen: std::sync::Mutex::new(None),
             marked: false,
         }
+    }
+
+    /// What another process needs to make it again: all but what a probe proved, which each process keeps for itself.
+    pub(crate) fn told(&self) -> ToldEmbedder {
+        ToldEmbedder {
+            port: self.port,
+            token: hulda::Secret::new(self.token.clone()),
+            provider: self.provider.clone(),
+            base: self.base.clone(),
+            ollama: match &self.api {
+                Api::Tei => None,
+                Api::Ollama(model) => Some(model.clone()),
+            },
+            marked: self.marked,
+        }
+    }
+
+    /// The one that TOLD says.
+    pub(crate) fn of(told: ToldEmbedder) -> ProviderEmbedder {
+        let ToldEmbedder {
+            port,
+            token,
+            provider,
+            base,
+            ollama,
+            marked,
+        } = told;
+        let token = token.expose().clone();
+        match ollama {
+            None => ProviderEmbedder::tei(port, token, &provider, &base),
+            Some(model) => ProviderEmbedder::ollama(port, token, &provider, &base, &model),
+        }
+        .marked_trusted(marked)
     }
 
     /// Its entry's `trusted`: text may go to it off this machine too.

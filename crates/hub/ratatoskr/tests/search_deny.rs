@@ -46,7 +46,7 @@ const FILES: &[(&str, &str)] = &[
 
 /// A project at `<home>/proj` of FILES, and a linked worktree of it with a file of its own under `den/` and one that uses
 /// it.
-fn project(b: &saman::Blocking, root: &Root) -> (PathBuf, PathBuf) {
+pub(crate) fn project(b: &saman::Blocking, root: &Root) -> (PathBuf, PathBuf) {
     let dir = root.dir.path().join("h/proj");
     eitri::fs::create_dir_all(b, &dir).unwrap();
     git(b, &dir, &["init", "-q"]);
@@ -78,7 +78,7 @@ fn project(b: &saman::Blocking, root: &Root) -> (PathBuf, PathBuf) {
     (dir, wt)
 }
 
-fn ready(b: &saman::Blocking, root: &Root) -> (Hub, Client) {
+pub(crate) fn ready(b: &saman::Blocking, root: &Root) -> (Hub, Client) {
     let mut hub = Hub::start(b, root, 1);
     let socket = root.socket(b);
     hub.wait_ready(b, &socket);
@@ -88,17 +88,17 @@ fn ready(b: &saman::Blocking, root: &Root) -> (Hub, Client) {
 }
 
 /// One client's questions, each with its own id.
-struct Asks {
+pub(crate) struct Asks {
     c: Client,
     id: u64,
 }
 
 impl Asks {
-    fn new(c: Client) -> Asks {
+    pub(crate) fn new(c: Client) -> Asks {
         Asks { c, id: 100 }
     }
 
-    fn call(&mut self, method: &str, params: Value) -> Value {
+    pub(crate) fn call(&mut self, method: &str, params: Value) -> Value {
         self.id += 1;
         self.c
             .send(json!({"id": self.id, "method": method, "params": params}));
@@ -106,7 +106,7 @@ impl Asks {
     }
 
     /// Until NAME is a symbol of ROOT's index: its first pass has read the files.
-    fn indexed(&mut self, root: &Path, name: &str) {
+    pub(crate) fn indexed(&mut self, root: &Path, name: &str) {
         skuld::wait_until("the file is in the index", FAILED_AFTER.as_secs(), || {
             let a = self.call("search/symbols", json!({"root": root, "name": name}));
             a["result"]["symbols"]
@@ -117,7 +117,7 @@ impl Asks {
     }
 
     /// The hub reads the user's lists again; it answers when they are in force.
-    fn reload(&mut self) {
+    pub(crate) fn reload(&mut self) {
         skuld::wait_until("the lists are read again", FAILED_AFTER.as_secs(), || {
             self.call("graph/privacy", json!({"reload": true}))["result"]
                 .is_object()
@@ -126,7 +126,7 @@ impl Asks {
     }
 
     /// The questions whose answer about ROOT shows FILE, a file that defines NAME.
-    fn shown_by(&mut self, root: &Path, file: &str, name: &str) -> Vec<String> {
+    pub(crate) fn shown_by(&mut self, root: &Path, file: &str, name: &str) -> Vec<String> {
         // each question with the word that shows FILE in its answer: never a word that the question itself says
         let questions = [
             (
@@ -195,7 +195,7 @@ impl Asks {
     }
 
     /// Whether a commit of ROOT shows a changed line of NAME.
-    fn line_in_history(&mut self, root: &Path, sha: &str, name: &str) -> bool {
+    pub(crate) fn line_in_history(&mut self, root: &Path, sha: &str, name: &str) -> bool {
         let found = self.call("search/commits", json!({"root": root, "query": name}));
         let one = self.call(
             "search/commit",
@@ -225,7 +225,7 @@ fn list_file(root: &Root) -> PathBuf {
 }
 
 /// The user's own list names PATH as a KIND.
-fn deny(b: &saman::Blocking, root: &Root, kind: &str, path: &Path) {
+pub(crate) fn deny(b: &saman::Blocking, root: &Root, kind: &str, path: &Path) {
     deny_all(b, root, &[(kind, path)]);
 }
 
@@ -241,7 +241,7 @@ fn deny_all(b: &saman::Blocking, root: &Root, entries: &[(&str, &Path)]) {
     eitri::fs::write(b, file, list.to_string()).unwrap();
 }
 
-fn head(b: &saman::Blocking, dir: &Path) -> String {
+pub(crate) fn head(b: &saman::Blocking, dir: &Path) -> String {
     let out = ratatoskr::proc::Command::new("git")
         .arg("-C")
         .arg(dir)

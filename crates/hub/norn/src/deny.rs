@@ -2402,7 +2402,7 @@ mod tests {
             let h = Home::new(b);
             let real = h.home.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
             eitri::fs::create_dir_all(b, &real).unwrap();
-            eitri::replace_file(b, real.join("x.md"), b"fixture\n").unwrap();
+            eitri::replace_file(b, &real.join("x.md"), b"fixture\n").unwrap();
             eitri::fs::symlink(b, &real, h.home.join("cafe")).unwrap();
             h.deny(b, json!([{"kind": "folder", "path": "~/cafe"}]));
             let hub = SharedDeny::new(h.load(b));

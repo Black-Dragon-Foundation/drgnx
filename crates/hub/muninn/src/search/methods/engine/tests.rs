@@ -11,7 +11,7 @@ use crate::search::engine_setup::EngineSettings;
 use std::path::Path;
 use std::time::Duration;
 
-fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
+pub(in crate::search::methods) fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let ok = crate::proc::Command::new("git")
         .args([
             "-c",

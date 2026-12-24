@@ -32,6 +32,8 @@ mod port_tests;
 #[cfg(test)]
 mod reads_tests;
 mod serve;
+#[cfg(test)]
+mod settings_tests;
 mod slots;
 mod transfer;
 mod user;
@@ -837,17 +839,10 @@ impl Hub {
         Ok(None)
     }
 
-    /// The names the editor's per-project settings of ROOT's project are under (its id and slug).
-    async fn project_names(host: &dyn Host, root: &Path) -> Result<Vec<String>, String> {
-        // git runs (up to 3 s): not on a runtime worker; a git that cannot answer is an error, never the global
-        // settings in the project's place
-        host.project_names(root).await.map_err(|e| e.to_string())
-    }
-
     /// The checkout `search.base` names for ROOT's project, when it does; `Err` (naming git) when the project
     /// cannot be read.
     async fn base_for(host: &dyn Host, root: &Path) -> Result<Option<PathBuf>, String> {
-        let names = Self::project_names(host, root).await?;
+        let names = host.settings_of(root).await.map_err(|e| e.to_string())?;
         let base = Self::own(host, &names, &reads::BASE)?;
         Ok(base.flatten().map(PathBuf::from))
     }
@@ -856,7 +851,7 @@ impl Hub {
     /// `Err` (naming git) when the project cannot be read: never the global settings in its place. The repo's layer
     /// (`.drgnx/search.toml`, in the base checkout) is not read here: tier 1 reads it at every listing.
     async fn config_for(&self, host: &dyn Host, root: &Path) -> Result<Config, String> {
-        let names = Self::project_names(host, root).await?;
+        let names = host.settings_of(root).await.map_err(|e| e.to_string())?;
         // a project that sent no settings has no user layer and is searched
         Ok(Config {
             user: Self::own(host, &names, &reads::RULES)?.unwrap_or_default(),

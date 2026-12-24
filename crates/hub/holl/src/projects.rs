@@ -55,6 +55,8 @@ pub enum Again {
     EngineInstalled,
     /// The branch the index takes as its base moved to another one.
     BaseMoved,
+    /// The settings say other rules for the files of its index, or turn its search off or on.
+    SettingsMoved,
     /// The index process ended.
     IndexEnded,
 }
@@ -226,6 +228,8 @@ pub enum Event {
     IndexEnded,
     /// The index process ended too often and is not started any more.
     IndexDown,
+    /// The user had the index process started again (`services/restart`).
+    IndexUp,
     /// The hub stops.
     Stop,
 }
@@ -452,6 +456,8 @@ impl OpenProjects {
                     };
                 }))
             }
+            // stub of the red run
+            Event::IndexUp => Ok(Vec::new()),
             Event::Stop => {
                 self.stopping = true;
                 Ok(self.each(|p, _| p.state = close(p.state, CloseWhy::HubStop)))

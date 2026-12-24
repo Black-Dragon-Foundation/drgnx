@@ -848,6 +848,19 @@ mod tests {
         assert_eq!(served_by(find("ping").expect("ping")), "hub");
     }
 
+    /// The search's own process answers for the index. The hub answers the two that must work without that process: a read of
+    /// a file as it is on disk, and the user's word on a deny list with a problem.
+    #[test]
+    fn the_index_process_serves_the_search_but_two_rows() {
+        let of_the_search = |name: &str| name.starts_with("search/") || name.starts_with("embed/");
+        for m in registry() {
+            let hub =
+                !of_the_search(m.name) || ["search/read", "search/bypass-deny"].contains(&m.name);
+            let index = m.served_by == Some(crate::service::Service::Index);
+            assert_eq!(index, !hub, "{}", m.name);
+        }
+    }
+
     #[test]
     fn classes_match_the_hand_written_matrix() {
         saman::entry(|b| {

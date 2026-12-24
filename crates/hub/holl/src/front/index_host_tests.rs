@@ -3,14 +3,25 @@
 //! test-pattern: plain (A): each row sets the state through the front and asks the port once.
 
 use super::Front;
+use super::index::linked::{Line, hub_side};
+use crate::link::Link;
+use crate::service_child::{Handler, NoCalls, Served, serve};
+use crate::services::{Boxed, Launch, Process, Spec};
 use crate::store::WorkDb;
+use hattr::host::Reader;
 use hattr::overrides::Override;
+use muninn::far::FarHost;
 use muninn::host::{Host, OpenFail, ProjectMove};
 use runstav::proof::Cap;
 use runstav::registry;
+use runstav::service::{Hello, LinkCaller, Service};
+use runstav::wire::Error;
+use saman::supervise::{How, Policy, Restart};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::UnixStream;
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::{Class, TxMeta, link};
 
@@ -70,12 +81,22 @@ fn with_front(f: impl AsyncFnOnce(Arc<Front>, &Path)) {
 }
 
 #[test]
-fn the_index_port_names_a_project_by_its_id_and_its_folder() {
+fn the_index_port_gives_the_names_of_a_projects_settings_with_its_files_read() {
     with_front(async |front, dir| {
         let root = repo(dir, "porch").await;
-        let names = Host::project_names(&*front, &root).await.unwrap();
+        let file = root.join(".drgnx/settings.toml");
+        crate::clock::blocking(move |b| {
+            eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
+            eitri::fs::write(b, &file, "search.off = true\n").unwrap();
+        })
+        .await
+        .unwrap();
+        let names = Host::settings_of(&*front, &root).await.unwrap();
         assert_eq!(names.len(), 2, "{names:?}");
         assert_eq!(names[1], "porch");
+        // no client asked for the project before
+        let off = Reader::reads(&*front).read("search.off", Some(&names[0]));
+        assert_eq!(off.unwrap().0, json!(true));
     })
 }
 
@@ -228,6 +249,123 @@ fn a_step_of_a_project_counts_from_its_call() {
 #[test]
 fn a_late_step_of_an_earlier_opening_does_not_pass_a_later_one() {
     with_front(async |front, dir| late_steps_change_nothing(&*front, &dir.join("p")).await)
+}
+
+/// The process of the search as a task of the test, which gives the test its end of the link.
+struct InTask {
+    linked: tokio::sync::mpsc::UnboundedSender<Arc<Link>>,
+}
+
+impl Handler for InTask {
+    fn call(
+        self: Arc<Self>,
+        method: String,
+        params: Value,
+        caller: Option<LinkCaller>,
+    ) -> Boxed<'static, Result<Served, Error>> {
+        Arc::new(NoCalls).call(method, params, caller)
+    }
+
+    fn linked(&self, link: Arc<Link>) {
+        saman::delivered(self.linked.send(link), "test: the link of the search");
+    }
+}
+
+/// The task that is the process. Its end ends the task.
+struct Running(Option<saman::Task<()>>);
+
+impl Process for Running {
+    fn pid(&self) -> u32 {
+        41
+    }
+
+    fn end(&mut self, _: Duration) -> Boxed<'_, How> {
+        self.0 = None;
+        Box::pin(async { How::Signal(9) })
+    }
+}
+
+impl Launch for InTask {
+    fn launch(&self) -> Boxed<'_, std::io::Result<(UnixStream, Box<dyn Process>)>> {
+        Box::pin(async move {
+            let (hub, service) = UnixStream::pair()?;
+            let handler = Arc::new(InTask {
+                linked: self.linked.clone(),
+            });
+            let hello = Hello {
+                build: crate::version::build_id().to_string(),
+                service: Service::Index,
+                follows: Vec::new(),
+            };
+            let task = saman::spawn("test:search", async move {
+                annall::done(serve(service, hello, handler).await, "test: the search");
+            });
+            let process: Box<dyn Process> = Box::new(Running(Some(task)));
+            Ok((hub, process))
+        })
+    }
+}
+
+/// F with the port to FRONT as the process of the search has it: over the link of its service.
+async fn over_the_link(front: &Arc<Front>, f: impl AsyncFnOnce(&dyn Host)) {
+    let (linked, mut links) = tokio::sync::mpsc::unbounded_channel();
+    let spec = Spec {
+        service: Service::Index,
+        policy: Policy::on_hello(Restart::Permanent, Duration::from_secs(30)),
+        launch: Arc::new(InTask { linked }),
+        feeds: Vec::new(),
+        hub: hub_side(front),
+        first: Arc::new(Vec::new),
+    };
+    front.services.keep(&front.tree, spec);
+    let link = crate::clock::real_timeout(Duration::from_secs(10), links.recv())
+        .await
+        .expect("in time")
+        .expect("a link");
+    let port = FarHost::new(
+        Arc::new(Line(link)),
+        Reader::reads(&**front),
+        front.bus.bus().clone(),
+    );
+    f(&port).await;
+}
+
+#[test]
+fn a_step_of_a_project_over_the_link_counts_from_its_call() {
+    with_front(async |front, dir| {
+        over_the_link(&front, async |port| {
+            steps_count_from_their_calls(port, &dir.join("p")).await;
+        })
+        .await
+    })
+}
+
+#[test]
+fn a_late_step_over_the_link_does_not_pass_a_later_opening() {
+    with_front(async |front, dir| {
+        over_the_link(&front, async |port| {
+            late_steps_change_nothing(port, &dir.join("p")).await;
+        })
+        .await
+    })
+}
+
+/// Many steps with nobody who waits for their answers: the list has the last one, and each answer that is waited for has the
+/// epoch of its own opening.
+#[test]
+fn two_hundred_steps_over_the_link_keep_their_order() {
+    with_front(async |front, dir| {
+        over_the_link(&front, async |port| {
+            let root = dir.join("p");
+            for epoch in 1..=200 {
+                let opens = port.project_moved("p1", ProjectMove::Opens { root: root.clone() });
+                let why = OpenFail::Index;
+                drop(port.project_moved("p1", ProjectMove::OpenFailed { epoch, why }));
+                assert_eq!(opens.await, Ok(Some(epoch)));
+            }
+        })
+        .await
+    })
 }
 
 /// The user's other settings stay when the search sets its own, and a second answer replaces the first.
