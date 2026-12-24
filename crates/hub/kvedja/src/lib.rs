@@ -6,8 +6,8 @@
 //! `supervise` (`ensure` and `stop`), `idle` (which file the restart-when-idle watch looks at), `mcp` (the search
 //! tools and their `Backend` trait; the hub's own backend stays in `ratatoskr`), `version` (the numbers `version`
 //! prints; the build id is `ratatoskr`'s and is passed in), `update` and the command files (`*_cli`, `agents_kit`,
-//! `agents_run`), `bridge` (`mcp-bridge`) and `cli` (the command line), with `run_client`: it runs every command
-//! `kvedja` owns and gives the hub-side ones back to the binary.
+//! `agents_run`), `bridge` (`mcp-bridge`), `eval` (the token benchmark) and `cli` (the command line), with
+//! `run_client`: it runs every command `kvedja` owns and gives the hub-side ones back to the binary.
 
 pub mod agents_cli;
 pub mod agents_kit;
@@ -18,6 +18,7 @@ pub mod client;
 pub mod control;
 pub mod door_cli;
 pub mod embed_serve;
+pub mod eval;
 pub mod folder;
 pub mod graph_cli;
 pub mod idle;

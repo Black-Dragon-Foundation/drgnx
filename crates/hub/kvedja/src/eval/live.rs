@@ -1,6 +1,6 @@
 //! The live arm of the token benchmark (`ratatoskr eval tokens claude --live`, agent workbench Task 31). No launcher of
 //! its own: each task of each arm is a scripted session through the hub's agent path (the one `ratatoskr agents run`
-//! uses: `kvedja::agents_run::play` on the user's connection), in a clone of the repository at the task's start commit.
+//! uses: [`crate::agents_run::play`] on the user's connection), in a clone of the repository at the task's start commit.
 //! The session, its record and its token counts are the hub's: `timeline/get` answers them, and
 //! [`super::tokens::run_of`] reads them. The user starts this by hand; no test reaches it (a test replays a recorded
 //! `timeline/get` answer through `run_of`).
@@ -10,10 +10,10 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::agents_run::{self, Wire};
 use draugr::Spec;
 use draugr::git::{GitCall, Place};
 use hulda::Secret;
-use kvedja::agents_run::{self, Wire};
 use runstav::methods::timeline::Timeline;
 use runstav::paths::Env;
 use serde_json::json;
@@ -47,7 +47,7 @@ pub fn run_all(
     live: &Live<'_>,
     tasks: &[Task],
 ) -> villa::Result<Vec<TaskRun>> {
-    let mut client = kvedja::client::Client::user(b, env, Duration::from_secs(5))?;
+    let mut client = crate::client::Client::user(b, env, Duration::from_secs(5))?;
     let mut runs = Vec::new();
     for task in tasks {
         for (arm, profile) in [

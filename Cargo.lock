@@ -6193,7 +6193,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
- "toml_edit",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",

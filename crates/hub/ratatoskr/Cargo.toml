@@ -59,7 +59,6 @@ runstav = { path = "../runstav", version = "0.1.0" }
 regex.workspace = true
 # the importer's ignore list (records::ignore): `.drgnx/records.toml`, gitignore syntax
 gix-ignore = { workspace = true }
-toml_edit = { workspace = true }
 # the minimap's density scan of huge files (view::minimap::density)
 memchr.workspace = true
 # hub-built view rows (view): the row and patch types and their diff

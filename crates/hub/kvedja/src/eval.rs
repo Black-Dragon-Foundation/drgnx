@@ -3,7 +3,7 @@
 pub mod live;
 pub mod tokens;
 
-use kvedja::cli::EvalArgs;
+use crate::cli::EvalArgs;
 use runstav::paths::Env;
 use std::path::{Path, PathBuf};
 
@@ -53,7 +53,7 @@ pub fn run(b: &saman::Blocking, env: &Env, args: EvalArgs) -> villa::Result<()> 
             let work = stig::state().join("eval-tokens");
             eitri::fs::create_dir_all(b, &work)?;
             let keys = keys_fd
-                .map(|fd| kvedja::agents_run::keys_from_fd(b, fd))
+                .map(|fd| crate::agents_run::keys_from_fd(b, fd))
                 .transpose()?;
             let live = live::Live {
                 repo: &repo,

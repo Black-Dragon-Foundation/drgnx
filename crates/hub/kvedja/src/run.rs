@@ -4,12 +4,13 @@
 
 use crate::cli::Command;
 use crate::{
-    agents_cli, bridge, door_cli, embed_serve, graph_cli, job_cli, jobs_cli, machines_cli,
+    agents_cli, bridge, door_cli, embed_serve, eval, graph_cli, job_cli, jobs_cli, machines_cli,
     outside_cli, packs_cli, plugins_cli, recording_cli, runner_cli, search_cli, settings_cli,
     setups_cli, stacks_cli, store_cli, supervise, trust_cli, update, version,
 };
 use runstav::paths::Env;
 use std::process::ExitCode;
+use stofn::exit::Exit;
 
 /// An exit status as the process's exit code.
 fn code(c: i32) -> ExitCode {
@@ -90,6 +91,14 @@ pub fn run_client(
         Command::Recording(r) => code(recording_cli::run(b2, &r)),
         // No hub either: the file's one writer must not run, and the command backs the file up first.
         Command::Store(s) => code(store_cli::run(b2, &env(), s)),
+        // No hub to reach for `tasks` and `report`; `claude --live` drives a running hub through a client.
+        Command::Eval(args) => match eval::run(b2, &env(), args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                annall::err_line(&format!("ratatoskr: {e}"));
+                ExitCode::from(Exit::Usage as u8)
+            }
+        },
         other => return Err(Box::new(other)),
     })
 }
