@@ -255,6 +255,12 @@ pub trait Hub: Send + Sync {
         Box::pin(async { None })
     }
 
+    /// The lines that a `code` read of FILE (absolute) adds: one for each memory that is about it. The default (no hub):
+    /// none.
+    fn read_memories(&self, _file: PathBuf) -> BoxFuture<'_, Vec<String>> {
+        Box::pin(async { Vec::new() })
+    }
+
     /// The question OP of the `code` tool (`search`, `symbols`, `outline`, …) with ARGS, about the project at ROOT, the
     /// folder the caller works in: the hub's index answers it. SESSION names the caller for its seen ledger (an outside
     /// agent's bridge identity, or `session:SID`); none: no ledger. The default (no hub): refused.

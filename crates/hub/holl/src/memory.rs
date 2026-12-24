@@ -95,13 +95,10 @@ impl Search for HrafnSearch {
 #[cfg(test)]
 mod wiring_tests;
 
-/// The project scope a folder stands for: the name of the repository folder around it (none: the org's memories only).
+/// The project scope a folder stands for: that of the repository around it, as [`muninn::anchored`] names it for a
+/// read (none: the org's memories only).
 fn scope_of(b: &saman::Blocking, home: &Option<PathBuf>) -> Option<String> {
-    let home = home.as_deref()?;
-    home.ancestors()
-        .find(|a| eitri::fs::present(b, a.join(".git")))
-        .and_then(Path::file_name)
-        .map(|n| n.to_string_lossy().into_owned())
+    muninn::anchored::project_of(b, home.as_deref()?)
 }
 
 /// The hub's weekly memory check, asked on the hub's timer: it runs when a week has passed since the stored last-run

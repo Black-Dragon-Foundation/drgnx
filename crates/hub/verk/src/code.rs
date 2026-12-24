@@ -2,6 +2,8 @@
 //! its `args`. The ops are the search tools of `kvedja::mcp`; the hub answers them ([`super::Hub::code`]) for the folder the
 //! caller works in, so the caller names no root and cannot ask about another project. Every op is a read, in every tier.
 
+use std::path::PathBuf;
+
 use mimir::{ArgsError, BoxFuture, Tool, ToolResult};
 use serde_json::{Value, json};
 
@@ -92,48 +94,37 @@ impl Tool<Ctx> for Code {
                     "code is about the folder you work in, and this call has none".to_string(),
                 );
             };
-            let paths = read_of(op, &args, &root);
+            let file = read_of(op, &args, &root);
             let answer = ctx
                 .0
                 .hub()
                 .code(root, session_of(&ctx.1), op.to_string(), args)
                 .await;
-            with_memories(ctx, answer, paths).await
+            with_memories(ctx, answer, file).await
         })
     }
 }
 
-/// The paths that an anchor can name for what OP with ARGS reads in the folder ROOT: the file's path below the checkout,
-/// and that path below the checkout's own folder (a record of the folder above names it so). Empty for an op that reads
-/// no one file.
-fn read_of(op: &str, args: &Value, root: &std::path::Path) -> Vec<String> {
+/// The file that OP with ARGS reads in the folder ROOT (the call's `worktree`, when it names one); None for an op that
+/// reads no one file.
+fn read_of(op: &str, args: &Value, root: &std::path::Path) -> Option<PathBuf> {
     if !matches!(op, "read" | "outline") {
-        return Vec::new();
+        return None;
     }
-    let Some(path) = args.get("path").and_then(Value::as_str) else {
-        return Vec::new();
-    };
+    let path = args.get("path").and_then(Value::as_str)?;
     let base = args
         .get("worktree")
         .and_then(Value::as_str)
         .map_or(root, std::path::Path::new);
-    let path = std::path::Path::new(path);
-    let Some(below) = path.strip_prefix(base).unwrap_or(path).to_str() else {
-        return Vec::new();
-    };
-    let mut paths = vec![below.to_owned()];
-    if let Some(name) = base.file_name().and_then(std::ffi::OsStr::to_str) {
-        paths.push(format!("{name}/{below}"));
-    }
-    paths
+    Some(base.join(path))
 }
 
-/// ANSWER with a line for each memory that anchors one of PATHS. An answer that failed stays as it is, and so does one
-/// whose memories cannot be read.
-async fn with_memories(ctx: &Ctx, answer: ToolResult, paths: Vec<String>) -> ToolResult {
-    if paths.is_empty() {
+/// ANSWER with a line for each memory that is about FILE: the hub tells which ([`Hub::read_memories`]). An answer that
+/// failed stays as it is.
+async fn with_memories(ctx: &Ctx, answer: ToolResult, file: Option<PathBuf>) -> ToolResult {
+    let Some(file) = file else {
         return answer;
-    }
+    };
     let ToolResult::Ok {
         mut text,
         structured,
@@ -141,19 +132,9 @@ async fn with_memories(ctx: &Ctx, answer: ToolResult, paths: Vec<String>) -> Too
     else {
         return answer;
     };
-    let lines = ctx
-        .0
-        .db()
-        .read(move |c| Ok(norn::write::memory::anchors::about(c, &paths)?))
-        .await;
-    match lines {
-        Ok(lines) => {
-            for line in lines {
-                text.push('\n');
-                text.push_str(&line);
-            }
-        }
-        Err(e) => tracing::warn!("code: the memories of a read are not read: {e}"),
+    for line in ctx.0.hub().read_memories(file).await {
+        text.push('\n');
+        text.push_str(&line);
     }
     ToolResult::Ok { text, structured }
 }

@@ -54,6 +54,33 @@ async fn world(dir: &Path) -> (Arc<Front>, PathBuf) {
     (f, root)
 }
 
+// [D] a temp folder with hand-made git folders
+#[test]
+fn a_recall_in_a_linked_worktree_is_that_of_the_repositorys_project() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let admin = dir.path().join("drgnx/.git/worktrees/w");
+        let tree = dir.path().join("drgnx/.claude/worktrees/w");
+        eitri::fs::create_dir_all(b, &admin).unwrap();
+        eitri::fs::create_dir_all(b, tree.join("src")).unwrap();
+        eitri::fs::write(b, admin.join("commondir"), "../..\n").unwrap();
+        eitri::fs::write(
+            b,
+            tree.join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .unwrap();
+        for home in [dir.path().join("drgnx"), tree.join("src")] {
+            assert_eq!(
+                super::scope_of(b, &Some(home.clone())).as_deref(),
+                Some("drgnx"),
+                "{home:?}"
+            );
+        }
+    })
+    .unwrap();
+}
+
 // [D] a temp front
 #[test]
 fn a_hooked_file_write_is_a_fact_made_by_the_agent_whatever_its_words_say() {

@@ -593,6 +593,11 @@ records replace Claude's auto-memory; they are the one store, and a file in cont
   makes the memory stale. A file that the index has not read yet, or has read as it was before the last change, gives no
   verdict. A `symbol:` anchor is not looked at. A `code` read does not open a project, and a change between a write and
   the first look is not seen.
+- **Which file an anchor means.** `muninn::anchored` is the one rule, for the stale check and for the lines that a
+  `code` read adds: the records' folder's own file of the path, else that of the first repository directly below it. A
+  read asks it with no open project: the file in a linked worktree is that of the repository's main checkout, and the
+  checkout's folder names the project that a `project:NAME` memory must have. The read looks at the records' folder only
+  when an anchor's path ends the file's.
 - **Authority.** `rule` (the user's own words are in `source.words`), `fact`, or `observation`. A capture writes only
   observations, as candidates. A rule is rewritten, forgotten or replaced by the user or the hub only.
 - **Writes.** `write::memory::write` checks the name, the secrets (`runstav::secrets::looks_like_secret`) and the

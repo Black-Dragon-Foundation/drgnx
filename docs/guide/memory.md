@@ -35,6 +35,11 @@ A memory can name the files that it is about, as anchors (`file:PATH` or `symbol
 
 - When an agent reads or outlines such a file with `code`, the answer ends with one line for each memory that anchors it,
   at most five. A last line says how many more there are.
+- An anchor means one file below the folder of your records: that folder's own file of the path, else the file of the
+  first repository directly below it that has the path. A file outside that folder gets no line. A read in a linked
+  worktree of a repository gets the lines of the repository's file.
+- A memory of one project (`project:NAME`) shows only for the files of that project: the repository of that name. A
+  linked worktree belongs to its repository's project, also for `memory` recall.
 - When the content of an anchored file changes, or the file goes away, the memory becomes stale. It is still recalled,
   and its line says which anchor changed. Confirm it, or write it again, when it is still true. This works for `file:`
   anchors of a project that is open in the hub. A search opens a project; a `code` read alone does not.
