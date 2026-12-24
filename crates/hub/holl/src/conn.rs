@@ -36,7 +36,7 @@ pub use stofn::caller::peer_allowed;
 /// a line written only after writing it all (a `Written` follows its `Push`), and at most one of a refused and a stuck
 /// write, then ends.  When the queue was finished and written whole (never closed), the write half comes back:
 /// `mcp/attach` hands it on.
-async fn write_loop(mut w: OwnedWriteHalf, out: Arc<Outbox>) -> Option<OwnedWriteHalf> {
+pub(crate) async fn write_loop(mut w: OwnedWriteHalf, out: Arc<Outbox>) -> Option<OwnedWriteHalf> {
     while let Some(line) = out.next().await {
         let mut rest = line.as_bytes();
         while !rest.is_empty() {
@@ -197,6 +197,7 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
                 || owner_gone::serve(&front, &out, &l).await
                 || advance::serve(&out, &l).await
                 || runner_line::serve(&front, &out, &l).await
+                || probe::serve(&front, &out, &l, session.conn).await
                 || matrix_ask::serve(&front, &out, &l).await
                 || browser_endpoint::serve(&out, &l).await
                 || real_wait::serve(&out, &l)
@@ -275,6 +276,7 @@ async fn sequenced(
                             || owner_gone::serve(front, out, &l).await
                             || advance::serve(out, &l).await
                             || runner_line::serve(front, out, &l).await
+                            || probe::serve(front, out, &l, session.conn).await
                             || matrix_ask::serve(front, out, &l).await
                             || browser_endpoint::serve(out, &l).await
                             || real_wait::serve(out, &l)
@@ -683,6 +685,50 @@ mod runner_line {
         let said = front.core.exec.line_from_local_runner(text).await;
         if let Some(id) = req.id {
             super::hook_answer(out, &req.method, id, json!(said));
+        }
+        true
+    }
+}
+
+/// `__test_probe {service, method, params}` (test-hooks): the call sent to that service on its link, as a call of its
+/// method from this connection would be, and answered when the service answers.
+#[cfg(feature = "test-hooks")]
+mod probe {
+    use super::Outbox;
+    use crate::front::Front;
+    use runstav::wire::Request;
+    use std::sync::Arc;
+
+    /// Serve LINE when it is a `__test_probe` request (true), else leave it to the dispatcher.
+    pub(super) async fn serve(front: &Front, out: &Arc<Outbox>, line: &str, conn: u64) -> bool {
+        let Ok(req) = serde_json::from_str::<Request>(line) else {
+            return false;
+        };
+        if req.method != "__test_probe" {
+            return false;
+        }
+        let service = serde_json::from_value(req.params["service"].clone());
+        let (Ok(service), Some(method)) = (service, req.params["method"].as_str()) else {
+            return true;
+        };
+        let answer = front.services.call(
+            service,
+            method,
+            req.params["params"].clone(),
+            Some(runstav::service::LinkCaller {
+                class: runstav::registry::Class::User,
+                sid: None,
+                job: None,
+                conn_id: conn,
+            }),
+        );
+        if let Some(id) = req.id {
+            let out = out.clone();
+            saman::spawn("test:probe", async move {
+                let result = answer.await.map(|a| a.result);
+                out.push(crate::front::answer_line_off(0, None, id, result, vec![]).await);
+            })
+            .detach("ends with its call");
         }
         true
     }

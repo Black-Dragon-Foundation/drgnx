@@ -50,6 +50,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20      ratatoskr packs sync --builtin OUT [--sources DIR] [PACK...] | pin REPO COMMIT [--src DIR] | translate PACKDIR OUT   (the pack job; pin a grammar; the generic mode's queries)\n\
     \x20      ratatoskr packs install [PACK...]   (build the hub's grammars: symbols and outlines need them)\n\
     \x20      ratatoskr plugins install PATH [--replace] | list [--json] | remove NAME   (plugins; approve them in drgnx)\n\
+    \x20      ratatoskr services restart NAME   (start a process of the hub again)\n\
     \x20      ratatoskr search index ROOT [--rebuild] [--now]   (build or rebuild a project's code index)\n\
     \x20      ratatoskr search query ROOT QUESTION... [-k N] [--scope code|tests|docs|all] [--json]\n\
     \x20      ratatoskr search download MODEL [--consent-bytes N]   (without N: lists every file, the total and the command; with N: consent, and start it)\n\
@@ -207,6 +208,8 @@ pub enum Command {
     Packs(crate::packs_cli::PacksCommand),
     /// `plugins …`: installing plugins (`crate::plugins_cli`).
     Plugins(crate::plugins_cli::PluginsCommand),
+    /// `services …`: the processes the hub runs for itself (`crate::services_cli`).
+    Services(crate::services_cli::ServicesCommand),
     /// `search …`: Hrafn from a terminal, and the MCP `search` tool on stdio (`crate::search_cli`).
     Search(crate::search_cli::SearchCommand),
     /// `embed serve …`: the vector server, through the running hub (`crate::embed_serve`).
@@ -214,6 +217,14 @@ pub enum Command {
     /// `embed-worker …`: Hrafn's embed worker, a child of the hub (`muninn::search::worker`). `main` runs it before
     /// any tokio runtime.
     EmbedWorker(muninn::search::worker::WorkerArgs),
+    /// `service NAME DIR SOCKET`: a service of the hub as a process of its own (`holl::service_child`), started by the
+    /// hub with its link as descriptor 3, its folder and the path its control socket is beside. `main` runs it before
+    /// any tokio runtime.
+    Service {
+        name: String,
+        dir: PathBuf,
+        socket: PathBuf,
+    },
     /// `hrafn-parse --lib FILE --grammar NAME --sha256 HASH`: a fetched pack's parse worker (`hrafn::chunk::worker`),
     /// framed JSON on stdin and stdout, started by the hub under Gleipnir.
     HrafnParse {
@@ -588,6 +599,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         "runner" => crate::runner_cli::parse(p.raw_args().map_err(e)?).map(Command::Runner),
         "packs" => crate::packs_cli::parse(p.raw_args().map_err(e)?).map(Command::Packs),
         "plugins" => crate::plugins_cli::parse(p.raw_args().map_err(e)?).map(Command::Plugins),
+        "services" => crate::services_cli::parse(p.raw_args().map_err(e)?).map(Command::Services),
         "search" => crate::search_cli::parse(p.raw_args().map_err(e)?).map(Command::Search),
         "embed" => crate::embed_serve::parse(p.raw_args().map_err(e)?).map(Command::Embed),
         #[cfg(feature = "test-hooks")]
@@ -619,6 +631,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
         }
         "embed-worker" => embed_worker(&mut p).map(Command::EmbedWorker),
         "hrafn-parse" => hrafn_parse(&mut p),
+        "service" => {
+            let name = p.value().map_err(e)?.to_string_lossy().into_owned();
+            let dir = PathBuf::from(p.value().map_err(e)?);
+            let socket = PathBuf::from(p.value().map_err(e)?);
+            Ok(Command::Service { name, dir, socket })
+        }
         "recording" => {
             crate::recording_cli::parse(p.raw_args().map_err(e)?).map(Command::Recording)
         }

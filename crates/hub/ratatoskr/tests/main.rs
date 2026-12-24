@@ -51,6 +51,7 @@ mod search_sources;
 mod search_state;
 mod search_tools;
 mod server;
+mod services;
 mod session_life;
 mod skills;
 mod stall_file;

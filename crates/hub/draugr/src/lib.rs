@@ -40,3 +40,24 @@ pub use spawn::{
     spawn_now, spawn_pinned, spawn_pinned_with, spawn_with,
 };
 pub use starttime::{boot_id, start_time};
+
+/// The descriptor TARGET that this process's starter passed to it ([`spawn::Spec::pass_fds`]): owned from here, and
+/// closed in every child this process starts. One time for each number; a number that holds nothing is an error.
+pub fn passed_fd(target: i32) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    // one bit for each number that this process has taken
+    static TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
+    if !(3..64).contains(&target) {
+        return Err(invalid());
+    }
+    // SAFETY: fcntl reads and sets the flags of a number; it touches no memory
+    if unsafe { libc::fcntl(target, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if TAKEN.fetch_or(1 << target, std::sync::atomic::Ordering::AcqRel) & (1 << target) != 0 {
+        return Err(invalid());
+    }
+    // SAFETY: the number is open (fcntl took it), the starter gave it to this process alone, and TAKEN gives it out once
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(target) })
+}

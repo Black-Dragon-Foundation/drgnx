@@ -15,6 +15,7 @@ use runstav::line;
 use runstav::methods::Params;
 use runstav::methods::hub::Refusals as RefusalsResult;
 use runstav::registry::{self, Class, Method};
+use runstav::service::Service;
 use runstav::wire::{Error, ErrorCode, Id, Request};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -52,10 +53,44 @@ pub enum ErrorAnswerOrDrop {
     Refused(Refusal),
     /// A line that is no request and has no id: logged and dropped (nobody waits for it).
     Drop(String),
+    /// A call of a method that a service serves: it passed steps 1 to 3 and goes there undecoded.
+    Elsewhere(Box<Routed>),
+}
+
+/// A call to forward to a service.
+pub struct Routed {
+    pub id: Option<Id>,
+    pub method: &'static str,
+    pub service: Service,
+    /// The client's params as they came: the service decodes them.
+    pub params: Value,
+    /// The dropped top-level keys of the line.
+    pub ignored: Vec<String>,
+}
+
+/// The params are the client's and can hold a key: they are not shown.
+impl std::fmt::Debug for Routed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Routed")
+            .field("id", &self.id)
+            .field("method", &self.method)
+            .field("service", &self.service)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Steps 1–4 for LINE on a connection of CLASS whose hello said PROTO (0: no hello).
 pub fn prelude(class: Class, proto: u32, line: &str) -> Result<Call, ErrorAnswerOrDrop> {
+    prelude_over(registry::find, class, proto, line)
+}
+
+/// [`prelude`] with the registry FIND reads: a test gives it a row of a service.
+fn prelude_over(
+    find: impl Fn(&str) -> Option<&'static Method>,
+    class: Class,
+    proto: u32,
+    line: &str,
+) -> Result<Call, ErrorAnswerOrDrop> {
     let v = line::parse_strict(line).map_err(|e| match e.id {
         Some(id) => refuse_with(Some(id), None, ErrorCode::InvalidParams, e.message, e.path),
         None => ErrorAnswerOrDrop::Drop(format!(
@@ -103,7 +138,7 @@ pub fn prelude(class: Class, proto: u32, line: &str) -> Result<Call, ErrorAnswer
         )
     };
     // 1
-    let Some(m) = registry::find(&req.method) else {
+    let Some(m) = find(&req.method) else {
         return Err(refuse(
             ErrorCode::NoMethod,
             format!("no method {}", cut(&req.method)),
@@ -136,6 +171,16 @@ pub fn prelude(class: Class, proto: u32, line: &str) -> Result<Call, ErrorAnswer
             ),
             None,
         ));
+    }
+    // a service's method: the service decodes the params and answers
+    if let Some(service) = m.served_by {
+        return Err(ErrorAnswerOrDrop::Elsewhere(Box::new(Routed {
+            id: req.id.clone(),
+            method: m.name,
+            service,
+            params: req.params,
+            ignored: extra,
+        })));
     }
     // 4
     let (params, mut ignored) =
@@ -235,6 +280,7 @@ pub(crate) mod tests {
         match r {
             Err(ErrorAnswerOrDrop::Refused(r)) => r,
             Err(ErrorAnswerOrDrop::Drop(why)) => panic!("dropped: {why}"),
+            Err(ErrorAnswerOrDrop::Elsewhere(r)) => panic!("{} forwarded", r.method),
             Ok(c) => panic!("{} passed", c.method.name),
         }
     }
@@ -302,6 +348,106 @@ pub(crate) mod tests {
         assert_eq!(c.ignored, ["q"]);
         // no hello (proto 0) on a user connection is not proto
         assert!(prelude(User, 0, r#"{"id":1,"method":"job/status"}"#).is_ok());
+    }
+
+    /// A row that the index service serves, made of `ping`'s.
+    fn elsewhere() -> &'static Method {
+        let ping = registry::find("ping").expect("ping");
+        Box::leak(Box::new(Method {
+            name: "t/elsewhere",
+            served_by: Some(Service::Index),
+            ..*ping
+        }))
+    }
+
+    /// A call of a service's method is checked for its class, then goes on with its params as they came.
+    #[test]
+    fn a_call_of_a_service_is_forwarded_undecoded() {
+        let row = elsewhere();
+        let line = r#"{"id":1,"method":"t/elsewhere","params":{"anything":[1]},"x":2}"#;
+        let over = |class| prelude_over(|_| Some(row), class, 0, line);
+        let Err(ErrorAnswerOrDrop::Elsewhere(r)) = over(Class::User) else {
+            panic!("not forwarded");
+        };
+        assert_eq!((r.method, r.service), ("t/elsewhere", Service::Index));
+        assert_eq!(r.id, Some(Id::Num(1)));
+        assert_eq!(r.params, json!({"anything": [1]}));
+        assert_eq!(r.ignored, ["x"]);
+        assert!(
+            !format!("{r:?}").contains("anything"),
+            "its params are in no text"
+        );
+        // the checks of the hub come first
+        let denied = Method {
+            classes: &[Class::User],
+            served_by: Some(Service::Index),
+            ..*row
+        };
+        let denied: &'static Method = Box::leak(Box::new(denied));
+        assert_eq!(
+            code(prelude_over(|_| Some(denied), Class::Agent, 0, line)),
+            ErrorCode::NotAllowed
+        );
+    }
+
+    /// The lines of SOURCE that bind what the params of VARIANT hold.
+    fn readers(variant: &str, source: &str) -> Vec<usize> {
+        let binding = format!("Params::{variant}(");
+        source
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| {
+                line.match_indices(&binding)
+                    .any(|(at, _)| !line[at + binding.len()..].starts_with("_)"))
+            })
+            .map(|(n, _)| n + 1)
+            .collect()
+    }
+
+    /// The `.rs` files under DIR.
+    fn sources(b: &saman::Blocking, dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in eitri::fs::read_dir(b, dir).expect("readable").flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                sources(b, &path, out);
+            } else if path.extension().is_some_and(|x| x == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// No gate of the hub reads the params of a row that a service serves: the hub forwards them undecoded, so a gate
+    /// that read them would be skipped.
+    #[test]
+    fn no_hub_code_reads_the_params_of_a_routed_row() {
+        let text = "Params::SearchRead(p) => gate(p),\n Params::SearchRead(_) => {}\nParams::SearchReadX(p)";
+        assert_eq!(readers("SearchRead", text), [1]);
+        saman::entry(|b| {
+            let mut files = Vec::new();
+            sources(
+                b,
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+                &mut files,
+            );
+            let printed = registry::methods_json();
+            let rows = printed["methods"].as_array().expect("methods");
+            for m in rows
+                .iter()
+                .filter_map(|m| registry::find(m["name"].as_str()?))
+                .filter(|m| m.served_by.is_some())
+            {
+                for file in &files {
+                    let source = eitri::fs::read_to_string(b, file).expect("readable");
+                    assert!(
+                        readers(m.variant, &source).is_empty(),
+                        "{} reads the params of {}, which a service serves",
+                        file.display(),
+                        m.name
+                    );
+                }
+            }
+        })
+        .expect("a blocking thread");
     }
 
     #[test]

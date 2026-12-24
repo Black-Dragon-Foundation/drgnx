@@ -698,7 +698,7 @@ impl WorkerEmbedder {
                 stopped: std::sync::atomic::AtomicBool::new(false),
                 sup: Arc::new(Mutex::new(saman::supervise::Supervised::new(
                     "embed-worker",
-                    saman::supervise::Policy::Transient,
+                    saman::supervise::Policy::on_spawn(saman::supervise::Restart::Transient),
                 ))),
             }),
             turns,

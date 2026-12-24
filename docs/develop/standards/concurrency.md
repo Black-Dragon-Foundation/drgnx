@@ -271,16 +271,27 @@ and only in a debug build. `turn_spent()` gives the count since the last read an
 check reads it per owner turn and fails a turn whose units grow with the size of the fixture.
 
 **Supervision** (`saman::supervise`). A child process the hub keeps (the local runner, the embedding engine, the embed
-worker, a pack's parse worker) has one state, `ChildState` (`Starting`, `Running`, `Backoff { until, restarts }`,
-`Down { reason }`), and one writer, the pure `transition(state, event, policy, history, now)`. The rules are OTP's:
+worker, a pack's parse worker) has one state, `ChildState` (`Starting`, `Running { pid }`, `Backoff { until, restarts,
+how }`, `Down { reason }`), and one writer, the pure `transition(state, event, policy, history, now)`. The rules are
+OTP's:
 
-- A `Policy` says what an end means. `Permanent`: started again after every end. `Transient`: only after a crash; a normal
-  end (the engine that stops after its idle time) is `Down { Stopped }`, counts nothing, and the owner starts it again at
-  its next request. `Temporary`: never started again by the supervisor.
+- A `Policy` says what an end means (`restart`), when the child counts as running (`start`) and how many handled ends in
+  a row put it down (`handled_in_a_row`).
+- `restart`: `Permanent` is started again after every end. `Transient`: only after a crash; a normal end (the engine that
+  stops after its idle time) is `Down { Stopped }`, counts nothing, and the owner starts it again at its next request.
+  `Temporary`: never started again by the supervisor.
+- `start`: `OnSpawn` (a child with no hello) runs when its owner starts it. `Hello { within }` runs only at its hello,
+  with its process id; the owner ends it when none comes in `within`. `pid` is `None` when the owner did not report a
+  process id; it does not say that there is no process.
+- The end of a process is typed (`How`), and `Backoff` and `Down { Intensity }` keep the last one.
 - The restart intensity is 3 restarts in 60 s (`INTENSITY`, `WINDOW`). The next crash puts the child `Down { Intensity }`:
   it stays down until the hub restarts, with one WARN and one notice (`set_notice_sink`; the hub sends it as a `notice`
   event). A restart waits 1 s, 2 s, then 4 s (at most 8 s).
-- `Supervised` owns one child's state, its restart times and its `Service` `Beat` (label `starting`, `running`,
+- An end that the owner handled (it removed the cause: `handled_end`) does not count for the intensity, and waits as each
+  other restart. The third handled end in a row (`HANDLED_IN_A_ROW`) with no `progress()` between is `Down { Handled }`,
+  however far apart they are.
+- An owner may refuse its child (`refuse`, with a reason of its own type): `Down { Refused }` until the hub restarts.
+- `Supervised` owns one child's state, its restart history and its `Service` `Beat` (label `starting`, `running`,
   `backoff` or `down`). It starts no process: the caller starts and ends it (through `draugr`). A child that runs all the
   time uses `Supervised::run(start)`, which starts it again after a crash. A child that starts on demand (the engine, the
   embed worker, the parse workers) tells its `Supervised` with `started()` and `ended(normal)`, ignores the backoff (it

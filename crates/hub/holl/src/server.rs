@@ -50,6 +50,56 @@ pub const SQLITE_FLOOR: i32 = 3_051_003;
 /// The hub's runtime has this many workers (`ratatoskr serve`): the watchdog runs one canary on each.
 const RUNTIME_WORKERS: usize = 2;
 
+/// What the test probe declares.
+#[cfg(feature = "test-hooks")]
+const PROBE: crate::services::Needs = crate::services::Needs {
+    env: &[],
+    env_prefixes: &[],
+    settings: &["search.base"],
+};
+
+/// `DRGNX_TEST_PROBE` (test-hooks): the test probe runs as the service it names, in that service's place.
+#[cfg(feature = "test-hooks")]
+fn keep_probe(front: &Arc<Front>, socket: &Path, hub_dir: &Path) {
+    let Some(name) = stig::var("DRGNX_TEST_PROBE") else {
+        return;
+    };
+    let service = serde_json::from_value(serde_json::Value::String(name.clone()));
+    let (Ok(service), Ok(program)) = (service, std::env::current_exe()) else {
+        tracing::warn!("DRGNX_TEST_PROBE: no service {name}");
+        return;
+    };
+    front.services.keep(
+        &front.tree,
+        crate::services::Spec {
+            service,
+            policy: saman::supervise::Policy::on_hello(
+                saman::supervise::Restart::Permanent,
+                std::time::Duration::from_secs(30),
+            ),
+            launch: Arc::new(crate::services::Exe {
+                program,
+                args: vec![
+                    "service".into(),
+                    name.clone().into(),
+                    hub_dir.join("service").join(&name).into(),
+                    socket.with_extension(format!("{name}.sock")).into(),
+                ],
+                needs: PROBE,
+            }),
+            feeds: vec![(runstav::service::SETTINGS, {
+                let settings = front.settings.clone();
+                crate::services::Feed {
+                    moved: settings.view_changes(),
+                    data: Arc::new(move || settings.view_data(PROBE.settings)),
+                }
+            })],
+            hub: Arc::new(crate::service_child::NoCalls),
+            first: Arc::new(Vec::new),
+        },
+    );
+}
+
 /// The hub's run. Its stop tree (docs/develop/hub.md, "The stop") is made here, and ended here whatever way `serve`
 /// returns: a start that fails halfway ends the owners it began, the same way a stop does.
 pub async fn run(args: ServeArgs) -> Exit {
@@ -622,6 +672,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the parts' owners of turns (the gateway's registrations, the settings' and records' reads), before anything calls
     // them; the hub's stop ends them after the tasks that call them
     front.start_owners();
+    #[cfg(feature = "test-hooks")]
+    keep_probe(&front, &socket, &hub_dir);
     // the sessions' sockets: those of live owners bound again (a bridge redials the same path), before serving
     front
         .mcp
@@ -1189,7 +1241,7 @@ pub(crate) fn install_child_notice_sink(front: &Arc<Front>) {
                     "level": "warn",
                     "key": format!("child-down:{child}"),
                     "life": "condition",
-                    "text": format!("{child}: {text}"),
+                    "text": crate::services::down_notice(child, text),
                 }),
             );
         }

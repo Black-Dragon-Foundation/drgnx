@@ -48,6 +48,7 @@ pub use profiles::{AgentProfile, AgentRoute, OpenRouterRestrictions};
 pub use providers::{ChainStep, ProviderEntry, RoleChain};
 pub use store::{
     BUS_STORE, Confirmed, Current, Explained, LayerValue, Outcome, PENDING_WAIT, Pending, Settings,
+    View,
 };
 
 /// The shipped defaults, embedded at build time: with no file the hub has every preset and built-in profile.

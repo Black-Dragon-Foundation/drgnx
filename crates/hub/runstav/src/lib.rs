@@ -5,6 +5,7 @@
 //! - [`decode`]: typed decode of params, with the path of a failure and the keys it dropped.
 //! - [`proof`]: the cap, the nonces and the HMAC proofs of `hello`.
 //! - [`paths`]: where the data dir, the socket, the cap, the lock and the sessions' sockets are.
+//! - [`service`]: the services the hub keeps as processes of their own, and the lines of their link.
 //! - [`registry`]: every method, its classes, schemas and `writes` flag; the JSON and the table the hub prints.
 //! - [`methods`]: each method's params and result types; [`types`]: the named input types; [`events`]: the event
 //!   types.
@@ -28,6 +29,7 @@ pub mod recording;
 pub mod registry;
 pub mod secret_text;
 pub mod secrets;
+pub mod service;
 #[cfg(test)]
 mod size_check;
 pub mod text;

@@ -1,0 +1,766 @@
+use super::*;
+use crate::service_child::{Handler, Served, serve};
+use runstav::service::{Hello, Register, SETTINGS};
+use serde_json::json;
+use std::sync::Mutex;
+use std::time::Duration;
+use straumr::{Cursor, Delivery, Delta, StoreId};
+use tokio::sync::{Notify, mpsc, watch};
+
+const BUILD: &str = "test-build";
+/// The method of a second feed.
+const DENY: &str = "index/deny";
+
+/// What the hub was asked and told by a service, and what happened to its runs, in the order it happened.
+#[derive(Default)]
+struct HubSide {
+    log: Mutex<Vec<String>>,
+}
+
+impl HubSide {
+    fn note(&self, what: impl Into<String>) {
+        saman::lock(&self.log).push(what.into());
+    }
+
+    fn log(&self) -> Vec<String> {
+        saman::lock(&self.log).clone()
+    }
+}
+
+impl Handler for HubSide {
+    fn call(
+        self: Arc<Self>,
+        method: String,
+        _: Value,
+        _: Option<LinkCaller>,
+    ) -> Boxed<'static, Result<Served, wire::Error>> {
+        self.note(format!("call {method}"));
+        Box::pin(async move {
+            Ok(Served {
+                result: json!(method),
+                ignored: Vec::new(),
+            })
+        })
+    }
+
+    fn linked(&self, _: Arc<Link>) {
+        self.note("linked");
+    }
+
+    fn ended(&self) {
+        self.note("ended");
+    }
+}
+
+/// What one started service was asked, and what it may do to its hub.
+#[derive(Default)]
+struct Probe {
+    asked: Mutex<Vec<String>>,
+    link: Mutex<Option<Arc<Link>>>,
+    /// Lets the lines before `Running` be answered.
+    let_first: Notify,
+    hold_first: bool,
+}
+
+impl Handler for Probe {
+    fn call(
+        self: Arc<Self>,
+        method: String,
+        params: Value,
+        _: Option<LinkCaller>,
+    ) -> Boxed<'static, Result<Served, wire::Error>> {
+        saman::lock(&self.asked).push(method.clone());
+        Box::pin(async move {
+            match method.as_str() {
+                SETTINGS if self.hold_first => self.let_first.notified().await,
+                "probe/hold" => std::future::pending().await,
+                _ => {}
+            }
+            Ok(Served {
+                result: json!({"echo": params}),
+                ignored: Vec::new(),
+            })
+        })
+    }
+
+    // a change of the settings is noted in the order of the lines, with the calls
+    fn event(&self, event: &str, data: Value) {
+        if event == SETTINGS || event == DENY {
+            saman::lock(&self.asked).push(format!("{event} {}", data["generation"]));
+        }
+    }
+
+    fn linked(&self, link: Arc<Link>) {
+        *saman::lock(&self.link) = Some(link);
+    }
+}
+
+impl Probe {
+    fn link(&self) -> Arc<Link> {
+        saman::lock(&self.link).clone().expect("a linked service")
+    }
+}
+
+/// A service as a task of the test: ending it aborts the task.
+struct InTask {
+    task: Option<saman::Task<()>>,
+}
+
+impl Process for InTask {
+    fn pid(&self) -> u32 {
+        41
+    }
+
+    fn end(&mut self, _: Duration) -> Boxed<'_, How> {
+        self.task = None;
+        Box::pin(async { How::Signal(9) })
+    }
+}
+
+/// Starts a service in a task for each launch, and tells the test of it.
+struct Fake {
+    build: &'static str,
+    hello: bool,
+    hold_first: bool,
+    hub: Arc<HubSide>,
+    started: mpsc::UnboundedSender<(Arc<Probe>, tokio::sync::oneshot::Sender<()>)>,
+}
+
+impl Launch for Fake {
+    fn launch(&self) -> Boxed<'_, std::io::Result<(UnixStream, Box<dyn Process>)>> {
+        Box::pin(async move {
+            self.hub.note("launch");
+            let (hub, service) = UnixStream::pair()?;
+            let probe = Arc::new(Probe {
+                hold_first: self.hold_first,
+                ..Probe::default()
+            });
+            let (end, ended) = tokio::sync::oneshot::channel::<()>();
+            let (build, hello, handler) = (self.build.to_string(), self.hello, probe.clone());
+            let ours = probe.clone();
+            let task = saman::spawn("test:service", async move {
+                let run = async {
+                    if hello {
+                        let hello = Hello {
+                            build,
+                            service: Service::Index,
+                            follows: vec!["hub-store".into()],
+                        };
+                        drop(serve(service, hello, handler).await);
+                    } else {
+                        let _open = service;
+                        std::future::pending::<()>().await;
+                    }
+                };
+                // the test ends the service (its link with it) by sending, or by dropping the sender
+                tokio::select! {
+                    () = run => {}
+                    _ = ended => {
+                        if let Some(link) = saman::lock(&ours.link).take() {
+                            link.close();
+                        }
+                    }
+                }
+            });
+            saman::delivered(self.started.send((probe, end)), "test: a start");
+            let process: Box<dyn Process> = Box::new(InTask { task: Some(task) });
+            Ok((hub, process))
+        })
+    }
+}
+
+struct Rig {
+    services: Arc<Services>,
+    bus: straumr::Bus,
+    tree: saman::tree::Tree,
+    started: mpsc::UnboundedReceiver<(Arc<Probe>, tokio::sync::oneshot::Sender<()>)>,
+    /// The generation of the settings; the data holds it.
+    settings: watch::Sender<u64>,
+    /// The generation of the second feed, when the service has one.
+    deny: watch::Sender<u64>,
+    hub: Arc<HubSide>,
+}
+
+/// A feed whose data holds its generation.
+fn feed() -> (watch::Sender<u64>, Feed) {
+    let (send, moved) = watch::channel(1);
+    let current = moved.clone();
+    let data = Arc::new(move || json!({"generation": *current.borrow()}));
+    (send, Feed { moved, data })
+}
+
+fn rig(build: &'static str, hello: bool, hold_first: bool) -> Rig {
+    rig_fed(build, hello, hold_first, false)
+}
+
+/// [`rig`], with a second feed after the settings when DENIED.
+fn rig_fed(build: &'static str, hello: bool, hold_first: bool, denied: bool) -> Rig {
+    let bus = straumr::Bus::new(straumr::Limits::default());
+    bus.register(StoreId::from("hub-store"), "h1", 0);
+    let services = Services::new(&bus, "run-1".into(), BUILD.into());
+    let tree = saman::tree::Tree::strict("test-services", saman::tree::Mode::InOrder);
+    let (tx, started) = mpsc::unbounded_channel();
+    let (settings, settings_feed) = feed();
+    let (deny, deny_feed) = feed();
+    let mut feeds = vec![(SETTINGS, settings_feed)];
+    if denied {
+        feeds.push((DENY, deny_feed));
+    }
+    let hub = Arc::new(HubSide::default());
+    services.keep(
+        &tree,
+        Spec {
+            service: Service::Index,
+            policy: Policy::on_hello(
+                saman::supervise::Restart::Permanent,
+                Duration::from_secs(30),
+            ),
+            launch: Arc::new(Fake {
+                build,
+                hello,
+                hold_first,
+                hub: hub.clone(),
+                started: tx,
+            }),
+            feeds,
+            hub: hub.clone(),
+            first: Arc::new(Vec::new),
+        },
+    );
+    Rig {
+        services,
+        bus,
+        tree,
+        started,
+        settings,
+        deny,
+        hub,
+    }
+}
+
+/// The most real time a test waits for what the tasks do by themselves: a red, never a hang.
+const WITHIN: Duration = Duration::from_secs(10);
+
+impl Rig {
+    fn state(&self) -> ServiceState {
+        self.services.list().services[0].state
+    }
+
+    /// Runs the tasks until DONE. The clock stands: a test that needs a timer moves it.
+    async fn until(&self, what: &str, mut done: impl FnMut(&Rig) -> bool) {
+        let waited = crate::clock::real_timeout(WITHIN, async {
+            while !done(self) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(waited.is_ok(), "never: {what}; {:?}", self.services.list());
+    }
+
+    async fn start(&mut self) -> (Arc<Probe>, tokio::sync::oneshot::Sender<()>) {
+        let got = crate::clock::real_timeout(WITHIN, self.started.recv()).await;
+        got.ok().flatten().expect("a service was started")
+    }
+
+    /// The next start of the service after an end: its backoff passes on the clock.
+    async fn restarted(&mut self) -> (Arc<Probe>, tokio::sync::oneshot::Sender<()>) {
+        self.until("backoff", |r| r.state() == ServiceState::Backoff)
+            .await;
+        crate::clock::advance(Duration::from_secs(5)).await;
+        self.start().await
+    }
+
+    fn ask(&self, method: &str) -> Boxed<'static, Result<LinkAnswer, wire::Error>> {
+        self.services
+            .call(Service::Index, method, json!({"n": 1}), None)
+    }
+
+    async fn end(self) {
+        self.services.stop().await;
+        self.tree.stop(&saman::Cancel::new()).await;
+    }
+}
+
+fn test(build: &'static str, hello: bool, hold_first: bool, body: impl AsyncFnOnce(&mut Rig)) {
+    crate::clock::on_virtual(async {
+        let mut r = rig(build, hello, hold_first);
+        body(&mut r).await;
+        r.end().await;
+    });
+}
+
+/// F's value, when it comes with no timer: what is published or queued already.
+async fn soon<F: Future>(what: &str, f: F) -> F::Output {
+    let mut f = std::pin::pin!(f);
+    for _ in 0..1000 {
+        tokio::select! {
+            biased;
+            v = &mut f => return v,
+            () = tokio::task::yield_now() => {}
+        }
+    }
+    panic!("never: {what}")
+}
+
+fn data(e: &wire::Error) -> (Value, Value) {
+    let d = e.data.as_deref().expect("data");
+    (d["state"].clone(), d["sent"].clone())
+}
+
+// no call is routed before the lines that come first are answered; then it is, with its params
+#[test]
+fn a_service_runs_only_after_its_hello_and_the_lines_before_it() {
+    test(BUILD, true, true, async |r| {
+        let (probe, _end) = r.start().await;
+        r.until("the settings are asked", |_| {
+            saman::lock(&probe.asked).as_slice() == [SETTINGS]
+        })
+        .await;
+        assert_eq!(r.state(), ServiceState::Starting);
+        let e = r.ask("probe/echo").await.expect_err("not running");
+        assert_eq!(e.code, wire::ErrorCode::Unavailable);
+        assert_eq!(data(&e), (json!("starting"), json!(false)));
+        probe.let_first.notify_one();
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        assert_eq!(r.services.list().services[0].pid, Some(41));
+        let got = r.ask("probe/echo").await.expect("answered");
+        assert_eq!(got.result, json!({"echo": {"n": 1}}));
+        assert_eq!(*saman::lock(&probe.asked), [SETTINGS, "probe/echo"]);
+    });
+}
+
+// a change of the settings reaches a running service before the next call of it, and with no call too
+#[test]
+fn a_running_service_gets_a_change_of_the_settings_before_the_next_call() {
+    test(BUILD, true, false, async |r| {
+        let (probe, _end) = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        r.settings.send_replace(2);
+        r.ask("probe/echo").await.expect("answered");
+        let changed = format!("{SETTINGS} 2");
+        assert_eq!(
+            *saman::lock(&probe.asked),
+            [SETTINGS, changed.as_str(), "probe/echo"]
+        );
+        r.settings.send_replace(3);
+        let newest = format!("{SETTINGS} 3");
+        r.until("the change with no call", |_| {
+            saman::lock(&probe.asked).contains(&newest)
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_service_of_another_build_is_refused() {
+    test("another-build", true, false, async |r| {
+        let (probe, _end) = r.start().await;
+        r.until("down", |r| r.state() == ServiceState::Down).await;
+        let why = r.services.list().services[0]
+            .why
+            .clone()
+            .unwrap_or_default();
+        assert!(why.contains("another build"), "{why}");
+        assert!(saman::lock(&probe.asked).is_empty());
+        let e = r.ask("probe/echo").await.expect_err("down");
+        assert_eq!(data(&e), (json!("down"), json!(false)));
+        assert!(r.started.try_recv().is_err(), "not started again");
+    });
+}
+
+// a call in flight at the end of the link is `sent: true`; the service is started again after its backoff
+#[test]
+fn an_ended_link_fails_the_calls_in_flight_as_sent_and_restarts() {
+    test(BUILD, true, false, async |r| {
+        let (probe, end) = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        let waiting = r.ask("probe/hold");
+        r.until("asked", |_| saman::lock(&probe.asked).len() == 2)
+            .await;
+        drop(end);
+        let e = waiting.await.expect_err("the link ended");
+        assert_eq!(e.code, wire::ErrorCode::Unavailable);
+        assert_eq!(e.data.as_deref().expect("data")["sent"], json!(true));
+        let _second = r.restarted().await;
+        r.until("running again", |r| r.state() == ServiceState::Running)
+            .await;
+    });
+}
+
+#[test]
+fn a_service_with_no_hello_in_time_is_ended() {
+    test(BUILD, false, false, async |r| {
+        let _first = r.start().await;
+        crate::clock::advance(Duration::from_secs(31)).await;
+        r.until("backoff", |r| r.state() == ServiceState::Backoff)
+            .await;
+        let why = r.services.list().services[0]
+            .why
+            .clone()
+            .unwrap_or_default();
+        assert!(why.contains("hello"), "{why}");
+    });
+}
+
+// the hello limit is for the hello: a service that opens a large store while its first lines wait is left to do it
+#[test]
+fn a_service_that_said_hello_is_not_ended_as_silent() {
+    test(BUILD, true, true, async |r| {
+        let (probe, _end) = r.start().await;
+        r.until("the settings are asked", |_| {
+            saman::lock(&probe.asked).as_slice() == [SETTINGS]
+        })
+        .await;
+        crate::clock::advance(Duration::from_secs(31)).await;
+        for _ in 0..1000 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(r.state(), ServiceState::Starting);
+        probe.let_first.notify_one();
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+    });
+}
+
+// each service gets the base variables, and beside them what it declares, by name or by a driver's prefix; no name of
+// the program is open by its prefix, and a proxy, which can hold a password, does not cross as a variable
+#[test]
+fn a_service_gets_only_the_variables_it_declares() {
+    let base = [
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "TMPDIR",
+        "DRGNX_PROFILE",
+        "DRGNX_CONFIG_DIR",
+        "DRGNX_DATA_DIR",
+        "DRGNX_RATATOSKR_LOG",
+        "DRGNX_RATATOSKR_STALL_MS",
+        "DRGNX_RATATOSKR_STALL_FILE",
+    ];
+    let other = [
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "SSH_AUTH_SOCK",
+        "KRB5CCNAME",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "CUDA_VISIBLE_DEVICES",
+        "https_proxy",
+        "HTTPS_PROXY",
+        "DRGNX_SOME_TOKEN",
+        "AWS_SECRET_ACCESS_KEY",
+        "LD_PRELOAD",
+    ];
+    let got = |needs: Needs| -> BTreeSet<std::ffi::OsString> {
+        let source = base
+            .iter()
+            .chain(&other)
+            .map(|name| (name.into(), "v".into()));
+        draugr::env::build_from(
+            source,
+            &service_env_names(&needs),
+            &service_env_prefixes(&needs),
+            &[],
+        )
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
+    };
+    let want: BTreeSet<std::ffi::OsString> = base.iter().map(Into::into).collect();
+    assert_eq!(got(Needs::default()), want);
+    let mut want = want;
+    want.insert("SSH_AUTH_SOCK".into());
+    want.insert("CUDA_VISIBLE_DEVICES".into());
+    let declared = Needs {
+        env: &["SSH_AUTH_SOCK"],
+        env_prefixes: &["CUDA_"],
+        settings: &[],
+    };
+    assert_eq!(got(declared), want);
+}
+
+// a `starting` service says which step it is at, and since when
+#[test]
+fn a_starting_service_says_its_step_and_since_when() {
+    let step = |r: &Rig| {
+        let entry = r.services.list().services.remove(0);
+        (entry.state, entry.step, entry.since.is_some())
+    };
+    test(BUILD, false, false, async |r| {
+        let _first = r.start().await;
+        assert_eq!(
+            step(r),
+            (ServiceState::Starting, Some(StartStep::Hello), true)
+        );
+    });
+    test(BUILD, true, true, async |r| {
+        let (probe, _end) = r.start().await;
+        r.until("the settings are asked", |_| {
+            !saman::lock(&probe.asked).is_empty()
+        })
+        .await;
+        assert_eq!(
+            step(r),
+            (ServiceState::Starting, Some(StartStep::FirstLines), true)
+        );
+        probe.let_first.notify_one();
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        assert_eq!(step(r), (ServiceState::Running, None, false));
+    });
+}
+
+#[test]
+fn stop_ends_a_service_that_is_starting() {
+    test(BUILD, true, true, async |r| {
+        let (probe, _end) = r.start().await;
+        r.until("the settings are asked", |_| {
+            !saman::lock(&probe.asked).is_empty()
+        })
+        .await;
+        let stopped = crate::clock::real_timeout(WITHIN, r.services.stop()).await;
+        assert!(stopped.is_ok(), "the stop waits for the start");
+        assert_eq!(r.state(), ServiceState::Down);
+        let e = r.ask("probe/echo").await.expect_err("stopped");
+        assert_eq!(data(&e), (json!("down"), json!(false)));
+    });
+}
+
+#[test]
+fn a_service_that_ends_while_it_starts_is_started_again() {
+    test(BUILD, true, true, async |r| {
+        let (probe, end) = r.start().await;
+        r.until("the settings are asked", |_| {
+            !saman::lock(&probe.asked).is_empty()
+        })
+        .await;
+        drop(end);
+        let (second, _end) = r.restarted().await;
+        second.let_first.notify_one();
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+    });
+}
+
+// the service's store is on the hub's bus; a restarted service that published nothing still resyncs its subscribers
+#[test]
+fn a_restarted_service_that_published_nothing_resyncs_its_subscribers() {
+    test(BUILD, true, false, async |r| {
+        let (probe, end) = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        let store = StoreId::from("probe-store");
+        let register = |probe: &Probe, instance: &str| {
+            let params = Register {
+                store: store.clone(),
+                instance_id: instance.into(),
+                version: 0,
+            };
+            probe
+                .link()
+                .call(
+                    runstav::service::REGISTER,
+                    serde_json::to_value(params).expect("plain data"),
+                    None,
+                )
+                .expect("sent")
+        };
+        register(&probe, "a")
+            .await
+            .expect("answered")
+            .expect("taken");
+        let cursor = r.bus.head(&store).expect("registered");
+        let mut follow = r.bus.subscribe([cursor]);
+        drop(end);
+        let (second, _end) = r.restarted().await;
+        r.until("running again", |r| r.state() == ServiceState::Running)
+            .await;
+        register(&second, "b")
+            .await
+            .expect("answered")
+            .expect("taken");
+        let got = soon("a delivery", follow.next()).await;
+        assert!(matches!(got, Delivery::Resync(_)), "{got:?}");
+    });
+}
+
+// each change of a state is a change of the store `services` that names the service
+#[test]
+fn each_state_of_a_service_is_published() {
+    test(BUILD, true, false, async |r| {
+        let store = StoreId::from(STORE);
+        let mut follow = r.bus.subscribe([Cursor {
+            store: store.clone(),
+            instance_id: "run-1".into(),
+            version: 0,
+        }]);
+        let _service = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        let got = soon("a delivery", follow.next()).await;
+        let Delivery::Change(c) = got else {
+            panic!("no change: {got:?}");
+        };
+        assert_eq!(c.store, store);
+        assert_eq!(
+            c.delta,
+            Delta::Services {
+                names: ["index".to_string()].into()
+            }
+        );
+        let list = r.services.list();
+        assert!(list.cursor.expect("a cursor").version >= 1);
+    });
+}
+
+// the stop ends the service's process, and no call is routed after it
+#[test]
+fn stop_ends_each_service() {
+    test(BUILD, true, false, async |r| {
+        let (probe, _end) = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        let link = probe.link();
+        r.services.stop().await;
+        r.until("the service read the end", |_| !link.event("e", json!({})))
+            .await;
+        assert_eq!(r.state(), ServiceState::Down);
+        let e = r.ask("probe/echo").await.expect_err("stopped");
+        assert_eq!(data(&e), (json!("down"), json!(false)));
+    });
+}
+
+// the hub's handler hears of each run: `linked` when it runs, then `ended` once, before the next process is launched
+#[test]
+fn the_hub_ends_a_run_once_after_its_last_line_and_before_the_next_start() {
+    test(BUILD, true, false, async |r| {
+        let (_probe, end) = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        drop(end);
+        let _second = r.restarted().await;
+        r.until("running again", |r| r.state() == ServiceState::Running)
+            .await;
+        assert_eq!(
+            r.hub.log(),
+            ["launch", "linked", "ended", "launch", "linked"]
+        );
+    });
+}
+
+// what a service asks the hub is the hub's handler's, called in the order of the lines
+#[test]
+fn a_service_s_calls_reach_the_hub_s_handler_in_the_order_of_their_lines() {
+    test(BUILD, true, false, async |r| {
+        let (probe, _end) = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        let link = probe.link();
+        let answers: Vec<_> = ["hosts/one", "hosts/two", "hosts/three"]
+            .into_iter()
+            .map(|method| link.call(method, json!({}), None).expect("sent"))
+            .collect();
+        for (answer, method) in answers
+            .into_iter()
+            .zip(["hosts/one", "hosts/two", "hosts/three"])
+        {
+            let got = crate::clock::real_timeout(WITHIN, answer)
+                .await
+                .expect("in time")
+                .expect("answered")
+                .expect("a result");
+            assert_eq!(got.result, json!(method));
+        }
+        assert_eq!(
+            r.hub.log()[2..],
+            ["call hosts/one", "call hosts/two", "call hosts/three"]
+        );
+    });
+}
+
+// a second feed is a line that is answered before `running`, after the settings; its change goes before the next call
+#[test]
+fn a_second_feed_comes_before_running_and_its_change_before_the_next_call() {
+    crate::clock::on_virtual(async {
+        let mut r = rig_fed(BUILD, true, false, true);
+        let (probe, _end) = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        assert_eq!(*saman::lock(&probe.asked), [SETTINGS, DENY]);
+        r.deny.send_replace(2);
+        r.ask("probe/echo").await.expect("answered");
+        let changed = format!("{DENY} 2");
+        assert_eq!(
+            *saman::lock(&probe.asked),
+            [SETTINGS, DENY, changed.as_str(), "probe/echo"]
+        );
+        r.end().await;
+    });
+}
+
+// a `down` service has its exit: the user starts it again, and its ends count from 0
+#[test]
+fn the_user_starts_a_down_service_again_and_its_ends_count_from_zero() {
+    test(BUILD, true, false, async |r| {
+        let (mut _probe, mut end) = r.start().await;
+        for _ in 0..saman::supervise::INTENSITY {
+            r.until("running", |r| r.state() == ServiceState::Running)
+                .await;
+            drop(end);
+            (_probe, end) = r.restarted().await;
+        }
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        drop(end);
+        r.until("down", |r| r.state() == ServiceState::Down).await;
+        let why = r.services.list().services[0]
+            .why
+            .clone()
+            .unwrap_or_default();
+        assert!(why.contains("ratatoskr services restart index"), "{why}");
+        assert!(r.services.restart(Service::Index));
+        let (_probe, end) = r.start().await;
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        drop(end);
+        r.until("backoff, not down", |r| r.state() == ServiceState::Backoff)
+            .await;
+    });
+}
+
+#[test]
+fn the_user_restarts_a_running_service_and_a_starting_one() {
+    test(BUILD, true, true, async |r| {
+        let (first, _end) = r.start().await;
+        r.until("the settings are asked", |_| {
+            !saman::lock(&first.asked).is_empty()
+        })
+        .await;
+        assert!(r.services.restart(Service::Index));
+        let (second, _end) = r.start().await;
+        second.let_first.notify_one();
+        r.until("running", |r| r.state() == ServiceState::Running)
+            .await;
+        assert!(r.services.restart(Service::Index));
+        let (third, _end) = r.start().await;
+        third.let_first.notify_one();
+        r.until("running again", |r| r.state() == ServiceState::Running)
+            .await;
+        assert!(!r.services.restart(Service::Runners), "the hub keeps none");
+    });
+}
+
+// the notice of a service that is down names the user's action; another child's does not change
+#[test]
+fn the_notice_of_a_down_service_names_the_restart() {
+    let text = "it stays down until the hub restarts";
+    assert_eq!(
+        down_notice("service:index", text),
+        "service:index: it stays down until `ratatoskr services restart index`"
+    );
+    assert_eq!(down_notice("runners", text), format!("runners: {text}"));
+}

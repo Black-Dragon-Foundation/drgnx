@@ -126,6 +126,8 @@ pub struct Front {
     /// The hub's stop tree: every long-lived owner the hub starts is started through it and ends with the hub's stop, last
     /// started first (`docs/develop/hub.md`, "The stop"). It ends only through [`Front::end`].
     pub tree: saman::tree::Tree,
+    /// The services the hub runs as processes ([`crate::services`]).
+    pub services: Arc<crate::services::Services>,
     /// Whether [`Front::end`] ran: a front dropped before it is a leak ([`Drop for Front`](Front)).
     ended: AtomicBool,
     refusals: Mutex<Refusals>,
@@ -233,6 +235,11 @@ impl Front {
             tracing::warn!("the signals follow a bus already");
         }
         let bus = crate::bus::Hub::over(bus);
+        let services = crate::services::Services::new(
+            bus.bus(),
+            urdr::new_instance(),
+            crate::version::build_id().to_string(),
+        );
         let matrix = crate::matrix_gate::MatrixGate::default();
         matrix.publish_to(bus.bus(), urdr::new_instance());
         matrix.announce_to(editors.clone());
@@ -297,6 +304,7 @@ impl Front {
             browser_nevers: crate::browser::nevers::Nevers::default(),
             tools,
             tool_hub,
+            services,
             tree,
             ended: AtomicBool::new(false),
             refusals: Mutex::new(Refusals::default()),
@@ -467,6 +475,7 @@ impl Front {
     /// The connection CONN is gone: no more events for it.
     pub fn gone(&self, conn: u64) {
         lock_conns(&self.conns).remove(&conn);
+        self.services.conn_ended(conn);
         // after the connection left the registry: a hold that is made from now on finds no connection, and is not kept
         annall::done(
             self.opens.apply(crate::projects::Event::ConnGone { conn }),
@@ -959,6 +968,17 @@ impl Front {
     pub async fn line(&self, s: &mut Session, out: &Arc<Outbox>, text: &str) {
         let call = match dispatch::prelude(s.class, s.proto, text) {
             Ok(c) => c,
+            Err(ErrorAnswerOrDrop::Elsewhere(r)) => {
+                let caller = s.caller();
+                let caller = runstav::service::LinkCaller {
+                    class: caller.class,
+                    sid: caller.sid,
+                    job: caller.job,
+                    conn_id: caller.conn_id,
+                };
+                self.services.forward(*r, Some(caller), s.conn, out);
+                return;
+            }
             Err(ErrorAnswerOrDrop::Drop(why)) => {
                 tracing::info!(conn = s.conn, "dropped {why}");
                 return;
@@ -1007,6 +1027,8 @@ impl Front {
                 r
             }
             Params::Ping(_) => Ok(json!({"pid": self.pid})),
+            Params::ServicesList(_) => Ok(json!(self.services.list())),
+            Params::ServicesRestart(p) => Ok(json!(self.services.restart(p.service))),
             Params::Status(_) => Ok(json!(self.status_async().await)),
             Params::StallsList(_) => Ok(json!(self.stalls.list())),
             Params::Subscribe(_) => {
@@ -2203,7 +2225,10 @@ mod tests {
             let a = Arc::new(Outbox::new(s.conn));
             f.line(&mut s, &a, r#"{"id":1,"method":"subscribe"}"#).await;
             assert_eq!(answers(&a), vec![json!({"id": 1, "result": true})]);
-            let mut child = Supervised::new("t-front-child", Policy::Transient);
+            let mut child = Supervised::new(
+                "t-front-child",
+                Policy::on_spawn(saman::supervise::Restart::Transient),
+            );
             for _ in 0..=INTENSITY + 1 {
                 child.started();
                 child.ended(false);
