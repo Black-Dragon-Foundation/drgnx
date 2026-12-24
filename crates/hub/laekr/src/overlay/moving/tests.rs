@@ -68,6 +68,35 @@ fn a_move_into_a_module_that_has_the_name_is_refused() {
     }
 }
 
+/// The tool reads no types: a private field or method that the old place allowed is named as not proven.
+#[test]
+fn a_private_member_that_the_move_can_hide_is_in_the_answer() {
+    let a = "pub struct Held {\n    count: u8,\n}\n\nfn read(h: &Held) -> u8 {\n    h.count\n}\n";
+    let (_, done) = run(
+        &[("src/a.rs", a), ("src/b.rs", "")],
+        json!({"def": "src/a.rs:1", "to": "src/b.rs"}),
+    )
+    .unwrap();
+    let said = done.text();
+    assert!(
+        said.contains("not proven: `Held` has private fields"),
+        "{said}"
+    );
+    assert!(
+        said.contains("src/a.rs may read or build them (`count`)"),
+        "{said}"
+    );
+
+    let a = "pub struct Held {\n    count: u8,\n}\n\npub fn read(h: &crate::a::Held) -> u8 {\n    h.count\n}\n";
+    let (_, done) = run(
+        &[("src/a.rs", a), ("src/b.rs", "")],
+        json!({"def": "src/a.rs:5", "to": "src/b.rs"}),
+    )
+    .unwrap();
+    let said = done.text();
+    assert!(said.contains("private in src/a.rs (`count`)"), "{said}");
+}
+
 #[test]
 fn a_move_that_would_lose_sight_of_a_private_name_is_refused() {
     let a = "fn low() {}\n\npub fn helper() {\n    low();\n}\n";

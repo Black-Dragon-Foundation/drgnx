@@ -126,8 +126,10 @@ that drgnx runs): commit or discard first.
   - A use that is not proven refuses the call, and `include` and `skip` answer it, as for `rename`.
   - Refused: a method, a move to a module that has the name, a `self::` or `super::` path in the item, a private
     neighbour that the item uses, and a use from another crate.
-  - The answer names what only the types can show: a trait that the item uses through its methods, or a glob import.
-    A private field that the old file reads is not found: `tx check` and your type check are the proof.
+  - The answer names as "not proven" what only the types can show: a trait that the item uses through its methods, a
+    glob import, and a private field or method that the old place allowed (a field of the moved type that the old file
+    names, or a private member of the old file that the item names). The names are matched with no types, so a member of
+    another type with the same name is listed too.
 - **`code` reads the overlay.** `read`, `symbols`, `outline`, `usages`, exact `search` and structural `pattern` search
   of the agent answer from the overlay text of a changed file (parsed at read time), and from the disk for every other
   file. Another agent and you do not see the overlay. A structural answer says how many overlay files have no vectors.

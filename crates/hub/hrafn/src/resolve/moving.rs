@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tree_sitter::{Node, Point};
 
-use super::uses::{add_use, remove_use, unused_uses};
+use super::uses::{add_use, below, remove_use, unused_uses};
 use super::{
     DefRef, ITEMS, Import, Parsed, ResolveView, absolute, crate_root, imports, module_of, walk,
 };
@@ -90,6 +90,93 @@ fn mentioned<'t>(p: &'t Parsed, item: Node<'t>) -> BTreeSet<&'t str> {
             out.insert(p.src(n));
         }
     });
+    out
+}
+
+/// The fields and methods that the code under NODE names: after a `.`, or in a struct's braces.
+fn fields_named<'t>(p: &'t Parsed, node: Node<'t>) -> BTreeSet<&'t str> {
+    let mut out = BTreeSet::new();
+    walk(node, &mut |n| match n.kind() {
+        "field_identifier" | "shorthand_field_identifier" => {
+            let declaration = n
+                .parent()
+                .is_some_and(|parent| parent.kind() == "field_declaration");
+            if !declaration {
+                out.insert(p.src(n));
+            }
+        }
+        // `value.0`
+        "integer_literal" => {
+            if n.parent()
+                .is_some_and(|parent| parent.child_by_field_name("field") == Some(n))
+            {
+                out.insert(p.src(n));
+            }
+        }
+        _ => {}
+    });
+    out
+}
+
+/// The private fields of the struct or union ITEM by name, and whether it is a tuple with a private one.
+fn private_fields<'t>(p: &'t Parsed, item: Node<'t>) -> (BTreeSet<&'t str>, bool) {
+    let mut named = BTreeSet::new();
+    let mut tuple = false;
+    let Some(body) = item.child_by_field_name("body") else {
+        return (named, tuple);
+    };
+    let mut cursor = body.walk();
+    if body.kind() == "ordered_field_declaration_list" {
+        let mut public = false;
+        for child in body.named_children(&mut cursor) {
+            match child.kind() {
+                "visibility_modifier" => public = true,
+                "attribute_item" | "line_comment" | "block_comment" => {}
+                _ => {
+                    tuple |= !public;
+                    public = false;
+                }
+            }
+        }
+    } else {
+        for field in body.named_children(&mut cursor) {
+            if field.kind() == "field_declaration"
+                && visibility(field).is_none()
+                && let Some(name) = field.child_by_field_name("name")
+            {
+                named.insert(p.src(name));
+            }
+        }
+    }
+    (named, tuple)
+}
+
+/// The private fields and inherent methods of the types of the file, but for the item MOVED.
+fn private_members<'t>(p: &'t Parsed, moved: &str) -> BTreeSet<&'t str> {
+    let mut out = BTreeSet::new();
+    for node in top(p) {
+        let named = node.child_by_field_name("name").map(|n| p.src(n));
+        match node.kind() {
+            "struct_item" | "union_item" if named != Some(moved) => {
+                let (fields, tuple) = private_fields(p, node);
+                out.extend(fields);
+                if tuple {
+                    out.insert("0");
+                }
+            }
+            "impl_item" if node.child_by_field_name("trait").is_none() => {
+                walk(node, &mut |n| {
+                    if n.kind() == "function_item"
+                        && visibility(n).is_none()
+                        && let Some(name) = n.child_by_field_name("name")
+                    {
+                        out.insert(p.src(name));
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
     out
 }
 
@@ -411,6 +498,58 @@ pub fn move_item(
     }
     dest.push_str(&moved_text);
     done.texts.insert(to.to_owned(), dest);
+
+    // what a private field or method allowed only because of the old place
+    let mut stays = vec![(
+        from.to_owned(),
+        done.texts.get(from).cloned().unwrap_or_default(),
+    )];
+    let under = below(from);
+    for path in view.files()? {
+        if path != from
+            && path != to
+            && path.starts_with(&under)
+            && path.ends_with(".rs")
+            && let Some(text) = done.texts.get(&path).cloned().or(view.text(&path)?)
+        {
+            stays.push((path, text));
+        }
+    }
+    let mut own_fields = BTreeSet::new();
+    let mut own_tuple = false;
+    if matches!(item.kind(), "struct_item" | "union_item") {
+        (own_fields, own_tuple) = private_fields(&alone, item);
+    }
+    for (path, text) in &stays {
+        let p = parsed(set, path, text)?;
+        let mut read: BTreeSet<&str> = fields_named(&p, p.tree.root_node())
+            .into_iter()
+            .filter(|f| own_fields.contains(f))
+            .collect();
+        if own_tuple && mentioned(&p, p.tree.root_node()).contains(name) {
+            read.insert("0");
+        }
+        if !read.is_empty() {
+            done.notes.push(format!(
+                "not proven: `{name}` has private fields, and {path} may read or build them (`{}`): make them `pub(crate)`",
+                read.into_iter().collect::<Vec<_>>().join("`, `")
+            ));
+        }
+    }
+    // a child of the old module still sees its private members
+    if !to.starts_with(&under) {
+        let hidden = private_members(&old, name);
+        let read: Vec<&str> = fields_named(&alone, item)
+            .into_iter()
+            .filter(|f| hidden.contains(f))
+            .collect();
+        if !read.is_empty() {
+            done.notes.push(format!(
+                "not proven: `{name}` may use what is private in {from} (`{}`), which {to} cannot see: make it `pub(crate)`",
+                read.join("`, `")
+            ));
+        }
+    }
 
     // the imports of the old file that only the item used
     let unused_before: BTreeSet<String> = unused_uses(b, set, view, from, &old_text)?

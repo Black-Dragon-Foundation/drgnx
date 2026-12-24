@@ -380,17 +380,22 @@ fn used_text(p: &Parsed) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Whether a file under the module of PATH may name the import through its parent: a private `use` is in sight there.
-fn used_below(view: &impl ResolveView, path: &str, name: &str) -> villa::Result<bool> {
+/// The folder that holds the files of the child modules of PATH, with its `/`.
+pub(super) fn below(path: &str) -> String {
     let (folder, file) = path.rsplit_once('/').unwrap_or(("", path));
     let under = match file {
         "lib.rs" | "main.rs" | "mod.rs" => folder.to_owned(),
         _ => path.strip_suffix(".rs").unwrap_or(path).to_owned(),
     };
-    let under = match under.is_empty() {
+    match under.is_empty() {
         true => under,
         false => format!("{under}/"),
-    };
+    }
+}
+
+/// Whether a file under the module of PATH may name the import through its parent: a private `use` is in sight there.
+fn used_below(view: &impl ResolveView, path: &str, name: &str) -> villa::Result<bool> {
+    let under = below(path);
     for other in view.files()? {
         if other == path || !other.starts_with(&under) || !other.ends_with(".rs") {
             continue;
