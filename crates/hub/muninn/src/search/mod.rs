@@ -25,6 +25,7 @@ pub mod install;
 pub mod kept;
 pub mod key;
 pub mod manage;
+pub mod meaning;
 pub mod mem_rank;
 pub mod mem_vectors;
 pub mod methods;
