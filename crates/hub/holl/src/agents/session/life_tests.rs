@@ -12,7 +12,7 @@ use runstav::wire::Error;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 
-async fn start(fx: &Fx) -> String {
+pub(super) async fn start(fx: &Fx) -> String {
     let p: StartParams =
         serde_json::from_value(json!({"profile": "mock-claude", "cwd": fx.work()})).unwrap();
     fx.front
@@ -25,7 +25,7 @@ async fn start(fx: &Fx) -> String {
 }
 
 /// Until session SID's status is STATUS.
-async fn until_status(fx: &Fx, sid: &str, status: SessionStatus) {
+pub(super) async fn until_status(fx: &Fx, sid: &str, status: SessionStatus) {
     let s = fx.front.core.agents.find_process(sid).unwrap();
     crate::clock::blocking(move |_b| {
         skuld::wait_until("the session's status", 60, || {
@@ -256,15 +256,24 @@ async fn until_resuming(s: &std::sync::Arc<Session>) {
     }
 }
 
-/// Whether a process of a fixture's mock agent still runs (its command line names the fixture's folder DIR).
-fn mock_runs_in(b: &saman::Blocking, dir: &std::path::Path) -> bool {
+/// The processes of a fixture's mock agent that still run (their command line names the fixture's folder DIR).
+pub(super) fn mocks_in(b: &saman::Blocking, dir: &std::path::Path) -> Vec<i32> {
     let mark = dir.to_string_lossy().into_owned();
     eitri::fs::read_dir(b, "/proc")
         .unwrap()
         .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_string_lossy().parse::<u32>().is_ok())
-        .filter_map(|e| eitri::fs::read(b, e.path().join("cmdline")).ok())
-        .any(|c| String::from_utf8_lossy(&c).contains(&mark))
+        .filter_map(|e| Some((e.file_name().to_string_lossy().parse().ok()?, e.path())))
+        .filter(|(_, at)| {
+            eitri::fs::read(b, at.join("cmdline"))
+                .is_ok_and(|c| String::from_utf8_lossy(&c).contains(&mark))
+        })
+        .map(|(pid, _)| pid)
+        .collect()
+}
+
+/// Whether a process of a fixture's mock agent still runs.
+fn mock_runs_in(b: &saman::Blocking, dir: &std::path::Path) -> bool {
+    !mocks_in(b, dir).is_empty()
 }
 
 /// A closed session resumed, and EV done to it once its launch is under way (its object as the hub's table has it,
@@ -383,7 +392,7 @@ async fn resumes(fx: &Fx) -> usize {
 }
 
 /// Until the mock's log says TEXT (a prompt it was given).
-async fn until_said(fx: &Fx, text: &'static str) {
+pub(super) async fn until_said(fx: &Fx, text: &'static str) {
     let path = fx.dir.path().join("a.log");
     let got = crate::clock::blocking(move |b| {
         skuld::wait_until(&format!("the mock is prompted {text:?}"), 30, || {

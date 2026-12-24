@@ -228,12 +228,25 @@ fn nothing_opens_after_the_stop() {
 /// not known when the project opens later, so its checkout is never followed.
 #[test]
 fn a_hold_of_a_project_that_does_not_open_now_counts_when_it_opens() {
+    hold_while_the_deny_file_is_broken(true);
+}
+
+/// Catches: the same with a deny file that has the problem from the hub's start, when the sessions resume: nobody opened the
+/// project before, and the hold is lost.
+#[test]
+fn a_hold_of_a_project_that_never_opened_counts_when_it_opens() {
+    hold_while_the_deny_file_is_broken(false);
+}
+
+/// A hold comes while the user's deny file has a problem, and the user repairs it. OPENED: the project was open before.
+fn hold_while_the_deny_file_is_broken(opened: bool) {
     saman::entry(|_b| {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
             let (front, root, _stores, deny) = rig_with_deny(dir.path()).await;
-            // somebody asked for the project before
-            drop(front.search.project(&*front, &root).await.unwrap());
+            if opened {
+                drop(front.search.project(&*front, &root).await.unwrap());
+            }
             front.serving(7, &Arc::new(Outbox::new(7)));
             let at = dir.path().join("deny");
             let list = |text: &'static str| {
