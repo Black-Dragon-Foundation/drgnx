@@ -15,6 +15,7 @@ use leidangr::runners::queue::{Machine, Moved};
 use muninn::host::texts;
 use runstav::methods::agents::{ById, DoParams, MoveParams, Snapshot, Started, Transcript};
 use runstav::methods::exec::{ExecDone, ExecRow};
+use runstav::methods::search::ChainEntry;
 use runstav::wire::Error;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -710,17 +711,25 @@ impl muninn::host::WhichProject for Front {
 
 /// The search service's port ([`muninn::host::Host`]).
 impl muninn::host::Host for Front {
-    fn project_moved<'a>(
-        &'a self,
-        id: &'a str,
+    fn project_moved(
+        &self,
+        id: &str,
         m: muninn::host::ProjectMove,
-    ) -> Boxed<'a, Result<Option<u64>, String>> {
+    ) -> Boxed<'static, Result<Option<u64>, String>> {
         // now, not when the answer is awaited: the steps of a project count in the order of the calls
+        let opened = matches!(m, muninn::host::ProjectMove::Opened { .. });
         let answer = self.opens.moved(id, m).map_err(|why| why.to_string());
+        if opened && answer.is_ok() {
+            // the search works: the projects that ended it before are the fault of their own
+            self.services.progress(runstav::service::Service::Index);
+        }
         Box::pin(std::future::ready(answer))
     }
-    fn project_names<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
-        Box::pin(Front::project_names(self, at))
+    fn settings_of<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
+        Box::pin(async move {
+            let who = self.door().identify(at).await?;
+            self.settings.files_read(who).await
+        })
     }
     fn is_touched<'a>(&'a self, root: &'a Path) -> Boxed<'a, bool> {
         let git = self.core.runs.git();
@@ -836,6 +845,21 @@ impl muninn::host::Host for Front {
                 .await
                 .map_err(|e| villa::Error::internal(e.to_string()))
         })
+    }
+    fn chain_moved(&self, retry: bool) -> Boxed<'_, ()> {
+        let entities = self.search.entities();
+        if retry {
+            entities.retry_now();
+        } else {
+            entities.moved();
+        }
+        Box::pin(std::future::ready(()))
+    }
+    fn chain_entries(&self) -> Boxed<'_, Result<Vec<ChainEntry>, Error>> {
+        Box::pin(std::future::ready(Ok(self.search.entities().entries())))
+    }
+    fn packs_loaded(&self) -> Boxed<'_, Result<(), Error>> {
+        Box::pin(self.search.load_parsers())
     }
 }
 

@@ -95,6 +95,11 @@ fn close_waits_for_the_job_of_a_worktree() {
             let mut closing = std::pin::pin!(p.close());
             let why = "a worktree's job ran";
             begins_to_wait(p, closing.as_mut(), EndWait::Owners, why).await;
+            // the query did not wait for its own listing of the files either, and the close does not wait for a query
+            skuld::wait_until_async("only the job and this handle are left", 5, || async {
+                (p.holders() == 2).then_some(())
+            })
+            .await;
             drop(hold);
             closing.await;
             assert_eq!(p.holders(), 1, "only this handle is left");

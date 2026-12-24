@@ -152,6 +152,69 @@ impl Source for Guarded {
     }
 }
 
+/// The error of a source that is asked while no list says all that the user keeps out.
+const NO_LIST: &str = "no text is sent now: it is not known which files the user keeps out";
+
+/// A source behind the user's deny-list: nothing goes to it while no list says all that the user keeps out
+/// ([`norn::deny::SharedDeny::vectors`]). The hub ends the projects then, and what they still ask on their way to it ends
+/// here.
+pub struct ByTheList {
+    source: Arc<dyn Source>,
+    deny: norn::deny::SharedDeny,
+}
+
+impl ByTheList {
+    pub fn new(source: Arc<dyn Source>, deny: norn::deny::SharedDeny) -> ByTheList {
+        ByTheList { source, deny }
+    }
+
+    /// The answer in the place of the source's; none when it may be asked.
+    fn refused<'a, T: Send + 'a>(&self) -> Option<BoxFuture<'a, Result<T, EmbedError>>> {
+        let none = self.deny.vectors().is_none();
+        none.then(|| Box::pin(async { Err(EmbedError(NO_LIST.into())) }) as _)
+    }
+}
+
+impl Source for ByTheList {
+    fn id(&self) -> &str {
+        self.source.id()
+    }
+    fn kind(&self) -> SourceKind {
+        self.source.kind()
+    }
+    fn identity(&self) -> Option<Identity> {
+        self.source.identity()
+    }
+    fn may_send_text(&self) -> bool {
+        self.source.may_send_text()
+    }
+    fn max_batch(&self) -> usize {
+        self.source.max_batch()
+    }
+    fn lookup<'a>(
+        &'a self,
+        kind: KeyKind,
+        keys: &'a [[u8; 32]],
+    ) -> BoxFuture<'a, Result<Vec<Option<QuantRow>>, EmbedError>> {
+        self.refused()
+            .unwrap_or_else(|| self.source.lookup(kind, keys))
+    }
+    fn embed<'a>(
+        &'a self,
+        items: &'a [Item],
+        overriding: bool,
+    ) -> BoxFuture<'a, Result<Vec<Vec<f32>>, EmbedError>> {
+        self.refused()
+            .unwrap_or_else(|| self.source.embed(items, overriding))
+    }
+    fn probe(&self) -> BoxFuture<'_, Result<Identity, EmbedError>> {
+        self.source.probe()
+    }
+    fn holding(&self) -> Option<String> {
+        self.source.holding()
+    }
+}
+
 /// What a [`SourceChain::fill`] did with a batch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FillOutcome {
@@ -293,6 +356,8 @@ impl SourceChain {
                         good.extend(v.into_iter().enumerate().map(|(i, v)| (x + i, v)));
                     }
                     Ok(v) => return Err(format!("{} vectors for {} texts", v.len(), y - x)),
+                    // no fault of these texts: written down as one, they would never get a vector
+                    Err(e) if e.0 == NO_LIST => return Err(e.0),
                     Err(e) => failed.push((x, y, e.0)),
                 }
             }

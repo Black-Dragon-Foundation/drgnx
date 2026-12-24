@@ -1,0 +1,16 @@
+{"scenario": "search/the-search-starts-again-after-its-process-ends", "requires": ["v1"], "doc": "The search is the service `index`, a process of its own, whose environment no other process of the user reads. When it is killed, a read of a file (the hub's own row) still answers, the hub starts the process again, and the project answers from its index with nothing opened by the client. `services/restart` ends the process and starts another in the same way."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q -b main && printf 'fn alpha() {}\\n' > a.rs && git add -A && git -c user.name=t -c user.email=t@t commit -q -m one"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "services/list"}, "expect": {"id": 1, "result": {"services": [{"service": "index", "state": "running", "pid": "$capture:P"}]}}, "within_ms": 15000}
+{"do": "proc", "pid": "$P", "part": "environ", "drop_ptrace": true, "refused": true}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "search/query", "params": {"root": "$ROOT/p", "text": "alpha", "mode": "text"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"exact": [{"path": "a.rs", "line": 1}], "complete": true}}, "within_ms": 30000}
+{"do": "kill", "pid": "$P", "signal": "KILL"}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "search/read", "params": {"root": "$ROOT/p", "path": "a.rs"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"text": {"$text": "fn alpha"}}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 4, "method": "search/query", "params": {"root": "$ROOT/p", "text": "alpha", "mode": "text"}}, "expect": {"id": 4, "result": {"exact": [{"path": "a.rs", "line": 1}], "complete": true}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "services/restart", "params": {"service": "index"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": true}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 6, "method": "search/query", "params": {"root": "$ROOT/p", "text": "alpha", "mode": "text"}}, "expect": {"id": 6, "result": {"exact": [{"path": "a.rs", "line": 1}], "complete": true}}, "within_ms": 30000}

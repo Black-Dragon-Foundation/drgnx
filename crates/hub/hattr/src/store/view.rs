@@ -126,6 +126,13 @@ impl View {
         Ok(set.and_then(|set| own_value(set, name)))
     }
 
+    /// As [`Settings::strict`], for a setting that the service declares.
+    pub(crate) fn strict(&self, name: &str, project: &str) -> villa::Result<(Value, bool)> {
+        self.declared(name)?;
+        let key = self.project_key(Some(project));
+        strict_in(&self.stack, name, &super::scope(key.as_deref()))
+    }
+
     /// Why a file of PROJECT can say another value of NAME than the one here; the file's text does not cross.
     pub fn unread_in(&self, name: &str, project: &str) -> Option<String> {
         let key = self.project_key(Some(project));
@@ -179,6 +186,42 @@ pub(super) fn effective_in(stack: &SettingsSnapshot, name: &str, scope: &Scope) 
     overrides::to_json(name, &values)
 }
 
+/// NAME's value in SCOPE of STACK for a reader that must not go on with a fallback, and whether it is the one of the
+/// repository's file. An error while a file of the project does not read, or its entry of NAME: it names the file and what
+/// belongs there, and quotes nothing of the file, whose lines can hold a secret.
+fn strict_in(stack: &SettingsSnapshot, name: &str, scope: &Scope) -> villa::Result<(Value, bool)> {
+    if let Some((Level::Project | Level::ProjectLocal, _)) = stack.unread_in(name, scope) {
+        let why = match stack.unread_place(name, scope) {
+            Some((_, path, Some(line))) => format!("{path}:{line} is not {}", wanted(name)),
+            Some((_, path, None)) => format!("{path} does not read"),
+            None => "a settings file of the project does not read".to_owned(),
+        };
+        return Err(villa::Error::invalid(format!(
+            "`{name}` of the project is not known: {why}"
+        )));
+    }
+    let value = effective_in(stack, name, scope)
+        .ok_or_else(|| villa::Error::invalid(format!("no runtime setting {name}")))?;
+    let from = stack.provenance_in(name, scope)?.level;
+    Ok((value, from == Level::Project))
+}
+
+/// What a value of the setting NAME is, in words: the first plain value that the one decoder takes for it says it.
+fn wanted(name: &str) -> &'static str {
+    // a table before a list: some tables can be written as a list too
+    let words = [
+        (Value::from(false), "a boolean"),
+        (Value::from(1), "a number"),
+        (Value::from(""), "a string"),
+        (Value::Object(serde_json::Map::new()), "a table"),
+        (Value::Array(Vec::new()), "a list"),
+    ];
+    words
+        .into_iter()
+        .find(|(v, _)| overrides::from_json(name, v, &mut RuntimeValues::default()).is_ok())
+        .map_or("a value of this setting", |(_, word)| word)
+}
+
 /// NAME's value in a project's own SET: the last one of the set.
 pub(super) fn own_value(set: &[Override], name: &str) -> Option<Value> {
     set.iter()
@@ -205,6 +248,12 @@ fn hide(note: &mut Value, declared: &impl Fn(&str) -> bool) {
 }
 
 impl Settings {
+    /// NAME's value in effect for PROJECT, and whether it is the one of the repository's file ([`strict_in`]).
+    pub(crate) fn strict(&self, name: &str, project: &str) -> villa::Result<(Value, bool)> {
+        let key = self.project_key(Some(project));
+        strict_in(&self.stack.snapshot(), name, &super::scope(key.as_deref()))
+    }
+
     /// What a [`View`] is made of, as plain JSON, for a service that declares the settings NAMES.
     pub fn view_data(&self, names: &[&str]) -> Value {
         // read before the values: a change that comes while they are read moves it past this one, and is sent again

@@ -3,10 +3,11 @@
 
 use super::{Hub, error, internal};
 use crate::host::Host;
-use crate::search::DocEmbedder;
+use crate::search::{DocEmbedder, kept};
 use runstav::methods::search as w;
 use runstav::paths;
 use runstav::wire::{Error, ErrorCode};
+use serde_json::json;
 use std::sync::Arc;
 
 impl Hub {
@@ -65,10 +66,45 @@ impl Hub {
         if let Some(r) = raced {
             r.stop();
         }
+        // the link to the hub ended meanwhile: its step found no server to end
+        if let Err(e) = self.may_answer() {
+            self.serve_end();
+            return Err(e);
+        }
+        kept::put_serving(&dirs.kept, &p.listen).await;
         Ok(answer)
     }
 
-    pub(super) async fn serve_stop(&self) -> bool {
+    /// `embed/serve-stop`: the user wants no vector server any more; false when none ran.
+    pub(super) async fn serve_stop(&self) -> Result<bool, Error> {
+        kept::take_serving(&self.dirs()?.kept).await;
+        Ok(self.serve_end())
+    }
+
+    /// The vector server that the process before this one had on is off, and stays off: another machine may use it, so the
+    /// user is told.
+    pub(crate) async fn serve_was_on(&self, host: &dyn Host) {
+        let Ok(dirs) = self.dirs() else {
+            return;
+        };
+        let Some(listen) = kept::take_serving(&dirs.kept).await else {
+            return;
+        };
+        let text = format!(
+            "The search started again, so the vector server on {listen} is off. `ratatoskr embed serve --listen {listen}` starts it."
+        );
+        tracing::warn!("{text}");
+        let notice = json!({
+            "source": "hub",
+            "level": "warning",
+            "key": "search-vector-server-off",
+            "text": text,
+        });
+        host.broadcast("notice", notice);
+    }
+
+    /// The vector server ends; false when none ran.
+    pub(super) fn serve_end(&self) -> bool {
         let running = saman::lock(&self.serve).take();
         match running {
             Some(r) => {

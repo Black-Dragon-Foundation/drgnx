@@ -3,19 +3,30 @@
 //! test-pattern: plain (A): each row sets the state through the front and asks the port once.
 
 use super::Front;
+use super::index::linked::Line;
+use super::index::linked::tests::keep;
+use crate::link::Link;
+use crate::projects::State;
+use crate::service_child::{Handler, NoCalls, Served};
+use crate::services::Boxed;
 use crate::store::WorkDb;
+use hattr::host::Reader;
 use hattr::overrides::Override;
+use muninn::far::FarHost;
 use muninn::host::{Host, OpenFail, ProjectMove};
 use runstav::proof::Cap;
 use runstav::registry;
+use runstav::service::LinkCaller;
+use runstav::wire::Error;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::{Class, TxMeta, link};
 
 /// A front over a work.db with its graph, in DIR.
-async fn front_on(dir: &Path) -> Arc<Front> {
+pub(super) async fn front_on(dir: &Path) -> Arc<Front> {
     let at = dir.to_owned();
     let front = crate::clock::blocking(move |b| {
         let work = at.join("work.db");
@@ -70,12 +81,100 @@ fn with_front(f: impl AsyncFnOnce(Arc<Front>, &Path)) {
 }
 
 #[test]
-fn the_index_port_names_a_project_by_its_id_and_its_folder() {
+fn the_index_port_gives_the_names_of_a_projects_settings_with_its_files_read() {
     with_front(async |front, dir| {
         let root = repo(dir, "porch").await;
-        let names = Host::project_names(&*front, &root).await.unwrap();
+        let file = root.join(".drgnx/settings.toml");
+        crate::clock::blocking(move |b| {
+            eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
+            eitri::fs::write(b, &file, "search.off = true\n").unwrap();
+        })
+        .await
+        .unwrap();
+        let names = Host::settings_of(&*front, &root).await.unwrap();
         assert_eq!(names.len(), 2, "{names:?}");
         assert_eq!(names[1], "porch");
+        // no client asked for the project before
+        let off = Reader::reads(&*front).read_strict("search.off", &names[0]);
+        assert_eq!(off.unwrap(), (json!(true), true));
+    })
+}
+
+/// Catches: a project that ended the search two times and that its user cannot get back, and one that a question gets back.
+#[test]
+fn only_the_users_ask_for_its_index_opens_a_project_that_ended_the_search() {
+    with_front(async |front, dir| {
+        let root = repo(dir, "porch").await;
+        let id = front.door().identify(&root).await.unwrap().id;
+        let opens = async |by_name| {
+            let root = root.clone();
+            Host::project_moved(&*front, &id, ProjectMove::Opens { root, by_name }).await
+        };
+        for handled in [false, true] {
+            let begun = opens(false).await;
+            assert!(begun.is_ok(), "{begun:?}");
+            assert_eq!(front.opens.index_ended(), handled);
+        }
+        // the refusal names the way back
+        let why = opens(false).await.unwrap_err();
+        assert!(why.contains("`ratatoskr search index ROOT`"), "{why}");
+        assert!(matches!(opens(true).await, Ok(Some(_))));
+        let state = front.opens.read(|l| l.get(&id).unwrap().state);
+        assert!(matches!(state, State::Opening { .. }), "{state:?}");
+    })
+}
+
+/// Catches: packs that the user loads again, and a hub that goes on with its old grammars while the search has the new ones.
+#[test]
+fn the_index_port_loads_the_hubs_own_parsers_again() {
+    with_front(async |front, dir| {
+        let env = runstav::paths::Env::new(
+            &[(stig::HOME_VAR, dir.to_str().unwrap())],
+            rustix::process::geteuid().as_raw(),
+        );
+        let (home, config) = (dir.to_owned(), runstav::paths::config_dir(&env));
+        let deny = crate::clock::blocking(move |b| norn::deny::SharedDeny::load(b, &home, &config))
+            .await
+            .unwrap();
+        let parsers = Arc::new(hrafn::chunk::Parsers::text_only());
+        let disks = urdr::disk::Disks::default();
+        front.search.open(&env, deny, parsers.clone(), disks);
+        let before = parsers.current().stamp().to_owned();
+        Host::packs_loaded(&*front).await.unwrap();
+        assert_ne!(parsers.current().stamp(), before);
+    })
+}
+
+/// Catches: a model that is installed, or the user's Retry now, of which the hub's entity embedder never hears; and a Retry
+/// now that only reads the chain again, so that an embedder that is down waits on.
+#[test]
+fn the_index_port_wakes_the_entity_embedder() {
+    with_front(async |front, _dir| {
+        let entities = front.search.entities();
+        for retry in [false, true] {
+            Host::chain_moved(&*front, retry).await;
+            let mut now = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(std::pin::pin!(entities.told()).poll(&mut now).is_ready());
+            assert_eq!(entities.take_retry(), retry);
+        }
+    })
+}
+
+/// Catches: a page of the embedders that says nothing of the ones the hub asks for its records.
+#[test]
+fn the_index_port_shows_the_chain_of_the_entity_embedder() {
+    with_front(async |front, _dir| {
+        let entities = front.search.entities();
+        assert_eq!(Host::chain_entries(&*front).await.unwrap(), []);
+        let label = muninn::embed::Label {
+            model: "tei:desk".into(),
+            label: "the desk".into(),
+        };
+        let row = (label, muninn::chain::Health::Answering);
+        saman::lock(&entities.view).push(row);
+        let shown = Host::chain_entries(&*front).await.unwrap();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].label, "the desk");
     })
 }
 
@@ -178,11 +277,19 @@ fn the_index_port_changes_its_stamp_when_a_vector_key_changes() {
     })
 }
 
+/// The project at ROOT is being opened for a question.
+fn needed(root: &Path) -> ProjectMove {
+    ProjectMove::Opens {
+        root: root.into(),
+        by_name: false,
+    }
+}
+
 /// The steps of one project through PORT, in the order of their calls, whoever awaits an answer and when. It reads only what
 /// PORT answers, so it holds for each port to the hub, in this process or over a link. An `Opens` of a project that opens
 /// or is open answers the epoch that it has, and one of a closed project the next epoch.
 async fn steps_count_from_their_calls(port: &dyn Host, root: &Path) {
-    let opens = || ProjectMove::Opens { root: root.into() };
+    let opens = || needed(root);
     let fails = |epoch| ProjectMove::OpenFailed {
         epoch,
         why: OpenFail::Index,
@@ -204,7 +311,7 @@ async fn steps_count_from_their_calls(port: &dyn Host, root: &Path) {
 /// A step of an opening that has ended does nothing to the opening that came after it. As
 /// [`steps_count_from_their_calls`], it reads only what PORT answers.
 async fn late_steps_change_nothing(port: &dyn Host, root: &Path) {
-    let opens = || ProjectMove::Opens { root: root.into() };
+    let opens = || needed(root);
     let why = OpenFail::Index;
     let tell = async |m| annall::done(port.project_moved("p1", m).await, "a step");
     assert_eq!(port.project_moved("p1", opens()).await, Ok(Some(1)));
@@ -228,6 +335,85 @@ fn a_step_of_a_project_counts_from_its_call() {
 #[test]
 fn a_late_step_of_an_earlier_opening_does_not_pass_a_later_one() {
     with_front(async |front, dir| late_steps_change_nothing(&*front, &dir.join("p")).await)
+}
+
+/// A search that answers nothing, and gives the test its end of the link.
+struct Silent {
+    linked: tokio::sync::mpsc::UnboundedSender<Arc<Link>>,
+}
+
+impl Handler for Silent {
+    fn call(
+        self: Arc<Self>,
+        method: String,
+        params: Value,
+        caller: Option<LinkCaller>,
+    ) -> Boxed<'static, Result<Served, Error>> {
+        Arc::new(NoCalls).call(method, params, caller)
+    }
+
+    fn linked(&self, link: Arc<Link>) {
+        saman::delivered(self.linked.send(link), "test: the link of the search");
+    }
+}
+
+/// F with the port to FRONT as the process of the search has it: over the link of its service.
+async fn over_the_link(front: &Arc<Front>, f: impl AsyncFnOnce(&dyn Host)) {
+    let (linked, mut links) = tokio::sync::mpsc::unbounded_channel();
+    keep(front, move || {
+        Arc::new(Silent {
+            linked: linked.clone(),
+        })
+    });
+    let link = crate::clock::real_timeout(Duration::from_secs(10), links.recv())
+        .await
+        .expect("in time")
+        .expect("a link");
+    let port = FarHost::new(
+        Arc::new(Line(link)),
+        Reader::reads(&**front),
+        front.bus.bus().clone(),
+        saman::Cancel::new(),
+    );
+    f(&port).await;
+}
+
+#[test]
+fn a_step_of_a_project_over_the_link_counts_from_its_call() {
+    with_front(async |front, dir| {
+        over_the_link(&front, async |port| {
+            steps_count_from_their_calls(port, &dir.join("p")).await;
+        })
+        .await
+    })
+}
+
+#[test]
+fn a_late_step_over_the_link_does_not_pass_a_later_opening() {
+    with_front(async |front, dir| {
+        over_the_link(&front, async |port| {
+            late_steps_change_nothing(port, &dir.join("p")).await;
+        })
+        .await
+    })
+}
+
+/// Many steps with nobody who waits for their answers: the list has the last one, and each answer that is waited for has the
+/// epoch of its own opening.
+#[test]
+fn two_hundred_steps_over_the_link_keep_their_order() {
+    with_front(async |front, dir| {
+        over_the_link(&front, async |port| {
+            let root = dir.join("p");
+            for epoch in 1..=200 {
+                let opens = port.project_moved("p1", needed(&root));
+                let why = OpenFail::Index;
+                drop(port.project_moved("p1", ProjectMove::OpenFailed { epoch, why }));
+                assert_eq!(opens.await, Ok(Some(epoch)));
+            }
+        })
+        .await
+    })
 }
 
 /// The user's other settings stay when the search sets its own, and a second answer replaces the first.

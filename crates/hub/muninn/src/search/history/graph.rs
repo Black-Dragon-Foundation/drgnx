@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 /// What the graph says of one commit.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CommitLinks {
     pub task: Option<String>,
     pub plan: Option<String>,

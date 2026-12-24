@@ -10,6 +10,7 @@ mod guard_job;
 mod job_ends;
 mod log_push;
 mod rebuild;
+mod restart_faults;
 mod start_params;
 mod start_request;
 
@@ -827,7 +828,12 @@ fn unit_has_memory_max_and_nice() {
     let s = unit::wrap(
         inner,
         Path::new("/d"),
-        Some(("drgnx-exec-x", "512M", "drgnx-job-x.slice")),
+        Some(unit::Scope {
+            name: "drgnx-exec-x",
+            memory: "512M",
+            slice: "drgnx-job-x.slice",
+            time_box: None,
+        }),
         Some(7),
         &crate::shell_env::ShellEnv::default(),
     );
@@ -1210,6 +1216,8 @@ fn a_container_job_runs_the_fixed_podman_line() {
         assert_eq!(log.first().map(String::as_str), Some("run"));
         assert!(log.contains(&"--network=none".to_string()));
         assert_eq!(&log[log.len() - 3..], [REF, "make", "test"]);
+        // the container is not in the job's scope: podman ends it a little after the time box (30 s) with no hub
+        assert_eq!(log.get(1).map(String::as_str), Some("--timeout=90"), "{log:?}");
     })
 }).unwrap();
 }
@@ -2068,6 +2076,23 @@ fn left_starting(
     id: &str,
     keys: &[&str],
 ) -> crate::runners::queue::TestQueue {
+    let mut s = spec(
+        Starter::User,
+        Path::new("/"),
+        "make",
+        Duration::from_secs(60),
+    );
+    s.place.keys = keys.iter().map(|k| k.to_string()).collect();
+    left_starting_as(b, root, id, &s)
+}
+
+/// [`left_starting`] with the start request S.
+fn left_starting_as(
+    b: &saman::Blocking,
+    root: &Path,
+    id: &str,
+    s: &ExecSpec,
+) -> crate::runners::queue::TestQueue {
     let exec = root.join("exec");
     eitri::fs::create_dir_all(b, exec.join(id)).unwrap();
     let (q, _links) = Queue::for_test(
@@ -2080,13 +2105,6 @@ fn left_starting(
             disks: urdr::disk::Disks::default(),
         },
     );
-    let mut s = spec(
-        Starter::User,
-        Path::new("/"),
-        "make",
-        Duration::from_secs(60),
-    );
-    s.place.keys = keys.iter().map(|k| k.to_string()).collect();
     q.serve_on_owner(
         Submit {
             id: id.into(),
@@ -2097,7 +2115,7 @@ fn left_starting(
                 keys: s.place.keys.clone(),
                 ..Placement::default()
             },
-            pending: serde_json::to_value(Pending::of(&s)).unwrap(),
+            pending: serde_json::to_value(Pending::of(s)).unwrap(),
             inputs: None,
         },
         now() as u64,
@@ -2106,15 +2124,14 @@ fn left_starting(
     q
 }
 
-/// The last hub stopped between a launch here and its record: the store holds the job `Starting` with no process. The
-/// restart looks its unit up by the unit's fixed name, and the kind of job is the row's: a plain one with a live unit is
-/// adopted, its process kept; a keyed one with a live unit ends with the keyed restart's reason, as a keyed job that ran, and its unit's process group is ended; one
-/// with no unit takes the store's restart (a server ends: it never started; a queued job goes back to the queue,
+/// The last hub stopped between a launch here and its record: the store holds the job `Starting` with no process. Its
+/// wrapper was never told to go ([`unit::go`]), so the command never ran, whatever the job's kind. The restart looks its
+/// unit up by the unit's fixed name and ends it before the store's restart, so no second unit of the job meets the first;
+/// then each takes the store's restart (a server ends: it never started; a queued job goes back to the queue,
 /// `owner_end::a_job_not_yet_launched_when_the_panic_hits_runs_again_after_the_restart`).
 #[test]
-fn a_restart_finds_a_starting_jobs_unit_by_its_name() {
+fn a_restart_ends_a_starting_jobs_unit_which_never_ran() {
     saman::entry(|b| {
-        use crate::runners::job::{Phase, Site};
         let d = tempfile::tempdir().unwrap();
         let sleeper = || {
             crate::proc::Command::new("sleep")
@@ -2154,54 +2171,31 @@ fn a_restart_finds_a_starting_jobs_unit_by_its_name() {
                     ..hooks()
                 },
             );
-            let keyed = ended(&r, "xkeyed").await;
-            assert_eq!(keyed.status, ExecStatus::Infra, "{keyed:?}");
-            assert!(
-                end_text(&r, "xkeyed").await.contains("key socket"),
-                "the keyed restart's reason ({KEYED_RESTART}), never plain: {}",
-                end_text(&r, "xkeyed").await
-            );
-            assert_eq!(r.get("xfound").await.unwrap().status, ExecStatus::Running);
-            let found = r.queue().unwrap().job("xfound").await.unwrap().unwrap();
-            assert!(
-                matches!(
-                    found.phase,
-                    Phase::Running {
-                        site: Site::Local,
-                        attempt: 1
-                    }
-                ),
-                "adopted: {:?}",
-                found.phase
-            );
-            assert_eq!(
-                found.proc.map(|p| (p.pid, p.start_time)),
-                Some((pid, start)),
-                "its process is the store's"
-            );
-            let gone = ended(&r, "xgone").await;
-            assert_eq!(gone.status, ExecStatus::Infra, "{gone:?}");
-            // the store's end says why (`jobs why` renders the restart, not the verdict's words)
-            let kept = r.queue().unwrap().job("xgone").await.unwrap().unwrap();
-            let verdict = kept.phase.ended().map(|e| e.verdict.to_string());
-            assert!(
-                verdict
-                    .as_deref()
-                    .is_some_and(|v| v.contains("never started")),
-                "no unit: the server never started: {verdict:?}"
-            );
+            r.restored().await;
+            for id in ["xfound", "xkeyed", "xgone"] {
+                let kept = r.queue().unwrap().job(id).await.unwrap().unwrap();
+                // the store's end says why (`jobs why` renders the restart, not the verdict's words)
+                let verdict = kept.phase.ended().map(|e| e.verdict.to_string());
+                assert!(
+                    verdict
+                        .as_deref()
+                        .is_some_and(|v| v.contains("never started")),
+                    "{id}: the server never started: {verdict:?}, {:?}",
+                    kept.phase
+                );
+                assert_eq!(ended(&r, id).await.status, ExecStatus::Infra);
+            }
         });
-        annall::done(unit.kill(), "tests");
-        annall::done(unit.wait(), "tests");
-        // the keyed unit leads its own process group (a child the test spawns through draugr has one): the restart ended
-        // that group by a signal before the job's end, and the wait collects it. A unit the restart missed would sleep its
-        // 30 s out and exit 0
+        // each unit leads its own process group (a child the test spawns through draugr has one): the restart ended that
+        // group by a signal, and the wait collects it. A unit the restart missed would sleep its 30 s out and exit 0
         use std::os::unix::process::ExitStatusExt;
-        let status = keyed_unit.wait().unwrap();
-        assert!(
-            status.signal().is_some(),
-            "the keyed unit's process was ended by the restart: {status:?}"
-        );
+        for (what, unit) in [("plain", &mut unit), ("keyed", &mut keyed_unit)] {
+            let status = unit.wait().unwrap();
+            assert!(
+                status.signal().is_some(),
+                "the {what} unit's process was ended by the restart: {status:?}"
+            );
+        }
     })
     .unwrap();
 }

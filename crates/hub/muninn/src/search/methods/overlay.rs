@@ -238,16 +238,19 @@ impl Hub {
         of: &mut ViewOf,
         session: Option<&str>,
     ) -> Result<Asides, Error> {
-        let overlay = match session {
-            Some(key) => {
-                let ask = self.held.ask(Asker::overlay(p.id(), key, &of.root));
-                let told = host.overlay_texts(key, &of.root, ask.known()).await;
-                told.and_then(|told| ask.texts(told, || !p.is_ending()))
-                    .map_err(internal)?
-            }
-            None => Vec::new(),
+        let root = &of.root;
+        let overlay = async {
+            let Some(key) = session else {
+                return Ok(Vec::new());
+            };
+            let ask = self.held.ask(Asker::overlay(p.id(), key, root));
+            let told = host.overlay_texts(key, root, ask.known()).await;
+            told.and_then(|told| ask.texts(told, || !p.is_ending()))
         };
-        let editor = editor_texts(self.unsaved_texts(host, p, &of.root)).await;
+        // both at the same time: over a link that is one way there and back
+        let (overlay, editor) =
+            tokio::join!(overlay, editor_texts(self.unsaved_texts(host, p, root)));
+        let overlay = overlay.map_err(internal)?;
         if editor.is_none() {
             of.fresh
                 .lags

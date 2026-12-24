@@ -173,11 +173,58 @@ pub struct Upstream {
     client: Client<Connector, Full<Bytes>>,
 }
 
+/// The variables that name a proxy, the upper case first. The address in one can hold a password.
+pub const PROXY_VARS: &[&str] = &[
+    "ALL_PROXY",
+    "all_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
+
+/// The variables that say where the machine's own certificates are: the check of a server reads them.
+pub const CERT_VARS: &[&str] = &["SSL_CERT_FILE", "SSL_CERT_DIR"];
+
+/// The proxy rules of a process that got no proxy in its environment ([`use_proxies`]).
+static HANDED: std::sync::OnceLock<Vec<(&'static str, String)>> = std::sync::OnceLock::new();
+
+/// From now on each new [`Upstream`] of this process takes its proxy rules from VALUE, which gives the value of a name of
+/// [`PROXY_VARS`], and not from the environment. For a service whose hub hands it the proxies as secrets. The first call
+/// counts: the environment of a hub does not change.
+pub fn use_proxies(value: impl Fn(&str) -> Option<String>) {
+    HANDED.get_or_init(|| {
+        PROXY_VARS
+            .iter()
+            .filter_map(|name| Some((*name, value(name)?)))
+            .collect()
+    });
+}
+
+/// The rules that VARS say, as [`Matcher::from_env`] reads them from the environment.
+fn matcher_of(vars: &[(&'static str, String)]) -> Matcher {
+    let first = |name: &str| {
+        let found = vars.iter().find(|(n, _)| n.eq_ignore_ascii_case(name));
+        found.map(|(_, value)| value.clone()).unwrap_or_default()
+    };
+    Matcher::builder()
+        .all(first("ALL_PROXY"))
+        .http(first("HTTP_PROXY"))
+        .https(first("HTTPS_PROXY"))
+        .no(first("NO_PROXY"))
+        .build()
+}
+
 impl Upstream {
-    /// A client whose proxy rules are read once from the environment (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`,
-    /// `NO_PROXY`, upper and lower case).
+    /// A client whose proxy rules are read once from the environment ([`PROXY_VARS`]), or are the ones that this process
+    /// was handed ([`use_proxies`]).
     pub fn new(opts: UpstreamOpts) -> Result<Self, UpstreamError> {
-        Self::with_proxy(opts, Matcher::from_env())
+        let proxy = HANDED
+            .get()
+            .map_or_else(Matcher::from_env, |v| matcher_of(v));
+        Self::with_proxy(opts, proxy)
     }
 
     /// As [`Upstream::new`], with the proxy rules given (tests, and a caller that has its own).
@@ -499,6 +546,29 @@ mod tests {
             let head = rx.await.unwrap();
             assert!(head.starts_with("CONNECT localhost:4443 "), "{head}");
         });
+    }
+
+    /// Catches: a service that got the proxies from its hub and reads another rule out of them than the hub does.
+    #[test]
+    fn the_handed_variables_make_the_rules_of_the_environment() {
+        let vars = [
+            ("https_proxy", "http://user:pw@proxy.test:3128".to_string()),
+            ("ALL_PROXY", "http://all.test:1".to_string()),
+            ("NO_PROXY", "inside.test".to_string()),
+        ];
+        let rules = matcher_of(&vars);
+        let through = |url: &str| {
+            let to = rules.intercept(&url.parse::<Uri>().unwrap());
+            to.map(|i| i.uri().host().unwrap_or_default().to_string())
+        };
+        assert_eq!(through("https://a.test/").as_deref(), Some("proxy.test"));
+        assert_eq!(through("http://a.test/").as_deref(), Some("all.test"));
+        assert_eq!(through("https://inside.test/"), None);
+        assert!(
+            matcher_of(&[])
+                .intercept(&"https://a.test/".parse().unwrap())
+                .is_none()
+        );
     }
 
     #[test]

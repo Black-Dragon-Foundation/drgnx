@@ -25,6 +25,23 @@ fn decide(r: &Rules, path: &str) -> Decision {
     saman::entry(|b| r.decide(b, path, &allow_all)).unwrap()
 }
 
+/// Catches: a refusal of `.drgnx/search.toml` that does not say where to look or what to write there, and one that shows
+/// what the file holds.
+#[test]
+fn a_rules_file_that_does_not_read_names_its_line_and_the_repair_and_quotes_nothing() {
+    for (text, line, repair) in [
+        ("ignore = [\"a\"]\nhunter2 hunter2\n", 2, "not TOML"),
+        ("\n\nhunter2 = [\"a\"]\n", 3, "take the other key out"),
+        ("\nignore = \"hunter2\"\n", 2, "a list of strings"),
+        ("ignore = [\n  \"a\",\n  7,\n]\n", 3, "a string in quotes"),
+    ] {
+        let why = hrafn::rules::parse_toml(text).unwrap_err().to_string();
+        assert!(why.contains(&format!("line {line}: ")), "{why}");
+        assert!(why.contains(repair), "{why}");
+        assert!(!why.contains("hunter2"), "{why}");
+    }
+}
+
 fn none() -> RuleSet {
     RuleSet::default()
 }

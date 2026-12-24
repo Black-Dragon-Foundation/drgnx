@@ -23,6 +23,7 @@ pub mod disk;
 pub mod host;
 pub mod load;
 pub mod matrix;
+mod narrow;
 pub mod overrides;
 pub mod profiles;
 pub mod providers;
@@ -42,10 +43,12 @@ mod tests;
 use std::sync::OnceLock;
 
 use serde_json::{Value, json};
+use skipan::{Merge, Narrow};
 
 pub use load::{FileState, Kv, Loaded, Problem};
 pub use profiles::{AgentProfile, AgentRoute, OpenRouterRestrictions};
 pub use providers::{ChainStep, ProviderEntry, RoleChain};
+pub use skipan::inside;
 pub use store::{
     BUS_STORE, Confirmed, Current, Explained, LayerValue, Outcome, PENDING_WAIT, Pending, Settings,
     View,
@@ -69,6 +72,8 @@ pub struct RuntimeSetting {
     /// `<area>.<rest>`: the key in a settings file (`agents.profiles`).
     pub name: &'static str,
     pub on_error: OnError,
+    /// How the values of the levels combine.
+    pub merge: Merge,
     pub doc: &'static str,
 }
 
@@ -76,7 +81,18 @@ const fn setting(name: &'static str, on_error: OnError, doc: &'static str) -> Ru
     RuntimeSetting {
         name,
         on_error,
+        merge: Merge::Replace,
         doc,
+    }
+}
+
+impl RuntimeSetting {
+    /// The setting, whose value in a repository's file joins the user's by BY ([`narrow`]).
+    const fn narrowed(self, by: Narrow) -> RuntimeSetting {
+        RuntimeSetting {
+            merge: Merge::Narrow(by),
+            ..self
+        }
     }
 }
 
@@ -447,8 +463,9 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "search.rules",
         S,
         "A project's rules for what is indexed: include, ignore, no-embed.",
-    ),
-    setting("search.off", S, "Search off for a project."),
+    )
+    .narrowed(narrow::RULES),
+    setting("search.off", S, "Search off for a project.").narrowed(narrow::EITHER),
     setting(
         "search.base",
         S,

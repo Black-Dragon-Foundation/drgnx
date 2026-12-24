@@ -455,6 +455,67 @@ fn a_process_that_is_down_blames_no_project_of_its_last_ends() {
     }
 }
 
+/// Catches: a search that only a restart of the hub, which ends the agents, brings back. After the user's action each
+/// project that the end of the process closed opens again, as a new opening with its holders, and another one can be asked
+/// for. A project that is closed for a reason of its own stays closed, and after a stop of the hub nothing opens.
+#[test]
+fn the_users_action_opens_what_the_end_of_the_process_closed() {
+    let mut p = open_a();
+    let first = epoch(&p, "a");
+    p.transition(hold("a", &session("/w/a-wt"))).unwrap();
+    open(&mut p, "gone");
+    let gone = epoch(&p, "gone");
+    p.transition(Event::Delete { id: "gone".into() }).unwrap();
+    p.transition(closed("gone", gone)).unwrap();
+    p.transition(unopened("denied", FailKind::Denied)).unwrap();
+    let down = |p: &mut OpenProjects| {
+        p.transition(Event::IndexEnded).unwrap();
+        p.transition(Event::IndexDown).unwrap();
+        let why = ClosedWhy::IndexDown;
+        assert_eq!(state(p, "a"), Some(State::Closed { why }));
+    };
+    down(&mut p);
+
+    assert_eq!(p.transition(Event::IndexUp), Ok(vec!["a".into()]));
+    let second = epoch(&p, "a");
+    assert!(second > first);
+    assert_eq!(
+        state(&p, "a"),
+        Some(State::Opening {
+            why: OpenWhy::Again(Again::IndexEnded),
+            epoch: second,
+            sent: false,
+        })
+    );
+    for (id, why) in [
+        ("gone", ClosedWhy::Deleted),
+        ("denied", ClosedWhy::OpenFailed(FailKind::Denied)),
+    ] {
+        assert_eq!(state(&p, id), Some(State::Closed { why }), "{id}");
+    }
+    assert_eq!(p.transition(Event::IndexUp), Ok(vec![]), "it runs already");
+    assert_eq!(p.transition(asked("b")), Ok(vec!["b".into()]));
+    assert_eq!(send(&mut p), ["a", "b"]);
+    p.transition(opened("a", second)).unwrap();
+    assert_eq!(followed(&p, "a"), ["/w/a", "/w/a-wt"]);
+
+    down(&mut p);
+    p.transition(Event::Stop).unwrap();
+    assert_eq!(p.transition(Event::IndexUp), Ok(vec![]), "the hub stops");
+    assert_eq!(p.to_send(), []);
+}
+
+/// Catches: a text that sends the user to a restart of the hub, or names no way out.
+#[test]
+fn the_text_of_a_search_that_is_down_names_the_action() {
+    for text in [
+        ClosedWhy::IndexDown.to_string(),
+        Refused::IndexDown.to_string(),
+    ] {
+        assert!(text.contains("ratatoskr services restart index"), "{text}");
+    }
+}
+
 const IDS: [&str; 3] = ["a", "b", "c"];
 
 fn holders(p: &OpenProjects, id: &str) -> BTreeSet<Holder> {
@@ -479,8 +540,12 @@ fn random(rng: &mut Rng, p: &OpenProjects) -> Event {
         Again::DenyListMoved,
         Again::EngineInstalled,
         Again::BaseMoved,
-    ][rng.below(3) as usize];
-    // nothing opens after a stop or a `Down`, so both are rare
+        Again::SettingsMoved,
+    ][rng.below(4) as usize];
+    if rng.below(20) == 0 {
+        return Event::IndexUp;
+    }
+    // nothing opens after a stop, or between a `Down` and the user's action, so both are rare
     if rng.below(100) == 0 {
         return if rng.below(2) == 0 {
             Event::IndexDown
@@ -608,6 +673,13 @@ fn the_list_over_random_events() {
                     p.iter()
                         .all(|(_, e)| matches!(e.state, State::Closed { .. })),
                     "{p:?}"
+                );
+            }
+            if ev == Event::IndexUp {
+                let why = ClosedWhy::IndexDown;
+                assert!(
+                    stopped || p.iter().all(|(_, e)| e.state != State::Closed { why }),
+                    "closed for a process that runs: {p:?}"
                 );
             }
             if ev == Event::IndexEnded {

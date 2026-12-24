@@ -5,8 +5,8 @@
 //!   (`methods/opens.rs`). The watcher is the host's (`notify`); without one a query diffs the blobs.
 //! - **Rules.** What is indexed follows three layers (`hrafn::rules`): the built-in defaults, the repo's
 //!   `.drgnx/search.toml` (read as data by tier 1 at every listing, not here; one that does not read is an error the
-//!   listing reports, never the defaults) and the user's `search.rules` for the project (the editor sends them
-//!   per project; read here when the project opens). `search/why` says which layer decided a file.
+//!   listing reports, never the defaults) and `search.rules` in effect for the project (read at every question,
+//!   `methods/of_project.rs`: another value opens the project again). `search/why` says which layer decided a file.
 //! - **A query** refreshes tier 1 when the files changed, picks the model (`search::prefer`: a server that answers and
 //!   covers 95 % of the chunks, else the built-in model), embeds the question with it and asks `hrafn::search`. With no
 //!   model the answer is keyword, symbol and path results at once, and says why.
@@ -23,8 +23,9 @@ mod denied;
 mod embedder;
 mod engine;
 #[cfg(test)]
-mod kit_tests;
+pub(crate) mod kit_tests;
 mod models;
+mod of_project;
 mod opens;
 mod overlay;
 #[cfg(test)]
@@ -32,6 +33,8 @@ mod port_tests;
 #[cfg(test)]
 mod reads_tests;
 mod serve;
+#[cfg(test)]
+mod settings_tests;
 mod slots;
 mod transfer;
 mod user;
@@ -48,11 +51,13 @@ use super::{DocEmbedder, Search, download, power, prefer, reads, saved, scope};
 use crate::clock;
 use crate::embed::ProviderEmbedder;
 use crate::host::{Host, ProjectMove, Reopen};
+pub use denied::{bypass_deny, deny_status, refuse_denied};
 use embedder::{device_of, text_of};
 pub use embedder::{embedder_of, embedder_of_plan};
-use hrafn::{Config, Lag, Query, Scope};
+use hrafn::{Lag, Query, Scope};
 use hrafn_embed::default_model;
 use hrafn_embed::fingerprint::{Fingerprint, Identity};
+use of_project::{NamesOut, OfProject};
 use opens::reopen;
 use runstav::methods::Params;
 use runstav::methods::search as w;
@@ -92,8 +97,8 @@ struct Open {
     project: Arc<Project>,
     /// Its opening in the hub's list of open projects ([`opens`]).
     epoch: u64,
-    /// Its base checkout: another base is another project.
-    sig: String,
+    /// The settings that it was opened with: other ones open it again, so no answer is of rows that they keep out.
+    said: OfProject,
     /// What its sources are (the models' fingerprints and the engine's wait): another set is a transition of the same
     /// project ([`Project::set_sources`]), never a reopen.
     sources: String,
@@ -125,8 +130,6 @@ pub struct Hub {
     /// Each open project's watch state, for `status.watch` (a closed project's entry dies with its watcher).
     watches: Mutex<Vec<(PathBuf, Weak<Mutex<hrafn::WatchState>>)>>,
     download: Downloads,
-    /// The entity embedder's chain and the wake of its owner task (`crate::server`).
-    pub embed: Arc<crate::embed::Shared>,
     /// Each server's probe in flight ([`Hub::probed`]): its answer when it comes (`Err` inside: why it did not answer).
     probes: Probes,
     /// The vector server (`embed/serve-start`), while it runs.
@@ -136,8 +139,9 @@ pub struct Hub {
     shots: clock::Shots,
     /// The task that follows the engine owner's snapshots was started ([`Hub::follow_engine`]).
     following: OnceLock<()>,
-    /// The task that follows the deny-list was started ([`Hub::follow_deny`]).
-    following_deny: OnceLock<()>,
+    /// The generation of the deny-list that the open projects follow, told by the one task that makes them follow it
+    /// ([`Hub::follow_deny`]); none before that task started.
+    following_deny: OnceLock<tokio::sync::watch::Receiver<u64>>,
     /// The vectors of the agents' overlay texts ([`super::meaning`]).
     meaning: Arc<Meaning>,
     /// The texts of the last answers that are not on disk ([`super::held`]).
@@ -152,14 +156,26 @@ pub struct Hub {
 struct OpenWith {
     id: String,
     real: PathBuf,
-    base: Option<PathBuf>,
-    sig: String,
+    /// The names that its settings are under ([`Host::settings_of`]).
+    names: Vec<String>,
     sources_sig: String,
     tokens: Option<Arc<dyn hrafn::TokenCount>>,
     embedders: Vec<Arc<dyn DocEmbedder>>,
     remotes: Vec<crate::host::VectorsProvider>,
     /// The `embed` chain names the local engine.
     names_engine: bool,
+    /// The user asks for the project's index ([`ProjectMove::Opens`](crate::host::ProjectMove::Opens)).
+    by_name: bool,
+}
+
+/// The servers of the gateway that can embed, in its order, or why it cannot say them.
+type Servers = Result<Vec<Arc<ProviderEmbedder>>, Error>;
+
+/// What the hub said of a question's root while its project was asked for, for the rest of the question.
+struct Asked {
+    servers: Servers,
+    /// A sandboxed job wrote in the root ([`Host::is_touched`]).
+    touched: bool,
 }
 
 /// The end of MODEL's install: done at SHA with ASSETS, or failed with FAILED's words.
@@ -220,7 +236,7 @@ fn project_error(e: ProjectError) -> Error {
             format!("the project root is refused: {why}"),
             Some("root"),
         ),
-        ProjectError::NoDenyList(why) => denied::stopped(&why),
+        ProjectError::NoDenyList(why) => denied::no_list(&why),
         other => internal(other),
     }
 }
@@ -432,12 +448,6 @@ fn scope_of(s: Option<w::Scope>) -> Scope {
     }
 }
 
-/// `.drgnx/search.toml` of ROOT as a layer ([`hrafn::files::read_repo`], at most 64 KiB, read as data). No file is an
-/// empty layer; a file that does not read is an `Err`.
-pub fn config_file(b: &saman::Blocking, root: &Path) -> villa::Result<hrafn::rules::RuleSet> {
-    hrafn::files::read_repo(b, root).map_err(|e| villa::Error::invalid(e.to_string()))
-}
-
 impl Hub {
     /// Hrafn's state in the hub whose one-shot tasks are owned by TREE (the hub's stop tree).
     pub fn new(tree: &saman::tree::Tree) -> Arc<Hub> {
@@ -450,7 +460,6 @@ impl Hub {
             projects: Arc::new(slots::Slots::new(tree)),
             watches: Mutex::default(),
             download: Downloads::default(),
-            embed: Arc::default(),
             probes: Probes::default(),
             serve: Mutex::new(None),
             shots: clock::Shots::new(tree, "search:shots"),
@@ -513,10 +522,13 @@ impl Hub {
         if let Some(search) = self.search.get() {
             let installs = search.installs().clone();
             // a model that is installed now, or gone, is another chain for the entity embedder
-            let (mut rows, embed) = (installs.changes(), self.embed.clone());
+            let (mut rows, me) = (installs.changes(), self.this.clone());
             self.shots.spawn("search:installs-follow", async move {
                 while rows.changed().await.is_ok() {
-                    embed.moved();
+                    // with no host yet there is no entity embedder either: it reads its first chain when it starts
+                    if let Some(host) = me.upgrade().and_then(|hub| hub.host()) {
+                        host.chain_moved(false).await;
+                    }
                 }
             });
             self.shots.spawn("search:install-rows", async move {
@@ -677,8 +689,8 @@ impl Hub {
 
     /// `search/symbol-at`. The name of a definition is text of its file, so a file on the deny-list is refused.
     async fn symbol_at(&self, a: w::SymbolAtParams) -> Result<w::SymbolAt, Error> {
-        self.refuse_denied(Path::new(a.root.as_str()).join(&a.file), "file")
-            .await?;
+        let at = Path::new(a.root.as_str()).join(&a.file);
+        refuse_denied(&self.dirs()?.deny, at, "file").await?;
         symbol_at(&self.parsers().current(), a).await
     }
 
@@ -739,18 +751,9 @@ impl Hub {
             .ok_or_else(|| internal("search is not set up in this hub (no folders yet)"))
     }
 
-    /// The servers that can embed, in the gateway's order, with the model each embeds with.
+    /// The servers that can embed, in the gateway's order, with the model each embeds with; none when the gateway cannot say.
     async fn servers(&self, host: &dyn Host) -> Vec<ProviderEmbedder> {
-        self.servers_why(host).await.0
-    }
-
-    /// [`Hub::servers`], and why there are none when the gateway cannot say (it is not listening): a query puts that in
-    /// its answer instead of reading it as "no server is set up".
-    async fn servers_why(&self, host: &dyn Host) -> (Vec<ProviderEmbedder>, Option<String>) {
-        match Self::providers(host).await.embedders {
-            Ok(servers) => (servers, None),
-            Err(e) => (Vec::new(), Some(e.message)),
-        }
+        Self::providers(host).await.embedders.unwrap_or_default()
     }
 
     /// What the gateway has now for the embed role and for the vectors.
@@ -821,48 +824,6 @@ impl Hub {
         reads::BUILTIN.get(&*host.reads()).map_err(internal)
     }
 
-    /// S of the first of NAMES (a project's id and slug) that ever sent its settings; none when none of them did.
-    fn own<T>(
-        host: &dyn Host,
-        names: &[String],
-        s: &hattr::reads::Setting<T>,
-    ) -> Result<Option<T>, String> {
-        let from = host.reads();
-        for name in names {
-            if let Some(value) = s.get_for(&*from, name).map_err(|e| e.to_string())? {
-                return Ok(Some(value));
-            }
-        }
-        Ok(None)
-    }
-
-    /// The names the editor's per-project settings of ROOT's project are under (its id and slug).
-    async fn project_names(host: &dyn Host, root: &Path) -> Result<Vec<String>, String> {
-        // git runs (up to 3 s): not on a runtime worker; a git that cannot answer is an error, never the global
-        // settings in the project's place
-        host.project_names(root).await.map_err(|e| e.to_string())
-    }
-
-    /// The checkout `search.base` names for ROOT's project, when it does; `Err` (naming git) when the project
-    /// cannot be read.
-    async fn base_for(host: &dyn Host, root: &Path) -> Result<Option<PathBuf>, String> {
-        let names = Self::project_names(host, root).await?;
-        let base = Self::own(host, &names, &reads::BASE)?;
-        Ok(base.flatten().map(PathBuf::from))
-    }
-
-    /// The project's user layer (`search.rules`) and `search.off`, as the editor sent them for the project;
-    /// `Err` (naming git) when the project cannot be read: never the global settings in its place. The repo's layer
-    /// (`.drgnx/search.toml`, in the base checkout) is not read here: tier 1 reads it at every listing.
-    async fn config_for(&self, host: &dyn Host, root: &Path) -> Result<Config, String> {
-        let names = Self::project_names(host, root).await?;
-        // a project that sent no settings has no user layer and is searched
-        Ok(Config {
-            user: Self::own(host, &names, &reads::RULES)?.unwrap_or_default(),
-            off: Self::own(host, &names, &reads::OFF)?.unwrap_or_default(),
-        })
-    }
-
     /// The hub's spend store (none: this search is bound to no hub).
     fn spend(&self) -> Option<Arc<dyn bifrost::engine::Ledger>> {
         let host = self.host.get()?.clone();
@@ -904,7 +865,14 @@ impl Hub {
                 },
             )) as Arc<dyn super::sources::Source>
         });
-        docs.chain(remote).collect()
+        let sources = docs.chain(remote);
+        match self.dirs() {
+            Ok(dirs) => sources
+                .map(|s| Arc::new(super::sources::ByTheList::new(s, dirs.deny.clone())) as _)
+                .collect(),
+            // no project opens without its folders
+            Err(_) => Vec::new(),
+        }
     }
 
     /// The open project whose id is ID, without opening one (a reader of its watcher, `search/files`). None when it is
@@ -919,20 +887,42 @@ impl Hub {
         self.dirs().map_or(0, |d| d.caches.ended())
     }
 
-    /// The project of ROOT, opened if it is not (and opened again when its embedders changed).
+    /// The project of ROOT, opened if it is not (and opened again when its settings say something else).
     pub async fn project(&self, host: &dyn Host, root: &Path) -> Result<Arc<Project>, Error> {
+        Ok(self.project_asked(host, root, false).await?.0)
+    }
+
+    /// [`Hub::project`], with what the hub said on the way that a question goes on with. All that needs only ROOT is asked at
+    /// the same time: over a link that is one way there and back. BY_NAME: the user asks for the project's index, which also
+    /// opens a project that ended the search.
+    async fn project_asked(
+        &self,
+        host: &dyn Host,
+        root: &Path,
+        by_name: bool,
+    ) -> Result<(Arc<Project>, Asked), Error> {
         let dirs = self.dirs()?;
         // `search.cache-cap` as it is now, for the caches' next sweep (a change applies at once); held to the end,
         // so a project opened below shares these caches
         let caches = dirs.caches.clone();
         caches.set_cap(reads::CACHE_CAP.get(&*host.reads()).map_err(internal)?);
-        let (real, id) = project_id(host, root).await.map_err(|e| {
+        // the gateway has one question for all of it: its servers, and its `vectors` providers with their stamp
+        let (found, names, had, touched) = tokio::join!(
+            project_id(host, root),
+            host.settings_of(root),
+            Self::providers(host),
+            host.is_touched(root),
+        );
+        let (real, id) = found.map_err(|e| {
             error(
                 ErrorCode::InvalidParams,
                 format!("{}: {e}", root.display()),
                 Some("root"),
             )
         })?;
+        // a project whose settings cannot be read is an error the user sees (the Search view's state line), never a search
+        // with the global ones; nothing is opened, the next call asks again
+        let names = names.map_err(|e| internal(format!("search: {e}")))?;
         let mut embedders: Vec<Arc<dyn DocEmbedder>> = Vec::new();
         // what each embedder proves now: the project is another one when a fingerprint changes (a server swapped for
         // another model), and a server that does not answer has none
@@ -953,15 +943,16 @@ impl Hub {
                 embedders.push(e.clone());
             }
         }
-        // one question for all that the gateway has: its servers, and below its `vectors` providers with their stamp
-        let had = Self::providers(host).await;
-        for (i, s) in had.embedders.unwrap_or_default().into_iter().enumerate() {
+        let servers: Servers = had
+            .embedders
+            .map(|servers| servers.into_iter().map(Arc::new).collect());
+        for (i, s) in servers.iter().flatten().enumerate() {
             fingerprints.push(
-                self.probed(&s)
+                self.probed(s)
                     .await
                     .map_or_else(|| format!("down:{i}"), |id| id.fp.hex()),
             );
-            embedders.push(Arc::new(s));
+            embedders.push(s.clone());
         }
         if Self::builtin_on(host)?
             && let Some(b) = self.builtin().await
@@ -973,17 +964,7 @@ impl Hub {
         // the `vectors` providers (another machine's `embed serve`): lookup sources, embedders when trusted (MP-18)
         fingerprints.extend(had.vectors_stamp);
         let remotes = had.vectors;
-        // a project that cannot be read is an error the user sees (the Search view's state line), never a search
-        // with the global settings or off; nothing is opened, the next call asks git again
-        let unread = |e: String| internal(format!("search: {e}"));
-        let base = Self::base_for(host, &real).await.map_err(unread)?;
-        // another base is another project: it is opened again (and its base rebuilt). Other sources are the same
-        // project's: one transition, tier 2 kept
-        let sig = base
-            .iter()
-            .map(|b| format!("base={}", b.display()))
-            .collect::<Vec<_>>()
-            .join(",");
+        // other sources are the same project's: one transition, tier 2 kept
         let sources_sig = format!("{}|{engine_sig}", fingerprints.join(","));
         // this project's own turn, for its whole open: no other project waits for it
         let slot = self.projects.slot(&id);
@@ -999,22 +980,32 @@ impl Hub {
             OpenWith {
                 id,
                 real,
-                base,
-                sig,
+                names,
                 sources_sig,
                 tokens,
                 embedders,
                 remotes,
                 names_engine,
+                by_name,
             },
         );
         let held = slot.clone();
-        slot.turn(move |mut open| async move {
-            let opened = me.open_project(&bound, given, &held, &mut open).await;
-            (open, opened)
-        })
-        .await
-        .map_err(|e| internal(format!("search: the project's turn: {e}")))?
+        let before = slot.peek(|o| o.epoch);
+        let project = slot
+            .turn(move |mut open| async move {
+                let opened = me.open_project(&bound, given, &held, &mut open).await;
+                (open, opened)
+            })
+            .await
+            .map_err(|e| internal(format!("search: the project's turn: {e}")))??;
+        // an opening takes long enough for a sandboxed job to begin its work in ROOT meanwhile
+        let waited = before.is_none() || before != slot.peek(|o| o.epoch);
+        let touched = if waited {
+            host.is_touched(root).await
+        } else {
+            touched
+        };
+        Ok((project, Asked { servers, touched }))
     }
 
     /// The part of [`Hub::project`] that is one turn of the project's SLOT: OPEN is the state the slot kept (none: not
@@ -1030,16 +1021,17 @@ impl Hub {
         let OpenWith {
             id,
             real,
-            base,
-            sig,
+            names,
             sources_sig,
             tokens,
             embedders,
             remotes,
             names_engine,
+            by_name,
         } = given;
         let dirs = self.dirs()?;
-        let unread = |e: String| internal(format!("search: {e}"));
+        // read in the turn, so a question that waited for its turn never opens the project under older settings again
+        let said = OfProject::read(&*host.reads(), &names, &real).await?;
         // `search.battery-engine` as it is now: a change counts from the next pass of tier 2
         let battery_engine = reads::BATTERY_ENGINE
             .get(&*host.reads())
@@ -1047,7 +1039,7 @@ impl Hub {
         // read before the open reads it: a list that comes between the two opens the project once more, never the reverse
         let deny = self.deny()?;
         let stays = match open.as_ref() {
-            Some(o) => o.sig == sig && !denied::touched(o, &deny).await,
+            Some(o) => o.said == said && !denied::touched(o, &deny).await,
             None => false,
         };
         if let Some(o) = open.as_mut()
@@ -1065,21 +1057,19 @@ impl Hub {
         }
         slot.doing("the project opens");
         let begun = clock::now();
-        let config = self
-            .config_for(host, base.as_deref().unwrap_or(&real))
-            .await
-            .map_err(unread)?;
-        // another base, or a list that names other files of it: the old project ends (its work joined, its store closed and
-        // awaited) before the new one opens the file and takes out what the list names
+        // another base, other rules, or a list that names other files of it: the old project ends (its work joined, its store
+        // closed and awaited) before the new one opens the file and takes out what is kept out now
         if let Some(old) = open.take() {
-            let why = if old.sig == sig {
-                Reopen::DenyListMoved
-            } else {
+            let why = if old.said.base != said.base {
                 Reopen::BaseMoved
+            } else if old.said.config != said.config {
+                Reopen::SettingsMoved
+            } else {
+                Reopen::DenyListMoved
             };
             opens::end(Some(host), old, Some(why)).await;
         }
-        let opening = opens::Opening::of(bound.clone(), &id, &real).await?;
+        let opening = opens::Opening::of(bound.clone(), &id, &real, by_name).await?;
         let opened = Project::open(ProjectSpec {
             root: real.clone(),
             state: paths::state_dir(&dirs.env),
@@ -1087,11 +1077,11 @@ impl Hub {
             deny: dirs.deny.clone(),
             parsers: dirs.parsers.clone(),
             door: bound.clone(),
-            config,
+            config: said.config.clone(),
             // its sources come with the transition below, as every change of them does
             embedders: Vec::new(),
             power_root: power::root(),
-            base,
+            base: said.base.clone(),
             #[cfg(feature = "test-hooks")]
             test_permits: None,
             #[cfg(feature = "test-hooks")]
@@ -1166,7 +1156,7 @@ impl Hub {
             project: project.clone(),
             // told in the turn: who follows the list and asks for this opening gets it after the turn
             epoch: opening.opened().await,
-            sig,
+            said,
             sources: sources_sig,
             deny,
             _watch: watch,
@@ -1221,9 +1211,10 @@ impl Hub {
     ) -> Result<w::QueryAnswer, Error> {
         let mode = q.mode.unwrap_or_default();
         let narrow = Arc::new(narrow_of(q).await?);
-        let (p, mut of) = self
-            .view_of(host, Path::new(q.root.as_str()), q.base == Some(true))
+        let (p, mut of, asked) = self
+            .view_asked(host, Path::new(q.root.as_str()), q.base == Some(true))
             .await?;
+        let Asked { servers, touched } = asked;
         let asides = self
             .asides_for(host, &p, &mut of, q.session.as_deref())
             .await?;
@@ -1231,7 +1222,7 @@ impl Hub {
             mode,
             w::QueryMode::Text | w::QueryMode::Regex | w::QueryMode::Pattern
         ) {
-            let mut ex = self.exact_group(host, &p, &of, q, mode, &narrow).await?;
+            let mut ex = self.exact_group(touched, &p, &of, q, mode, &narrow).await?;
             self.overlay_exact(&asides, q, mode, &narrow, &mut ex)?;
             let lag = p.lag_in(None, of.view).await.map_err(project_error)?;
             let a = hrafn::Answer {
@@ -1245,17 +1236,16 @@ impl Hub {
             put_exact(&mut out, ex, &of, &asides);
             return Ok(out);
         }
-        let session = q.session.as_deref();
         let (mut out, unranked) = if !narrow.is_empty() {
             // the top 100 of the fused list, then the files in scope, then the k asked for
             let mut wide = q.clone();
             wide.k = Some(100);
-            let (mut o, unranked) = self.ranked(host, &wide, &p, &of, &asides, session).await?;
+            let (mut o, unranked) = self.ranked(host, servers, &wide, &p, &of, &asides).await?;
             o.hits.retain(|h| narrow.allows(&h.path));
             o.hits.truncate(q.k.unwrap_or(10).clamp(1, 100) as usize);
             (o, unranked)
         } else {
-            self.ranked(host, q, &p, &of, &asides, session).await?
+            self.ranked(host, servers, q, &p, &of, &asides).await?
         };
         // the stored chunks of an aside's path are in no list: a hit of one is of its overlay text
         for h in &mut out.hits {
@@ -1264,7 +1254,7 @@ impl Hub {
         if mode == w::QueryMode::Meaning {
             out.epoch = p.store().epoch().await.map_err(internal)?;
         } else {
-            let mut ex = self.exact_group(host, &p, &of, q, mode, &narrow).await?;
+            let mut ex = self.exact_group(touched, &p, &of, q, mode, &narrow).await?;
             self.overlay_exact(&asides, q, mode, &narrow, &mut ex)?;
             put_exact(&mut out, ex, &of, &asides);
         }
@@ -1275,10 +1265,10 @@ impl Hub {
     /// Q's exact group in MODE over the snapshot of OF's view, read under OF's root: the text as it is (`auto`,
     /// `text`), as a whole word (`name`), a regular expression (`regex`, across lines when it has a `\n`) or a
     /// structural pattern in `lang` (`pattern`). The wire's caller is an agent's admission: a secret-looking name is
-    /// never answered, `include_ignored` or not (`hrafn::files::visible_name`).
+    /// never answered, `include_ignored` or not (`hrafn::files::visible_name`). TOUCHED: a sandboxed job wrote in Q's root.
     async fn exact_group(
         &self,
-        host: &dyn Host,
+        touched: bool,
         p: &Arc<Project>,
         of: &ViewOf,
         q: &w::QueryParams,
@@ -1306,7 +1296,7 @@ impl Hub {
             None
         };
         // plain git never runs where a sandboxed agent worked: such a tree gets the gix door
-        let touched = of.worktree.is_some() && host.is_touched(Path::new(q.root.as_str())).await;
+        let touched = touched && of.worktree.is_some();
         // the index narrows which files are read, never what they answer (a file it does not hold is read anyway)
         let need = match &pattern {
             Some(pat) => hrafn::ngram::need_of_pattern(pat.literals()),
@@ -1361,12 +1351,13 @@ impl Hub {
     async fn ranked(
         &self,
         host: &dyn Host,
+        servers: Servers,
         q: &w::QueryParams,
         p: &Arc<Project>,
         of: &ViewOf,
         asides: &hrafn::aside::Asides,
-        session: Option<&str>,
     ) -> Result<(w::QueryAnswer, Vec<String>), Error> {
+        let session = q.session.as_deref();
         let (text, scope, k) = (q.text.as_str(), scope_of(q.scope), q.k.unwrap_or(10));
         let builtin = if Self::builtin_on(host)? {
             self.builtin().await
@@ -1424,13 +1415,14 @@ impl Hub {
             labels.insert(id.fp, id.label);
             infos.push((id.fp, lag, up));
         }
-        let (servers, gate_down) = self.servers_why(host).await;
-        if let Some(why) = gate_down {
+        // a gateway that cannot say its servers (it is not listening) is in the answer, never read as "no server is set up"
+        let servers = servers.unwrap_or_else(|e| {
             notices.push(hrafn::VectorsWhy::EmbedDown {
                 part: hrafn::Part::Gateway,
-                error: why.to_string(),
+                error: e.message,
             });
-        }
+            Vec::new()
+        });
         for s in servers {
             // a server states its model now (a probe of the last few seconds counts): another model under the same
             // URL is another fingerprint, with its own vectors
@@ -1628,16 +1620,28 @@ impl Hub {
         root: &Path,
         base: bool,
     ) -> Result<(Arc<Project>, ViewOf), Error> {
-        let p = self.project(host, root).await?;
+        let (p, of, _) = self.view_asked(host, root, base).await?;
+        Ok((p, of))
+    }
+
+    /// [`Hub::view_of`], with what the hub said on the way ([`Hub::project_asked`]).
+    async fn view_asked(
+        &self,
+        host: &dyn Host,
+        root: &Path,
+        base: bool,
+    ) -> Result<(Arc<Project>, ViewOf, Asked), Error> {
+        let (p, asked) = self.project_asked(host, root, false).await?;
         // the gate of the base and of the tree runs inside: the view is exact, or says what lags
         let of = if base {
             p.base_view().await.map_err(project_error)?
         } else {
             // plain git never runs where a sandboxed agent worked: such a tree gets the gix door
-            let touched = host.is_touched(root).await;
-            p.view_for(root, touched).await.map_err(project_error)?
+            p.view_for(root, asked.touched)
+                .await
+                .map_err(project_error)?
         };
-        Ok((p, of))
+        Ok((p, of, asked))
     }
 
     /// How current a structural answer from OF is, once LIVE closed what it could: the owed files LIVE read are no lag
@@ -1819,18 +1823,8 @@ impl Hub {
     /// `.drgnx/search.toml` as it is now and the project's user layer. Asks nothing of the index.
     async fn why(&self, host: &dyn Host, a: w::WhyParams) -> Result<w::WhyAnswer, Error> {
         check_rel(&a.path, "path")?;
-        let given = PathBuf::from(a.root.as_str());
-        let (real, _) = project_id(host, &given).await.map_err(|e| {
-            error(
-                ErrorCode::InvalidParams,
-                format!("not a project folder: {e}"),
-                Some("root"),
-            )
-        })?;
-        let unread = |e: String| internal(format!("search: {e}"));
-        let base = Self::base_for(host, &real).await.map_err(unread)?;
-        let base = base.unwrap_or(real);
-        let config = self.config_for(host, &base).await.map_err(unread)?;
+        let (main, said) = OfProject::at(host, Path::new(a.root.as_str())).await?;
+        let (base, config) = (said.base.unwrap_or(main), said.config);
         let (root, path, deny) = (base.clone(), a.path.clone(), self.deny()?);
         let d = crate::clock::blocking(move |b| {
             let allow = |b: &saman::Blocking, p: &str| {
@@ -2212,7 +2206,8 @@ impl Hub {
     }
 
     async fn index(&self, host: &dyn Host, i: w::IndexParams) -> Result<w::Started, Error> {
-        let p = self.project(host, Path::new(i.root.as_str())).await?;
+        let root = Path::new(i.root.as_str());
+        let (p, _) = self.project_asked(host, root, true).await?;
         if i.now == Some(true) {
             p.index_now().await.map_err(project_error)?;
         }
@@ -2384,8 +2379,9 @@ impl Hub {
 
     /// `search/packs-reload`: the lock, `active.toml` and the grammar libraries read again, and the hub's parser set
     /// replaced by what they name now (the only way a running hub takes new packs: nothing watches them). Whether the
-    /// set parses differently: each store's language stamp then differs, so its next pass parses its files again.
-    async fn packs_reload(&self) -> Result<bool, Error> {
+    /// set parses differently: each store's language stamp then differs, so its next pass parses its files again. The hub's
+    /// own parsers are loaded again before the answer too.
+    async fn packs_reload(&self, host: &dyn Host) -> Result<bool, Error> {
         let dirs = self.dirs()?;
         let env = dirs.env.clone();
         let next = crate::clock::blocking(move |b| crate::parse_worker::load(b, &env))
@@ -2397,6 +2393,7 @@ impl Hub {
             after = %replaced.after,
             "search: the parser set was reloaded"
         );
+        host.packs_loaded().await?;
         Ok(replaced.moved())
     }
 
@@ -2500,13 +2497,28 @@ async fn symbol_at(
 const FILES_N: u32 = 100;
 const FILES_MAX: u32 = 200;
 
+/// The rules that a search by file name takes for the project that ROOT is in: its main checkout, its settings, and the
+/// `.drgnx/search.toml` of its base checkout. A file of them that does not read is an error, as for each other question of
+/// the search: never a list of names that the rules should have cut. This is the one place that decides it.
+async fn rules_of_names(
+    host: &dyn Host,
+    root: &Path,
+) -> Result<(PathBuf, OfProject, hrafn::rules::RuleSet), Error> {
+    let (main, said) = OfProject::at(host, root).await?;
+    let base = said.base.clone().unwrap_or_else(|| main.clone());
+    let read = crate::clock::blocking(move |b| {
+        hrafn::files::read_repo(b, &base).map_err(|e| format!("search: {}: {e}", base.display()))
+    });
+    let of_repository = read.await.map_err(internal)?.map_err(internal)?;
+    Ok((main, said, of_repository))
+}
+
 /// `search/files` (MCP tiers design §5): ROOT's names ranked for QUERY off the runtime's threads, as an agent sees them
-/// (no dot path, no secret-looking name), less the `ignore` globs of ROOT's `.drgnx/search.toml` and the files that
-/// DENY keeps out. The view path's fields (`view`, `exclude`, `ignore`) are refused: no compiled view takes rows.
-async fn files(
-    deny: Arc<norn::deny::DenyList>,
-    p: w::FilesParams,
-) -> Result<w::FilesAnswer, Error> {
+/// (no dot path, no secret-looking name), less what the rules of its project keep out of the search ([`NamesOut`]) and the
+/// files on the deny-list. A project whose search is off still has its names: they come from the disk, not from the index.
+/// The view path's fields (`view`, `exclude`, `ignore`) are refused: no compiled view takes rows.
+async fn files(hub: &Hub, host: &dyn Host, p: w::FilesParams) -> Result<w::FilesAnswer, Error> {
+    let deny = hub.deny()?;
     let refused = |path: &str| {
         Err(error(
             ErrorCode::InvalidParams,
@@ -2535,14 +2547,24 @@ async fn files(
             Some("root"),
         ));
     }
+    let (main, said, of_repository) = rules_of_names(host, &root).await?;
     let (query, by_name) = (p.query, p.name.unwrap_or(false));
     crate::clock::blocking(move |b| {
-        let exclude = config_file(b, &root).map(|c| c.ignore).unwrap_or_default();
-        let mut list = hrafn::rank::names(b, &root, false, hrafn::files::Caller::Agent, &exclude)
-            .map_err(internal)?;
-        // out before the ranking, so a denied name takes no place of another one
         let real = eitri::fs::canonicalize(b, &root).map_err(internal)?;
-        list.retain(|name| denied::may_name(&deny, b, &real, name));
+        // the rules name a path from the root of its checkout
+        let top = real
+            .ancestors()
+            .find(|d| eitri::fs::present(b, d.join(".git")))
+            .unwrap_or(&main);
+        let out = NamesOut::new(
+            &of_repository,
+            &said.config.user,
+            real.strip_prefix(top).unwrap_or(Path::new("")),
+        );
+        let mut list = hrafn::rank::names(b, &root, false, hrafn::files::Caller::Agent, &[])
+            .map_err(internal)?;
+        // out before the ranking, so a name that is kept out takes no place of another one
+        list.retain(|name| !out.has(b, name) && denied::may_name(&deny, b, &real, name));
         let list = hrafn::rank::NameList::new(list);
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let top = if by_name {
@@ -2687,7 +2709,7 @@ pub(crate) async fn answer(
         Params::SearchIndex(i) => arm!(hub.index(host, i).await.map(|s| json!(s))),
         Params::SearchEmbedders(_) => arm!(hub.embedders(host).await.map(|e| json!(e))),
         Params::SearchEmbedRetry(_) => {
-            hub.embed.retry_now();
+            host.chain_moved(true).await;
             Ok(json!(true))
         }
         Params::SearchModelDownload(d) => {
@@ -2742,7 +2764,7 @@ pub(crate) async fn answer(
             .await
         }),
         Params::SearchScopeBases(r) => arm!(hub.scope_bases(&r).await.map(|b| json!(b))),
-        Params::SearchFiles(p) => ask!(p => async move { files(hub.deny()?, p).await }),
+        Params::SearchFiles(p) => ask!(p => files(hub, host, p)),
         Params::SearchExport(p) => ask!(steady, p => hub.export(host, p)),
         Params::SearchImport(p) => arm!(hub.import(host, p).await.map(|a| json!(a))),
         Params::SearchTyping(_) => arm!({
@@ -2752,14 +2774,13 @@ pub(crate) async fn answer(
         Params::SearchList(_) => arm!(hub.list().await.map(|a| json!(a))),
         Params::SearchPause(p) => arm!(hub.manage(host, "pause", p).await.map(|a| json!(a))),
         Params::SearchExtraGpus(p) => arm!(hub.extra_gpus(host, p).await.map(|a| json!(a))),
-        Params::SearchBypassDeny(p) => hub.bypass_deny(&p).map(|a| json!(a)),
         Params::SearchResume(p) => arm!(hub.manage(host, "resume", p).await.map(|a| json!(a))),
         Params::SearchStop(p) => arm!(hub.manage(host, "stop", p).await.map(|a| json!(a))),
         Params::SearchDelete(p) => arm!(hub.delete(host, p).await.map(|a| json!(a))),
         Params::SearchForgetPin(p) => arm!(hub.forget_pin(host, p).await.map(|a| json!(a))),
-        Params::SearchPacksReload(_) => arm!(hub.packs_reload().await.map(|a| json!(a))),
+        Params::SearchPacksReload(_) => arm!(hub.packs_reload(host).await.map(|a| json!(a))),
         Params::EmbedServeStart(p) => arm!(hub.serve_start(host, p).await.map(|a| json!(a))),
-        Params::EmbedServeStop(_) => arm!(Ok(json!(hub.serve_stop().await))),
+        Params::EmbedServeStop(_) => arm!(hub.serve_stop().await.map(|a| json!(a))),
         Params::EmbedServeToken(_) => arm!(hub.serve_token().await.map(|a| json!(a))),
         other => return Err(Box::new(other)),
     })

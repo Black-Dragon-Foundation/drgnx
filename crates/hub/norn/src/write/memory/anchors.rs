@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use urdr::Connection;
 use urdr::graph::entity::{self, Changes};
@@ -19,7 +20,7 @@ use crate::lifecycle::validity::{self, Event, State};
 use crate::scope::Caller;
 
 /// One file anchor of an active memory.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileAnchor {
     pub id: String,
     pub path: String,
@@ -28,7 +29,7 @@ pub struct FileAnchor {
 }
 
 /// What a look found of an anchored file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Found {
     /// The first content id of an anchor that had none.
     Pin(String),
@@ -36,7 +37,7 @@ pub enum Found {
     Changed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Verdict {
     /// The anchor as the look read it: a record that changed since is left alone.
     pub anchor: FileAnchor,

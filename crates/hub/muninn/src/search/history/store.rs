@@ -302,6 +302,34 @@ pub(super) fn names_only(c: &Connection, paths: &[String]) -> urdr::sql::Result<
     Ok(())
 }
 
+/// Of PATHS the hunks lose their vectors' keys and stay for the search by word, as for a file whose treatment is
+/// [`super::Treat::Keyword`] from the start.
+pub(super) fn words_only(c: &Connection, paths: &[String]) -> urdr::sql::Result<()> {
+    let paths = serde_json::json!(paths).to_string();
+    c.execute(
+        "update hunks set key = null
+         where key is not null and path in (select value from json_each(?1))",
+        [&paths],
+    )?;
+    c.execute(
+        "update files set treat = ?2 where treat = ?3 and path in (select value from json_each(?1))",
+        params![
+            paths,
+            super::Treat::Keyword.code(),
+            super::Treat::Embed.code()
+        ],
+    )?;
+    Ok(())
+}
+
+/// Nothing stays, and the next read of the refs reads each commit again.
+pub(super) fn clear(c: &Connection) -> urdr::sql::Result<()> {
+    for table in ["fts", "hunks", "files", "syms", "commits", "tip"] {
+        c.execute(&format!("delete from {table}"), [])?;
+    }
+    Ok(())
+}
+
 /// The embed texts of the history, newest commit first: each commit's message, then its hunk rows that embed; a key
 /// once. OFFSET and LIMIT count commits.
 pub(super) fn embed_items(

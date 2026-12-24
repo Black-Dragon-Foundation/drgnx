@@ -1723,7 +1723,8 @@ The builder is `jord::linux::podman::argv`, shared with the runners ([sleipnir.m
 `exec/container.rs` calls it with the hub's own placement and re-exports its types.
 
 - **Name and leftovers.** The name lets the hub find what a killed podman client left: at hub start it removes every
-  `drgnx-job-*` container whose job is not running (through the same podman path; other names are never touched).
+  `drgnx-job-*` container of its own that is no live attempt's (`drgnx.job` and `drgnx.attempt`, against the job store;
+  through the same podman path; other names are never touched).
 - **Pull timeout.** The hub pulls the image before the job (`container::PULL_TIMEOUT`, 10 minutes); a pull that takes
   longer is killed and the job is refused with that reason.
 - **One image store.** Every podman the hub runs (the image check and pull, the job's `podman run`, the leftovers'

@@ -85,13 +85,29 @@ pub(super) struct Inner {
 /// The settings by name, as the view holds them now.
 pub(super) struct Views(Option<Arc<View>>);
 
+impl Views {
+    pub(super) fn view(&self) -> villa::Result<&View> {
+        self.0
+            .as_deref()
+            .ok_or_else(|| villa::Error::unavailable("no settings have come from the hub yet"))
+    }
+}
+
 impl hattr::reads::Reads for Views {
-    fn read(&self, name: &str, project: Option<&str>) -> villa::Result<(Value, bool)> {
-        let view = self
-            .0
-            .as_ref()
-            .ok_or_else(|| villa::Error::unavailable("no settings have come from the hub yet"))?;
-        view.effective(name, project)
+    fn read(&self, name: &str) -> villa::Result<Value> {
+        hattr::reads::Reads::read(self.view()?, name)
+    }
+
+    fn read_strict(&self, name: &str, project: &str) -> villa::Result<(Value, bool)> {
+        self.view()?.read_strict(name, project)
+    }
+
+    fn read_sent(&self, name: &str, project: &str) -> villa::Result<Option<Value>> {
+        self.view()?.read_sent(name, project)
+    }
+
+    fn generation(&self) -> u64 {
+        self.0.as_ref().map_or(0, |v| v.generation())
     }
 }
 
@@ -137,9 +153,7 @@ impl Inner {
     }
 
     fn setting(&self, name: &str) -> Option<Value> {
-        hattr::reads::Reads::read(&self.views(), name, None)
-            .ok()
-            .map(|(v, _)| v)
+        hattr::reads::Reads::read(&self.views(), name).ok()
     }
 
     /// Ends when the view is of generation GENERATION or later: a bound that passes is no answer.

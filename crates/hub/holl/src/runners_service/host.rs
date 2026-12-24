@@ -118,14 +118,14 @@ impl Host for Inner {
     ) -> Boxed<'a, villa::Result<Option<Value>>> {
         Box::pin(async move {
             let reads = self.views();
-            let name = key.key();
+            let (view, name) = (reads.view()?, key.key());
             for project in projects {
-                let (value, seen) = hattr::reads::Reads::read(&reads, name, Some(project))?;
+                let (value, seen) = view.effective(name, Some(project))?;
                 if seen {
                     return Ok(Some(value));
                 }
             }
-            hattr::reads::Reads::read(&reads, name, None).map(|(value, _)| Some(value))
+            view.effective(name, None).map(|(value, _)| Some(value))
         })
     }
 

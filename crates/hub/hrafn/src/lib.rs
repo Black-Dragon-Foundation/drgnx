@@ -63,6 +63,7 @@ pub use index::{
     missing_ordered, missing_window, missing_with, read_with, refresh, reset,
 };
 pub use ngram::merge::maintain;
+pub use proc::GIT_CONFIG_VARS;
 pub use query::{
     Answer, Hit, NoModelWhy, NoticeKind, NowText, Part, Query, RerankWhy, Scope, VectorsWhy,
     now_with, search,

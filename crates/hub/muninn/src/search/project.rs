@@ -273,8 +273,8 @@ pub struct ProjectSpec {
 pub enum ProjectError {
     /// The deny-list refuses the root.
     Denied(String),
-    /// The user's deny file has a problem: no project opens until it is right.
-    NoDenyList(norn::deny::Broken),
+    /// The user's deny file has a problem, or this process has no list from its hub: no project opens until there is one.
+    NoDenyList(norn::deny::NoList),
     Io(io::Error),
     Store(StoreError),
 }
@@ -892,8 +892,8 @@ impl Project {
         // over everything is due, and each tree's record begins with a doubt. Nothing is listed here: a listing is only good
         // for an answer when it begins after the watch does
         let ready: Result<(), ProjectError> = async {
-            // first, so nothing that the list names is in an answer
-            p.inner.drop_denied(&list).await?;
+            // first, so nothing that the list or the settings keep out is in an answer
+            p.inner.drop_kept_out(&list).await?;
             hrafn::state::mark_due(&p.inner.store, Cause::Startup, now_ms()).await?;
             Ok(())
         }
@@ -1709,8 +1709,9 @@ impl Inner {
         self.allowed_at(b, &self.base, rel)
     }
 
-    /// Whether the deny-list in force lets REL under ROOT in. A pass that still runs when the user's file gets a problem
-    /// holds to the last list that had none, until the hub ends the project.
+    /// Whether the deny-list in force lets REL under ROOT in. A pass that still runs when the user's file gets a problem, or
+    /// when the link to the hub ends, holds to the last list that had none, until the project ends: with no list it would
+    /// take every row out of the index.
     fn allowed_at(&self, b: &saman::Blocking, root: &Path, rel: &str) -> bool {
         self.deny.last_whole().check(b, &root.join(rel)) == Verdict::Allowed
     }

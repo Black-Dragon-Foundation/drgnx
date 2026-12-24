@@ -9,7 +9,9 @@ use super::super::engine::tests::repo;
 use super::super::kit_tests::{FakeHost, rig};
 use super::super::{Hub, w};
 use crate::search::download::Consent;
-use crate::search::{engine_install, engine_pick, install, models_root, store_engine_consent};
+use crate::search::{
+    engine_install, engine_pick, install, models_root, needs, store_engine_consent,
+};
 use hattr::host::Reader;
 use hrafn::aside::Body;
 use serde_json::json;
@@ -237,18 +239,37 @@ fn an_overlay_that_ends_drops_its_vectors() {
         rig.ranked().await;
         assert!(rig.hub.meaning.used() > 0, "the hub holds the vectors");
         saman::lock(&rig.host.overlay).clear();
+        // the hub's bus, and its link to the process of the search: it carries the stores that the search declares, and
+        // no other
+        let hub = straumr::Bus::new(straumr::Limits::default());
+        let streams = straumr::Volatile::new(&hub, straumr::STREAMS, "of-the-hub".into());
+        let followed = needs::FOLLOWS
+            .iter()
+            .map(|store| straumr::Cursor::start(straumr::StoreId::from(*store)));
+        let mut link = hub.subscribe(followed);
+        let carried = async {
+            loop {
+                match link.next().await {
+                    straumr::Delivery::Change(change) => {
+                        rig.host.bus().publish(change);
+                    }
+                    straumr::Delivery::Resync(straumr::Resync { store, head, .. }) => {
+                        rig.host
+                            .bus()
+                            .register(store, &head.instance_id, head.version);
+                    }
+                }
+            }
+        };
         // what the stream store says of the commit that ended the overlay
-        rig.host.bus().publish(straumr::Change::new(
-            straumr::StoreId::from(straumr::STREAMS),
-            "test".to_owned(),
-            1,
-            None,
-            straumr::Delta::Streams {
-                streams: Default::default(),
-                docs: Default::default(),
-            },
-        ));
-        rig.emptied().await;
+        streams.transition(straumr::Delta::Streams {
+            streams: Default::default(),
+            docs: Default::default(),
+        });
+        tokio::select! {
+            () = carried => {}
+            () = rig.emptied() => {}
+        }
         rig.end().await;
     });
 }

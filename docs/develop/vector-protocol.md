@@ -12,7 +12,10 @@ ratatoskr embed serve --stop
 ratatoskr embed serve --new-token
 ```
 
-The server runs inside the hub (`embed/serve-start`, `embed/serve-stop`, `embed/serve-token`; [hub.md](hub.md)), so it
+The server runs inside the search's process and ends with it. It does not come back by itself: the next process tells the
+user with a notice that it is off and which command starts it (the row `serving` of `search.db` says that it was on).
+
+The server's methods are the search's (`embed/serve-start`, `embed/serve-stop`, `embed/serve-token`; [hub.md](hub.md)), so it
 answers from the same vector cache tier 2 fills and embeds with the same engine or built-in model. The first start
 prints the URL, the certificate's sha256 and the **token, once**; later starts print the URL and the certificate only.
 `--new-token` prints a new token once, and the old one is refused from the next request.

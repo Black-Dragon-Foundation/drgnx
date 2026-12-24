@@ -7,11 +7,13 @@
 //! - `consent`: the user's consent to download (`model`: the built-in model's, `engine`: the local engine's GGUF and
 //!   asset); the body is the consent as JSON ([`super::download::Consent`]);
 //! - `install`: a model's install row (`name` is the model), as JSON ([`super::install::Install`]);
-//! - `pin`: a vector server's pinned certificate (`name` is the provider), its sha256.
+//! - `pin`: a vector server's pinned certificate (`name` is the provider), its sha256;
+//! - `serving`: this machine's vector server runs; the body is the address that it was asked for. The row is there after
+//!   the end of a process that had the server on, so the next process can tell the user that it is off.
 //!
 //! The one writer of each kind: consent by [`put_consent`] (the consent calls of `search/mod.rs`), the install row by
 //! [`super::install::Installs::apply`] through [`put_install`], the pin by [`put_pin`] and [`del_pin`] (the pin on first
-//! use, and `search/forget-pin`). Every write goes through this module.
+//! use, and `search/forget-pin`), the server's row by [`put_serving`] and [`take_serving`]. Every write goes through this module.
 //!
 //! The first hub that opens the file takes over the rows an older hub kept in `runtime.db`'s `kv` ([`open`]).
 
@@ -133,19 +135,7 @@ async fn carry_over(runtime: &urdr::Handle, kept: &urdr::Handle) -> villa::Resul
     if held > 0 {
         return Ok(());
     }
-    let old: Vec<(String, String)> = runtime
-        .read(|c| {
-            let mut st = c.prepare(
-                "select key, value from kv where key in ('search.consent', 'search.consent.engine') \
-                 or key like 'search.install.%' or key like 'vectors.pin.%'",
-            )?;
-            let rows = st
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
-        .await
-        .map_err(io("runtime.db's kv does not read"))?;
+    let old = old_rows(runtime).await?;
     if old.is_empty() {
         return Ok(());
     }
@@ -169,6 +159,39 @@ async fn carry_over(runtime: &urdr::Handle, kept: &urdr::Handle) -> villa::Resul
         crate::gateway::kv_del(runtime, key).await;
     }
     Ok(())
+}
+
+/// The rows of `runtime.db`'s `kv` that an older hub kept there, by key.
+async fn old_rows(runtime: &urdr::Handle) -> villa::Result<Vec<(String, String)>> {
+    runtime
+        .read(|c| {
+            let mut st = c.prepare(
+                "select key, value from kv where key in ('search.consent', 'search.consent.engine') \
+                 or key like 'search.install.%' or key like 'vectors.pin.%'",
+            )?;
+            let rows = st
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+        .map_err(|e| villa::Error::io(format!("runtime.db's kv does not read: {e}")))
+}
+
+/// In the hub, before the process of the search opens the file: what an older hub kept in RUNTIME's `kv` goes into
+/// `search.db` in HUB_DIR, and the file is closed again. With no such row the file is not opened: the process of a hub that
+/// was killed can have it for a moment still.
+pub async fn take_over(
+    hub_dir: &Path,
+    runtime: &urdr::Handle,
+    disks: &urdr::disk::Disks,
+) -> villa::Result<()> {
+    if old_rows(runtime).await?.is_empty() {
+        return Ok(());
+    }
+    let (store, kept) = open(hub_dir, runtime, disks).await?;
+    drop(kept);
+    crate::clock::blocking(move |_b| store.shutdown()).await
 }
 
 async fn get(db: &urdr::Handle, kind: &'static str, name: &str) -> Option<String> {
@@ -267,6 +290,23 @@ pub async fn change_install<T: Send + 'static>(
             None
         }
     }
+}
+
+/// The vector server runs, asked for at LISTEN.
+pub async fn put_serving(db: &urdr::Handle, listen: &str) {
+    put(db, "serving", "", listen).await
+}
+
+/// The address of the vector server that was on, taken away: it is off now.
+pub async fn take_serving(db: &urdr::Handle) -> Option<String> {
+    let listen = get(db, "serving", "").await?;
+    let gone = db
+        .write(|c| Ok(c.execute("delete from kept where kind = 'serving'", [])?))
+        .await;
+    if let Err(e) = gone {
+        tracing::warn!("cannot write search.db: {e}");
+    }
+    Some(listen)
 }
 
 /// PROVIDER's pinned certificate sha256.
@@ -528,6 +568,26 @@ mod tests {
                 Some(row),
                 "and left alone"
             );
+        })
+    }
+
+    /// The hub's start before the process of the search: the old rows are in the store, which the process can open at once;
+    /// and with no old row the hub does not open the store, which a process that still ends can have.
+    #[test]
+    fn the_hub_takes_the_old_rows_over_and_leaves_the_file_to_its_search() {
+        run(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (hub, disks) = (dir.path(), urdr::disk::Disks::default());
+            let runtime = runtime_at(hub).await;
+            kv_set(&runtime.1, "vectors.pin.desk", "ab12").await;
+            take_over(hub, &runtime.1, &disks).await.unwrap();
+            let at = hub.to_owned();
+            let opened = crate::clock::blocking(move |b| spawn(b, &at)).await;
+            let (store, kept) = opened.unwrap().unwrap();
+            assert_eq!(pin(&kept, "desk").await.as_deref(), Some("ab12"));
+
+            take_over(hub, &runtime.1, &disks).await.unwrap();
+            end_test(store).await;
         })
     }
 }

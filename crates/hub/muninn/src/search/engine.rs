@@ -122,7 +122,7 @@ const ENV: &[&str] = &[
     "LANG",
     "LC_ALL",
 ];
-const ENV_PREFIXES: &[&str] = &[
+pub(super) const ENV_PREFIXES: &[&str] = &[
     "VK_", "MESA_", "GGML_", "RADV_", "__NV_", "__GLX_", "CUDA_", "HIP_", "HSA_", "ROCR_", "ROCM_",
 ];
 

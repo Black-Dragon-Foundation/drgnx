@@ -648,6 +648,9 @@ pub struct Proc {
 pub enum Found {
     /// Its process lives, with its recorded start time, in this boot: the job is adopted.
     Alive,
+    /// Its process is gone and left its own whole exit file: a running job stays as it is until the job layer ends it by
+    /// that file; any other phase takes it as [`Lost::ProcessGone`].
+    Exited,
     /// Its process is gone: the job ends (or runs again) with this reason.
     Lost(Lost),
 }
@@ -660,6 +663,9 @@ pub enum Lost {
     ProcessGone,
     /// The machine started again since: its boot id is not this boot's.
     Rebooted,
+    /// Its process is gone, and its time box ended while no hub ran: what holds the limit without the hub (its scope's
+    /// `RuntimeMaxSec`) ended it at the latest.
+    TimeBoxOver,
 }
 
 impl Phase {

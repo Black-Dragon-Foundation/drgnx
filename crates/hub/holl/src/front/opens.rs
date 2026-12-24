@@ -30,14 +30,35 @@ impl Opens {
 
     /// The one way an event reaches the list.
     pub(crate) fn apply(&self, ev: Event) -> Result<(), Refused> {
+        self.applied(ev, |_, _| ())
+    }
+
+    /// [`Opens::apply`], then what F reads of the list and of the projects that EV changed.
+    fn applied<R>(
+        &self,
+        ev: Event,
+        f: impl FnOnce(&OpenProjects, &[String]) -> R,
+    ) -> Result<R, Refused> {
         // the change is published while the list is held: the bus has the changes in the list's order
         let mut list = saman::lock(&self.list);
         let ids = list.transition(ev)?;
+        let read = f(&list, &ids);
         if !ids.is_empty() {
             let ids = ids.into_iter().collect();
             self.store.transition(Delta::Projects { ids });
         }
-        Ok(())
+        Ok(read)
+    }
+
+    /// The process of the search has ended. True: this end closed a project that is not opened again by itself.
+    pub(crate) fn index_ended(&self) -> bool {
+        let closes = self.applied(Event::IndexEnded, |list, ids| {
+            list.ended_index().any(|id| ids.iter().any(|i| i == id))
+        });
+        closes.unwrap_or_else(|why| {
+            tracing::warn!("the end of the search's process: {why}");
+            false
+        })
     }
 
     /// What F reads of the list.
@@ -49,11 +70,11 @@ impl Opens {
     pub(crate) fn moved(&self, id: &str, m: ProjectMove) -> Result<Option<u64>, Refused> {
         let named = id.to_owned();
         match m {
-            ProjectMove::Opens { root } => {
+            ProjectMove::Opens { root, by_name } => {
                 self.apply(Event::Asked {
                     id: named.clone(),
                     root,
-                    by: Asker::Need,
+                    by: if by_name { Asker::User } else { Asker::Need },
                 })?;
                 // the search opens it now
                 if let Some(epoch) = self.unsent(id) {
@@ -74,6 +95,7 @@ impl Opens {
                     Reopen::DenyListMoved => Again::DenyListMoved,
                     Reopen::EngineInstalled => Again::EngineInstalled,
                     Reopen::BaseMoved => Again::BaseMoved,
+                    Reopen::SettingsMoved => Again::SettingsMoved,
                 },
             })?,
             ProjectMove::Deletes => self.apply(Event::Delete { id: named })?,

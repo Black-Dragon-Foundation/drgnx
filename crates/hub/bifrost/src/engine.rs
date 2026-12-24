@@ -77,7 +77,7 @@ pub const DRAIN_MAX: usize = 64 * 1024;
 pub const DRAIN_FOR: Duration = Duration::from_secs(2);
 
 /// One completed request, for the `spend` table. `job` is none and `agent` is `editor` on the editor's route.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SpendRow {
     pub job: Option<String>,
     pub task: Option<String>,

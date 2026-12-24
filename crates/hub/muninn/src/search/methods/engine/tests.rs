@@ -11,7 +11,7 @@ use crate::search::engine_setup::EngineSettings;
 use std::path::Path;
 use std::time::Duration;
 
-fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
+pub(in crate::search::methods) fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let ok = crate::proc::Command::new("git")
         .args([
             "-c",
@@ -31,7 +31,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 
 /// A git repository with one commit, under DIR. Its file names DIR: two repositories with the same first commit are clones,
 /// so one project.
-pub(in crate::search::methods) fn repo(b: &saman::Blocking, dir: &Path) -> PathBuf {
+pub(crate) fn repo(b: &saman::Blocking, dir: &Path) -> PathBuf {
     let root = dir.join("proj");
     eitri::fs::create_dir_all(b, &root).unwrap();
     git(b, &root, &["init", "-q"]);

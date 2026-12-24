@@ -2,6 +2,7 @@
 //! runtime database. What the service broadcasts is kept, and there is no gateway: no server, no vector provider.
 
 use super::Hub;
+pub(crate) use super::engine::tests::repo;
 use crate::host::texts::{EditorHeld, HeldBody, HeldText, TextHash, told};
 use crate::host::{
     Anchored, EditorTexts, Host, ProjectIs, ProjectMove, Providers, Unknown, WhichProject,
@@ -11,6 +12,7 @@ use hattr::overrides::Override;
 use hattr::reads::Reads;
 use hrafn::aside::Body;
 use norn::write::memory::anchors::Verdict;
+use runstav::methods::search::ChainEntry;
 use runstav::paths::{self, Env};
 use runstav::wire::Error;
 use serde_json::Value;
@@ -18,7 +20,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-pub(super) struct FakeHost {
+pub(crate) struct FakeHost {
     pub settings: Arc<hattr::Settings>,
     bus: straumr::Bus,
     door: norn::project::Door,
@@ -44,11 +46,52 @@ pub(super) struct FakeHost {
     pub asked_providers: Mutex<usize>,
     /// The path of each text that went to the search, in order.
     pub sent: Mutex<Vec<String>>,
+    /// The rounds that the search made to the host.
+    pub rounds: Mutex<Rounds>,
     /// The owner of the settings' turns.
     tree: saman::tree::Tree,
 }
 
+/// The questions to the host, counted as a link would take them: those that are on their way at the same time are one round.
+#[derive(Default)]
+pub(crate) struct Rounds {
+    on_their_way: usize,
+    pub count: usize,
+}
+
+/// One question on its way.
+struct Asked<'a>(&'a Mutex<Rounds>);
+
+impl<'a> Asked<'a> {
+    fn new(rounds: &'a Mutex<Rounds>) -> Asked<'a> {
+        let mut now = saman::lock(rounds);
+        now.count += usize::from(now.on_their_way == 0);
+        now.on_their_way += 1;
+        Asked(rounds)
+    }
+}
+
+impl Drop for Asked<'_> {
+    fn drop(&mut self) {
+        saman::lock(self.0).on_their_way -= 1;
+    }
+}
+
 impl FakeHost {
+    /// ANSWER as the answer to one question. It takes a few turns, so the questions that go out together overlap.
+    fn round<'a, T: Send + 'a>(
+        &'a self,
+        answer: impl Future<Output = T> + Send + 'a,
+    ) -> Boxed<'a, T> {
+        Box::pin(async move {
+            let _asked = Asked::new(&self.rounds);
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+            answer.await
+        })
+    }
+
     /// Ends what the host owns.
     pub async fn end(&self) {
         self.tree.stop(&saman::Cancel::new()).await;
@@ -79,7 +122,7 @@ impl Reader for FakeHost {
 
 impl WhichProject for FakeHost {
     fn which_project<'a>(&'a self, folder: &'a Path) -> Boxed<'a, Result<ProjectIs, Unknown>> {
-        Box::pin(async move {
+        self.round(async move {
             if let Some(why) = saman::lock(&self.unknown).clone() {
                 return Err(Unknown(villa::Error::conflict(why)));
             }
@@ -90,11 +133,11 @@ impl WhichProject for FakeHost {
 
 impl Host for FakeHost {
     /// One project: its epoch is the count of its openings.
-    fn project_moved<'a>(
-        &'a self,
-        _id: &'a str,
+    fn project_moved(
+        &self,
+        _id: &str,
         m: ProjectMove,
-    ) -> Boxed<'a, Result<Option<u64>, String>> {
+    ) -> Boxed<'static, Result<Option<u64>, String>> {
         if matches!(m, ProjectMove::Opens { .. })
             && let Some(why) = saman::lock(&self.refuses).clone()
         {
@@ -109,18 +152,15 @@ impl Host for FakeHost {
         };
         Box::pin(async move { Ok((now > 0).then_some(now)) })
     }
-    fn project_names<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
-        Box::pin(async move {
-            let who = self.door.identify(at).await?;
-            let slug = who
-                .root
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned());
-            Ok(std::iter::once(who.id).chain(slug).collect())
+    fn settings_of<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
+        self.round(async move {
+            self.settings
+                .files_read(self.door.identify(at).await?)
+                .await
         })
     }
     fn is_touched<'a>(&'a self, _root: &'a Path) -> Boxed<'a, bool> {
-        Box::pin(async { false })
+        self.round(async { false })
     }
     fn commit_links(
         &self,
@@ -130,7 +170,7 @@ impl Host for FakeHost {
     }
     fn providers(&self, _chain: Vec<hattr::providers::ChainStep>) -> Boxed<'_, Providers> {
         *saman::lock(&self.asked_providers) += 1;
-        Box::pin(async {
+        self.round(async {
             Providers {
                 embedders: Ok(Vec::new()),
                 vectors: Vec::new(),
@@ -156,7 +196,7 @@ impl Host for FakeHost {
     ) -> Boxed<'a, villa::Result<Vec<HeldText>>> {
         let held = saman::lock(&self.overlay).clone();
         let told = self.sends(told(held, &known));
-        Box::pin(async move { Ok(told) })
+        self.round(async move { Ok(told) })
     }
     fn overlay_paths<'a>(
         &'a self,
@@ -179,7 +219,7 @@ impl Host for FakeHost {
                 unplaced,
             }
         });
-        Box::pin(async move { said.map_err(villa::Error::invalid) })
+        self.round(async move { said.map_err(villa::Error::invalid) })
     }
     fn file_anchors(&self) -> Boxed<'_, villa::Result<Option<Anchored>>> {
         let held = saman::lock(&self.anchors).clone();
@@ -189,11 +229,42 @@ impl Host for FakeHost {
         saman::lock(&self.settled).extend(verdicts);
         Box::pin(async { Ok(()) })
     }
+    /// It embeds no entities.
+    fn chain_moved(&self, _retry: bool) -> Boxed<'_, ()> {
+        Box::pin(async {})
+    }
+    fn chain_entries(&self) -> Boxed<'_, Result<Vec<ChainEntry>, Error>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn packs_loaded(&self) -> Boxed<'_, Result<(), Error>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// The real search hub with its folders under DIR, bound to a host with its settings. The stores stay open as long as
 /// the caller holds them.
 pub(super) async fn rig(dir: &Path) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, urdr::Store) {
+    let (home, config) = (dir.join("home"), paths::config_dir(&env_of(dir)));
+    let deny = crate::clock::blocking(move |b| {
+        eitri::fs::create_dir_all(b, &home).unwrap();
+        norn::deny::SharedDeny::load(b, &home, &config)
+    })
+    .await
+    .unwrap();
+    rig_under(dir, deny).await
+}
+
+/// The environment of a search whose folders are under DIR.
+pub(crate) fn env_of(dir: &Path) -> Env {
+    let home = dir.join("home");
+    Env::new(
+        &[(stig::HOME_VAR, home.to_str().unwrap())],
+        rustix::process::geteuid().as_raw(),
+    )
+}
+
+/// A host with its stores in DIR: `runtime.db`, which stays open as long as the caller holds it, and its handle.
+pub(crate) async fn host_in(dir: &Path) -> (Arc<FakeHost>, urdr::Store, urdr::Handle) {
     let at = dir.to_owned();
     let (runtime_store, db, coord) = crate::clock::blocking(move |b| {
         let (store, db) = vitni::runtime_db::open(b, &at).unwrap();
@@ -214,21 +285,6 @@ pub(super) async fn rig(dir: &Path) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, ur
     settings.start_turns(&tree);
     settings.open(dir.to_path_buf(), db.clone());
     settings.refresh().await;
-    let (kept_store, kept) = crate::search::kept::open(dir, &db, &urdr::disk::Disks::default())
-        .await
-        .unwrap();
-    let home = dir.join("home");
-    let env = Env::new(
-        &[(stig::HOME_VAR, home.to_str().unwrap())],
-        rustix::process::geteuid().as_raw(),
-    );
-    let (at, config) = (home.clone(), paths::config_dir(&env));
-    let deny = crate::clock::blocking(move |b| {
-        eitri::fs::create_dir_all(b, &at).unwrap();
-        norn::deny::SharedDeny::load(b, &at, &config)
-    })
-    .await
-    .unwrap();
     let host = Arc::new(FakeHost {
         settings,
         bus,
@@ -244,12 +300,25 @@ pub(super) async fn rig(dir: &Path) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, ur
         unknown: Mutex::default(),
         asked_providers: Mutex::default(),
         sent: Mutex::default(),
-        tree: tree.clone(),
+        rounds: Mutex::default(),
+        tree,
     });
-    let hub = Hub::new(&tree);
+    (host, runtime_store, db)
+}
+
+/// [`rig`] under the deny-list DENY.
+pub(super) async fn rig_under(
+    dir: &Path,
+    deny: norn::deny::SharedDeny,
+) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, urdr::Store) {
+    let (host, runtime_store, db) = host_in(dir).await;
+    let (kept_store, kept) = crate::search::kept::open(dir, &db, &urdr::disk::Disks::default())
+        .await
+        .unwrap();
+    let hub = Hub::new(&host.tree);
     hub.bind(Arc::<FakeHost>::downgrade(&host));
     hub.configure(
-        &env,
+        &env_of(dir),
         deny,
         kept,
         Arc::new(hrafn::chunk::Parsers::text_only()),

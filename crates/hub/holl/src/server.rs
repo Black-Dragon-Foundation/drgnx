@@ -25,6 +25,7 @@
 use crate::cli::{AgentSocket, ServeArgs, Supervisor};
 use crate::conn;
 use crate::coord;
+use crate::front::index::linked;
 use crate::front::{DumpedQueue, Front};
 use crate::gateway;
 use crate::hello::Socket;
@@ -34,6 +35,7 @@ use crate::runtime_db;
 use crate::store::WorkDb;
 use runstav::paths::{self, Env};
 use runstav::proof::Cap;
+use runstav::service::Service;
 use saman::tree::{End, Kind, Mode, Spec, Tree};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -59,50 +61,81 @@ const PROBE: crate::services::Needs = crate::services::Needs {
     secrets: &["HTTPS_PROXY"],
 };
 
-/// `DRGNX_TEST_PROBE` (test-hooks): the test probe runs as the service it names, in that service's place.
-#[cfg(feature = "test-hooks")]
-fn keep_probe(front: &Arc<Front>, socket: &Path, hub_dir: &Path, groups: &crate::services::Groups) {
-    let Some(name) = stig::var("DRGNX_TEST_PROBE") else {
-        return;
+/// The service that the test probe runs as, in that service's place: `DRGNX_TEST_PROBE` (test-hooks).
+fn probed() -> Option<Service> {
+    #[cfg(feature = "test-hooks")]
+    if let Some(name) = stig::var("DRGNX_TEST_PROBE") {
+        let service = serde_json::from_value(serde_json::Value::String(name.clone()));
+        if service.is_err() {
+            tracing::warn!("DRGNX_TEST_PROBE: no service {name}");
+        }
+        return service.ok();
+    }
+    None
+}
+
+/// Starts the services of the hub and keeps them. The search is one when the hub has a graph store: the user's deny-list
+/// comes with it.
+fn keep_services(
+    front: &Arc<Front>,
+    socket: &Path,
+    hub_dir: &Path,
+    groups: &crate::services::Groups,
+) {
+    let program = match std::env::current_exe() {
+        Ok(program) => program,
+        Err(e) => {
+            tracing::error!("no path for the hub's binary, so no service runs: {e}");
+            return;
+        }
     };
-    let service = serde_json::from_value(serde_json::Value::String(name.clone()));
-    let (Ok(service), Ok(program)) = (service, std::env::current_exe()) else {
-        tracing::warn!("DRGNX_TEST_PROBE: no service {name}");
-        return;
-    };
-    front.services.keep(
-        &front.tree,
+    // a service as each of them is, with nothing of its own yet
+    let spec = |service: Service, needs: crate::services::Needs| {
+        let settings = front.settings.clone();
+        let name = service.name();
         crate::services::Spec {
             service,
             policy: saman::supervise::Policy::on_hello(
                 saman::supervise::Restart::Permanent,
-                std::time::Duration::from_secs(30),
+                Duration::from_secs(30),
             ),
             launch: Arc::new(crate::services::Exe {
-                program,
+                program: program.clone(),
                 args: vec![
                     "service".into(),
-                    name.clone().into(),
-                    hub_dir.join("service").join(&name).into(),
+                    name.into(),
+                    hub_dir.join("service").join(name).into(),
                     socket.with_extension(format!("{name}.sock")).into(),
                 ],
-                needs: PROBE,
+                needs,
             }),
             feeds: vec![
-                (runstav::service::SETTINGS, {
-                    let settings = front.settings.clone();
+                (
+                    runstav::service::SETTINGS,
                     crate::services::Feed {
                         moved: settings.view_changes(),
-                        data: Arc::new(move || settings.view_data(PROBE.settings)),
-                    }
-                }),
-                crate::services::secrets_feed(PROBE.secrets),
+                        data: Arc::new(move || settings.view_data(needs.settings)),
+                    },
+                ),
+                crate::services::secrets_feed(needs.secrets),
             ],
             hub: Arc::new(crate::service_child::NoCalls),
             groups: groups.clone(),
             first: Arc::new(Vec::new),
-        },
-    );
+        }
+    };
+    let probed = probed();
+    #[cfg(feature = "test-hooks")]
+    if let Some(service) = probed {
+        front.services.keep(&front.tree, spec(service, PROBE));
+    }
+    if probed != Some(Service::Index)
+        && let Some(graph) = front.tools.graph()
+    {
+        let base = spec(Service::Index, linked::NEEDS);
+        let search = linked::service(front, graph.deny.clone(), base);
+        front.services.keep(&front.tree, search);
+    }
 }
 
 /// The hub's run. Its stop tree (docs/develop/hub.md, "The stop") is made here, and ended here whatever way `serve`
@@ -430,18 +463,14 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             return Exit::CannotStart;
         }
     };
-    // Hrafn's kept decisions (the consents, the install rows, the server pins): a source store beside runtime.db, which
-    // an update that changes its schema makes again; the first start takes the rows runtime.db's `kv` held
-    let opened = crate::front::index::open_kept(&hub_dir, &runtime, &disks).await;
-    let (kept_store, kept) = match opened {
-        Ok(x) => x,
-        Err(e) => {
-            tracing::error!("cannot start: {e}");
-            drop(listener);
-            sweep(&agent_paths, &socket, &cap_path).await;
-            return Exit::CannotStart;
-        }
-    };
+    // Hrafn's kept decisions (the consents, the install rows, the server pins) are in a store of the search's process; the
+    // rows that an older hub kept in runtime.db go there before that process starts
+    if let Err(e) = crate::front::index::take_over_kept(&hub_dir, &runtime, &disks).await {
+        tracing::error!("cannot start: {e}");
+        drop(listener);
+        sweep(&agent_paths, &socket, &cap_path).await;
+        return Exit::CannotStart;
+    }
     // work.db's one read lane: the front's reads, the coordination store's, the tools' pool and the backup's all read on it
     let work_lane = Arc::new(urdr::Reopen::new(
         paths::data_dir(&env).join(urdr::graph::WORK_DB),
@@ -481,11 +510,21 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     if let Err(e) = crate::proc_record::reap_recorded(&runtime).await {
         tracing::warn!("{e}");
     }
+    // before the process rows, so it holds the store after their last write (each stop has one: the search's process is gone)
+    #[cfg(feature = "test-hooks")]
+    if args.test_hold_store {
+        let db = runtime.clone();
+        tree.add(Spec::new("test-hold-store", Kind::Task), move || {
+            Box::pin(async move {
+                hold_store(&db).await;
+                End::Stopped
+            })
+        });
+    }
     // from here on `runtime.db`'s `proc` rows follow the hub's children (the next start reaps what a killed hub left); the
     // writer is taken before the first child of this hub is spawned, and reads the groups once at its start. The stop
     // path ends it (its last diff) before runtime.db's thread closes; a start that ends early drops it, which ends it
     let proc_rows = crate::proc_record::start(runtime.clone());
-    #[cfg(feature = "test-hooks")]
     let service_groups = proc_rows.groups.clone();
     tree.add(
         Spec::new("proc-rows", Kind::Task).within(Duration::from_secs(30)),
@@ -521,7 +560,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             })
         });
     }
-    // the four stores' threads: owners of the stores sub-tree, which writes what each has queued before it ends, with no
+    // the three stores' threads: owners of the stores sub-tree, which writes what each has queued before it ends, with no
     // bound (a note says every 5 s which still ends; a second SIGTERM or SIGINT abandons the wait). jobs.db has no thread
     // of its own: the runners' queue owner holds its one connection, and is an owner of the tree below.
     let (queue, now) = (runtime.clone(), runtime.clone());
@@ -532,15 +571,6 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         Some(Box::new(move || now.running())),
         move || queue.queued(),
         move |_b| store.shutdown(),
-    );
-    let (kept_queue, kept_now) = (kept.clone(), kept.clone());
-    store_owner(
-        &stores,
-        "search.db's thread",
-        kept_store.stopper(),
-        Some(Box::new(move || kept_now.running())),
-        move || kept_queue.queued(),
-        move |_b| kept_store.shutdown(),
     );
     let (decisions_queue, decisions_now) = (decisions.clone(), decisions.clone());
     store_owner(
@@ -643,7 +673,6 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         "server",
     );
     front.extensions.configure(&env);
-    front.search.bind(Arc::<Front>::downgrade(&front));
     // before the debug sessions are made: they take the hub's parser set holder from here
     if let Some(g) = front.tools.graph() {
         // the hub's one parser set: the lock's grammars and the fetched packs' workers, loaded now (from disk)
@@ -656,11 +685,10 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
                     hrafn::chunk::ParserSet::text_only()
                 })
         };
-        front.search.configure(
+        front.search.open(
             &env,
             // the hub's one deny-list: the graph's, which the watch of the config folder keeps
             g.deny.clone(),
-            kept.clone(),
             Arc::new(hrafn::chunk::Parsers::new(parsers)),
             disks.clone(),
         );
@@ -683,8 +711,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the parts' owners of turns (the gateway's registrations, the settings' and records' reads), before anything calls
     // them; the hub's stop ends them after the tasks that call them
     front.start_owners();
-    #[cfg(feature = "test-hooks")]
-    keep_probe(&front, &socket, &hub_dir, &service_groups);
+    // before the owners below: the process of the search ends after them
+    keep_services(&front, &socket, &hub_dir, &service_groups);
     // the sessions' sockets: those of live owners bound again (a bridge redials the same path), before serving
     front
         .mcp
@@ -1156,7 +1184,6 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         // the end is held on purpose until SIGUSR1: the stop's 10 s clock must not end it first (under load a test's
         // steps took longer, the hub was forced to end, released its lock and `ensure` started a second hub)
         stop.hold_the_clock();
-        hold_store(&runtime).await;
     }
     // nothing serves and nothing is asked: the tree ends every owner, last started first: the tasks that write to a store
     // (their futures are dropped, and each is gone when it ends), so no write is queued behind a thread's stop and lost

@@ -212,7 +212,7 @@ pub struct Gate {
     /// The nested budgets the gateway admits `usd` by ([`stjorn::budget`]).
     budgets: OnceLock<stjorn::budget::Budgets>,
     /// The editor token the hub's own embedder uses (memory only, made when first asked for).
-    embed_token: OnceLock<String>,
+    embed_token: OnceLock<hulda::Secret<String>>,
     /// The engine and the loopback port, once it listens.
     engine: OnceLock<(Arc<Gateway>, u16)>,
     /// The kept port, when it was taken at start and the gateway listens on another: the tokens issued for it go.
@@ -530,7 +530,7 @@ impl Gate {
 
     /// The editor token the hub's own embedders use (made when first asked for, and forwarding from then on).  It is
     /// the hub's, no one's registration: `status` does not count it ([`Gate::status`]).
-    fn hub_embed_token(&self) -> Result<String, Error> {
+    fn hub_embed_token(&self) -> Result<hulda::Secret<String>, Error> {
         if let Some(t) = self.embed_token.get() {
             return Ok(t.clone());
         }
@@ -547,7 +547,7 @@ impl Gate {
                         owner: None,
                     },
                 );
-                t
+                t.into()
             })
             .clone())
     }
@@ -1168,7 +1168,8 @@ impl Gate {
             Some((gw, port)) => (Some(u64::from(*port)), gw.traffic()),
             None => (None, (0, 0)),
         };
-        let own = self.embed_token.get().map(|t| token_hash(t.as_bytes()));
+        let own = self.embed_token.get();
+        let own = own.map(|t| token_hash(t.expose().as_bytes()));
         GatewayStatus {
             port,
             registrations: read(&self.regs.0)

@@ -51,8 +51,9 @@ given `--cgroup-parent=<slice>`; `a_capped_container_runs_in_a_transient_slice` 
 
 ## When `up` returns
 
-`up` waits on announced states, never on time: the runner's system has booted (`systemctl is-system-running
---wait`; the base image is loaded by then), and `runner`'s own user manager says it is running (`systemctl --user
+`up` waits on announced states, never on time: the runner's system bus answers (`busctl --watch-bind=yes` waits for its
+socket; before that, `systemctl --wait` fails at once), the system has booted (`systemctl is-system-running --wait`; the
+base image is loaded by then), and `runner`'s own user manager says it is running (`systemctl --user
 is-system-running --wait`). Then `check I` must pass for every runner, or `up` fails naming it:
 
 - `runner`'s user manager is `running` (or `degraded`);
@@ -220,7 +221,8 @@ read-only), loads the base
 archive, builds the rows' binaries (each row runs the test binary that cargo's JSON message names, never a path
 guessed under `target/`), runs the job's own rows (`nested`: sleipnir's
 `nested_job`; `up` compiles nothing and only brings the fleet up and down, the quick check of the fleet itself), then brings the fleet up offline and runs the runner and harness rows (`host:BIN::FILTER`,
-`BIN::FILTER`, `sleipnir:BIN::FILTER` for a harness binary of sleipnir; the runner's root file system is copied to the job's `/tmp` first, because an overlay over the
+`BIN::FILTER`, `sleipnir:BIN::FILTER` for a harness binary of sleipnir, `hub:BIN::FILTER` for a fleet binary of
+ratatoskr that runs in every fake runner with the hub's program at `/fleet/share/ratatoskr`; the runner's root file system is copied to the job's `/tmp` first, because an overlay over the
 artifact's folder passes the kernel's stacking depth), and always takes it down. With no row named it runs its default list (the job's rows, the fake runner's
 own checks and the jump-host row of `fleet_link`).
 
@@ -233,6 +235,7 @@ tests can't run in this stage, and it says so, never `ok`:
 | Test | Why not here |
 |---|---|
 | `fleet::fleet_fixtures::` | the `fleet-fixtures` stage runs it: it has the image of the fixtures' tools |
+| `fleet::fleet_hub::` | its hub runs inside a fake runner, not in the harness: `hub:fleet::fleet_hub::` runs it here |
 | the drills' `a_set_spreads_…` | a timing test: `drills.sh --timing`, on a quiet machine |
 
 A row of `fleet_cloud` or `fleet::fleet_runners::` brings the mock cloud up too ("Cloud machines" above; the stage builds
