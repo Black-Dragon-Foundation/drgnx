@@ -6,9 +6,7 @@
 //! prompt is never lost.
 
 use super::attach_tests::Fx;
-#[cfg(feature = "test-hooks")]
-use super::life_tests::until_said;
-use super::life_tests::{mocks_in, start, until_status};
+use super::life_tests::{mocks_in, start, until_said, until_status};
 use super::*;
 use runstav::methods::agents::SessionStatus;
 use std::path::PathBuf;
@@ -213,8 +211,50 @@ fn a_prompt_whose_row_is_not_committed_ends_its_turn_with_an_error() {
     });
 }
 
+/// Catches: a prompt that goes while the row on the disk still has it, because the store refused the row: a hub killed in
+/// that turn runs the prompt again. The turn ends before the send, with the reason, and a delivery runs the prompt once.
+#[test]
+fn a_prompt_whose_row_the_store_refuses_does_not_go() {
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        let sid = start(&fx).await;
+        let s = process(&fx, &sid);
+        let sql = |sql: &'static str| fx.runtime.write(move |c| Ok(c.execute_batch(sql)?));
+        sql(
+            "create trigger refuses before update on asession when new.turn = '\"sent\"' \
+             begin select raise(abort, 'no room for the row'); end",
+        )
+        .await
+        .unwrap();
+        fx.front
+            .core
+            .agents
+            .send(&sid, "kept prompt".into())
+            .unwrap();
+        let transcript = fx.dir.path().join(format!("hub/transcripts/{sid}.jsonl"));
+        until_reads(transcript, "no room for the row").await;
+        let row = s.cell().row();
+        assert_eq!(row.queue.texts(), ["kept prompt"]);
+        let kind = life::ErrorKind::NotSent;
+        assert!(
+            row.holds.contains(&life::Hold::Error { kind }),
+            "{:?}",
+            row.holds
+        );
+        assert!(fx.logged("a.log", "prompt").await.is_empty());
+
+        sql("drop trigger refuses").await.unwrap();
+        let deliver = serde_json::json!({"id": sid, "op": "deliver-queue"});
+        let deliver = serde_json::from_value(deliver).unwrap();
+        assert_eq!(s.do_op(deliver), Ok(true));
+        until_said(&fx, "kept prompt").await;
+        until_status(&fx, &sid, SessionStatus::Idle).await;
+        assert_eq!(fx.logged("a.log", "prompt").await.len(), 1);
+        fx.front.end_now().await;
+    });
+}
+
 /// Until the file AT has TEXT.
-#[cfg(feature = "test-hooks")]
 async fn until_reads(at: PathBuf, text: &'static str) {
     crate::clock::blocking(move |b| {
         skuld::wait_until(text, 30, || {

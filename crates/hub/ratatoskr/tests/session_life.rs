@@ -996,9 +996,13 @@ fn holds_keep_their_owners(policy: Policy, ops: &[Op]) -> Result<(), String> {
 }
 
 /// One door, one delivery: after the first launch lands and OPS, the user resumes the session whenever it has no
-/// process and something waits, until the hub settles; every send the session took reached the agent exactly once (a
-/// turn the restart or an exit cut off before its prompt went out is sent once later, one that went out is not sent
-/// again), and none reached it twice at any step.
+/// process and something waits, until the hub settles; every send the session took left the row for the agent exactly once
+/// (a turn the restart or an exit cut off before its prompt left the row is sent once later, one that left it is not sent
+/// again), and none did it twice at any step.
+///
+/// It does not prove that the agent has each prompt: a hub killed after the row's commit and before the line loses it for
+/// the agent, and the model counts it as gone out there ([`Model::restart`]). What the user has then is in the conformance
+/// row `restart/a-killed-hub-never-sends-a-prompt-again`.
 fn each_send_once(policy: Policy, ops: &[Op]) -> Result<(), String> {
     let mut m = Model::new(policy);
     m.step(Op::LaunchOk)?;
@@ -1053,7 +1057,7 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
 
     #[test]
-    fn each_send_reaches_the_agent_once(policy in keeping_policy(), ops in proptest::collection::vec(delivery_op(), 0..48)) {
+    fn each_send_leaves_the_row_for_the_agent_once(policy in keeping_policy(), ops in proptest::collection::vec(delivery_op(), 0..48)) {
         each_send_once(policy, &ops).map_err(TestCaseError::fail)?;
     }
 
