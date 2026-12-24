@@ -60,7 +60,7 @@ pub struct Root {
 /// A scenario hub's log level when the caller sets none: info, and a session's turn stages at debug (sending, the
 /// snapshot before it, the prompt written, each update read and applied), and the stages of the long request paths
 /// (`ratatoskr::stages`: a fork, a session's launch, a tool call), so a failure's log tail names the stage.
-pub const HUB_LOG: &str = "info,ratatoskr::agents::session=debug,ratatoskr::stages=debug";
+pub const HUB_LOG: &str = "info,einherjar::session=debug,ratatoskr::stages=debug";
 
 impl Root {
     pub(crate) fn new(b: &saman::Blocking) -> Result<Arc<Root>, String> {
@@ -1829,6 +1829,25 @@ mod tests {
                 env.get("DRGNX_RATATOSKR_LOG").map(String::as_str),
                 Some("warn")
             );
+        })
+        .unwrap();
+    }
+
+    /// Catches: a target of the filter that names no module any more, so the lines it asks for are never in a failure's log
+    /// (the sessions moved to a crate of their own, and a red run did not say where its turn stopped).
+    #[test]
+    fn each_target_of_the_hubs_log_is_one_that_logs() {
+        saman::entry(|b| {
+            let hub = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+            let stages = eitri::fs::read_to_string(b, hub.join("eykt/src/stages.rs")).unwrap();
+            let targets = HUB_LOG.split(',').filter_map(|d| d.split_once('='));
+            for (target, _) in targets {
+                let (krate, module) = target.split_once("::").unwrap();
+                let at = hub.join(krate).join("src").join(module.replace("::", "/"));
+                let is_module = eitri::fs::present(b, at.with_extension("rs"));
+                let named = stages.contains(&format!("target: \"{target}\""));
+                assert!(is_module || named, "nothing logs as {target}");
+            }
         })
         .unwrap();
     }
