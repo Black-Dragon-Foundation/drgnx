@@ -63,7 +63,7 @@ fn jobs(n: u32) -> String {
     }
 }
 
-/// The key's estimate for a run in MODE: its memory p95, wall p95 and parallelism, or that no run says anything of its
+/// The key's estimate for a run in MODE: its usual memory, its memory p95, wall p95 and parallelism, or that no run says anything of its
 /// memory yet.
 pub fn estimate_line(e: &KeyEstimate, mode: RunMode) -> String {
     let runs = match mode {
@@ -73,7 +73,11 @@ pub fn estimate_line(e: &KeyEstimate, mode: RunMode) -> String {
     let Some(m) = e.mem_p95_mib else {
         return "estimate: unknown (no run of this key says anything of memory yet)".into();
     };
-    let mut s = format!("estimate for a {runs} run: memory p95 {}", mib(m));
+    let mut s = format!("estimate for a {runs} run: memory ");
+    if let Some(u) = e.mem_usual_mib.filter(|u| *u < m) {
+        s.push_str(&format!("usually {}, ", mib(u)));
+    }
+    s.push_str(&format!("p95 {}", mib(m)));
     if let Some(w) = e.wall_p95_s {
         s.push_str(&format!(", wall p95 {w:.0} s"));
     }
@@ -91,6 +95,11 @@ pub fn estimate_line(e: &KeyEstimate, mode: RunMode) -> String {
 pub fn need_line(e: &KeyEstimate, min_mib: u64, pause_swap_mib: u64) -> String {
     let need = reserve_mib(e, min_mib, pause_swap_mib);
     match e.mem_p95_mib {
+        Some(p95) if need < p95 => format!(
+            "need: about {} (three of four runs of its key stay under it), up to {}",
+            mib(need),
+            mib(p95)
+        ),
         Some(_) => format!("need: {} (the memory p95 of its key)", mib(need)),
         None => format!(
             "need: {} (its declared minimum; no estimate yet)",

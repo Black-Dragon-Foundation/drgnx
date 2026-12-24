@@ -9,6 +9,7 @@ use crate::model::{JobId, MachineRole, Priority};
 use crate::sizing::SizingSettings;
 
 mod freeze;
+mod pause;
 mod rank;
 mod step;
 mod targets;
@@ -493,14 +494,21 @@ pub fn may_backfill(est: &KeyEstimate, frame: &StateFrame) -> bool {
 /// The reason FRAME's state holds JOB, of priority PRIO with estimate EST, off its machine: [`State::holds`], except that
 /// a job that may backfill ([`may_backfill`]) is not held by the drain for another head, and a light job (not HEAVY) with a
 /// memory estimate is not held by the disk's pressure on a machine no user sits at ([`StateFrame::lets_light`]). One with no
-/// estimate is held: the settle that guards such a start runs in `fill` only.
+/// estimate is held: the settle that guards such a start runs in `fill` only. While a job is frozen for memory and the
+/// start rule lets a job in ([`StateFrame::above`]), a job of a higher priority is not held, and any other waits for the
+/// frozen one.
 pub fn holds_for(
     frame: &StateFrame,
     job: &JobId,
-    _prio: Priority,
+    prio: Priority,
     est: &KeyEstimate,
     heavy: bool,
 ) -> Option<Reason> {
+    if let (State::Freeze { job: paused, .. }, Some(above)) = (&frame.state, frame.above) {
+        return (prio <= above).then(|| Reason::PausedFirst {
+            job: paused.clone(),
+        });
+    }
     match frame.state.holds(job) {
         Some(Reason::Drain { .. }) if may_backfill(est, frame) => None,
         Some(_) if !heavy && est.mem_p95_mib.is_some() && frame.lets_light() => None,
@@ -520,28 +528,33 @@ impl StateFrame {
         }
     }
 
-    /// Whether the runner that said this frame may pull a job: in `fill`, while it drains with a backfill window, or
-    /// while it holds for the disk's pressure and lets light jobs in. The runner's pull and the hub's standing pull read
-    /// this one rule; which job a pull gets is [`holds_for`]'s.
+    /// Whether the runner that said this frame may pull a job: in `fill`, while it drains with a backfill window, while a
+    /// job is frozen for memory and a more important one may start beside it, or while the disk's pressure holds it and
+    /// lets light jobs in. The runner's pull and the hub's standing pull read this one rule; which job a pull gets is
+    /// [`holds_for`]'s.
     pub fn takes_pulls(&self) -> bool {
         match &self.state {
             State::Fill => true,
             State::Hold(Reason::Drain { .. }) => self.backfill.is_some(),
+            State::Freeze { .. } => self.above.is_some() || self.lets_light(),
             _ => self.lets_light(),
         }
     }
 
-    /// Whether the state is a hold for the disk's pressure on an away or dedicated machine: a light job (a formatter, a
-    /// check of a file) adds no load that such a hold is for (desktop, 2026-12-22: a `fmt` waited for "io pressure").
-    /// A present user is protected from its reads too.
+    /// Whether the state is a hold or a freeze for the disk's pressure on an away or dedicated machine: a light job (a
+    /// formatter, a check of a file) adds no load that such a state is for (desktop, 2026-12-22: a `fmt` waited for "io
+    /// pressure"). A present user is protected from its reads too.
     fn lets_light(&self) -> bool {
+        let (State::Hold(reason) | State::Freeze { reason, .. }) = &self.state else {
+            return false;
+        };
         self.mode == Mode::Away
             && matches!(
-                &self.state,
-                State::Hold(Reason::Over {
+                reason,
+                Reason::Over {
                     signal: Signal::IoFullSystem,
                     ..
-                })
+                }
             )
     }
 }
@@ -663,26 +676,54 @@ pub fn admit_room(
     })
 }
 
-/// The growth that young jobs can still have: `owed-share × Σ (est − max(need, peak))⁺` over running jobs younger than
-/// their `wall_p95`. A job that already reached its estimate (its slice's `memory.peak`) owes nothing more, also while
-/// its need between two steps is near zero.
+/// What the running jobs can still take: `owed-share × Σ` their growth ([`growth_of`]), and the memory that a job which
+/// was frozen has in swap and reads back ([`back_of`]). A job that already reached its estimate (its slice's
+/// `memory.peak`) owes no growth, also while its need between two steps is near zero.
 pub fn owed(f: &Facts, s: &SizingSettings) -> u64 {
     let k = Knobs::of(s);
-    let sum: u64 = f.running.iter().map(|r| growth_of(r, f)).sum();
-    (sum as f64 * k.owed_share) as u64
+    let grow: u64 = f.running.iter().map(|r| growth_of(r, f)).sum();
+    let back: u64 = f.running.iter().map(back_of).sum();
+    (grow as f64 * k.owed_share) as u64 + back
 }
 
-/// The growth running job R can still have: `(est − max(need, peak))⁺` while it is younger than its `wall_p95`.
-fn growth_of(r: &Running, f: &Facts) -> u64 {
+/// The growth running job R can have while it runs: up to the figure that counts here ([`est_mib`]); up to its
+/// `mem_p95` when it is over that figure already, or when it was frozen before (it is one of the large runs, and no start
+/// may take its room again). 0 once it is older than its `wall_p95`.
+fn growth_left(r: &Running, f: &Facts) -> u64 {
     if r.est.wall_p95_s.is_some_and(|w| r.elapsed_s >= w) {
         return 0;
     }
-    est_mib(&r.est, f).saturating_sub(r.need_mib.max(r.peak_mib))
+    let seen = r.need_mib.max(r.peak_mib);
+    let counted = est_mib(&r.est, f);
+    let top = if seen > counted || r.freezes > 0 {
+        r.est.mem_p95_mib.unwrap_or(counted)
+    } else {
+        counted
+    };
+    top.saturating_sub(seen)
+}
+
+/// The growth R owes now: none while it is frozen for a pressure of the machine (it cannot grow, and its thaw asks for
+/// its growth again).
+fn growth_of(r: &Running, f: &Facts) -> u64 {
+    if r.frozen_since_ms.is_some() && r.frozen_for.is_none() {
+        return 0;
+    }
+    growth_left(r, f)
+}
+
+/// What R reads back from swap after a freeze, MiB.
+fn back_of(r: &Running) -> u64 {
+    if r.frozen_since_ms.is_none() && r.freezes > 0 {
+        r.swap_mib
+    } else {
+        0
+    }
 }
 
 /// R's part of [`owed`], with OWED_SHARE.
 fn owed_of(r: &Running, f: &Facts, owed_share: f64) -> u64 {
-    (growth_of(r, f) as f64 * owed_share) as u64
+    (growth_of(r, f) as f64 * owed_share) as u64 + back_of(r)
 }
 
 /// `avail − floor − reserve(role, mode) − owed`, with its terms. On a dedicated machine the floor term is 0: the start

@@ -28,6 +28,8 @@ pub fn step(c: &Ctl, f: &Facts, e: &Event, t: &Targets, s: &SizingSettings) -> (
     let mut n = c.clone();
     let mut acts = Vec::new();
     let window = matches!(e, Event::Window | Event::ReRead);
+    // the start beside a paused job is judged anew on every event
+    n.above = None;
     n.slowed.retain(|j| f.running.iter().any(|r| r.job == *j));
     n.unended.retain(|j| f.running.iter().any(|r| r.job == *j));
     if matches!(e, Event::ReRead) {
@@ -92,7 +94,7 @@ pub fn step(c: &Ctl, f: &Facts, e: &Event, t: &Targets, s: &SizingSettings) -> (
 pub const UNENDED_WINDOWS: u32 = 4; // fixed: unit — the windows of the slow rule, counted, not timed
 
 /// The reason a state carries (a `Fill` has none: it is the quiet state).
-fn reason_of(state: &State) -> Reason {
+pub(super) fn reason_of(state: &State) -> Reason {
     match state {
         State::Fill => Reason::ModeChange,
         State::Hold(r) => r.clone(),
@@ -103,7 +105,7 @@ fn reason_of(state: &State) -> Reason {
 }
 
 /// The state after the stage that held the jobs ends: `Slow` while a job is still slowed, else `Hold`.
-fn after(n: &Ctl, reason: Reason) -> State {
+pub(super) fn after(n: &Ctl, reason: Reason) -> State {
     if n.slowed.is_empty() {
         State::Hold(reason)
     } else {
@@ -134,19 +136,20 @@ fn end_room(n: &mut Ctl, acts: &mut Vec<Action>) {
     }
 }
 
-struct Cx<'a> {
-    f: &'a Facts,
-    tg: &'a StageTargets,
-    s: &'a SizingSettings,
-    k: Knobs,
-    mode: Mode,
+/// What one step reads: the facts, the targets and the settings. Its rules for a paused job are in [`super::pause`].
+pub(super) struct Cx<'a> {
+    pub(super) f: &'a Facts,
+    pub(super) tg: &'a StageTargets,
+    pub(super) s: &'a SizingSettings,
+    pub(super) k: Knobs,
+    pub(super) mode: Mode,
 }
 
 impl Cx<'_> {
     /// The value of SIG in the last window, percent. Without a pressure file only the platform's signal (carried as
     /// memory some of the system) is read. With one, the memory row is the most stalled of the cgroups outside the work
     /// slice and the job slices (the design, 5.3.2).
-    fn val(&self, sig: Signal) -> f64 {
+    pub(super) fn val(&self, sig: Signal) -> f64 {
         let raw = |s: Signal| self.f.pressure.pct.get(&s).copied().unwrap_or(0.0);
         if !self.f.psi {
             return if sig == Signal::MemSomeSystem {
@@ -174,12 +177,6 @@ impl Cx<'_> {
             }
             _ => raw(sig),
         }
-    }
-
-    /// Whether the machine is short of memory: free for jobs is under the cache margin, the room that the start rule keeps
-    /// for a cache.
-    fn short(&self) -> bool {
-        self.frame_of(State::Fill).free_for_jobs_mib < self.k.cache_margin_mib as i64
     }
 
     /// Whether a stage may act on a job for SIG (the design, 5.3.5). The machine's own memory pressure acts only when the
@@ -216,7 +213,8 @@ impl Cx<'_> {
     /// The first hold target that holds a start, after C's state: a hold that C holds for ends only under its target less
     /// its band (the control-loops standard's hysteresis; the reason then names that lower edge). The IO hold of an away
     /// or dedicated machine with no job of ours running holds nothing: that IO is not ours, and a hold would only leave
-    /// the machine idle (work-conserving). A job that runs is never touched by a hold.
+    /// the machine idle (work-conserving). The machine's own memory pressure holds only when the memory is short
+    /// ([`Cx::acts_for`]). A job that runs is never touched by a hold.
     fn hold_over(&self, c: &Ctl) -> Option<Reason> {
         let held = match &c.state {
             State::Hold(Reason::Over { signal, .. }) => Some(*signal),
@@ -228,6 +226,7 @@ impl Cx<'_> {
             .iter()
             .filter(|(sig, _)| !matches!(sig, Signal::MemSomeOtherJobs | Signal::MemSomeOutside))
             .filter(|(sig, _)| !(idle_io && **sig == Signal::IoFullSystem))
+            .filter(|(sig, _)| self.acts_for(**sig))
             .map(|(sig, target)| {
                 let band = (held == Some(*sig))
                     .then(|| self.tg.hold_band.get(sig).copied())
@@ -267,40 +266,10 @@ impl Cx<'_> {
         acts.push(Action::RunnerWeights { cpu: w, io: w });
         n.tokens = self.token_cap();
         acts.push(Action::Tokens { total: n.tokens });
-        self.thaw(n, acts, self.over(&self.tg.hold).is_none());
+        self.thaw(n, acts, self.over_acting(&self.tg.hold).is_none());
         if matches!(n.state, State::Fill | State::Hold(_)) {
             n.state = State::Hold(Reason::ModeChange);
         }
-    }
-
-    /// Thaw one job frozen for pressure when PRESSURE_UNDER (every hold target is under) and the memory allows it (a
-    /// priority-frozen job thaws by [`Cx::prio_thaw`]).
-    fn thaw(&self, n: &mut Ctl, acts: &mut Vec<Action>, pressure_under: bool) -> bool {
-        let f = self.f;
-        let Some(j) = f.running.iter().find(|j| {
-            j.frozen_since_ms.is_some()
-                && j.frozen_for.is_none()
-                && freeze::may_thaw(j, f.avail_mib, pressure_under, &self.k)
-        }) else {
-            return false;
-        };
-        acts.push(Action::Thaw { job: j.job.clone() });
-        acts.push(freeze::cool(f, &j.job));
-        let reason = reason_of(&n.state);
-        n.state = match f
-            .running
-            .iter()
-            .find(|r| r.frozen_since_ms.is_some() && r.job != j.job)
-        {
-            Some(o) => State::Freeze {
-                reason,
-                job: o.job.clone(),
-                windows: 0,
-            },
-            None => State::Slow { reason, windows: 0 },
-        };
-        n.under_windows = 0;
-        true
     }
 
     /// The thaws of priority-frozen jobs (the priority-room design, 5): a job frozen longer than `freeze-max` thaws
@@ -326,10 +295,10 @@ impl Cx<'_> {
             .filter(|j| !thawed.contains(&j.job) && !owed(j))
             .collect();
         for j in rest {
-            if !freeze::may_thaw(j, left, pressure_under, &self.k) {
+            if !pressure_under || left <= freeze::thaw_need(j, f, &self.k) {
                 break;
             }
-            left = left.saturating_sub(j.need_mib);
+            left = left.saturating_sub(freeze::takes(j, f));
             thawed.push(j.job.clone());
         }
         if thawed.is_empty() {
@@ -360,7 +329,7 @@ impl Cx<'_> {
     }
 
     /// The job the start rule judges (the draining head, else the next job) and, under a drain, the head's id.
-    fn cand(&self) -> (Option<&KeyEstimate>, Option<JobId>) {
+    pub(super) fn cand(&self) -> (Option<&KeyEstimate>, Option<JobId>) {
         match &self.f.head {
             Some(h) if h.drain_here => (Some(&h.est), Some(h.job.clone())),
             _ => (self.f.next.as_ref().map(|x| &x.est), None),
@@ -379,7 +348,7 @@ impl Cx<'_> {
     /// The one room formula ([`super::fits`]) on the frame this look makes, with the job's `mem.min`: the runner's
     /// admission reads the same frame and the same minimum, so a job it refused for room never finds the controller in
     /// `fill`.
-    fn fit(&self, cand: &KeyEstimate) -> (bool, u64, i64) {
+    pub(super) fn fit(&self, cand: &KeyEstimate) -> (bool, u64, i64) {
         let fr = self.frame_of(State::Fill);
         let min = self.cand_min();
         let fits = super::fits(cand, min, &fr, fr.free_for_jobs_mib).is_ok();
@@ -428,7 +397,9 @@ impl Cx<'_> {
                 ..
             }
         );
-        if !room_state && !matches!(n.state, State::Fill | State::Hold(_)) {
+        // a job frozen for memory leaves the machine open for a more important head only
+        let beside = n.room_head.is_some_and(|h| self.over_paused(n, h.prio));
+        if !room_state && !beside && !matches!(n.state, State::Fill | State::Hold(_)) {
             return false;
         }
         let Some(h) = n
@@ -442,7 +413,7 @@ impl Cx<'_> {
         // hears the head in `job-waiting` with no offer of it: the head alone opens the room
         let free = self.frame_of(State::Fill).free_for_jobs_mib;
         let fits = self.cand().0.is_some_and(|c| self.fit(c).0);
-        let lack = (h.need_mib + self.k.margin(h.need_mib)) as i64 - free;
+        let lack = self.lack(&h);
         if fits || lack <= 0 || n.room.as_ref().is_some_and(|r| r.prio != h.prio) {
             // the head fits, or only the ceiling stops it (a freeze frees no room the ceiling counts), or another head
             end_room(n, acts);
@@ -545,7 +516,10 @@ impl Cx<'_> {
             // rule 2 of the priority room: a hold target over is the pressure rules' (5.3.5), and ends the room
             n.room = None;
         }
-        let thawed = self.prio_thaw(n, acts, hold.is_none()) || self.thaw(n, acts, hold.is_none());
+        let prio_thawed = self.prio_thaw(n, acts, hold.is_none());
+        let went_on = !prio_thawed && self.thaw(n, acts, hold.is_none());
+        let thawed = prio_thawed || went_on;
+        let disk = window.then(|| self.count_disk(n)).flatten();
         let mut quiet = false;
         // at critical memory the job asked to end is still here: its memory is not back, and no second job goes
         let mut ending = matches!(&n.state, State::Shed {
@@ -604,7 +578,9 @@ impl Cx<'_> {
                 && matches!(c.state, State::Slow { windows, .. } if windows + 1 >= 4)
                 && self.others_over()
             {
-                acted = self.stage_three(n, acts, reason_of(&c.state), false);
+                // the pressure that is over now, not a room or a pause that the state speaks of
+                let why = slow.clone().unwrap_or_else(|| reason_of(&c.state));
+                acted = self.stage_three(n, acts, why, false);
             }
         }
         // the one rule that needs no pressure file: the machine itself says its memory is critical (a Mac), and one job
@@ -633,6 +609,14 @@ impl Cx<'_> {
         {
             acted = self.slow_one(n, acts, r);
         }
+        if !acted
+            && !quiet
+            && !thawed
+            && n.room.is_none()
+            && let Some(d) = disk
+        {
+            acted = self.pause_for_disk(n, acts, &d);
+        }
         if acted {
             // a pressure stage acted: the pressure rules own the machine now, and the room ends
             n.room = None;
@@ -655,16 +639,24 @@ impl Cx<'_> {
                 n.state = State::Hold(reason_of(&n.state));
             }
         }
-        if matches!(n.state, State::Fill | State::Hold(_)) {
-            let sticky = !window
-                && matches!(
-                    n.state,
-                    State::Hold(Reason::ModeChange | Reason::ContentionOom)
-                );
-            if !sticky {
-                self.start_rule(n, acts, hold);
+        // a job that goes on takes its memory back now, so no job starts in the same step
+        let shut = went_on && self.mode == Mode::Away;
+        let sticky = !window
+            && matches!(
+                n.state,
+                State::Hold(Reason::ModeChange | Reason::ContentionOom)
+            );
+        if !sticky {
+            self.name_paused(n, acts);
+            if matches!(n.state, State::Fill | State::Hold(_)) {
+                if !shut {
+                    self.start_rule(n, acts, hold);
+                }
+            } else if !shut && !acted && hold.is_none() {
+                self.start_above(n, acts);
             }
         }
+        self.push_more(n, acts, window);
     }
 
     /// A `Freeze` state names a frozen job: when there is none, the state is `Slow` or `Hold`; when its job went, the
@@ -691,11 +683,15 @@ impl Cx<'_> {
         };
     }
 
-    /// The one-job kill of a job frozen for pressure longer than `freeze-max` (a priority freeze thaws instead).
+    /// The one-job kill of a job frozen for the user's pressure longer than `freeze-max` (a priority freeze, one for the
+    /// disk and one on a machine with no user at it thaw instead).
     fn past_max_kill(&self, n: &mut Ctl, acts: &mut Vec<Action>) -> bool {
         let f = self.f;
+        if self.mode == Mode::Away {
+            return false;
+        }
         let Some(j) = f.running.iter().find(|j| {
-            freeze::past_max(j, f.now_ms, &self.k) && !j.est.protected && j.frozen_for.is_none()
+            freeze::past_max(j, f.now_ms, &self.k) && !j.est.protected && j.paused_for_memory()
         }) else {
             return false;
         };
@@ -709,8 +705,10 @@ impl Cx<'_> {
         true
     }
 
-    /// Shed (away, dedicated) or freeze (present, with swap) the first job in the rank; present without swap, or with
-    /// every job in its cooldown, DIRECT only: the one-job kill.
+    /// Away and dedicated: freeze a job that a freeze can help ([`Cx::pause_one`]), else shed the first of the rank; a
+    /// machine that itself says its memory is critical has no swap to push to, and sheds. Present: freeze the first job of
+    /// the rank whose memory can go to swap; without swap, or with every job in its cooldown, DIRECT only: the one-job
+    /// kill.
     fn stage_three(
         &self,
         n: &mut Ctl,
@@ -721,7 +719,17 @@ impl Cx<'_> {
         let f = self.f;
         match self.mode {
             Mode::Away => {
-                let list = rank::order(f, &self.k, &n.unended, true);
+                let critical = matches!(
+                    reason,
+                    Reason::Over {
+                        signal: Signal::MemCritical,
+                        ..
+                    }
+                );
+                if !critical && self.pause_one(n, acts, reason.clone()) {
+                    return true;
+                }
+                let list = rank::shed(f, &self.k, &n.unended);
                 let Some(r) = list.first() else { return false };
                 acts.push(Action::Shed { job: r.job.clone() });
                 n.slowed.retain(|x| *x != r.job);
@@ -735,7 +743,8 @@ impl Cx<'_> {
             Mode::Present => {
                 if f.swap_free_mib > 0 {
                     let skip = freeze::cooling(f, acts);
-                    if let Some(r) = rank::order(f, &self.k, &skip, true).first() {
+                    let list = rank::order(f, &self.k, &skip, true);
+                    if let Some(r) = list.iter().find(|r| r.may_swap) {
                         acts.push(Action::Freeze {
                             job: r.job.clone(),
                             reclaim_mib: r.need_mib,
@@ -792,7 +801,6 @@ impl Cx<'_> {
     /// The start rule (5.3.3), in `Fill` or an open `Hold`: pull when every hold target is under, the job fits and the
     /// ceiling holds. HOLD is the first hold target that is over.
     fn start_rule(&self, n: &mut Ctl, acts: &mut Vec<Action>, hold: Option<Reason>) {
-        let f = self.f;
         if let Some(r) = hold {
             n.state = State::Hold(r);
             return;
@@ -813,20 +821,25 @@ impl Cx<'_> {
             });
             return;
         }
+        if cand.mem_p95_mib.is_none() && n.settle_until_ms.is_some() {
+            n.state = State::Hold(Reason::Settle);
+            return;
+        }
+        self.pull(n, acts, cand);
+        n.state = State::Fill;
+    }
+
+    /// Ask the hub for the job with estimate CAND, which fits.
+    pub(super) fn pull(&self, n: &mut Ctl, acts: &mut Vec<Action>, cand: &KeyEstimate) {
         if cand.mem_p95_mib.is_none() {
-            if n.settle_until_ms.is_some() {
-                n.state = State::Hold(Reason::Settle);
-                return;
-            }
             // a one-shot deadline: a job with no rows says nothing of its need, and no event ends the wait
-            let at_ms = f.now_ms + WINDOW_MS;
+            let at_ms = self.f.now_ms + WINDOW_MS;
             n.settle_until_ms = Some(at_ms);
             acts.push(Action::ArmSettle { at_ms });
         }
         acts.push(Action::Pull {
-            free_for_jobs_mib: free,
+            free_for_jobs_mib: self.fit(cand).2,
         });
-        n.state = State::Fill;
     }
 
     /// The jobserver token total (5.3.4, approved by the user 2026-12-21): the free cores, read on every look. Our own
@@ -839,11 +852,15 @@ impl Cx<'_> {
         }
     }
 
-    /// The bounded re-read (5.3.8): armed once per window, only while the state is not `Fill` and a job waits. A look
-    /// that is no window (a refusal's read) arms one when none is armed: an idle runner with a pressure trigger has no
-    /// other window to come, and a job it refused would wait for ever.
+    /// The bounded re-read (5.3.8): armed once per window, only while the state is not `Fill` and a job waits, while a job
+    /// is frozen for a pressure, or while the disk is full of work (no event says that a pressure fell). A look that is
+    /// no window (a refusal's read) arms one when none is armed: an idle runner with a pressure trigger has no other
+    /// window to come, and a job it refused would wait for ever.
     fn rearm(&self, n: &mut Ctl, acts: &mut Vec<Action>, window: bool) {
-        let wants = !matches!(n.state, State::Fill) && self.f.waiting;
+        let paused = matches!(&n.state, State::Freeze { reason, .. } if !matches!(reason, Reason::PriorityRoom { .. }))
+            || !rank::paused(self.f).is_empty();
+        let wants =
+            (!matches!(n.state, State::Fill) && self.f.waiting) || paused || n.disk_windows > 0;
         if wants {
             if window || n.reread_at_ms.is_none() {
                 let at_ms = self.f.now_ms + WINDOW_MS;
@@ -857,7 +874,10 @@ impl Cx<'_> {
 
     /// The state frame, only when it differs from the last one sent.
     fn frame(&self, n: &mut Ctl, acts: &mut Vec<Action>) {
-        let frame = self.frame_of(n.state.clone());
+        let frame = StateFrame {
+            above: n.above,
+            ..self.frame_of(n.state.clone())
+        };
         if n.sent.as_ref() != Some(&frame) {
             n.sent = Some(frame.clone());
             acts.push(Action::Send(frame));

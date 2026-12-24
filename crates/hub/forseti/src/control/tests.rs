@@ -908,11 +908,8 @@ fn a_mode_change_writes_weights_and_tokens_only() {
         "{a:?}"
     );
     assert!(a.contains(&Action::Thaw { job: id("c") }), "{a:?}");
-    assert!(
-        !matches!(n.state, State::Hold(Reason::ModeChange)),
-        "{:?}",
-        n.state
-    );
+    // the change holds one window, as each change does; the thaw does not end it
+    assert_eq!(n.state, State::Hold(Reason::ModeChange));
 }
 
 #[test]

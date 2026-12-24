@@ -254,13 +254,19 @@ a timer or a count of runs.
   there reads the rows of its nearest sibling on that machine (`forseti::sibling_keys`: the same stage on another
   tree-size bucket or selection; proof ipf13), so a tree that grew across a power of two does not start blind. That
   figure binds: the grant reserves it.
-- **The need** (`grant::reserve_mib(est, min_mib)`): the key's `mem_p95_mib`, else the job's declared minimum. The
+- **The usual need** (`mem_usual_mib`, allocator design 5.2.1): the nearest-rank p75 of the same peaks, for a start on a machine
+  that can pause a job. A bound (a censored peak, or the peak of a `disturbed` run, which a pause touched) joins the values
+  only when it is over the p75 of the clean ones. A key with fewer than 8 values, a protected job, a keyed job and a second try after an
+  `oom` have none. `KeyEstimate::counted_mib(pause_swap_mib)` is the one place that says which figure counts: the usual one
+  when the machine's `pause_swap_mib` (the free swap of a dedicated or away machine with pressure files, else 0) holds the
+  difference to `mem_p95_mib`. The start rule, the admission, the room of a head, the backfill and `owed` all ask it.
+- **The need** (`grant::reserve_mib(est, min_mib, pause_swap_mib)`): the figure that counts, else the job's declared minimum. The
   `jobs why` need line and the grant read the same `KeyEstimate`. There is no grant function, no probe and no hold (the
   allocator design, 5.7): the machine's controller admits a job against its one free figure and reads what each running
   job uses (`work::running_of`: its measured use, never a learned figure). A stage writes no memory number (a `mem`
   line is refused when it is planned): its spec's `mem_mib.max` is `ceiling::AUTO`, and `ceiling::hard(spec_max,
-  machine_mib)` is the one ceiling, the machine's room. A disturbed run (paused, squeezed, evicted) never moves a figure;
-  a censored one stays inside the window, as the lower bound it is.
+  machine_mib)` is the one ceiling, the machine's room. A disturbed run (one that a pause touched) keeps its row with the mark
+  `disturbed`: its times and its CPU move no figure, and its peak is a lower bound inside the window, as a censored one is.
 - **The warm mode** (`warm::mode`): a key is warm when its newest `warm-hits` rows on the machine were all warm runs
   (a folder of the same epoch, not censored: the rule of the estimate's mode rows), else cold with how many of the
   newest rows in a row were warm. It is read from what the rows measured, never from what an offer predicted (every
@@ -369,8 +375,9 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   the row; the table has no target of their own for the two parts. Without PSI (macOS) the row is the platform's signal.
 - **The start rule** (`Fill` and an open `Hold`): `Pull` when every hold target is under, `free for jobs >
   est_mib + cache_margin` and `Σ need + owed + est_mib <= ceiling`. `free_for_jobs = avail − floor − reserve − owed`;
-  `owed` is `owed-share × Σ (est − max(need, peak))⁺` of the jobs younger than their `wall_p95`, in every mode
-  (`peak` is the job slice's `memory.peak`: a job that reached its estimate owes nothing more, also while its need
+  `owed` is `owed-share × Σ (est − max(need, peak))⁺` of the jobs younger than their `wall_p95`, in every mode. `est` is
+  the figure that counts; a job over its usual need owes up to its `mem_p95_mib`, one that was frozen before owes
+  that and what it has in swap, and one that is frozen for memory owes nothing (`peak` is the job slice's `memory.peak`: a job that reached its estimate owes nothing more, also while its need
   between two steps is near zero). The token rule (5.3.4) reads a job with no `par_peak` as able to use every core,
   as the pool does. Each pulled job
   counts its whole estimate in `owed` at once, so several starts in one window settle by effect. A job with no rows is
@@ -387,10 +394,11 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   `IoFullSystem`, `takes_pulls` stays true and `holds_for` lets a light job (`JobSpec::heavy` is false) with a memory
   estimate in, by the one room formula; a heavy job, and a light one with no estimate, stay held. A present machine
   holds both.
-- **Stages** (on a window event only, one job per window; the rank is `rank::order`: lowest priority, youngest, fewest
-  actions; a job near its end waits unless it is alone; a protected job is never shed, frozen or killed; a job that
+- **Stages** (on a window event only, one job per window; the rank is `rank::order`: lowest priority, a test job after a build
+  or a check (`Running::test_job`), youngest, fewest actions; a job near its end waits unless it is alone; a protected job is never shed, frozen or killed; a job that
   holds no memory, because its inputs are still on their way, is never named):
-  slow one job when a slow target is reached; away and dedicated shed one job when a shed target is reached; present
+  slow one job when a slow target is reached; away and dedicated freeze one job when a shed target is reached, and shed one
+  only when no freeze can help (`control/pause.rs`: no swap, no candidate, or a frozen job whose push gave nothing); present
   freezes one job (with swap, not in its cooldown) or, with no swap, kills one when the freeze target is reached. `Slow`
   goes on to shed or freeze only after four windows and only on the others (the user session's signals, the memory row).
   **The machine's memory pressure acts on a job only at a real shortage** (5.3.5): `MemSomeSystem` and `MemFullWork`
@@ -400,8 +408,14 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   act, and so does the platform's signal of a machine with no pressure file. **A slow takes CPU only** (`cpu.weight` 1):
   the controller sets no memory limit on a running job, because a job held at a `memory.high` under its need stalls
   without an end. After two windows with the others under their slow targets, or with memory free, the last slow is
-  undone (reverse order), whatever the hold targets say (`Ctl::under_windows` counts them). A frozen job thaws when the pressure
-  is under the hold targets and `avail > need + cache_margin`; its cooldown is `2 × 2^(freezes−1)` windows; one frozen longer than `freeze-max` is killed once.
+  undone (reverse order), whatever the hold targets say (`Ctl::under_windows` counts them). If memory is short is read from
+  what the jobs hold, without `owed`. The thaw needs `freeze::thaw_need` (what is in swap, the growth still to come and the
+  cache margin): present when the pressure is under the hold targets and `avail` is over it; away and dedicated, the most
+  important paused job first, when free for jobs is over it. A job that is alone goes on at once. The cooldown is
+  `2 × 2^(freezes−1)` windows. After `freeze-max` the job goes on with a longer cooldown; a present machine kills it once.
+  Beside a job frozen for memory only a job of a higher priority starts (`StateFrame::above`, `Cx::start_above`,
+  `Cx::over_paused` for the priority room). **A disk that stays full** (`Targets::disk_freeze`, away and dedicated) freezes one
+  job with no push to swap, and never kills.
   The freeze count and the cooldown are the job's record's, never the controller's (`Running::freezes`,
   `Running::cool_until_ms`): each thaw and each refused freeze (`Event::FreezeFailed`) gives `Action::Cool`, which
   `serve` writes in the record. A refused thaw (`Event::ThawFailed`) names the job frozen again; a slow or unslow that
