@@ -166,6 +166,54 @@ fn the_hooks_list_follows_the_mirror_rows() {
     })
 }
 
+/// A move that the worker did not make (a forget, the follower's pass) put a save beside its file: the user hears of it at
+/// the next follow, once.
+#[test]
+fn a_save_that_another_move_kept_is_told_at_the_next_follow() {
+    saman::block_on_current(async move {
+        let f = fix().await;
+        let p = f.root.join("docs/plans/x/w.md");
+        eitri::fs::create_dir_all_async(p.parent().unwrap())
+            .await
+            .unwrap();
+        eitri::fs::write_async(&p, PLAN).await.unwrap();
+        stjorn::records::adopt::adopt(
+            f.mirrors.lane(),
+            &f.db,
+            &f.root,
+            std::slice::from_ref(&p),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let h = heard.clone();
+        let worker = Worker::start(
+            f.mirrors.clone(),
+            f.db.clone(),
+            f.hub.clone(),
+            Arc::new(move |name: &str, body| {
+                if name == "notice" {
+                    saman::lock(&h).push(body);
+                }
+            }),
+        );
+        eitri::fs::write_async(norn::hidden::swap(&p), "my own words")
+            .await
+            .unwrap();
+        mirror::forget(f.mirrors.lane(), &f.db, &p, mirror::DetachWhy::Forgot)
+            .await
+            .unwrap();
+        let mut watch = Watch::start().unwrap();
+        watch.follow(&worker).await;
+        watch.follow(&worker).await;
+        let said = saman::lock(&heard).clone();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0]["key"], "records-save-kept");
+    })
+}
+
 /// A front in DIR with the graph store, its owners started, and the folders that it reads.
 fn hub_in(b: &saman::Blocking, dir: &Path) -> Arc<crate::front::Front> {
     for sub in ["hub", "home", "config", "org/docs/plans/x"] {
@@ -331,6 +379,53 @@ fn another_deny_list_in_force_looks_at_every_mirror() {
                 assert_eq!(s.word(), "clean", "{s:?}");
             }
             assert!(eitri::fs::present_async(&decision).await);
+            front.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// The deny file has a problem as the hub starts, so the text that an older hub left in the swap file of an ended mirror
+/// waits.  The repaired list is an event: the text goes to a save file then, and the user is told, with no new start.
+#[test]
+fn a_repaired_deny_list_looks_at_the_ended_mirrors() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let front = hub_in(b, dir.path());
+            let (db, records) = (front.writer.db.clone(), front.records().clone());
+            let org = dir.path().join("org");
+            let p = org.join("docs/plans/x/w.md");
+            eitri::fs::write(b, &p, PLAN).unwrap();
+            let (lane, one) = (records.lane(), std::slice::from_ref(&p));
+            let r = stjorn::records::adopt::adopt(lane, &db, &org, one, false, false);
+            assert!(r.await.unwrap().problems.is_empty());
+            mirror::forget(lane, &db, &p, mirror::DetachWhy::Forgot)
+                .await
+                .unwrap();
+            let (swap, save) = (norn::hidden::swap(&p), norn::hidden::save(&p, 1));
+            eitri::fs::write(b, &swap, "my own words").unwrap();
+
+            let heard = Arc::new(Mutex::new(0));
+            let h = heard.clone();
+            let worker = Worker::start(
+                records.clone(),
+                db.clone(),
+                dir.path().join("hub"),
+                Arc::new(move |name: &str, _| {
+                    *saman::lock(&h) += usize::from(name == "notice");
+                }),
+            );
+            deny_file(b, dir.path(), &front, "{not json");
+            worker.restart().await.unwrap();
+            assert!(eitri::fs::present(b, &swap), "it waits");
+
+            deny_file(b, dir.path(), &front, r#"{"version": 1, "entries": []}"#);
+            let mut watch = Watch::start().unwrap();
+            on_list(&*front, &worker, &mut watch).await;
+            assert!(!eitri::fs::present(b, &swap), "it does not wait any more");
+            assert_eq!(eitri::fs::read_to_string(b, &save).unwrap(), "my own words");
+            assert_eq!(*saman::lock(&heard), 1);
             front.end_now().await;
         })
     })

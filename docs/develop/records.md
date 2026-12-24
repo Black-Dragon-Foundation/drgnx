@@ -228,7 +228,25 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
 - **Rendering.** After a change to a mirror's records it is rendered (`Rendering` committed first, the text and the
   pieces' stamps read in one snapshot). The text goes to a swap file beside the mirror, which is exchanged with it
   (`eitri::exchange`), so the bytes it displaced are never lost: bytes other than the ones the row expected are a
-  save that raced the render and are seen as an edit. Then `clean`, with the last 32 render digests.
+  save that raced the render and are seen as an edit. They stay in the swap file until the store has them. Then `clean`,
+  with the last 32 render digests.
+- **The hidden files of a mirror** are its swap file, `.NAME.mirror-swap`, and its save files, `.NAME.mirror-save-1`, `-2`
+  and so on (`norn::hidden` has the names). `mirror::hidden::Hidden` is the only code that writes, moves and removes them.
+  - A text in the swap file goes only when the hub knows it: a render, what the row expected in the file, or a stored edit.
+    Any other text is a save of the user, and moves to a save file first. Each render does this before it writes the swap
+    file, and so do the restart, a forget and an attach.
+  - The swap file of a mirror that ended (an older hub left some) moves to a save file: at the start of the hub, when the
+    deny-list that keeps its file out is applied, and, after a problem of the list, when another list is in force. It goes
+    without a save file only when it is byte for byte what the records render to now (a render that never got into the
+    file). The row names no older render, so any other text is kept, and the notice says only that it can be a save.
+  - A save file gets a name that is free (an exclusive create), so no file is replaced and the hub never writes to it
+    again. A text that the file or a save file has already makes no new one. The user deletes the save files; the hub never
+    does.
+  - The user gets one notice (`records-save-kept`, or the notice of the deny-list) with the number of files. The log has the
+    names.
+  - The deny-list judges each by its file ([the store](store.md), "Paths are resolved, never trusted as text"), and they
+    are no record files.
+  - git sees them as untracked, unless the project ignores them.
 - **Who edits a mirror.** The user, by hand; agents never (they use `work op=task_write`, `plans/write`, `records/write`).
   The mirrors' one task (`ratatoskr::records::watch`) hears the OS (`eitri::watch` on the mirrors' folders, not recursive,
   no poll; an overflow is a rescan of every mirror; when a folder's watch begins, its mirrors are looked at once,
@@ -249,18 +267,23 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
 - **The restart story** (from the row alone, the file only compared with what the row names): `rendering`: the file
   equal to the target is written, equal to what was expected is written again, else seen as an edit; `applying`: the
   stored edit is applied again (applied pieces equal their records); `clean`: a file other than the render is an
-  edit by nobody; `held`: kept, the file untouched, unless it changed again; `detached`: nothing. Every open claim
-  ends. A restart twice is a restart once.
+  edit by nobody; `held`: kept, the file untouched, unless it changed again; `detached`: nothing but
+  the move of a swap file that is left. A file that the deny-list keeps out is not touched here: `apply_privacy` does that,
+  before or after the restart, with the same end. The text in the swap
+  file is the edit when the file is the target; else the file has a newer text, and a save in the swap file goes to a save
+  file. Every open claim ends. A restart twice is a restart once.
 - **A file that the deny-list keeps out** (a new deny entry, or an opt-in taken out). Its records go, its text stays:
   `mirror::apply_privacy` ends the mirror (`detached`, `forgot`) in one turn of the mirrors' queue, and only then does
   `norn::privacy::apply` retire the records. A save that a render displaced, and that is not back in the file, goes back
   into it first: from the swap file (`rendering`, after a crash) or from its stored edit (`applying`, `held`). It goes
-  back only when the file holds exactly the last render. When the user saved a newer text, that text stays, the save stays
-  beside it in the swap file, and the log names both. Then the stored edits of the file (`mirror_edit`) go too, also the
-  discarded ones, and also those of a mirror that ended before. A save that can be written neither into the file nor
-  beside it (a full disk, a folder with no write permission) is not lost: the mirror and its edits stay, the notice says
-  that a save waits, and the next list, or the next start of the hub, tries again. A denied file is not made a mirror
-  again: the pass over the decisions and the research leaves it out, and `records/adopt` names the reason.
+  back only when the file holds exactly the last render. When the user saved a newer text, that text stays, and the save goes
+  to a save file beside it. So does each other stored edit that still waits (`held` or `pending`, from before the file was
+  forgotten); an edit that was in the file itself as the mirror ended is `discarded` and waits no more. Then the stored
+  edits of the file (`mirror_edit`) go too, also the discarded ones, and also those of a mirror that ended before. A save
+  that can be written neither into the file nor beside it (a full disk, a folder with no write permission) is not lost: the
+  mirror and its edits stay, the notice says that a save waits, and the next list, or the next start of the hub, tries
+  again. A denied file is not made a mirror again: the pass over the decisions and the research leaves it out, and
+  `records/adopt` names the reason.
 - **A mirror waits while the deny-list has a problem.** Each move asks `Lane::refusal` before it reads or writes the file.
   While the user's file is broken (and not bypassed), a move does nothing: the row, the edit in the file and the changes of
   the records stay as they are, and `records/resolve` is refused with the problem in words. When another list comes in

@@ -39,11 +39,14 @@ use saga::record::ParseProblem;
 use saga::view;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use urdr::graph::entity;
 use urdr::graph::{Class, TxMeta, WriterHandle};
+
+mod hidden;
+use hidden::Hidden;
 
 /// A text's digest (`saga::view::digest`).
 pub type Digest = String;
@@ -213,6 +216,36 @@ impl State {
             }),
             _ => None,
         }
+    }
+
+    /// The texts that the hub knows in this state: its renders, and what it believed the file to hold.
+    fn known(&self) -> Vec<Digest> {
+        let of = |b: &Base| [b.on_disk.as_slice(), &b.renders].concat();
+        match self {
+            State::Rendering { target, base, .. } => [of(base), vec![target.clone()]].concat(),
+            State::Clean {
+                rendered, renders, ..
+            } => [renders.as_slice(), std::slice::from_ref(rendered)].concat(),
+            State::Applying { base, disk, .. } => {
+                [of(base), disk.as_ref().map(of).unwrap_or_default()].concat()
+            }
+            State::Held { base, .. } => of(base),
+            State::Detached { .. } => Vec::new(),
+        }
+    }
+
+    /// The render that took a save of the user out of the file, or that may have (a crash in it), and what the hub believed
+    /// the file to hold before it.  None when no render did: the edit of the state, if it has one, was in the file itself.
+    fn displacing(&self) -> Option<(&Digest, Option<&Digest>)> {
+        let (render, base) = match self {
+            State::Rendering { target, base, .. } => (target, base),
+            State::Applying { base, .. } | State::Held { base, .. } => {
+                (base.renders.first()?, base)
+            }
+            State::Clean { .. } | State::Detached { .. } => return None,
+        };
+        let before = base.on_disk.as_ref();
+        (Some(render) != before).then_some((render, before))
     }
 
     /// A clean mirror's base: its render.
@@ -393,7 +426,8 @@ pub struct Edit {
     pub id: i64,
     pub author: String,
     pub text: String,
-    /// `pending`, `held` or `discarded`.
+    /// `pending`, `held` or `discarded`: the user's answer was no, a newer text took its place, or the mirror ended while
+    /// the text was in the file itself.  One that is not discarded waits, also after the mirror ended.
     pub kind: String,
     /// When the bytes were stored (seconds since the epoch).
     pub at: f64,
@@ -410,6 +444,12 @@ struct Row {
 }
 
 impl Row {
+    /// Whether the file's text is made of pieces.  A decision, a memory, a research and `MEMORY.md` have none.
+    fn has_pieces(&self) -> bool {
+        ![DECISION, super::memories::MEMORY, super::memories::RESEARCH]
+            .contains(&self.kind.as_str())
+    }
+
     fn record_kind(&self) -> Option<RecordKind> {
         kind_of(&self.kind)
     }
@@ -566,6 +606,13 @@ fn put(tx: &mut WTx<'_>, path: &Path, event: &'static str, to: &State) -> Result
             .map_err(|r| CoordError::Refused(r.to_string()))?;
         cards::card_withdraw_for(tx, old, WithdrawWhy::Moot(why), now())?;
     }
+    // the edit of a mirror that ends does not wait when it was in the file itself: the user goes on in the file
+    if let (State::Detached { .. }, Some(was)) = (&to, &before)
+        && let State::Applying { edit, .. } | State::Held { edit, .. } = was
+        && was.displacing().is_none()
+    {
+        set_edit_kind(tx, *edit, "discarded")?;
+    }
     let to = &to;
     let data = to_row(to).map_err(json_err)?;
     tx.sql().execute(
@@ -695,6 +742,8 @@ pub struct Lane {
     queue: saman::ordered::Ordered,
     /// The hub's one deny list ([`Lane::refusal`]), bound as the queue starts: no move runs without it.
     deny: std::sync::OnceLock<SharedDeny>,
+    /// The files that got a save beside them, of which the user has not heard yet ([`Lane::take_kept`]).
+    kept: std::sync::Mutex<BTreeSet<PathBuf>>,
     #[cfg(any(test, feature = "test-support"))]
     hooks: std::sync::Mutex<Vec<(PathBuf, Step, HookFn)>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -706,6 +755,7 @@ impl Default for Lane {
         Lane {
             queue: saman::ordered::Ordered::new("records-mirrors"),
             deny: std::sync::OnceLock::new(),
+            kept: std::sync::Mutex::default(),
             #[cfg(any(test, feature = "test-support"))]
             hooks: std::sync::Mutex::default(),
             #[cfg(any(test, feature = "test-support"))]
@@ -727,6 +777,12 @@ impl Lane {
     pub fn start(&self, tree: &saman::tree::Tree, deny: SharedDeny) {
         annall::done(self.deny.set(deny).map_err(|_| "set twice"), "records");
         self.queue.start(tree);
+    }
+
+    /// How many files got a save beside them since the last call.  The mirrors' worker asks after each move, and tells the
+    /// user.
+    pub(super) fn take_kept(&self) -> usize {
+        std::mem::take(&mut *saman::lock(&self.kept)).len()
     }
 
     /// The list that a move asks ([`SharedDeny::door`]), as it is now.
@@ -809,8 +865,10 @@ pub enum Step {
     RenderingCommitted,
     /// The new bytes written to the temp file, before the swap.
     BeforeSwap,
-    /// The swap done, before `Written` commits.
+    /// The swap done, before the look at what it displaced.
     Swapped,
+    /// What the swap displaced is read, before `Written` commits.
+    Taken,
     /// The edit's bytes stored, before the apply.
     EditStored,
 }
@@ -821,6 +879,7 @@ enum Step {
     RenderingCommitted,
     BeforeSwap,
     Swapped,
+    Taken,
     EditStored,
 }
 
@@ -906,17 +965,8 @@ fn render_in(
     tx: &mut WTx<'_>,
     row: &Row,
 ) -> Result<(String, BTreeMap<String, Digest>), CoordError> {
-    if row.kind == DECISION {
-        let e = entity::by_id(tx.sql(), &row.head)?
-            .ok_or_else(|| CoordError::Refused(format!("no decision {}", row.head)))?;
-        let n = row.head.strip_prefix("decision:").unwrap_or(&row.head);
-        let title = e.title.clone().unwrap_or_else(|| format!("Decision {n}"));
-        return Ok((super::render::decision_text(&e, &title), BTreeMap::new()));
-    }
-    // a memory, a research and `MEMORY.md` are rendered from their records (`super::memories`), read-only like a decision
-    if [super::memories::MEMORY, super::memories::RESEARCH].contains(&row.kind.as_str()) {
-        let text = super::memories::text_of(tx.sql(), &row.kind, &row.head)?;
-        return Ok((text, BTreeMap::new()));
+    if !row.has_pieces() {
+        return Ok((text_in(tx.sql(), row, &[])?, BTreeMap::new()));
     }
     sync_bodies_in(tx, &row.path)?;
     let ps = pieces_in(tx.sql(), &row.path)?;
@@ -924,18 +974,33 @@ fn render_in(
         .iter()
         .map(|p| (p.id.clone(), view::digest(&p.body)))
         .collect();
+    Ok((text_in(tx.sql(), row, &ps)?, stamps))
+}
+
+/// The text that the records of ROW, with its PIECES, render to.  Nothing is written.
+fn text_in(conn: &urdr::Connection, row: &Row, pieces: &[Piece]) -> Result<String, CoordError> {
+    if row.kind == DECISION {
+        let e = entity::by_id(conn, &row.head)?
+            .ok_or_else(|| CoordError::Refused(format!("no decision {}", row.head)))?;
+        let n = row.head.strip_prefix("decision:").unwrap_or(&row.head);
+        let title = e.title.clone().unwrap_or_else(|| format!("Decision {n}"));
+        return Ok(super::render::decision_text(&e, &title));
+    }
+    // a memory, a research and `MEMORY.md` are rendered from their records (`super::memories`), read-only like a decision
+    if !row.has_pieces() {
+        return super::memories::text_of(conn, &row.kind, &row.head);
+    }
     let mut text = view::render(&view::ViewModel {
-        parts: ps.into_iter().map(|p| p.body).collect(),
+        parts: pieces.iter().map(effective_text).collect(),
         ..Default::default()
     });
     // a plan's view lists the rulings recorded for it at its end; the list is a view, never a piece
     if row.record_kind() == Some(RecordKind::Plans) {
         text.push_str(&saga::record::rulings_section(&rulings_in(
-            tx.sql(),
-            &row.head,
+            conn, &row.head,
         )?));
     }
-    Ok((text, stamps))
+    Ok(text)
 }
 
 /// The live rulings recorded for the plan whose head is HEAD (`data.plan`), oldest first.
@@ -1029,40 +1094,69 @@ fn begin_render(
     Ok(Some(text))
 }
 
-/// The temporary file a render of PATH writes and swaps in (one per mirror, so a restart finds it).
-fn swap_of(path: &Path) -> PathBuf {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    path.with_file_name(format!(".{name}.mirror-swap"))
-}
-
-/// The swap file of PATH removed, when it is there.
-fn remove_swap(b: &saman::Blocking, path: &Path) -> villa::Result<()> {
-    let swap = swap_of(path);
-    let (Some(dir), Some(name)) = (swap.parent(), swap.file_name()) else {
-        return Ok(());
-    };
-    if disk_bytes(b, &swap).is_none() {
-        return Ok(());
-    }
-    let d = eitri::open_path(b, dir, eitri::Kind::Dir)?;
-    use std::os::fd::AsFd;
-    eitri::remove_beneath(b, d.fd.as_fd(), Path::new(name))?;
-    Ok(())
-}
-
-fn disk_bytes(b: &saman::Blocking, path: &Path) -> Option<Vec<u8>> {
-    eitri::fs::read(b, path).ok()
-}
-
 fn io(path: &Path, e: impl std::fmt::Display) -> villa::Error {
     villa::Error::internal(format!("{}: {e}", path.display()))
 }
 
+/// The texts that the hub knows of a mirror in STATE with the STORED edits: in its swap file, any other text is a save of
+/// the user.  A mirror that ended knows none, so whatever is in its swap file is kept, but see [`drop_ended_render`].
+fn known_texts(state: &State, stored: &[Edit]) -> Vec<Digest> {
+    if matches!(state, State::Detached { .. }) {
+        return Vec::new();
+    }
+    let mut known = state.known();
+    known.extend(stored.iter().map(|e| view::digest(&e.text)));
+    known
+}
+
+/// The swap file of the ended mirror at PATH removed when it holds, byte for byte, the text that the records render to now:
+/// a render that never got into the file, and no save of the user.  The row of an ended mirror names no render any more, so
+/// a render of records that changed since is not proved, and it stays.
+async fn drop_ended_render(db: &CoordDb, path: &Path) -> villa::Result<()> {
+    let p = path.to_path_buf();
+    let render = db
+        .read(move |c| {
+            let Some(row) = row_of(c, &p)? else {
+                return Ok(None);
+            };
+            let pieces = pieces_in(c, &p)?;
+            if row.has_pieces() && pieces.is_empty() {
+                return Ok(None);
+            }
+            // a record that is gone or cannot be rendered proves nothing
+            Ok(text_in(c, &row, &pieces).ok())
+        })
+        .await
+        .map_err(coord)?;
+    let Some(render) = render else {
+        return Ok(());
+    };
+    let p = path.to_path_buf();
+    crate::clock::blocking(move |b| Hidden::of(&p).drop_render(b, &render)).await?
+}
+
+/// The swap file of PATH gone ([`Hidden::clear`]).  A save that the hub does not know ([`known_texts`]) goes to a save file,
+/// and the user is told ([`Lane::take_kept`]).
+async fn clear_swap(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<()> {
+    let p = path.to_path_buf();
+    if !crate::clock::blocking(move |b| Hidden::of(&p).has_swap(b)).await? {
+        return Ok(());
+    }
+    let state = now_state(db, path).await?;
+    if matches!(state, State::Detached { .. }) {
+        drop_ended_render(db, path).await?;
+    }
+    let known = known_texts(&state, &edits(db, path).await?);
+    let p = path.to_path_buf();
+    if crate::clock::blocking(move |b| Hidden::of(&p).clear(b, &known)).await?? {
+        saman::lock(&lane.kept).insert(path.to_path_buf());
+    }
+    Ok(())
+}
+
 /// TEXT, committed as the render of PATH, written: a temp file swapped with the file, the bytes it displaced kept as
-/// an edit when the hub did not write them, then `Written`.
+/// an edit when the hub did not write them, then `Written`.  The displaced bytes stay in the swap file until the store has
+/// them.
 async fn write_render(
     lane: &MirrorLane,
     db: &CoordDb,
@@ -1070,43 +1164,48 @@ async fn write_render(
     text: String,
 ) -> villa::Result<()> {
     reached(lane, path, Step::RenderingCommitted).await?;
+    let mut expected = vec![view::digest(&text)];
+    if let State::Rendering { base, .. } = now_state(db, path).await? {
+        expected.extend(base.on_disk);
+    }
+    clear_swap(lane, db, path).await?;
     // each file step runs on a blocking class: the disk may take its time, and no worker waits for it
-    let (files, swap) = (Files::of(lane), swap_of(path));
-    let (p, s, f) = (path.to_path_buf(), swap.clone(), files.clone());
-    crate::clock::blocking(move |b| -> villa::Result<()> {
+    let files = Files::of(lane);
+    let (p, f) = (path.to_path_buf(), files.clone());
+    let kept = crate::clock::blocking(move |b| -> villa::Result<bool> {
         f.hit();
         if let Some(dir) = p.parent() {
             eitri::fs::create_dir_all(b, dir).map_err(|e| io(dir, e))?;
         }
-        eitri::fs::write(b, &s, &text).map_err(|e| io(&s, e))
+        Hidden::of(&p).write(b, &text, &[])
     })
     .await??;
+    if kept {
+        saman::lock(&lane.kept).insert(path.to_path_buf());
+    }
     reached(lane, path, Step::BeforeSwap).await?;
-    let (p, s, f) = (path.to_path_buf(), swap.clone(), files.clone());
+    let (p, f) = (path.to_path_buf(), files.clone());
     let exchanged = crate::clock::blocking(move |b| -> villa::Result<bool> {
         f.hit();
-        if disk_bytes(b, &p).is_some() {
-            eitri::exchange(b, &s, &p)?;
-            Ok(true)
-        } else {
-            eitri::fs::rename(b, &s, &p).map_err(|e| io(&p, e))?;
-            Ok(false)
-        }
+        Hidden::of(&p).swap_in(b)
     })
     .await??;
     reached(lane, path, Step::Swapped).await?;
     let (p, f) = (path.to_path_buf(), files);
     let displaced = crate::clock::blocking(move |b| -> villa::Result<Option<String>> {
         f.hit();
-        let displaced = if exchanged { disk(b, &swap) } else { None };
-        remove_swap(b, &p)?;
-        Ok(displaced)
+        if !exchanged {
+            return Ok(None);
+        }
+        Hidden::of(&p).displaced(b, &expected)
     })
     .await??;
+    reached(lane, path, Step::Taken).await?;
     written(lane, db, path, displaced).await
 }
 
-/// The render of PATH is on disk; DISPLACED is what the swap took out of the file.
+/// The render of PATH is on disk; DISPLACED is what the swap took out of the file.  It leaves the swap file when the store
+/// has it, before it is applied: an apply that ends takes the edit out of the store.
 async fn written(
     lane: &MirrorLane,
     db: &CoordDb,
@@ -1172,6 +1271,7 @@ async fn written(
         })
         .await
         .map_err(coord)?;
+    clear_swap(lane, db, path).await?;
     if raced {
         Box::pin(apply(lane, db, path)).await?;
     }
@@ -1777,15 +1877,22 @@ async fn resolved(
     now_state(db, path).await
 }
 
-/// The mirror at PATH ended (from any state); its file and its stored edits stay as they are.
+/// The mirror at PATH ended (from any state); its file and its stored edits stay as they are.  A save that a crash left in
+/// the swap file goes beside the file first: the row does not say any more what the swap file has.
 pub async fn forget(
     lane: &MirrorLane,
     db: &CoordDb,
     path: &Path,
     why: DetachWhy,
 ) -> villa::Result<State> {
-    let (db, path) = (db.clone(), path.to_path_buf());
+    let (l, db, path) = (lane.clone(), db.clone(), path.to_path_buf());
     lane.turn(async move {
+        // the mirror ends also when the disk refuses this: the swap file stays then, and no later render writes over it
+        if l.refusal(&path).await?.is_none()
+            && let Err(e) = clear_swap(&l, &db, &path).await
+        {
+            tracing::warn!("the swap file of {} stays: {e}", path.display());
+        }
         let p = path.clone();
         db.write(hub_meta(), move |tx| {
             if row_of(tx.sql(), &p)?.is_some_and(|r| !matches!(r.state, State::Detached { .. })) {
@@ -1827,6 +1934,9 @@ pub async fn apply_privacy(
             end.mirrors
         ));
     }
+    if end.saves_beside > 0 {
+        said.push(saves_beside(end.saves_beside));
+    }
     if end.saves_that_wait > 0 {
         said.push(format!(
             "a save of {} of your files waits, because the hub cannot put it back into the file (the log names the file); \
@@ -1840,11 +1950,23 @@ pub async fn apply_privacy(
     Ok(report)
 }
 
+/// What the user hears when N files got a save file beside them.  It names no file: the user may keep one of them out.  It
+/// does not say that the text is surely the user's: the swap file of a mirror that ended can also hold an old render.
+pub(super) fn saves_beside(n: usize) -> String {
+    format!(
+        "a text of {n} of your files is beside the file and not in it, and it can be a save of yours: compare your file \
+         with the hidden file `.NAME.mirror-save-1` in the same folder (the log names it), and delete the hidden file when \
+         you do not need it"
+    )
+}
+
 /// What [`end_denied`] did.
 #[derive(Clone, Copy, Debug, Default)]
 struct Ended {
     /// The mirrors that ended.
     mirrors: usize,
+    /// The files that got a save beside them.
+    saves_beside: usize,
     /// The files with a save that could not go back into the file: it stays where it is, and so does the mirror's row.
     saves_that_wait: usize,
 }
@@ -1863,15 +1985,25 @@ async fn end_denied(db: &CoordDb, deny: Arc<DenyList>) -> villa::Result<Ended> {
     for (path, state) in denied {
         let is_live = !matches!(state, State::Detached { .. });
         let stored = edits(db, &path).await?;
-        if !is_live && stored.is_empty() {
-            continue;
+        if !is_live {
+            // a hub before this one may have left a text in the swap file of a mirror that it ended
+            let p = path.clone();
+            let has_swap = crate::clock::blocking(move |b| Hidden::of(&p).has_swap(b)).await?;
+            if !has_swap && stored.is_empty() {
+                continue;
+            }
+            if has_swap && let Err(e) = drop_ended_render(db, &path).await {
+                tracing::warn!("the swap file of {} is not known: {e}", path.display());
+            }
         }
-        let (p, save) = (path.clone(), waiting_save(&state, stored));
-        let back = crate::clock::blocking(move |b| give_back(b, &p, &state, save)).await?;
-        if let Err(e) = back {
-            tracing::warn!("a save was not put back into {}: {e}", path.display());
-            done.saves_that_wait += 1;
-            continue;
+        let p = path.clone();
+        match crate::clock::blocking(move |b| give_back(b, &p, &state, stored)).await? {
+            Ok(is_beside) => done.saves_beside += usize::from(is_beside),
+            Err(e) => {
+                tracing::warn!("a save was not put back into {}: {e}", path.display());
+                done.saves_that_wait += 1;
+                continue;
+            }
         }
         db.write(hub_meta(), move |tx| {
             tx.sql()
@@ -1889,78 +2021,42 @@ async fn end_denied(db: &CoordDb, deny: Arc<DenyList>) -> villa::Result<Ended> {
     Ok(done)
 }
 
-/// The text among the STORED edits that waits in STATE.  The row of a mirror that ended does not name it any more: it is
-/// the newest edit that is not discarded.
-fn waiting_save(state: &State, stored: Vec<Edit>) -> Option<String> {
-    let waits = |e: &Edit| match state {
-        State::Applying { edit, .. } | State::Held { edit, .. } => e.id == *edit,
-        State::Detached { .. } => e.kind != "discarded",
-        State::Rendering { .. } | State::Clean { .. } => false,
-    };
-    stored.into_iter().rev().find(waits).map(|e| e.text)
-}
-
-/// The save that a render took out of the file at PATH, and that is only in the swap file (a crash in STATE) or in the
-/// store (EDIT), put back when the file is exactly that render.  A newer text in the file stays, and the save stays
-/// beside it in the swap file.
+/// Every save of the user that only the hub has, back with the file at PATH, whose mirror (in STATE, with the STORED edits)
+/// ends: whether a save file was made.
+///
+/// The save that the last render took out of the file goes back into it when the file is exactly that render, else beside
+/// it.  It is the edit of the state, or the text in the swap file (a crash before the store had it).  Each other edit that
+/// waits is from before the file was forgotten: it goes beside the file.
 fn give_back(
     b: &saman::Blocking,
     path: &Path,
     state: &State,
-    edit: Option<String>,
-) -> villa::Result<()> {
-    let swap = swap_of(path);
-    let holds = |p: &Path| disk(b, p).map(|t| view::digest(&t));
-    // EDIT goes into the swap file, unless the file holds it
-    let set_beside = |edit: Option<String>| -> villa::Result<bool> {
-        let Some(t) = edit.filter(|t| holds(path) != Some(view::digest(t))) else {
-            return Ok(false);
-        };
-        eitri::fs::write(b, &swap, t).map_err(|e| io(&swap, e))?;
-        Ok(true)
+    stored: Vec<Edit>,
+) -> villa::Result<bool> {
+    let hidden = Hidden::of(path);
+    let known = known_texts(state, &stored);
+    let own = match state {
+        State::Applying { edit, .. } | State::Held { edit, .. } => Some(*edit),
+        State::Rendering { .. } | State::Clean { .. } | State::Detached { .. } => None,
     };
-    let stays_beside = || {
-        tracing::warn!(
-            "{} has another text; a save of it stays in {}",
-            path.display(),
-            swap.display()
-        );
-    };
-    let (render, base) = match state {
-        State::Rendering { target, base, .. } => (Some(target), base),
-        State::Applying { base, .. } | State::Held { base, .. } => (base.renders.first(), base),
-        State::Clean { .. } => return Ok(()),
-        // the row does not say any more what the file held as the edit was stored
-        State::Detached { .. } => {
-            if set_beside(edit)? {
-                stays_beside();
-            }
-            return Ok(());
-        }
-    };
-    // the user's own save over the last render is in the file: no render took it out
-    let before = base.on_disk.as_ref();
-    let Some(render) = render.filter(|r| Some(*r) != before) else {
-        return Ok(());
-    };
-    let is_render = |p: &Path| holds(p).as_ref() == Some(render);
-    set_beside(edit)?;
-    let Some(swapped) = holds(&swap) else {
-        return Ok(());
-    };
-    if swapped != *render && Some(&swapped) != before {
-        if is_render(path) {
-            eitri::exchange(b, &swap, path)?;
-            if is_render(&swap) {
-                return remove_swap(b, path);
-            }
-            // the user saved in that moment
-            eitri::exchange(b, &swap, path)?;
-        }
-        stays_beside();
-        return Ok(());
+    let (of_state, others): (Vec<Edit>, Vec<Edit>) =
+        stored.into_iter().partition(|e| Some(e.id) == own);
+    let mut kept = false;
+    for e in others.iter().filter(|e| e.kind != "discarded") {
+        kept |= hidden.keep(b, e.text.as_bytes())?;
     }
-    remove_swap(b, path)
+    if let Some((render, before)) = state.displacing() {
+        let is_save = |t: &String| {
+            let d = view::digest(t);
+            d != *render && Some(&d) != before
+        };
+        let stored = of_state.into_iter().next().map(|e| e.text);
+        if let Some(t) = stored.or_else(|| hidden.swapped(b).filter(is_save)) {
+            kept |= hidden.put_back(b, &t, render, &known)?;
+        }
+    }
+    kept |= hidden.clear(b, &known)?;
+    Ok(kept)
 }
 
 /// The file at PATH (under ROOT, showing the records whose head is HEAD, of row kind KIND) becomes a mirror, or one
@@ -2012,7 +2108,16 @@ async fn attach_in(
         .map_err(coord)?;
     match text {
         Some(t) => write_render(lane, db, path, t).await,
-        None => Ok(()),
+        None => clear_if_clean(lane, db, path).await,
+    }
+}
+
+/// [`clear_swap`] of a mirror that began with no render to write: the file has its text already.  A mirror in any other
+/// state is one that was there before, and its next move looks at the swap file.
+async fn clear_if_clean(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<()> {
+    match now_state(db, path).await? {
+        State::Clean { .. } => clear_swap(lane, db, path).await,
+        _ => Ok(()),
     }
 }
 
@@ -2108,8 +2213,9 @@ async fn created<T: Send + 'static>(
         })
         .await
         .map_err(coord)?;
-    if let Some(text) = text {
-        write_render(lane, db, path, text).await?;
+    match text {
+        Some(text) => write_render(lane, db, path, text).await?,
+        None => clear_if_clean(lane, db, path).await?,
     }
     Ok((now_state(db, path).await?, t))
 }
@@ -2125,21 +2231,35 @@ async fn settle(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<(
     let Some(r) = row(db, path).await? else {
         return Ok(());
     };
-    if matches!(r.state, State::Detached { .. }) || lane.refusal(path).await?.is_some() {
+    if lane.refusal(path).await?.is_some() {
+        return Ok(());
+    }
+    if matches!(r.state, State::Detached { .. }) {
+        // the file is the user's alone; only a text that a hub before this one left in the swap file is moved.  When the
+        // disk refuses that, the text stays where it is, and the other mirrors go on
+        if let Err(e) = clear_swap(lane, db, path).await {
+            tracing::warn!("the swap file of {} stays: {e}", path.display());
+        }
         return Ok(());
     }
     let now = disk_now(path).await?;
     let d = now.as_deref().map(view::digest);
+    if let State::Rendering { target, base, .. } = &r.state
+        && d.as_ref() == Some(target)
+    {
+        // the swap file: the render's own bytes, or the ones it displaced
+        let mut expected = vec![target.clone()];
+        expected.extend(base.on_disk.clone());
+        let p = path.to_path_buf();
+        let displaced =
+            crate::clock::blocking(move |b| Hidden::of(&p).displaced(b, &expected)).await??;
+        return written(lane, db, path, displaced).await;
+    }
+    // the file is not the render that a crash cut: what the render displaced is older than the file's text, or the user
+    // took the file away since
+    clear_swap(lane, db, path).await?;
     match r.state.clone() {
-        State::Rendering { target, base, .. } => {
-            // the swap file: the render's own bytes (cut before the swap) or the ones it displaced
-            let swapped = disk_now(&swap_of(path)).await?;
-            let p = path.to_path_buf();
-            crate::clock::blocking(move |b| remove_swap(b, &p)).await??;
-            let displaced = swapped.filter(|t| view::digest(t) != target);
-            if d.as_ref() == Some(&target) {
-                return written(lane, db, path, displaced).await;
-            }
+        State::Rendering { base, .. } => {
             if d == base.on_disk {
                 return render(lane, db, path, "restart", Cause::Restart, base, hub_meta()).await;
             }
@@ -2238,6 +2358,21 @@ async fn restarted(lane: &MirrorLane, db: &CoordDb) -> villa::Result<Vec<(PathBu
         settle(lane, db, &p).await?;
     }
     all(db).await
+}
+
+/// The mirrors that ended, each looked at as at the hub's start: another deny list is in force, and one may have waited for
+/// it.
+pub(super) async fn look_at_ended(lane: &MirrorLane, db: &CoordDb) -> villa::Result<()> {
+    let (l, db) = (lane.clone(), db.clone());
+    lane.turn(async move {
+        for (p, s) in all(&db).await? {
+            if matches!(s, State::Detached { .. }) {
+                settle(&l, &db, &p).await?;
+            }
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// The mirror at PATH as at the hub's start (the worker's `Restart`).

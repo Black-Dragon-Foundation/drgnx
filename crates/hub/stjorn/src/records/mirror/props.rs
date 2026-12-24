@@ -124,6 +124,7 @@ fn random_sequences_keep_the_mirror_promises() {
                         Step::RenderingCommitted,
                         Step::BeforeSwap,
                         Step::Swapped,
+                        Step::Taken,
                         Step::EditStored,
                     ];
                     on_step(
