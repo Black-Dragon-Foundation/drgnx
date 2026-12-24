@@ -163,6 +163,12 @@ impl Terms {
     /// Serve terminals from DIR (`<state>/term`) with events to SINK, patches stamped with HUB, and adopt the workers a
     /// hub before this one left. Runs inside a tokio runtime; a second call changes nothing.
     pub async fn open(&self, dir: PathBuf, sink: Arc<dyn Sink>, hub: u64) {
+        self.open_within(dir, sink, hub, start::START_WITHIN).await;
+    }
+
+    /// [`Terms::open`], where a worker whose start no hub finished has LIMIT to say its hello.
+    async fn open_within(&self, dir: PathBuf, sink: Arc<dyn Sink>, hub: u64, limit: Duration) {
+        annall::done(Ok::<_, std::io::Error>(limit), "not used yet");
         // 0700 (a wider one from before is narrowed); another user's is refused: nothing in it is adopted
         let made = dir.clone();
         let private =
