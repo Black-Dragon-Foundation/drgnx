@@ -114,6 +114,7 @@ fn a_unit_the_controller_killed_ends_shed_not_killed() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, up, dir) =
             running_j1(b, d.path(), MachineRole::Shared, false, false);
+        set_avail(&calls, 900);
         for _ in 0..3 {
             window(b, (&mut s, &out), &clock, &calls, |r| {
                 r.mem_full_work_us += 600_000
@@ -141,7 +142,8 @@ fn a_slow_grower_away_is_shed_before_a_kernel_oom() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _, dir) =
             running_j1(b, d.path(), MachineRole::Shared, false, false);
-        // 30 % of each window the work slice stalls on memory: over the away shed target (10 %)
+        // the memory is short, and 30 % of each window the work slice stalls on it: over the away shed target (10 %)
+        set_avail(&calls, 900);
         for _ in 0..3 {
             window(b, (&mut s, &out), &clock, &calls, |r| {
                 r.mem_full_work_us += 600_000
@@ -157,19 +159,19 @@ fn a_slow_grower_away_is_shed_before_a_kernel_oom() {
     .unwrap();
 }
 
-/// [D] (5.3.5, Task 16b) A slowed job's own stall is the intended effect: memory some outside the work slice over the
-/// slow target (a claimant: the others stall) slows the job (its record says so); then only the system's file stalls
-/// (it counts the slowed slice too) and nothing outside does: that never moves on to a shed or a freeze, however long it
-/// lasts, and with no claimant left the slow is undone. (Others that stay over the slow target for four windows of
-/// slow do escalate, 5.3.1: `a_slow_grower_away_is_shed_before_a_kernel_oom` and the controller's tests.)
+/// [D] (5.3.5, Task 16b) With the memory short, memory some outside the work slice over the slow target slows the job (its
+/// record says so). Then only the system's own file stalls: that never moves on to a shed or a freeze, however long it
+/// lasts, and the slow is undone. (Others that stay over the slow target for four windows of slow do escalate, 5.3.1: the
+/// controller's tests.)
 #[test]
-fn a_slowed_jobs_own_stall_never_escalates() {
+fn the_systems_own_file_never_escalates_a_slow() {
     saman::entry(|b| {
         let clock = on_clock();
         let _clock = clock.on_this_thread();
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _, dir) =
             running_j1(b, d.path(), MachineRole::Shared, false, false);
+        set_avail(&calls, 900);
         // 10 % of a window outside the work slice (`system.slice`): over the away slow target (5 %)
         window(b, (&mut s, &out), &clock, &calls, |r| {
             r.mem_some_system_slice_us += 200_000;
@@ -181,7 +183,7 @@ fn a_slowed_jobs_own_stall_never_escalates() {
             Control::read(b, &dir)
         );
         assert!(s.slowed("j1"));
-        // the slowed job's own stall: the system's file at 40 %, nothing outside the work slice
+        // the system's file at 40 %, nothing outside the work slice and no job
         for _ in 0..10 {
             window(b, (&mut s, &out), &clock, &calls, |r| {
                 r.mem_some_system_us += 800_000;
@@ -191,7 +193,7 @@ fn a_slowed_jobs_own_stall_never_escalates() {
         assert!(c.killed.is_empty(), "never shed: {:?}", c.killed);
         assert!(c.paused.is_empty(), "never frozen: {:?}", c.paused);
         drop(c);
-        assert!(!s.slowed("j1"), "no claimant: the slow is undone");
+        assert!(!s.slowed("j1"), "the slow is undone");
     })
     .unwrap();
 }
@@ -365,6 +367,7 @@ fn a_slow_that_cannot_be_done_leaves_the_record_unslowed() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _, dir) =
             running_j1(b, d.path(), MachineRole::Shared, false, false);
+        set_avail(&calls, 900);
         saman::lock(&calls).slow_fails = true;
         window(b, (&mut s, &out), &clock, &calls, |r| {
             r.mem_some_system_slice_us += 200_000;
@@ -509,7 +512,9 @@ fn a_shed_job_is_never_shed_again_while_it_ends() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, out, calls, _, dir) =
             running_j1(b, d.path(), MachineRole::Shared, false, false);
-        // the work slice stalls on memory over the away shed target, and goes on stalling while the killed job ends
+        // the memory is short and the work slice stalls on it over the away shed target, and goes on stalling while the
+        // killed job ends
+        set_avail(&calls, 900);
         for _ in 0..8 {
             window(b, (&mut s, &out), &clock, &calls, |r| {
                 r.mem_full_work_us += 600_000

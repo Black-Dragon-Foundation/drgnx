@@ -267,20 +267,16 @@ fn owed_counts_in_every_mode_until_wall_p95() {
     }
 }
 
+/// [D] At a shortage, memory pressure at the slow target slows one job.
 #[test]
-fn a_slow_never_goes_below_memory_current() {
+fn a_shortage_with_memory_pressure_slows_one_job() {
     let mut f = facts(MachineRole::Shared, Mode::Away);
+    f.avail_mib = 900;
     f.running = vec![job("a", Priority::P3, 1200, 3000, 4000, 20.0)];
     press(&mut f, Signal::MemSomeOutside, 6.0);
     let c = ctl_in(&f, State::Fill);
     let (n, a) = run(&c, &f, Event::Window);
-    assert!(
-        a.contains(&Action::Slow {
-            job: id("a"),
-            memory_high_mib: 3000
-        }),
-        "{a:?}"
-    );
+    assert!(a.contains(&Action::Slow { job: id("a") }), "{a:?}");
     assert!(
         matches!(n.state, State::Slow { windows: 0, .. }),
         "{:?}",
@@ -289,52 +285,29 @@ fn a_slow_never_goes_below_memory_current() {
     assert_eq!(n.slowed, vec![id("a")]);
 }
 
-// [A] (desktop serve log, 2026-12-21: 102 refused writes of `MemoryHigh=0M`) a job whose memory reads 0 (just started,
-// or not read yet) is no slow candidate: a `memory.high` at 0 frees nothing and systemd refuses it, so the slow names
-// the next job of the rank.
+// [A] a job whose memory reads 0 (just started, or not read yet) is no slow candidate: the slow names the next job of the
+// rank.
 #[test]
 fn a_job_whose_memory_reads_zero_is_never_slowed() {
     let mut f = facts(MachineRole::Shared, Mode::Away);
+    f.avail_mib = 900;
     f.running = vec![
         job("new", Priority::P3, 0, 0, 4000, 1.0),
         job("old", Priority::P3, 1200, 3000, 4000, 20.0),
     ];
     press(&mut f, Signal::MemSomeOutside, 6.0);
     let (n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
-    assert!(
-        a.contains(&Action::Slow {
-            job: id("old"),
-            memory_high_mib: 3000
-        }),
-        "{a:?}"
-    );
-    assert!(
-        !a.iter().any(|x| matches!(
-            x,
-            Action::Slow {
-                memory_high_mib: 0,
-                ..
-            }
-        )),
-        "{a:?}"
-    );
+    assert!(a.contains(&Action::Slow { job: id("old") }), "{a:?}");
     assert_eq!(n.slowed, vec![id("old")]);
     // the priority room's slow skips it too
     let mut f = room_facts();
-    f.running[0].current_mib = 0;
+    f.running[0].need_mib = 0;
     let (_, a) = run(
         &ctl_in(&f, State::Fill),
         &f,
         Event::Head(head_of(Priority::P1)),
     );
-    assert_eq!(
-        room_acts(&a),
-        vec![&Action::Slow {
-            job: id("b"),
-            memory_high_mib: 3000
-        }],
-        "{a:?}"
-    );
+    assert_eq!(room_acts(&a), vec![&Action::Slow { job: id("b") }], "{a:?}");
 }
 
 #[test]
@@ -453,8 +426,9 @@ fn a_hold_target_over_stops_a_start() {
 
 #[test]
 fn a_protected_job_is_never_shed_frozen_or_killed() {
-    // away: the shed names the unprotected job
+    // away, at a shortage: the shed names the unprotected job
     let mut f = facts(MachineRole::Shared, Mode::Away);
+    f.avail_mib = 900;
     let mut p = job("prot", Priority::P5, 500, 500, 600, 10.0);
     p.est.protected = true;
     f.running = vec![p.clone(), job("b", Priority::P3, 500, 500, 600, 20.0)];
@@ -658,6 +632,7 @@ fn a_job_frozen_past_freeze_max_is_killed_once() {
 #[test]
 fn slow_escalates_to_shed_only_on_the_others_after_four_windows() {
     let mut f = facts(MachineRole::Shared, Mode::Away);
+    f.avail_mib = 900;
     let mut a = job("a", Priority::P5, 2000, 2000, 2500, 10.0);
     a.slowed = true;
     f.running = vec![a, job("b", Priority::P4, 500, 500, 600, 100.0)];
@@ -689,9 +664,9 @@ fn slow_escalates_to_shed_only_on_the_others_after_four_windows() {
         !acts.iter().any(|x| matches!(x, Action::Shed { .. })),
         "{acts:?}"
     );
-    // only the slowed job's own slice stalls (and the system's file with it): never an escalation, and with no claimant
-    // the slow itself is undone (the design, 5.3.5)
-    f.pressure.per_job_mem_some.clear();
+    // the memory is free again and the jobs still stall (they read page cache again): never an escalation, and the slow
+    // itself is undone (the design, 5.3.5)
+    f.avail_mib = 20_000;
     f.pressure.per_job_mem_some.insert(id("a"), 90.0);
     let mut late = c.clone();
     let mut undone = false;
@@ -704,7 +679,7 @@ fn slow_escalates_to_shed_only_on_the_others_after_four_windows() {
         undone |= acts.contains(&Action::Unslow { job: id("a") });
         late = n;
     }
-    assert!(undone, "a slow with no claimant stays");
+    assert!(undone, "a slow stays with memory free");
     assert!(
         !matches!(late.state, State::Slow { .. }),
         "{:?}",
@@ -747,12 +722,11 @@ fn a_slow_is_undone_in_reverse_after_two_windows_under() {
     assert!(!matches!(c3.state, State::Slow { .. }), "{:?}", c3.state);
 }
 
-/// The fault of the installed c41 (2026-12-20, desktop): one build slowed at 8859 MiB by our own `memory.high` stalls in
-/// its slice (memory full 93 %), the whole system's memory some reads 81 % from that stall alone, 19 GB are free, and no
-/// job waits for room. The controller must not read its own clamp as the machine's pressure: the slowed job's stall
-/// holds no start and keeps no slow (a slow with no claimant is undone), so one throttled job never stops the queue.
+/// The fault of the installed c41 (2026-12-20, desktop): one slowed build stalls on memory in its slice (93 %), the whole
+/// system's memory some reads 81 % from that stall alone, and 19 GB are free. A slow ends after two windows with memory
+/// free, whatever the job's own stall, and the system's own file holds no start.
 #[test]
-fn a_throttled_own_job_never_stops_admission() {
+fn a_slow_ends_while_memory_is_free_whatever_the_jobs_stall() {
     let mut f = facts(MachineRole::Dedicated, Mode::Away);
     f.avail_mib = 19_400;
     let mut a = job("a", Priority::P3, 8000, 8859, 8000, 300.0);
@@ -780,8 +754,13 @@ fn a_throttled_own_job_never_stops_admission() {
         a1.iter()
             .chain(&a2)
             .any(|x| *x == Action::Unslow { job: id("a") }),
-        "the slow with no claimant stays: {a1:?} {a2:?}"
+        "the slow stays: {a1:?} {a2:?}"
     );
+    assert!(c2.slowed.is_empty() && !matches!(c2.state, State::Slow { .. }));
+    // the job no longer stalls: the next look starts the waiting job, though the system's file still reads 81 %
+    f.running[0].slowed = false;
+    f.pressure.per_job_mem_some.clear();
+    let (c2, _) = run(&c2, &f, Event::Window);
     assert!(
         !matches!(
             c2.state,
@@ -790,7 +769,7 @@ fn a_throttled_own_job_never_stops_admission() {
                 ..
             })
         ),
-        "the job's own stall holds every start: {:?}",
+        "the system's own file holds every start: {:?}",
         c2.state
     );
 }
@@ -1120,6 +1099,7 @@ fn start_takes_the_slowed_and_frozen_jobs_from_the_facts() {
 #[test]
 fn without_pressure_files_the_controller_never_sheds() {
     let mut f = facts(MachineRole::Shared, Mode::Away);
+    f.avail_mib = 900;
     f.running = vec![job("a", Priority::P3, 500, 500, 600, 10.0)];
     press(&mut f, Signal::MemFullWork, 50.0);
     let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
@@ -1133,16 +1113,12 @@ fn without_pressure_files_the_controller_never_sheds() {
         )),
         "{a:?}"
     );
-    // the platform's signal (carried as memory some of the system) still holds and slows
+    // the platform's signal (carried as memory some of the system) still holds and slows, with memory free too: it is the
+    // machine's own word that memory is short
+    f.avail_mib = 20_000;
     press(&mut f, Signal::MemSomeSystem, 6.0);
     let (n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
-    assert!(
-        a.contains(&Action::Slow {
-            job: id("a"),
-            memory_high_mib: 500
-        }),
-        "{a:?}"
-    );
+    assert!(a.contains(&Action::Slow { job: id("a") }), "{a:?}");
     assert!(matches!(n.state, State::Slow { .. }));
     // and with room, the start rule works on the estimates alone
     let mut g = facts(MachineRole::Shared, Mode::Away);
@@ -1289,6 +1265,7 @@ fn critical_memory_goes_on_past_a_job_that_does_not_end() {
 #[test]
 fn a_dedicated_machine_is_always_away() {
     let mut f = facts(MachineRole::Dedicated, Mode::Present);
+    f.avail_mib = 900;
     f.running = vec![job("a", Priority::P3, 500, 500, 600, 10.0)];
     press(&mut f, Signal::MemFullWork, 25.0);
     let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
@@ -1439,14 +1416,7 @@ fn an_urgent_head_slows_the_youngest_lowest_job_first() {
         Event::Head(head_of(Priority::P1)),
     );
     assert_eq!(n.room_head, head_of(Priority::P1));
-    assert_eq!(
-        room_acts(&a),
-        vec![&Action::Slow {
-            job: id("a"),
-            memory_high_mib: 4000
-        }],
-        "{a:?}"
-    );
+    assert_eq!(room_acts(&a), vec![&Action::Slow { job: id("a") }], "{a:?}");
     assert_eq!(
         n.state,
         State::Slow {

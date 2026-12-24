@@ -9,7 +9,8 @@
 //! failure (`FreezeFailed`, `ThawFailed`, `SlowFailed`, `UnslowFailed`), so the record never says what the kernel did
 //! not do.
 //!
-//! - **Slow:** the job slice's `MemoryHigh` at its use and its CPU weight at 1 (one pool order); unslow lifts both.
+//! - **Slow:** the job slice's CPU weight at 1, and no limit on its memory; unslow gives the weight back and takes off the
+//!   `MemoryHigh` that an older `serve` set. A `serve` that starts lifts every slow it finds in a record at once.
 //! - **Shed** and the **one-job kill:** the record (`killed`: not acted on again while it ends, also after a restart),
 //!   then the kill with the reason `evicted` (job-exec's verdict: `shed`), and the hub requeues it against `evict-max`.
 //! - **Freeze:** the cgroup freezer, then a reclaim of the job's need (to swap); the hub hears `froze` with the pressure
@@ -197,11 +198,8 @@ impl<W: Write + 'static> Serve<W> {
     /// NEED_OF gives the need of a job (MiB) the facts held.
     pub(super) fn act(&mut self, a: &Action, why: FreezeWhy, need_of: impl Fn(&JobId) -> u64) {
         match a {
-            Action::Slow {
-                job,
-                memory_high_mib,
-            } => self.slow_job(job, Some(*memory_high_mib)),
-            Action::Unslow { job } => self.slow_job(job, None),
+            Action::Slow { job } => self.slow(job, true),
+            Action::Unslow { job } => self.slow(job, false),
             Action::Shed { job } | Action::KillPresent { job } => self.shed(job, why),
             Action::Unended { job } => annall::eline!(
                 "sleipnir serve: job {} did not end though it was asked to for critical memory; another job may be ended",
@@ -229,28 +227,32 @@ impl<W: Write + 'static> Serve<W> {
         }
     }
 
-    /// Slows JOB (MIB: its `MemoryHigh`) or, with none, lifts its slow: the pool's order on its slice, in one call, then
-    /// the record. A slice not found or an order not written: the controller hears that it was not done.
-    fn slow_job(&mut self, job: &JobId, mib: Option<u64>) {
-        let Some((r, _)) = self.acted_on(job) else {
-            return;
-        };
+    /// Slows JOB's live attempt, or (not SLOW) lifts its slow.
+    fn slow(&mut self, job: &JobId, slow: bool) {
+        if let Some((r, _)) = self.acted_on(job) {
+            self.slow_attempt(&r, slow);
+        }
+    }
+
+    /// Slows attempt R, or (not SLOW) lifts its slow: the pool's order on its slice, in one call, then the record. A slice
+    /// not found or an order not written: the controller hears that it was not done.
+    fn slow_attempt(&mut self, r: &JobRef, slow: bool) {
         let (platform, id) = (self.platform.clone(), r.run_id());
         let act: Work = Box::new(move |b| {
             let slice = platform.weight_unit(b, &id).ok_or_else(|| {
                 villa::Error::not_found(format!("the slice of job {id} is not found"))
             })?;
-            let (unit, props) = pool::Order::JobSlow { slice, mib }.order()?;
+            let (unit, props) = pool::Order::JobSlow { slice, slow }.order();
             platform.set_properties(b, &unit, &props)
         });
-        let failed = job.clone();
+        let failed = JobId(r.job.clone());
         self.acted(
             "slow",
-            &r,
+            r,
             Some(act),
             move |c| {
-                c.slowed = mib.is_some();
-                if mib.is_some() {
+                c.slowed = slow;
+                if slow {
                     c.acted += 1;
                 }
             },
@@ -258,9 +260,10 @@ impl<W: Write + 'static> Serve<W> {
                 Ok(()) => Next::Go,
                 Err(e) => {
                     annall::eline!("sleipnir serve: the slow of {}: {e}", failed.0);
-                    let e = match mib {
-                        Some(_) => Event::SlowFailed(failed),
-                        None => Event::UnslowFailed(failed),
+                    let e = if slow {
+                        Event::SlowFailed(failed)
+                    } else {
+                        Event::UnslowFailed(failed)
                     };
                     s.ctl_step(e, None).map_or(Next::Go, |(_, n)| n)
                 }
@@ -518,6 +521,21 @@ impl<W: Write + 'static> Serve<W> {
             .collect();
         for r in refs {
             self.user_resume(&r);
+        }
+    }
+
+    /// At the start: a slow that an earlier `serve` left in an attempt's record is lifted. An older one put a memory limit
+    /// on the job at what it used then, which no pressure of now asks for. One that cannot be lifted stays in the record,
+    /// and the controller lifts it by its own rule.
+    pub(super) fn lift_left(&mut self) {
+        let refs: Vec<JobRef> = self
+            .live
+            .values()
+            .filter(|l| l.control.slowed && !l.ended())
+            .map(|l| l.meta.r.clone())
+            .collect();
+        for r in refs {
+            self.slow_attempt(&r, false);
         }
     }
 

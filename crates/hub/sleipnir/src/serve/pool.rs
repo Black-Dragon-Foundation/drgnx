@@ -42,28 +42,19 @@ pub(crate) enum Order {
     WorkMax { mib: u64 },
     /// The runner slice's CPU and IO weights, and its `MemoryLow` 0.
     RunnerWeights { cpu: u32, io: u32 },
-    /// The controller's slow of a job (the allocator design, 5.3.5): its slice's `MemoryHigh` at MIB (its use then) and
-    /// its CPU weight at 1; none lifts both (`MemoryHigh` off, the weight back to the start).
-    JobSlow { slice: String, mib: Option<u64> },
+    /// The controller's slow of a job (the allocator design, 5.3.5): its CPU weight at 1, and no limit on its memory (a
+    /// limit at its use makes the kernel take its page cache back again and again, and that stall is what the controller
+    /// reads as pressure). Not slow: the weight back to the start, and `MemoryHigh` off, which an older `serve` set.
+    JobSlow { slice: String, slow: bool },
 }
 
 impl Order {
     /// The cgroup and the properties of this order.
     /// The runner's two slices get `MemoryLow` 0 with their first write, so a drop-in that an older runner or a hand
     /// left (`MemoryLow=infinity`) protects nothing (the allocator design 5.4: no `memory.low`; L3 of the 2026-12-21
-    /// utilization audit). A slow at 0 MiB is refused (`Invalid`, the slice named): a `MemoryHigh` of 0 stops the job, it
-    /// does not slow it, and the controller never asks it (a job whose memory reads 0 is no candidate).
-    pub(crate) fn order(&self) -> villa::Result<(Unit, Props)> {
-        if let Order::JobSlow {
-            slice,
-            mib: Some(0),
-        } = self
-        {
-            return Err(villa::Error::invalid(format!(
-                "a slow of {slice} at 0 MiB: its memory reads 0, so it has no figure to slow it at"
-            )));
-        }
-        Ok(match self {
+    /// utilization audit).
+    pub(crate) fn order(&self) -> (Unit, Props) {
+        match self {
             Order::WorkMax { mib } => (
                 Unit::Work,
                 vec![("MemoryMax", format!("{mib}M")), ("MemoryLow", "0".into())],
@@ -76,17 +67,18 @@ impl Order {
                     ("MemoryLow", "0".into()),
                 ],
             ),
-            Order::JobSlow { slice, mib } => (
+            Order::JobSlow { slice, slow } => (
                 Unit::Named(slice.clone()),
-                match mib {
-                    Some(m) => vec![("MemoryHigh", format!("{m}M")), ("CPUWeight", "1".into())],
-                    None => vec![
+                if *slow {
+                    vec![("CPUWeight", "1".into())]
+                } else {
+                    vec![
                         ("MemoryHigh", "infinity".into()),
                         ("CPUWeight", WEIGHT_START.to_string()),
-                    ],
+                    ]
                 },
             ),
-        })
+        }
     }
 }
 
@@ -429,7 +421,7 @@ impl<W: Write + 'static> Serve<W> {
             "pool-write",
             None,
             move |b| {
-                let (unit, props) = order.order()?;
+                let (unit, props) = order.order();
                 platform.set_properties(b, &unit, &props)
             },
             move |s, _b, done| {
@@ -476,3 +468,6 @@ impl<W: Write + 'static> Serve<W> {
 
 /// The cgroup file of a frozen job's reclaim: the pool names it and orders the write ([`Serve::pool_reclaim`]).
 pub(crate) const RECLAIM_FILE: &str = "memory.reclaim";
+
+/// The cgroup file that ends every process of a job's container: the pool names it, and the platform's kill writes it.
+pub(crate) const KILL_FILE: &str = "cgroup.kill";

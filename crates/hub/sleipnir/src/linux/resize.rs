@@ -1,5 +1,5 @@
-//! Live moves on a running container: the controller's freeze pauses it ([`pause`]) and lets it go ([`unpause`]). A
-//! job's memory limit never changes after its start (the pool's guard).
+//! Live moves on a running container: the controller's freeze pauses it ([`pause`]) and lets it go ([`unpause`]), and a
+//! kill ends it through its cgroup ([`kill_scopes`]). A job's memory limit never changes after its start (the pool's guard).
 
 use super::run;
 use std::path::{Path, PathBuf};
@@ -42,10 +42,32 @@ pub fn container_cgroup(b: &saman::Blocking, name: &str) -> villa::Result<PathBu
 }
 
 /// Kills every process of the containers in the slice at SLICE_DIR, with a `1` in FILE of each container's scope (the
-/// kernel's own kill of a whole cgroup). Whether it found a container.
+/// kernel's own kill of a whole cgroup). Podman makes the scopes `libpod-<id>.scope` there; its monitor's
+/// (`libpod-conmon-<id>.scope`) and the job's own unit are left alone. Whether it found a container.
 pub fn kill_scopes(b: &saman::Blocking, slice_dir: &Path, file: &str) -> villa::Result<bool> {
-    // red: finds none
-    Ok(eitri::fs::present(b, slice_dir.join(file)) && file.is_empty())
+    let entries = match eitri::fs::read_dir(b, slice_dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(villa::Error::io(format!("{}: {e}", slice_dir.display()))),
+    };
+    let mut found = false;
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("libpod-")
+            || name.starts_with("libpod-conmon-")
+            || !name.ends_with(".scope")
+        {
+            continue;
+        }
+        let file = e.path().join(file);
+        match eitri::write_in_place(b, &file, b"1") {
+            Ok(()) => found = true,
+            // the container ended before the write
+            Err(_) if !eitri::fs::present(b, &file) => {}
+            Err(e) => return Err(villa::Error::io(format!("{}: {e}", file.display()))),
+        }
+    }
+    Ok(found)
 }
 
 /// Pauses container NAME (`podman pause`: the cgroup freezer).

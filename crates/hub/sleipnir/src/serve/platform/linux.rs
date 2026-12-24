@@ -872,6 +872,15 @@ impl Platform for LinuxPlatform {
         if !has_container(b, dir) {
             return Ok(());
         }
+        // the kernel's kill of the container's own cgroup: it needs no answer of podman, which waits for a machine that
+        // is short of memory (the desktop, 2026-12-24). job-exec, in the same slice, writes the verdict
+        let dir = self.probe.slice_dir(&self.slice_of(b, id)?);
+        match resize::kill_scopes(b, &dir, pool::KILL_FILE) {
+            Ok(true) => return Ok(()),
+            // no container there yet: podman makes it now, or says that there is none
+            Ok(false) => {}
+            Err(e) => annall::eline!("sleipnir serve: {e}"),
+        }
         let name = self.container(id);
         run::limited(
             b,
