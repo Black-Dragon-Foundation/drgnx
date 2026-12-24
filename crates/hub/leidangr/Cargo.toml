@@ -1,6 +1,6 @@
 [package]
 name = "leidangr"
-description = "Leidangr, the hub's jobs and runners: the execution layer (a job's unit, its log, result and wake), the queue over every machine, the runners' link, sync, keys and clouds, without the method handlers"
+description = "Leidangr, the hub's jobs and runners: the execution layer (a job's unit, its log, result and wake), the queue over every machine, the runners' link, sync, keys and clouds, and their method handlers over the port to the hub"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

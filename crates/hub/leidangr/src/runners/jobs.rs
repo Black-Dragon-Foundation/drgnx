@@ -2,8 +2,7 @@
 //! the live jobs and machines, why a job waits, a name's history, pins, artifacts and a retired worktree. All are the
 //! user's connections' (the registry's classes); `role: gate` and the pins are refused to an agent's session even there.
 
-use crate::dispatch::Caller;
-use leidangr::host::{Host, unanswered};
+use crate::host::{Host, unanswered};
 use runstav::methods::Empty;
 use runstav::methods::exec::{ById, ExecStatus};
 use runstav::methods::runners::{
@@ -15,6 +14,7 @@ use runstav::methods::runners::{
 };
 use runstav::page::{Multi, Page, PageInfo, page_offset};
 use runstav::wire::{Error, ErrorCode};
+use stofn::caller::Caller;
 
 pub(super) fn error(code: ErrorCode, message: impl ToString) -> Error {
     Error::new(code, message.to_string())
@@ -193,7 +193,7 @@ pub async fn reads<H: Host>(
 
 /// The answer of `jobs/reads` from the rows of a job's recording `(unit, body)`, for the unit ONLY when given.
 fn reads_of(rows: Vec<(String, String)>, only: Option<&str>) -> runstav::methods::runners::Reads {
-    use leidangr::runners::job::recorded::{STAGE_ROW, StageStats};
+    use crate::runners::job::recorded::{STAGE_ROW, StageStats};
     use runstav::methods::runners::{Reads, UnitReadsRow};
     let mut out = Reads {
         outcome: None,
@@ -305,8 +305,8 @@ pub async fn tests_subscribe<H: Host>(
     let q = crate::exec::queue(f)?;
     let teller = f.teller();
     let conn = c.conn_id;
-    let sink: leidangr::runners::queue::TestsSink = Box::new(move |e| {
-        use leidangr::exec::feed::Delivery;
+    let sink: crate::runners::queue::TestsSink = Box::new(move |e| {
+        use crate::exec::feed::Delivery;
         let Ok(data) = serde_json::to_value(e) else {
             return Delivery::Sent;
         };
@@ -530,7 +530,7 @@ pub async fn graph<H: Host>(
     _: &Caller,
     p: runstav::methods::runners::GraphParams,
 ) -> Result<runstav::methods::runners::GraphAnswer, Error> {
-    use leidangr::runners::graph as g;
+    use crate::runners::graph as g;
     let q = crate::exec::queue(f)?;
     let whole = q.graph_at(p.at).await.map_err(owner_error)?;
     let shown = match &p.around {
@@ -581,7 +581,7 @@ pub async fn runner_why<H: Host>(
 ) -> Result<runstav::methods::runners::RunnerWhy, Error> {
     let q = crate::exec::queue(f)?;
     Ok(runstav::methods::runners::RunnerWhy {
-        lines: leidangr::runners::graph::why(
+        lines: crate::runners::graph::why(
             &q.graph_at(p.at).await.map_err(owner_error)?,
             p.job.as_str(),
         ),
@@ -596,7 +596,7 @@ pub async fn runner_uses<H: Host>(
 ) -> Result<runstav::methods::runners::RunnerUses, Error> {
     let q = crate::exec::queue(f)?;
     Ok(runstav::methods::runners::RunnerUses {
-        holders: leidangr::runners::graph::uses(
+        holders: crate::runners::graph::uses(
             &q.graph_at(None).await.map_err(owner_error)?,
             p.item.as_str(),
         ),

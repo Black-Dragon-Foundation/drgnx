@@ -8,7 +8,7 @@
 //! `job.keys` does. Every use names who did it (the job's record, one WARN line of the hub): [`who_text`].
 
 use super::jobs::error;
-use leidangr::host::{Facts, Host, Verdict, unanswered};
+use crate::host::{Facts, Host, Verdict, unanswered};
 use norn::matrix::Action;
 use runstav::wire::{Error, ErrorCode};
 

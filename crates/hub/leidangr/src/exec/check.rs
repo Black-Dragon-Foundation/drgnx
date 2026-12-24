@@ -3,6 +3,7 @@
 //! by the author's pass of the last day when its identity says so.
 
 use super::*;
+use crate::host::{HandlerSetting, Host, unanswered};
 use crate::runners::check::{self as graph, TreeFacts, Word};
 use crate::runners::check_priority;
 use crate::runners::checks::{CheckRec, JobEnd, StageRec};
@@ -10,11 +11,17 @@ use crate::runners::frozen::FrozenFiles;
 use crate::runners::images::{Registry, TagDigests};
 use crate::runners::jobpack::{self, Source};
 use crate::runners::sync;
+use runstav::methods::exec::ExecKind;
 use runstav::methods::runners::{
     CheckParams, CheckPriority, CheckRefusedData, CheckRole, CheckStarted, StageStarted,
 };
+use runstav::wire::{Error, ErrorCode};
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use stofn::caller::Caller;
 
 /// The registry route of an `image` artifact is not built: a tag is never found there.
 struct NoRegistry;
@@ -171,7 +178,7 @@ fn default_words(words: &mut Vec<Word>, default: Option<&str>) -> Result<(), &'s
 /// `jobs/green`: the gate's stages of the worktree's tree, each with the keys of its units, against the pass records.
 /// The gate is read from the base commit's project file. A unit-listing stage's units are the list its last run kept
 /// at this very tree; with none the tree's keys cannot be built, and the answer is an error (exit 2), never green.
-pub(crate) async fn green<H: Host>(
+pub async fn green<H: Host>(
     f: &H,
     call: &H::Call,
     c: &Caller,
@@ -281,7 +288,7 @@ fn green_answer(
 
 /// A tree frozen and its stages planned, as `jobs/green` and `jobs/output` ask the pass index about them.
 struct Asked {
-    q: std::sync::Arc<leidangr::runners::queue::Queue>,
+    q: std::sync::Arc<crate::runners::queue::Queue>,
     files: std::sync::Arc<FrozenFiles>,
     now: u64,
     /// The stages asked, each with its `max-age`: the project file's gate, or the one stage named.
@@ -396,7 +403,7 @@ async fn ask_tree<H: Host>(
     let texts = gate_texts(project_file, base, overlay_text, presets_base);
     let env = format!(
         "{}\n{}",
-        leidangr::exec::env_stamp_ready().await,
+        crate::exec::env_stamp_ready().await,
         local_platform()
     );
     let tree_key = format!("{}:{}", frozen.tree, frozen.input_key);
@@ -405,8 +412,7 @@ async fn ask_tree<H: Host>(
     // only a check with a Mac stage waits for the Macs' first answers
     let gate_words = only.map(|s| vec![graph::parse_word(s)]);
     if asks_mac(role, texts.clone(), gate_words).await? {
-        q.macs_answered(leidangr::runners::queue::HELLO_SETTLE)
-            .await;
+        q.macs_answered(crate::runners::queue::HELLO_SETTLE).await;
     }
     let mac = q.mac_id().await.map_err(villa_err)?;
     let mac_needs = mac_needs_at(f, &cwd).await?;
@@ -453,7 +459,7 @@ async fn ask_tree<H: Host>(
                     image: own_image.as_deref(),
                     project: project.as_str(),
                     arch: &|declared, host| {
-                        leidangr::runners::queue::Queue::target_arch_with(declared, host, &fleet)
+                        crate::runners::queue::Queue::target_arch_with(declared, host, &fleet)
                     },
                     tree: &*files,
                 },
@@ -477,10 +483,10 @@ async fn ask_tree<H: Host>(
 }
 
 /// `jobs/output`: the folder of the files STAGE returned in the job whose pass answers it at the worktree's tree key (the
-/// author's own pass unless the role says gate). The pass index decides ([`leidangr::runners::queue::Queue::reusable`]:
+/// author's own pass unless the role says gate). The pass index decides ([`crate::runners::queue::Queue::reusable`]:
 /// the same answer a check reuses); a tree with no pass, or a pass whose job folder is gone, answers with the command that
 /// makes one.
-pub(crate) async fn output<H: Host>(
+pub async fn output<H: Host>(
     f: &H,
     p: runstav::methods::runners::OutputParams,
 ) -> Result<runstav::methods::runners::OutputAnswer, Error> {
@@ -528,7 +534,7 @@ pub(crate) async fn output<H: Host>(
     })
 }
 
-pub(crate) async fn start<H: Host>(
+pub async fn start<H: Host>(
     f: &H,
     call: &H::Call,
     c: &Caller,
@@ -689,15 +695,14 @@ pub(crate) async fn start<H: Host>(
     let tree_key = frozen.input_key.clone();
     let env = format!(
         "{}\n{}",
-        leidangr::exec::env_stamp_ready().await,
+        crate::exec::env_stamp_ready().await,
         local_platform()
     );
     let allow = q.allow_list(&who.0, "image").await.map_err(villa_err)?;
     let fleet = q.fleet_arch().await.map_err(villa_err)?;
     // only a check with a Mac stage waits for the Macs' first answers
     if asks_mac(role, texts.clone(), Some(words.clone())).await? {
-        q.macs_answered(leidangr::runners::queue::HELLO_SETTLE)
-            .await;
+        q.macs_answered(crate::runners::queue::HELLO_SETTLE).await;
     }
     let mac = q.mac_id().await.map_err(villa_err)?;
     let mac_needs = mac_needs_at(f, &cwd).await?;
@@ -745,7 +750,7 @@ pub(crate) async fn start<H: Host>(
                 image: own_image.as_deref(),
                 project: project.as_str(),
                 arch: &|declared, host| {
-                    leidangr::runners::queue::Queue::target_arch_with(declared, host, &fleet)
+                    crate::runners::queue::Queue::target_arch_with(declared, host, &fleet)
                 },
                 tree: &*files,
             };
@@ -1094,7 +1099,7 @@ mod keep_tests {
 
     /// A use of the artifact built by a job that keeps KEEP.
     fn fetch_use(key: &str, keep: forseti::FetchKeep) -> forseti::ArtifactUse {
-        let mut spec = leidangr::runners::queue::blank_spec("deps");
+        let mut spec = crate::runners::queue::blank_spec("deps");
         spec.derived.fetch = Some(keep);
         forseti::ArtifactUse {
             name: "deps".into(),

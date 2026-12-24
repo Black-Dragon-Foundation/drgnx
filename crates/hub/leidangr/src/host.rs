@@ -177,3 +177,43 @@ pub trait Host: Base + 'static {
     /// The place in the `runners` topic.
     fn runners_cursor(&self) -> Boxed<'_, villa::Result<straumr::Cursor>>;
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    /// The files of DIR and below that call the settings object of [`hattr::host::Base`], and the count of files read.
+    fn readers(b: &saman::Blocking, dir: &Path, found: &mut Vec<String>, read: &mut usize) {
+        for e in eitri::fs::read_dir(b, dir).unwrap().flatten() {
+            let path = e.path();
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                readers(b, &path, found, read);
+            } else if path.extension().is_some_and(|x| x == "rs") && !path.ends_with("src/host.rs")
+            {
+                *read += 1;
+                let text = eitri::fs::read_to_string(b, &path).unwrap();
+                if text.contains("Base::settings") || text.contains(".settings()") {
+                    found.push(path.display().to_string());
+                }
+            }
+        }
+    }
+
+    /// [D] In the jobs service the settings are a view of the hub's, and a handler asks one named value of the port
+    /// ([`super::Host::setting`]): no code of this crate reads the settings object. This file is the one place that may.
+    #[test]
+    fn no_handler_reads_the_hubs_settings() {
+        saman::entry(|b| {
+            let (mut found, mut read) = (Vec::new(), 0);
+            readers(
+                b,
+                &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+                &mut found,
+                &mut read,
+            );
+            assert!(read > 50, "the source was not read: {read} files");
+            assert_eq!(found, Vec::<String>::new());
+        })
+        .unwrap();
+    }
+}

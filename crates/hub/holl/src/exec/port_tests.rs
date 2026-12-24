@@ -3,9 +3,17 @@
 
 use super::*;
 use crate::call::{Call, Open};
+use crate::dispatch::Caller;
+use crate::front::Front;
+use crate::runners::queue::Machine;
 use hattr::host::{Base, Boxed};
 use leidangr::host::Tell;
+use leidangr::host::{Facts, HandlerSetting, Host, Verdict};
+use runstav::methods::exec::StartParams;
+use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 fn agent_with_no_session() -> Caller {
     Caller {
@@ -68,6 +76,15 @@ fn set_send_mode_writes_nothing_when_the_matrix_says_no() {
             .await
             .unwrap();
         assert!(ok.success());
+        // a project-local file needs the hub's config folder
+        let config = d.path().join("config");
+        eitri::fs::create_dir_async(&config).await.unwrap();
+        let dir = d.path().to_path_buf();
+        let (_store, runtime) = crate::clock::blocking(move |b| crate::runtime_db::open(b, &dir))
+            .await
+            .unwrap()
+            .unwrap();
+        f.settings.open(config, runtime);
         let call = Open::new(&agent_with_no_session());
         let answer = f
             .set_send_mode(&call, vec![at.clone()], "all".into())
