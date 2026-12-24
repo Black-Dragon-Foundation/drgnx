@@ -892,8 +892,8 @@ impl Project {
         // over everything is due, and each tree's record begins with a doubt. Nothing is listed here: a listing is only good
         // for an answer when it begins after the watch does
         let ready: Result<(), ProjectError> = async {
-            // first, so nothing that the list names is in an answer
-            p.inner.drop_denied(&list).await?;
+            // first, so nothing that the list or the settings keep out is in an answer
+            p.inner.drop_kept_out(&list).await?;
             hrafn::state::mark_due(&p.inner.store, Cause::Startup, now_ms()).await?;
             Ok(())
         }

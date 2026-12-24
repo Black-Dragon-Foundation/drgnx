@@ -35,7 +35,8 @@ fn a_git_dir_of_the_hub_is_not_the_projects_and_the_users_config_still_counts() 
             .unwrap();
         assert!(done.success());
         let (config, ignored) = (home.join("own.gitconfig"), home.join("own.ignore"));
-        eitri::fs::write(b, &ignored, "shy.rs\n").unwrap();
+        // git still lists a file that it tracks, though a rule ignores it: only the project's own repository tracks this one
+        eitri::fs::write(b, &ignored, "shy.rs\nden/burrow.rs\n").unwrap();
         let text = format!("[core]\n\texcludesFile = {}\n", ignored.display());
         eitri::fs::write(b, &config, text).unwrap();
         for (name, value) in [
@@ -47,7 +48,9 @@ fn a_git_dir_of_the_hub_is_not_the_projects_and_the_users_config_still_counts() 
 
         let (hub, c) = ready(b, &root);
         let mut asks = Asks::new(c);
-        asks.indexed(&proj, "quokka_dig");
+        asks.indexed(&proj, "wombat_rest");
+        let tracked = symbols(&mut asks, &proj, "quokka_dig");
+        assert_eq!(tracked.len(), 1, "{tracked:?}");
         let hidden = symbols(&mut asks, &proj, "dormouse_hide");
         assert!(hidden.is_empty(), "{hidden:?}");
         hub.end(b);

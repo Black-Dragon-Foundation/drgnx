@@ -4,7 +4,8 @@
 //!   the same list is in force at its end: a question that the list moved under is asked again. A project is opened under
 //!   the list too ([`Hub::open_project`]), so an answer is never of rows that the list took out.
 //! - **The projects** ([`Hub::follow_deny`]). A change of the list closes and opens again each open project that it touches
-//!   (the open takes out what the list names now); a project that it does not touch stays open.
+//!   (the open takes out what the list names now); a project that it does not touch stays open. The same task follows the
+//!   settings: a project whose own rules moved opens again on the same way.
 //! - **A file with a problem** ([`stopped`]). Nobody knows all that the user keeps out, so each question is an error that
 //!   names the file and the problem, and every project ends: nothing is indexed, and nothing leaves an index either.
 //! - **The user's bypass** ([`Hub::bypass_deny`]). The user lets the search go on past the problem that they saw, with what
@@ -14,6 +15,7 @@
 //!   one, and after the end of its link ([`Hub::link_ended`]), it answers nothing at all and no text leaves it. The work that
 //!   still runs holds to the list that it had: with none it would take every row out of an index.
 
+use super::of_project::OfProject;
 use super::opens::{close_all, not_opened};
 use super::{Hub, Open, error};
 use crate::host::{Host, Reopen};
@@ -233,14 +235,16 @@ impl Hub {
         }
     }
 
-    /// The id and the root of each open project, taken in a turn of its slot, so a project that is being opened is in it.
-    async fn each_open(&self) -> Vec<(String, PathBuf)> {
+    /// The id and the root of each open project, and the settings that it was opened with. Taken in a turn of its slot, so a
+    /// project that is being opened is in it.
+    async fn each_open(&self) -> Vec<(String, PathBuf, OfProject)> {
         let mut open = Vec::new();
         for slot in self.projects.all() {
             let one = slot.turn(move |open| async move {
-                let named = open
-                    .as_ref()
-                    .map(|o| (o.project.id().to_owned(), o.project.root().to_path_buf()));
+                let named = open.as_ref().map(|o| {
+                    let p = &o.project;
+                    (p.id().to_owned(), p.root().to_path_buf(), o.said.clone())
+                });
                 (open, named)
             });
             // the owner of the turns has ended: the hub stops
@@ -262,6 +266,12 @@ impl Hub {
         if self.following_deny.set(following).is_err() {
             return;
         }
+        let Some(host) = weak.upgrade() else {
+            return;
+        };
+        let store = straumr::StoreId::from(hattr::BUS_STORE);
+        let mut settings = host.bus().subscribe([straumr::Cursor::start(store)]);
+        drop(host);
         let mut changes = dirs.deny.changes();
         let me = self.this.clone();
         self.shots.spawn("search:deny-follow", async move {
@@ -271,7 +281,21 @@ impl Hub {
                 hub.delete_refused(&*host).await;
             }
             followed.send_replace(at_start);
-            while changes.changed().await.is_ok() {
+            loop {
+                tokio::select! {
+                    moved = changes.changed() => {
+                        if moved.is_err() {
+                            break;
+                        }
+                    }
+                    _ = settings.next() => {
+                        let (Some(host), Some(hub)) = (weak.upgrade(), me.upgrade()) else {
+                            break;
+                        };
+                        hub.settings_moved(&*host).await;
+                        continue;
+                    }
+                }
                 // read before the list is: the projects then follow this one or a later one
                 let generation = *changes.borrow_and_update();
                 let (Some(host), Some(hub)) = (weak.upgrade(), me.upgrade()) else {
@@ -287,7 +311,8 @@ impl Hub {
                     followed.send_replace(generation);
                     continue;
                 }
-                let mut projects = hub.each_open().await;
+                let open = hub.each_open().await.into_iter();
+                let mut projects: Vec<_> = open.map(|(id, root, _)| (id, root)).collect();
                 projects.append(&mut ended);
                 for (id, root) in projects {
                     // a root that the list refuses now is closed, and the error is the next question's
@@ -305,6 +330,24 @@ impl Hub {
                 followed.send_replace(generation);
             }
         });
+    }
+
+    /// Opens again each open project whose settings say something else now, so what they keep out leaves its index with no
+    /// question asked. A project whose settings cannot be read stays as it is, and its next question is the error.
+    async fn settings_moved(&self, host: &Arc<dyn Host>) {
+        for (id, root, said) in self.each_open().await {
+            match OfProject::at(&**host, &root).await {
+                Ok((_, now)) if now == said => {}
+                Ok(_) => {
+                    let open = self.project(&**host, &root).await;
+                    if let Err(e) = &open {
+                        not_opened(&**host, &id, &root, e).await;
+                    }
+                    annall::done(open, "search: a project follows its settings");
+                }
+                Err(e) => tracing::warn!("search: a project keeps its rules: {}", e.message),
+            }
+        }
     }
 
     /// Deletes the index of each project whose root the user's list refuses, open or not. Only the list without a problem says

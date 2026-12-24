@@ -661,14 +661,12 @@ fn the_built_in_model_keeps_off_the_gpu_on_battery_when_the_settings_say_so() {
 struct Held(hattr::RuntimeValues);
 
 impl hattr::reads::Reads for Held {
-    fn read(&self, name: &str, _: Option<&str>) -> villa::Result<(serde_json::Value, bool)> {
-        hattr::overrides::to_json(name, &self.0)
-            .map(|value| (value, true))
-            .ok_or_else(|| villa::Error::internal(name))
+    fn read(&self, name: &str) -> villa::Result<serde_json::Value> {
+        hattr::overrides::to_json(name, &self.0).ok_or_else(|| villa::Error::internal(name))
     }
 
-    fn read_strict(&self, name: &str, project: &str) -> villa::Result<serde_json::Value> {
-        Ok(self.read(name, Some(project))?.0)
+    fn read_strict(&self, name: &str, _: &str) -> villa::Result<(serde_json::Value, bool)> {
+        Ok((self.read(name)?, false))
     }
 
     fn read_sent(&self, _: &str, _: &str) -> villa::Result<Option<serde_json::Value>> {

@@ -124,9 +124,10 @@ fn each_setting_that_the_search_reads_has_the_users_value() {
 /// What FROM says of the setting NAME: for no project, and for each of PROJECTS by its files and by what was sent.
 fn all_of(from: &dyn Reads, name: &str, projects: &[String]) -> Vec<Result<Value, String>> {
     let text = |e: villa::Error| e.to_string();
-    let mut all = vec![from.read(name, None).map(|(v, _)| v).map_err(text)];
+    let mut all = vec![from.read(name).map_err(text)];
     for project in projects {
-        all.push(from.read_strict(name, project).map_err(text));
+        let strict = from.read_strict(name, project);
+        all.push(strict.map(|v| json!(v)).map_err(text));
         let sent = from.read_sent(name, project);
         all.push(sent.map(|v| json!({"sent": v})).map_err(text));
     }
@@ -154,7 +155,7 @@ fn the_process_of_the_search_has_the_hubs_value_of_each_setting() {
         // the id first, whose files are read with it, then the name of the folder, under which a client sends
         let mut projects = host.settings_of(&root).await.unwrap();
         let sent = overrides(vec![
-            ("search.fresh-ms", json!(77)),
+            ("search.base", json!("/projects/sent")),
             ("search.off", json!(false)),
         ]);
         settings
@@ -178,31 +179,6 @@ fn the_process_of_the_search_has_the_hubs_value_of_each_setting() {
         same("an entry does not read");
         let crossed = settings.view_data(reads::NAMES).to_string();
         assert!(!crossed.contains(secret), "{crossed}");
-        host.end().await;
-    });
-}
-
-/// A project has its own value only when it sent its settings: a value for every project is not taken for one of its own.
-#[test]
-fn a_project_that_sent_no_settings_has_no_value_of_its_own() {
-    run(async |_| {
-        let dir = tempfile::tempdir().unwrap();
-        let (_hub, host, _runtime, _kept) = rig(dir.path()).await;
-        let base = |at: &str| overrides(vec![("search.base", json!(at))]);
-        let settings = &host.settings;
-        settings
-            .set_overrides(None, base("/for/all"))
-            .await
-            .unwrap();
-        let from = host.reads();
-        assert_eq!(reads::BASE.get_for(&*from, "p1").unwrap(), None);
-        settings
-            .set_overrides(Some("p1"), base("/of/p1"))
-            .await
-            .unwrap();
-        let own = reads::BASE.get_for(&*from, "p1").unwrap();
-        assert_eq!(own, Some(Some("/of/p1".into())));
-        assert_eq!(reads::BASE.get_for(&*from, "p2").unwrap(), None);
         host.end().await;
     });
 }

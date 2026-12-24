@@ -475,7 +475,7 @@ fn a_strict_read_has_the_projects_files_and_no_fallback() {
         }
         assert!(!OFF.strict_for(from, &id_other).unwrap());
         assert_eq!(
-            from.read("search.off", Some(&id[0])).unwrap().0,
+            h.s.effective("search.off", Some(&id[0])).unwrap().0,
             serde_json::json!(false),
             "the general rule: the value below"
         );

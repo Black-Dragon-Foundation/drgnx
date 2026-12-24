@@ -257,6 +257,8 @@ pub struct Settings {
     /// Held across the replace of `current`, the step of `version` and the publish of that version, so that versions
     /// reach the bus in order and an older build of `current` never replaces a newer one.
     order: Mutex<()>,
+    /// The generation of the stack at the last recompute, under `order`.
+    published: AtomicU64,
     /// The generation of what a [`View`] is made of: every change of the settings goes through `recompute`, which
     /// moves it.
     view_moved: tokio::sync::watch::Sender<u64>,
@@ -296,6 +298,7 @@ impl Settings {
             editor: editor_values(&stack),
         });
         Settings {
+            published: AtomicU64::new(stack.snapshot().generation()),
             stack,
             current: Mutex::new(initial),
             last_read: Mutex::new(load::LastRead::default()),
@@ -996,6 +999,8 @@ impl Settings {
     }
 
     fn recompute(&self) {
+        // read before the values: a change that comes while they are read is published by the recompute that follows it
+        let stack = self.stack.snapshot().generation();
         let read = saman::lock(&self.last_read).clone();
         let loaded = load::assemble(&self.stack, &read);
         let editor = editor_values(&self.stack);
@@ -1007,14 +1012,16 @@ impl Settings {
             *cur = Arc::new(Current { loaded, editor });
             moved
         };
-        if moved {
+        // a file of one project moves the stack and leaves the values for no project as they were
+        let of_a_project = self.published.swap(stack, Ordering::AcqRel) != stack;
+        if moved || of_a_project {
             self.transition(&order);
         }
         // a project's set or a served project can change with the values for no project as they were
         self.view_moved.send_modify(|generation| *generation += 1);
     }
 
-    /// What is in effect for some project moved though the values for no project did not (a project's override): one
+    /// What is in effect may have moved for a reader that [`Settings::recompute`] does not know (a project's override): one
     /// more version, one change on the bus. The caller has put the override in place.
     pub fn moved(&self) {
         let order = saman::lock(&self.order);
@@ -1072,7 +1079,34 @@ impl Settings {
             .root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned());
-        Ok(std::iter::once(who.id).chain(folder).collect())
+        let names = std::iter::once(who.id.clone()).chain(folder).collect();
+        self.serve_once(who).await?;
+        Ok(names)
+    }
+
+    /// The project WHO is served from now on, its files read, when it was not. An error for a new folder that git cannot say
+    /// anything about: it can be in a project whose settings nobody would see.
+    async fn serve_once(self: &Arc<Self>, who: norn::project::Identity) -> villa::Result<()> {
+        if let (Some(why), norn::project::State::Provisional(_)) = (&who.git_error, &who.state) {
+            return Err(villa::Error::invalid(why.clone()));
+        }
+        let id = who.id.clone();
+        if saman::lock(&self.served).contains_key(&id) {
+            return Ok(());
+        }
+        let me = self.clone();
+        let (_, problems) = saman::blocking::FS
+            .run("settings-serve", move |b| {
+                let root = who.root.clone();
+                me.serve_as(b, who, &root)
+            })
+            .await
+            .map_err(|e| villa::Error::internal(e.to_string()))?
+            .map_err(|e| villa::Error::io(e.to_string()))?;
+        for p in problems {
+            tracing::warn!(project = %id, "settings: {p}");
+        }
+        Ok(())
     }
 
     /// The runtime values of the project that FOLDER is in, for a reader of KEY. The project is served when it was not,
@@ -1094,25 +1128,10 @@ impl Settings {
         let Some(who) = door.identify_repo(folder).await? else {
             return Ok(self.values_for(None));
         };
-        if let (Some(why), norn::project::State::Provisional(_)) = (&who.git_error, &who.state) {
-            return Err(unknown(why));
-        }
         let id = who.id.clone();
-        if !saman::lock(&self.served).contains_key(&id) {
-            let me = self.clone();
-            let read = saman::blocking::FS
-                .run("settings-serve", move |b| {
-                    let root = who.root.clone();
-                    me.serve_as(b, who, &root)
-                })
-                .await;
-            let (_, problems) = read
-                .map_err(|e| unknown(&e.to_string()))?
-                .map_err(|e| unknown(&e.to_string()))?;
-            for p in problems {
-                tracing::warn!(project = %id, "settings: {p}");
-            }
-        }
+        self.serve_once(who)
+            .await
+            .map_err(|e| unknown(&e.to_string()))?;
         // the value and whether a file can say another one are read from one snapshot
         let snap = self.stack.snapshot();
         let at = scope(Some(&id));

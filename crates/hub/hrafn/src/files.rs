@@ -106,7 +106,7 @@ impl Lang {
 
 /// The project's user layer (`search.rules`) and `search.off`, as the hub resolved them. The repo's layer is
 /// `.drgnx/search.toml`, read at every listing ([`read_repo`]).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
     pub user: RuleSet,
     pub off: bool,

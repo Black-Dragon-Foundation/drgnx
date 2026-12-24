@@ -48,6 +48,7 @@ use skipan::{Merge, Narrow};
 pub use load::{FileState, Kv, Loaded, Problem};
 pub use profiles::{AgentProfile, AgentRoute, OpenRouterRestrictions};
 pub use providers::{ChainStep, ProviderEntry, RoleChain};
+pub use skipan::inside;
 pub use store::{
     BUS_STORE, Confirmed, Current, Explained, LayerValue, Outcome, PENDING_WAIT, Pending, Settings,
     View,

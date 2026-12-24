@@ -25,7 +25,7 @@ mod shipped;
 mod theme;
 mod wire;
 use file::FileSpec;
-pub use file::parse_toml;
+pub use file::{inside, parse_toml};
 pub use shipped::define_shipped;
 pub use theme::{THEME_KEY, ThemeSwitch};
 
@@ -413,29 +413,50 @@ impl SettingsSnapshot {
         if def.merge == Merge::Union {
             return Ok(self.resolve_union(key, def, scope));
         }
+        let (value, from) = self.most_specific(key, def, scope, None);
+        if let Merge::Narrow(join) = def.merge
+            && from.level == Level::Project
+        {
+            let (below, _) = self.most_specific(key, def, scope, Some(Level::Project));
+            return Ok((join.0(value, below), from));
+        }
+        Ok((value.clone(), from))
+    }
+
+    /// The value of the most specific level that has one, of the levels under UNDER when it is given.
+    fn most_specific<'a>(
+        &'a self,
+        key: &str,
+        def: &'a Def,
+        scope: &Scope,
+        under: Option<Level>,
+    ) -> (&'a Value, Provenance) {
         for level in Level::ALL.into_iter().rev() {
             if level == Level::BuiltIn {
                 break;
             }
+            if under.is_some_and(|under| level >= under) {
+                continue;
+            }
             for tag in scope.tags(level).into_iter().flatten() {
                 if let Some(e) = self.entry(key, level, tag) {
-                    return Ok((
-                        e.value.clone(),
+                    return (
+                        &e.value,
                         Provenance {
                             level,
                             source: e.source.clone(),
                         },
-                    ));
+                    );
                 }
             }
         }
-        Ok((
-            def.default.clone(),
+        (
+            &def.default,
             Provenance {
                 level: Level::BuiltIn,
                 source: Source::Default,
             },
-        ))
+        )
     }
 
     /// The levels' lists joined from the least specific up: each level first drops what it removes, then adds its
@@ -493,10 +514,20 @@ impl SettingsSnapshot {
         Ok(self.resolve(key, scope)?.1)
     }
 
-    /// Where the setting's value for SCOPE comes from, the most specific one first: more than one when the values of
-    /// levels are joined.
+    /// Where the setting's value for SCOPE comes from, the most specific one first: two when a repository's value is joined
+    /// with one below it ([`Merge::Narrow`]).
     pub fn sources_in(&self, key: &str, scope: &Scope) -> villa::Result<Vec<Provenance>> {
-        Ok(vec![self.resolve(key, scope)?.1])
+        let def = self.def(key)?;
+        let from = self.resolve(key, scope)?.1;
+        let below = match def.merge {
+            Merge::Narrow(_) if from.level == Level::Project => {
+                Some(self.most_specific(key, def, scope, Some(Level::Project)).1)
+            }
+            _ => None,
+        };
+        // the shipped value says nothing: the repository's stands as it is
+        let below = below.filter(|p| p.level != Level::BuiltIn);
+        Ok(std::iter::once(from).chain(below).collect())
     }
 
     /// The level whose file can say another value of KEY for SCOPE than the value here, and why: the last read refused
@@ -517,8 +548,14 @@ impl SettingsSnapshot {
                 if let Some(why) = problem {
                     return Some((level, why));
                 }
-                // this value holds, whatever a file below says; a union takes every level
-                if def.merge == Merge::Replace && self.entry(key, level, tag).is_some() {
+                // this value holds, whatever a file below says; a union takes every level, and a repository's value that is
+                // joined takes the one below it
+                let holds = match def.merge {
+                    Merge::Replace => true,
+                    Merge::Union => false,
+                    Merge::Narrow(_) => level != Level::Project,
+                };
+                if holds && self.entry(key, level, tag).is_some() {
                     return None;
                 }
             }

@@ -95,8 +95,8 @@ fn the_index_port_gives_the_names_of_a_projects_settings_with_its_files_read() {
         assert_eq!(names.len(), 2, "{names:?}");
         assert_eq!(names[1], "porch");
         // no client asked for the project before
-        let off = Reader::reads(&*front).read("search.off", Some(&names[0]));
-        assert_eq!(off.unwrap().0, json!(true));
+        let off = Reader::reads(&*front).read_strict("search.off", &names[0]);
+        assert_eq!(off.unwrap(), (json!(true), true));
     })
 }
 
