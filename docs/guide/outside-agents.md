@@ -87,7 +87,8 @@ matrix's `debug.*` cells decide. The debugger's
   merge's head, refuse with a reason). You see and change the same queue with
   `ratatoskr queue list|add [--repo DIR]|order|refuse`. A merge queued again after it landed is a new one; a merge
   whose branch is gone, whose target is not one of `work.integration-branches`, or that waits a day after its gate
-  is refused, with the reason shown. drgnx marks a merge landed itself when its head is in one of
+  is refused, with the reason shown. These branches are the ones of the merge's own project, so a team's settings file in
+  that repository counts; when it cannot be read, the merge is not added and the answer says why. drgnx marks a merge landed itself when its head is in one of
   `work.integration-branches`, and a task waiting for it (`work op=task_write args={op: "link", kind: "blocks", wait: "landed"}`) becomes ready;
   the manager and the waiting task's assignee are told. No agent is started by it.
 - It keeps its lane of a plan with `lane op=write` (its branch, worktree and base; its current task, next step, last run

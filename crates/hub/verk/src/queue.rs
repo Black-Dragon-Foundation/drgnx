@@ -136,22 +136,25 @@ impl CoordTool for QueueWriteTool {
                 _ => None,
             };
             let args = change(args, home.as_deref())?;
-            // an add's folder as its repository's common git dir, read before the write (git never runs under it)
-            let repo = match &args {
+            // read before an add's write (git never runs under it): its folder as its repository's common git dir, and the
+            // branches that the project of that folder lands merges in
+            let (repo, watched) = match &args {
                 QueueWrite::Add { repo, .. } => {
-                    let dir = std::path::PathBuf::from(repo);
+                    let folder = std::path::PathBuf::from(repo);
+                    let dir = folder.clone();
                     let found = saman::spawn_blocking("queue-repo", move |b| {
                         norn::project::repo_of(b, &dir)
                     })
                     .await
                     .map_err(|e| format!("git: {e}"))?
                     .map_err(|e| format!("git: {e}"))?;
-                    Some(found.ok_or_else(|| format!("{repo} is not in a git repository"))?)
+                    let common =
+                        found.ok_or_else(|| format!("{repo} is not in a git repository"))?;
+                    (common, coord.hub().integration_branches(folder).await?)
                 }
-                _ => None,
+                _ => Default::default(),
             };
             // only a manager gets here: the guard read the role (the tool table's `Manager` row)
-            let watched = integration_branches(coord);
             let caller =
                 norn::scope::Caller::from_identity(who, &norn::project::ProjectCache::default());
             let id = coord
@@ -169,7 +172,7 @@ impl CoordTool for QueueWriteTool {
                             tx,
                             &caller,
                             NewMerge {
-                                repo: repo.unwrap_or_default(),
+                                repo,
                                 branch,
                                 head,
                                 target,
@@ -202,23 +205,6 @@ impl CoordTool for QueueWriteTool {
             Ok(json!({ "id": id }).to_string())
         })
     }
-}
-
-/// The integration branches (`work.integration-branches`) as the hub read them; a hub that names none (no settings)
-/// gives the shipped default, `main` and `master`, as the records' ledger reader does.
-fn integration_branches(coord: &Coord) -> Vec<String> {
-    let names = ["work.integration-branches".to_owned()];
-    let rows = coord.hub().known_settings(Some(names.as_slice()));
-    rows.iter()
-        .find(|r| r["name"] == "work.integration-branches")
-        .and_then(|r| r["value"].as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(serde_json::Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_else(|| vec!["main".to_owned(), "master".to_owned()])
 }
 
 /// This file's tools.
