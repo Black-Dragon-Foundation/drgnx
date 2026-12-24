@@ -1473,13 +1473,21 @@ impl Project {
         self.read_now_in(b, &self.inner.base, rel)
     }
 
-    /// What is wrong with the index's coverage of the listed files (storage design §12A.3 item 9), one line each.
+    /// What is wrong with the index's coverage of the listed files (storage design §12A.3 item 9), one line each. Files that
+    /// cannot be listed are one such line: the status that asks this must still say why the passes fail.
     pub async fn coverage_errors(&self) -> Result<Vec<String>, ProjectError> {
         let inner = self.inner.clone();
-        let listed = crate::clock::blocking(move |b| inner.list(b))
+        let listed = match crate::clock::blocking(move |b| inner.list(b))
             .await
-            .map_err(io::Error::other)??
-            .files;
+            .map_err(io::Error::other)?
+        {
+            Ok(found) => found.files,
+            Err(e) => {
+                return Ok(vec![format!(
+                    "it is not known, because the files cannot be listed: {e}"
+                )]);
+            }
+        };
         let per_file: std::collections::HashMap<String, u32> = self
             .inner
             .store

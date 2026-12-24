@@ -1129,6 +1129,24 @@ fn a_step_that_failed_is_tried_again_with_no_new_event() {
     .unwrap()
 }
 
+/// The coverage of files that cannot be listed is not known, and the status says so: no error, and never the empty list of a
+/// complete coverage.
+#[test]
+fn the_coverage_of_files_that_cannot_be_listed_is_not_known() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await;
+            fx.p.refresh_now().await.unwrap();
+            assert_eq!(fx.p.coverage_errors().await.unwrap(), Vec::<String>::new());
+            eitri::fs::rename(b, &fx.root, fx.root.with_file_name("away")).unwrap();
+            let unknown = fx.p.coverage_errors().await.unwrap();
+            assert_eq!(unknown.len(), 1, "{unknown:?}");
+            assert!(unknown[0].starts_with("it is not known"), "{unknown:?}");
+        })
+    })
+    .unwrap()
+}
+
 /// A pass that failed three times waits two minutes, and the status says so. A save ends the wait: the driver runs the pass
 /// once the save has settled, and the status no longer names a failure.
 #[test]
