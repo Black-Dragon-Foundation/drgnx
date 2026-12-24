@@ -63,6 +63,17 @@ impl Hub {
         self.front.settings.set_overrides(None, list).await.unwrap();
     }
 
+    /// The user's global `runners.origin-key` in the user's file, which a project's own file is above.
+    async fn global_origin(&self, name: &str) {
+        let (settings, name) = (self.front.settings.clone(), json!(name));
+        crate::clock::blocking(move |b| {
+            settings.set_level(b, "runners.origin-key", name, "user", None)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    }
+
     /// The project NAME, whose committed settings are COMMITTED, is served: its id, and how many of its keys were skipped.
     async fn serves(&self, name: &str, committed: &str) -> (String, usize) {
         let root = self.dir.path().join(name);
@@ -234,7 +245,7 @@ fn a_key_of_a_job_is_no_origin_key() {
 fn an_origin_key_of_a_project_is_leased_for_its_jobs_alone() {
     saman::block_on_current(async {
         let h = Hub::new(&["DEPLOY_A", "DEPLOY"]).await;
-        h.set(&[], "DEPLOY").await;
+        h.global_origin("DEPLOY").await;
         let (a, _) = h.serves("a", "").await;
         let (b, _) = h.serves("b", "").await;
         assert_ne!(a, b);

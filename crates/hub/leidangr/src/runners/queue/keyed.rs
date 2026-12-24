@@ -237,11 +237,7 @@ impl Queue {
         Self::file_effect(
             st,
             "the line of a key that did not come",
-            move |b| {
-                if let Err(e) = append_end(b, &path, line.as_bytes()) {
-                    tracing::warn!("runners: {}: {e}", path.display());
-                }
-            },
+            move |b| say_in_log(b, &path, &line),
             None,
         );
         if let Some(rr) = st.runners.get(runner) {
@@ -316,6 +312,16 @@ impl Queue {
             Look::Refused(why) => Some(format!("drgnx: {}\n", origin_not_used(&name, &why))),
             Look::Here(_) | Look::Missing => None,
         }
+    }
+}
+
+/// The hub's own LINE at the end of the log PATH. A job that printed nothing has no folder yet: it is made.
+pub(super) fn say_in_log(b: &saman::Blocking, path: &std::path::Path, line: &str) {
+    let folder = path.parent().unwrap_or(path);
+    let said =
+        eitri::fs::create_dir_all(b, folder).and_then(|()| append_end(b, path, line.as_bytes()));
+    if let Err(e) = said {
+        tracing::warn!("runners: {}: {e}", path.display());
     }
 }
 

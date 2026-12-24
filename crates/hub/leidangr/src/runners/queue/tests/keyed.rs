@@ -195,6 +195,7 @@ fn a_job_whose_key_is_refused_ends_with_the_reason() {
             assert!(end.contains(GONE), "{end}");
             assert_eq!(told(b, &l.q, "r1", &mut heard, 2).await, ["cancel"]);
             assert_eq!(l.q.core(|st| st.store.fitness("r1").count()), 0, "a strike");
+            l.q.settle(b);
             let log = log_of(b, dir.path());
             assert!(log.contains(GONE), "the log does not say why: {log:?}");
         })

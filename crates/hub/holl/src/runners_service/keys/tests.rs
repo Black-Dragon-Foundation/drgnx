@@ -35,17 +35,22 @@ fn rig() -> Rig {
     let (ours, theirs) = UnixStream::pair().unwrap();
     let (service_end, mut from_hub) = Link::open(ours);
     let (hub, mut from_service) = Link::open(theirs);
+    let hub = Arc::new(hub);
     saman::spawn("test:service-end", async move {
         while from_hub.recv().await.is_some() {}
     })
     .detach("ends with the link");
     let (told, asks) = mpsc::unbounded_channel();
+    let answers = hub.clone();
     saman::spawn("test:hub-end", async move {
         while let Some(message) = from_service.recv().await {
-            if let Incoming::Request(r) = message
-                && r.method == hub::SECRET_LEASE
-                && told.send(r).is_err()
-            {
+            let Incoming::Request(r) = message else {
+                continue;
+            };
+            if r.method != hub::SECRET_LEASE {
+                // the restore of the queue waits for an answer
+                answers.answer(r.id, answered(r.id, Value::Null));
+            } else if told.send(r).is_err() {
                 return;
             }
         }
@@ -55,9 +60,18 @@ fn rig() -> Rig {
     Rig {
         _dir: dir,
         jobs,
-        hub: Arc::new(hub),
+        hub,
         asks,
     }
+}
+
+fn answered(id: u64, result: Value) -> crate::link::Reply {
+    Ok(LinkAnswer {
+        id,
+        result,
+        ignored: Vec::new(),
+        generation: 0,
+    })
 }
 
 impl Rig {
@@ -86,15 +100,7 @@ impl Rig {
     }
 
     fn answer(&self, id: u64, result: Value) {
-        self.hub.answer(
-            id,
-            Ok(LinkAnswer {
-                id,
-                result,
-                ignored: Vec::new(),
-                generation: 0,
-            }),
-        );
+        self.hub.answer(id, answered(id, result));
     }
 
     /// Job x1 waits for `TOKEN`.
@@ -319,6 +325,9 @@ fn a_lease_names_the_project_of_its_job() {
             ..Placement::default()
         };
         let queue = rig.jobs.0.runner.queue().expect("the queue is open");
+        // an answer of the queue comes only after its restore
+        let none = crate::clock::real_timeout(WITHIN, queue.job("x1")).await;
+        assert!(none.expect("restored").expect("an answer").is_none());
         queue.submit_on_owner(
             Submit {
                 id: "x1".into(),

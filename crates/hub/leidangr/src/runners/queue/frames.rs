@@ -1752,10 +1752,8 @@ impl Queue {
                 {
                     tracing::warn!("runners: {}: {e}", path.display());
                 }
-                if let Some(line) = origin
-                    && let Err(e) = append_end(b, &path, line.as_bytes())
-                {
-                    tracing::warn!("runners: {}: {e}", path.display());
+                if let Some(line) = origin {
+                    keyed::say_in_log(b, &path, &line);
                 }
                 let Some((keys, job, attempt, runner)) = notices else {
                     return;
