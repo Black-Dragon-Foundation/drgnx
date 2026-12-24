@@ -368,7 +368,8 @@ id. Budgets, caches and fairness do too. This machine is the runner `local`, a p
 
 **A job on this machine when the hub stops.** A job that the hub itself started here goes on, and the next hub start
 takes it over with its time box and its stall limit. If the job ended before that, it keeps its own result; only a job
-that left no whole result, or one from before a restart of the machine, ends as `infra`. If the time box ends while no
+that left no whole result, or one from before a restart of the machine, ends as `infra`. (A power cut can lose files
+that the job wrote, so a result from before it is not safe to keep.) If the time box ends while no
 hub runs, systemd ends the job (and podman its container) one minute later, and `ratatoskr jobs why J` says that the time box ended while the hub was down.
 A Mac has no systemd: there the job goes on until the hub starts again, and is then ended at once. A job that was only
 about to start when the hub stopped has not run any of its command, and starts again from the queue.

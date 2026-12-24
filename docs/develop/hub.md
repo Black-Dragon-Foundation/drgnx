@@ -5184,8 +5184,9 @@ the reason names the table, the key, the value and the ways back.
     wrote `CODE PID.START_TIME` to the job's `exit` file, and the restart takes it only when the line is whole and names
     the process that the store holds (`exec::unit::left_exit`). The store leaves the job `Running`, and the job layer
     ends it at once, as any end, with the file's time as its end. No such file, another process's file or a cut line:
-    `infra`, never a pass. After a reboot it is `infra` too (a power cut can keep the file and lose what the job wrote
-    before it). A stop stays a stop, and a keyed or networked job ends with its hub;
+    `infra`, never a pass. After a reboot it is `infra` too, also with a whole file: a power cut can keep that file and
+    lose files that the job wrote before it. A pass whose files can be lost is a wrong pass, and a second run costs
+    less. A stop stays a stop, and a keyed or networked job ends with its hub;
   - the sweep of the containers that the last hub left (`container::remove_leftovers`) runs beside the queue. It lists
     this hub's containers, then asks the store which attempts are live here, and removes the others by their ids. A job
     is in the store before its container is made, and each container and sidecar carries its attempt

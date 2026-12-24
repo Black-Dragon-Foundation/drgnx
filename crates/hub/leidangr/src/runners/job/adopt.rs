@@ -29,7 +29,8 @@ pub fn of_job(j: &Job, kernel: &dyn Fn(&Proc) -> Found, left: &dyn Fn(&Job) -> b
         return Found::Lost(Lost::ProcessGone);
     };
     match kernel(p) {
-        // not after a reboot: a power cut can keep the exit and lose what the job wrote before it
+        // not after a reboot, also with a whole exit: a power cut can keep the exit and lose files that the job wrote
+        // before it. A pass whose files can be lost is a wrong pass, and a second run costs less
         Found::Lost(Lost::ProcessGone) if left(j) => Found::Exited,
         said => said,
     }

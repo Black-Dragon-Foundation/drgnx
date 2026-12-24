@@ -204,6 +204,47 @@ fn a_job_whose_process_is_gone_passes_only_by_its_own_exit() {
     .unwrap();
 }
 
+/// The machine started again while the job ran: its own whole exit file gives `infra`, never a pass. A power cut can
+/// keep that file and lose files that the job wrote before it; a pass whose files can be lost is a wrong pass, and a
+/// second run costs less.
+#[test]
+fn a_whole_exit_from_before_a_reboot_is_no_pass() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let (pid, start) = (i32::MAX, 1);
+            let q = left_starting(b, d.path(), "xreboot", &[]);
+            q.launched_on_owner(
+                "xreboot",
+                crate::runners::job::Proc {
+                    pid,
+                    start_time: start,
+                    pgid: pid,
+                    boot_id: "another-boot".into(),
+                    unit: None,
+                    relay: None,
+                    keyed: false,
+                    entity: None,
+                    at: now(),
+                },
+            )
+            .unwrap();
+            drop(q.end(b));
+            let exit = d.path().join("exec").join("xreboot").join("exit");
+            eitri::fs::write(b, exit, format!("0 {}\n", unit::token(pid, start))).unwrap();
+            let r = open(b, d.path());
+            r.restored().await;
+            let row = ended(&r, "xreboot").await;
+            assert_eq!(
+                (row.status, row.summary.and_then(|s| s.exit)),
+                (ExecStatus::Infra, None)
+            );
+        });
+    })
+    .unwrap();
+}
+
 /// The sweep of a hub's start lists the containers while a job of this hub starts its own: that one stays, and a
 /// container of no live job goes. The stand-in's `ps` answers only when the job's container runs, and that container
 /// ends only when the sweep has removed the other one.
