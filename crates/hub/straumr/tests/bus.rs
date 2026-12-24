@@ -45,6 +45,17 @@ fn joins_checks_of_two_job_deltas() {
     assert_eq!(a.entities().count(), 4, "jobs and checks are named");
 }
 
+// [D] pure: two changes of the list of open projects join into one that names both
+#[test]
+fn two_changes_of_the_open_projects_join_and_name_both() {
+    let of = |v: &[&str]| Delta::Projects { ids: ids(v) };
+    let mut a = of(&["p1"]);
+    assert!(a.join(&of(&["p2"])));
+    assert_eq!(a, of(&["p1", "p2"]));
+    assert_eq!(a.entities().collect::<Vec<_>>(), ["p1", "p2"]);
+    assert!(!a.join(&Delta::Stalls { ids: ids(&["p3"]) }));
+}
+
 fn at(s: &str, instance: &str, version: u64) -> Cursor {
     Cursor {
         store: store(s),

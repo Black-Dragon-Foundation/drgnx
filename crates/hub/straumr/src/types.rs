@@ -8,6 +8,10 @@ use std::collections::BTreeSet;
 /// The name of the stream store (`spor`) on the bus: the edits and the agents' overlays.
 pub const STREAMS: &str = "streams";
 
+/// The name of the list of open projects on the bus. It has a store of its own: an editor that does not know
+/// [`Delta::Projects`] does not follow it, so it drops no change of a store that it follows.
+pub const PROJECTS: &str = "projects";
+
 /// A store's name on the bus (`jobs`, `history`, `records`, a Hrafn index): the owner's, one per owner.
 #[derive(
     Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
@@ -59,6 +63,8 @@ pub enum Delta {
     Machines { names: BTreeSet<String> },
     /// The hub's stall ring (`stalls/list`): the rows (by id) the stall watchdog's judge added or ended.
     Stalls { ids: BTreeSet<String> },
+    /// The projects the hub has open (store [`PROJECTS`]): the ids of the projects whose entry changed.
+    Projects { ids: BTreeSet<String> },
     /// A code index's root state (Hrafn: idle, running, paused, stopped): the roots whose state changed, by store id. The
     /// state is read from `search/status`; the change names only the root.
     State { roots: BTreeSet<String> },
@@ -139,7 +145,8 @@ impl Delta {
             Delta::Records { ids }
             | Delta::Sessions { ids }
             | Delta::Docs { ids }
-            | Delta::Stalls { ids } => Some(ids),
+            | Delta::Stalls { ids }
+            | Delta::Projects { ids } => Some(ids),
             Delta::Settings { keys } | Delta::Presence { keys } => Some(keys),
             Delta::Coord { rows } => Some(rows),
             Delta::Privacy { projects } => Some(projects),
@@ -182,6 +189,7 @@ impl Delta {
             | (Delta::Sessions { ids: a }, Delta::Sessions { ids: b })
             | (Delta::Docs { ids: a }, Delta::Docs { ids: b })
             | (Delta::Stalls { ids: a }, Delta::Stalls { ids: b })
+            | (Delta::Projects { ids: a }, Delta::Projects { ids: b })
             | (Delta::Settings { keys: a }, Delta::Settings { keys: b })
             | (Delta::Presence { keys: a }, Delta::Presence { keys: b })
             | (Delta::Coord { rows: a }, Delta::Coord { rows: b })
