@@ -868,14 +868,20 @@ impl Platform for LinuxPlatform {
         unit::state(b, unit)
     }
 
-    fn kill(&self, b: &saman::Blocking, dir: &Path, id: &str, file: &str) -> villa::Result<()> {
+    fn kill(
+        &self,
+        b: &saman::Blocking,
+        dir: &Path,
+        id: &str,
+        w: &resize::KillWrites,
+    ) -> villa::Result<()> {
+        let slice = self.probe.slice_dir(&self.slice_of(b, id)?);
         if !has_container(b, dir) {
-            return Ok(());
+            return resize::free_slice(b, &slice, w);
         }
         // the kernel's kill of the container's own cgroup: it needs no answer of podman, which waits for a machine that
         // is short of memory (the desktop, 2026-12-24). job-exec, in the same slice, writes the verdict
-        let dir = self.probe.slice_dir(&self.slice_of(b, id)?);
-        match resize::kill_scopes(b, &dir, file) {
+        match resize::kill_job(b, &slice, w) {
             Ok(true) => return Ok(()),
             // no container there yet: podman makes it now, or says that there is none
             Ok(false) => {}

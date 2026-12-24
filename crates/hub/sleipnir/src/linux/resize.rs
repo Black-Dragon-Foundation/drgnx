@@ -1,5 +1,5 @@
 //! Live moves on a running container: the controller's freeze pauses it ([`pause`]) and lets it go ([`unpause`]), and a
-//! kill ends it through its cgroup ([`kill_scopes`]). A job's memory limit never changes after its start (the pool's guard).
+//! kill ends it through its cgroup ([`kill_job`]). A job's memory limit never changes after its start (the pool's guard).
 
 use super::run;
 use std::path::{Path, PathBuf};
@@ -41,10 +41,43 @@ pub fn container_cgroup(b: &saman::Blocking, name: &str) -> villa::Result<PathBu
     Ok(Path::new("/sys/fs/cgroup").join(rel.trim().trim_start_matches('/')))
 }
 
+/// The two cgroup writes of a kill. The pool names them (`serve::pool::KILL`), the one owner of the property names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KillWrites {
+    /// The limit file of the job's slice, and the value that takes the limit off.
+    pub free: (&'static str, &'static str),
+    /// The file of a cgroup that ends every process in it with a write of `1`.
+    pub end: &'static str,
+}
+
+/// Ends the job whose slice is at SLICE_DIR: its limit goes first ([`free_slice`]), then every process of its containers.
+/// Whether it found a container.
+pub fn kill_job(b: &saman::Blocking, slice_dir: &Path, w: &KillWrites) -> villa::Result<bool> {
+    if let Err(e) = free_slice(b, slice_dir, w) {
+        annall::eline!("sleipnir: {e}");
+    }
+    kill_scopes(b, slice_dir, w.end)
+}
+
+/// Takes the memory limit off the slice at SLICE_DIR. job-exec, podman's client and its monitor are in the same slice as
+/// the container: under a limit that is less than they use, the kernel holds them too, and the verdict comes minutes late.
+/// A write of the file, not a systemd property: the kill waits for no other program, and it leaves no drop-in of a slice
+/// that is gone by then.
+pub fn free_slice(b: &saman::Blocking, slice_dir: &Path, w: &KillWrites) -> villa::Result<()> {
+    let (file, value) = w.free;
+    let file = slice_dir.join(file);
+    match eitri::write_in_place(b, &file, value.as_bytes()) {
+        Ok(()) => Ok(()),
+        // the job ended before the write
+        Err(_) if !eitri::fs::present(b, &file) => Ok(()),
+        Err(e) => Err(villa::Error::io(format!("{}: {e}", file.display()))),
+    }
+}
+
 /// Kills every process of the containers in the slice at SLICE_DIR, with a `1` in FILE of each container's scope (the
 /// kernel's own kill of a whole cgroup). Podman makes the scopes `libpod-<id>.scope` there; its monitor's
 /// (`libpod-conmon-<id>.scope`) and the job's own unit are left alone. Whether it found a container.
-pub fn kill_scopes(b: &saman::Blocking, slice_dir: &Path, file: &str) -> villa::Result<bool> {
+fn kill_scopes(b: &saman::Blocking, slice_dir: &Path, file: &str) -> villa::Result<bool> {
     let entries = match eitri::fs::read_dir(b, slice_dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),

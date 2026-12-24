@@ -469,5 +469,9 @@ impl<W: Write + 'static> Serve<W> {
 /// The cgroup file of a frozen job's reclaim: the pool names it and orders the write ([`Serve::pool_reclaim`]).
 pub(crate) const RECLAIM_FILE: &str = "memory.reclaim";
 
-/// The cgroup file that ends every process of a job's container: the pool names it, and the platform's kill writes it.
-pub(crate) const KILL_FILE: &str = "cgroup.kill";
+/// The cgroup writes of a kill, in their order: the memory limit of the job's slice goes, then every process of its
+/// container ends. The pool names them, and the platform's kill writes them.
+pub(crate) const KILL: crate::linux::resize::KillWrites = crate::linux::resize::KillWrites {
+    free: ("memory.high", "max"),
+    end: "cgroup.kill",
+};
