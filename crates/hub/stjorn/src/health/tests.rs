@@ -50,7 +50,7 @@ fn a_memory_whose_anchor_file_is_gone_is_found() {
             &f,
             "gone-anchor",
             "The old module keeps the table of the slot queue for builds.",
-            vec![Anchor::File("crates/nothing/src/lib.rs".into())],
+            vec![Anchor::file("crates/nothing/src/lib.rs")],
         )
         .await;
         let found = memory_check(&f.db, Some(&f.root), 2_000_000_000.0)
@@ -78,7 +78,7 @@ fn the_anchor_work_is_held_and_the_stores_read_thread_still_answers() {
             &f,
             "anchored",
             "The old module keeps the table of the slot queue for builds.",
-            vec![Anchor::File("crates/nothing/src/lib.rs".into())],
+            vec![Anchor::file("crates/nothing/src/lib.rs")],
         )
         .await;
         let (reached_tx, reached) = mpsc::channel::<usize>();
@@ -153,7 +153,7 @@ fn the_weekly_run_writes_its_notes_once_and_waits_a_week() {
             &f,
             "gone-anchor",
             "The old module keeps the table of the slot queue for builds.",
-            vec![Anchor::File("crates/nothing/src/lib.rs".into())],
+            vec![Anchor::file("crates/nothing/src/lib.rs")],
         )
         .await;
         let now = 2_000_000_000.0;

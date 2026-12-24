@@ -3,7 +3,9 @@
 //! history, and says why it is not valid.
 //!
 //! Store: the entity row, `status` the state's word and `data.state` its fields (`proposed_by`, `why`, `valid_from`,
-//! `confirmed_at`, `by`, `at`, `reason`). The `why` and `reason` fields are typed objects with a `kind` word.
+//! `confirmed_at`, `by`, `at`, `reason`, `anchor`). The `why` and `reason` fields are typed objects with a `kind` word.
+//!
+//! A `Stale` record is one whose anchored code changed since it was confirmed: recall still answers with it, and says so.
 //!
 //! Restart story: every state is at rest. A restart reads the rows and changes nothing ([`on_start`]). A `Candidate`
 //! waits only on the user or an agent, with no bound; the manager's notice shows it.
@@ -53,6 +55,13 @@ pub enum State {
         valid_from: f64,
         confirmed_at: Option<f64>,
     },
+    /// Active, but ANCHOR changed at AT: it waits for a confirm or a forget.
+    Stale {
+        valid_from: f64,
+        confirmed_at: Option<f64>,
+        at: f64,
+        anchor: String,
+    },
     Superseded {
         by: String,
         at: f64,
@@ -68,6 +77,7 @@ impl State {
         match self {
             State::Candidate { .. } => "candidate",
             State::Active { .. } => "active",
+            State::Stale { .. } => "stale",
             State::Superseded { .. } => "superseded",
             State::Invalid { .. } => "invalid",
         }
@@ -75,7 +85,12 @@ impl State {
 
     /// Whether recall may answer with a record in this state.
     pub fn is_active(&self) -> bool {
-        matches!(self, State::Active { .. })
+        matches!(self, State::Active { .. } | State::Stale { .. })
+    }
+
+    /// Whether a list of the records with the status WORD holds this one: `active` is what recall may answer with.
+    pub fn is(&self, word: &str) -> bool {
+        self.word() == word || (word == "active" && self.is_active())
     }
 
     fn fields(&self) -> Value {
@@ -87,6 +102,14 @@ impl State {
                 valid_from,
                 confirmed_at,
             } => json!({ "valid_from": valid_from, "confirmed_at": confirmed_at }),
+            State::Stale {
+                valid_from,
+                confirmed_at,
+                at,
+                anchor,
+            } => json!({
+                "valid_from": valid_from, "confirmed_at": confirmed_at, "at": at, "anchor": anchor,
+            }),
             State::Superseded { by, at } => json!({ "by": by, "at": at }),
             State::Invalid { at, reason } => json!({ "at": at, "reason": reason.to_json() }),
         }
@@ -166,6 +189,8 @@ pub enum Event {
     Forget(Reason),
     /// The weekly check found it invalid.
     Flag(InvalidWhy),
+    /// The code at this anchor changed: an active record becomes stale. The first change is the one a stale one keeps.
+    AnchorChanged(String),
 }
 
 impl Event {
@@ -177,6 +202,7 @@ impl Event {
             Event::Supersede(_) => "supersede",
             Event::Forget(_) => "forget",
             Event::Flag(_) => "flag",
+            Event::AnchorChanged(_) => "anchor_changed",
         }
     }
 }
@@ -232,6 +258,52 @@ pub const EXITS: &[Exit] = &[
         event: "flag",
         to: &["invalid"],
     },
+    // a change of the anchor moves an active record only; on any other it changes nothing
+    Exit {
+        from: "candidate",
+        event: "anchor_changed",
+        to: &["candidate"],
+    },
+    Exit {
+        from: "active",
+        event: "anchor_changed",
+        to: &["stale"],
+    },
+    Exit {
+        from: "stale",
+        event: "anchor_changed",
+        to: &["stale"],
+    },
+    Exit {
+        from: "superseded",
+        event: "anchor_changed",
+        to: &["superseded"],
+    },
+    Exit {
+        from: "invalid",
+        event: "anchor_changed",
+        to: &["invalid"],
+    },
+    Exit {
+        from: "stale",
+        event: "confirm",
+        to: &["active"],
+    },
+    Exit {
+        from: "stale",
+        event: "supersede",
+        to: &["superseded"],
+    },
+    Exit {
+        from: "stale",
+        event: "forget",
+        to: &["invalid"],
+    },
+    Exit {
+        from: "stale",
+        event: "flag",
+        to: &["invalid"],
+    },
     // a replaced record can still be forgotten; the flag changes nothing there
     Exit {
         from: "superseded",
@@ -264,6 +336,7 @@ const KEYS: &[&str] = &[
     "by",
     "at",
     "reason",
+    "anchor",
 ];
 
 /// The row's `status` and `data` as a state; [`Corrupt`] when they are not one.
@@ -290,6 +363,12 @@ pub fn of(kind: &'static str, id: &str, status: &str, data: &Value) -> Result<St
         "active" => State::Active {
             valid_from: f("valid_from")?,
             confirmed_at: st["confirmed_at"].as_f64(),
+        },
+        "stale" => State::Stale {
+            valid_from: f("valid_from")?,
+            confirmed_at: st["confirmed_at"].as_f64(),
+            at: f("at")?,
+            anchor: s("anchor")?,
         },
         "superseded" => State::Superseded {
             by: s("by")?,
@@ -394,13 +473,38 @@ pub fn transition(
             valid_from: *valid_from,
             confirmed_at: Some(now),
         },
+        (
+            State::Stale {
+                valid_from,
+                confirmed_at: _,
+                ..
+            },
+            Event::Confirm,
+        ) => State::Active {
+            valid_from: *valid_from,
+            confirmed_at: Some(now),
+        },
+        (
+            State::Active {
+                valid_from,
+                confirmed_at,
+            },
+            Event::AnchorChanged(anchor),
+        ) => State::Stale {
+            valid_from: *valid_from,
+            confirmed_at: *confirmed_at,
+            at: now,
+            anchor,
+        },
+        (_, Event::AnchorChanged(_)) => return Ok(from),
         (State::Candidate { .. }, Event::Drop(r)) => State::Invalid {
             at: now,
             reason: InvalidWhy::Forgotten(r),
         },
-        (State::Candidate { .. } | State::Active { .. }, Event::Supersede(by)) => {
-            State::Superseded { by, at: now }
-        }
+        (
+            State::Candidate { .. } | State::Active { .. } | State::Stale { .. },
+            Event::Supersede(by),
+        ) => State::Superseded { by, at: now },
         // forgotten stays as it was: the first reason is the one that counts
         (State::Invalid { .. }, Event::Forget(_) | Event::Flag(_)) => return Ok(from),
         (State::Superseded { .. }, Event::Flag(_)) => return Ok(from),

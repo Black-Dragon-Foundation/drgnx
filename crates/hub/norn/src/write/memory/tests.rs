@@ -271,9 +271,31 @@ fn anchors_come_from_backticked_paths_and_commits() {
     assert_eq!(
         anchors_from_text(text),
         [
-            Anchor::File("crates/hub/norn/src/kinds.rs".into()),
+            Anchor::file("crates/hub/norn/src/kinds.rs"),
             Anchor::Commit("4f9a1c2d".into())
         ]
+    );
+}
+
+/// An anchor keeps the hash of what it was written against; a `@` in a path is no hash.
+#[test]
+fn an_anchor_text_round_trips_with_its_hash() {
+    for text in [
+        "file:crates/a.rs",
+        "file:crates/a.rs@0123456789ab",
+        "file:pkg@2/a.rs",
+        "symbol:crates/a.rs#helper",
+        "symbol:crates/a.rs#helper@ba9876543210",
+    ] {
+        let anchor = Anchor::parse(text).unwrap();
+        assert_eq!(anchor.as_text(), text);
+    }
+    assert_eq!(
+        Anchor::parse("file:a.rs@0123456789ab"),
+        Some(Anchor::File {
+            path: "a.rs".into(),
+            hash: Some("0123456789ab".into())
+        })
     );
 }
 

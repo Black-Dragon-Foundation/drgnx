@@ -530,8 +530,13 @@ records replace Claude's auto-memory; they are the one store, and a file in cont
 - **Kinds.** Entities `memory`, `recap`, `dead_end`, `entity`, `source`, `research`, `finding`; links `anchors`,
   `rests_on`, `cites`, `supports`, `contradicts`, `derived_from`, `mentions`, `found_in`, `recap_of`, `dead_end_of`.
 - **One state.** `norn::lifecycle::validity` is the only writer of a memory's, source's, finding's and entity's state
-  (`candidate`, `active`, `superseded`, `invalid`; each with its typed reason; a restart changes nothing: no state is
-  timed). A memory's identity is (scope, name); its id is the hash of both when it is made, and a rename keeps it.
+  (`candidate`, `active`, `stale`, `superseded`, `invalid`; each with its typed reason; a restart changes nothing: no
+  state is timed). A memory's identity is (scope, name); its id is the hash of both when it is made, and a rename keeps
+  it.
+- **Stale.** The event `anchor_changed` moves an active record to `stale`, which keeps the first changed anchor. A
+  stale record is still recalled, its line says which anchor changed, and a list of `active` records holds it. A
+  confirm or a plain write of the same memory makes it active again. A `file:` or `symbol:` anchor can end in `@HASH`
+  (12 hex digits); the link's entity has no hash. No part of the hub sends `anchor_changed` yet.
 - **Authority.** `rule` (the user's own words are in `source.words`), `fact`, or `observation`. A capture writes only
   observations, as candidates. A rule is rewritten, forgotten or replaced by the user or the hub only.
 - **Writes.** `write::memory::write` checks the name, the secrets (`runstav::secrets::looks_like_secret`) and the
