@@ -20,6 +20,8 @@ pub(super) struct FakeHost {
     pub said: Mutex<Vec<(String, Value)>>,
     /// What the user's editor holds and has not saved, or why nobody can say it.
     pub editor: Mutex<Result<crate::host::EditorTexts, String>>,
+    /// What the overlay of each session holds.
+    pub overlay: Mutex<hrafn::aside::Overlaid>,
     /// The owner of the settings' turns.
     tree: saman::tree::Tree,
 }
@@ -104,7 +106,8 @@ impl Host for FakeHost {
         _session: &'a str,
         _root: &'a Path,
     ) -> Boxed<'a, villa::Result<hrafn::aside::Overlaid>> {
-        Box::pin(async { Ok(Vec::new()) })
+        let held = saman::lock(&self.overlay).clone();
+        Box::pin(async move { Ok(held) })
     }
     fn unsaved_texts<'a>(
         &'a self,
@@ -160,6 +163,7 @@ pub(super) async fn rig(dir: &Path) -> (Arc<Hub>, Arc<FakeHost>, urdr::Store, ur
         runtime: db,
         said: Mutex::default(),
         editor: Mutex::new(Ok(Default::default())),
+        overlay: Mutex::default(),
         tree: tree.clone(),
     });
     let hub = Hub::new(&tree);

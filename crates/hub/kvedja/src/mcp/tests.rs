@@ -636,6 +636,21 @@ fn an_outline_entry_a_usage_and_a_ranked_hit_end_with_their_handles() {
     assert_eq!(render_at(&answer, &Hashes::new()), render(&answer));
 }
 
+/// A ranked hit whose lines are those of the asking session's overlay says so, so that an agent does not take them for
+/// the disk's.
+#[test]
+fn a_ranked_hit_of_an_overlay_text_says_so() {
+    let answer: w::QueryAnswer = serde_json::from_value(json!({
+        "hits": [{"path": "src/a.rs", "line_start": 1, "line_end": 1, "score": 1.0, "preview": "fn zulu() {}",
+                  "routes": ["vector"], "reanchored": false, "source": "overlay"}],
+        "lag": {"chunks_total": 0, "chunks_behind": 0, "files_behind": 0, "dirty_files": 0, "built_from": "x"},
+        "lag_line": "vectors: current", "view": view(), "epoch": 1, "complete": true
+    }))
+    .unwrap();
+    let t = render(&answer);
+    assert!(t.starts_with("src/a.rs:1-1  [vector]  [overlay]\n"), "{t}");
+}
+
 /// An exact line of a `search` answer for an agent carries the hash of the line, so that `change replace` can tell a
 /// line that moved. A client with no handles (a person) gets the line as it was.
 #[test]
