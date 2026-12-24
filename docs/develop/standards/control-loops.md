@@ -63,7 +63,7 @@ state ──► step(state, facts, event, targets, settings) ──► (state', 
 - If a machine has no source of a signal, the look says so as a fact, and the loop has a written rule for that case. It
   never guesses a value.
 - The one reader is one module: the only code that names the signal's source (a `[[signal]]` row's `source` and
-  `readers` in `standards.toml`). In the runner, PSI's reader is `sleipnir::linux::psi`; the controller's look reads it,
+  `readers` in `standards.toml`). In the runner, PSI's reader is `jord::linux::psi`; the controller's look reads it,
   and the merge scheduler and the disk pass's pace take its windows from that look.
 - A view may call the one reader: it shows the signal (the telemetry sampler sends its averages on the wire). A
   decision may not: a loop's facts come only from its look, never from a view (a row's `views`; no loop's step or owner

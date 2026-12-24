@@ -1719,7 +1719,7 @@ and memory limits (no CPU cap: the job shares the CPU by its weight), `--memory-
 only `-v`, `-w /work`, the digest-pinned image, then the agent's command, which podman never reads as options. The
 request has no field that adds anything; extra fields are ignored.
 
-The builder is `sleipnir::linux::podman::argv`, shared with the runners ([sleipnir.md](sleipnir.md#the-podman-argv));
+The builder is `jord::linux::podman::argv`, shared with the runners ([sleipnir.md](sleipnir.md#the-podman-argv));
 `exec/container.rs` calls it with the hub's own placement and re-exports its types.
 
 - **Name and leftovers.** The name lets the hub find what a killed podman client left: at hub start it removes every

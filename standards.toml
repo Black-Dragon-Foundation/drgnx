@@ -1227,6 +1227,24 @@ may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 crate = "rodd"
 may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
+# What asks the machine takes the host layer (jord), and what names the protocol takes hofr: a crate below the runners'
+# queue never builds the runner. The check is transitive.
+[[layer]]
+crate = "hattr"
+may_not_depend = ["sleipnir"]
+
+[[layer]]
+crate = "kanna"
+may_not_depend = ["sleipnir"]
+
+[[layer]]
+crate = "dromi"
+may_not_depend = ["sleipnir"]
+
+[[layer]]
+crate = "las"
+may_not_depend = ["sleipnir"]
+
 # The ratatoskr split (docs/plans/drgnx/2026-11-24-ratatoskr-split.md, section 3): the base crates depend on nothing above
 # them in the table, so a crate that is cut out never calls back into ratatoskr or a later crate. `dev = true`: a
 # dev-dependency back-edge is one too. Each wave adds its crate's row.
