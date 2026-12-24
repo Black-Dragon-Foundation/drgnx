@@ -133,10 +133,31 @@ fn only_the_users_ask_for_its_index_opens_a_project_that_ended_the_search() {
     })
 }
 
+/// Catches: packs that the user loads again, and a hub that goes on with its old grammars while the search has the new ones.
+#[test]
+fn the_index_port_loads_the_hubs_own_parsers_again() {
+    with_front(async |front, dir| {
+        let env = runstav::paths::Env::new(
+            &[(stig::HOME_VAR, dir.to_str().unwrap())],
+            rustix::process::geteuid().as_raw(),
+        );
+        let (home, config) = (dir.to_owned(), runstav::paths::config_dir(&env));
+        let deny = crate::clock::blocking(move |b| norn::deny::SharedDeny::load(b, &home, &config))
+            .await
+            .unwrap();
+        let parsers = Arc::new(hrafn::chunk::Parsers::text_only());
+        let disks = urdr::disk::Disks::default();
+        front.search.open(&env, deny, parsers.clone(), disks);
+        let before = parsers.current().stamp().to_owned();
+        Host::packs_loaded(&*front).await.unwrap();
+        assert_ne!(parsers.current().stamp(), before);
+    })
+}
+
 /// Catches: a model that is installed, or the user's Retry now, of which the hub's entity embedder never hears; and a Retry
 /// now that only reads the chain again, so that an embedder that is down waits on.
 #[test]
-fn the_index_port_wakes_the_entity_embedder_and_shows_its_chain() {
+fn the_index_port_wakes_the_entity_embedder() {
     with_front(async |front, _dir| {
         let entities = front.search.entities();
         for retry in [false, true] {
@@ -145,6 +166,14 @@ fn the_index_port_wakes_the_entity_embedder_and_shows_its_chain() {
             assert!(std::pin::pin!(entities.told()).poll(&mut now).is_ready());
             assert_eq!(entities.take_retry(), retry);
         }
+    })
+}
+
+/// Catches: a page of the embedders that says nothing of the ones the hub asks for its records.
+#[test]
+fn the_index_port_shows_the_chain_of_the_entity_embedder() {
+    with_front(async |front, _dir| {
+        let entities = front.search.entities();
         assert_eq!(Host::chain_entries(&*front).await.unwrap(), []);
         let label = muninn::embed::Label {
             model: "tei:desk".into(),
