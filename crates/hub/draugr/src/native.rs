@@ -70,6 +70,38 @@ fn reap_now(pid: i32) -> io::Result<Option<ExitStatus>> {
     }
 }
 
+/// Wait on this thread until PID can be reaped, and leave its status there (`WNOWAIT`): the one who reaps is still the
+/// handle, so a wait that its caller drops loses nothing, and no pid is waited for after it was reaped.
+fn await_end(pid: i32) -> io::Result<()> {
+    loop {
+        // SAFETY: an all-zero siginfo_t is a valid value of a plain C struct.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: waitid(2) writes one siginfo_t into INFO.
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &raw mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if r == 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+}
+
+/// [`await_end`] on a blocking thread.
+async fn reapable(pid: i32) -> io::Result<()> {
+    saman::spawn_blocking("draugr-wait", move |_b| await_end(pid))
+        .await
+        .map_err(|e| io::Error::other(e.to_string()))?
+}
+
 /// The status of PID, waiting on this thread until it ends, and reaps it.
 fn reap_wait(pid: i32) -> io::Result<ExitStatus> {
     use std::os::unix::process::ExitStatusExt;
@@ -124,13 +156,9 @@ impl Proc {
         }
         if self.ready.is_none() {
             let Some(fd) = self.watch.take() else {
-                // no descriptor to watch (the system refused one): the wait runs on a blocking thread
-                let pid = self.pid;
-                let status = saman::spawn_blocking("draugr-wait", move |_b| reap_wait(pid))
-                    .await
-                    .map_err(|e| io::Error::other(e.to_string()))??;
-                self.reaped = true;
-                return Ok(status);
+                // no descriptor to watch (the system refused one): a blocking thread waits for the end
+                reapable(self.pid).await?;
+                return self.wait_blocking();
             };
             // SAFETY: FD is an open pidfd that the `AsyncFd` now owns for as long as it lives.
             self.ready = Some(unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE) }?);
@@ -144,7 +172,15 @@ impl Proc {
                 self.reaped = true;
                 return Ok(status);
             }
-            guard.clear_ready();
+            // A Mac can give the event of the end before the child can be reaped (measured on macOS 27: 12 of 22,092
+            // starts of `true`), and its watch gives no second event. The child is ending, so a blocking thread waits
+            // for it; the readiness stays, and the next round of this loop reaps.
+            if cfg!(target_os = "macos") {
+                drop(guard);
+                reapable(self.pid).await?;
+            } else {
+                guard.clear_ready();
+            }
         }
     }
 }
@@ -666,5 +702,52 @@ mod spawn_linux {
         drop(moved);
         parent.pid = pid;
         Ok(parent)
+    }
+}
+
+#[cfg(test)]
+mod end_tests {
+    /// What a wait that its caller dropped leaves behind: the status, still for the handle to reap.
+    #[test]
+    fn a_wait_for_the_end_leaves_the_status_to_the_one_who_reaps() {
+        let child = std::process::Command::new("true")
+            .spawn()
+            .expect("true starts");
+        let pid = child.id() as i32;
+        super::await_end(pid).expect("the end");
+        super::await_end(pid).expect("the status is still there");
+        assert!(super::reap_now(pid).expect("waitpid").is_some());
+        assert!(super::await_end(pid).is_err(), "reaped: no child is left");
+    }
+
+    /// The wait for a short child ends, every time: a count and not a time is its size. The children are std's own,
+    /// for the rate: the wait under test is the handle's.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "macos-runner"]
+    fn every_wait_for_a_short_child_ends() {
+        saman::block_on_current(async {
+            let tasks: Vec<_> = (0..8)
+                .map(|_| {
+                    saman::spawn("draugr-ends", async {
+                        for n in 0..3000 {
+                            let child = std::process::Command::new("/usr/bin/true")
+                                .spawn()
+                                .expect("true starts");
+                            let mut proc = super::Proc::new(child.id() as i32, None);
+                            let limit = std::time::Duration::from_secs(10);
+                            let status = stund::within(limit, proc.wait_async())
+                                .await
+                                .unwrap_or_else(|_| panic!("child {n}: no end"))
+                                .expect("waited");
+                            assert!(status.success(), "child {n}: {status}");
+                        }
+                    })
+                })
+                .collect();
+            for t in tasks {
+                t.await.expect("every wait ended");
+            }
+        });
     }
 }
