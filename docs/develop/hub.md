@@ -2239,6 +2239,19 @@ idle, and its transcript has an `error` entry that says why. A delivery or the u
 agent lifts that hold: the exit says why, and the next process takes the prompt. The two limits are one-shot deadlines,
 because a disk that does not answer sends no event.
 
+What a hub that ends here does to the prompt (`test/conformance/restart/`):
+
+| The end | The prompt |
+|---|---|
+| The hub stops (TERM) anywhere before the line | back at the front of the queue; the next hub sends it once (`a-prompt-that-did-not-go-runs-once`) |
+| The hub is killed before the row's commit without the prompt | still in the row; the next hub sends it once (`a-killed-hub-keeps-the-prompt-of-a-snapshot`) |
+| The hub is killed after that commit | the row cannot say whether the line went, so the next hub never sends it again: the transcript has the prompt and an `Interrupted` stop (`a-killed-hub-never-sends-a-prompt-again`) |
+
+The row is written before the line, never after it: a prompt that went has its record, so no prompt goes twice. The one
+exception is a commit that the store refuses (a log line): the turn goes on, and a hub killed in it runs it again. The
+price of the order is the last line of the table: between the commit and the line a kill loses the prompt for the agent,
+and the user sees it and sends it again.
+
 `einherjar/src/session/turn_core/tests.rs` runs the core in every order (skuld, exhaustive) of:
 
 - a user who sends, stops and delivers, a second Stop (the refused waits), an agent that answers what it works on, and

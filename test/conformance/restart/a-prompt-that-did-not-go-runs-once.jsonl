@@ -1,0 +1,26 @@
+{"scenario": "restart/a-prompt-that-did-not-go-runs-once", "requires": ["v1", "test-hooks"], "doc": "The hub ends (TERM) while a session is busy and its prompt has not gone to the agent: the row is committed without the prompt already, and RATATOSKR_TEST_ASK_DELAY_MS holds the line. The end puts the prompt back in the queue, and the next hub gives it to the agent exactly once: it comes before a later prompt, and never again."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-agent = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"] } }\n"}
+{"do": "start", "hub": "h", "env": {"RATATOSKR_TEST_ASK_DELAY_MS": "600000"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-agent", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "kept prompt"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "busy"}}}, "within_ms": 10000}
+{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select json_extract(turn, '$'), json_array_length(queue, '$.items') from asession where sid = '$sid'", "rows": [["sent", 0]], "within_ms": 10000}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
+{"do": "file", "path": "$ROOT/acp.log", "lacks": "\"text\":\"kept prompt\""}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "\"text\":\"kept prompt\"", "within_ms": 30000}
+{"do": "connect", "conn": "c2", "hub": "h2"}
+{"do": "send", "conn": "c2", "json": {"id": 1, "method": "agents/send", "params": {"id": "$sid", "text": "a later prompt"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 1, "result": true}, "within_ms": 20000}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "\"text\":\"a later prompt\"", "within_ms": 30000}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "\"text\":\"kept prompt\"", "at_most": 1}

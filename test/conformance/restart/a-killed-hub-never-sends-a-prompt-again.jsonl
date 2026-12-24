@@ -1,0 +1,22 @@
+{"scenario": "restart/a-killed-hub-never-sends-a-prompt-again", "requires": ["v1", "test-hooks"], "doc": "The hub is killed (KILL) after the row says that the prompt went and before the line to the agent, which RATATOSKR_TEST_ASK_DELAY_MS holds. The row comes first, so the next hub cannot know whether the agent has the prompt: it never sends it again. The user sees the prompt with an Interrupted stop (why hub-restarted), and the session takes the next prompt."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-agent = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"] } }\n"}
+{"do": "start", "hub": "h", "env": {"RATATOSKR_TEST_ASK_DELAY_MS": "600000"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-agent", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "cut prompt"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select json_extract(turn, '$'), json_array_length(queue, '$.items') from asession where sid = '$sid'", "rows": [["sent", 0]], "within_ms": 10000}
+{"do": "file", "path": "$STATE/hub/transcripts/$sid.jsonl", "contains": "cut prompt", "within_ms": 10000}
+{"do": "kill", "hub": "h", "signal": "KILL"}
+{"do": "expect_exit", "hub": "h", "signal": "KILL", "within_ms": 15000}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "connect", "conn": "c2", "hub": "h2"}
+{"do": "poll", "conn": "c2", "json": {"id": 1, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 1, "result": {"session": {"id": "$sid"}, "seq": "$number", "entries": {"$contains": [{"type": "user", "text": "cut prompt"}, {"type": "stop", "stop": "Interrupted", "why": "hub-restarted"}]}}}, "within_ms": 30000}
+{"do": "send", "conn": "c2", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "a later prompt"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 2, "result": true}, "within_ms": 20000}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "\"text\":\"a later prompt\"", "within_ms": 30000}
+{"do": "file", "path": "$ROOT/acp.log", "lacks": "\"text\":\"cut prompt\""}
