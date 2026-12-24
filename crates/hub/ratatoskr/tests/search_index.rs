@@ -1291,10 +1291,16 @@ fn a_file_that_changed_in_a_worktree_is_embedded_before_the_rest() {
             let q = quiet_watch(b, &p);
             let key = seeded(&p, &wt).await;
             edit(b, &wt, "core/f9.el", "edited-in-the-worktree");
+            let mut arrived = p.arrivals();
             q.send(hrafn::WatchEvent::File {
                 tree: key,
                 rel: "core/f9.el".into(),
             });
+            // the project's reader has the event: no driver runs here, so only the question below takes it
+            clock::timeout(Duration::from_secs(10), arrived.changed())
+                .await
+                .expect("the event arrives")
+                .unwrap();
             p.view_for(&wt, false).await.unwrap();
             p.settle_trees().await;
             p.start_tier2();
