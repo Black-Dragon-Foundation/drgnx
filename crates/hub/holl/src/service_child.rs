@@ -273,6 +273,9 @@ pub fn run(name: &str, dir: &Path, socket: &Path) -> villa::Result<()> {
     // the kernel ends a service before the hub, and leaves what the service starts as the hub's own children are
     saman::entry(|b| draugr::oom::raise(b, OOM_SCORE))
         .map_err(|e| villa::Error::io(e.to_string()))?;
+    // after the line above, which writes a file of `/proc` that a hardened process may not write, and before the hello:
+    // the hub sends secrets only to a service that said it. One that cannot be hardened gets none: it does not start
+    crate::server::harden()?;
     let runtime = saman::Executor::tuned(WORKERS, |_| {})?;
     let (dir, socket) = (dir.to_path_buf(), socket.to_path_buf());
     runtime.block_on(async move {
