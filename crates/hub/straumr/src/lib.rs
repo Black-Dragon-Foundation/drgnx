@@ -21,5 +21,7 @@ mod volatile;
 
 pub use bus::{Bus, Metrics, Subscription};
 pub use ring::{Limits, Pushed};
-pub use types::{Cause, Change, Cursor, Delivery, Delta, HeldRead, Reason, Resync, StoreId};
+pub use types::{
+    Cause, Change, Cursor, Delivery, Delta, HeldRead, Reason, Resync, STREAMS, StoreId,
+};
 pub use volatile::Volatile;

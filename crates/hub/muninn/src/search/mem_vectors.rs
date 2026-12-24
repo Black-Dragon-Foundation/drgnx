@@ -49,6 +49,8 @@ pub struct MemVectors {
     used: usize,
     wanted: BTreeMap<(Owner, String), HashSet<(Fingerprint, Key)>>,
     stored: HashMap<(Fingerprint, Key), QuantRow>,
+    /// The bytes of the last vector that did not fit.
+    refused: Option<usize>,
 }
 
 impl MemVectors {
@@ -59,7 +61,25 @@ impl MemVectors {
             used: 0,
             wanted: BTreeMap::new(),
             stored: HashMap::new(),
+            refused: None,
         }
+    }
+
+    /// Whether a vector of the size that was last refused still does not fit.
+    pub fn full(&self) -> bool {
+        self.refused.is_some_and(|c| self.used + c > self.limit)
+    }
+
+    /// Whether a path wants the vector of KEY by the model FP.
+    pub fn wanted(&self, fp: Fingerprint, key: &Key) -> bool {
+        self.wanted.values().any(|w| w.contains(&(fp, *key)))
+    }
+
+    /// The overlays that want a vector, each once.
+    pub fn owners(&self) -> Vec<Owner> {
+        let mut owners: Vec<Owner> = self.wanted.keys().map(|(o, _)| o.clone()).collect();
+        owners.dedup();
+        owners
     }
 
     /// The text of OWNER's PATH now has the chunks KEYS (embedded by the model FP): the keys that have no vector here,
@@ -83,12 +103,13 @@ impl MemVectors {
     /// Stores ROW, a vector of the model FP, when a path wants it and it fits.
     pub fn put(&mut self, fp: Fingerprint, row: QuantRow) -> Put {
         let at = (fp, row.key);
-        if !self.wanted.values().any(|w| w.contains(&at)) {
+        if !self.wanted(fp, &row.key) {
             return Put::Unwanted;
         }
         let old = self.stored.get(&at).map_or(0, cost);
         let used = self.used - old + cost(&row);
         if used > self.limit {
+            self.refused = Some(cost(&row));
             return Put::Full;
         }
         self.used = used;

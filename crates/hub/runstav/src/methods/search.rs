@@ -269,6 +269,9 @@ pub struct Hit {
     pub routes: Vec<String>,
     /// Its lines were found again in the file as it is now.
     pub reanchored: bool,
+    /// Where its text is from, when it is not the disk's: the lines are those of that text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TextSource>,
 }
 
 /// How far behind the vectors are.

@@ -15,7 +15,7 @@ use crate::revert::{RevertCmd, RevertEvent, RevertState, read_row, revert_next, 
 use crate::types::{Cause, CloseWhy, Stream, StreamState, WorktreeState, WtEvent};
 
 /// The store's name in the outbox, the version counter and the request table.
-pub(crate) const STORE: &str = "streams";
+pub(crate) const STORE: &str = straumr::STREAMS;
 
 /// What a take wrote to the segment, for the transaction that makes it count.
 #[derive(Clone, Debug, PartialEq, Eq)]

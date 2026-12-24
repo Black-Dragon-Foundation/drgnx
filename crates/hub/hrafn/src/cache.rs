@@ -124,6 +124,18 @@ fn recentre(vec: &mut [u8], scale: f64, centre: &[f32]) {
     }
 }
 
+/// V, the vector of KEY, in the stored form: its sign bits around zero, then one byte a dimension.
+pub fn quant_row(key: [u8; 32], v: &[f32]) -> QuantRow {
+    let (mut vec, ints, scale) = urdr::graph::search::vec::quantize(v);
+    vec.extend(ints.iter().map(|&i| i as u8));
+    QuantRow {
+        key,
+        bits: 8,
+        vec,
+        scale,
+    }
+}
+
 /// The query vector V's sign bits, int8 values and scale as [`quantize`](urdr::graph::search::vec::quantize) gives
 /// them, but with the sign bits taken around CENTRE (as the stored vectors' are). No centre, or one of another size:
 /// around zero.
@@ -426,20 +438,7 @@ impl VectorCache {
                 v.len()
             ))));
         }
-        let rows: Vec<QuantRow> = rows
-            .iter()
-            .map(|(key, v)| {
-                let (bits, ints, scale) = urdr::graph::search::vec::quantize(v);
-                let mut vec = bits;
-                vec.extend(ints.iter().map(|&i| i as u8));
-                QuantRow {
-                    key: *key,
-                    bits: 8,
-                    vec,
-                    scale,
-                }
-            })
-            .collect();
+        let rows: Vec<QuantRow> = rows.iter().map(|(key, v)| quant_row(*key, v)).collect();
         self.put_quantized(kind, &rows).await
     }
 

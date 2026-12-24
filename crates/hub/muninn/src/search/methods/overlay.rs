@@ -1,18 +1,24 @@
 //! What the texts that are not on disk (`hrafn::aside`) do to a query: a session's overlay and the editor's unsaved text are
 //! read as they are held, never as the disk or the index has them (plan Task 13). The structural answers and the exact group
-//! parse and search these texts at read time; a ranked answer cannot (vectors lag by nature), so its lag line names the files
-//! it did not rank.
+//! parse and search these texts at read time. A ranked answer has their new text only for the overlay chunks that have a
+//! vector ([`crate::search::meaning`]), and its lag line names the files that it did not rank by meaning.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use hrafn::aside::{Asides, Source};
+use hrafn::cache::VectorCache;
 use hrafn::exact::{Case, ExactAnswer, ExactError, ExactQuery};
 use runstav::methods::search as w;
 use runstav::wire::{Error, ErrorCode};
 
 use super::{Hub, ViewOf, error, internal, project_error};
 use crate::host::{EditorTexts, Host};
+use crate::search::engine_pool::{EnginePool, PoolTokens};
+use crate::search::meaning::By;
+use crate::search::mem_rank::Plan;
+use crate::search::mem_vectors::Owner;
 use crate::search::project::Project;
 
 /// Q's exact question in MODE, over the files that CUT allows. The wire's caller is an agent's admission: a secret-looking
@@ -40,16 +46,17 @@ pub(super) fn exact_query(
     }
 }
 
-/// The lag line's part for the files that a ranked answer did not rank: it ranked the disk's text of them. At most 10 names.
-pub(super) fn lag_line(asides: &Asides) -> String {
-    let n = asides.iter().count();
+/// The lag line's part for the changed files PATHS that a ranked answer did not rank by meaning: no vector of their new
+/// text. At most 10 names.
+pub(super) fn lag_line(paths: &[String]) -> String {
+    let n = paths.len();
     if n == 0 {
         return String::new();
     }
-    let names: Vec<&str> = asides.iter().take(10).map(|a| a.path.as_str()).collect();
+    let names: Vec<&str> = paths.iter().take(10).map(String::as_str).collect();
     let more = n - names.len();
     format!(
-        "; {n} changed file{} not ranked (the index has their old text; search exact or symbols): {}{}",
+        "; {n} changed file{} not ranked by meaning (search exact or symbols): {}{}",
         if n == 1 { "" } else { "s" },
         names.join(", "),
         if more > 0 {
@@ -105,6 +112,98 @@ pub(super) fn sourced(hit: w::SymbolHit, live: &hrafn::live::Live) -> w::SymbolH
 }
 
 impl Hub {
+    /// What the ranked part of a query of SESSION takes from ASIDES. Their texts rank only by the model of this
+    /// machine's engine, and only when it is the model that ranks the query (CACHE's): the chunks that have no vector
+    /// yet go to the project's step, which the query does not wait for.
+    pub(super) async fn overlay_ranking(
+        &self,
+        host: &dyn Host,
+        p: &Arc<Project>,
+        of: &ViewOf,
+        (asides, session): (&Asides, Option<&str>),
+        engine: Option<&Arc<EnginePool>>,
+        cache: Option<&VectorCache>,
+    ) -> Result<Plan, Error> {
+        if session.is_none() && asides.is_empty() {
+            return Ok(Plan::default());
+        }
+        let owner = Owner {
+            session: session.unwrap_or_default().to_owned(),
+            worktree: of.root.clone(),
+        };
+        let engine = engine.filter(|e| cache.is_some_and(|c| c.fp_hex() == e.identity().fp.hex()));
+        let set = self.parsers().current();
+        let counter = engine.map(|e| PoolTokens(e.clone()));
+        let by = engine.zip(cache).map(|(e, cache)| By {
+            fp: e.identity().fp,
+            set: &set,
+            counter: counter.as_ref().map(|c| c as &dyn hrafn::TokenCount),
+            cache,
+        });
+        let fp = by.as_ref().map(|b| b.fp);
+        let mut plan = self
+            .meaning
+            .rank(&owner, asides, by)
+            .await
+            .map_err(internal)?;
+        let missing = std::mem::take(&mut plan.missing);
+        // on battery the engine takes only questions: no step then
+        if let Some(fp) = fp
+            && !missing.is_empty()
+            && let Some((_, bulk)) = self.engine_bulk(host).await
+            && bulk.identity().fp == fp
+            && let Some(step) = self.meaning.queue(p.root(), fp, missing, bulk)
+        {
+            self.follow_overlays();
+            let caller = format!("overlay-vectors {}", p.root().display());
+            p.own_task(crate::clock::spawn(
+                "search:overlay-vectors",
+                crate::search::engine::as_caller(caller, step),
+            ));
+        }
+        Ok(plan)
+    }
+
+    /// Drops the vectors of what an overlay no longer holds, at each change of the stream store: an overlay ends, or
+    /// loses a path, only by one. Started with the first step.
+    fn follow_overlays(&self) {
+        let Some(weak) = self.host.get().cloned() else {
+            return;
+        };
+        let Some(host) = weak.upgrade() else {
+            return;
+        };
+        if self.following_overlays.set(()).is_err() {
+            return;
+        }
+        let store = straumr::StoreId::from(straumr::STREAMS);
+        let mut changes = host.bus().subscribe([straumr::Cursor::start(store)]);
+        let me = self.this.clone();
+        self.shots.spawn("search:overlay-follow", async move {
+            loop {
+                changes.next().await;
+                let (Some(host), Some(hub)) = (weak.upgrade(), me.upgrade()) else {
+                    break;
+                };
+                hub.drop_ended(&*host).await;
+            }
+        });
+    }
+
+    /// Keeps the vectors of the paths that the overlays hold now.
+    async fn drop_ended(&self, host: &dyn Host) {
+        for owner in self.meaning.owners() {
+            match host.overlay_texts(&owner.session, &owner.worktree).await {
+                Ok(texts) => {
+                    let held: HashSet<String> = texts.into_iter().map(|(p, _)| p).collect();
+                    self.meaning
+                        .retain(|o, path| *o != owner || held.contains(path));
+                }
+                Err(e) => tracing::warn!("search: the overlay of a session is not read: {e}"),
+            }
+        }
+    }
+
     /// The texts that are not on disk for a query of SESSION (none: the user) in OF's view, made anew for each query. What
     /// cannot be known of the editor's texts goes into OF, which the answer tells.
     pub(super) async fn asides_for(

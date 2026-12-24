@@ -94,9 +94,14 @@ that drgnx runs): commit or discard first.
   of the agent answer from the overlay text of a changed file (parsed at read time), and from the disk for every other
   file. Another agent and you do not see the overlay. A structural answer says how many overlay files have no vectors.
   An exact hit, a definition, a use and an outline of a file whose text is not the disk's say so: `source` is
-  `overlay`, or `unsaved` for text that your editor holds. A ranked search never gives the old text of such a file: its
-  hits are left out, and the lag line says `N changed files not ranked (the index has their old text; search exact or
-  symbols): …` and names them (at most ten).
+  `overlay`, or `unsaved` for text that your editor holds.
+- **Search by meaning reads the overlay too.** A ranked search never gives the old text of a changed file. It ranks the
+  new text of an overlay file when the vectors of the project come from the model engine of this machine: the first
+  search after a change embeds the changed parts in the background and does not wait for them, and a later search finds
+  them (its hits say `overlay`). The lag line says `N changed files not ranked by meaning (search exact or symbols): …`
+  and names them (at most ten): text that has no vector yet, unsaved editor text (it never gets one), every changed
+  file when another machine or the built-in model ranks the search, or files past the 64 MiB that the hub holds for
+  such vectors. The vectors are in memory only: no overlay text is written to the index or sent to another machine.
 - **`tx check`** answers the problems on the changed lines (the parser's errors, the unresolved names, and the
   problems of the format and rules commands below) and a `token`. The token binds a commit to exactly these texts.
 - **`tx commit`** takes the `token`, and an optional `message`. It writes the files only when the token is the one

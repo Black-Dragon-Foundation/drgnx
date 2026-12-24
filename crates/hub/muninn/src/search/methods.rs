@@ -34,6 +34,7 @@ use super::engine_owner::{Purpose, Reason};
 use super::engine_pool::EnginePool;
 use super::install::{Event, Refused};
 use super::manage::{PauseWhy, RootState};
+use super::meaning::{MEMORY_LIMIT, Meaning};
 use super::project::{Project, ProjectError, ProjectSpec, Tier2, ViewOf, Wait, project_id};
 use super::saved::Saved;
 use super::worker::WorkerEmbedder;
@@ -181,6 +182,10 @@ pub struct Hub {
     following: OnceLock<()>,
     /// The task that follows the deny-list was started ([`Hub::follow_deny`]).
     following_deny: OnceLock<()>,
+    /// The vectors of the agents' overlay texts ([`super::meaning`]).
+    meaning: Arc<Meaning>,
+    /// The task that drops the vectors of an overlay that ended was started ([`Hub::follow_overlays`]).
+    following_overlays: OnceLock<()>,
     /// The hub's stop tree: the search's owners of turns start in it ([`Hub::configure`]).
     owners: saman::tree::Tree,
 }
@@ -315,6 +320,7 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
                 preview: h.preview.clone(),
                 routes: h.routes.iter().map(|r| (*r).to_string()).collect(),
                 reanchored: h.reanchored,
+                source: None,
             })
             .collect(),
         lag: wire_lag(&a.lag),
@@ -491,6 +497,8 @@ impl Hub {
             shots: clock::Shots::new(tree, "search:shots"),
             following: OnceLock::new(),
             following_deny: OnceLock::new(),
+            meaning: Arc::new(Meaning::new(MEMORY_LIMIT)),
+            following_overlays: OnceLock::new(),
             owners: tree.clone(),
         })
     }
@@ -507,6 +515,8 @@ impl Hub {
     pub async fn close_projects(&self) {
         end_search(&self.projects, self.dirs.get().map(|d| &*d.caches)).await;
         self.projects.end();
+        // the steps were the projects' tasks: what they made goes now
+        self.meaning.retain(|_, _| false);
         // the projects were the engines' users: now the engine's processes, the reranker and the embed worker end
         if let Some(search) = self.search.get() {
             search.stop().await;
@@ -1248,20 +1258,22 @@ impl Hub {
             put_exact(&mut out, ex, &of, &asides);
             return Ok(out);
         }
-        let mut out = if !narrow.is_empty() || !asides.is_empty() {
+        let session = q.session.as_deref();
+        let (mut out, unranked) = if !narrow.is_empty() {
             // the top 100 of the fused list, then the files in scope, then the k asked for
             let mut wide = q.clone();
             wide.k = Some(100);
-            let mut o = self.ranked(host, &wide, &p, &of).await?;
-            // the index holds the old text of a file whose text is not the disk's: none of its hits is an answer
-            o.hits.retain(|h| {
-                asides.get(&h.path).is_none() && (narrow.is_empty() || narrow.allows(&h.path))
-            });
+            let (mut o, unranked) = self.ranked(host, &wide, &p, &of, &asides, session).await?;
+            o.hits.retain(|h| narrow.allows(&h.path));
             o.hits.truncate(q.k.unwrap_or(10).clamp(1, 100) as usize);
-            o
+            (o, unranked)
         } else {
-            self.ranked(host, q, &p, &of).await?
+            self.ranked(host, q, &p, &of, &asides, session).await?
         };
+        // the stored chunks of an aside's path are in no list: a hit of one is of its overlay text
+        for h in &mut out.hits {
+            h.source = asides.get(&h.path).map(|a| overlay::wire_source(a.source));
+        }
         if mode == w::QueryMode::Meaning {
             out.epoch = p.store().epoch().await.map_err(internal)?;
         } else {
@@ -1269,13 +1281,7 @@ impl Hub {
             self.overlay_exact(&asides, q, mode, &narrow, &mut ex)?;
             put_exact(&mut out, ex, &of, &asides);
         }
-        // vectors and the keyword index lag behind these texts by nature: the line names the files they did not rank
-        if mode != w::QueryMode::Text
-            && mode != w::QueryMode::Regex
-            && mode != w::QueryMode::Pattern
-        {
-            out.lag_line.push_str(&overlay::lag_line(&asides));
-        }
+        out.lag_line.push_str(&overlay::lag_line(&unranked));
         Ok(out)
     }
 
@@ -1362,14 +1368,18 @@ impl Hub {
         })
     }
 
-    /// The ranked hits of Q over OF's view of P (names, keywords, paths and vectors fused).
+    /// The ranked hits of Q over OF's view of P (names, keywords, paths and vectors fused), with ASIDES (the texts of
+    /// SESSION that are not on disk) in place of the stored chunks of their paths, and the paths of those that no vector
+    /// ranked.
     async fn ranked(
         &self,
         host: &dyn Host,
         q: &w::QueryParams,
         p: &Arc<Project>,
         of: &ViewOf,
-    ) -> Result<w::QueryAnswer, Error> {
+        asides: &hrafn::aside::Asides,
+        session: Option<&str>,
+    ) -> Result<(w::QueryAnswer, Vec<String>), Error> {
         let (text, scope, k) = (q.text.as_str(), scope_of(q.scope), q.k.unwrap_or(10));
         let builtin = if Self::builtin_on(host) {
             self.builtin().await
@@ -1563,13 +1573,24 @@ impl Hub {
         } else {
             None
         };
+        let plan = self
+            .overlay_ranking(
+                host,
+                p,
+                of,
+                (asides, session),
+                engine_pool.as_ref(),
+                qvec.as_ref().map(|(c, _)| c.as_ref()),
+            )
+            .await?;
         let (pr, at) = (p.clone(), of.root.clone());
-        let mut a = hrafn::rerank::search_reranked(
+        let mut a = hrafn::rerank::search_reranked_with(
             p.store(),
             &q,
             of.view,
             qvec.as_ref().map(|(c, v)| (c.as_ref(), v.as_slice())),
             &hrafn::now_with(move |b, rel| pr.read_now_in(b, &at, rel)),
+            Arc::new(plan.extra),
             reranker
                 .as_deref()
                 .map(|r| r as &dyn hrafn::rerank::Reranker),
@@ -1612,7 +1633,7 @@ impl Hub {
             out.lag_line = out.lag_line.replace(hex.as_str(), label);
             out.label = Some(label.clone());
         }
-        Ok(out)
+        Ok((out, plan.unranked))
     }
 
     /// ROOT's project, with tier 1 current, and the view its questions answer from: the base when BASE, else the

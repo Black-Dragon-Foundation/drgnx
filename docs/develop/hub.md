@@ -6173,8 +6173,16 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
 - **Texts that are not on disk.** A query takes one `hrafn::aside::Asides` value at its start (the asking session's
   overlay, then the editor's unsaved texts, through `muninn::host::Host`) and reads these texts in place of the stored rows
   of the same paths: the structural answers parse them (`hrafn::live::read_asides`), the exact engine scans them
-  (`hrafn::exact::scan_texts`), and a ranked answer gives no hit of their stored rows and names them in its lag line. The value lives for one query: no store row,
-  no cache.
+  (`hrafn::exact::scan_texts`). The value lives for one query: no store row, no cache.
+- **Ranking the texts of overlays.** The stored chunks of those paths are in no ranked list
+  (`hrafn::query::Extra::hidden`). `muninn::search::meaning::Meaning`, one for the hub, ranks the chunks of the overlay
+  texts when the local engine's model ranks the query: it cuts them as tier 1 cuts a file, takes the vector of an
+  unchanged chunk from the shared cache, and keeps the others in memory (`mem_vectors`, 64 MiB). The query waits for no
+  vector. What has none goes to one step for each project, a task of the project that embeds 8 chunks at a time as
+  document requests (the engine answers a query's request before them, and its holds apply; on battery no step starts).
+  A vector goes when no overlay path wants it: the stream store's change on the bus (an overlay ends or loses a path), a
+  change of the deny list, and the hub's stop. A text that the editor holds unsaved gets no vector, and no overlay text
+  goes to a server, a reranker elsewhere or a store file.
 - **Worktrees and the disk.** See [Streams](streams.md#worktrees-and-the-disk).
 
 ## Extensions

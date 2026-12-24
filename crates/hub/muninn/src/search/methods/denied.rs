@@ -234,6 +234,9 @@ impl Hub {
                 let (Some(host), Some(hub)) = (weak.upgrade(), me.upgrade()) else {
                     break;
                 };
+                // a list that changed can deny a path that has an overlay vector: they all go, and the next query makes
+                // those of the paths that the list allows
+                hub.meaning.retain(|_, _| false);
                 let stops = hub.deny().is_err();
                 let mut roots = hub.each_open(stops).await;
                 if stops {

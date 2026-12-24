@@ -582,7 +582,7 @@ fn render_marked(a: &w::QueryAnswer, hashes: &Hashes, line_hashes: bool) -> Stri
     }
     for h in &a.hits {
         out.push_str(&format!(
-            "{}:{}-{}{}  [{}]{}{}\n",
+            "{}:{}-{}{}  [{}]{}{}{}\n",
             h.path,
             h.line_start,
             h.line_end,
@@ -591,6 +591,7 @@ fn render_marked(a: &w::QueryAnswer, hashes: &Hashes, line_hashes: bool) -> Stri
                 .map_or(String::new(), |s| format!("  {s}")),
             h.routes.join(", "),
             if h.reanchored { "  (moved)" } else { "" },
+            source_mark(h.source),
             handle_tail(
                 hashes,
                 &h.path,
