@@ -276,11 +276,20 @@ pub fn apply(
             out[i] = Some(refused(RefuseWhy::RangeRemovedBy(prev.change)));
             continue;
         }
+        let mut new = new_lines(&ch.new);
+        // a file with no line end at its end keeps that when its end changes, unless the new text has one
+        if e == n
+            && !ch.new.ends_with('\n')
+            && file.lines.last().is_some_and(|l| !l.ends_with('\n'))
+            && let Some(last) = new.last_mut()
+        {
+            last.pop();
+        }
         file.edits.push(Edit {
             change: i,
             start: s,
             end: e,
-            new: new_lines(&ch.new),
+            new,
         });
     }
     for (path, mut file) in files {
@@ -292,6 +301,14 @@ pub fn apply(
         let mut cursor = 0;
         for edit in &file.edits {
             result.extend_from_slice(&file.lines[cursor.min(edit.start)..edit.start]);
+            // lines put after a last line with no line end do not join it
+            if edit.start == edit.end
+                && !edit.new.is_empty()
+                && let Some(last) = result.last_mut()
+                && !last.ends_with('\n')
+            {
+                last.push('\n');
+            }
             let first = result.len() as u32 + 1;
             let last = result.len() as u32 + edit.new.len() as u32;
             result.extend(edit.new.iter().cloned());

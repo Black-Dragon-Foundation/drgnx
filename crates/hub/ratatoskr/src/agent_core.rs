@@ -391,6 +391,9 @@ pub async fn serve(
         Params::ChangeEdit(p) => arm!(answer(
             laekr::overlay::serve::wire(f, "change", "edit", p).await
         )),
+        Params::ChangeReplace(p) => arm!(answer(
+            laekr::overlay::serve::wire(f, "change", "replace", p).await
+        )),
         Params::ChangePatch(p) => arm!(answer(
             laekr::overlay::serve::wire(f, "change", "patch", p).await
         )),

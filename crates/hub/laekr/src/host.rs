@@ -29,6 +29,8 @@ pub trait Host: einherjar::host::Host {
     ) -> Boxed<'a, Result<Arc<muninn::search::project::Project>, Error>>;
     /// The grammars the index parses with now, for an overlay's `check`.
     fn parser_set(&self) -> Arc<hrafn::chunk::ParserSet>;
+    /// What the session KEY was sent by its reads (the seen ledger).
+    fn seen<'a>(&'a self, key: String) -> Boxed<'a, villa::Result<Vec<hefill::ledger::Sent>>>;
     /// Why the text of PATH is not shown and the file not written: it is on the deny list in force. `None`: it is not.
     fn denied<'a>(&'a self, path: std::path::PathBuf) -> Boxed<'a, Option<String>>;
     /// The texts under ROOT that the user's editor holds and has not saved: `tx` does not write over them.
@@ -68,6 +70,9 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn parser_set(&self) -> Arc<hrafn::chunk::ParserSet> {
         (**self).parser_set()
+    }
+    fn seen<'a>(&'a self, key: String) -> Boxed<'a, villa::Result<Vec<hefill::ledger::Sent>>> {
+        (**self).seen(key)
     }
     fn denied<'a>(&'a self, path: std::path::PathBuf) -> Boxed<'a, Option<String>> {
         (**self).denied(path)

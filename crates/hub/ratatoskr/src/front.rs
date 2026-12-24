@@ -1586,6 +1586,7 @@ impl Front {
             | Params::StreamsEdit(_)
             | Params::ChangeEdit(_)
             | Params::ChangePatch(_)
+            | Params::ChangeReplace(_)
             | Params::TxCheck(_)
             | Params::TxCommit(_)
             | Params::TxDiscard(_)

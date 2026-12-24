@@ -21,6 +21,7 @@ const CALL: Duration = Duration::from_secs(120);
 
 pub const USAGE: &str = "usage: ratatoskr change edit --session KEY [--root DIR] CHANGES.json\n\
     \x20      ratatoskr change patch --session KEY [--root DIR] PATCH.txt\n\
+    \x20      ratatoskr change replace --session KEY [--root DIR] REPLACE.json\n\
     \x20      ratatoskr tx check|rebase|discard|status --session KEY [--root DIR]\n\
     \x20      ratatoskr tx commit --session KEY [--root DIR] --token TOKEN [--message TEXT]";
 
@@ -47,7 +48,7 @@ pub fn parse(
     let mut p = lexopt::Parser::from_args(args);
     let e = |e: lexopt::Error| villa::Error::invalid(e.to_string());
     let ops: &[&str] = if tool == "change" {
-        &["edit", "patch"]
+        &["edit", "patch", "replace"]
     } else {
         &["check", "commit", "discard", "rebase", "status"]
     };
@@ -121,6 +122,9 @@ impl WorkbenchCommand {
                 let changes: Value = serde_json::from_str(text)
                     .map_err(|e| villa::Error::invalid(format!("the changes file: {e}")))?;
                 args = json!({"changes": changes});
+            } else if self.op == "replace" {
+                args = serde_json::from_str(text)
+                    .map_err(|e| villa::Error::invalid(format!("the replace file: {e}")))?;
             } else {
                 args = json!({"patch": text});
             }

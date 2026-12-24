@@ -68,6 +68,7 @@ pub async fn serve(
     let done = match (tool, op) {
         ("change", "edit") => edit(f, &svc, &seat, &args).await,
         ("change", "patch") => patch(f, &svc, &seat, &args).await,
+        ("change", "replace") => replace(f, &svc, &seat, &args).await,
         ("tx", "check") => {
             let commands = Commands {
                 format: f.settings().workbench_format_command(),
@@ -139,6 +140,26 @@ pub async fn wire(
     let args = match op {
         "edit" => serde_json::json!({"changes": p.changes.unwrap_or_default()}),
         "patch" => serde_json::json!({"patch": p.patch.unwrap_or_default()}),
+        "replace" => {
+            let mut a = serde_json::json!({"handles": p.handles.unwrap_or_default()});
+            let texts = [
+                ("old", p.old),
+                ("new", p.new),
+                ("pattern", p.pattern),
+                ("rewrite", p.rewrite),
+            ];
+            for (key, value) in texts {
+                if let Some(v) = value {
+                    a[key] = serde_json::json!(v);
+                }
+            }
+            for (key, value) in [("word", p.word), ("partial", p.partial)] {
+                if let Some(v) = value {
+                    a[key] = serde_json::json!(v);
+                }
+            }
+            a
+        }
         "commit" => {
             let mut a = serde_json::json!({"token": p.token.unwrap_or_default()});
             if let Some(m) = p.message {
@@ -165,6 +186,24 @@ async fn edit(
 ) -> villa::Result<WorkbenchAnswer> {
     let changes = hefill::apply::changes_from_args(args)?;
     outcomes(f, svc, seat, changes).await
+}
+
+async fn replace(
+    f: &dyn Host,
+    svc: &Service,
+    seat: &Seat,
+    args: &Value,
+) -> villa::Result<WorkbenchAnswer> {
+    let replace = super::replace::from_args(args)?;
+    let paths: Vec<String> = replace.places.iter().map(|p| p.path.clone()).collect();
+    if let Err(why) = super::door::paths(f, &seat.root, paths).await {
+        return Ok(refused(why));
+    }
+    let seen = f.seen(seat.key.clone()).await?;
+    let done = svc
+        .overlay_replace(seat, replace, f.parser_set(), seen)
+        .await?;
+    Ok(ok(done.text()))
 }
 
 async fn patch(

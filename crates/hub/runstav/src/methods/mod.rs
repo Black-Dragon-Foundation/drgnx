@@ -562,6 +562,7 @@ params! {
     StreamsEdit(streams::EditParams),
     ChangeEdit(workbench::WorkbenchParams),
     ChangePatch(workbench::WorkbenchParams),
+    ChangeReplace(workbench::WorkbenchParams),
     TxCheck(workbench::WorkbenchParams),
     TxCommit(workbench::WorkbenchParams),
     TxDiscard(workbench::WorkbenchParams),

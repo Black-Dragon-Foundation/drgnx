@@ -191,6 +191,14 @@ pub const TOOL_TABLE: &[ToolRow] = &[
         "a patch becomes changes by handle in the overlay; a chat changes no file",
     ),
     op(
+        "change",
+        "change",
+        "replace",
+        CORE,
+        Writes::BoundNotChat,
+        "replaces in the named places in the caller's overlay; a chat changes no file",
+    ),
+    op(
         "tx",
         "tx",
         "check",

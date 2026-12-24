@@ -348,3 +348,137 @@ fn an_agent_finds_changes_and_commits_five_places_in_five_calls() {
     })
     .unwrap();
 }
+
+/// A comment that holds the name and must stay: a rename that changes it changed a wrong place.
+const DECOY: &str = "// MAX_ATTEMPTS was 5 before the May incident: this note stays.\n";
+
+/// The output of the shell SCRIPT in DIR, and its cost as one call of a shell tool.
+fn shell(b: &saman::Blocking, dir: &Path, cost: &mut Cost, script: &str) -> String {
+    let out = ratatoskr::proc::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(script)
+        .current_dir(dir)
+        .output(b)
+        .unwrap();
+    assert!(out.status.success(), "{script}: {out:?}");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    cost.add(&json!({"command": script}), &text);
+    text
+}
+
+/// [`project`] with the decoy at the top of `src/status.rs`, committed.
+fn project_with_decoy(b: &saman::Blocking, root: &Root) -> (PathBuf, Vec<(&'static str, String)>) {
+    let (dir, mut files) = project(b, root);
+    let (path, text) = &mut files[2];
+    text.insert_str(0, DECOY);
+    eitri::fs::write(b, dir.join(*path), &*text).unwrap();
+    git(b, &dir, &["commit", "-q", "-am", "two"]);
+    (dir, files)
+}
+
+/// The rename of a name in five places of three files, with a decoy that must stay: a search, one `change replace`, a check
+/// and a commit, beside `grep`, `sed`, a look at the diff, the repair of the decoy and a commit.
+#[test]
+fn a_replace_renames_five_places_in_four_calls_and_leaves_the_decoy() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let (proj, files) = project_with_decoy(b, &root);
+        let mut hub = Hub::start(b, &root, 1);
+        let socket = root.socket(b);
+        hub.wait_ready(b, &socket);
+        let mut c = Client::open(b, &socket);
+        c.hello(b, &socket);
+        let bound = call(
+            &mut c,
+            1,
+            "outside/bind",
+            json!({"kind": "test", "root": proj, "role": "worker"}),
+        );
+        assert!(bound["error"].is_null(), "{bound}");
+        let mut bridge = Bridge::start_in(b, &root, &proj);
+        bridge.handshake(b);
+        let mut agent = Agent {
+            bridge,
+            id: 100,
+            cost: Cost::default(),
+        };
+        let lines = agent.ask(
+            b,
+            "code",
+            json!({"op": "search", "args": {"query": OLD, "mode": "text"}}),
+        );
+        let wanted: Vec<String> = places(&files)
+            .iter()
+            .filter(|(_, _, line)| !line.starts_with("//"))
+            .map(|(path, line, _)| format!("{path}:{line}"))
+            .collect();
+        assert_eq!(wanted.len(), 5);
+        for place in &wanted {
+            assert!(lines.contains(place), "{place}: {lines}");
+        }
+        let replaced = agent.ask(
+            b,
+            "change",
+            json!({"op": "replace", "args": {"handles": wanted, "old": OLD, "new": NEW, "word": true}}),
+        );
+        assert!(
+            replaced.starts_with("replaced 5 matches in 3 files"),
+            "{replaced}"
+        );
+        let checked = agent.ask(b, "tx", json!({"op": "check"}));
+        let token = checked
+            .lines()
+            .find_map(|l| l.strip_prefix("token: "))
+            .unwrap_or_else(|| panic!("{checked}"))
+            .to_owned();
+        let done = agent.ask(
+            b,
+            "tx",
+            json!({"op": "commit", "args": {"token": token, "message": "rename the retry limit"}}),
+        );
+        assert!(done.starts_with("committed 3 files"), "{done}");
+        let ours = std::mem::take(&mut agent.cost);
+        for (path, text) in &files {
+            let want = text
+                .replace(OLD, NEW)
+                .replace(&DECOY.replace(OLD, NEW), DECOY);
+            assert_eq!(disk(b, &proj, path), want, "{path}");
+        }
+
+        // the same with a shell, on the files as they were
+        git(b, &proj, &["reset", "-q", "--hard", "HEAD~1"]);
+        let mut sed = Cost::default();
+        shell(b, &proj, &mut sed, "grep -rn MAX_ATTEMPTS src");
+        shell(
+            b,
+            &proj,
+            &mut sed,
+            "sed -i 's/\\bMAX_ATTEMPTS\\b/RETRY_LIMIT/g' src/retry.rs src/client.rs src/status.rs",
+        );
+        let diff = shell(b, &proj, &mut sed, "git diff");
+        let wrong = diff
+            .lines()
+            .filter(|l| l.starts_with("+//") && l.contains(NEW))
+            .count();
+        assert_eq!(wrong, 1, "{diff}");
+        shell(
+            b,
+            &proj,
+            &mut sed,
+            "sed -i '1s/RETRY_LIMIT/MAX_ATTEMPTS/' src/status.rs",
+        );
+        shell(b, &proj, &mut sed, "git commit -am 'rename the retry limit'");
+
+        let figures = format!("ours {ours:?}; sed {sed:?}");
+        assert_eq!((ours.calls, sed.calls), (4, 5), "{figures}");
+        // measured: ours 387 bytes sent and 1163 answered; sed 277 sent and 1922 answered. The shell changed the comment
+        // too, and only its diff showed it.
+        assert!(ours.answered < sed.answered, "{figures}");
+        assert!(
+            ours.sent + ours.answered < sed.sent + sed.answered,
+            "{figures}"
+        );
+        hub.end(b);
+    })
+    .unwrap();
+}

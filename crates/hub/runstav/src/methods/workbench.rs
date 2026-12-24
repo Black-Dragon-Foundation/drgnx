@@ -21,6 +21,27 @@ pub struct WorkbenchParams {
     /// `change/patch`: the patch, with context lines and no line numbers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch: Option<String>,
+    /// `change/replace`: the places, each a handle, `PATH:LINE`, `PATH:A-B` or `PATH:all`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handles: Option<Vec<String>>,
+    /// `change/replace`: the literal text to find.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old: Option<String>,
+    /// `change/replace`: the text for `old`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new: Option<String>,
+    /// `change/replace`: only where `old` is not a part of a longer name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word: Option<bool>,
+    /// `change/replace`: the structural pattern, with `$A` holes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    /// `change/replace`: what each match of `pattern` becomes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewrite: Option<String>,
+    /// `change/replace`: change the places that match when others do not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<bool>,
     /// `tx/commit`: the token that `tx/check` gave.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
@@ -97,6 +118,12 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User], writes: false,
             doc: "a patch with context and no line numbers, as changes in a session's overlay (the disk is not written)",
+        ),
+        method!(
+            "change/replace", ChangeReplace(WorkbenchParams) -> WorkbenchAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "one matcher over a list of handles or places, into the overlay; answers the changed lines",
         ),
         method!(
             "tx/check", TxCheck(WorkbenchParams) -> WorkbenchAnswer,

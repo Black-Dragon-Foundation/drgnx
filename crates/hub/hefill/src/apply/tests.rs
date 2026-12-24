@@ -403,3 +403,29 @@ fn the_request_of_an_edit_is_the_changes_in_the_order_given() {
         assert!(changes_from_args(&bad).is_err(), "{bad}");
     }
 }
+
+/// A file whose last line has no line end keeps that when its end changes; lines put after it do not join it.
+#[test]
+fn a_last_line_with_no_line_end_stays_so_and_is_not_joined() {
+    let mut t = texts("one\ntwo");
+    let at = |start: u32, end: u32| Target::Range {
+        path: "a.rs".to_owned(),
+        start,
+        end,
+    };
+    let change = Change {
+        at: at(2, 2),
+        new: "TWO".to_owned(),
+    };
+    apply(&mut t, &[change], &no_old);
+    assert_eq!(t["a.rs"], "one\nTWO");
+    let after = Change {
+        at: Target::Insert {
+            path: "a.rs".to_owned(),
+            after: 2,
+        },
+        new: "three\n".to_owned(),
+    };
+    apply(&mut t, &[after], &no_old);
+    assert_eq!(t["a.rs"], "one\nTWO\nthree\n");
+}

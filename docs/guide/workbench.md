@@ -58,6 +58,19 @@ that drgnx runs): commit or discard first.
   A handle that a `code` answer gave for a file of the overlay is a handle of the overlay's text, so it is accepted by
   an edit in that overlay. A handle of text that your editor holds and has not saved is refused by that name: save the
   file first.
+- **`change replace`** makes one replacement in a list of places. `handles` names them: each entry is a handle, a
+  `path:line` as a search answer gives it, `path:12-40` (at most 50 lines), or `path:all` for a whole file. Give `old` and
+  `new` (literal text; with `word`, only whole words), or a structural `pattern` and its `rewrite` (only for a language
+  with a grammar; a match belongs to a place when it begins in its lines).
+  - All places are found on the text before the call. So a place that adds lines does not move the next one. Two places
+    with different lines that share a line are refused.
+  - When one place has no match, nothing changes and the answer names each such place. With `partial: true`, the other
+    places change.
+  - A handle of other text is refused. A `path:line` place is refused when the session read other text at one of its
+    lines: read the file again, or give a handle. A `path:line` place proves less than a handle: the lines can move
+    after the search, so look at the lines that the answer shows.
+  - The answer shows each changed line before and after, in short form (at most 30), and names each file that changed
+    since the session read it.
 - **`code` reads the overlay.** `read`, `symbols`, `outline`, `usages`, exact `search` and structural `pattern` search
   of the agent answer from the overlay text of a changed file (parsed at read time), and from the disk for every other
   file. Another agent and you do not see the overlay. A structural answer says how many overlay files have no vectors.
@@ -102,8 +115,9 @@ that drgnx runs): commit or discard first.
 After a commit, the files are reported as the agent's edit (the same record that a report of edited files makes), so the Work
 cockpit shows them.
 
-The same ops are open to you from a terminal: `ratatoskr change edit|patch --session KEY FILE` and
-`ratatoskr tx check|commit|discard|rebase|status --session KEY` (the methods `change/edit`, `change/patch`, `tx/check`,
+The same ops are open to you from a terminal: `ratatoskr change edit|patch|replace --session KEY FILE` and
+`ratatoskr tx check|commit|discard|rebase|status --session KEY` (the methods `change/edit`, `change/patch`,
+`change/replace`, `tx/check`,
 `tx/commit`, `tx/discard`, `tx/rebase`, `tx/status`, user class).
 
 ### The format and rules commands

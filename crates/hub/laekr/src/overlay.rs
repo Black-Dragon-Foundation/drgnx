@@ -15,6 +15,7 @@
 pub mod check;
 pub mod commit;
 pub mod door;
+pub mod replace;
 pub mod serve;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -248,14 +249,14 @@ impl ResolveView for DiskView<'_> {
 }
 
 /// The edit of SEAT's overlay, on the store's thread.
-fn edit_in(
+fn edit_in<T>(
     b: &saman::Blocking,
     st: &mut Store,
     seat: &Seat,
-    changes: &[Change],
+    changes_of: impl FnOnce(&BTreeMap<String, String>) -> villa::Result<(Vec<Change>, T)>,
     disk: &BTreeMap<String, Option<String>>,
     now: u64,
-) -> villa::Result<Vec<Outcome>> {
+) -> villa::Result<(Vec<Outcome>, T)> {
     let worktree = seat.root.to_string_lossy().into_owned();
     let s = st.overlay_open(b, &seat.key, &worktree, &seat.branch)?;
     let state = st.overlay_state(s)?;
@@ -278,7 +279,8 @@ fn edit_in(
         }
     }
     let mut texts = before.clone();
-    let out = hefill::apply::apply(&mut texts, changes, &|_| None);
+    let (changes, extra) = changes_of(&texts)?;
+    let out = hefill::apply::apply(&mut texts, &changes, &|_| None);
     let cause = Cause {
         session: Some(seat.key.clone()),
         turn: Some(now.to_string()),
@@ -317,7 +319,7 @@ fn edit_in(
     if !touched.is_empty() {
         st.overlay_event(s, &OverlayEvent::Changed { paths: touched })?;
     }
-    Ok(out)
+    Ok((out, extra))
 }
 
 /// What a commit that has begun works from: the overlay's stream, its files and their base.
@@ -384,8 +386,43 @@ impl Service {
             disk.insert(path.to_owned(), read_text(&seat.root.join(path)).await?);
         }
         let (seat, now) = (seat.clone(), now_ms());
-        self.call(move |b, st| edit_in(b, st, &seat, &changes, &disk, now))
-            .await?
+        self.call(move |b, st| {
+            edit_in(b, st, &seat, |_| Ok((changes, ())), &disk, now).map(|(out, ())| out)
+        })
+        .await?
+    }
+
+    /// `change replace` over the overlay of SEAT: the matcher runs over the texts that the call finds, and the changes go
+    /// in as one edit, or none does. SEEN is what the session was sent by its reads.
+    pub(crate) async fn overlay_replace(
+        &self,
+        seat: &Seat,
+        replace: replace::Replace,
+        set: Arc<ParserSet>,
+        seen: Vec<hefill::ledger::Sent>,
+    ) -> villa::Result<replace::Replaced> {
+        let mut disk: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for place in &replace.places {
+            if outside(&place.path) || disk.contains_key(&place.path) {
+                continue;
+            }
+            let text = read_text(&seat.root.join(&place.path)).await?;
+            disk.insert(place.path.clone(), text);
+        }
+        let (seat, now) = (seat.clone(), now_ms());
+        let (_, replaced) = self
+            .call(move |b, st| {
+                edit_in(
+                    b,
+                    st,
+                    &seat,
+                    |texts| replace::plan(texts, &replace, &set, &seen),
+                    &disk,
+                    now,
+                )
+            })
+            .await??;
+        Ok(replaced)
     }
 
     /// Each file that the overlay of SEAT touched: its text on the disk when it was first touched, and its text now.

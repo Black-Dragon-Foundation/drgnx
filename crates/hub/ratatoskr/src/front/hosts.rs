@@ -641,6 +641,16 @@ impl laekr::host::Host for Front {
     fn parser_set(&self) -> Arc<hrafn::chunk::ParserSet> {
         self.search.parsers().current()
     }
+    fn seen<'a>(&'a self, key: String) -> Boxed<'a, villa::Result<Vec<hefill::ledger::Sent>>> {
+        Box::pin(async move {
+            let Some(db) = muninn::host::Host::runtime_db(self) else {
+                return Ok(Vec::new());
+            };
+            db.read(move |c| hefill::seen::ledger_of(c, &key))
+                .await
+                .map_err(|e| villa::Error::invalid(format!("the seen ledger: {e}")))
+        })
+    }
     fn denied<'a>(&'a self, path: std::path::PathBuf) -> Boxed<'a, Option<String>> {
         Box::pin(async move {
             // a deny list that cannot be read refuses, with its own words
