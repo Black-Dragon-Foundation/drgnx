@@ -2565,7 +2565,9 @@ longer than a fixed 60 s on a loaded machine and the attempt could not start): `
 deadline for the window, and at its end reads the process group's work (`draugr::progress::group_work`: CPU ticks of
 `/proc/PID/stat` and `rchar` + `wchar` of `/proc/PID/io`); a group that worked gets the deadline armed again, one that did
 not is killed ("made no progress for N s"). A slow tool that works is never failed; the job's own time box is the only
-absolute bound. Where `/proc` is not there (macOS) the window's end kills, as before. In `serve::disk`, btrfs under 16 GiB would plan as if below the stop floor (the floor evictions are then ordered, as
+absolute bound. On macOS `group_work` reads the group from `proc_listpgrppids` and each member's CPU time and disk bytes
+from `proc_pid_rusage`; bytes of pipes and sockets are not counted there. A Mac stage's unit listing has the same kind
+of bound. In `serve::disk`, btrfs under 16 GiB would plan as if below the stop floor (the floor evictions are then ordered, as
 `df` doesn't show the shortage), but the rule is off (`forseti::disk::SPACE_RULES_ACT`); `apply` records `Evicted::freed` as the `df` change around each removal, and the
 `Ratios` kept per kind scale what the quota counts a removal to give back. `plan_with` takes the merged set
 (`Pins::merged`) first, then build output idle over two hours. A read-only tree is made writable by its owner to be
