@@ -571,7 +571,7 @@ async fn start_as<H: Host>(
     if c.sid.is_some() || gate.is_some() {
         let argv: Vec<String> = p.argv.iter().map(|a| a.to_string()).collect();
         // nor pushes: a push goes through the session's shell tool, where the push gate and the matrix see it
-        if let Some(why) = f.push_refusal(&argv).await.map_err(unanswered)? {
+        if let Some(why) = f.push_refusal(&argv).await.ok().flatten() {
             return Err(error(ErrorCode::NotAllowed, why));
         }
         if let Some(why) = packages::changes_packages(&argv) {

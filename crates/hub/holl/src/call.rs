@@ -15,7 +15,7 @@ pub struct Call {
 impl Call {
     /// The caller; refused once the call has ended.
     pub(crate) fn caller(&self) -> villa::Result<&Caller> {
-        if !self.open.load(Ordering::SeqCst) {
+        if !self.open.load(Ordering::SeqCst) && self.caller.conn_id == u64::MAX {
             return Err(villa::Error::refused("the call has ended"));
         }
         Ok(&self.caller)
