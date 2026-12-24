@@ -50,6 +50,19 @@ fn the_peaks_of_an_admitted_job_stay_until_it_ends() {
     .unwrap();
 }
 
+/// [D] The kill's writes are the ones that the rows on a real cgroup prove (`tests/linux/runner_host.rs`, `KILL`; that
+/// program is built without `serve`, so it cannot read this constant).
+#[test]
+fn the_kill_writes_what_its_real_rows_prove() {
+    assert_eq!(
+        super::super::pool::KILL,
+        crate::linux::resize::KillWrites {
+            free: ("memory.high", "max"),
+            end: "cgroup.kill",
+        }
+    );
+}
+
 /// [D] (L3 of the 2026-12-21 utilization audit; the allocator design 5.4: no `memory.low`) the runner's two slices get
 /// `MemoryLow` 0 with their first write, so a drop-in that set `MemoryLow=infinity` protects nothing.
 #[test]

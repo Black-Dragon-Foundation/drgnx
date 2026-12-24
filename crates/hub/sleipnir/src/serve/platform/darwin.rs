@@ -461,7 +461,13 @@ impl Platform for DarwinPlatform {
         attempt::active(b, Path::new(unit))
     }
 
-    fn kill(&self, b: &saman::Blocking, _dir: &Path, id: &str, _file: &str) -> villa::Result<()> {
+    fn kill(
+        &self,
+        b: &saman::Blocking,
+        _dir: &Path,
+        id: &str,
+        _w: &crate::linux::resize::KillWrites,
+    ) -> villa::Result<()> {
         for d in self.dirs_of(b, id) {
             attempt::kill(b, &d)
                 .map_err(|e| villa::Error::unavailable(format!("{}: {e}", d.display())))?;

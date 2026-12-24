@@ -2628,7 +2628,7 @@ cgroups and PSI); `DarwinPlatform` is a Mac's ("A Mac runner", above). What a pl
 | Area | Methods | Linux |
 |---|---|---|
 | probe and contract | `machine`, `limits`, `boot_id`, `contract`, `survives_link`, `job_runner` | `linux::probe`, linger, podman's caps check (`podman` feature), `Probe::devices` (`gpu`: a DRM render node of a real driver, not `vgem`/`vkms`, or NVIDIA's `nvidiactl` with a `nvidiaN`; `kvm`: `/dev/kvm`; each only when this user may open it read-write, by permissions alone: nothing is opened). Jobs don't get these devices yet: no `--device` goes into a job's container |
-| attempts | `launch`, `active`, `kill` | `job.json`, `sleipnir job-exec` in a transient unit; the kill writes `cgroup.kill` of the job's container scope, and asks `podman kill` only when no scope is there |
+| attempts | `launch`, `active`, `kill` | `job.json`, `sleipnir job-exec` in a transient unit; the kill (`resize::kill_job`, with the pool's `KILL` writes) takes the memory limit off the job's slice, because job-exec is in that slice too and a small limit holds its verdict back, then writes `cgroup.kill` of the job's container scope; it asks `podman kill` only when no scope is there |
 | caps | `current_mib`, `pause`, `unpause`, `weight_unit`, `set_properties` | the job slice's cgroup (`set_properties` takes the pool's `Order`s, the one writer), `linux::resize` |
 | cleanup | `cleanup` | containers, units, attempt folders, bundles (`serve::cleanup`) |
 | disk | `df`, `btrfs_unallocated`, `disk_quota_gb` | `statvfs` of the root (with `test-hooks`, the facts file's disk); `/sys/fs/btrfs`; `runner.conf`'s `[disk] quota_gb` |
