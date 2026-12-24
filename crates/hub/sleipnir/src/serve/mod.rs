@@ -1149,6 +1149,7 @@ impl<W: Write + 'static> Serve<W> {
                 }
                 Next::Go
             }
+            Frame::Priority { r, priority } => self.priority_told(&r, priority),
             Frame::Rules {
                 battery_ok,
                 heavy_until,
@@ -2227,8 +2228,7 @@ pub(crate) fn warm_est(mem_p95_mib: u64) -> forseti::estimate::KeyEstimate {
         wall_p50_s: Some(30.0),
         wall_p95_s: Some(60.0),
         cpu_p50: Some(1.0),
-        par_peak: None,
-        protected: false,
+        ..Default::default()
     }
 }
 

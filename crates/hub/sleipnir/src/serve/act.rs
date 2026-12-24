@@ -67,6 +67,30 @@ impl FreezeWhy {
     }
 }
 
+/// The figures that an act was decided on, for its log line.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Figures {
+    pub free_mib: i64,
+    pub avail_mib: u64,
+    pub swap_free_mib: u64,
+    pub need_mib: u64,
+    pub priority: forseti::Priority,
+}
+
+impl Figures {
+    /// In words: the machine's memory, then the job's.
+    pub(super) fn words(self) -> String {
+        format!(
+            "{} {} {} {} {}",
+            self.free_mib,
+            self.avail_mib,
+            self.swap_free_mib,
+            self.need_mib,
+            self.priority.number()
+        )
+    }
+}
+
 /// The act of [`Serve::acted`]: the platform's call, on the control class; Ok: it took.
 type Work = Box<dyn FnOnce(&saman::Blocking) -> villa::Result<()> + Send>;
 
@@ -195,12 +219,14 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// Does the controller's action A (the frame and the settle are done by the link): WHY is what a freeze is for, and
-    /// NEED_OF gives the need of a job (MiB) the facts held.
-    pub(super) fn act(&mut self, a: &Action, why: FreezeWhy, need_of: impl Fn(&JobId) -> u64) {
+    /// FIGURES gives the figures that the controller decided on, for an act on a job.
+    pub(super) fn act(&mut self, a: &Action, why: FreezeWhy, figures: impl Fn(&JobId) -> Figures) {
         match a {
             Action::Slow { job } => self.slow_job(job, true),
             Action::Unslow { job } => self.slow_job(job, false),
-            Action::Shed { job } | Action::KillPresent { job } => self.shed(job, why),
+            Action::Shed { job } | Action::KillPresent { job } => {
+                self.shed(job, why, figures(job));
+            }
             Action::Unended { job } => annall::eline!(
                 "sleipnir serve: job {} did not end though it was asked to for critical memory; another job may be ended",
                 job.0
@@ -210,7 +236,7 @@ impl<W: Write + 'static> Serve<W> {
                 reclaim_mib,
                 for_prio,
             } => {
-                self.freeze(job, *reclaim_mib, why, *for_prio, need_of(job));
+                self.freeze(job, *reclaim_mib, why, *for_prio, figures(job));
             }
             Action::Thaw { job } => self.thaw(job),
             Action::Cool { job, until_ms } => self.cool(job, *until_ms),
@@ -219,6 +245,7 @@ impl<W: Write + 'static> Serve<W> {
             // the tokens, the re-read and the settle are the controller's state (`Ctl`, their one store): the pool reads
             // the tokens at its sizing after each look, and the wait reads the two deadlines
             Action::Tokens { .. }
+            | Action::Reclaim { .. }
             | Action::ArmReRead { .. }
             | Action::DisarmReRead
             | Action::Pull { .. }
@@ -271,18 +298,25 @@ impl<W: Write + 'static> Serve<W> {
         );
     }
 
-    /// Sheds JOB for WHY (and the one-job kill of a present runner): one log line, then the record (its act, and
-    /// `killed`, so a restarted `serve` does not act on it again while it ends), then the kill with the reason
+    /// The hub's `priority` frame: attempt R counts with PRIORITY from now on, for the controller's rank and for its CPU
+    /// and disk weights.
+    pub(super) fn priority_told(&mut self, _r: &JobRef, _priority: forseti::Priority) -> Next {
+        Next::Go
+    }
+
+    /// Sheds JOB for WHY (and the one-job kill of a present runner): one log line with its FIGURES, then the record (its
+    /// act, and `killed`, so a restarted `serve` does not act on it again while it ends), then the kill with the reason
     /// `evicted`; job-exec's verdict is `shed`, and the hub requeues it. The kill goes when the record landed
     /// ([`Serve::acted`]).
-    fn shed(&mut self, job: &JobId, why: FreezeWhy) {
+    fn shed(&mut self, job: &JobId, why: FreezeWhy, figures: Figures) {
         let Some((r, dir)) = self.acted_on(job) else {
             return;
         };
         annall::eline!(
-            "sleipnir serve: the controller sheds job {}: {}",
+            "sleipnir serve: the controller sheds job {}: {} ({})",
             job.0,
-            why.words()
+            why.words(),
+            figures.words()
         );
         self.acted(
             "shed",
@@ -300,16 +334,17 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// Freezes JOB for WHY (FOR_PRIO: a priority freeze, for a waiting head of that priority): the freezer, then (once
-    /// it took) the record (its freeze from now, its need NEED_MIB, what it is for), the pool's reclaim of RECLAIM_MIB
-    /// and the hub's `froze`. A freeze the platform refused writes nothing, and the controller hears it.
+    /// it took) the record (its freeze from now, its need, what it is for), the pool's reclaim of RECLAIM_MIB and the hub's
+    /// `froze`. A freeze the platform refused writes nothing, and the controller hears it.
     fn freeze(
         &mut self,
         job: &JobId,
         reclaim_mib: u64,
         why: FreezeWhy,
         for_prio: Option<forseti::Priority>,
-        need_mib: u64,
+        figures: Figures,
     ) {
+        let need_mib = figures.need_mib;
         let since_ms = jobexec::wall_ms();
         let Some((r, dir, box_left_s)) = self
             .live_attempt(&job.0)
@@ -319,14 +354,16 @@ impl<W: Write + 'static> Serve<W> {
         };
         match for_prio {
             Some(p) => annall::eline!(
-                "sleipnir serve: the controller freezes job {} for a waiting job of priority {}",
+                "sleipnir serve: the controller freezes job {} for a waiting job of priority {} ({})",
                 job.0,
-                p.number()
+                p.number(),
+                figures.words()
             ),
             None => annall::eline!(
-                "sleipnir serve: the controller freezes job {}: {}",
+                "sleipnir serve: the controller freezes job {}: {} ({})",
                 job.0,
-                why.words()
+                why.words(),
+                figures.words()
             ),
         }
         let (platform, id) = (self.platform.clone(), r.run_id());

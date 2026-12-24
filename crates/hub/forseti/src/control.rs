@@ -16,7 +16,7 @@ mod targets;
 #[cfg(test)]
 mod tests;
 
-pub use targets::{CRITICAL_MEMORY, Pressure, Signal, StageTargets, Targets};
+pub use targets::{CRITICAL_MEMORY, DiskFreeze, Pressure, Signal, StageTargets, Targets};
 
 /// The pressure window, ms: every trigger window and every settle deadline is this long.
 pub const WINDOW_MS: u64 = 2000;
@@ -46,6 +46,8 @@ pub enum Reason {
     /// A job of priority PRIO waits for room here, and the controller makes it room from running jobs of a lower priority
     /// (the priority-room design, 2026-12-20): it slows, then freezes them; it never kills for priority.
     PriorityRoom { prio: Priority },
+    /// JOB is frozen here for memory: it goes on before a job of an equal or a lower priority starts.
+    PausedFirst { job: JobId },
 }
 
 impl Reason {
@@ -75,6 +77,7 @@ impl Reason {
             Reason::PriorityRoom { prio } => WaitReason::PriorityRoom {
                 prio: prio.number(),
             },
+            Reason::PausedFirst { job } => WaitReason::PausedFirst(job.clone()),
         }
     }
 }
@@ -106,14 +109,14 @@ impl State {
     /// The reason that holds JOB off this machine in this state, if one does: every state but `Fill` holds a job by its
     /// reason, except the drain for JOB itself (a machine that drains for a head keeps the room for that head; the head
     /// is judged by the room, never held by its own reservation).
-    pub fn holds(&self, job: &JobId) -> Option<&Reason> {
+    pub fn holds(&self, job: &JobId) -> Option<Reason> {
         match self {
             State::Fill => None,
             State::Hold(Reason::Drain { head }) if head == job => None,
             State::Hold(reason)
             | State::Slow { reason, .. }
             | State::Shed { reason, .. }
-            | State::Freeze { reason, .. } => Some(reason),
+            | State::Freeze { reason, .. } => Some(reason.clone()),
         }
     }
 }
@@ -141,6 +144,23 @@ pub struct Ctl {
     pub room_head: Option<RoomHead>,
     /// The room the controller makes for that head; none: it makes none now.
     pub room: Option<RoomAct>,
+    /// While a job is frozen for memory and the start rule lets a job in: the priority that a job must be over to start
+    /// ([`StateFrame::above`]).
+    pub above: Option<Priority>,
+    /// The windows in a row in which the disk was at its freeze target with two or more jobs that run.
+    pub disk_windows: u32,
+    /// The last look at a freeze for memory; none: no job is frozen for memory. Not stored: after a restart the look
+    /// starts again.
+    pub pause: Option<PauseLook>,
+}
+
+/// The controller's last look at a machine on which a job is frozen for memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PauseLook {
+    /// Free for jobs then, MiB: while it rises the reclaim works, and no other job is acted on.
+    pub free_mib: i64,
+    /// The reclaim goes on until free for jobs is over the cache margin and its band.
+    pub pushing: bool,
 }
 
 /// What the controller does for a head that waits for room: the head's priority and when it acted last (the next stage
@@ -195,6 +215,51 @@ pub struct Running {
     pub freezes: u32,
     /// No new freeze of it before this time, ms (its record's, written by `serve` on [`Action::Cool`]); 0: none.
     pub cool_until_ms: u64,
+    /// The pressure its freeze was for (its record's), so the thaw knows if it waits for memory or for the disk.
+    pub frozen_signal: Option<Signal>,
+    /// What it has in swap now, MiB (its slice's `memory.swap.current`).
+    pub swap_mib: u64,
+    /// The reclaim of its frozen memory.
+    pub push: Push,
+    /// It may use swap. A keyed job may not: a freeze of it for memory frees nothing.
+    pub may_swap: bool,
+    /// Its stage has a parser that reads rows: a test job, which waits longer in the rank than a build.
+    pub test_job: bool,
+    /// It has a cache in common, for writing, with another running job, which can wait for a lock that this one holds.
+    pub shares_lock: bool,
+    /// The user paused it: it stands still already, and only the user lets it go on.
+    pub held: bool,
+}
+
+impl Running {
+    /// Its processes run: neither the controller nor the user holds them.
+    pub fn runs(&self) -> bool {
+        self.frozen_since_ms.is_none() && !self.held
+    }
+
+    /// The controller froze it for a pressure of the machine's memory (not of its disk, and not for a waiting job).
+    pub fn paused_for_memory(&self) -> bool {
+        self.frozen_since_ms.is_some() && self.frozen_for.is_none() && !self.paused_for_disk()
+    }
+
+    /// The controller froze it for the pressure of the machine's disk.
+    pub fn paused_for_disk(&self) -> bool {
+        self.frozen_since_ms.is_some()
+            && self.frozen_for.is_none()
+            && self.frozen_signal == Some(Signal::IoFullSystem)
+    }
+}
+
+/// Where the reclaim of a frozen job's memory stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Push {
+    /// A step may be ordered.
+    #[default]
+    Can,
+    /// A step runs, or its effect is not read yet.
+    Runs,
+    /// The last step moved next to nothing: no more is ordered in this freeze.
+    Dry,
 }
 
 /// The job the hub would give next, with its estimate and the memory it declares at least (its `mem.min`): the start
@@ -225,7 +290,8 @@ pub struct Facts {
     pub floor_mib: u64,
     pub ceiling_mib: u64,
     pub user_need_mib: u64,
-    pub swap: bool,
+    /// The free swap (zram and swap files too); 0: the machine has none, or it is full.
+    pub swap_free_mib: u64,
     pub cores: u32,
     pub pressure: Pressure,
     pub running: Vec<Running>,
@@ -302,6 +368,11 @@ pub enum Action {
         /// A priority freeze: for a waiting head of this priority; none: a freeze for pressure.
         for_prio: Option<Priority>,
     },
+    /// The next step of the reclaim of frozen JOB's memory: MIB MiB to swap.
+    Reclaim {
+        job: JobId,
+        mib: u64,
+    },
     Thaw {
         job: JobId,
     },
@@ -351,6 +422,14 @@ pub struct StateFrame {
     /// the head may start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backfill: Option<Backfill>,
+    /// While a job is frozen here for memory: only a job of a strictly higher priority than this one may start beside it;
+    /// none: no job may, or none is frozen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above: Option<Priority>,
+    /// The swap that a freeze for memory may use here, MiB ([`pause_swap_mib`]): with enough of it a job counts with its
+    /// usual need, not with its `mem_p95` ([`KeyEstimate::counted_mib`]). 0: this machine freezes no job for memory.
+    #[serde(default)]
+    pub pause_swap_mib: u64,
 }
 
 /// The backfill window of a runner that drains for a head (the allocator design, 5.2; approved by the user 2026-12-21).
@@ -404,22 +483,24 @@ pub fn backfill_window(
 /// has a backfill window, the job has a memory and a wall estimate (a job with none never backfills), and it ends
 /// before the head's room exists or its room is spare then. The room now is the one formula's, judged apart.
 pub fn may_backfill(est: &KeyEstimate, frame: &StateFrame) -> bool {
-    let (Some(b), Some(mem), Some(wall)) = (frame.backfill, est.mem_p95_mib, est.wall_p95_s) else {
+    let mem = est.counted_mib(frame.pause_swap_mib);
+    let (Some(b), Some(mem), Some(wall)) = (frame.backfill, mem, est.wall_p95_s) else {
         return false;
     };
     wall <= b.before_s as f64 || mem <= b.spare_mib
 }
 
-/// The reason FRAME's state holds JOB, with estimate EST, off its machine: [`State::holds`], except that a job that may
-/// backfill ([`may_backfill`]) is not held by the drain for another head, and a light job (not HEAVY) with a memory
-/// estimate is not held by the disk's pressure on a machine no user sits at ([`StateFrame::lets_light`]). One with no
+/// The reason FRAME's state holds JOB, of priority PRIO with estimate EST, off its machine: [`State::holds`], except that
+/// a job that may backfill ([`may_backfill`]) is not held by the drain for another head, and a light job (not HEAVY) with a
+/// memory estimate is not held by the disk's pressure on a machine no user sits at ([`StateFrame::lets_light`]). One with no
 /// estimate is held: the settle that guards such a start runs in `fill` only.
-pub fn holds_for<'a>(
-    frame: &'a StateFrame,
+pub fn holds_for(
+    frame: &StateFrame,
     job: &JobId,
+    _prio: Priority,
     est: &KeyEstimate,
     heavy: bool,
-) -> Option<&'a Reason> {
+) -> Option<Reason> {
     match frame.state.holds(job) {
         Some(Reason::Drain { .. }) if may_backfill(est, frame) => None,
         Some(_) if !heavy && est.mem_p95_mib.is_some() && frame.lets_light() => None,
@@ -510,15 +591,26 @@ pub(crate) fn mode_of(f: &Facts) -> Mode {
     }
 }
 
-/// What a job with estimate EST takes on this machine: its `mem_p95`; with no rows, `cache_margin(0)` away and on a
-/// dedicated machine, `ceiling / 2` present.
-pub fn est_mib(est: &KeyEstimate, f: &Facts) -> u64 {
-    est_in(est, mode_of(f), f.ceiling_mib)
+/// The swap that a freeze for memory may use on the machine of F, MiB. 0 where no job is frozen for memory before one is
+/// shed: a machine with no swap or no pressure file, and one with a user at it (the user's room comes first there, so its
+/// starts keep the careful figure).
+pub fn pause_swap_mib(f: &Facts) -> u64 {
+    if f.psi && mode_of(f) == Mode::Away {
+        f.swap_free_mib
+    } else {
+        0
+    }
 }
 
-/// [`est_mib`] for a machine in MODE with CEILING_MIB.
-fn est_in(est: &KeyEstimate, mode: Mode, ceiling_mib: u64) -> u64 {
-    match est.mem_p95_mib {
+/// What a job with estimate EST takes on this machine: the figure that counts here ([`KeyEstimate::counted_mib`]); with no
+/// rows, `cache_margin(0)` away and on a dedicated machine, `ceiling / 2` present.
+pub fn est_mib(est: &KeyEstimate, f: &Facts) -> u64 {
+    est_in(est, mode_of(f), f.ceiling_mib, pause_swap_mib(f))
+}
+
+/// [`est_mib`] for a machine in MODE with CEILING_MIB, where a freeze may use PAUSE_SWAP_MIB.
+fn est_in(est: &KeyEstimate, mode: Mode, ceiling_mib: u64, pause_swap_mib: u64) -> u64 {
+    match est.counted_mib(pause_swap_mib) {
         Some(m) => m,
         None if mode == Mode::Present => ceiling_mib / 2,
         None => cache_margin(0),
@@ -536,7 +628,7 @@ pub fn fits(est: &KeyEstimate, min_mib: u64, frame: &StateFrame, free_mib: i64) 
     } else {
         frame.mode
     };
-    let e = est_in(est, mode, frame.ceiling_mib).max(min_mib);
+    let e = est_in(est, mode, frame.ceiling_mib, frame.pause_swap_mib).max(min_mib);
     let need = e + e.div_ceil(10).max(frame.cache_margin_mib);
     let roomy =
         frame.ceiling_mib == 0 || frame.need_mib + frame.terms.owed_mib + e <= frame.ceiling_mib;
@@ -653,6 +745,9 @@ impl Ctl {
             sent: None,
             room_head: None,
             room: None,
+            above: None,
+            disk_windows: 0,
+            pause: None,
         }
     }
 }

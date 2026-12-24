@@ -1086,7 +1086,7 @@ pub async fn kept(queue: &Queue, sessions: Option<&urdr::Handle>) -> Kept {
             let mut st = c.prepare(
                 "select key, machine, in_place, wall, cpu, peak_mib, verdict, at, io_mib, censored_mem, cap_mib, \
                  reserve_mib, cores, jobs, reuse, censored_cpu, units, mem_basis, \
-                 peak_par, tokens_max from rq_history order by at, rowid",
+                 peak_par, tokens_max, disturbed from rq_history order by at, rowid",
             )?;
             let rows = st
                 .query_map([], |r| {
@@ -1111,6 +1111,7 @@ pub async fn kept(queue: &Queue, sessions: Option<&urdr::Handle>) -> Kept {
                         mem_basis: r.get(17)?,
                         peak_par: r.get(18)?,
                         tokens_max: r.get(19)?,
+                        disturbed: r.get(20)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -2584,7 +2585,7 @@ impl Queue {
                 c.execute(
                 "update rq_history set censored_mem = ?1, cap_mib = ?2, reserve_mib = ?3, cores = ?4, jobs = ?5, \
                  reuse = ?6, censored_cpu = ?7, units = ?8, mem_basis = ?9, \
-                 peak_par = ?10, tokens_max = ?11 where rowid = last_insert_rowid()",
+                 peak_par = ?10, tokens_max = ?11, disturbed = ?12 where rowid = last_insert_rowid()",
                 (
                     r.sz.censored_mem,
                     r.grant.mem_cap_mib as i64,
@@ -2597,6 +2598,7 @@ impl Queue {
                     i64::from(r.sz.mem_basis),
                     i64::from(r.sz.peak_par),
                     i64::from(r.sz.tokens),
+                    r.disturbed,
                 ),
             )?;
                 for gone in dropped {

@@ -55,7 +55,8 @@ pub struct Calls {
     pub frozen: BTreeSet<String>,
     /// Each reclaim asked of a frozen job: the job and the MiB.
     pub reclaimed: Vec<(String, u64)>,
-    /// The MiB each reclaim truly frees: the fake's available memory rises by it (0: a reclaim that moves nothing).
+    /// The MiB each reclaim truly frees: the fake's available memory rises by it (0: a reclaim that moves nothing), and a
+    /// job of `job_reads` has it in swap.
     pub reclaim_frees_mib: u64,
     /// The cleanup passes started.
     pub cleanups: usize,
@@ -136,6 +137,9 @@ pub struct Calls {
     /// the test's `serve` starts.
     pub avail: Option<Shared<u64>>,
 }
+
+/// The free swap of a fake machine that has some, MiB: more than its jobs hold.
+const SWAP_FREE_MIB: u64 = 64_000;
 
 /// The units the fake says are up, shared with the test.
 pub type Up = Shared<BTreeSet<String>>;
@@ -604,9 +608,15 @@ impl Platform for Fake {
     fn reclaim(&self, _b: &saman::Blocking, id: &str, _file: &str, mib: u64) -> villa::Result<()> {
         let mut c = saman::lock(&self.calls);
         c.reclaimed.push((id.to_string(), mib));
-        if c.reclaim_frees_mib > 0 {
-            *saman::lock(&self.avail_mib) += c.reclaim_frees_mib;
+        let mut frees = c.reclaim_frees_mib;
+        // a job whose memory the test names moves it to swap, and has no more to give than it holds
+        if let Some(j) = c.job_reads.get_mut(id) {
+            frees = frees.min(j.need_mib);
+            j.need_mib -= frees;
+            j.current_mib = j.current_mib.saturating_sub(frees);
+            j.swap_mib += frees;
         }
+        *saman::lock(&self.avail_mib) += frees;
         Ok(())
     }
     fn weight_unit(&self, _b: &saman::Blocking, id: &str) -> Option<String> {
@@ -718,7 +728,7 @@ impl Platform for Fake {
         let mut read = c.read.clone();
         read.avail_mib = *saman::lock(&self.avail_mib);
         read.mem_total_mib = 32_768;
-        read.swap = c.swap;
+        read.swap_free_mib = if c.swap { SWAP_FREE_MIB } else { 0 };
         for id in jobs {
             let job = c
                 .job_reads
@@ -728,6 +738,7 @@ impl Platform for Fake {
                     need_mib: used,
                     current_mib: used,
                     peak_mib: used,
+                    swap_mib: 0,
                     mem_some_us: 0,
                 });
             read.jobs.insert(id.clone(), job);

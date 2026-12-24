@@ -215,6 +215,7 @@ mod net_watch;
 mod no_inputs;
 mod one_writer;
 mod parallel_record;
+mod pause;
 mod phases;
 mod pool_per_job;
 mod pool_sizing;
@@ -403,6 +404,7 @@ fn the_live_ids_name_the_caches_a_running_attempt_mounts() {
             input_key: String::new(),
             slot: None,
             no_trace: None,
+            test_job: false,
         };
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
         s.live.insert(("j1".into(), 1), Live::new(dir, meta));
@@ -1892,6 +1894,7 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
                 input_key: String::new(),
                 slot: None,
                 no_trace: None,
+                test_job: false,
             };
             // the record says whether the hub took the result: closed, or kept for it
             meta.record.phase = if collected {

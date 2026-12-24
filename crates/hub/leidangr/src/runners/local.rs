@@ -50,22 +50,22 @@ pub fn below_floor(need_mib: u64, ceiling_mib: Option<u64>) -> Option<WaitReason
     })
 }
 
-/// Whether in-place job JOB (its spec SPEC), with estimate EST, may start on this machine now: this machine's `serve`
-/// said FRAME last, and PULLING says whether its pull stands. Its controller must be in `fill`, or drain for JOB itself
+/// Whether in-place job JOB of effective priority PRIO (its spec SPEC), with estimate EST, may start on this machine now:
+/// this machine's `serve` said FRAME last, and PULLING says whether its pull stands. Its controller must be in `fill`, or drain for JOB itself
 /// ([`forseti::control::State::holds`]: a job is never held by its own reservation); the room is the one formula
 /// ([`forseti::control::admit_room`]) on FRAME, so this admission and the frame never disagree; and the job answers the
 /// pull, as a runner's job does. The grant: the cores of its learned parallelism up to the MACHINE_CORES, a cap of the
 /// job's own maximum under the machine's ceiling (which `serve` computes with the machine's `max-job-mib` key), and the
 /// memory its estimate counts.
 pub fn in_place(
-    job: &forseti::JobId,
+    (job, prio): (&forseti::JobId, forseti::Priority),
     spec: &JobSpec,
     est: &KeyEstimate,
     frame: &StateFrame,
     pulling: bool,
     machine_cores: u32,
 ) -> Result<Grant, WaitReason> {
-    if let Some(reason) = forseti::control::holds_for(frame, job, est, spec.heavy()) {
+    if let Some(reason) = forseti::control::holds_for(frame, job, prio, est, spec.heavy()) {
         return Err(reason.wait_reason(frame.mode));
     }
     let min = spec.mem_mib.min;
@@ -81,7 +81,7 @@ pub fn in_place(
         spec.mem_mib.max,
         (frame.ceiling_mib > 0).then_some(frame.ceiling_mib),
     );
-    let est_mib = forseti::grant::reserve_mib(est, min);
+    let est_mib = forseti::grant::reserve_mib(est, min, frame.pause_swap_mib);
     Ok(forseti::grant::grant_for(spec, est_mib, guard, machine_cores).0)
 }
 
@@ -375,18 +375,65 @@ mod tests {
             },
             cache_margin_mib: 1024,
             backfill: None,
+            above: None,
+            pause_swap_mib: 0,
         }
     }
 
     fn est(p95: Option<u64>) -> KeyEstimate {
         KeyEstimate {
             mem_p95_mib: p95,
-            wall_p50_s: None,
-            wall_p95_s: None,
-            cpu_p50: None,
-            par_peak: None,
-            protected: false,
+            ..KeyEstimate::default()
         }
+    }
+
+    /// [`super::in_place`] for a job of the usual priority.
+    fn in_place(
+        job: &forseti::JobId,
+        spec: &JobSpec,
+        est: &KeyEstimate,
+        frame: &StateFrame,
+        pulling: bool,
+        cores: u32,
+    ) -> Result<Grant, WaitReason> {
+        super::in_place(
+            (job, forseti::Priority::P3),
+            spec,
+            est,
+            frame,
+            pulling,
+            cores,
+        )
+    }
+
+    // [D] pure (the design of 2026-12-24): beside a job paused for memory only a job of a higher priority starts in
+    // place; one of the same priority waits for the paused job, and says so
+    #[test]
+    fn beside_a_paused_job_only_a_more_important_one_starts_in_place() {
+        use forseti::Priority;
+        let mut spec = blank_spec("x1");
+        spec.mem_mib = forseti::Range {
+            min: 1024,
+            max: 8192,
+        };
+        let x1 = forseti::JobId("x1".into());
+        let paused = forseti::JobId("p".into());
+        let mut fr = frame(20_000, 0, 0, 0);
+        fr.state = State::Freeze {
+            reason: Reason::PausedFirst {
+                job: paused.clone(),
+            },
+            job: paused.clone(),
+            windows: 0,
+        };
+        fr.above = Some(Priority::P3);
+        let start = |prio| super::in_place((&x1, prio), &spec, &est(Some(2000)), &fr, true, 64);
+        assert!(start(Priority::P2).is_ok());
+        assert_eq!(
+            start(Priority::P3),
+            Err(WaitReason::PausedFirst(paused.clone()))
+        );
+        assert_eq!(start(Priority::P4), Err(WaitReason::PausedFirst(paused)));
     }
 
     // [D] pure (the manager's call, 2026-12-20: one admission path): an in-place job starts only on the standing pull of

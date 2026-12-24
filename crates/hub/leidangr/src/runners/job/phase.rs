@@ -61,6 +61,7 @@ impl Refusal {
                     | WaitReason::Busy
                     | WaitReason::NoPull
                     | WaitReason::PriorityRoom { .. }
+                    | WaitReason::PausedFirst(_)
                     | WaitReason::OutputBusy { .. }
                     | WaitReason::MergeWaiting { .. }
                     | WaitReason::StoreBehind { .. }

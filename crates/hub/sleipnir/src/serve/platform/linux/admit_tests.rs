@@ -25,6 +25,8 @@ fn roomy() -> StateFrame {
         terms: Default::default(),
         cache_margin_mib: 0,
         backfill: None,
+        above: None,
+        pause_swap_mib: 0,
     }
 }
 

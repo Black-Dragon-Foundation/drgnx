@@ -11,11 +11,11 @@ use std::path::Path;
 use forseti::JobId;
 use forseti::attempt::{DiskRoom, Version, epoch};
 use forseti::control::{
-    Action, Ctl, Event, Facts, Next as NextJob, Pressure, RoomHead, Running, Signal, StateFrame,
-    Targets, WINDOW_MS, step,
+    Action, Ctl, Event, Facts, Next as NextJob, Pressure, Push, RoomHead, Running, Signal,
+    StateFrame, Targets, WINDOW_MS, step,
 };
 
-use super::{Next, Serve, now_ms};
+use super::{Live, Next, Serve, now_ms};
 
 /// The controller's clock, ms: the installed clock's monotonic time, so a window or a deadline never follows a change of
 /// the wall clock (and a test's virtual clock moves it).
@@ -177,7 +177,7 @@ pub(super) struct Last {
     pub avail_mib: u64,
     pub ceiling_mib: u64,
     pub user_need_mib: u64,
-    pub swap: bool,
+    pub swap_free_mib: u64,
     pub pressure: Pressure,
     /// False: no pressure file was read (the controller runs on the estimates alone).
     pub psi: bool,
@@ -367,7 +367,7 @@ impl Link {
 impl<W: Write + 'static> Serve<W> {
     /// The facts of the machine now: the last look's figures, with a row for each attempt that holds memory here (an
     /// admitted one that has not launched counts with no use: its estimate is `owed`), and NEXT, the job the hub offers.
-    fn facts(&self, last: &Last, next: Option<NextJob>) -> Facts {
+    pub(super) fn facts(&self, last: &Last, next: Option<NextJob>) -> Facts {
         let now = ctl_ms();
         let wall = now_ms();
         let running = self
@@ -425,6 +425,15 @@ impl<W: Write + 'static> Serve<W> {
                         0 => 0,
                         until => now + until.saturating_sub(wall),
                     },
+                    // the record's, only while its freeze stands
+                    frozen_signal: l.control.frozen_since_ms.and(l.control.signal),
+                    swap_mib: read.map_or(0, |j| j.swap_mib),
+                    push: Push::Can,
+                    // a keyed job's memory may hold a key's value: it is never written to a disk
+                    may_swap: l.meta.spec.keys.is_empty(),
+                    test_job: l.meta.test_job,
+                    shares_lock: self.shares_lock(l),
+                    held: l.control.by_user.is_some(),
                 }
             })
             .collect();
@@ -436,7 +445,7 @@ impl<W: Write + 'static> Serve<W> {
             floor_mib: self.limits.floor_mib,
             ceiling_mib: last.ceiling_mib,
             user_need_mib: last.user_need_mib,
-            swap: last.swap,
+            swap_free_mib: last.swap_free_mib,
             cores: cores_of(last.work_cpus, self.limits.cores_usable),
             pressure: last.pressure.clone(),
             running,
@@ -447,6 +456,22 @@ impl<W: Write + 'static> Serve<W> {
             waiting: self.link.waiting || !self.link.waits.is_empty(),
             psi: last.psi,
         }
+    }
+
+    /// Whether attempt L writes a cache folder that another running job writes too: a lock that L holds there can hold that
+    /// job, so L is not frozen on a machine away.
+    fn shares_lock(&self, l: &Live) -> bool {
+        let mine = crate::sync::cache::written_in_common(&l.meta.spec);
+        !mine.is_empty()
+            && self
+                .live
+                .values()
+                .filter(|o| o.meta.r != l.meta.r && !o.ended() && o.meta.started().is_some())
+                .any(|o| {
+                    crate::sync::cache::written_in_common(&o.meta.spec)
+                        .iter()
+                        .any(|c| mine.contains(c))
+                })
     }
 
     /// Runs the controller for event E on the last look's figures, with NEXT the job offered; it commits the new state
@@ -503,12 +528,16 @@ impl<W: Write + 'static> Serve<W> {
         };
         let why = super::act::FreezeWhy::of(&ctl.state);
         self.link.ctl = Some(ctl);
-        let need_of = |j: &JobId| {
-            facts
-                .running
-                .iter()
-                .find(|r| r.job == *j)
-                .map_or(0, |r| r.need_mib)
+        let free_mib = forseti::control::free_for_jobs(&facts, &sizing).0;
+        let figures = |j: &JobId| {
+            let r = facts.running.iter().find(|r| r.job == *j);
+            super::act::Figures {
+                free_mib,
+                avail_mib: facts.avail_mib,
+                swap_free_mib: facts.swap_free_mib,
+                need_mib: r.map_or(0, |r| r.need_mib),
+                priority: r.map_or(forseti::Priority::P5, |r| r.priority),
+            }
         };
         let mut out = Next::Go;
         let mut sent = false;
@@ -523,7 +552,7 @@ impl<W: Write + 'static> Serve<W> {
                         out = Next::Stop;
                     }
                 }
-                a => self.act(a, why, need_of),
+                a => self.act(a, why, figures),
             }
         }
         // the facts that ride beside the frame (the slots, the images, the battery and the disk) are the hub's too: a change
@@ -689,6 +718,8 @@ impl<W: Write + 'static> Serve<W> {
             terms: Default::default(),
             cache_margin_mib: self.sizing.cache_margin_mib,
             backfill: None,
+            above: None,
+            pause_swap_mib: 0,
         };
         self.send_state(&frame, &Last::default())
     }
@@ -798,15 +829,20 @@ impl<W: Write + 'static> Serve<W> {
                 (p, fresh, false)
             }
         };
-        let (avail_mib, user_need_mib, swap, jobs) = match &read {
-            Some(r) => (r.avail_mib, r.user_need_mib, r.swap, r.jobs.clone()),
-            None => (m.mem_available_mib, 0, false, BTreeMap::new()),
+        let (avail_mib, user_need_mib, swap_free_mib, jobs) = match &read {
+            Some(r) => (
+                r.avail_mib,
+                r.user_need_mib,
+                r.swap_free_mib,
+                r.jobs.clone(),
+            ),
+            None => (m.mem_available_mib, 0, 0, BTreeMap::new()),
         };
         self.link.last = Some(Last {
             avail_mib,
             ceiling_mib,
             user_need_mib,
-            swap,
+            swap_free_mib,
             pressure,
             psi,
             work_cpus: read.as_ref().map_or(0, |r| r.work_cpus),

@@ -28,6 +28,10 @@ pub struct ShedHistory {
 pub struct KeyEstimate {
     /// The `need` p95; none: the key has no rows at all, of any basis.
     pub mem_p95_mib: Option<u64>,
+    /// The usual `need`: the figure that three of four runs stay under (the design, 5.2.1). None: too few runs measured
+    /// it, or the job can't be frozen (it has keys, or it is protected), or it ran out of memory before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_usual_mib: Option<u64>,
     pub wall_p50_s: Option<f64>,
     pub wall_p95_s: Option<f64>,
     /// The median of `cpu_s / wall_s`.
@@ -35,6 +39,15 @@ pub struct KeyEstimate {
     pub par_peak: Option<u32>,
     /// Shed `evict-max` times: the runner never sheds, freezes or kills it.
     pub protected: bool,
+}
+
+impl KeyEstimate {
+    /// The memory a job with this estimate counts with on a machine where a freeze may push PAUSE_SWAP_MIB to swap (0: the
+    /// machine freezes no job for memory). The one place that decides which figure counts: the start rule, the room for a
+    /// waiting head, the backfill, the grant and `owed` read it. None: the key has no rows.
+    pub fn counted_mib(&self, _pause_swap_mib: u64) -> Option<u64> {
+        self.mem_p95_mib
+    }
 }
 
 /// The estimate of a key from its ROWS (one key, any order) for MODE (design 5.2). Every figure reads the newest
@@ -100,6 +113,7 @@ pub fn of(
         .max();
     KeyEstimate {
         mem_p95_mib: mem,
+        mem_usual_mib: None,
         wall_p50_s: rank_f(walls.clone(), 50),
         wall_p95_s: rank_f(walls, 95),
         cpu_p50: rank_f(cpu, 50),

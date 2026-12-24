@@ -281,6 +281,10 @@ pub struct Control {
     /// Paused by the user since this time (the wall clock, ms); its time joins `frozen_ms` at the resume.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_since_ms: Option<u64>,
+    /// The priority that the hub gave it during its run (the highest of the jobs that wait for it), once its weights
+    /// follow it; none: the priority of its offer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prio: Option<forseti::Priority>,
 }
 
 impl Control {

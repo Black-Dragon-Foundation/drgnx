@@ -406,6 +406,8 @@ impl Cx<'_> {
             terms,
             cache_margin_mib: self.k.cache_margin_mib,
             backfill,
+            above: None,
+            pause_swap_mib: super::pause_swap_mib(self.f),
         }
     }
 
@@ -429,7 +431,10 @@ impl Cx<'_> {
         if !room_state && !matches!(n.state, State::Fill | State::Hold(_)) {
             return false;
         }
-        let Some(h) = n.room_head.filter(|h| h.takes_room() && f.swap) else {
+        let Some(h) = n
+            .room_head
+            .filter(|h| h.takes_room() && f.swap_free_mib > 0)
+        else {
             end_room(n, acts);
             return false;
         };
@@ -728,7 +733,7 @@ impl Cx<'_> {
                 true
             }
             Mode::Present => {
-                if f.swap {
+                if f.swap_free_mib > 0 {
                     let skip = freeze::cooling(f, acts);
                     if let Some(r) = rank::order(f, &self.k, &skip, true).first() {
                         acts.push(Action::Freeze {
