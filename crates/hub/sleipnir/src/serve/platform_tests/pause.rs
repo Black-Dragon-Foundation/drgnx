@@ -6,8 +6,8 @@
 use super::act::window;
 use super::*;
 use crate::linux::jobexec::Control;
-use crate::proto::Nonce;
 use forseti::Priority;
+use hofr::Nonce;
 use jord::linux::probe::JobRead;
 
 /// The test's clock, with a time of day of its own: how long a job runs is read from that.
