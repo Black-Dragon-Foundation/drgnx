@@ -352,6 +352,24 @@ fn failure_of_end(
 pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec<Effect>)> {
     let now = ctx.now;
     let attempt = job.attempt;
+    let gone = Event::HubRestarted {
+        found: Found::Lost(Lost::ProcessGone),
+    };
+    // a job that ran here and left its own exit goes on (the last arm of the restart below) until the job layer ends it by
+    // that exit; in any other phase the exit says nothing: its process is gone
+    let ran_here = matches!(
+        job.phase,
+        Phase::Running {
+            site: Site::Local,
+            ..
+        }
+    );
+    let ev = match ev {
+        Event::HubRestarted {
+            found: Found::Exited,
+        } if !ran_here => &gone,
+        ev => ev,
+    };
     let end_with = |verdict: Verdict,
                     how: How,
                     given: Option<Failure>,

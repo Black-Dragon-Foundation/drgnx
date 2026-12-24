@@ -7,10 +7,14 @@ use super::*;
 /// A submit's reply: its own start, or why the job may not enter.
 pub(super) type SubmitReply = tokio::sync::oneshot::Sender<Result<Option<Slot>, String>>;
 
+/// Whether a job whose process is gone left its own whole exit, for the job layer to end it by.
+pub type LeftExit = Box<dyn Fn(&saman::Blocking, &jb::Job) -> bool + Send>;
+
 /// Who says which jobs' processes here live at a restore.
 pub enum Alive {
-    /// The kernel, about each job's process in the job store ([`jb::adopt::kernel`]): the hub's one way.
-    Kernel,
+    /// The kernel, about each job's process in the job store ([`jb::adopt::kernel`]), and the job layer about one that is
+    /// gone: the hub's one way.
+    Kernel(LeftExit),
     /// These jobs' processes live, the others' are gone: a test's queue, whose jobs have no real process.
     #[cfg(any(test, feature = "test-support"))]
     Ids(std::collections::HashSet<String>),
@@ -23,9 +27,9 @@ impl Alive {
         b: &'a saman::Blocking,
     ) -> Box<dyn Fn(&jb::Job) -> jb::Found + 'a> {
         match self {
-            Alive::Kernel => {
+            Alive::Kernel(left) => {
                 let kernel = jb::adopt::kernel(b);
-                Box::new(move |j| jb::adopt::of_job(j, &kernel))
+                Box::new(move |j| jb::adopt::of_job(j, &kernel, &|j| left(b, j)))
             }
             #[cfg(any(test, feature = "test-support"))]
             Alive::Ids(ids) => Box::new(move |j| {

@@ -71,7 +71,7 @@ fn a_scope_ends_a_job_past_its_time_box_with_no_hub() {
             );
             let began = stund::Instant::now();
             let mut job = draugr::spawn_pinned(spec).await.unwrap();
-            unit::go(&mut job).await.unwrap();
+            unit::go(&mut job, "1.1").await.unwrap();
             let limit = Duration::from_secs(1 + unit::BOX_SLACK_S);
             let ended = stund::timeout(limit + Duration::from_secs(60), job.wait()).await;
             let took = began.elapsed();

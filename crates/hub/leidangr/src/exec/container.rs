@@ -117,6 +117,20 @@ pub fn argv(
     podman::argv(req, caps, &placement(owner, slice)).map_err(|r| refuse(r.message))
 }
 
+/// The label of what attempt N of a job runs in (its container, its sidecar), so the sweep at a hub's start tells the
+/// live attempt's from an earlier one's ([`remove_leftovers`]).
+pub fn attempt_label(n: u32) -> String {
+    format!("{ATTEMPT_LABEL}={n}")
+}
+
+const ATTEMPT_LABEL: &str = "drgnx.attempt";
+
+/// The `podman run` arguments ARGS ([`argv`]) with attempt N's label.
+pub fn of_attempt(mut args: Vec<OsString>, n: u32) -> Vec<OsString> {
+    args.splice(1..1, ["--label".into(), attempt_label(n).into()]);
+    args
+}
+
 /// The `podman run` arguments ARGS ([`argv`]) of a container that ends by itself LIMIT_S seconds after its start,
 /// whether or not a hub or its podman client still lives (its monitor process holds the limit).
 pub fn ended_after(mut args: Vec<OsString>, limit_s: u64) -> Vec<OsString> {
@@ -207,16 +221,18 @@ pub fn check_limits(
 }
 
 /// At hub start: remove what this hub (OWNER, its tag) left behind (a podman client killed with the hub leaves its
-/// container): the containers labelled `drgnx.owner=<OWNER>` whose `drgnx.job` is not in RUNNING, the jobs' before
+/// container): the containers labelled `drgnx.owner=<OWNER>` of no attempt in LIVE (job to attempt), the jobs' before
 /// the sidecars (S11; `sweep::leftovers`, shared with the runners), then the relay images other than PX_CURRENT.  A
 /// sibling hub's containers carry another tag and are never touched; ones made before the labels are left (they are
-/// `--rm`).  Answers how many containers it removed.
+/// `--rm`), and one that names no attempt is its job's live one.  LIVE is asked after the list: a job is live before its
+/// container is made, so each container of the list that is a live job's is known.  Each goes by its id: its name may
+/// be a new container's by then.  Answers how many containers it removed.
 pub fn remove_leftovers(
     b: &saman::Blocking,
     shell: &ShellEnv,
     podman: &Path,
     owner: &str,
-    running: &std::collections::HashSet<String>,
+    live: &dyn Fn() -> std::collections::HashMap<String, u32>,
     px_current: Option<&str>,
 ) -> usize {
     let limit = Duration::from_secs(30);
@@ -228,10 +244,36 @@ pub fn remove_leftovers(
             .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
     };
     let mut n = 0;
-    if let Some(ps) = json(&["ps", "-a", "--filter", &label, "--format", "json"]) {
-        let left = sleipnir::jobs::sweep::leftovers(&ps, None, ("drgnx.owner", owner), running);
-        for name in left.jobs.iter().chain(&left.sidecars) {
-            if run_limited(b, shell, podman, &["rm", "-f", name], limit)
+    if let Some(serde_json::Value::Array(mut ps)) =
+        json(&["ps", "-a", "--filter", &label, "--format", "json"])
+    {
+        let live = live();
+        ps.retain(|c| {
+            let of = |l: &str| c["Labels"][l].as_str();
+            let attempt = of("drgnx.job").and_then(|j| live.get(j));
+            !attempt.is_some_and(|a| of(ATTEMPT_LABEL).is_none_or(|l| l == a.to_string()))
+        });
+        // one container a turn: two attempts' can have one name
+        let mut left = (vec![], vec![]);
+        for c in ps {
+            let id = c["Id"].as_str().map(String::from);
+            let one = serde_json::Value::Array(vec![c]);
+            let l = sleipnir::jobs::sweep::leftovers(
+                &one,
+                None,
+                ("drgnx.owner", owner),
+                &std::collections::HashSet::new(),
+            );
+            left.0
+                .extend(l.jobs.into_iter().map(|name| id.clone().unwrap_or(name)));
+            left.1.extend(
+                l.sidecars
+                    .into_iter()
+                    .map(|name| id.clone().unwrap_or(name)),
+            );
+        }
+        for c in left.0.iter().chain(&left.1) {
+            if run_limited(b, shell, podman, &["rm", "-f", c], limit)
                 .is_ok_and(|o| o.status.success())
             {
                 n += 1;
@@ -538,12 +580,12 @@ mod name_and_pull_tests {
                 log.display()
             ),
         );
-        let running = ["live".to_string()].into_iter().collect();
+        let live = || [("live".to_string(), 1)].into_iter().collect();
         let n = remove_leftovers(b,
             &ShellEnv::default(),
             &p,
             "aaaa1111",
-            &running,
+            &live,
             Some("localhost/drgnx-px:11bb"),
         );
         assert_eq!(n, 2);
@@ -569,5 +611,41 @@ mod name_and_pull_tests {
             "{said}"
         );
     }).unwrap();
+    }
+
+    /// A job that runs again has a new container beside what its earlier attempt left: the old one goes and the new one
+    /// stays, each by its own id (both can have the same name). What is live is asked after the list, so a job that
+    /// started before the list was made is always known.
+    #[test]
+    fn leftovers_removal_knows_the_attempt() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let log = d.path().join("log");
+            let ps = r#"[{"Id":"c1","Names":["drgnx-job-again"],"Labels":{"drgnx.owner":"aaaa1111","drgnx.job":"again","drgnx.attempt":"1"}},
+{"Id":"c2","Names":["drgnx-job-again"],"Labels":{"drgnx.owner":"aaaa1111","drgnx.job":"again","drgnx.attempt":"2"}},
+{"Id":"c3","Names":["drgnx-job-before"],"Labels":{"drgnx.owner":"aaaa1111","drgnx.job":"before"}}]"#;
+            let p = script(
+                b,
+                d.path(),
+                &format!(
+                    "echo \"$@\" >> {}\nif [ \"$1\" = ps ]; then echo '{ps}'; fi",
+                    log.display()
+                ),
+            );
+            let live = || {
+                assert!(
+                    eitri::fs::read_to_string(b, &log).is_ok_and(|t| t.starts_with("ps ")),
+                    "asked before the list"
+                );
+                [("again".to_string(), 2), ("before".to_string(), 1)]
+                    .into_iter()
+                    .collect()
+            };
+            let n = remove_leftovers(b, &ShellEnv::default(), &p, "aaaa1111", &live, None);
+            let said = eitri::fs::read_to_string(b, &log).unwrap();
+            let removed: Vec<&str> = said.lines().filter(|l| l.starts_with("rm ")).collect();
+            assert_eq!((n, removed), (1, vec!["rm -f c1"]), "{said}");
+        })
+        .unwrap();
     }
 }

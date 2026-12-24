@@ -619,8 +619,17 @@ impl Inner {
     /// end unless the kernel still has their process (the job store's restart asks it). The jobs here it adopted.
     pub(super) async fn restore(self: Arc<Self>) -> HashSet<String> {
         let kept = queue::kept(&self.queue, self.hooks.runtime.as_ref()).await;
+        // a plain job whose process is gone and left its own exit is this layer's to end ([`Inner::reattach`]); a keyed or
+        // a networked one ends with its hub, whatever it left
+        let root = self.root.clone();
+        let left = Box::new(move |b: &saman::Blocking, j: &crate::runners::job::Job| {
+            Self::meta_from(j).is_some_and(|m| !m.keyed && m.relay.is_none())
+                && j.proc.as_ref().is_some_and(|p| {
+                    unit::left_exit(b, &root.join(&j.id), p.pid, p.start_time).is_some()
+                })
+        });
         // the owner holds every other message until this has run; its effects come back through the queue's output
-        self.queue.restore(kept).await.unwrap_or_else(|e| {
+        self.queue.restore(kept, left).await.unwrap_or_else(|e| {
             tracing::warn!("runners: the queue was not restored: {}", e.message());
             HashSet::new()
         })

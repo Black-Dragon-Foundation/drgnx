@@ -773,12 +773,17 @@ impl Queue {
     }
 
     /// The restart story: KEPT put back, and the store's restart with the kernel's word on each job's process here. Until
-    /// it has run the owner holds every other message. The jobs here whose processes it adopted.
-    pub async fn restore(&self, kept: Kept) -> villa::Result<HashSet<String>> {
+    /// it has run the owner holds every other message. The jobs here that go on: those whose processes it adopted, and
+    /// those whose process is gone and left its own exit (LEFT), which the caller ends.
+    pub async fn restore(
+        &self,
+        kept: Kept,
+        left: super::core::LeftExit,
+    ) -> villa::Result<HashSet<String>> {
         self.mail
             .ask(|reply| Msg::Restore {
                 kept: Box::new(kept),
-                alive: Alive::Kernel,
+                alive: Alive::Kernel(left),
                 reply,
             })
             .await

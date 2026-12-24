@@ -644,6 +644,9 @@ pub struct Proc {
 pub enum Found {
     /// Its process lives, with its recorded start time, in this boot: the job is adopted.
     Alive,
+    /// Its process is gone and left its own whole exit file: a running job stays as it is until the job layer ends it by
+    /// that file; any other phase takes it as [`Lost::ProcessGone`].
+    Exited,
     /// Its process is gone: the job ends (or runs again) with this reason.
     Lost(Lost),
 }

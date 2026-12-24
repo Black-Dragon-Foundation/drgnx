@@ -45,11 +45,11 @@ pub struct Meta {
 
 /// The shell that wraps the command: `sh -c SCRIPT sh DIR PROGRAM ARGS…`.  It waits for the hub's line first ([`go`]);
 /// the end of its input means that the hub is gone or gave the start up: it exits, and nothing of the job has run.
-const SCRIPT: &str = r#"read -r _ || exit 125; exec </dev/null; d=$1; shift; exec >"$d/log" 2>&1; "$@"; c=$?; echo "$c" > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"; exit "$c""#;
+const SCRIPT: &str = r#"read -r p || exit 125; exec </dev/null; d=$1; shift; exec >"$d/log" 2>&1; "$@"; c=$?; echo "$c $p" > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"; exit "$c""#;
 
 /// [`SCRIPT`] for a keyed job: its output stays on the stdout pipe the hub reads, redacted into the log by the hub
 /// (`exec::keys`), never written by the shell.
-const SCRIPT_TO_HUB: &str = r#"read -r _ || exit 125; exec </dev/null; d=$1; shift; exec 2>&1; "$@"; c=$?; echo "$c" > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"; exit "$c""#;
+const SCRIPT_TO_HUB: &str = r#"read -r p || exit 125; exec </dev/null; d=$1; shift; exec 2>&1; "$@"; c=$?; echo "$c $p" > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"; exit "$c""#;
 
 /// Whether a user systemd answers here: its runtime dir exists and `systemd-run` is on the PATH.
 pub fn systemd_user(b: &saman::Blocking) -> bool {
@@ -101,13 +101,19 @@ pub fn box_limit_s(time_box: Duration) -> u64 {
 }
 
 /// Tells the wrapper of CHILD, which [`wrap`] made, to start its command. The hub does it when the job store holds the
-/// process, so a job whose process no store holds has never run, on every system.
-pub async fn go(child: &mut draugr::Child) -> std::io::Result<()> {
+/// process, so a job whose process no store holds has never run, on every system. The line is TOKEN ([`token`]), which
+/// the wrapper writes beside the exit code: the exit file says whose it is ([`left_exit`]).
+pub async fn go(child: &mut draugr::Child, token: &str) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt;
     let mut line = child
         .take_stdin()
         .ok_or_else(|| std::io::Error::other("the job's wrapper has no input"))?;
-    line.write_all(b"go\n").await
+    line.write_all(format!("{token}\n").as_bytes()).await
+}
+
+/// The process PID that started at START_TIME, as its exit file names it.
+pub fn token(pid: i32, start_time: u64) -> String {
+    format!("{pid}.{start_time}")
 }
 
 /// Wrap INNER (the starter's launch, or the bare command) in the logging shell and, with `unit`, in that transient
@@ -303,13 +309,24 @@ pub async fn same_process_async(pid: i32, start_time: u64) -> bool {
         .unwrap_or(false)
 }
 
-/// The exit code the wrapper wrote, if it got that far.
+/// The exit code the wrapper wrote, if it got that far (`CODE TOKEN`; an older hub's wrapper wrote the code alone).
 pub fn read_exit(b: &saman::Blocking, dir: &Path) -> Option<i32> {
     eitri::fs::read_to_string(b, dir.join("exit"))
         .ok()?
-        .trim()
+        .split_whitespace()
+        .next()?
         .parse()
         .ok()
+}
+
+/// The exit code in DIR's exit file, when the file is whole and the wrapper with the pid PID of START_TIME wrote it: what
+/// a hub that did not see the job end takes as its result. Any other file says nothing of the job.
+pub fn left_exit(b: &saman::Blocking, dir: &Path, pid: i32, start_time: u64) -> Option<i32> {
+    let text = eitri::fs::read_to_string(b, dir.join("exit")).ok()?;
+    let (code, of) = text.strip_suffix('\n')?.split_once(' ')?;
+    (of == token(pid, start_time))
+        .then(|| code.parse().ok())
+        .flatten()
 }
 
 #[cfg(test)]
@@ -450,6 +467,41 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             assert_eq!(read_exit(b, d.path()), None);
             eitri::fs::write(b, d.path().join("exit"), "3\n").unwrap();
+            assert_eq!(read_exit(b, d.path()), Some(3));
+        })
+        .unwrap();
+    }
+
+    /// A hub that was not there when a job ended takes the job's own exit only: a file with no process in it (cut off,
+    /// or an older wrapper's), with another one, or with no code is no exit.
+    #[test]
+    fn a_left_exit_is_its_own_process_s() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let of = |text: &str| {
+                eitri::fs::write(b, d.path().join("exit"), text).unwrap();
+                left_exit(b, d.path(), 42, 7)
+            };
+            let own = token(42, 7);
+            assert_eq!(of(&format!("0 {own}\n")), Some(0));
+            assert_eq!(of(&format!("3 {own}\n")), Some(3));
+            for not in [
+                String::new(),
+                "0".into(),
+                "0\n".into(),
+                "0 42".into(),
+                "0 42.\n".into(),
+                format!("0 {}\n", token(42, 8)),
+                format!("0 {}\n", token(41, 7)),
+                format!(" {own}\n"),
+            ] {
+                assert_eq!(of(&not), None, "{not:?}");
+            }
+            // cut off inside the process: the whole line only
+            let long = token(42, 77);
+            assert_eq!(of(&format!("0 {}", &long[..long.len() - 1])), None);
+            // the live hub reads the code of the same file
+            assert_eq!(of(&format!("3 {own}\n")), Some(3));
             assert_eq!(read_exit(b, d.path()), Some(3));
         })
         .unwrap();

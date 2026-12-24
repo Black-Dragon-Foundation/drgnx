@@ -1,7 +1,7 @@
 //! test-pattern: pure (D): [`transition`] on a job built by hand and a `HubRestarted` event. A queued job stays queued
 //! across the hub's restart (`ratatoskr update` does not wait for it), and its why line says the hub restarted.
 
-use super::phase::{End, Found, Held, How, Job, Lost, Phase, Proc, Site, Why};
+use super::phase::{End, Found, Held, How, Job, Lost, Phase, Proc, Site, Stop, Why};
 use super::render;
 use super::testkit::*;
 use super::transition::{Effect, Event, transition};
@@ -91,6 +91,39 @@ fn a_job_past_its_time_box_while_the_hub_was_down_ends_with_that_reason() {
         end_of(&scoped, Found::Lost(Lost::Rebooted), over).how,
         ProcessLost(Lost::Rebooted)
     );
+}
+
+// [D] pure: a job that ran here and left its own exit while no hub ran is not ended by the restart: the job layer ends it
+// by that exit. In any other phase the exit says nothing: a stop stays a stop, a start and a freeze are as with no process
+#[test]
+fn a_job_that_left_its_exit_stays_until_the_job_layer_ends_it() {
+    let after = |phase: &Phase, found: Found| {
+        let mut j = ran_here(None);
+        j.phase = phase.clone();
+        transition(&j, &Event::HubRestarted { found }, &ctx(500)).unwrap()
+    };
+    let running = ran_here(None).phase;
+    assert_eq!(after(&running, Found::Exited), (running, vec![]));
+
+    let mut j = ran_here(None);
+    j.phase = Phase::Stopping {
+        stop: Stop {
+            by: "you".into(),
+            at: 100,
+        },
+        site: Site::Local,
+        attempt: 1,
+        since: 100,
+    };
+    let starting = Phase::Starting {
+        site: Site::Local,
+        attempt: 1,
+        since: 100,
+        unit: "q3.1".into(),
+    };
+    for p in [j.phase, starting] {
+        assert_eq!(after(&p, Found::Exited), after(&p, GONE), "{p:?}");
+    }
 }
 
 // [D] pure: a held job (its needs, a path, its inputs) is held as before: its why line is its hold's

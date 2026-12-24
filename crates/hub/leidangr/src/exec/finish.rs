@@ -6,6 +6,7 @@ use crate::runners::job::Phase;
 struct Candidate {
     id: String,
     pid: Option<i32>,
+    start_time: Option<u64>,
     /// It takes room here (a server takes none).
     timeboxed: bool,
     own: forseti::Priority,
@@ -245,6 +246,12 @@ impl Inner {
     /// Write the job's result once: status from `why` and the exit file, the summary from the log; record it in the
     /// store; tell the subscribers.
     pub(super) async fn finish(&self, id: &str) {
+        self.finish_at(id, None).await;
+    }
+
+    /// [`Inner::finish`] of a job that ended at AT, before this hub started (none: it ended now), so the time that it ran
+    /// is its own and not the hub's absence too.
+    async fn finish_at(&self, id: &str, at: Option<f64>) {
         if self.end(id).await.is_some() || !saman::lock(&self.finishing).insert(id.to_string()) {
             return;
         }
@@ -323,8 +330,8 @@ impl Inner {
             .flatten()
             .is_some_and(|j| j.phase.ended().is_none())
         {
-            let at = dir.clone();
-            let exit = crate::clock::blocking(move |b| unit::read_exit(b, &at))
+            let folder = dir.clone();
+            let exit = crate::clock::blocking(move |b| unit::read_exit(b, &folder))
                 .await
                 .ok()
                 .flatten();
@@ -339,7 +346,7 @@ impl Inner {
                 (_, Some(_)) => forseti::Verdict::Red,
                 _ => forseti::Verdict::Infra(LOST.into()),
             };
-            let wall_s = (now() - meta.started).max(0.0);
+            let wall_s = (at.unwrap_or_else(now) - meta.started).max(0.0);
             // a red here failed its one step: its exit and the last lines of its log (a time out or an infra end is
             // filled from its verdict by the store)
             let log = if verdict == forseti::Verdict::Red {
@@ -445,7 +452,7 @@ impl Inner {
         let end = End {
             status,
             exit,
-            ended: now(),
+            ended: at.unwrap_or_else(now),
             summary,
             rows,
         };
@@ -660,6 +667,8 @@ impl Inner {
         let mut candidates: Vec<Candidate> = vec![];
         // the wrappers whose command never ran, by the process that leads each one's unit
         let mut never_ran: Vec<i32> = vec![];
+        // the jobs that ended with the last hub, or while none ran: this start only records their end
+        let mut ending: HashSet<String> = HashSet::new();
         // before the queue's restore the owner answers no ask: the store is read as acknowledged (it acts on what it reads)
         let jobs: std::collections::HashMap<String, crate::runners::job::Job> = self
             .queue
@@ -700,9 +709,10 @@ impl Inner {
                 {
                     never_ran.push(pid);
                 }
-                // a networked job lost its relay with the last hub: it is ended, not adopted (B3), and left out of
-                // `running`, so the sweep below takes its sidecar
+                // a networked job lost its relay with the last hub: it is ended, not adopted (B3), and the sweep below
+                // takes its sidecar
                 if m.relay.is_some() {
+                    ending.insert(id.clone());
                     let me = self.clone();
                     self.tasks.spawn("exec:end-relayed", async move {
                         if let (Some(podman), Ok(name)) =
@@ -767,6 +777,7 @@ impl Inner {
                 candidates.push(Candidate {
                     id,
                     pid: m.pid,
+                    start_time: m.start_time,
                     timeboxed: m.timebox_s.is_some(),
                     own,
                 });
@@ -783,7 +794,6 @@ impl Inner {
                 .await;
             }
             let adopted = me.clone().restore().await;
-            let mut running = HashSet::new();
             for c in candidates {
                 if !adopted.contains(&c.id) {
                     tracing::info!(
@@ -793,12 +803,32 @@ impl Inner {
                     );
                     continue;
                 }
+                // it ended by itself while no hub ran: its own exit file is its result, and nothing of it is left to
+                // watch (its time box may be over since, which would name the wrong end)
+                if let (Some(pid), Some(t)) = (c.pid, c.start_time)
+                    && !unit::same_process_async(pid, t).await
+                {
+                    tracing::info!(job = c.id, "exec: a job ended while no hub ran: its exit file says how");
+                    ending.insert(c.id.clone());
+                    let me = me.clone();
+                    me.clone().tasks.spawn("exec:end-left", async move {
+                        let exit = me.dir(&c.id).join("exit");
+                        let at = crate::clock::blocking(move |b| {
+                            let m = eitri::fs::metadata(b, &exit).ok()?.modified().ok()?;
+                            Some(m.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64())
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        me.finish_at(&c.id, at).await;
+                    });
+                    continue;
+                }
                 tracing::info!(job = c.id, pid = ?c.pid, "exec: a job adopted: its process is watched again");
-                running.insert(c.id.clone());
                 me.watch_adopted(c).await;
             }
             me.restored.send_replace(true);
-            me.sweep_leftovers(running);
+            me.sweep_leftovers(ending);
             me.finish_unrecorded().await;
         });
     }
@@ -835,8 +865,11 @@ impl Inner {
     }
 
     /// A podman client that died with the last hub leaves its container (and a networked job its sidecar): those of this
-    /// hub's label that no job in RUNNING (the adopted) owns are removed, and the relay images of an older binary.
-    fn sweep_leftovers(self: &Arc<Self>, running: HashSet<String>) {
+    /// hub's label that are no live attempt's here are removed, and the relay images of an older binary. The job store
+    /// says what is live, asked when the containers are listed, so a job that starts beside the sweep is known: it is in
+    /// the store before its container is made. The jobs in ENDING ended with the last hub: what they left goes.
+    fn sweep_leftovers(self: &Arc<Self>, ending: HashSet<String>) {
+        let queue = self.queue.clone();
         let Some(podman) = self.hooks.podman.clone() else {
             return;
         };
@@ -847,13 +880,19 @@ impl Inner {
         self.tasks.spawn("exec:leftovers", async move {
             annall::done(
                 crate::clock::blocking(move |b| {
+                    let live = || {
+                        let jobs = queue.read_jobs_acked().into_iter();
+                        jobs.filter(|j| j.phase.here() && !ending.contains(&j.id))
+                            .map(|j| (j.id, j.attempt))
+                            .collect()
+                    };
                     let current = px_dir.and_then(|d| net::px_image_ref(b, &d));
                     container::remove_leftovers(
                         b,
                         &shell,
                         &podman,
                         &container::owner_tag(b),
-                        &running,
+                        &live,
                         current.as_deref(),
                     )
                 })
