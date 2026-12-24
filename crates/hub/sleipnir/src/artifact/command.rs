@@ -3,8 +3,8 @@
 //! - **Steps.** [`container_argv`] turns the steps (each an argv, placeholders expanded) into one `sh -ec` script: the
 //!   first step that fails ends the script, so the later ones never run. Each word is quoted, so a step is an argv and
 //!   never shell text.
-//! - **Out.** The job's `{out}` is the artifact's `.part` folder, mounted read-write at [`super::OUT_INSIDE`]. With `keep`,
-//!   [`keep`] then copies only the named paths of the build folder into it; without, the steps write `{out}` themselves.
+//! - **Out.** The job's `{out}` is the artifact's `.part` folder, mounted read-write at
+//!   [`jord::linux::podman::OUT_INSIDE`]. With `keep`, [`keep`] then copies only the named paths of the build folder into it; without, the steps write `{out}` themselves.
 //! - **Commit.** [`finish`] commits the part when the job passed and drops it when it did not, so a failed build leaves
 //!   nothing the store answers.
 

@@ -18,6 +18,7 @@ use crate::artifact::expand::{self, Ctx};
 use crate::artifact::image::{self, RECORD, Recorded};
 use crate::artifact::store::{Begun, Store};
 use crate::artifact::{command, name_ok};
+use jord::linux::overlay::Overlay;
 use jord::linux::podman::{
     ART_INSIDE, BUILD_CACHE_INSIDE, CacheMount, GATE_CACHE_INSIDE, ImageRef, OUT_INSIDE,
     OutputMount, RunnerArgs, UseMount, WORK,
@@ -144,7 +145,10 @@ fn output_mounts(
         .map(|(m, o)| {
             let lent = pooled.iter().find(|p| p.name == o.name);
             OutputMount {
-                layer: lent.and_then(|p| p.layer.clone()),
+                layer: lent.and_then(|p| p.layer.as_ref()).map(|l| Overlay {
+                    upper: l.upper.clone(),
+                    work: l.work.clone(),
+                }),
                 host: lent.map_or_else(|| m.host.clone(), |p| p.path.clone()),
                 inside: m.inside.clone(),
             }

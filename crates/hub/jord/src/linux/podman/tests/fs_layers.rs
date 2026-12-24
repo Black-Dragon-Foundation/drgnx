@@ -85,11 +85,19 @@ fn the_fs_matrix_line_reads_one_absolute_plain_path() {
     );
 }
 
+/// The layer of a pool folder, as the runner gives it.
+fn pool_layer() -> Overlay {
+    Overlay {
+        upper: "/r/pool/p/o1/layers/l1/upper".into(),
+        work: "/r/pool/p/o1/layers/l1/work".into(),
+    }
+}
+
 /// [D] pure: an output folder under a layer is the runner's own mount (the folder the lower layer, the layer's own
 /// folders the upper and work), bound in at its mount point; one with no layer stays `rw,Z`.
 #[test]
 fn an_output_under_a_layer_mounts_as_the_runners_own_overlay() {
-    let l = crate::sync::outputs::Layer::at_for_test("/r/pool/p/o1/layers/l1");
+    let l = pool_layer();
     let r = with_runner(|m| {
         m.outputs = vec![
             OutputMount {
@@ -124,7 +132,7 @@ fn an_output_under_a_layer_mounts_as_the_runners_own_overlay() {
 #[test]
 fn a_runner_jobs_layers_are_its_own_mounts_bound_in() {
     use crate::linux::ownmount::{OwnMount, point};
-    let l = crate::sync::outputs::Layer::at_for_test("/r/pool/p/o1/layers/l1");
+    let l = pool_layer();
     let r = with_runner(|m| {
         m.overlay = Some(Overlay {
             upper: "/r/jobs/j/a1/stage.upper".into(),

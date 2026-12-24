@@ -28,9 +28,6 @@ pub mod store;
 /// The label every artifact image carries, with the artifact's key as its value.
 pub const LABEL: &str = "org.drgnx.artifact";
 
-/// Where a `command` artifact's `{out}` appears inside its build container.
-pub const OUT_INSIDE: &str = "/out";
-
 /// Where a job sees the artifact it uses by the name NAME (`ro` uses): `{art:NAME}` expands to this.
 pub fn art_inside(name: &str) -> String {
     format!("/art/{name}")
