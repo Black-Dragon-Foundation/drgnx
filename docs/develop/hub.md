@@ -2156,15 +2156,16 @@ event and performs what it answers; the entries, steps and transcript stay with 
   a Stop's deadline for its turn), `PermissionAsked` (with the turn it came in), `PermissionAnswered`,
   `ToolCompleted`, `EmitTick`, `QueueEdited` (deliver, unqueue, requeue, the freshness gate's notice), `Changed`,
   `Exited`, `Sending` (the turn's task is about to hand its prompt to the agent), `Written` (the prompt's line is on
-  its way to the agent), and `Detach` / `Reattach` (a rewind
-  swaps the conversation: [Rewind and fork](#rewind-and-fork)). `PromptDone` and `PromptFailed` name their turn.
+  its way to the agent), `NotSent` (the prompt could not go: see [Before the send](#before-the-send)), and `Detach` /
+  `Reattach` (a rewind swaps the conversation: [Rewind and fork](#rewind-and-fork)). `PromptDone` and `PromptFailed`
+  name their turn.
 - Effects: start a turn with the next prompt, send its prompt now (`Prompt`) or put it back (`PutBack`, the hub's
   end), name what a user's kill drops (`Discard`), end it (waiting on a job, or held), tell the agent to cancel, arm a
   Stop's deadline, end the process group, hold a permission request for the user, answer it or answer it cancelled,
   keep the queue on disk, announce a change, arm and send the event pair; and the refusals (exited, not free, no
   turn running, no such queued prompt, no such request).
-- The shell asks it `status()`, `queue()`, `kept()` (what the queue on disk holds), `paused()`, `turn()`, `ending()`
-  and `is_free()`.
+- The shell asks it `status()`, `queue()`, `kept()` (what the queue on disk holds), `paused()`, `turn()`, `ending()`,
+  `writes()` (the turn's prompt may still go) and `is_free()`.
 
 What the core keeps:
 
@@ -2196,12 +2197,13 @@ What the core keeps:
   a Stop comes or the agent's process exits between a turn's start and that step, the turn is put back: its prompt
   goes back to the front of the queue, on disk too (held, after a Stop; for the next start or resume, after an exit),
   and the shell drops the turn's entries (the transcript file holds a turn's entries
-  only once its prompt was sent). Between `Sending` and `Written` the turn's task still awaits (the tree's snapshot,
-  the transcript): a Stop then sends its `session/cancel` at `Written`, after the prompt's line, and its 2 s deadline
+  only once its prompt was sent). Between `Sending` and `Written` the turn's task still awaits (the transcript and the
+  row, on the disk): a Stop then sends its `session/cancel` at `Written`, after the prompt's line, and its 2 s deadline
   runs from there (an agent reads its input in order; a cancel ahead of the prompt would be lost, and the deadline
-  would end a turn the agent was never told to stop). When the
-  user's kill comes there instead, the prompt is dropped with the queue, and `Discard` names both, so a peer's
-  message among them goes back to `queued` in the store.
+  would end a turn the agent was never told to stop). The hub's end, the agent's exit and a swap that come there put
+  the prompt back at the front of the queue, and the line does not go (`writes()`); the turn's entry stays, because the
+  transcript file can have it. When the user's kill comes before the send, the prompt is dropped with the queue, and
+  `Discard` names both, so a peer's message among them goes back to `queued` in the store.
 - A turn ends once, at its agent's answer. A second Stop of a stopped turn changes nothing; a Stop's deadline ends
   the process only if the turn it stopped still runs.
 - Each permission request is answered or answered cancelled once. A Stop, the pause after a tool call, the turn's end,
@@ -2219,6 +2221,23 @@ What the core keeps:
 
 The shell acts on a turn's end as the step decided it: whether the hub is ending is read under the step's lock, never
 again after it.
+
+#### Before the send
+
+The turn's task (`Session::turn`) does four things for a prompt. Each has an end, also when the disk, git or the store
+gives no answer:
+
+| Step | When it fails | When it gives no answer |
+|---|---|---|
+| The tree's snapshot, before `Sending`: the prompt is still in the queue | the turn goes on without a checkpoint | a Stop, an exit or the hub's end puts the turn back at once; after 60 s (`SNAPSHOT_WITHIN`) the turn goes on without a checkpoint |
+| The turn's entry in the transcript file, after `Sending` | a log line; the turn goes on | after 30 s (`DISK_WITHIN`, for this step and the next one) `NotSent` ends the turn |
+| The row's commit, without the prompt | a log line; the turn goes on. The row on the disk still has the prompt, so a hub that dies then runs it again | as above |
+| The line to the agent, with `Written` in one step under the lock | `NotSent` ends the turn | the line is queued at once; the agent's answer has the Stop's deadline and the supervisor's `silent` card |
+
+`NotSent` puts the prompt back at the front of the queue and holds the queue with an error (`not-sent`). The session is
+idle, and its transcript has an `error` entry that says why. A delivery or the user's next prompt sends it. The exit of the
+agent lifts that hold: the exit says why, and the next process takes the prompt. The two limits are one-shot deadlines,
+because a disk that does not answer sends no event.
 
 `einherjar/src/session/turn_core/tests.rs` runs the core in every order (skuld, exhaustive) of:
 
@@ -2243,6 +2262,10 @@ again after it.
   agent's exit, then a resume from the queue on disk (every prompt reaches an agent once);
 - a user who sends, stops and delivers, the turn's task that sends each prompt in a step of its own, an agent, and
   the stop's deadline (no prompt goes after its turn was told to cancel);
+- the hub's end, and the agent's exit with a resume, with the prompt's line in a step of its own after `Sending` (every
+  prompt reached an agent once or waits);
+- a user who sends, stops and delivers, and the turn's task that cannot send one prompt and sends the next one (the turn
+  ends, and each prompt ran or waits);
 - a sender, the hub's delivery (`sending`, the prompt, the mark), an agent, and the user's kill, then the exit (a
   message marked delivered ran; one the kill discarded is `queued` again).
 

@@ -515,8 +515,35 @@ pub struct Session {
     identities: Arc<super::identity::Pool>,
 }
 
-/// What `Conn::prompt` answered for a turn.
-struct TurnEnd(u64, Result<hermod::PromptOutcome, hermod::Error>);
+/// How a turn's task ended.
+struct TurnEnd(u64, Sent);
+
+/// What became of a turn's prompt.
+enum Sent {
+    /// It went to the agent, which answered this.
+    Answered(Result<hermod::PromptOutcome, hermod::Error>),
+    /// The hub did not send it: the session was not on the disk when [`DISK_WITHIN`] was over.
+    Late(crate::clock::Elapsed),
+    /// The hub could not send it: the agent's connection takes no lines.
+    Refused(hermod::Error),
+}
+
+impl Sent {
+    /// Why the prompt did not go, as the user reads it (none: it went).
+    fn why_not(&self) -> Option<String> {
+        let why = match self {
+            Sent::Answered(_) => return None,
+            Sent::Late(_) => format!(
+                "the disk gave no answer within {} s, and the prompt goes only when the session is written",
+                DISK_WITHIN.as_secs()
+            ),
+            Sent::Refused(e) => format!("the agent takes no prompts ({e})"),
+        };
+        Some(format!(
+            "the prompt was not sent: {why}. The prompt is the first in the queue. Deliver the queue to send it"
+        ))
+    }
+}
 
 /// Where a session's steps are written and announced.
 #[derive(Clone)]
