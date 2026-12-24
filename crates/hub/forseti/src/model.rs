@@ -694,6 +694,9 @@ pub enum WaitReason {
         #[serde(default)]
         prio: u8,
     },
+    /// The job named is paused there because memory was short: it goes on before a job of an equal or a lower priority
+    /// starts.
+    PausedFirst(JobId),
     /// The trust table forbids every runner that could take it; the text says why.
     Trust(String),
     /// Fixed to the machine named, which can't take it now: a pin (`on`, or local only), not that machine's own limit.

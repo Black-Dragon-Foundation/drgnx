@@ -1009,6 +1009,7 @@ impl Queue {
             r.waiting_told = None;
             r.head_told = None;
             r.demand_told = None;
+            r.prio_told.clear();
             r.settle.clear();
             r.busy_held.clear();
             r.never_held.clear();

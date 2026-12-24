@@ -55,6 +55,10 @@ pub(super) static CONTROL: Class = Class::new("serve-control", 2, 64);
 // fixed: invariant — the order of one attempt's records is their meaning, and one thread keeps it; the queue holds one
 // record for each act of a look
 pub(super) static RECORD: Class = Class::new("serve-record", 1, 64);
+/// The reclaims of frozen jobs: each write lasts as long as the disk takes for its MiB, so they never hold a thread that a
+/// kill or a thaw waits for.
+// fixed: invariant — one step of one job at a time is what the controller asks for; the queue holds the steps of others
+pub(super) static RECLAIM: Class = Class::new("serve-reclaim", 1, 8);
 /// The inputs: blobs, bundle chunks and their unpack, the origin fetch.
 pub(super) static SYNC: Class = Class::new("serve-sync", 2, 32);
 /// The log reads of every attempt: one pass at a time.

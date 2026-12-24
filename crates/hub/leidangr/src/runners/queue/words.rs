@@ -115,6 +115,9 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::PriorityRoom { prio } => format!(
             "its runner keeps room for a waiting job of priority {prio} (it slowed or froze lower jobs for it)"
         ),
+        WaitReason::PausedFirst(j) => {
+            format!("waits for the paused job {j} to go on first (memory is short on its machine)")
+        }
         WaitReason::BelowFloor {
             need_mib,
             ceiling_mib,

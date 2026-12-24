@@ -340,6 +340,7 @@ fn meta_of(started: Option<u64>) -> attempts::Meta {
         input_key: String::new(),
         slot: None,
         no_trace: None,
+        test_job: false,
     }
 }
 

@@ -521,6 +521,7 @@ mod tests {
                 input_key: String::new(),
                 slot: None,
                 no_trace: None,
+                test_job: false,
             },
             state,
             log_len: 0,

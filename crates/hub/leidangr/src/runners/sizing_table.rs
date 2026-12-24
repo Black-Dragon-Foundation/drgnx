@@ -52,8 +52,8 @@ fn merge(base: &mut Value, over: &Value) {
 }
 
 /// A loop's table TABLE put over BASE, key by key: the controller's targets (`[jobs.sizing.control]`: `dedicated`, `away`
-/// and `present`, each with its stages `hold`, `slow`, `shed` and `freeze` of signal names and percents, and
-/// `runner-weight`) and the settle scheduler's (`[jobs.sizing.merge]`).
+/// and `present`, each with its stages `hold`, `slow`, `shed` and `freeze` of signal names and percents, its `disk-freeze`
+/// and its `runner-weight`) and the settle scheduler's (`[jobs.sizing.merge]`).
 fn table_from<T: serde::Serialize + serde::de::DeserializeOwned>(
     base: &T,
     table: &Value,
@@ -276,6 +276,23 @@ mod tests {
         );
         let e = for_machine(&json!({"oom-rerun": "often"}), "x").unwrap_err();
         assert!(e.to_string().contains("oom-rerun"), "{e}");
+    }
+
+    // [D] pure: the disk's freeze is a table of the controller's: a key it leaves out keeps the default, a present machine
+    // has none until its table names one, and `null` turns it off
+    #[test]
+    fn the_disk_freeze_decodes_key_by_key() {
+        use forseti::control::DiskFreeze;
+        let v = json!({"control": {
+            "away": {"disk-freeze": {"over": 85.0}},
+            "dedicated": {"disk-freeze": null},
+            "present": {"disk-freeze": {"windows": 30}},
+        }});
+        let c = for_machine(&v, "x").unwrap().control;
+        let d = DiskFreeze::default();
+        assert_eq!(c.away.disk_freeze, Some(DiskFreeze { over: 85.0, ..d }));
+        assert_eq!(c.dedicated.disk_freeze, None);
+        assert_eq!(c.present.disk_freeze, Some(DiskFreeze { windows: 30, ..d }));
     }
 
     // [D] pure (R8, R12 and R14 of the control-loops inventory): the `history`, `link` and `store` tables decode, a count

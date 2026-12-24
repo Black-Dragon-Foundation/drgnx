@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 
 use forseti::ceiling::{self, Mode};
 use forseti::control::{
-    Action, Ctl, Event, Facts, Head, KeyEstimate, Next, Pressure, Reason, RoomHead, Running,
-    Signal, State, Targets, admit_room, cache_margin, est_mib, free_for_jobs, owed, step,
+    Action, Ctl, Event, Facts, Head, KeyEstimate, Next, Pressure, Push, Reason, RoomHead, Running,
+    Signal, State, Targets, admit_room, cache_margin, est_mib, free_for_jobs, holds_for, owed,
+    pause_swap_mib, step,
 };
 use forseti::model::{JobId, MachineRole, Priority};
 use forseti::sizing::SizingSettings;
@@ -20,6 +21,7 @@ const OTHER: u64 = 2048;
 const CORES: u32 = 8;
 const WINDOW_MS: u64 = 2000;
 const FREEZE_MAX_MS: u64 = 600_000;
+const SWAP: u64 = 8192;
 const NEAR_END: f64 = 0.9;
 const LEVELS: [f64; 10] = [0.0, 0.05, 0.3, 0.8, 1.5, 3.0, 7.0, 15.0, 30.0, 80.0];
 
@@ -32,6 +34,26 @@ struct Plan {
     wall_s: u64,
     curve: u8,
     par: u32,
+    /// A keyed job: its memory never goes to swap.
+    keyed: bool,
+    test: bool,
+    /// It writes the one cache that such jobs share: two of them can wait for each other's lock.
+    lock: bool,
+    /// Its key has a usual need: two thirds of its p95.
+    usual: bool,
+    /// This run grows up to its p95; a run that is not tall stops at the usual need, if its key has one.
+    tall: bool,
+}
+
+impl Plan {
+    fn usual_mib(&self) -> Option<u64> {
+        (self.usual && self.rows && !self.keyed).then_some(self.p95 * 2 / 3)
+    }
+
+    /// The most that this run needs.
+    fn top(&self) -> u64 {
+        self.usual_mib().filter(|_| !self.tall).unwrap_or(self.p95)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -43,6 +65,10 @@ enum Op {
     RoleFlip,
     Settings,
     Swap(bool),
+    /// Whether a reclaim moves what it is asked for, or nothing.
+    Moves(bool),
+    /// Windows in a row in which only the disk is full of work, at this level.
+    Disk(u8, u8),
     WorkOom(bool),
     SettleDone,
     ReRead,
@@ -61,8 +87,10 @@ fn plan() -> impl Strategy<Value = Plan> {
         10u64..300,
         0u8..3,
         1u32..9,
+        (0u8..5, any::<bool>(), 0u8..4, any::<bool>(), any::<bool>()),
     )
-        .prop_map(|(prio, p95, norows, prot, wall_s, curve, par)| {
+        .prop_map(|(prio, p95, norows, prot, wall_s, curve, par, more)| {
+            let (keyed, test, lock, usual, tall) = more;
             let rows = norows != 0;
             Plan {
                 prio,
@@ -72,6 +100,11 @@ fn plan() -> impl Strategy<Value = Plan> {
                 wall_s,
                 curve,
                 par,
+                keyed: keyed == 0,
+                test,
+                lock: lock == 0,
+                usual,
+                tall,
             }
         })
 }
@@ -85,6 +118,8 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::RoleFlip),
         1 => Just(Op::Settings),
         1 => any::<bool>().prop_map(Op::Swap),
+        1 => any::<bool>().prop_map(Op::Moves),
+        1 => (8u8..10, 10u8..40).prop_map(|(l, n)| Op::Disk(l, n)),
         1 => any::<bool>().prop_map(Op::WorkOom),
         1 => Just(Op::SettleDone),
         1 => Just(Op::ReRead),
@@ -106,9 +141,55 @@ struct Live {
     /// The record's freeze count and cooldown (`serve` keeps them in the job's record).
     freezes: u32,
     cool_until: u64,
+    /// The pressure its freeze was for.
+    signal: Option<Signal>,
+    /// What it has in swap; it comes back when the job runs again.
+    swapped: u64,
+    /// Its last reclaim moved nothing.
+    dry: bool,
 }
 
 impl Live {
+    fn new(id: JobId, plan: Plan) -> Live {
+        Live {
+            id,
+            plan,
+            run_ms: 0,
+            slowed: false,
+            frozen_since: None,
+            frozen_for: None,
+            freezes: 0,
+            cool_until: 0,
+            signal: None,
+            swapped: 0,
+            dry: false,
+        }
+    }
+
+    /// The memory it holds: what it needs, less what is in swap.
+    fn held(&self) -> u64 {
+        self.need().saturating_sub(self.swapped)
+    }
+
+    /// MIB MiB of it are pushed to swap, if this machine MOVES anything and the job may use swap.
+    fn push(&mut self, mib: u64, moves: bool) {
+        let moved = if moves && !self.plan.keyed {
+            mib.min(self.held())
+        } else {
+            0
+        };
+        self.swapped += moved;
+        self.dry = moved == 0;
+    }
+
+    /// MS ms pass: a job that runs goes on, and has its memory back.
+    fn run(&mut self, ms: u64) {
+        if self.frozen_since.is_none() {
+            self.run_ms += ms;
+            self.swapped = 0;
+        }
+    }
+
     fn need(&self) -> u64 {
         let t = (self.run_ms as f64 / (self.plan.wall_s * 1000) as f64).min(1.0);
         let shape = match self.plan.curve {
@@ -116,13 +197,14 @@ impl Live {
             1 => t * t * t,
             _ => t.sqrt(),
         };
-        (self.plan.p95 as f64 * shape) as u64
+        (self.plan.top() as f64 * shape) as u64
     }
 }
 
 fn est_of(p: &Plan) -> KeyEstimate {
     KeyEstimate {
         mem_p95_mib: p.rows.then_some(p.p95),
+        mem_usual_mib: p.usual_mib().filter(|_| !p.protected),
         wall_p50_s: Some(p.wall_s as f64),
         wall_p95_s: Some(p.wall_s as f64),
         cpu_p50: None,
@@ -136,6 +218,7 @@ struct World {
     role: MachineRole,
     mode: Mode,
     swap: bool,
+    moves: bool,
     psi: bool,
     user_need: u64,
     settings: SizingSettings,
@@ -164,6 +247,7 @@ impl World {
             },
             mode: if present { Mode::Present } else { Mode::Away },
             swap,
+            moves: true,
             psi,
             user_need: 0,
             settings,
@@ -182,7 +266,7 @@ impl World {
                 floor_mib: 0,
                 ceiling_mib: 0,
                 user_need_mib: 0,
-                swap: false,
+                swap_free_mib: 0,
                 cores: CORES,
                 pressure: Pressure::default(),
                 running: vec![],
@@ -203,7 +287,9 @@ impl World {
     }
 
     fn facts(&self) -> Facts {
-        let need: u64 = self.running.iter().map(Live::need).sum();
+        let need: u64 = self.running.iter().map(Live::held).sum();
+        let swapped: u64 = self.running.iter().map(|l| l.swapped).sum();
+        let locks = self.running.iter().filter(|l| l.plan.lock).count();
         Facts {
             now_ms: self.now,
             role: self.role,
@@ -212,7 +298,11 @@ impl World {
             floor_mib: FLOOR,
             ceiling_mib: ceiling::machine(MEM_TOTAL, FLOOR, self.role, &self.settings),
             user_need_mib: self.user_need,
-            swap: self.swap,
+            swap_free_mib: if self.swap {
+                SWAP.saturating_sub(swapped)
+            } else {
+                0
+            },
             cores: CORES,
             pressure: self.pressure.clone(),
             running: self
@@ -221,8 +311,8 @@ impl World {
                 .map(|l| Running {
                     job: l.id.clone(),
                     priority: Priority::from_number(l.plan.prio),
-                    need_mib: l.need(),
-                    current_mib: l.need(),
+                    need_mib: l.held(),
+                    current_mib: l.held(),
                     peak_mib: l.need(),
                     est: est_of(&l.plan),
                     elapsed_s: l.run_ms as f64 / 1000.0,
@@ -233,6 +323,13 @@ impl World {
                     tokens: u32::from(l.frozen_since.is_none()),
                     freezes: l.freezes,
                     cool_until_ms: l.cool_until,
+                    frozen_signal: l.frozen_since.and(l.signal),
+                    swap_mib: l.swapped,
+                    push: if l.dry { Push::Dry } else { Push::Can },
+                    may_swap: !l.plan.keyed,
+                    test_job: l.plan.test,
+                    shares_lock: l.plan.lock && locks > 1,
+                    held: false,
                 })
                 .collect(),
             next: self.queue.first().map(|p| Next {
@@ -252,9 +349,10 @@ impl World {
 
     /// The hub's head that waits for room: the first queued job of the highest priority.
     fn room_head(&self) -> Option<RoomHead> {
+        let swap = pause_swap_mib(&self.facts());
         self.queue.iter().min_by_key(|p| p.prio).map(|p| RoomHead {
             prio: Priority::from_number(p.prio),
-            need_mib: if p.rows { p.p95 } else { cache_margin(0) },
+            need_mib: est_of(p).counted_mib(swap).unwrap_or(cache_margin(0)),
         })
     }
 
@@ -267,21 +365,41 @@ impl World {
         self.ctl = n;
         for a in &acts {
             match a {
-                Action::Pull { .. } => self.start_pulled(&f),
+                Action::Pull { .. } => self.start_pulled(&f)?,
                 Action::Slow { job, .. } => self.set(job, |l| l.slowed = true),
                 Action::Unslow { job } => self.set(job, |l| l.slowed = false),
-                Action::Freeze { job, for_prio, .. } => {
-                    let now = self.now;
-                    let why = *for_prio;
+                Action::Freeze {
+                    job,
+                    for_prio,
+                    reclaim_mib,
+                } => {
+                    let (now, moves) = (self.now, self.moves);
+                    let (why, mib) = (*for_prio, *reclaim_mib);
+                    let signal = match &self.ctl.state {
+                        State::Freeze {
+                            reason: Reason::Over { signal, .. },
+                            ..
+                        } => Some(*signal),
+                        _ => None,
+                    };
                     self.set(job, |l| {
                         l.frozen_since = Some(now);
                         l.frozen_for = why;
+                        l.signal = signal;
                         l.freezes += 1;
+                        if mib > 0 {
+                            l.push(mib, moves);
+                        }
                     });
+                }
+                Action::Reclaim { job, mib } => {
+                    let (moves, mib) = (self.moves, *mib);
+                    self.set(job, |l| l.push(mib, moves));
                 }
                 Action::Thaw { job } => self.set(job, |l| {
                     l.frozen_since = None;
                     l.frozen_for = None;
+                    l.dry = false;
                 }),
                 Action::Cool { job, until_ms } => {
                     let until = *until_ms;
@@ -302,9 +420,28 @@ impl World {
         }
     }
 
-    fn start_pulled(&mut self, f: &Facts) {
+    /// The job of a pull: the draining head, else the first of the queue; beside a job that is frozen for memory, the first
+    /// one that the hub's rule lets in there and that the runner's admission takes.
+    fn start_pulled(&mut self, f: &Facts) -> Result<(), TestCaseError> {
         let drain = f.head.as_ref().is_some_and(|h| h.drain_here);
-        let plan = if drain {
+        let paused: Vec<Priority> = paused_for_memory(f).map(|r| r.priority).collect();
+        let plan = if !paused.is_empty() {
+            let frame = self.ctl.sent.clone().expect("a step sends its state");
+            let at = self.queue.iter().position(|p| {
+                let (est, prio) = (est_of(p), Priority::from_number(p.prio));
+                holds_for(&frame, &JobId("q".into()), prio, &est, true).is_none()
+                    && admit_room(&est, 0, &frame).is_ok()
+            });
+            let plan = at.map(|i| self.queue.remove(i));
+            if let Some(p) = &plan {
+                let prio = Priority::from_number(p.prio);
+                prop_assert!(
+                    paused.iter().all(|a| prio > *a),
+                    "invariant 15: only a more important job starts beside a paused one: {prio:?} {paused:?}"
+                );
+            }
+            plan
+        } else if drain {
             self.head.take()
         } else if self.queue.is_empty() {
             None
@@ -313,17 +450,9 @@ impl World {
         };
         if let Some(plan) = plan {
             let id = self.id();
-            self.running.push(Live {
-                id,
-                plan,
-                run_ms: 0,
-                slowed: false,
-                frozen_since: None,
-                frozen_for: None,
-                freezes: 0,
-                cool_until: 0,
-            });
+            self.running.push(Live::new(id, plan));
         }
+        Ok(())
     }
 
     /// Deliver E and the events it causes (a kill is followed by `Killed`; the armed deadlines fire when due).
@@ -360,9 +489,7 @@ impl World {
     fn tick(&mut self, ms: u64) -> Result<(), TestCaseError> {
         self.now += ms;
         for l in &mut self.running {
-            if l.frozen_since.is_none() {
-                l.run_ms += ms;
-            }
+            l.run(ms);
         }
         let ended: Vec<JobId> = self
             .running
@@ -419,9 +546,7 @@ impl World {
                 };
                 self.now += WINDOW_MS;
                 for l in &mut self.running {
-                    if l.frozen_since.is_none() {
-                        l.run_ms += WINDOW_MS;
-                    }
+                    l.run(WINDOW_MS);
                 }
                 let ended: Vec<JobId> = self
                     .running
@@ -456,6 +581,16 @@ impl World {
             Op::Settings => self.deliver(Event::Settings),
             Op::Swap(s) => {
                 self.swap = *s;
+                Ok(())
+            }
+            Op::Moves(m) => {
+                self.moves = *m;
+                Ok(())
+            }
+            Op::Disk(level, windows) => {
+                for _ in 0..*windows {
+                    self.apply(&Op::Window([0, 0, 0, 0, 0, *level, 0], 0))?;
+                }
                 Ok(())
             }
             Op::WorkOom(g) => {
@@ -513,7 +648,13 @@ fn stage_over(map: &BTreeMap<Signal, f64>, f: &Facts, skip_others: bool) -> bool
 /// Whether a hold target of TG holds a start after the state of C, on a machine in MODE: the IO pressure of a machine that
 /// runs no job of ours and has no user at it holds nothing (that IO is not ours, and the hold would leave the machine
 /// idle), and a hold that C holds for ends only under its target less its band.
-fn hold_over(tg: &forseti::control::StageTargets, f: &Facts, mode: Mode, c: &Ctl) -> bool {
+fn hold_over(
+    tg: &forseti::control::StageTargets,
+    f: &Facts,
+    s: &SizingSettings,
+    mode: Mode,
+    c: &Ctl,
+) -> bool {
     let mut hold = tg.hold.clone();
     if f.running.is_empty() && mode == Mode::Away {
         hold.remove(&Signal::IoFullSystem);
@@ -523,7 +664,72 @@ fn hold_over(tg: &forseti::control::StageTargets, f: &Facts, mode: Mode, c: &Ctl
     {
         *target -= band;
     }
+    // the machine's own memory pressure holds a start only at a shortage
+    hold.retain(|sig, _| acts_for(*sig, f, s));
     stage_over(&hold, f, true)
+}
+
+/// The jobs of F that the controller froze for memory.
+fn paused_for_memory(f: &Facts) -> impl Iterator<Item = &Running> {
+    f.running.iter().filter(|r| {
+        r.frozen_since_ms.is_some()
+            && r.frozen_for.is_none()
+            && r.frozen_signal != Some(Signal::IoFullSystem)
+    })
+}
+
+/// The jobs of F that the controller froze for the disk.
+fn paused_for_disk(f: &Facts) -> impl Iterator<Item = &Running> {
+    f.running.iter().filter(|r| {
+        r.frozen_since_ms.is_some()
+            && r.frozen_for.is_none()
+            && r.frozen_signal == Some(Signal::IoFullSystem)
+    })
+}
+
+/// The growth R may still have, frozen or not: up to the figure that counts here, and up to its p95 for a run that is
+/// already over that figure or that was frozen before.
+fn growth(r: &Running, f: &Facts) -> u64 {
+    if r.est.wall_p95_s.is_some_and(|w| r.elapsed_s >= w) {
+        return 0;
+    }
+    let (seen, usual) = (r.need_mib.max(r.peak_mib), est_mib(&r.est, f));
+    let top = if seen > usual || r.freezes > 0 {
+        r.est.mem_p95_mib.unwrap_or(usual)
+    } else {
+        usual
+    };
+    top.saturating_sub(seen)
+}
+
+/// Free for jobs by what the jobs of F really hold, with nothing taken off for what they may still need: what the
+/// shortage rules read.
+fn held_free(f: &Facts, s: &SizingSettings) -> i64 {
+    let (free, terms) = free_for_jobs(f, s);
+    free + terms.owed_mib as i64
+}
+
+fn near_end(r: &Running) -> bool {
+    r.est
+        .wall_p50_s
+        .is_some_and(|w| r.elapsed_s >= NEAR_END * w)
+}
+
+/// The jobs of F that a freeze for memory can help, on a machine with no user at it (the design, 5.3.5).
+fn helped<'a>(f: &'a Facts, s: &SizingSettings) -> Vec<&'a Running> {
+    let margin = s.cache_margin_mib as i64;
+    let lack = (margin + margin / 4 - held_free(f, s)).max(1) as u64;
+    let runs = |r: &&Running| r.frozen_since_ms.is_none();
+    if f.running.iter().filter(runs).count() < 2 {
+        return vec![];
+    }
+    f.running
+        .iter()
+        .filter(runs)
+        .filter(|r| r.need_mib > 0 && !r.est.protected && !near_end(r))
+        .filter(|r| r.may_swap && !r.shares_lock && r.cool_until_ms <= f.now_ms)
+        .filter(|r| f.swap_free_mib >= r.need_mib.min(lack))
+        .collect()
 }
 
 /// The value of S as the design defines it (5.3.2): with PSI, the memory row is the most stalled of the cgroups outside
@@ -557,12 +763,12 @@ fn value(s: Signal, f: &Facts) -> f64 {
     f.pressure.pct.get(&s).copied().unwrap_or(0.0)
 }
 
-/// Whether a stage may act on a job for S (the design, 5.3.5): the machine's own memory pressure acts only when free for
-/// jobs is under the cache margin.
+/// Whether a stage may act on a job for S (the design, 5.3.5): the machine's own memory pressure acts only when what the
+/// jobs hold leaves less than the cache margin free.
 fn acts_for(sig: Signal, f: &Facts, s: &SizingSettings) -> bool {
     !f.psi
         || !matches!(sig, Signal::MemSomeSystem | Signal::MemFullWork)
-        || free_for_jobs(f, s).0 < s.cache_margin_mib as i64
+        || held_free(f, s) < s.cache_margin_mib as i64
 }
 
 /// The others at a slow target of TG: the user session's signals, and the memory row at a shortage.
@@ -648,7 +854,7 @@ fn check(
                 frame
             );
             prop_assert!(
-                !hold_over(tg, f, mode, c),
+                !hold_over(tg, f, s, mode, c),
                 "invariant 2: no start over a hold target"
             );
             if cand.mem_p95_mib.is_none() {
@@ -680,23 +886,133 @@ fn check(
             let critical = f.pressure.pct.contains_key(&Signal::MemCritical);
             prop_assert!(
                 past || critical
-                    || (stage_over(&tg.freeze, f, false) && (!f.swap || in_cd || after_freeze)),
+                    || (stage_over(&tg.freeze, f, false)
+                        && (f.swap_free_mib == 0
+                            || in_cd
+                            || after_freeze
+                            || f.running.iter().any(|r| !r.may_swap))),
                 "invariant 4: the one-job kill needs a stalled user session and no freeze to use"
             );
         }
-        if matches!(a, Action::Freeze { .. }) {
-            prop_assert!(f.swap, "invariant 12: no freeze without swap");
+    }
+
+    // 16. the pause before the stop (the design, 5.3.5): one act in a window; a job is shed only when no freeze helps, and
+    // never for the disk; what is frozen for memory can go to swap, and another job runs
+    let ends = acts
+        .iter()
+        .filter(|a| {
+            matches!(
+                a,
+                Action::Shed { .. }
+                    | Action::KillPresent { .. }
+                    | Action::Freeze { for_prio: None, .. }
+            )
+        })
+        .count();
+    prop_assert!(ends <= 1, "invariant 16: one act in a window: {acts:?}");
+    let critical = f.pressure.pct.contains_key(&Signal::MemCritical);
+    for a in acts {
+        match a {
+            Action::Shed { .. } if !critical => {
+                prop_assert!(
+                    helped(f, s).iter().all(|r| c.unended.contains(&r.job)),
+                    "invariant 16: a job is shed only when no freeze can help"
+                );
+                prop_assert!(
+                    !matches!(
+                        &n.state,
+                        State::Shed {
+                            reason: Reason::Over {
+                                signal: Signal::IoFullSystem,
+                                ..
+                            },
+                            ..
+                        }
+                    ),
+                    "invariant 16: the disk's pressure never sheds"
+                );
+            }
+            Action::Freeze {
+                job,
+                reclaim_mib,
+                for_prio,
+            } => {
+                let r = f.running.iter().find(|r| r.job == *job).unwrap();
+                if *reclaim_mib > 0 {
+                    prop_assert!(f.swap_free_mib > 0, "invariant 12: no freeze without swap");
+                    prop_assert!(r.may_swap, "invariant 16: a keyed job never gives memory");
+                }
+                if for_prio.is_none() && mode == Mode::Away {
+                    prop_assert!(
+                        f.running
+                            .iter()
+                            .any(|o| o.job != *job && o.frozen_since_ms.is_none()),
+                        "invariant 16: the last job that runs is never frozen"
+                    );
+                    prop_assert!(!r.shares_lock, "invariant 16: not one that holds a lock");
+                }
+            }
+            Action::Reclaim { job, mib } => {
+                prop_assert!(
+                    paused_for_memory(f).any(|r| r.job == *job && r.push == Push::Can),
+                    "invariant 16: a reclaim is for a job frozen for memory"
+                );
+                prop_assert!(*mib > 0 && *mib <= 1024, "invariant 16: one step: {mib}");
+            }
+            _ => {}
+        }
+    }
+    // every freeze for pressure ends at `freeze-max`: one job in each window, the machine with no user lets it go on
+    let past = |r: &Running| {
+        r.frozen_since_ms
+            .is_some_and(|t| f.now_ms.saturating_sub(t) >= FREEZE_MAX_MS)
+    };
+    if window
+        && mode == Mode::Away
+        && (paused_for_memory(f).any(past) || paused_for_disk(f).any(past))
+    {
+        prop_assert!(
+            acts.iter().any(|a| matches!(a, Action::Thaw { .. })),
+            "invariant 16: past freeze-max a job goes on"
+        );
+    }
+    // 15. while a job stays frozen for memory the state is no `Fill`, and a start says over which priority
+    let stays = paused_for_memory(f).any(|r| {
+        !acts
+            .iter()
+            .any(|a| matches!(a, Action::Thaw { job } | Action::Shed { job } | Action::KillPresent { job } if *job == r.job))
+    });
+    if stays && !calm {
+        prop_assert!(
+            n.state != State::Fill,
+            "invariant 15: a paused job keeps the machine out of Fill"
+        );
+        if !pulls.is_empty() {
+            let above = n.sent.as_ref().and_then(|s| s.above);
+            prop_assert!(
+                above.is_some() && above == paused_for_memory(f).map(|r| r.priority).max(),
+                "invariant 15: a start beside a paused job names the priority it must be over: {above:?}"
+            );
         }
     }
 
-    // 5. owed, from the formula
-    let want: f64 = f
+    // 5. owed, from the formula: the growth of each job that is not frozen for pressure, and the swap of each one that was
+    // frozen and runs again
+    let paused = |r: &&Running| r.frozen_since_ms.is_some() && r.frozen_for.is_none();
+    let grow: u64 = f
         .running
         .iter()
-        .filter(|r| r.est.wall_p95_s.is_none_or(|w| r.elapsed_s < w))
-        .map(|r| est_mib(&r.est, f).saturating_sub(r.need_mib) as f64)
+        .filter(|r| !paused(r))
+        .map(|r| growth(r, f))
         .sum();
-    prop_assert_eq!(owed(f, s), want as u64, "invariant 5: owed");
+    let back: u64 = f
+        .running
+        .iter()
+        .filter(|r| r.frozen_since_ms.is_none() && r.freezes > 0)
+        .map(|r| r.swap_mib)
+        .sum();
+    let want = (grow as f64 * s.owed_share) as u64 + back;
+    prop_assert_eq!(owed(f, s), want, "invariant 5: owed");
 
     // 6. work-conserving
     let in_open_state = matches!(
@@ -715,7 +1031,7 @@ fn check(
         && f.psi
         && !calm
         && !matches!(e, Event::WorkEvents { oom_grew: true })
-        && !hold_over(tg, f, mode, c)
+        && !hold_over(tg, f, s, mode, c)
         && !stage_over(&tg.slow, f, true)
         && !stage_over(&tg.shed, f, true)
         && !stage_over(&tg.freeze, f, true)
@@ -746,12 +1062,8 @@ fn check(
                 "invariant 7: a job that holds no memory is never shed, frozen or killed"
             );
             if !frozen && f.running.len() > 1 {
-                let near = r
-                    .est
-                    .wall_p50_s
-                    .is_some_and(|w| r.elapsed_s >= NEAR_END * w);
                 prop_assert!(
-                    !near,
+                    !near_end(r),
                     "invariant 7: a near-end job is not acted on while another runs"
                 );
             }
@@ -794,12 +1106,17 @@ fn check(
         .filter(|a| matches!(a, Action::ArmReRead { .. }))
         .count();
     prop_assert!(arms <= 1, "invariant 9: at most one re-read per step");
-    let wants = !matches!(n.state, State::Fill) && f.waiting;
+    // a job frozen for pressure and a disk that fills are looked at after each window too
+    let watched = paused_for_memory(f).next().is_some()
+        || paused_for_disk(f).next().is_some()
+        || matches!(&n.state, State::Freeze { reason, .. } if !matches!(reason, Reason::PriorityRoom { .. }))
+        || n.disk_windows > 0;
+    let wants = (!matches!(n.state, State::Fill) && f.waiting) || watched;
     if window {
         prop_assert_eq!(
             arms,
             usize::from(wants),
-            "invariant 9: one re-read per window, only while not Fill and a job waits"
+            "invariant 9: one re-read per window, only while there is something to look at again"
         );
     } else if wants {
         // a look that is no window arms one when none was armed: a refused job never waits with no re-read
@@ -857,7 +1174,7 @@ fn check(
                 "P1: a room act names a job of a lower priority"
             );
             if matches!(a, Action::Freeze { .. }) {
-                prop_assert!(f.swap, "P3: no priority freeze without swap");
+                prop_assert!(f.swap_free_mib > 0, "P3: no priority freeze without swap");
                 // rule 3: the candidates can free what the head lacks
                 let h = h.unwrap();
                 let (free, _) = free_for_jobs(f, s);
@@ -899,8 +1216,12 @@ fn check(
             // the work slice and the jobs) at the slow target of memory some
             let delayed = matches!(c.state, State::Slow { windows, .. } if windows + 1 >= 4)
                 && others_over(tg, f, s);
+            let disk = matches!(a, Action::Freeze { reclaim_mib: 0, .. })
+                && tg
+                    .disk_freeze
+                    .is_some_and(|d| value(Signal::IoFullSystem, f) >= d.over);
             prop_assert!(
-                direct || delayed || f.pressure.pct.contains_key(&Signal::MemCritical),
+                direct || delayed || disk || critical,
                 "invariant 11: a shed or freeze needs a shed target, or the others after four slow windows"
             );
         }
@@ -910,21 +1231,44 @@ fn check(
     for a in acts {
         if let Action::Thaw { job } = a {
             let r = f.running.iter().find(|r| r.job == *job).unwrap();
-            // P4: a priority freeze past `freeze-max` thaws, whatever the memory (priority never kills)
-            let past_max = r
-                .frozen_since_ms
-                .is_some_and(|s| f.now_ms.saturating_sub(s) >= FREEZE_MAX_MS);
-            if r.frozen_for.is_some() && past_max {
+            // P4: past `freeze-max` a job thaws, whatever the memory (priority never kills); a room whose freeze freed
+            // nothing gives its jobs back
+            let room_over = r.frozen_for.is_some() && c.room.is_some() && n.room.is_none();
+            if past(r) || room_over {
+                continue;
+            }
+            // no circle of waits: a job that others can wait for, or that is alone, goes on at once
+            let for_disk = r.frozen_signal == Some(Signal::IoFullSystem);
+            let alone = !f.running.iter().any(|o| o.frozen_since_ms.is_none());
+            if r.frozen_for.is_none()
+                && (for_disk || mode == Mode::Away)
+                && (alone || r.shares_lock)
+            {
+                continue;
+            }
+            if r.frozen_for.is_none() && for_disk {
+                let io = value(Signal::IoFullSystem, f);
+                let windows = r.frozen_since_ms.map_or(0, |t| (f.now_ms - t) / WINDOW_MS);
+                prop_assert!(
+                    io < 40.0 || windows >= 5,
+                    "invariant 12: a disk pause ends at a calm disk or after its look: {io} {windows}"
+                );
+                continue;
+            }
+            // it asks for what it has in swap and what it may still grow, never for what it still holds
+            let ask = r.swap_mib + growth(r, f) + cache_margin(r.est.mem_p95_mib.unwrap_or(0));
+            if r.frozen_for.is_none() && mode == Mode::Away {
+                prop_assert!(
+                    free_for_jobs(f, s).0 > ask as i64,
+                    "invariant 12: a thaw needs memory"
+                );
                 continue;
             }
             prop_assert!(
-                !stage_over(&tg.hold, f, true),
+                !hold_over(tg, f, s, mode, c),
                 "invariant 12: a thaw needs the pressure under the hold targets"
             );
-            prop_assert!(
-                f.avail_mib > r.need_mib + cache_margin(r.est.mem_p95_mib.unwrap_or(0)),
-                "invariant 12: a thaw needs memory"
-            );
+            prop_assert!(f.avail_mib > ask, "invariant 12: a thaw needs memory");
         }
     }
     // the cooldown is the job's record's: each thaw (and each refused freeze) gives one, for `serve` to write, and no
@@ -1016,12 +1360,58 @@ proptest! {
         w.pressure = Pressure::default();
         w.deliver(Event::Head(None))?;
         let own = if psi { 9 } else { 0 };
-        for _ in 0..80 {
+        for i in 0..330 {
+            // a paused job may wait for the memory of the others until they end, or until `freeze-max` (300 windows)
+            if i >= 80 && w.running.iter().all(|l| l.frozen_since.is_none()) {
+                break;
+            }
             w.apply(&Op::Window([own, 0, 0, 0, 0, 0, 0], 0))?;
         }
         prop_assert_eq!(&w.ctl.state, &State::Fill, "every trace reaches Fill when the pressure is calm");
         prop_assert!(w.ctl.slowed.is_empty());
         prop_assert!(w.running.iter().all(|l| l.frozen_since.is_none()), "every frozen job thaws");
+    }
+
+    /// [D] (the manager, 2026-12-24: two builds that start together, one is frozen, goes on, and is frozen again) Two tall
+    /// builds whose usual needs fit together and whose real needs do not: no build is stopped, both end, and the cooldown
+    /// bounds the freezes to one for each `freeze-max` of the run and one more for each build.
+    #[test]
+    fn two_builds_that_start_together_take_turns_and_both_end(
+        p95 in 14_500u64..16_000,
+        walls in (100u64..1500, 100u64..1500),
+        curves in (0u8..3, 0u8..3),
+        moves in any::<bool>(),
+    ) {
+        let mut w = World::new(true, false, true, true, 1024);
+        w.moves = moves;
+        let build = |wall_s, curve| Plan {
+            prio: 3, p95, rows: true, protected: false, wall_s, curve, par: 4, keyed: false, test: false, lock: false,
+            usual: true, tall: true,
+        };
+        w.queue = vec![build(walls.0, curves.0), build(walls.1, curves.1)];
+        for _ in 0..4 {
+            w.apply(&Op::Window([0; 7], 0))?;
+        }
+        prop_assert!(w.queue.is_empty(), "both start: {:?}", w.ctl.state);
+        let (mut freezes, mut stopped, mut windows) = (0, 0, 0u64);
+        while !w.running.is_empty() && windows < 6000 {
+            let short = held_free(&w.facts(), &w.settings) < w.settings.cache_margin_mib as i64;
+            let before: u32 = w.running.iter().map(|l| l.freezes).sum();
+            let ids = w.running.len();
+            let ended = w.running.iter().filter(|l| l.run_ms + WINDOW_MS >= l.plan.wall_s * 1000 && l.frozen_since.is_none()).count();
+            let level = if short { 9 } else { 0 };
+            w.apply(&Op::Window([level, level, 0, 0, 0, 0, 0], 0))?;
+            let after: u32 = w.running.iter().map(|l| l.freezes).sum();
+            freezes += after.saturating_sub(before);
+            stopped += (ids - w.running.len()).saturating_sub(ended);
+            windows += 1;
+        }
+        prop_assert!(w.running.is_empty(), "both builds end");
+        if moves {
+            prop_assert_eq!(stopped, 0, "no build is stopped");
+        }
+        let most = 2 + windows * WINDOW_MS / FREEZE_MAX_MS;
+        prop_assert!(u64::from(freezes) <= most, "{} freezes in {} windows, at most {}", freezes, windows, most);
     }
 
     /// [D] One room formula (the manager's call, 2026-12-20): for any machine and any job, the runner's admission, read
@@ -1037,15 +1427,10 @@ proptest! {
     ) {
         let mut w = World::new(dedicated, present, false, true, reserve);
         for (i, need) in needs.iter().enumerate() {
+            let plan = Plan { p95: *need, rows: true, ..job.clone() };
             w.running.push(Live {
-                id: JobId(format!("r{i}")),
-                plan: Plan { p95: *need, rows: true, ..job.clone() },
                 run_ms: job.wall_s * 1000,
-                slowed: false,
-                frozen_since: None,
-                frozen_for: None,
-                freezes: 0,
-                cool_until: 0,
+                ..Live::new(JobId(format!("r{i}")), plan)
             });
         }
         let mut f = w.facts();

@@ -97,8 +97,40 @@ pub struct StageTargets {
     pub shed: BTreeMap<Signal, f64>,
     /// Freeze one job (present) when one is reached.
     pub freeze: BTreeMap<Signal, f64>,
+    /// Freeze one job (away and dedicated) while the disk stays full of work; none: never.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_freeze: Option<DiskFreeze>,
     /// `cpu.weight` and `io.weight` of `drgnx-runner.slice`.
     pub runner_weight: u32,
+}
+
+/// When the disk's pressure freezes one job, and when that job goes on (the design, 5.3.5: the second revision of
+/// 2026-12-24, 4).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
+pub struct DiskFreeze {
+    /// The disk is full of work at this pressure ([`Signal::IoFullSystem`], percent) and over.
+    pub over: f64,
+    /// For this many windows in a row, with two or more jobs that run.
+    pub windows: u32,
+    /// The frozen job goes on under this pressure, percent.
+    pub under: f64,
+    /// The freeze helps when the pressure falls by this many points.
+    pub fall: f64,
+    /// It has this many windows to help; then the job goes on.
+    pub look: u32,
+}
+
+impl Default for DiskFreeze {
+    fn default() -> DiskFreeze {
+        DiskFreeze {
+            over: 70.0,
+            windows: 15,
+            under: 40.0,
+            fall: 10.0,
+            look: 5,
+        }
+    }
 }
 
 /// The targets of the three stage sets of a machine (`[jobs.sizing.machine.NAME.control]`). The default is the table of
@@ -132,6 +164,7 @@ impl Default for Targets {
                 slow: table(&[(Signal::MemSomeSystem, 10.0)]),
                 shed: table(&[(Signal::MemFullWork, 20.0)]),
                 freeze: BTreeMap::new(),
+                disk_freeze: Some(DiskFreeze::default()),
                 runner_weight: 100,
             },
             away: StageTargets {
@@ -144,6 +177,7 @@ impl Default for Targets {
                 slow: table(&[(Signal::MemSomeSystem, 5.0)]),
                 shed: table(&[(Signal::MemFullWork, 10.0)]),
                 freeze: BTreeMap::new(),
+                disk_freeze: Some(DiskFreeze::default()),
                 runner_weight: 100,
             },
             present: StageTargets {
@@ -157,6 +191,7 @@ impl Default for Targets {
                 slow: table(&[(Signal::MemSomeUser, 0.5), (Signal::CpuSomeUser, 5.0)]),
                 shed: BTreeMap::new(),
                 freeze: table(&[(Signal::MemSomeUser, 2.0)]),
+                disk_freeze: None,
                 runner_weight: 1,
             },
         }

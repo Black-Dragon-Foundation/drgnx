@@ -136,7 +136,7 @@ up() {
     run_ip=(); [ -z "$rootfs" ] || run_ip=(--ip "$OFFLINE_NET.$((10 + i))")
     podman run -d --name "$(name r$i)" --hostname "r$i" --network "$NET" --network-alias "r$i" \
       ${run_ip[@]+"${run_ip[@]}"} ${hosts[@]+"${hosts[@]}"} \
-      --memory 3g --memory-swap 3g --systemd=always ${devs[@]+"${devs[@]}"} \
+      --memory 3g --memory-swap 4g --systemd=always ${devs[@]+"${devs[@]}"} \
       --security-opt label=disable --security-opt unmask=ALL --cap-add SYS_ADMIN ${DRGNX_FLEET_RUNNER_OPTS:-} \
       --sysctl net.ipv4.ip_unprivileged_port_start=22 \
       -v "$STATE/load-base-caps.conf:/etc/systemd/system/fleet-load-base.service.d/caps.conf:ro" \
@@ -146,8 +146,13 @@ up() {
       ${vols[@]+"${vols[@]}"} "${run_image[@]}" >/dev/null
   done
   for i in $ids; do
-    # wait on the announced states, not a sleep: the system has booted (the base image is loaded then), and the
-    # runner's own user manager says it is running
+    # wait on the announced states, not a sleep: the system's bus answers (`systemctl --wait` fails at once while there is
+    # none, on a machine that is slow to start; `--watch-bind` waits for the event of its socket), the system has booted
+    # (the base image is loaded then), and the runner's own user manager says it is running. The 120 s only end a boot
+    # that never gets as far as its bus
+    podman exec "$(name r$i)" timeout 120 busctl --watch-bind=yes --quiet call \
+      org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetId \
+      || { why_down "$(name r$i)" >&2; die "runner $i: its system bus did not answer (see above)"; }
     podman exec "$(name r$i)" systemctl is-system-running --wait >/dev/null 2>&1 || true
     podman exec "$(name r$i)" systemctl is-active --quiet sshd.service || { why_down "$(name r$i)" >&2; die "runner $i: sshd is not active (see above)"; }
     ! podman exec "$(name r$i)" systemctl is-failed --quiet fleet-load-base.service || { why_down "$(name r$i)" >&2; die "runner $i: the base image is not loaded (see above)"; }

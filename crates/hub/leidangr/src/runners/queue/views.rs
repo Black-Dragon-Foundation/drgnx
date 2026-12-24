@@ -340,9 +340,11 @@ impl Queue {
                 continue;
             }
             for rows in machines.values() {
+                // a run that was paused says nothing of how long the stage takes
+                let steady = rows.iter().filter(|r| !r.disturbed);
                 runs.entry(name.to_string())
                     .or_default()
-                    .extend(rows.iter().map(|r| (r.at, r.wall_s)));
+                    .extend(steady.map(|r| (r.at, r.wall_s)));
             }
         }
         let usual = runs
@@ -811,14 +813,28 @@ impl Queue {
             .site()
             .map_or_else(|| LOCAL.to_string(), |s| s.name().to_string());
         // the one estimate: the figure an offer to that machine carries, so the need line is the grant's reserve
-        let basis = st.basis_on(&q.spec, q.place.sizing.as_ref(), &machine, q.evictions);
+        let mut basis = st.basis_on(&q.spec, q.place.sizing.as_ref(), &machine, q.evictions);
+        if !q.oom_grants.is_empty() {
+            let project = q.place.sizing.as_ref();
+            basis.estimate = st.estimate_on(&q.spec, project, &machine, q.evictions, true);
+        }
         let run = match basis.mode {
             forseti::WarmMode::Warm => forseti::estimate::RunMode::Warm,
             forseti::WarmMode::Cold { .. } => forseti::estimate::RunMode::Cold,
         };
+        // a job that has no machine yet is judged where it may start with the smaller figure
+        let swap = match q.phase.site() {
+            Some(_) => st.pause_swap_of(&machine),
+            None => st
+                .runners
+                .keys()
+                .map(|name| st.pause_swap_of(name))
+                .max()
+                .unwrap_or(0),
+        };
         let mut lines = vec![
             why::estimate_line(&basis.estimate, run),
-            why::need_line(&basis.estimate, q.spec.mem_mib.min),
+            why::need_line(&basis.estimate, q.spec.mem_mib.min, swap),
         ];
         lines.extend(why::no_rows_line(&basis.estimate).map(String::from));
         lines.extend(why::warm_lines(&basis.mode));
@@ -1082,7 +1098,9 @@ impl Queue {
                 continue;
             }
             for (m, rows) in machines {
-                by_machine.entry(m.clone()).or_default().extend(rows.iter());
+                // a run that was paused says nothing of how long the job takes
+                let steady = rows.iter().filter(|r| !r.disturbed);
+                by_machine.entry(m.clone()).or_default().extend(steady);
             }
         }
         by_machine

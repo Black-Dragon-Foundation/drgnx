@@ -217,16 +217,45 @@ pub fn mounted_item_ids(spec: &forseti::JobSpec, id: &str) -> Vec<String> {
         .as_ref()
         .is_some_and(|b| b.kind == "image")
     {
-        let build = SuiteCache {
-            name: IMAGE_BUILD_CACHE.into(),
-            inside: String::new(),
-            sharing: Sharing::Shared,
-            budget_bytes: None,
-            size_env: None,
-        };
-        ids.extend(item_ids(project, trust, spec.role, id, &[build]));
+        ids.extend(item_ids(project, trust, spec.role, id, &[image_build()]));
     }
     ids
+}
+
+/// An image build's package cache.
+fn image_build() -> SuiteCache {
+    SuiteCache {
+        name: IMAGE_BUILD_CACHE.into(),
+        inside: String::new(),
+        sharing: Sharing::Shared,
+        budget_bytes: None,
+        size_env: None,
+    }
+}
+
+/// The disk register's ids of the cache folders that SPEC's job writes and that another job may write at the same time: its
+/// `shared` caches but a compiler's (whose files no tool locks for the length of a job), and an image build's package
+/// cache. Two running jobs with one of them in common can wait for each other's file locks.
+pub fn written_in_common(spec: &forseti::JobSpec) -> Vec<String> {
+    let mut caches: Vec<SuiteCache> = vec![];
+    if spec.derived.hosts.is_empty() {
+        caches.extend(
+            spec.derived
+                .caches
+                .iter()
+                .filter(|c| c.sharing == Sharing::Shared && c.kind.as_deref() != Some("compiler"))
+                .map(SuiteCache::from),
+        );
+    }
+    if spec
+        .derived
+        .build
+        .as_ref()
+        .is_some_and(|b| b.kind == "image")
+    {
+        caches.push(image_build());
+    }
+    item_ids(spec.project.as_str(), spec.trust, spec.role, "", &caches)
 }
 
 /// Removes the private caches of JOB's attempt (those of SUITE_CACHES that are `private`; every one for a networked job)
@@ -409,6 +438,31 @@ mod tests {
                 size_env: None,
             },
         ]
+    }
+
+    // [D] (the allocator design, 5.3.5) Two jobs can wait for each other's file lock only in a cache folder that both write:
+    // a package manager's shared folder. A compiler's cache, a private one and one that a single job holds are none.
+    #[test]
+    fn only_a_shared_package_folder_is_written_in_common() {
+        let with = |sharing, kind: Option<&str>| {
+            let mut spec = crate::serve::tests_spec();
+            spec.derived.caches = vec![forseti::CacheSpec {
+                name: "home".into(),
+                inside: "/home".into(),
+                kind: kind.map(String::from),
+                sharing,
+                budget_gib: None,
+                env: vec![],
+                readonly_env: vec![],
+                size_env: None,
+                stats: None,
+            }];
+            written_in_common(&spec).len()
+        };
+        assert_eq!(with(Sharing::Shared, Some("packages")), 1);
+        assert_eq!(with(Sharing::Shared, Some("compiler")), 0);
+        assert_eq!(with(Sharing::Private, Some("packages")), 0);
+        assert_eq!(with(Sharing::Locked, Some("packages")), 0);
     }
 
     // [D] (container-git-reset-org-folder) On a runner folder in no git work tree, no cache and no output folder of any

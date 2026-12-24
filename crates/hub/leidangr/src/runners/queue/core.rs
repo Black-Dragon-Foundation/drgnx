@@ -828,6 +828,15 @@ impl Core {
             .unwrap_or_default()
     }
 
+    /// The swap that a paused job can move to on MACHINE, in MiB, from its runner's last state (what decides which figure
+    /// of an estimate counts there, [`forseti::estimate::KeyEstimate::counted_mib`]); 0 while the runner said none.
+    pub(super) fn pause_swap_of(&self, machine: &str) -> u64 {
+        self.runners
+            .get(machine)
+            .and_then(|r| r.ready.as_ref())
+            .map_or(0, |rd| rd.state.pause_swap_mib)
+    }
+
     /// The estimate of SPEC's key that an offer to MACHINE carries ([`forseti::estimate::of`]): the key's rows
     /// ([`Core::estimate_rows`]), its warm or cold mode there, and what the runners shed of it (EVICTIONS times; the need
     /// at the last shed is not kept). A pure read of the history: nothing is kept.
@@ -865,6 +874,11 @@ impl Core {
         if oomed && let Some(ceiling) = self.runners.get(machine).and_then(|r| r.ceiling_mib) {
             let most = forseti::control::largest_admitted(ceiling, settings.cache_margin_mib);
             est.mem_p95_mib = est.mem_p95_mib.map(|m| m.min(most));
+        }
+        // the usual need is for a job that a pause can help when it needs more: a keyed job's memory never goes to swap, and
+        // a job that ran out of memory once is started with care
+        if oomed || !spec.keys.is_empty() {
+            est.mem_usual_mib = None;
         }
         est
     }

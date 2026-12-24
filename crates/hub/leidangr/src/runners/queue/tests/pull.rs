@@ -352,6 +352,48 @@ fn job_waiting_carries_the_head_priority_and_need() {
     .unwrap();
 }
 
+// [D] pure (a job that runs counts with the highest priority of the jobs that wait for it): when a gate's job needs a job
+// that runs already, the runner hears the new priority once, and the job's own one again when the waiting job counts less
+#[test]
+fn a_running_job_hears_the_priority_of_the_job_that_waits_for_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            let (mut lines, _answer) = add_heard(&q, "r1");
+            hello_free(&q, "r1", true, 20_000, 100);
+            q.submit_on_owner(job("build", Priority::P3, 64), 100);
+            q.tick(100);
+            let r = current(&q, "build");
+            admitted(&q, "r1", &r, 64, 101);
+            started(&q, "r1", &r, 101);
+            q.tick(102);
+            let f = heard(&q, "r1", &mut lines, 1).await;
+            assert!(
+                of(&f, "priority").is_empty(),
+                "the offer said its priority: {f:?}"
+            );
+            let mut gate = job("gate", Priority::P2, 64);
+            gate.spec.needs = vec![forseti::JobId("build".into())];
+            q.submit_on_owner(gate, 103);
+            q.tick(103);
+            q.tick(104);
+            let f = heard(&q, "r1", &mut lines, 2).await;
+            let told = of(&f, "priority");
+            assert_eq!(told.len(), 1, "{f:?}");
+            assert_eq!(told[0]["r"]["job"], "build");
+            assert_eq!(told[0]["priority"], serde_json::json!(Priority::P2));
+            assert!(q.hand(|_, q, st| q.set_own_in(st, "gate", Priority::P4)));
+            q.tick(105);
+            let f = heard(&q, "r1", &mut lines, 3).await;
+            let told = of(&f, "priority");
+            assert_eq!(told.len(), 1, "{f:?}");
+            assert_eq!(told[0]["priority"], serde_json::json!(Priority::P3));
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: the head that no pull serves drains on ONE runner after `head-wait` (6 s): the one that finishes it first (a
 // tie: the first name); only that runner hears `no-job` with the head, and when the head is placed it hears it end
 #[test]

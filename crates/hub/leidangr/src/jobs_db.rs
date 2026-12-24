@@ -112,6 +112,15 @@ update job_unit_pass set empty = 1 where tests = 0 and unit <> '.' \
 /// The `empty` column: a fresh file has it from its start, an older one from [`STEP_15`].
 const EMPTY_COLUMN: &str = "alter table job_unit_pass add column empty integer not null default 0;";
 
+/// 15 to 16 (2026-12-24, the usual need): `rq_history.disturbed`, 1 for a run that was paused while it ran. Such a run was
+/// not kept before; its peak counts now for the key's memory, and its times still count for nothing. Every row that exists
+/// has 0: it was not paused.
+const STEP_16: &str = DISTURBED_COLUMN;
+
+/// The `disturbed` column: a fresh file has it from its start, an older one from [`STEP_16`].
+const DISTURBED_COLUMN: &str =
+    "alter table rq_history add column disturbed integer not null default 0;";
+
 /// The rewrite of [`step_8`]: the JSON columns that can hold a verdict, a requeue, a frozen reason or a wait reason.
 pub(crate) mod renamed {
     use serde_json::{Value, json};
@@ -284,7 +293,7 @@ create table runner_allow(project text not null, class text not null, body text 
 /// The whole of jobs.db: the tables above, then the general outbox, version counters and kept commands.
 fn create() -> String {
     format!(
-        "{TABLES}\n{}\n{}\n{}\n{MEM_BASIS_COLUMN}\n{PEAK_PAR_COLUMN}\n{TOKENS_COLUMN}\n{EMPTY_COLUMN}\n{JOB_BLOB}\n{RECORDED}",
+        "{TABLES}\n{}\n{}\n{}\n{MEM_BASIS_COLUMN}\n{PEAK_PAR_COLUMN}\n{TOKENS_COLUMN}\n{DISTURBED_COLUMN}\n{EMPTY_COLUMN}\n{JOB_BLOB}\n{RECORDED}",
         urdr::outbox::SCHEMA,
         urdr::version::SCHEMA,
         urdr::req::SCHEMA
@@ -367,6 +376,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
         urdr::schema::Step {
             to: 15,
             up: urdr::schema::Up::Sql(STEP_15),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 16,
+            up: urdr::schema::Up::Sql(STEP_16),
             foreign_keys_off: false,
         },
     ],
