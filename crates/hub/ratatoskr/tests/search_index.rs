@@ -557,7 +557,7 @@ fn project_spec_on(
     door: norn::project::Door,
 ) -> ProjectSpec {
     ProjectSpec {
-        door,
+        door: Arc::new(door),
         root: f.root.clone(),
         caches: muninn::search::caches::Caches::new(f.state.path()),
         state: f.state.path().to_path_buf(),
@@ -792,7 +792,7 @@ fn denied_root_refused_and_canary_never_embedded() {
         repo_at(b, &inside, &[("a.el", "(defun a () 1)\n")]);
         let state = tempfile::tempdir().unwrap();
         let spec_for = |root: PathBuf| ProjectSpec {
-            door: norn::project::Door::in_dir(b, state.path()),
+            door: Arc::new(norn::project::Door::in_dir(b, state.path())),
             root,
             caches: muninn::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),

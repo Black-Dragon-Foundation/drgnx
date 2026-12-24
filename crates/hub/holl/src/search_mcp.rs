@@ -58,7 +58,7 @@ impl Backend for HubBackend {
     ) -> BoxFuture<'a, Hashes> {
         Box::pin(async move {
             let overlay = match (session, self.0.upgrade()) {
-                (Some(key), Some(front)) => muninn::host::Host::overlay_texts(&*front, key, root)
+                (Some(key), Some(front)) => crate::front::index::overlay_texts(&front, key, root)
                     .await
                     .unwrap_or_default(),
                 _ => Vec::new(),

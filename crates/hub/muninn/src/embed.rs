@@ -178,6 +178,11 @@ impl ProviderEmbedder {
         &self.provider
     }
 
+    /// Its URL, as the gateway's table had it.
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
     /// `tei` or `ollama`.
     pub fn kind(&self) -> &'static str {
         match self.api {

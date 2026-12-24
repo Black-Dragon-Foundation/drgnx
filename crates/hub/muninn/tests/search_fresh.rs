@@ -295,7 +295,7 @@ async fn open_at(
         assert!(deny.bypass(broken.mark()));
     }
     Project::open(ProjectSpec {
-        door: norn::project::Door::in_dir(b, state),
+        door: Arc::new(norn::project::Door::in_dir(b, state)),
         root: home.join("src/p"),
         caches: muninn::search::caches::Caches::new(state),
         state: state.to_path_buf(),

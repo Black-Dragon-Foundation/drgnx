@@ -125,7 +125,7 @@ impl Hub {
 
     /// The id of ROOT's project, whose store exists: a root that was never indexed is opened, as every other call does.
     async fn indexed(&self, host: &dyn Host, root: &Path) -> Result<String, Error> {
-        let (_, id) = project_id(&host.door(), root).await.map_err(|e| {
+        let (_, id) = project_id(host, root).await.map_err(|e| {
             error(
                 ErrorCode::InvalidParams,
                 format!("{}: {e}", root.display()),

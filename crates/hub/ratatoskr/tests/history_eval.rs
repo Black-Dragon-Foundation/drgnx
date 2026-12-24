@@ -74,7 +74,7 @@ fn history_questions_recall_at_5() {
             let state = path_var("DRGNX_TEST_HISTORY_STATE", scratch.path().to_path_buf());
             let e = engine();
             let p = Project::open(ProjectSpec {
-                door: norn::project::Door::in_dir(b, &state),
+                door: Arc::new(norn::project::Door::in_dir(b, &state)),
                 root: eitri::fs::canonicalize_async(&repo).await.unwrap(),
                 caches: muninn::search::caches::Caches::new(&state),
                 state,

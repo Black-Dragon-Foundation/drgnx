@@ -14,15 +14,10 @@ use std::sync::{Arc, Weak};
 #[cfg(test)]
 mod tests;
 
-/// The one place that tells the hub a step.
-fn tell(host: &dyn Host, id: &str, m: ProjectMove) -> Result<Option<u64>, String> {
-    host.project_moved(id, m)
-}
-
-/// [`tell`] of a step that has happened: a refusal changes nothing here (the hub stops, or the user deleted the index
+/// Tells the hub a step that has happened: a refusal changes nothing here (the hub stops, or the user deleted the index
 /// meanwhile). The epoch that the hub has for the project now.
-pub(super) fn say(host: &dyn Host, id: &str, m: ProjectMove) -> Option<u64> {
-    match tell(host, id, m) {
+pub(super) async fn say(host: &dyn Host, id: &str, m: ProjectMove) -> Option<u64> {
+    match host.project_moved(id, m).await {
         Ok(epoch) => epoch,
         Err(why) => {
             tracing::debug!(
@@ -45,12 +40,13 @@ pub(super) struct Opening {
 
 impl Opening {
     /// The project ID, whose main checkout is ROOT, is being opened; an error when the hub refuses it.
-    pub(super) fn of(host: Arc<dyn Host>, id: &str, root: &Path) -> Result<Opening, Error> {
+    pub(super) async fn of(host: Arc<dyn Host>, id: &str, root: &Path) -> Result<Opening, Error> {
         let refused = |why: &str| internal(format!("search: {}: {why}", root.display()));
         let opens = ProjectMove::Opens {
             root: root.to_path_buf(),
         };
-        let epoch = tell(&*host, id, opens)
+        let told = host.project_moved(id, opens).await;
+        let epoch = told
             .map_err(|why| refused(&why))?
             .ok_or_else(|| refused("the hub does not open it"))?;
         Ok(Opening {
@@ -62,14 +58,11 @@ impl Opening {
     }
 
     /// It ended well: its epoch.
-    pub(super) fn opened(mut self) -> u64 {
+    pub(super) async fn opened(mut self) -> u64 {
         self.fails = None;
-        say(
-            &*self.host,
-            &self.id,
-            ProjectMove::Opened { epoch: self.epoch },
-        );
-        self.epoch
+        let epoch = self.epoch;
+        say(&*self.host, &self.id, ProjectMove::Opened { epoch }).await;
+        epoch
     }
 
     /// It ended with E.
@@ -84,11 +77,9 @@ impl Drop for Opening {
     fn drop(&mut self) {
         if let Some(why) = self.fails {
             let epoch = self.epoch;
-            say(
-                &*self.host,
-                &self.id,
-                ProjectMove::OpenFailed { epoch, why },
-            );
+            let step = ProjectMove::OpenFailed { epoch, why };
+            // nobody can wait for the answer here, and the step counts without it
+            drop(self.host.project_moved(&self.id, step));
         }
     }
 }
@@ -104,7 +95,7 @@ pub(super) async fn end(host: Option<&dyn Host>, o: Open, again: Option<Reopen>)
     } = o;
     let id = project.id().to_owned();
     if let (Some(host), Some(why)) = (host, again) {
-        say(host, &id, ProjectMove::Reopens { why });
+        say(host, &id, ProjectMove::Reopens { why }).await;
     }
     project.close().await;
     // the watcher's last handle: its thread is joined on the blocking pool, never on a worker
@@ -113,7 +104,7 @@ pub(super) async fn end(host: Option<&dyn Host>, o: Open, again: Option<Reopen>)
         "search: a project's watcher",
     );
     if let Some(host) = host {
-        say(host, &id, ProjectMove::Closed { epoch });
+        say(host, &id, ProjectMove::Closed { epoch }).await;
     }
 }
 
@@ -184,7 +175,7 @@ pub(super) async fn not_opened(host: &dyn Host, id: &str, root: &Path, e: &Error
     } else {
         OpenFail::Index
     };
-    say(host, id, ProjectMove::NotOpened { why });
+    say(host, id, ProjectMove::NotOpened { why }).await;
 }
 
 impl Hub {

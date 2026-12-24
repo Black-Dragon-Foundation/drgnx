@@ -40,6 +40,7 @@ use stofn::exit::Exit;
 mod gateway_host_tests;
 mod hosts;
 pub(crate) use hosts::DumpedQueue;
+pub(crate) mod index;
 #[cfg(test)]
 mod index_host_tests;
 #[cfg(test)]

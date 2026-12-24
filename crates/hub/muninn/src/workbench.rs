@@ -2,6 +2,7 @@
 //! seen ledger says they are to be told. The workbench's sessions and claims stay in the hub.
 
 use crate::host::Host;
+use crate::host::texts::{HeldBody, HeldText};
 use crate::search::Hub;
 use hrafn::aside::Body;
 use runstav::methods::search::{NameMatch, ReadAnswer, ReadParams, SymbolHit, SymbolsParams};
@@ -21,12 +22,18 @@ pub async fn read(host: &dyn Host, index: &Hub, p: ReadParams) -> Result<ReadAns
     let (target, limit) = target_of(host, index, &p).await?;
     // a session reads its overlay's text of a file it changed
     let overlay = match &p.session {
-        Some(key) => host.overlay_texts(key, &root).await.map_err(internal)?,
+        Some(key) => {
+            let told = host.overlay_texts(key, &root, Vec::new()).await;
+            told.map_err(internal)?
+        }
         None => Vec::new(),
     };
-    let file = match overlay.into_iter().find(|(path, _)| *path == target.path) {
-        Some((_, Body::Text(t))) => Ok(String::from_utf8_lossy(&t).into_owned()),
-        Some((path, Body::Gone)) => {
+    let file = match overlay.into_iter().find(|t| t.path == target.path) {
+        Some(HeldText {
+            body: HeldBody::Text(_, t),
+            ..
+        }) => Ok(String::from_utf8_lossy(&t).into_owned()),
+        Some(HeldText { path, .. }) => {
             Err(invalid("path", format!("{path}: deleted in your overlay")))
         }
         None => file_text(&root, &target.path)

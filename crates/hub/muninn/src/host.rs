@@ -1,14 +1,18 @@
 //! What the search service asks of the hub ([`Host`], which extends [`Base`]).  The hub implements it on its front; the
-//! service never names the front.  One runtime database serves both the kept keys and the seen text of a hook session.
+//! service never names the front.
 
 use crate::embed::ProviderEmbedder;
 use crate::search::history::graph::CommitLinks;
 use hattr::host::{Base, Boxed};
+use hattr::overrides::Override;
 use norn::write::memory::anchors::{FileAnchor, Verdict};
 use runstav::wire::Error;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+use texts::{EditorHeld, HeldText, TextHash};
+
+pub mod texts;
 
 /// A `vectors` provider (another machine's `embed serve`), as the gateway has it now.
 pub struct VectorsProvider {
@@ -82,12 +86,70 @@ pub enum Reopen {
     BaseMoved,
 }
 
-/// What the search service asks of the hub.
-pub trait Host: Base {
-    /// The search does M to the project ID. The answer is the epoch of the opening that the hub's list has for it now (none:
-    /// it has none), or the hub's refusal in words: a project whose [`ProjectMove::Opens`] is refused is not opened.
-    fn project_moved(&self, id: &str, m: ProjectMove) -> Result<Option<u64>, String>;
-    fn door(&self) -> norn::project::Door;
+/// The project that a folder is in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectIs {
+    /// Its main checkout.
+    pub root: PathBuf,
+    /// The id that its index and its settings are kept under.
+    pub id: String,
+}
+
+/// Which project a folder is in is not known now. It never means "in no project": who takes it for that uses the wrong
+/// rules or the wrong index.
+#[derive(Debug)]
+pub struct Unknown(pub villa::Error);
+
+impl std::fmt::Display for Unknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for Unknown {}
+
+/// Who knows the projects.
+pub trait WhichProject: Send + Sync {
+    /// The project that FOLDER is in.
+    fn which_project<'a>(&'a self, folder: &'a Path) -> Boxed<'a, Result<ProjectIs, Unknown>>;
+}
+
+impl WhichProject for norn::project::Door {
+    fn which_project<'a>(&'a self, folder: &'a Path) -> Boxed<'a, Result<ProjectIs, Unknown>> {
+        Box::pin(async move {
+            let who = self.identify(folder).await.map_err(Unknown)?;
+            Ok(ProjectIs {
+                root: who.root,
+                id: who.id,
+            })
+        })
+    }
+}
+
+/// What the gateway has for the search, as one answer.
+pub struct Providers {
+    /// The servers of the chain that can embed, or why the gateway cannot say it.
+    pub embedders: Result<Vec<ProviderEmbedder>, Error>,
+    /// The vector providers.
+    pub vectors: Vec<VectorsProvider>,
+    /// What changes when a vector provider, its URL, its trust or its key does. Read before `vectors`: a key that lands
+    /// between the two is in the providers and not yet in the stamp, so the next question opens the project once more, never
+    /// the reverse.
+    pub vectors_stamp: Vec<String>,
+}
+
+/// What the search service asks of the hub. Each question and each answer is a value of its own, so that the two can be two
+/// processes: no handle of a database, no shared state, and no answer without a wait.
+pub trait Host: Base + WhichProject {
+    /// The search does M to the project ID. The step counts from this call, whether the answer is awaited or not, so the
+    /// steps of one project count in the order of the calls. The answer is the epoch of the opening that the hub's list has
+    /// for it now (none: it has none), or the hub's refusal in words: a project whose [`ProjectMove::Opens`] is refused is
+    /// not opened.
+    fn project_moved<'a>(
+        &'a self,
+        id: &'a str,
+        m: ProjectMove,
+    ) -> Boxed<'a, Result<Option<u64>, String>>;
     /// The names under which the settings of the project of AT are kept; an error is never "no project".
     fn project_names<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>>;
     /// A sandboxed job wrote in the repository of ROOT, so git runs there only in a sandbox.  True when the answer
@@ -96,39 +158,76 @@ pub trait Host: Base {
     /// The tasks, plans and sessions that the commits SHAS name in `work.db` (none when it has no graph or the read
     /// fails).
     fn commit_links(&self, shas: Vec<String>) -> Boxed<'_, HashMap<String, CommitLinks>>;
-    /// The servers of CHAIN that can embed, as the gateway has them now.
-    fn embedders(
-        &self,
-        chain: &[hattr::providers::ChainStep],
-    ) -> Result<Vec<ProviderEmbedder>, Error>;
-    /// The vector providers.
-    fn vectors(&self) -> Vec<VectorsProvider>;
-    /// What changes when a vector provider, its URL, its trust or its key does.
-    fn vectors_stamp(&self) -> Vec<String>;
-    /// Provider ID's URL, as the gateway's table has it.
-    fn provider_base(&self, id: &str) -> Option<String>;
-    fn ledger(&self) -> Arc<dyn bifrost::engine::Ledger>;
+    /// What the gateway has now: the servers of CHAIN that can embed, and the vector providers.
+    fn providers(&self, chain: Vec<hattr::providers::ChainStep>) -> Boxed<'_, Providers>;
+    /// What the job JOB has spent so far (USD).
+    fn spent<'a>(&'a self, job: &'a str) -> Boxed<'a, Result<f64, String>>;
+    /// Records one request that ended.
+    fn record_spend(&self, row: bifrost::engine::SpendRow) -> Boxed<'_, ()>;
     fn runtime_db(&self) -> Option<urdr::Handle>;
-    /// The texts of the overlay that the session SESSION has in the worktree ROOT (none when it has none).
+    /// Each of ROWS as the user's setting for every project, in place of the one of its name.
+    fn put_settings(&self, rows: Vec<Override>) -> Boxed<'_, Result<(), Error>>;
+    /// The texts of the overlay that the session SESSION has in the worktree ROOT (none when it has none), without those
+    /// whose hash is in KNOWN ([`texts`]).
     fn overlay_texts<'a>(
         &'a self,
         session: &'a str,
         root: &'a Path,
-    ) -> Boxed<'a, villa::Result<hrafn::aside::Overlaid>>;
-    /// The texts under ROOT that the user's editor holds and has not saved.
-    fn unsaved_texts<'a>(&'a self, root: &'a Path) -> Boxed<'a, villa::Result<EditorTexts>>;
+        known: Vec<TextHash>,
+    ) -> Boxed<'a, villa::Result<Vec<HeldText>>>;
+    /// The paths of that overlay.
+    fn overlay_paths<'a>(
+        &'a self,
+        session: &'a str,
+        root: &'a Path,
+    ) -> Boxed<'a, villa::Result<Vec<String>>>;
+    /// The texts under ROOT that the user's editor holds and has not saved, without those whose hash is in KNOWN.
+    fn unsaved_texts<'a>(
+        &'a self,
+        root: &'a Path,
+        known: Vec<TextHash>,
+    ) -> Boxed<'a, villa::Result<EditorHeld>>;
     /// The anchored files; none when no mirror gives the records' folder.
     fn file_anchors(&self) -> Boxed<'_, villa::Result<Option<Anchored>>>;
     /// Writes what a look at the anchored files found.
     fn settle_anchors(&self, verdicts: Vec<Verdict>) -> Boxed<'_, villa::Result<()>>;
 }
 
-impl<H: Host + ?Sized> Host for Arc<H> {
-    fn project_moved(&self, id: &str, m: ProjectMove) -> Result<Option<u64>, String> {
-        (**self).project_moved(id, m)
+/// The hub's spend store, for the parts of the search that send texts away. They live as long as a project and hold no hub:
+/// after its end nothing is recorded.
+pub(crate) struct Spend(pub Weak<dyn Host>);
+
+impl bifrost::engine::Ledger for Spend {
+    fn spent(&self, job: &str) -> bifrost::engine::BoxFuture<'_, Result<f64, String>> {
+        let job = job.to_owned();
+        Box::pin(async move {
+            let host = self.0.upgrade().ok_or("the hub has ended")?;
+            host.spent(&job).await
+        })
     }
-    fn door(&self) -> norn::project::Door {
-        (**self).door()
+    fn record(&self, row: bifrost::engine::SpendRow) -> bifrost::engine::BoxFuture<'_, ()> {
+        Box::pin(async move {
+            match self.0.upgrade() {
+                Some(host) => host.record_spend(row).await,
+                None => tracing::warn!("search: the hub has ended: a request is not recorded"),
+            }
+        })
+    }
+}
+
+impl<H: WhichProject + ?Sized> WhichProject for Arc<H> {
+    fn which_project<'a>(&'a self, folder: &'a Path) -> Boxed<'a, Result<ProjectIs, Unknown>> {
+        (**self).which_project(folder)
+    }
+}
+
+impl<H: Host + ?Sized> Host for Arc<H> {
+    fn project_moved<'a>(
+        &'a self,
+        id: &'a str,
+        m: ProjectMove,
+    ) -> Boxed<'a, Result<Option<u64>, String>> {
+        (**self).project_moved(id, m)
     }
     fn project_names<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
         (**self).project_names(at)
@@ -139,36 +238,42 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     fn commit_links(&self, shas: Vec<String>) -> Boxed<'_, HashMap<String, CommitLinks>> {
         (**self).commit_links(shas)
     }
-    fn embedders(
-        &self,
-        chain: &[hattr::providers::ChainStep],
-    ) -> Result<Vec<ProviderEmbedder>, Error> {
-        (**self).embedders(chain)
+    fn providers(&self, chain: Vec<hattr::providers::ChainStep>) -> Boxed<'_, Providers> {
+        (**self).providers(chain)
     }
-    fn vectors(&self) -> Vec<VectorsProvider> {
-        (**self).vectors()
+    fn spent<'a>(&'a self, job: &'a str) -> Boxed<'a, Result<f64, String>> {
+        (**self).spent(job)
     }
-    fn vectors_stamp(&self) -> Vec<String> {
-        (**self).vectors_stamp()
-    }
-    fn provider_base(&self, id: &str) -> Option<String> {
-        (**self).provider_base(id)
-    }
-    fn ledger(&self) -> Arc<dyn bifrost::engine::Ledger> {
-        (**self).ledger()
+    fn record_spend(&self, row: bifrost::engine::SpendRow) -> Boxed<'_, ()> {
+        (**self).record_spend(row)
     }
     fn runtime_db(&self) -> Option<urdr::Handle> {
         (**self).runtime_db()
+    }
+    fn put_settings(&self, rows: Vec<Override>) -> Boxed<'_, Result<(), Error>> {
+        (**self).put_settings(rows)
     }
     fn overlay_texts<'a>(
         &'a self,
         session: &'a str,
         root: &'a Path,
-    ) -> Boxed<'a, villa::Result<hrafn::aside::Overlaid>> {
-        (**self).overlay_texts(session, root)
+        known: Vec<TextHash>,
+    ) -> Boxed<'a, villa::Result<Vec<HeldText>>> {
+        (**self).overlay_texts(session, root, known)
     }
-    fn unsaved_texts<'a>(&'a self, root: &'a Path) -> Boxed<'a, villa::Result<EditorTexts>> {
-        (**self).unsaved_texts(root)
+    fn overlay_paths<'a>(
+        &'a self,
+        session: &'a str,
+        root: &'a Path,
+    ) -> Boxed<'a, villa::Result<Vec<String>>> {
+        (**self).overlay_paths(session, root)
+    }
+    fn unsaved_texts<'a>(
+        &'a self,
+        root: &'a Path,
+        known: Vec<TextHash>,
+    ) -> Boxed<'a, villa::Result<EditorHeld>> {
+        (**self).unsaved_texts(root, known)
     }
     fn file_anchors(&self) -> Boxed<'_, villa::Result<Option<Anchored>>> {
         (**self).file_anchors()

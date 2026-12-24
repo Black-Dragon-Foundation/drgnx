@@ -778,7 +778,7 @@ fn usages_steps_at_50k_chunks() {
             let (state, home) = (dir.path().join("state"), dir.path().join("home"));
             eitri::fs::create_dir_all_async(&home).await.unwrap();
             let p = Project::open(ProjectSpec {
-                door: norn::project::Door::in_dir(b, &state),
+                door: std::sync::Arc::new(norn::project::Door::in_dir(b, &state)),
                 root: root.clone(),
                 caches: muninn::search::caches::Caches::new(&state),
                 state,

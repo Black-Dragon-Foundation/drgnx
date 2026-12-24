@@ -118,7 +118,7 @@ impl Hub {
         }
         // what this machine can make query vectors for: the servers that answer, and the built-in model
         let mut known: Vec<Fingerprint> = Vec::new();
-        for server in self.servers(host) {
+        for server in self.servers(host).await {
             if let Some(id) = self.probed(&server).await {
                 known.push(id.fp);
             }

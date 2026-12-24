@@ -30,8 +30,8 @@ impl Hub {
         let builtin = self.builtin().await;
         let mut servers = Vec::new();
         let mut preferred = None;
-        for s in self.servers(host) {
-            let url = host.provider_base(s.provider()).unwrap_or_default();
+        for s in self.servers(host).await {
+            let url = s.base().to_owned();
             let family = crate::embed::answered_family(&url).await;
             let id = if family.is_some() {
                 self.probed(&s).await

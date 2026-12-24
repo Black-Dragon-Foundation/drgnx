@@ -47,7 +47,7 @@ impl Hub {
         {
             return Some((p.cache(&e.identity()).await.ok()?, v));
         }
-        for s in self.servers(host) {
+        for s in self.servers(host).await {
             if let Some(id) = self.probed(&s).await
                 && let Ok(v) = s.embed_query(text, None).await
             {

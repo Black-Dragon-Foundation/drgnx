@@ -231,6 +231,7 @@ impl Hub {
                 // a list that changed can deny a path that has an overlay vector: they all go, and the next query makes
                 // those of the paths that the list allows
                 hub.meaning.retain(|_, _| false);
+                hub.held.clear();
                 if hub.deny().is_err() {
                     let why = Some(Reopen::DenyListMoved);
                     ended.extend(close_all(&hub.projects, Some(host), why).await);
@@ -280,7 +281,7 @@ impl Hub {
                 continue;
             }
             // the base can be another checkout than the project's root, which is the one that an open asks about
-            if let Ok((root, _)) = project_id(&host.door(), &base).await
+            if let Ok((root, _)) = project_id(host, &base).await
                 && !refuses(&list, &root).await
             {
                 continue;

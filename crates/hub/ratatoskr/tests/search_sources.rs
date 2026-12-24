@@ -611,7 +611,7 @@ async fn project_judged(
     git(b, &root, &["add", "-A"]);
     git(b, &root, &["commit", "-q", "-m", "one"]);
     let p = Project::open(ProjectSpec {
-        door: norn::project::Door::in_dir(b, state.path()),
+        door: Arc::new(norn::project::Door::in_dir(b, state.path())),
         root,
         caches: Caches::shared(state.path()),
         state: state.path().to_path_buf(),

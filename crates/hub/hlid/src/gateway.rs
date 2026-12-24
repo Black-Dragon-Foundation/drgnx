@@ -528,11 +528,6 @@ impl Gate {
         self.db.get().cloned()
     }
 
-    /// Provider ID's URL, as the table has it.
-    pub fn base_of(&self, id: &str) -> Option<String> {
-        read(&self.providers).get(id).map(|p| p.base.to_string())
-    }
-
     /// The editor token the hub's own embedders use (made when first asked for, and forwarding from then on).  It is
     /// the hub's, no one's registration: `status` does not count it ([`Gate::status`]).
     fn hub_embed_token(&self) -> Result<String, Error> {

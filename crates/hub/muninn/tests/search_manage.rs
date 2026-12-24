@@ -316,7 +316,7 @@ async fn unread(
     limits: Option<urdr::pressure::Limits>,
 ) -> Project {
     Project::open(ProjectSpec {
-        door: norn::project::Door::in_dir(b, state),
+        door: Arc::new(norn::project::Door::in_dir(b, state)),
         root: root.to_path_buf(),
         caches: Caches::shared(state),
         state: state.to_path_buf(),

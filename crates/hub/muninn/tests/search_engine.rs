@@ -936,7 +936,7 @@ fn a_project_beside_the_engine_pool_hears_its_first_pass_under_the_real_pressure
             git(&["add", "-A"]);
             git(&["commit", "-q", "-m", "a small file"]);
             let p = Project::open(ProjectSpec {
-                door: norn::project::Door::in_dir(b, state.path()),
+                door: std::sync::Arc::new(norn::project::Door::in_dir(b, state.path())),
                 root: root.clone(),
                 caches: muninn::search::caches::Caches::new(state.path()),
                 state: state.path().to_path_buf(),
@@ -1020,7 +1020,7 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
             git(&["add", "-A"]);
             git(&["commit", "-q", "-m", "a small file"]);
             let p = Project::open(ProjectSpec {
-                door: norn::project::Door::in_dir(b, state.path()),
+                door: std::sync::Arc::new(norn::project::Door::in_dir(b, state.path())),
                 root: root.clone(),
                 caches: muninn::search::caches::Caches::new(state.path()),
                 state: state.path().to_path_buf(),
