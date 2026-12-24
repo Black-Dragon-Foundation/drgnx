@@ -53,6 +53,7 @@ fn done(id: u64) -> LinkAnswer {
         id,
         result: Value::Bool(true),
         ignored: Vec::new(),
+        generation: 0,
     }
 }
 
@@ -121,6 +122,8 @@ pub struct Served {
     pub result: Value,
     /// The params it did not take (`wire::Answer::ignored`).
     pub ignored: Vec<String>,
+    /// [`runstav::service::LinkAnswer::generation`].
+    pub generation: u64,
 }
 
 /// Secrets of the hub by their name; their `Debug` shows no value.
@@ -207,6 +210,7 @@ pub async fn serve(
                         Ok(Served {
                             result: Value::Bool(true),
                             ignored: Vec::new(),
+                            generation: 0,
                         })
                     }) as Boxed<'static, _>
                 } else {
@@ -229,6 +233,7 @@ pub async fn serve(
                             id,
                             result: served.result,
                             ignored: served.ignored,
+                            generation: served.generation,
                         }),
                     );
                 });
@@ -459,6 +464,7 @@ mod probe {
                 Ok(Served {
                     result,
                     ignored: Vec::new(),
+                    generation: 0,
                 })
             })
         }
@@ -511,6 +517,7 @@ mod tests {
                     return Ok(Served {
                         result: Value::Null,
                         ignored: vec!["extra".into()],
+                        generation: 0,
                     });
                 }
                 let _held = held;
@@ -546,6 +553,7 @@ mod tests {
                 id: 0,
                 result: json!(true),
                 ignored: Vec::new(),
+                generation: 0,
             }),
         );
         (link, task)

@@ -598,7 +598,8 @@ impl PlanHooks {
             // (`orch::gates`): ending the session now would drop the start it is waiting on, so the worker stays until
             // the job ends its sessions
             let on_its_way = match w.cwd.as_deref() {
-                Some(cwd) => front.jobs().busy_in(Path::new(cwd)).await,
+                // no answer is busy: the worker stays
+                Some(cwd) => front.jobs().busy_in(Path::new(cwd)).await.unwrap_or(true),
                 None => false,
             };
             if !on_its_way {

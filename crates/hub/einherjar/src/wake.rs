@@ -91,9 +91,17 @@ pub async fn recover(front: &dyn Host) {
         })
     };
     for job in rows {
-        let Some(done) = front.jobs().done(&job).await else {
-            drop_row(job).await;
-            continue;
+        let done = match front.jobs().done(&job).await {
+            Ok(Some(done)) => done,
+            Ok(None) => {
+                drop_row(job).await;
+                continue;
+            }
+            // no answer: the row stays for the next sweep
+            Err(e) => {
+                tracing::warn!("wake: job {job} cannot be read: {}", e.message);
+                continue;
+            }
         };
         // a session with no process has no transcript read in: one that took this wake before the restart has it
         // on disk (the hub went down between its transcript and the row's write)
@@ -133,7 +141,7 @@ pub async fn recover(front: &dyn Host) {
             }
             Err(_) => true,
         };
-        let Some(done) = front.jobs().done(&r.id).await else {
+        let Ok(Some(done)) = front.jobs().done(&r.id).await else {
             continue;
         };
         if held {

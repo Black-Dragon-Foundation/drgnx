@@ -451,13 +451,13 @@ pub struct JobPlace {
     pub at: String,
 }
 
-/// The hub's jobs, as the plan runner, the sessions and the work views read them (`leidangr` behind it, in the hub).
-/// Every answer is a view of the job store at the call: nothing here is kept.
+/// The hub's jobs, as the plan runner, the sessions and the work views read them (`leidangr` behind it, in the jobs
+/// service). An `Err` says that the service did not answer: it is never "no such job" or "no evidence".
 pub trait Jobs: Send + Sync {
     /// Job ID's row.
-    fn get<'a>(&'a self, id: &'a str) -> Boxed<'a, Option<ExecRow>>;
+    fn get<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<ExecRow>>>;
     /// Job ID's end, once it ended.
-    fn done<'a>(&'a self, id: &'a str) -> Boxed<'a, Option<ExecDone>>;
+    fn done<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<ExecDone>>>;
     /// The jobs (of SESSION; RUNNING: only those that run), an error when the store cannot be read.
     fn list<'a>(
         &'a self,
@@ -467,27 +467,32 @@ pub trait Jobs: Send + Sync {
     /// Job ID ended (its group stopped), its row once it ended.
     fn stop<'a>(&'a self, id: &'a str) -> Boxed<'a, Result<ExecRow, Error>>;
     /// Job ID's process is gone.
-    fn process_gone<'a>(&'a self, id: &'a str) -> Boxed<'a, bool>;
-    /// A job runs in the folder TOP.
-    fn busy_in<'a>(&'a self, top: &'a Path) -> Boxed<'a, bool>;
-    /// A job runs in the tree at TOP, or one ended there whose evidence is not settled yet.
-    fn busy_in_tree<'a>(&'a self, top: &'a Path) -> Boxed<'a, bool>;
+    fn process_gone<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<bool>>;
+    /// A job runs in the folder TOP. A caller takes an `Err` as busy.
+    fn busy_in<'a>(&'a self, top: &'a Path) -> Boxed<'a, villa::Result<bool>>;
+    /// A job runs in the tree at TOP, or one ended there whose evidence is not settled yet. A caller takes an `Err` as
+    /// busy, and shows it.
+    fn busy_in_tree<'a>(&'a self, top: &'a Path) -> Boxed<'a, villa::Result<bool>>;
     /// Job ID's end was taken (its evidence recorded): it is no longer busy in its tree.
     fn settled(&self, id: &str);
     /// Every end was taken (after a reader fell behind).
     fn settled_all(&self);
     /// The local pool's slots: (all, free); none when the runner is not open.
-    fn slot_counts(&self) -> Boxed<'_, Option<SlotCounts>>;
-    /// The first 3 lines of job ID's log, joined with ` / `.
+    fn slot_counts(&self) -> Boxed<'_, villa::Result<Option<SlotCounts>>>;
+    /// The first 3 lines of job ID's log, joined with ` / `, or why it could not be read: words for a person.
     fn log_head<'a>(&'a self, id: &'a str) -> Boxed<'a, String>;
     /// Job ID's tree moved while it ran: the files that changed and its facts at submit.
-    fn moved<'a>(&'a self, id: &'a str) -> Boxed<'a, Option<MovedTree>>;
+    fn moved<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<MovedTree>>>;
     /// Job ID's evidence for TASK, from its end.
-    fn evidence_of<'a>(&'a self, id: &'a str, task: &'a str) -> Boxed<'a, Option<Evidence>>;
+    fn evidence_of<'a>(
+        &'a self,
+        id: &'a str,
+        task: &'a str,
+    ) -> Boxed<'a, villa::Result<Option<Evidence>>>;
     /// Why job ID left no evidence.
-    fn no_evidence<'a>(&'a self, id: &'a str) -> Boxed<'a, &'static str>;
+    fn no_evidence<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<String>>;
     /// What job ID ran ([`JobMeta`]).
-    fn meta<'a>(&'a self, id: &'a str) -> Boxed<'a, Option<JobMeta>>;
+    fn meta<'a>(&'a self, id: &'a str) -> Boxed<'a, villa::Result<Option<JobMeta>>>;
     /// Session SESSION's next jobs go to MACHINE (its name as the user wrote it).
     fn prefer<'a>(&'a self, session: &'a str, machine: &'a str) -> Boxed<'a, villa::Result<()>>;
     /// Job ID moves to MACHINE, by BY.

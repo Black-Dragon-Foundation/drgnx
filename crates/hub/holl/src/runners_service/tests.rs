@@ -36,6 +36,7 @@ fn port(answer: fn(&str) -> Value) -> (Arc<Port>, Arc<Link>, Asked) {
                         id: r.id,
                         result,
                         ignored: Vec::new(),
+                        generation: 0,
                     }),
                 );
             }

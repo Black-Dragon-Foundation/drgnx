@@ -141,6 +141,7 @@ impl Handler for Hub {
             Ok(Served {
                 result,
                 ignored: Vec::new(),
+                generation: 0,
             })
         })
     }

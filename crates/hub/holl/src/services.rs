@@ -272,6 +272,7 @@ pub struct Services {
     rows: Mutex<BTreeMap<Service, Row>>,
     stopping: watch::Sender<bool>,
     tasks: Mutex<Vec<saman::Task<()>>>,
+    live: Arc<crate::live_jobs::LiveJobs>,
 }
 
 impl Services {
@@ -284,6 +285,7 @@ impl Services {
             rows: Mutex::default(),
             stopping: watch::channel(false).0,
             tasks: Mutex::default(),
+            live: crate::live_jobs::LiveJobs::new(),
         })
     }
 
@@ -430,6 +432,11 @@ impl Services {
                 Box::pin(async move { Err(error) })
             }
         }
+    }
+
+    /// The jobs service's live jobs and job ends, as this hub follows them.
+    pub fn live(&self) -> Arc<crate::live_jobs::LiveJobs> {
+        self.live.clone()
     }
 
     /// SERVICE's state as a caller reads it, and its link when a call may go there.
@@ -849,6 +856,7 @@ impl Services {
                             id: r.id,
                             result: served.result,
                             ignored: served.ignored,
+                            generation: served.generation,
                         }),
                     );
                 }));
@@ -1017,6 +1025,7 @@ fn done(id: u64) -> LinkAnswer {
         id,
         result: Value::Bool(true),
         ignored: Vec::new(),
+        generation: 0,
     }
 }
 

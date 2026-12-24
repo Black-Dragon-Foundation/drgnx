@@ -57,34 +57,46 @@ pub async fn run(front: Arc<dyn Host>, mut ends: Box<dyn JobEnds>) {
             }
             Err(EndsGap::Closed) => return,
         };
-        take(&front, &done).await;
-        front.jobs().settled(&done.id);
+        // an end that was not taken stays unsettled: the service tells it again
+        if take(&front, &done).await {
+            front.jobs().settled(&done.id);
+        }
     }
 }
 
-/// Job DONE's end: a gate's run settled, a task's session's run recorded.
-async fn take(front: &dyn Host, done: &runstav::methods::exec::ExecDone) {
+/// Job DONE's end: a gate's run settled, a task's session's run recorded. False when the jobs service did not answer:
+/// the end is not taken.
+async fn take(front: &dyn Host, done: &runstav::methods::exec::ExecDone) -> bool {
     // a run a gate started is its task's
     if let Some(run) = front.orch().take(&done.id) {
-        settle(front, &done.id, run).await;
-        return;
+        return settle(front, &done.id, run).await;
     }
     let Some(task) = done.session.as_deref().and_then(|s| task_of(front, s)) else {
-        return;
+        return true;
     };
-    if let Some(e) = front.jobs().evidence_of(&done.id, &task).await
-        && let Err(err) = record(front, e).await
-    {
-        tracing::warn!("job {}: evidence not recorded: {}", done.id, err.message);
+    match front.jobs().evidence_of(&done.id, &task).await {
+        Ok(Some(e)) => {
+            if let Err(err) = record(front, e).await {
+                tracing::warn!("job {}: evidence not recorded: {}", done.id, err.message);
+            }
+        }
+        Ok(None) => {}
+        Err(err) => {
+            tracing::warn!("job {}: evidence not read: {}", done.id, err.message);
+            return false;
+        }
     }
+    true
 }
 
 /// Gate run ID whose tree moved while it ran, as TASK's run without a test result (`error`, so the gate holds at once
 /// rather than starting it again: the same command moves the same tree), on the facts it had at submit, its note
 /// naming the files that changed.  None for a run whose tree stayed.
-pub async fn moved_run(jobs: &dyn Jobs, id: &str, task: &str) -> Option<Evidence> {
-    let crate::host::MovedTree { files, facts } = jobs.moved(id).await?;
-    Some(Evidence {
+pub async fn moved_run(jobs: &dyn Jobs, id: &str, task: &str) -> villa::Result<Option<Evidence>> {
+    let Some(crate::host::MovedTree { files, facts }) = jobs.moved(id).await? else {
+        return Ok(None);
+    };
+    Ok(Some(Evidence {
         kind: "red".into(),
         task: task.to_string(),
         job: id.to_string(),
@@ -98,15 +110,27 @@ pub async fn moved_run(jobs: &dyn Jobs, id: &str, task: &str) -> Option<Evidence
         truncated: false,
         at: crate::clock::wall_secs(),
         note: Some(jobs.moved_line(&files)),
-    })
+    }))
 }
 
 /// Gate run RUN (job ID) ended: its evidence for its task (or, when its tree moved, the run that holds the gate), then
-/// its detached worktree goes.
-pub async fn settle(front: &dyn Host, id: &str, run: crate::orch::gates::Run) {
+/// its detached worktree goes. False when the jobs service did not answer: the run stays in flight.
+pub async fn settle(front: &dyn Host, id: &str, run: crate::orch::gates::Run) -> bool {
     let found = match front.jobs().evidence_of(id, &run.task).await {
-        Some(e) => Some(e),
-        None => moved_run(front.jobs(), id, &run.task).await,
+        Ok(Some(e)) => Ok(Some(e)),
+        Ok(None) => moved_run(front.jobs(), id, &run.task).await,
+        Err(e) => Err(e),
+    };
+    let found = match found {
+        Ok(found) => found,
+        Err(err) => {
+            tracing::warn!(
+                "job {id}: the gate's run is not settled yet: {}",
+                err.message
+            );
+            front.orch().keep(id, run);
+            return false;
+        }
     };
     match found {
         Some(e) => {
@@ -118,6 +142,7 @@ pub async fn settle(front: &dyn Host, id: &str, run: crate::orch::gates::Run) {
         }
         None => {
             let why = front.jobs().no_evidence(id).await;
+            let why = why.unwrap_or_else(|e| e.message);
             tracing::warn!(
                 task = run.task,
                 job = id,
@@ -129,6 +154,7 @@ pub async fn settle(front: &dyn Host, id: &str, run: crate::orch::gates::Run) {
         crate::clock::blocking(move |b| crate::orch::gates::cleanup(b, &run)).await,
         "crate::clock::blocking",
     );
+    true
 }
 
 /// `orch/evidence`: a task's evidence, oldest first.

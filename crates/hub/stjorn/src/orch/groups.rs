@@ -175,10 +175,14 @@ async fn listing(
     let wt = listing_tree(dir, commit);
     let running = saman::lock(&front.groups().running).get(tree).cloned();
     if let Some(id) = running {
-        let Some(done) = front.jobs().done(&id).await else {
-            return Ok(Err(Gate::Wait(
-                "the batch's groups are being listed".into(),
-            )));
+        let done = match front.jobs().done(&id).await {
+            Ok(Some(done)) => done,
+            Ok(None) => {
+                return Ok(Err(Gate::Wait(
+                    "the batch's groups are being listed".into(),
+                )));
+            }
+            Err(e) => return Ok(Err(Gate::Wait(e.message))),
         };
         saman::lock(&front.groups().running).remove(tree);
         let text = eitri::fs::read_to_string_async(wt.join(LISTING_OUT))

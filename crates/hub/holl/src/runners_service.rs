@@ -76,6 +76,7 @@ impl Handler for Service {
             Ok(Served {
                 result: Value::Null,
                 ignored: Vec::new(),
+                generation: 0,
             })
         })
     }

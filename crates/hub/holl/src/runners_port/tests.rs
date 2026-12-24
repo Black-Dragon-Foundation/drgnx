@@ -114,6 +114,7 @@ async fn linked(
                             id: r.id,
                             result: served.result,
                             ignored: served.ignored,
+                            generation: served.generation,
                         }),
                     );
                 }
