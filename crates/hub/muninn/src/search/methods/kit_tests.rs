@@ -11,6 +11,7 @@ use hattr::overrides::Override;
 use hattr::reads::Reads;
 use hrafn::aside::Body;
 use norn::write::memory::anchors::Verdict;
+use runstav::methods::search::ChainEntry;
 use runstav::paths::{self, Env};
 use runstav::wire::Error;
 use serde_json::Value;
@@ -225,6 +226,14 @@ impl Host for FakeHost {
     }
     fn settle_anchors(&self, verdicts: Vec<Verdict>) -> Boxed<'_, villa::Result<()>> {
         saman::lock(&self.settled).extend(verdicts);
+        Box::pin(async { Ok(()) })
+    }
+    /// It embeds no entities.
+    fn chain_moved(&self, _retry: bool) {}
+    fn chain_entries(&self) -> Boxed<'_, Result<Vec<ChainEntry>, Error>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn packs_loaded(&self) -> Boxed<'_, Result<(), Error>> {
         Box::pin(async { Ok(()) })
     }
 }

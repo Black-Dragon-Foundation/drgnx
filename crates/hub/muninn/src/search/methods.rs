@@ -51,9 +51,10 @@ use super::{DocEmbedder, Search, download, power, prefer, reads, saved, scope};
 use crate::clock;
 use crate::embed::ProviderEmbedder;
 use crate::host::{Host, ProjectMove, Reopen};
+pub use denied::{bypass_deny, deny_status, refuse_denied};
 use embedder::{device_of, text_of};
 pub use embedder::{embedder_of, embedder_of_plan};
-use hrafn::{Config, Lag, Query, Scope};
+use hrafn::{Lag, Query, Scope};
 use hrafn_embed::default_model;
 use hrafn_embed::fingerprint::{Fingerprint, Identity};
 use of_project::{NamesOut, OfProject};
@@ -129,8 +130,6 @@ pub struct Hub {
     /// Each open project's watch state, for `status.watch` (a closed project's entry dies with its watcher).
     watches: Mutex<Vec<(PathBuf, Weak<Mutex<hrafn::WatchState>>)>>,
     download: Downloads,
-    /// The entity embedder's chain and the wake of its owner task (`crate::server`).
-    pub embed: Arc<crate::embed::Shared>,
     /// Each server's probe in flight ([`Hub::probed`]): its answer when it comes (`Err` inside: why it did not answer).
     probes: Probes,
     /// The vector server (`embed/serve-start`), while it runs.
@@ -465,7 +464,6 @@ impl Hub {
             projects: Arc::new(slots::Slots::new(tree)),
             watches: Mutex::default(),
             download: Downloads::default(),
-            embed: Arc::default(),
             probes: Probes::default(),
             serve: Mutex::new(None),
             shots: clock::Shots::new(tree, "search:shots"),
@@ -528,10 +526,13 @@ impl Hub {
         if let Some(search) = self.search.get() {
             let installs = search.installs().clone();
             // a model that is installed now, or gone, is another chain for the entity embedder
-            let (mut rows, embed) = (installs.changes(), self.embed.clone());
+            let (mut rows, me) = (installs.changes(), self.this.clone());
             self.shots.spawn("search:installs-follow", async move {
                 while rows.changed().await.is_ok() {
-                    embed.moved();
+                    // with no host yet there is no entity embedder either: it reads its first chain when it starts
+                    if let Some(host) = me.upgrade().and_then(|hub| hub.host()) {
+                        host.chain_moved(false);
+                    }
                 }
             });
             self.shots.spawn("search:install-rows", async move {
@@ -692,8 +693,8 @@ impl Hub {
 
     /// `search/symbol-at`. The name of a definition is text of its file, so a file on the deny-list is refused.
     async fn symbol_at(&self, a: w::SymbolAtParams) -> Result<w::SymbolAt, Error> {
-        self.refuse_denied(Path::new(a.root.as_str()).join(&a.file), "file")
-            .await?;
+        let at = Path::new(a.root.as_str()).join(&a.file);
+        refuse_denied(&self.dirs()?.deny, at, "file").await?;
         symbol_at(&self.parsers().current(), a).await
     }
 
@@ -2377,8 +2378,9 @@ impl Hub {
 
     /// `search/packs-reload`: the lock, `active.toml` and the grammar libraries read again, and the hub's parser set
     /// replaced by what they name now (the only way a running hub takes new packs: nothing watches them). Whether the
-    /// set parses differently: each store's language stamp then differs, so its next pass parses its files again.
-    async fn packs_reload(&self) -> Result<bool, Error> {
+    /// set parses differently: each store's language stamp then differs, so its next pass parses its files again. The hub's
+    /// own parsers are loaded again before the answer too.
+    async fn packs_reload(&self, host: &dyn Host) -> Result<bool, Error> {
         let dirs = self.dirs()?;
         let env = dirs.env.clone();
         let next = crate::clock::blocking(move |b| crate::parse_worker::load(b, &env))
@@ -2390,6 +2392,7 @@ impl Hub {
             after = %replaced.after,
             "search: the parser set was reloaded"
         );
+        host.packs_loaded().await?;
         Ok(replaced.moved())
     }
 
@@ -2691,7 +2694,7 @@ pub(crate) async fn answer(
         Params::SearchIndex(i) => arm!(hub.index(host, i).await.map(|s| json!(s))),
         Params::SearchEmbedders(_) => arm!(hub.embedders(host).await.map(|e| json!(e))),
         Params::SearchEmbedRetry(_) => {
-            hub.embed.retry_now();
+            host.chain_moved(true);
             Ok(json!(true))
         }
         Params::SearchModelDownload(d) => {
@@ -2756,12 +2759,11 @@ pub(crate) async fn answer(
         Params::SearchList(_) => arm!(hub.list().await.map(|a| json!(a))),
         Params::SearchPause(p) => arm!(hub.manage(host, "pause", p).await.map(|a| json!(a))),
         Params::SearchExtraGpus(p) => arm!(hub.extra_gpus(host, p).await.map(|a| json!(a))),
-        Params::SearchBypassDeny(p) => hub.bypass_deny(&p).map(|a| json!(a)),
         Params::SearchResume(p) => arm!(hub.manage(host, "resume", p).await.map(|a| json!(a))),
         Params::SearchStop(p) => arm!(hub.manage(host, "stop", p).await.map(|a| json!(a))),
         Params::SearchDelete(p) => arm!(hub.delete(host, p).await.map(|a| json!(a))),
         Params::SearchForgetPin(p) => arm!(hub.forget_pin(host, p).await.map(|a| json!(a))),
-        Params::SearchPacksReload(_) => arm!(hub.packs_reload().await.map(|a| json!(a))),
+        Params::SearchPacksReload(_) => arm!(hub.packs_reload(host).await.map(|a| json!(a))),
         Params::EmbedServeStart(p) => arm!(hub.serve_start(host, p).await.map(|a| json!(a))),
         Params::EmbedServeStop(_) => Ok(json!(hub.serve_end())),
         Params::EmbedServeToken(_) => arm!(hub.serve_token().await.map(|a| json!(a))),

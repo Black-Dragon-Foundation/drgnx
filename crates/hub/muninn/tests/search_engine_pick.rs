@@ -672,6 +672,10 @@ impl hattr::reads::Reads for Held {
     fn read_sent(&self, _: &str, _: &str) -> villa::Result<Option<serde_json::Value>> {
         Ok(None)
     }
+
+    fn generation(&self) -> u64 {
+        0
+    }
 }
 
 /// B2-d (decision 6). A question on battery plans as on AC in `pause` mode and by its own rule in `igpu` and `dgpu`; only

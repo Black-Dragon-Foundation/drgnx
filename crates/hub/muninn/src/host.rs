@@ -7,6 +7,7 @@ use crate::search::history::graph::CommitLinks;
 use hattr::host::{Boxed, Reader};
 use hattr::overrides::Override;
 use norn::write::memory::anchors::{FileAnchor, Verdict};
+use runstav::methods::search::ChainEntry;
 use runstav::wire::Error;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -201,6 +202,13 @@ pub trait Host: Reader + WhichProject {
     fn file_anchors(&self) -> Boxed<'_, villa::Result<Option<Anchored>>>;
     /// Writes what a look at the anchored files found.
     fn settle_anchors(&self, verdicts: Vec<Verdict>) -> Boxed<'_, villa::Result<()>>;
+    /// The chain of the hub's entity embedder can be another one now: a model or the engine came or went. With RETRY the user
+    /// also wants each embedder of it that does not answer asked again at once.
+    fn chain_moved(&self, retry: bool);
+    /// That chain as its last step left it, each entry's state.
+    fn chain_entries(&self) -> Boxed<'_, Result<Vec<ChainEntry>, Error>>;
+    /// The packs' parsers were loaded again here. The hub has parsers of its own, and has loaded them again when it answers.
+    fn packs_loaded(&self) -> Boxed<'_, Result<(), Error>>;
 }
 
 /// The hub's spend store, for the parts of the search that send texts away. They live as long as a project and hold no hub:
@@ -287,5 +295,14 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn settle_anchors(&self, verdicts: Vec<Verdict>) -> Boxed<'_, villa::Result<()>> {
         (**self).settle_anchors(verdicts)
+    }
+    fn chain_moved(&self, retry: bool) {
+        (**self).chain_moved(retry)
+    }
+    fn chain_entries(&self) -> Boxed<'_, Result<Vec<ChainEntry>, Error>> {
+        (**self).chain_entries()
+    }
+    fn packs_loaded(&self) -> Boxed<'_, Result<(), Error>> {
+        (**self).packs_loaded()
     }
 }

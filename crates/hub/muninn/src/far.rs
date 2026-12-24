@@ -24,12 +24,14 @@ pub(crate) mod any_path;
 mod host;
 mod index;
 mod shapes;
+mod stores;
 #[cfg(test)]
 mod tests;
 mod texts;
 
-pub use host::{BROADCAST, FarHost, PROJECT_MOVED, answer_host, tell_host};
+pub use host::{FarHost, answer_host, tell_host};
 pub use index::{Answered, FarIndex, answer_index, answer_row};
+pub use stores::tell_stores;
 
 /// The answer of the other side, or why there is none.
 pub type Reply = Boxed<'static, Result<Value, Error>>;

@@ -13,7 +13,7 @@
 
 use crate::ring::{Limits, Pushed, Ring};
 use crate::types::{Cause, Change, Cursor, Delivery, Reason, Resync, StoreId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
@@ -161,6 +161,19 @@ impl Bus {
         Subscription {
             inner: self.inner.clone(),
             cursors: cursors.into_iter().map(|c| (c.store.clone(), c)).collect(),
+            all_but: None,
+            wake: self.inner.wake.subscribe(),
+            turn: 0,
+        }
+    }
+
+    /// A subscription to each store but those of OTHERS, also to one that registers later. It has seen nothing, so each store
+    /// begins with a resync. For a bus whose stores go to another bus.
+    pub fn subscribe_all_but(&self, others: impl IntoIterator<Item = StoreId>) -> Subscription {
+        Subscription {
+            inner: self.inner.clone(),
+            cursors: BTreeMap::new(),
+            all_but: Some(others.into_iter().collect()),
             wake: self.inner.wake.subscribe(),
             turn: 0,
         }
@@ -202,13 +215,29 @@ enum Step {
 pub struct Subscription {
     inner: Arc<Inner>,
     cursors: BTreeMap<StoreId, Cursor>,
+    /// It follows each store but these ([`Bus::subscribe_all_but`]); none: only those of its cursors.
+    all_but: Option<BTreeSet<StoreId>>,
     wake: watch::Receiver<u64>,
     turn: usize,
 }
 
 impl Subscription {
+    /// Follows each store that registered since the last look.
+    fn take_new_stores(&mut self) {
+        let Some(others) = &self.all_but else {
+            return;
+        };
+        for store in saman::lock(&self.inner.rings).keys() {
+            if !others.contains(store) && !self.cursors.contains_key(store) {
+                self.cursors
+                    .insert(store.clone(), Cursor::start(store.clone()));
+            }
+        }
+    }
+
     /// The next delivery, when there is one now. Stores take turns, so a busy store does not starve another.
     pub fn try_next(&mut self) -> Option<Delivery> {
+        self.take_new_stores();
         let stores: Vec<StoreId> = self.cursors.keys().cloned().collect();
         let n = stores.len();
         for i in 0..n {

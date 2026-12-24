@@ -77,7 +77,7 @@ enum Api {
 /// not known is ever stored.
 pub struct ProviderEmbedder {
     port: u16,
-    token: String,
+    token: hulda::Secret<String>,
     provider: String,
     base: String,
     api: Api,
@@ -122,10 +122,15 @@ pub const PROBE_TEXT: &str = "drgnx fingerprint probe";
 
 impl ProviderEmbedder {
     /// A TEI provider.
-    pub fn tei(port: u16, token: String, provider: &str, base: &str) -> ProviderEmbedder {
+    pub fn tei(
+        port: u16,
+        token: impl Into<hulda::Secret<String>>,
+        provider: &str,
+        base: &str,
+    ) -> ProviderEmbedder {
         ProviderEmbedder {
             port,
-            token,
+            token: token.into(),
             provider: provider.to_owned(),
             base: base.to_owned(),
             api: Api::Tei,
@@ -138,14 +143,14 @@ impl ProviderEmbedder {
     /// An Ollama provider embedding with MODEL.
     pub fn ollama(
         port: u16,
-        token: String,
+        token: impl Into<hulda::Secret<String>>,
         provider: &str,
         base: &str,
         model: &str,
     ) -> ProviderEmbedder {
         ProviderEmbedder {
             port,
-            token,
+            token: token.into(),
             provider: provider.to_owned(),
             base: base.to_owned(),
             api: Api::Ollama(model.to_owned()),
@@ -159,7 +164,7 @@ impl ProviderEmbedder {
     pub(crate) fn told(&self) -> ToldEmbedder {
         ToldEmbedder {
             port: self.port,
-            token: hulda::Secret::new(self.token.clone()),
+            token: self.token.clone(),
             provider: self.provider.clone(),
             base: self.base.clone(),
             ollama: match &self.api {
@@ -180,7 +185,6 @@ impl ProviderEmbedder {
             ollama,
             marked,
         } = told;
-        let token = token.expose().clone();
         match ollama {
             None => ProviderEmbedder::tei(port, token, &provider, &base),
             Some(model) => ProviderEmbedder::ollama(port, token, &provider, &base, &model),
@@ -264,7 +268,7 @@ impl ProviderEmbedder {
              Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             self.provider,
             self.port,
-            self.token,
+            self.token.expose(),
             body.len()
         );
         let mut s = TcpStream::connect(("127.0.0.1", self.port))
@@ -1282,6 +1286,34 @@ impl Shared {
     /// Whether Retry now was asked since the last call.
     pub fn take_retry(&self) -> bool {
         self.retry.swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The chain as its last step left it, each entry's state on the wire; a wait as wall-clock seconds.
+    pub fn entries(&self) -> Vec<runstav::methods::search::ChainEntry> {
+        let (now, wall) = (crate::clock::now(), crate::clock::wall());
+        let view = saman::lock(&self.view);
+        view.iter()
+            .map(|(l, h)| {
+                let (state, until, why) = match h {
+                    Health::Answering => ("answering", None, None),
+                    Health::Down { until, why, .. } => (
+                        "backing-off",
+                        (wall + until.remaining(now))
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .ok()
+                            .map(|d| d.as_secs()),
+                        Some(why.clone()),
+                    ),
+                };
+                runstav::methods::search::ChainEntry {
+                    model: l.model.clone(),
+                    label: l.label.clone(),
+                    state: state.to_owned(),
+                    until,
+                    why,
+                }
+            })
+            .collect()
     }
 }
 

@@ -92,7 +92,14 @@ pub struct Machine {
     pub kfd: bool,
 }
 
-/// `CUDA_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` and `HIP_VISIBLE_DEVICES` as the hub's environment has them.
+/// The variables that say which GPUs a program may use: NVIDIA's, then the two of AMD.
+pub const VISIBLE_VARS: [&str; 3] = [
+    "CUDA_VISIBLE_DEVICES",
+    "ROCR_VISIBLE_DEVICES",
+    "HIP_VISIBLE_DEVICES",
+];
+
+/// [`VISIBLE_VARS`] as the environment has them.
 #[derive(Clone, Debug, Default)]
 pub struct Visible {
     pub cuda: Option<String>,
@@ -102,12 +109,8 @@ pub struct Visible {
 
 impl Visible {
     pub fn from_env() -> Visible {
-        let get = stig::var;
-        Visible {
-            cuda: get("CUDA_VISIBLE_DEVICES"),
-            rocr: get("ROCR_VISIBLE_DEVICES"),
-            hip: get("HIP_VISIBLE_DEVICES"),
-        }
+        let [cuda, rocr, hip] = VISIBLE_VARS.map(stig::var);
+        Visible { cuda, rocr, hip }
     }
 }
 

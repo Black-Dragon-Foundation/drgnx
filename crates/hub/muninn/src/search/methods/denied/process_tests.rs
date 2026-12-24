@@ -6,6 +6,7 @@
 use super::super::engine::tests::repo;
 use super::super::kit_tests::{FakeHost, rig, rig_under};
 use super::super::{Hub, w};
+use super::deny_status;
 use crate::host::ProjectMove;
 use crate::index::{EmbedAsk, EmbedTexts, Here, Index as _, LocalModel, LocalModels};
 use crate::search::sources::{ByTheList, Item, Source, SourceKind};
@@ -96,7 +97,7 @@ fn nothing_is_answered_before_the_first_list() {
 
         answers_nothing(&search, &root).await;
         assert_eq!(opens(&host), 0, "no project is opened to find that out");
-        assert_eq!(hub.deny_status(), None, "it has nothing to say of a list");
+        assert_eq!(deny_status(&deny), None, "it has nothing to say of a list");
 
         deny.told(told.crossing()).unwrap();
         search.open(&root).await.unwrap();

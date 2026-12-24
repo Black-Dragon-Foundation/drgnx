@@ -13,16 +13,19 @@ use hattr::overrides::Override;
 use hattr::providers::ChainStep;
 use hattr::reads::Reads;
 use norn::write::memory::anchors::Verdict;
+use runstav::methods::search::ChainEntry;
 use runstav::wire::Error;
+use saman::Cancel;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 const WHICH_PROJECT: &str = "host/which-project";
 /// A step of a project: a call, and an event when a call could not be sent.
-pub const PROJECT_MOVED: &str = "host/project-moved";
+const PROJECT_MOVED: &str = "host/project-moved";
 const SETTINGS_OF: &str = "host/settings-of";
 const IS_TOUCHED: &str = "host/is-touched";
 const COMMIT_LINKS: &str = "host/commit-links";
@@ -35,8 +38,19 @@ const OVERLAY_PATHS: &str = "host/overlay-paths";
 const UNSAVED_TEXTS: &str = "host/unsaved-texts";
 const FILE_ANCHORS: &str = "host/file-anchors";
 const SETTLE_ANCHORS: &str = "host/settle-anchors";
+const CHAIN_ENTRIES: &str = "host/chain-entries";
+const PACKS_LOADED: &str = "host/packs-loaded";
 /// The event of [`Reader::broadcast`].
-pub const BROADCAST: &str = "host/broadcast";
+const BROADCAST: &str = "host/broadcast";
+/// The event of [`Host::chain_moved`].
+const CHAIN_MOVED: &str = "host/chain-moved";
+
+/// The answer of [`SETTINGS_OF`]: the names, and the generation of the settings that has the values under them.
+#[derive(Debug, Serialize, Deserialize)]
+struct Named {
+    names: Vec<String>,
+    generation: u64,
+}
 
 /// [`PROJECT_MOVED`].
 #[derive(Debug, Serialize, Deserialize)]
@@ -59,11 +73,48 @@ pub struct FarHost {
     reads: Arc<dyn Reads>,
     /// This process's bus.
     bus: straumr::Bus,
+    /// The hub tells this process nothing more: the link has ended, or the process stops.
+    ended: Cancel,
 }
 
+/// How long the settings of an answer may stay away ([`FarHost::settled`]).
+pub(super) const SETTINGS_LATE: Duration = Duration::from_secs(10);
+
 impl FarHost {
-    pub fn new(wire: Arc<dyn Wire>, reads: Arc<dyn Reads>, bus: straumr::Bus) -> FarHost {
-        FarHost { wire, reads, bus }
+    /// The hub behind WIRE, until ENDED. READS has the settings that the hub sends, and says each change of them on BUS.
+    pub fn new(
+        wire: Arc<dyn Wire>,
+        reads: Arc<dyn Reads>,
+        bus: straumr::Bus,
+        ended: Cancel,
+    ) -> FarHost {
+        FarHost {
+            wire,
+            reads,
+            bus,
+            ended,
+        }
+    }
+
+    /// Until this process has the settings of GENERATION, or an error when they do not come. The hub sends them as an event
+    /// of their own, and the answer that names their generation can overtake it.
+    async fn settled(&self, generation: u64) -> villa::Result<()> {
+        let store = straumr::Cursor::start(hattr::BUS_STORE.into());
+        let mut news = self.bus.subscribe([store]);
+        let come = async {
+            while self.reads.generation() < generation {
+                news.next().await;
+            }
+        };
+        tokio::select! {
+            // what is here already counts, also after the end
+            biased;
+            // a deadline: a hub that lives and does not send them is no event
+            come = crate::clock::timeout(SETTINGS_LATE, come) => {
+                come.map_err(|_| villa::Error::timeout("the hub did not send its settings in time"))
+            }
+            () = self.ended.cancelled() => Err(villa::Error::unavailable("the search stops")),
+        }
     }
 
     /// The answer to METHOD, whose errors are villa's.
@@ -150,7 +201,12 @@ impl Host for FarHost {
     }
 
     fn settings_of<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
-        self.asked(SETTINGS_OF, AnyPath::from(at))
+        let told = self.asked::<Named>(SETTINGS_OF, AnyPath::from(at));
+        Box::pin(async move {
+            let Named { names, generation } = told.await?;
+            self.settled(generation).await?;
+            Ok(names)
+        })
     }
 
     fn is_touched<'a>(&'a self, root: &'a Path) -> Boxed<'a, bool> {
@@ -233,6 +289,19 @@ impl Host for FarHost {
     fn settle_anchors(&self, verdicts: Vec<Verdict>) -> Boxed<'_, villa::Result<()>> {
         self.asked(SETTLE_ANCHORS, verdicts)
     }
+
+    fn chain_moved(&self, retry: bool) {
+        // an ended link ends this process, and the hub reads the chain again with the next one
+        self.wire.tell(CHAIN_MOVED, Value::Bool(retry));
+    }
+
+    fn chain_entries(&self) -> Boxed<'_, Result<Vec<ChainEntry>, Error>> {
+        ask(&*self.wire, CHAIN_ENTRIES, ())
+    }
+
+    fn packs_loaded(&self) -> Boxed<'_, Result<(), Error>> {
+        ask(&*self.wire, PACKS_LOADED, ())
+    }
 }
 
 /// The answer of HOST to the call METHOD of its search (none: it is no call of [`FarHost`]). A step of a project is done
@@ -249,7 +318,10 @@ pub fn answer_host(host: Arc<dyn Host>, method: &str, params: Value) -> Option<R
             async move { Ok(told.await) }
         }),
         SETTINGS_OF => answer(SETTINGS_OF, params, move |at: AnyPath| async move {
-            Ok(h.settings_of(&at.0).await.map_err(Fault::from))
+            let named = h.settings_of(&at.0).await;
+            let generation = h.reads().generation();
+            let named = named.map(|names| Named { names, generation });
+            Ok(named.map_err(Fault::from))
         }),
         IS_TOUCHED => answer(IS_TOUCHED, params, move |at: AnyPath| async move {
             Ok(h.is_touched(&at.0).await)
@@ -282,6 +354,12 @@ pub fn answer_host(host: Arc<dyn Host>, method: &str, params: Value) -> Option<R
         SETTLE_ANCHORS => answer(SETTLE_ANCHORS, params, move |verdicts| async move {
             Ok(h.settle_anchors(verdicts).await.map_err(Fault::from))
         }),
+        CHAIN_ENTRIES => answer(CHAIN_ENTRIES, params, move |(): ()| async move {
+            h.chain_entries().await
+        }),
+        PACKS_LOADED => answer(PACKS_LOADED, params, move |(): ()| async move {
+            h.packs_loaded().await
+        }),
         _ => return None,
     })
 }
@@ -294,6 +372,7 @@ pub fn tell_host(host: &dyn Host, event: &str, data: Value) -> bool {
             // nobody waits for the answer to an event, and the step counts from the call
             drop(host.project_moved(&s.id, s.m));
         }),
+        CHAIN_MOVED => read::<bool>(CHAIN_MOVED, data).map(|retry| host.chain_moved(retry)),
         _ => return false,
     };
     if let Err(e) = took {

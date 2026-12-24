@@ -25,13 +25,16 @@ use proptest::prelude::*;
 use runstav::line::MAX_HUB_LINE;
 use runstav::methods::Params;
 use runstav::methods::search as w;
+use runstav::methods::search::ChainEntry;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::task::{Context, Poll, Waker};
 use urdr::graph::search::EmbedError;
 
 /// The other side of a [`Line`].
@@ -170,8 +173,27 @@ struct Scripted {
     script: Script,
     /// Each question, as the hub got it.
     asked: Mutex<Vec<String>>,
-    reads: Arc<hattr::Settings>,
+    reads: Arc<dyn Reads>,
     bus: straumr::Bus,
+}
+
+/// Settings with nothing in them but their generation.
+#[derive(Default)]
+struct At(AtomicU64);
+
+impl Reads for At {
+    fn read(&self, name: &str) -> villa::Result<Value> {
+        Err(villa::Error::invalid(name))
+    }
+    fn read_strict(&self, name: &str, _: &str) -> villa::Result<(Value, bool)> {
+        Err(villa::Error::invalid(name))
+    }
+    fn read_sent(&self, name: &str, _: &str) -> villa::Result<Option<Value>> {
+        Err(villa::Error::invalid(name))
+    }
+    fn generation(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
 }
 
 impl Scripted {
@@ -331,6 +353,25 @@ impl Host for Scripted {
         self.note(("settle_anchors", verdicts));
         ready(self.script.or(()))
     }
+    fn chain_moved(&self, retry: bool) {
+        self.note(("chain_moved", retry));
+    }
+    fn chain_entries(&self) -> Boxed<'_, Result<Vec<ChainEntry>, Error>> {
+        self.note("chain_entries");
+        let s = &self.script;
+        let entries = s.names.iter().map(|name| ChainEntry {
+            model: name.clone(),
+            label: s.text.clone(),
+            state: s.text.clone(),
+            until: s.epoch,
+            why: s.yes.then(|| name.clone()),
+        });
+        ready(s.refused.clone().map_or(Ok(entries.collect()), Err))
+    }
+    fn packs_loaded(&self) -> Boxed<'_, Result<(), Error>> {
+        self.note("packs_loaded");
+        ready(self.script.refused.clone().map_or(Ok(()), Err))
+    }
 }
 
 /// The steps of a project, each kind once.
@@ -431,6 +472,9 @@ async fn each_answer(host: &dyn Host, s: &Script) -> Vec<String> {
         verdict(Found::Changed),
     ];
     out.push(result(host.settle_anchors(verdicts).await));
+    host.chain_moved(s.yes);
+    out.push(format!("{:?}", host.chain_entries().await));
+    out.push(format!("{:?}", host.packs_loaded().await));
     out
 }
 
@@ -445,8 +489,93 @@ fn known_of(s: &Script) -> Vec<TextHash> {
 
 fn far_host(side: &Arc<Scripted>) -> (FarHost, Arc<Line>) {
     let line = Line::to(Arc::new(HubSide(side.clone())));
-    let far = FarHost::new(line.clone(), side.reads(), side.bus.clone());
+    let bus = side.bus.clone();
+    let far = FarHost::new(line.clone(), side.reads(), bus, saman::Cancel::new());
     (far, line)
+}
+
+/// The search's end of a link to a hub whose settings are at generation 5, while the settings here are at generation 4.
+struct Behind {
+    far: FarHost,
+    here: Arc<At>,
+    settings: straumr::Volatile,
+    ended: saman::Cancel,
+}
+
+fn behind() -> Behind {
+    let hub = Scripted {
+        script: plain(),
+        asked: Mutex::default(),
+        reads: Arc::new(At(AtomicU64::new(5))),
+        bus: straumr::Bus::new(straumr::Limits::default()),
+    };
+    let here = Arc::new(At(AtomicU64::new(4)));
+    let (bus, ended) = (
+        straumr::Bus::new(straumr::Limits::default()),
+        saman::Cancel::new(),
+    );
+    let settings = straumr::Volatile::new(&bus, hattr::BUS_STORE, "of-this-run".into());
+    let line = Line::to(Arc::new(HubSide(Arc::new(hub))));
+    Behind {
+        far: FarHost::new(line, here.clone(), bus, ended.clone()),
+        here,
+        settings,
+        ended,
+    }
+}
+
+/// What F has now, with no wait.
+fn now<F: Future + Unpin>(f: &mut F) -> Option<F::Output> {
+    let mut cx = Context::from_waker(Waker::noop());
+    match std::pin::Pin::new(f).poll(&mut cx) {
+        Poll::Ready(out) => Some(out),
+        Poll::Pending => None,
+    }
+}
+
+/// The answer to "the settings of this folder" is here before the event with the settings themselves.
+///
+/// Catches: a project that opens with the rules of before, because its names were read under the settings of before.
+#[test]
+fn an_answer_about_settings_waits_for_the_settings_that_it_is_about() {
+    crate::clock::on_virtual(async {
+        let b = behind();
+        let said = || {
+            b.settings.transition(straumr::Delta::Settings {
+                keys: ["effective".to_owned()].into(),
+            })
+        };
+        let mut asked = b.far.settings_of(Path::new("/p"));
+        assert!(now(&mut asked).is_none(), "the settings are not here");
+        said();
+        assert!(now(&mut asked).is_none(), "an older change is not enough");
+        b.here.0.store(5, Ordering::SeqCst);
+        said();
+        let names = now(&mut asked).expect("the settings are here").unwrap();
+        assert_eq!(names, plain().names);
+    });
+}
+
+/// Catches: a wait with no end, for settings that no hub sends any more.
+#[test]
+fn an_answer_about_settings_that_do_not_come_is_an_error() {
+    crate::clock::on_virtual(async {
+        let b = Arc::new(behind());
+        let asker = b.clone();
+        let asked = crate::clock::spawn("test:settings-of", async move {
+            asker.far.settings_of(Path::new("/p")).await
+        });
+        crate::clock::advance(host::SETTINGS_LATE).await;
+        assert!(asked.is_finished(), "the limit is over");
+        let late = asked.await.unwrap().unwrap_err();
+        assert_eq!(late.kind(), villa::Kind::Timeout, "{late}");
+
+        let mut asked = b.far.settings_of(Path::new("/p"));
+        assert!(now(&mut asked).is_none(), "the settings are not here");
+        b.ended.cancel();
+        let ended = now(&mut asked).expect("the link has ended").unwrap_err();
+        assert_eq!(ended.kind(), villa::Kind::Unavailable, "{ended}");
+    });
 }
 
 const KINDS: [villa::Kind; 9] = [
@@ -589,6 +718,8 @@ fn a_hub_that_is_not_there_gives_no_answer() {
         assert_eq!(kind(far.file_anchors().await.err()), Some(gone));
         assert_eq!(kind(far.settle_anchors(Vec::new()).await.err()), Some(gone));
         assert!(far.put_settings(Vec::new()).await.is_err());
+        assert!(far.chain_entries().await.is_err());
+        assert!(far.packs_loaded().await.is_err());
         assert_eq!(side.asked(), Vec::<String>::new());
     });
 }
@@ -688,7 +819,8 @@ fn texts_that_change_on_the_way_are_those_of_the_last_moment() {
             side: side.clone(),
             a: Mutex::new(typed),
         }));
-        let far = FarHost::new(line, side.reads(), side.bus.clone());
+        let bus = side.bus.clone();
+        let far = FarHost::new(line, side.reads(), bus, saman::Cancel::new());
         let held = far.overlay_texts("s", Path::new("/p"), Vec::new()).await;
         let held: Vec<(String, u8, usize)> = held
             .unwrap()

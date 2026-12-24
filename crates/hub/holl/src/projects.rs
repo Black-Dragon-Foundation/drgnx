@@ -23,7 +23,8 @@
 //!
 //! When the process ends again and again, whatever it opens, its supervisor does not start it any more
 //! ([`Event::IndexDown`]). The fault is then the process's own, so the projects that its ends closed since the last one
-//! that opened are no longer named as the ones that ended it.
+//! that opened are no longer named as the ones that ended it. When the user starts it again ([`Event::IndexUp`]), each
+//! project that this closed is opened again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -109,7 +110,7 @@ pub enum ClosedWhy {
     Deleted,
     HubStop,
     OpenFailed(FailKind),
-    /// The index process is not started any more, until the hub starts again.
+    /// The index process is not started any more, until its user or a start of the hub starts it.
     IndexDown,
 }
 
@@ -120,7 +121,8 @@ impl fmt::Display for ClosedWhy {
             ClosedWhy::Deleted => "you deleted the index of the project",
             ClosedWhy::HubStop => "the hub stops",
             ClosedWhy::IndexDown => {
-                "the project is not open: the search is down until the hub starts again"
+                "the project is not open: the search ended too often and is down. `ratatoskr services restart index` starts \
+                 it again"
             }
             ClosedWhy::OpenFailed(FailKind::Gone) => "the folder of the project is not there",
             ClosedWhy::OpenFailed(FailKind::Denied) => {
@@ -228,7 +230,7 @@ pub enum Event {
     IndexEnded,
     /// The index process ended too often and is not started any more.
     IndexDown,
-    /// The user had the index process started again (`services/restart`).
+    /// The index process runs. After [`Event::IndexDown`] the user had it started again (`services/restart`).
     IndexUp,
     /// The hub stops.
     Stop,
@@ -456,8 +458,20 @@ impl OpenProjects {
                     };
                 }))
             }
-            // stub of the red run
-            Event::IndexUp => Ok(Vec::new()),
+            Event::IndexUp => {
+                if self.stopping {
+                    return Ok(Vec::new());
+                }
+                self.down = false;
+                Ok(self.each(|p, newest| {
+                    if let State::Closed {
+                        why: ClosedWhy::IndexDown,
+                    } = p.state
+                    {
+                        p.state = opening(newest, OpenWhy::Again(Again::IndexEnded));
+                    }
+                }))
+            }
             Event::Stop => {
                 self.stopping = true;
                 Ok(self.each(|p, _| p.state = close(p.state, CloseWhy::HubStop)))

@@ -26,6 +26,10 @@ pub trait Reads: Send + Sync {
 
     /// The value of NAME in the set that a client sent for PROJECT; none when the set has none, or there is no set.
     fn read_sent(&self, name: &str, project: &str) -> villa::Result<Option<Value>>;
+
+    /// A number that grows with each change of what the reads give. The hub and its services count the same changes, so a
+    /// service that has a number of the hub's, or a higher one, reads what the hub read then, or something newer.
+    fn generation(&self) -> u64;
 }
 
 impl Reads for Settings {
@@ -45,6 +49,10 @@ impl Reads for Settings {
     fn read_sent(&self, name: &str, project: &str) -> villa::Result<Option<Value>> {
         Ok(self.project_value(name, project))
     }
+
+    fn generation(&self) -> u64 {
+        *self.view_changes().borrow()
+    }
 }
 
 /// The settings that a service got from its hub.
@@ -59,6 +67,10 @@ impl Reads for View {
 
     fn read_sent(&self, name: &str, project: &str) -> villa::Result<Option<Value>> {
         self.project_value(name, project)
+    }
+
+    fn generation(&self) -> u64 {
+        View::generation(self)
     }
 }
 

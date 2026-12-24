@@ -71,6 +71,11 @@ impl FarIndex {
         }
     }
 
+    /// Whether METHOD, a call or an event of the search's process, is of this port and not of [`super::FarHost`]'s.
+    pub fn answers(method: &str) -> bool {
+        method == WATCHED
+    }
+
     /// The answer to the call METHOD of the search's process (none: it is no call of this port). The events are with their
     /// follower when this returns.
     pub fn answer(&self, method: &str, params: Value) -> Option<Reply> {
