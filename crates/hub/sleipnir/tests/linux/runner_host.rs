@@ -43,14 +43,15 @@ fn exists(b: &saman::Blocking, p: &Path) -> Option<()> {
 
 // ---- the executor: the slice tree, units, job-exec ----
 
+use jord::linux::podman::{
+    self, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
+};
+use jord::linux::probe::Probe;
+use jord::linux::resize::{self, KillWrites};
+use jord::linux::{slices, unit};
 use sleipnir::jobs::parse::Parser;
 use sleipnir::jobs::result::ResultJson;
 use sleipnir::linux::jobexec::{JobExec, OwnStart, container_start};
-use sleipnir::linux::podman::{
-    self, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
-};
-use sleipnir::linux::probe::Probe;
-use sleipnir::linux::{slices, unit};
 
 /// The fake runner's base image, preloaded in its store.
 const BASE: &str = "registry.fedoraproject.org/fedora:45";
@@ -60,7 +61,7 @@ const PREFIX: &str = "sltest-run";
 
 /// Runs PROGRAM ARGS and answers its stdout; panics with its output when it fails.
 fn run(b: &saman::Blocking, program: &str, args: &[&str]) -> String {
-    let out = sleipnir::tool::limited(b, Path::new(program), args, &[], TOOL_LIMIT).expect("spawn");
+    let out = jord::tool::limited(b, Path::new(program), args, &[], TOOL_LIMIT).expect("spawn");
     assert!(
         out.status.success(),
         "{program} {args:?}: {}{}",
@@ -167,7 +168,7 @@ fn start_layer(
     source: &Path,
     target: &Path,
     cmd: &[&str],
-    layer: &sleipnir::linux::overlay::Overlay,
+    layer: &jord::linux::overlay::Overlay,
 ) -> (Vec<String>, Option<OwnStart>) {
     let req = ContainerReq {
         features: vec![],
@@ -297,8 +298,8 @@ fn stopped_with_its_slice(b: &saman::Blocking, name: &str) {
 const TOOL_LIMIT: Duration = Duration::from_secs(120);
 
 /// `podman ARGS`, its output (none when it could not run).
-fn podman(b: &saman::Blocking, args: &[&str]) -> Option<sleipnir::tool::Output> {
-    sleipnir::tool::limited(b, Path::new("podman"), args, &[], TOOL_LIMIT).ok()
+fn podman(b: &saman::Blocking, args: &[&str]) -> Option<jord::tool::Output> {
+    jord::tool::limited(b, Path::new("podman"), args, &[], TOOL_LIMIT).ok()
 }
 
 fn gone(b: &saman::Blocking, name: &str) -> Option<()> {
@@ -613,6 +614,149 @@ fn a_job_runs_in_its_own_slice_with_its_containers() {
     .unwrap();
 }
 
+/// The writes of the product's kill (`serve::pool::KILL`; a unit test there holds the two equal).
+const KILL: KillWrites = KillWrites {
+    free: ("memory.high", "max"),
+    end: "cgroup.kill",
+};
+
+/// The job of a kill row. When the row ends, also by a panic, nothing of the job stays: its limit goes, its slice stops
+/// and its container is removed. A panic says first what the slice holds.
+struct KillRow<'a> {
+    b: &'a saman::Blocking,
+    id: &'static str,
+}
+
+impl KillRow<'_> {
+    fn slice(&self) -> String {
+        slices::job_slice(ROOT, self.id).unwrap()
+    }
+
+    fn container(&self) -> String {
+        format!("{PREFIX}-{}", self.id)
+    }
+
+    /// The slice's limit, use and events, and each of its processes with where the kernel holds it.
+    fn state(&self, dir: &Path) -> String {
+        let read = |p: &Path| eitri::read_string(self.b, p, eitri::SMALL_FILE).unwrap_or_default();
+        let mut out = String::new();
+        for f in ["memory.high", "memory.current", "memory.events"] {
+            out += &format!("{f}: {}\n", read(&dir.join(f)).trim().replace('\n', ", "));
+        }
+        let children = eitri::fs::read_dir(self.b, dir);
+        for e in children.into_iter().flatten().flatten() {
+            for pid in read(&e.path().join("cgroup.procs")).lines() {
+                let proc = Path::new("/proc").join(pid);
+                out += &format!(
+                    "{}: {pid} {} in {}\n",
+                    e.file_name().to_string_lossy(),
+                    read(&proc.join("comm")).trim(),
+                    read(&proc.join("wchan"))
+                );
+            }
+        }
+        out
+    }
+}
+
+impl Drop for KillRow<'_> {
+    fn drop(&mut self) {
+        let (slice, dir) = (self.slice(), probe(self.b).slice_dir(&self.slice()));
+        if std::thread::panicking() {
+            annall::eline!("{}: at the panic:\n{}", self.id, self.state(&dir));
+        }
+        // each of these fails when the job has ended as it must, and then there is nothing to do
+        drop(resize::free_slice(self.b, &dir, &KILL));
+        drop(slices::stop(self.b, &slice));
+        drop(podman(self.b, &["rm", "-f", "-t", "0", &self.container()]));
+        drop(slices::revert(self.b, &slice));
+    }
+}
+
+/// Starts the job of ROW in J's folder and waits until it holds its memory: 64 MiB that it reads again and again.
+fn start_holder(row: &KillRow<'_>, j: &JobDir) -> u32 {
+    let (b, id) = (row.b, row.id);
+    slices::ensure_tree(b, ROOT).unwrap();
+    let script = "dd if=/dev/zero of=/tmp/held bs=1M count=64 2>/dev/null; echo holds; \
+                  while :; do cat /tmp/held > /dev/null; done";
+    let argv = podman_run(b, id, &j.source, &j.target, "256M", &["sh", "-c", script]);
+    let s = spec(id, j, argv);
+    start_job(b, &format!("sltest-{id}-1"), &s, j);
+    let pid = running_pid(b, &row.container());
+    skuld::wait_until("the job holds its memory", 60, || {
+        eitri::read_string(b, &s.log, eitri::SMALL_FILE)
+            .ok()?
+            .contains("holds")
+            .then_some(())
+    });
+    pid
+}
+
+/// The shed of ROW's job as `serve` does it: the reason, then the kill.
+fn shed(row: &KillRow<'_>, j: &JobDir) {
+    sleipnir::linux::jobexec::kill_reason(row.b, &j.dir, sleipnir::linux::jobexec::EVICTED)
+        .unwrap();
+    let dir = probe(row.b).slice_dir(&row.slice());
+    let found = resize::kill_job(row.b, &dir, &KILL).unwrap();
+    assert!(found, "the container's cgroup is in the job's slice");
+}
+
+/// The verdict of ROW's job is `shed`, and its container ended. job-exec stops the slice of a shed job, so podman's monitor
+/// can go before it removes the container: that is the runner's cleanup then.
+fn ended_shed(row: &KillRow<'_>, j: &JobDir) {
+    let lap = stund::Lap::start();
+    let r = skuld::wait_until("result.json (shed)", 60, || {
+        ResultJson::read(row.b, &j.dir).ok()
+    });
+    annall::eline!("{}: the verdict after {:.2} s", row.id, lap.secs());
+    assert_eq!(r.verdict, forseti::Verdict::Shed, "{r:?}");
+    stopped_with_its_slice(row.b, &row.container());
+}
+
+/// [C] The kill of a job with no memory limit. job-exec stands still while the kill is written, so only the kernel's kill
+/// of the container's cgroup can end the container; then job-exec goes on and writes the verdict `shed`.
+#[test]
+#[ignore = "runner-host"]
+fn fleet_a_killed_job_ends_through_its_cgroup_and_is_shed() {
+    saman::entry(|b| {
+        let j = job_dir(b);
+        let row = KillRow { b, id: "k1" };
+        let inside = start_holder(&row, &j);
+        let job_exec = main_pid(b, "sltest-k1-1.service").to_string();
+        run(b, "kill", &["-STOP", &job_exec]);
+        shed(&row, &j);
+        skuld::wait_until("the container's process ended", 60, || {
+            let state = status_field(b, inside, "State");
+            (state.is_empty() || state.starts_with('Z')).then_some(())
+        });
+        assert!(
+            ResultJson::read(b, &j.dir).is_err(),
+            "job-exec wrote its verdict while it was stopped"
+        );
+        run(b, "kill", &["-CONT", &job_exec]);
+        ended_shed(&row, &j);
+    })
+    .unwrap();
+}
+
+/// [C] (the desktop, 2026-12-24: jobs that a slow held at their use of 2 MiB did not end for minutes after their kill) A
+/// job with a memory limit far under what it uses, as an older `serve` left it, spends its time in the kernel's reclaim,
+/// and so does job-exec, which is in the same slice. The kill takes the limit off first, so the verdict `shed` comes at
+/// once.
+#[test]
+#[ignore = "runner-host"]
+fn fleet_a_job_held_at_a_small_memory_limit_ends_at_once_when_it_is_shed() {
+    saman::entry(|b| {
+        let j = job_dir(b);
+        let row = KillRow { b, id: "h1" };
+        start_holder(&row, &j);
+        slices::set(b, &row.slice(), &[("MemoryHigh", "2M".to_string())]).unwrap();
+        shed(&row, &j);
+        ended_shed(&row, &j);
+    })
+    .unwrap();
+}
+
 /// [C] A container that runs out of its memory is the job's `oom`, never a crash, and the rest of the job's slice
 /// goes with it.
 #[test]
@@ -713,13 +857,13 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
     let writes = "test -e before && echo lock > Cargo.lock && mkdir -p packages/app/node_modules/@f && ln -s ../../../util \
                   packages/app/node_modules/@f/util && echo '<testsuites/>' > junit.xml && mkdir build-lint && \
                   echo ok > build-lint/CMakeCache.txt && echo wrote";
-    let first = sleipnir::linux::overlay::make(b, &j.dir, "tree").unwrap();
+    let first = jord::linux::overlay::make(b, &j.dir, "tree").unwrap();
     let (argv, own) = start_layer(b, "w1", &j.source, &j.target, &["touch", "before"], &first);
     let own = own.unwrap();
-    let point = sleipnir::linux::ownmount::point(&first.work);
-    sleipnir::linux::ownmount::before_the_job(b, &own.create, &own.mounts, || {
+    let point = jord::linux::ownmount::point(&first.work);
+    jord::linux::ownmount::before_the_job(b, &own.create, &own.mounts, || {
         assert!(mounted(&point), "the layer is mounted before the start");
-        let out = sleipnir::tool::limited(b, Path::new("podman"), &argv[1..], &[], TOOL_LIMIT)?;
+        let out = jord::tool::limited(b, Path::new("podman"), &argv[1..], &[], TOOL_LIMIT)?;
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         Ok(())
     })
@@ -756,7 +900,7 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
         _d: tempfile::tempdir().unwrap(),
     };
     eitri::fs::create_dir_all(b, &k.dir).unwrap();
-    let second = sleipnir::linux::overlay::make(b, &k.dir, "tree").unwrap();
+    let second = jord::linux::overlay::make(b, &k.dir, "tree").unwrap();
     let (argv, own) = start_layer(
         b,
         "w2",
@@ -779,8 +923,8 @@ fn fleet_a_stage_writes_its_tree_in_its_own_layer() {
         "the next stage saw the first's writes, or its exit status is lost: {r:?}"
     );
     skuld::wait_until("the container gone", 120, || gone(b, "sltest-run-w2"));
-    sleipnir::linux::overlay::remove(b, &first);
-    sleipnir::linux::overlay::remove(b, &second);
+    jord::linux::overlay::remove(b, &first);
+    jord::linux::overlay::remove(b, &second);
     assert!(
         !eitri::fs::present(b, &first.upper) && !eitri::fs::present(b, &second.upper),
         "the layers go"
@@ -802,7 +946,7 @@ struct WriteRow<'a> {
     git: &'a Path,
     objects: &'a Path,
     image: &'a str,
-    layer: &'a sleipnir::linux::overlay::Overlay,
+    layer: &'a jord::linux::overlay::Overlay,
     script: &'a str,
 }
 
@@ -811,7 +955,7 @@ impl WriteRow<'_> {
     const INSIDE: [&str; 4] = [
         "/art/shared",
         podman::GIT_DIR_INSIDE,
-        sleipnir::gitro::GIT_OBJECTS_INSIDE,
+        jord::gitro::GIT_OBJECTS_INSIDE,
         "/art/image",
     ];
 
@@ -833,7 +977,7 @@ impl WriteRow<'_> {
                 overlay: Some(self.layer.clone()),
                 outputs: vec![],
                 caches: vec![],
-                git_ro: Some(sleipnir::gitro::GitRo {
+                git_ro: Some(jord::gitro::GitRo {
                     dir: self.git.into(),
                     objects: self.objects.into(),
                 }),
@@ -867,7 +1011,7 @@ impl WriteRow<'_> {
 fn the_write_rows_job_is_a_request_the_builder_takes() {
     saman::entry(|b| {
         let j = job_dir(b);
-        let layer = sleipnir::linux::overlay::make(b, &j.dir, "tree").unwrap();
+        let layer = jord::linux::overlay::make(b, &j.dir, "tree").unwrap();
         let hex = "9f".repeat(32);
         let caps = caps_of(
             format!("registry.fedoraproject.org/fedora@sha256:{hex}"),
@@ -942,7 +1086,7 @@ fn fleet_a_nested_job_writes_no_read_only_folder() {
                 d
             };
             let (art, git, objects) = (folder("art"), folder("git"), folder("objects"));
-            let layer = sleipnir::linux::overlay::make(b, &j.dir, "tree").unwrap();
+            let layer = jord::linux::overlay::make(b, &j.dir, "tree").unwrap();
             let inside = WriteRow::INSIDE.join(" ");
             // the job's own namespace last: a try there takes the mounts away for the next one
             let script = format!(
@@ -965,7 +1109,7 @@ fn fleet_a_nested_job_writes_no_read_only_folder() {
             if !viewed {
                 // the binds of the folders themselves, as every job had them
                 for m in own.mounts.iter().filter(|m| m.upper.is_none()) {
-                    let (from, to) = (sleipnir::linux::ownmount::point(&m.work), &m.lowers[0]);
+                    let (from, to) = (jord::linux::ownmount::point(&m.work), &m.lowers[0]);
                     for a in &mut own.create {
                         *a = a.replace(
                             &format!("{}:", from.display()),
@@ -976,8 +1120,8 @@ fn fleet_a_nested_job_writes_no_read_only_folder() {
                 own.mounts.retain(|m| m.upper.is_some());
             }
             let said =
-                sleipnir::linux::ownmount::before_the_job(b, &own.create, &own.mounts, || {
-                    let out = sleipnir::tool::limited(
+                jord::linux::ownmount::before_the_job(b, &own.create, &own.mounts, || {
+                    let out = jord::tool::limited(
                         b,
                         Path::new("podman"),
                         &argv[1..],
@@ -1509,7 +1653,7 @@ fn check_limits_passes_inside_a_fake_runner() {
         .filter_map(|k| Some((k.into(), stig::var_os(k)?)))
         .collect();
         podman::check_limits(b, Path::new("podman"), &env, Duration::from_secs(60)).unwrap();
-        let facts = sleipnir::linux::probe::contract(b, &probe(b), Path::new("podman")).unwrap();
+        let facts = sleipnir::linux::contract::contract(b, &probe(b), Path::new("podman")).unwrap();
         assert!(
             facts.linger
                 && facts
@@ -1687,7 +1831,7 @@ fn bench_runs_capped_and_under_2_minutes() {
 #[ignore = "runner-host"]
 fn sandbox_unmasks_proc_under_the_runners_argv() {
     saman::entry(|b| {
-        use sleipnir::linux::podman::Feature;
+        use jord::linux::podman::Feature;
         let j = job_dir(b);
         slices::ensure_tree(b, ROOT).unwrap();
         let kind = |id: &str, features: Vec<Feature>, allowed: Vec<Feature>| {
@@ -1750,7 +1894,7 @@ fn sandbox_unmasks_proc_under_the_runners_argv() {
 #[ignore = "runner-host"]
 fn fleet_a_git_ro_job_finds_the_pin_through_the_mounted_objects() {
     saman::entry(|b| {
-        use sleipnir::gitro::{GIT_OBJECTS_INSIDE, GitRo};
+        use jord::gitro::{GIT_OBJECTS_INSIDE, GitRo};
         let j = job_dir(b);
         slices::ensure_tree(b, ROOT).unwrap();
         // a repository with one commit, whose objects folder stands for the mirror's
@@ -1854,7 +1998,7 @@ fn fleet_a_git_ro_job_finds_the_pin_through_the_mounted_objects() {
 #[test]
 #[ignore = "runner-host"]
 fn an_unprivileged_trigger_needs_a_2s_window() {
-    use sleipnir::linux::probe::{Stall, psi_trigger};
+    use jord::linux::probe::{Stall, psi_trigger};
     saman::entry(|b| {
         slices::ensure_tree(b, ROOT).unwrap();
         let p = probe(b);

@@ -1,6 +1,6 @@
 //! The view table of an attempt (`docs/develop/sleipnir.md`, "The view"): the files that the runner writes before the
 //! run of an output-keyed stage and that `drgnx-view` reads in the container. This part is the same on every platform: the
-//! runner writes the table (a Mac writes none), and the wrapper (`crate::view`, Linux only) reads it.
+//! runner writes the table (a Mac writes none), and the wrapper (`sleipnir::view`, Linux only) reads it.
 //!
 //! One file for each unit executable, named by the sha256 of its path ([`entry_name`]), holds the executable's sha256 and
 //! the [`UnitView`] that the hub resolved. `mounts.json` ([`MountClasses`]) says which mount points of the container are
@@ -178,7 +178,7 @@ pub fn write_table(
     dir: &Path,
     classes: &MountClasses,
     views: &[UnitView],
-    programs: &[crate::proto::ProgramDigest],
+    programs: &[hofr::ProgramDigest],
 ) -> villa::Result<()> {
     let io = |what: &Path, e: std::io::Error| villa::Error::io(format!("{}: {e}", what.display()));
     eitri::fs::create_dir_all(b, dir).map_err(|e| io(dir, e))?;

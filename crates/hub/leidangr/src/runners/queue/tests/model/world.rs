@@ -7,7 +7,7 @@
 //! comes to rest (each process takes what the op gave it, nothing crosses the network) and the invariants are checked.
 
 use super::super::*;
-use sleipnir::proto::FrameReader;
+use hofr::FrameReader;
 use sleipnir::serve::platform::fake::{Calls, Fake, Shared, Up};
 use sleipnir::serve::{Config, Hand, HandEvent, attempts};
 use std::collections::VecDeque;

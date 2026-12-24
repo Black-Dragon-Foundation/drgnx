@@ -17,7 +17,7 @@
 //!   live loop does (the attempt's frames wait), and its work waits until the driver runs or refuses it.
 
 use super::{Event, Next, Serve};
-use crate::proto::{Frame, JobRef, SlowCall};
+use hofr::{Frame, JobRef, SlowCall};
 use saman::blocking::Class;
 use std::any::Any;
 use std::collections::{BTreeMap, VecDeque};

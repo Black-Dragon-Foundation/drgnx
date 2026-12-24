@@ -43,7 +43,9 @@ verk = { path = "../verk", version = "0.1.0" }  # the coordination tools the hub
 brokkr = { path = "../brokkr", version = "0.1.0" }  # plugin manifests, approval hashes and the install scan (plugins)
 hermod = { path = "../hermod", version = "0.1.0" }  # the ACP client of every session (agents::session)
 bifrost = { path = "../bifrost", version = "0.1.0" }
-sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync"] }  # the shared podman argv; inputs frozen at submit
+sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync"] }  # inputs frozen at submit
+jord = { path = "../jord", version = "0.1.0" }  # the host layer: the shared podman argv, the confined login
+hofr = { path = "../hofr", version = "0.1.0" }  # the runners' frames: the telemetry's levels and ranges
 vegvisir = { path = "../vegvisir", version = "0.1.0", features = ["render"] }  # the Work map's model and layout, and the rows it draws (work::map)
 vordr = { path = "../vordr", version = "0.1.0" }  # the orchestration gates' pure core: job rows and failure classes (exec)
 pulldown-cmark.workspace = true  # agent messages as Markdown blocks (agents::markdown)

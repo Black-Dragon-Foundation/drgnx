@@ -68,7 +68,7 @@ pub fn overlay_probe(b: &saman::Blocking, tmp: &Path) -> villa::Result<Option<u3
         args.push(n.to_string().into());
         args.push(option.into());
     }
-    let out = crate::tool::limited_in(
+    let out = jord::tool::limited_in(
         b,
         Path::new("unshare"),
         &args,
@@ -84,7 +84,7 @@ pub fn overlay_probe(b: &saman::Blocking, tmp: &Path) -> villa::Result<Option<u3
 /// What the overlay probe's process says, from how it ended (OUT): the deepest stack that mounts, or none where the
 /// kernel refuses an overlay (what `mount` said goes to the log, also where no stack of two mounts). An error names the
 /// step that failed: then nothing is known of the file system.
-fn answer(out: villa::Result<crate::tool::Output>) -> villa::Result<Option<u32>> {
+fn answer(out: villa::Result<jord::tool::Output>) -> villa::Result<Option<u32>> {
     let o = out.map_err(|e| villa::Error::io(format!("the probe's process: {e}")))?;
     let said = String::from_utf8_lossy(&o.stderr);
     let said = said.trim();
@@ -132,7 +132,7 @@ mod tests {
     fn a_failed_probe_is_an_error_and_not_a_file_system_that_stacks_nothing() {
         use std::os::unix::process::ExitStatusExt;
         let ended = |code: i32, stdout: &str, stderr: &str| {
-            answer(Ok(crate::tool::Output {
+            answer(Ok(jord::tool::Output {
                 status: std::process::ExitStatus::from_raw(code << 8),
                 stdout: stdout.into(),
                 stderr: stderr.into(),

@@ -6,7 +6,7 @@
 //! test-pattern: [D] pure: a queue fed by hand (`test_queue`), frames as a runner would send them.
 
 use super::*;
-use sleipnir::proto::Missing;
+use hofr::Missing;
 
 /// A probe answer whose `podman info` came late: the contract failed as a whole (no facts, so no disk reading), and the
 /// one item it lists is marked late.

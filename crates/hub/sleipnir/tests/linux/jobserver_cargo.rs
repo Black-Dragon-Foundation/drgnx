@@ -9,7 +9,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 
-use sleipnir::linux::jobserver::{FLAGS, INSIDE, Pool};
+use jord::linux::jobserver::{FLAGS, INSIDE, Pool};
 
 use crate::support;
 

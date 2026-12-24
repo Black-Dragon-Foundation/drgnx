@@ -7,7 +7,7 @@
 //! other frame goes to the hub as a [`LinkEvent`].
 
 use super::transport::{Channels, Reader, Writer};
-use sleipnir::proto::{Frame, FrameReader, FrameWriter, JobRef, MAX_CHUNK, MAX_LINE};
+use hofr::{Frame, FrameReader, FrameWriter, JobRef, MAX_CHUNK, MAX_LINE};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -197,7 +197,7 @@ pub enum LinkEvent {
     Clock {
         runner: String,
         skew: super::health::Skew,
-        slow: Option<sleipnir::proto::SlowCall>,
+        slow: Option<hofr::SlowCall>,
         watch: Option<String>,
     },
     /// The link is lost (no frame for `jobs.sizing.link.lost-s`, an EOF without `bye`, a channel error): never a job's
@@ -1347,7 +1347,7 @@ pub(super) mod tests {
             let r = JobRef {
                 job: "j1".into(),
                 attempt: 1,
-                nonce: sleipnir::proto::Nonce([7; 16]),
+                nonce: hofr::Nonce([7; 16]),
             };
             let mut w = FrameWriter::new(Vec::new());
             w.write(&Frame::Log {
@@ -1430,7 +1430,7 @@ pub(super) mod tests {
         let r = JobRef {
             job: "j1".into(),
             attempt: 1,
-            nonce: sleipnir::proto::Nonce([7; 16]),
+            nonce: hofr::Nonce([7; 16]),
         };
         let mut w = FrameWriter::new(Vec::new());
         w.write(&Frame::Log {

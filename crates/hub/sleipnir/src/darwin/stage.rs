@@ -10,8 +10,8 @@ use forseti::Derived;
 use super::sandbox;
 use crate::artifact::expand::{self, Ctx};
 
-use crate::linux::overlay::ReportFile;
 use crate::sync::outputs::Pooled;
+use jord::linux::overlay::ReportFile;
 
 /// A thing the job asks for that a Mac does not do, and that cannot make a wrong pass. A field that could is refused by
 /// the hub when it plans the stage.

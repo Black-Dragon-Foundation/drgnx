@@ -33,6 +33,7 @@ vordr = { path = "../crates/hub/vordr", version = "0.1.0" }
 forseti = { path = "../crates/hub/forseti", version = "0.1.0" }
 leidangr = { path = "../crates/hub/leidangr", version = "0.1.0" }
 sleipnir = { path = "../crates/hub/sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync"] }
+jord = { path = "../crates/hub/jord", version = "0.1.0" }
 toml_edit.workspace = true
 
 # every tests/*.rs as a module of one program: `cargo nextest run -p xtask --test it -E 'test(/^<file>::/)'`

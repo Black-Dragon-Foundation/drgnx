@@ -654,7 +654,7 @@ async fn start_as(
     phases.end("keys");
     // a confined user_u login can't run rootless podman: refused here, with the cause and an admin's fix
     let confined = if kind == CheckKind::Container {
-        crate::clock::blocking(sleipnir::linux::confined::refusal)
+        crate::clock::blocking(jord::linux::confined::refusal)
             .await
             .unwrap_or(None)
     } else {

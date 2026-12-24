@@ -10,13 +10,13 @@ use super::platform::{self, Platform};
 use super::{BASE, CheckedOut, Config, OUTPUTS_MAX, PATCH_MAX, PoolLent, SyncIn, note, now_s};
 use crate::jobs::result::{ResultJson, StepEnd};
 use crate::linux::jobexec;
-use crate::proto::{JobRef, Sha256};
 use crate::sync::blobs::Store;
 use crate::sync::mirror::Mirror;
 use crate::sync::outputs;
 use crate::sync::register::Register;
 use crate::sync::slot::{self, Overlay, SlotFamily};
 use forseti::{JobId, Kind, Limits, RunningJob, Verdict};
+use hofr::{JobRef, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -78,7 +78,7 @@ pub(super) struct Returned {
 /// What a hello's probe found: the runner contract's missing items, this hub's attempts in the folder, the boot and
 /// whether attempts outlive the link.
 pub(super) struct Hello {
-    pub missing: Vec<crate::proto::Missing>,
+    pub missing: Vec<hofr::Missing>,
     pub found: Vec<attempts::Found>,
     /// The pool folders of the running ones ([`Ctx::lent_again`]).
     pub lent: BTreeMap<AttemptKey, PoolLent>,
@@ -97,7 +97,7 @@ pub(super) struct Sample {
     /// The kernel's own memory-pressure level, on a platform that has one.
     pub pressure: Option<forseti::safety::Level>,
     /// The counters of the pressure files and the jobs' figures, on a platform that reads them (the controller's look).
-    pub read: Option<crate::linux::probe::PressureRead>,
+    pub read: Option<jord::linux::probe::PressureRead>,
     /// What the work disk has for jobs: its free space and the stop floor of the policy (none: `statvfs` failed).
     pub disk: Option<forseti::attempt::DiskRoom>,
 }
@@ -211,7 +211,7 @@ impl Ctx {
     ) -> BTreeMap<AttemptKey, PoolLent> {
         found
             .iter()
-            .filter(|f| f.state == crate::proto::AttemptState::Running)
+            .filter(|f| f.state == hofr::AttemptState::Running)
             .filter_map(|f| {
                 let lent = outputs::again::take_up(b, &self.cfg.root, &f.dir);
                 match lent {
@@ -231,7 +231,7 @@ impl Ctx {
         if let Err(e) = jobexec::kill_reason(b, dir, reason) {
             annall::eline!("sleipnir serve: the kill reason of {id}: {e}");
         }
-        if let Err(e) = self.platform.kill(b, dir, id) {
+        if let Err(e) = self.platform.kill(b, dir, id, &super::pool::KILL) {
             annall::eline!("sleipnir serve: {e}");
         }
     }
@@ -291,7 +291,7 @@ impl Ctx {
                 .spec
                 .features
                 .iter()
-                .any(|f| f == crate::linux::podman::Feature::NestedContainers.name())
+                .any(|f| f == jord::linux::podman::Feature::NestedContainers.name())
             {
                 made.objects = m
                     .fixed_objects(b, &dir.join("git-objects"))

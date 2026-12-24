@@ -4,9 +4,9 @@
 //! test-pattern: [D] `serve` driven by hand with the fake platform.
 
 use super::*;
-use crate::proto::{OutputSpec, ProgramDigest, Then, UnitsPhase};
-use crate::viewtable::{ExeEntry, MOUNTS_FILE, MountClasses, entry_name};
 use forseti::unitkey::{ProgramKind, UnitView, Unkeyed};
+use hofr::{OutputSpec, ProgramDigest, Then, UnitsPhase};
+use jord::viewtable::{ExeEntry, MOUNTS_FILE, MountClasses, entry_name};
 
 const SHA: &str = "ab";
 const EXE: &str = "/work/out/debug/deps/a-1";

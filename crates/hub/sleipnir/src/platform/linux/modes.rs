@@ -6,7 +6,7 @@ use std::process::ExitCode;
 /// `sleipnir setup io`: turns io.cost on for the runner folder's disk, so IO weights act (needs root).
 #[cfg(feature = "runner")]
 pub fn setup_io(b: &saman::Blocking, root: &str) -> ExitCode {
-    match crate::linux::io::setup_system(b, Path::new(root)) {
+    match jord::linux::io::setup_system(b, Path::new(root)) {
         Ok(said) => {
             annall::oline!("{said}");
             ExitCode::SUCCESS
@@ -133,15 +133,15 @@ pub fn as_shim(_b: &saman::Blocking, _args: &[String]) -> Option<ExitCode> {
 }
 
 /// The kernel's announcements of a change of the host's network (a netlink route socket), as a running watch.
-pub use crate::linux::netwatch::NetWatch;
+pub type NetWatch = jord::linux::netwatch::NetWatch;
 
 /// Starts the watch of the host's network: CHANGED gets the interfaces' facts, read again, on the watch's own thread at
 /// each change the kernel announces. None when the watch cannot start (the host then reports its network at each probe).
 pub fn watch_net(
     name: &str,
-    changed: impl Fn(&saman::Blocking, Vec<crate::proto::net::NetFact>) + Send + 'static,
+    changed: impl Fn(&saman::Blocking, Vec<hofr::net::NetFact>) + Send + 'static,
 ) -> Option<NetWatch> {
     NetWatch::start(name, move |b| {
-        changed(b, crate::linux::netfacts::read(b, Path::new("/sys")));
+        changed(b, jord::linux::netfacts::read(b, Path::new("/sys")));
     })
 }

@@ -5,7 +5,7 @@
 
 use super::*;
 use forseti::unitkey::{OutputCfg, ProgramKind, Unkeyed};
-use sleipnir::proto::{Facts, OutputSpec, ProgramDigest};
+use hofr::{Facts, OutputSpec, ProgramDigest};
 
 const UNITS: &str = "u1 u1\nu2 u2\n";
 

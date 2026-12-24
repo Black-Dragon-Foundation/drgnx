@@ -74,7 +74,7 @@ impl NetWatch {
 /// This system announces no change of its network to a runner: no watch starts.
 pub fn watch_net(
     _name: &str,
-    _changed: impl Fn(&saman::Blocking, Vec<crate::proto::net::NetFact>) + Send + 'static,
+    _changed: impl Fn(&saman::Blocking, Vec<hofr::net::NetFact>) + Send + 'static,
 ) -> Option<NetWatch> {
     None
 }

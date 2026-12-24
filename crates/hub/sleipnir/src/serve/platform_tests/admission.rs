@@ -63,7 +63,7 @@ fn the_same_offer_twice_has_one_answer_and_another_placement_is_refused() {
                 b,
                 Frame::Job {
                     r: JobRef {
-                        nonce: crate::proto::Nonce([nonce; 16]),
+                        nonce: hofr::Nonce([nonce; 16]),
                         ..jr()
                     },
                     spec: Box::new(super::super::tests_spec()),

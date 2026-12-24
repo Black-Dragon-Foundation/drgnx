@@ -8,17 +8,25 @@ The scheduling decisions are [`forseti`](forseti.md)'s; sleipnir reads the machi
 
 | Feature | What | Dependencies |
 |---|---|---|
-| `linux` | the machine probe, process start times, the executor | std, rustix, libc, serde, `forseti`; blocking, never tokio |
-| `sync` | a job's inputs, the hardened git, checkout slots, mirrors, bundles, blobs, caches, the disk guard | std, rustix, `sha2`, `secrecy`, `forseti`; blocking, never tokio |
-| `proto` | the hub–runner protocol: the frames and their wire | pure: serde, serde_json, `forseti`'s types, `secrecy` and `zeroize` for a key's value |
+| `linux` | the executor, the whole runner contract | `sync`, `jord`, `hofr`; blocking, never tokio |
+| `sync` | a job's inputs, the hardened git, checkout slots, mirrors, bundles, blobs, caches, the disk guard | std, rustix, `sha2`, `secrecy`, `forseti`, `jord`; blocking, never tokio |
 | `runner` (default) | the binary's modes, the job helper's proxy | all of the above, `gleipnir` and tokio (the proxy only) |
 | `test-hooks` | test-only entry points | compiled away otherwise |
 
-`linux` turns on `proto`: the probe's `Facts` and `Missing` are the protocol's types, since `hello-ok` and
+The hub–runner protocol is a crate of its own, `crates/hub/hofr` (the frames, their wire and `PROTO_VERSION`; "The
+protocol" below). `linux` needs it: the probe's `Facts` and `Missing` are the protocol's types, since `hello-ok` and
 `probe-result` carry them.
 
+The host layer is a crate of its own too, `crates/hub/jord`: what the hub and the runners ask of the machine, with no
+pool, slot or attempt in it. In this page `linux::X` and `darwin::X` are its modules (the probe, the units and slices,
+the pressure files, the network, the podman argv, the mounts, a Mac's toolchains and attempt processes), but for these,
+which are the run of a job and stay here: `linux::{jobexec, disk, peaks, contract}` and
+`darwin::{jobexec, proxy, sandbox, stage}`. The podman argv takes paths and plain values; a caller checks them first
+where the pool or a slot decides. `sleipnir::linux::contract` gives the host's contract what only a runner knows (its
+pool's probe of the runner folder, its recorder's key facts) and adds the per-unit view of its bundle.
+
 jobq depends with `default-features = false, features = ["linux", "sync"]`, so no async runtime reaches it. The
-Android check builds `--no-default-features --features proto,sync`, and CI builds jobq's shape static too
+Android check builds `--no-default-features --features sync`, and CI builds jobq's shape static too
 (`x86_64-unknown-linux-musl`, in `runtime.yml`'s `agent-containers` job; [ci.md](ci.md)).
 
 **Platforms.** systemd and the cgroup files are a desktop-distro fact: `linux::probe`, `linux::reserve` and the
@@ -512,19 +520,17 @@ A running job's memory cap never moves (the allocator design, 5.4). The cap is a
 reclaim, and `memory.low` is set on no slice. What is left of live resizing:
 
 - **One writer.** The cgroup property names (`MemoryMax`, `MemoryHigh`, `MemoryLow`, `CPUWeight`, `IOWeight`, the files
-  `memory.max`, `cgroup.freeze` and the like) are written in `serve/pool.rs` and in no other file of the crate (the
-  source scan in `tests/one_writer.rs` holds that; reads in `linux/probe.rs` are allowed). A change is an `Order`;
+  `memory.max`, `cgroup.freeze` and the like) are written in `serve/pool.rs` and in no other file of the crate or of
+  `jord` (the source scan in `tests/one_writer.rs` reads both; reads in `linux/probe.rs` are allowed). A change is an `Order`;
   `Serve::pool_write` sends it to the control class, off the event loop, so a blocked write never stalls the loop
   (`pool_writes_run_off_the_event_thread`). `slices::ensure_tree` only creates the slices.
 - **The start limits** of a job slice (`pool::job_limits`: `MemoryMax`, `MemoryHigh` off, the weights) are applied by the
   platform before the job starts, so a job never runs unguarded; the job slice is made with no memory property of its own.
 - **CPU weight.** `weights(running, waiting_p12)`: while P1–P2 jobs wait for CPU, the running P4–P5 job slices get
   `CPUWeight=20`; once they no longer wait, 100 again.
-- **Slow.** The controller's slow of a job is one pool order (`Order::JobSlow`): the slice's `MemoryHigh` at its use and
-  `CPUWeight=1`; the unslow lifts both. The priority weights leave a slowed job alone. A job whose memory reads 0 MiB
-  (its slice not read yet) is never a slow candidate (`MemoryHigh=0` would stop it at once), and the order refuses
-  `mib 0` with a typed error (tests: `a_job_whose_memory_reads_zero_is_never_slowed`,
-  `a_slow_at_zero_mib_is_refused_with_a_typed_reason`).
+- **Slow.** The controller's slow of a job is one pool order (`Order::JobSlow`): `CPUWeight=1`, and no memory property.
+  The unslow gives the weight back and sets `MemoryHigh=infinity`, which takes off the limit an older `serve` set. The
+  priority weights leave a slowed job alone.
 - **The runner slice's weights** (`<root>.slice`, the allocator design 5.3.6) are the mode's `runner_weight`: 1 while a
   person is at a shared machine, 100 away and on a dedicated one. The pool writes them (`Serve::pool_runner_weight`,
   `Order::RunnerWeights`) at the first look of a `serve` and at each change of mode (the controller's `RunnerWeights`
@@ -799,7 +805,7 @@ claim `min_ran` at all.
 
 A stage's `progress` names a reader of its test output (`jobs::testrun::READERS`; the hub's pack check,
 `vordr::jobs::PROGRESS`, holds the same list). `serve` feeds the attempt's log to the reader as it sends it, and sends a
-`tests` frame (`proto::TestProgress`: counts, the total and the running tests) when the progress changed: at most one a
+`tests` frame (`hofr::TestProgress`: counts, the total and the running tests) when the progress changed: at most one a
 second, the last state of the second wins, and one more when the attempt ends. A hub that reattaches at a log offset
 gets the log's start read again, so the progress is never stored. The frame is the whole progress, not a change.
 
@@ -1002,7 +1008,8 @@ per job, so `serve` knows which tokens each job holds and can steer them to the 
 parallelism, its fifo, its tokens), made at its admission and dropped, with its folder, at its end. On every look,
 after the controller's step, `serve` shares the controller's token total (the allocator design, 5.3.4, approved by the
 user 2026-12-21: the free cores, the work slice's cpuset less the mode's reserve threads; our own CPU contention never
-lowers it) with `forseti::alloc::share`: work-conserving, each job bounded by its measured parallelism, ordered by
+lowers it) with `forseti::alloc::share`: work-conserving, each job's measured parallelism first (its first share, not a limit: the
+tokens left go out evenly past it, so a lone build holds them all), ordered by
 priority, then the jobs that wait for it (`Derived::dependents`, counted by `leidangr` from the `needs` graph), then the
 time one more token saves (from the key's `wall_p50`); every job that is not frozen keeps its first process, and a
 frozen job holds no token. There is no other count of cores (no `cores − Σ expected`). A rise writes tokens; a fall reads back only the tokens in the fifo and leaves the rest owed until the jobs
@@ -1963,12 +1970,12 @@ lists it) is on the project's image allow-list, the hub's own list of digests (`
 `forseti::image_allowed`, as the hub does before it places), and registers it as ours (`image:<id>`, named by its repository). Jobs run
 `--pull=never`.
 
-## The protocol (`proto`)
+## The protocol
 
-The hub and a runner talk over the hub's SSH sessions to the runner: the control channel (`sleipnir serve`'s stdin
+`crates/hub/hofr`. The hub and a runner talk over the hub's SSH sessions to the runner: the control channel (`sleipnir serve`'s stdin
 and stdout) carries every job's frames, its logs and its keys; the bulk channels carry `blob` and `bundle` frames in
-the same format. A test (`proto::shape`) keeps the wire's shape and the number together: it hashes the sources of the
-frames, and a change of a shape without a new `PROTO_VERSION` and a new row of its table fails. The health canary
+the same format. A test (`hofr`'s `shape`) keeps the wire's shape and the number together: it hashes the names and types of
+each frame as the wire writes them, and a change of a shape without a new `PROTO_VERSION` and a new row of its table fails. The health canary
 also proves the bundle: a runner that runs from a bundle without `drgnx-key`, `drgnx-njosn` or `drgnx-view` refuses the canary with
 the file's name, and the health check fails with that text. `PROTO_VERSION` is checked at `hello`: a runner of another version answers with its own, and the
 hub copies its bundle before it sends work. Version 6: `pins` carries `user` (the user's pins, which the runner's plan
@@ -1987,7 +1994,7 @@ back the jobs it held off the runner for an output folder.
 Version 17: the `disk-policy` frame's kind rules carry `idle_s`, the age at which the runner's report reads an item of
 that kind as evictable (none: the kind never ages). A policy without it reads as none.
 
-**The host's network facts** (`proto::net`, `linux::netfacts`; runner networking design §4.3). `probe-result`'s `Facts`
+**The host's network facts** (`hofr::net`, `linux::netfacts`; runner networking design §4.3). `probe-result`'s `Facts`
 has `net`: one `NetFact` per interface that is no loopback: its name, kind (`ethernet`, `wireguard`, `tun`, `bridge`,
 `other`, from the link type, `DEVTYPE` in `uevent` and the `bridge` and `tun_flags` entries of `/sys/class/net/IFACE`),
 its addresses with prefix lengths, MTU, whether it is up, and a hint of the overlay tool its name suggests (`tailscale0`,
@@ -2012,7 +2019,7 @@ stays in step. A line is at most 16 MiB (`MAX_LINE`, a `finished` frame's `resul
 attempts run to their end. The reasons a `refuse` carries are `forseti`'s `WaitReason` in its serde names (`"Busy"`,
 `"Threads"`, `{"NoRoom":{…}}`): `Busy` is a full admission (an offer the runner has no place to answer). The wire names
 are pinned by `forseti::model::tests::the_wait_reasons_a_runner_refuses_with_keep_their_wire_names` and the `refuse`
-entries of the round-trip list (`proto::tests`). The hub's JSON-RPC shows a job's reason as text only, never this value,
+entries of the round-trip list (`hofr`'s `tests`). The hub's JSON-RPC shows a job's reason as text only, never this value,
 so no conformance case reaches it.
 
 **Every job frame carries a `JobRef`**: job, attempt and nonce. The nonce is 16 random bytes the hub makes when it
@@ -2328,7 +2335,7 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
   sends `item-free`, the one event that asks again, when it gets it. The kernel gives the lock when every holder has
   ended or died, whatever the holder is: this serve's own maker, another process, another hub's serve, or a crash; a
   maker that ended before the waiter started gives it at once, so no wake-up is lost and no timer or probe loop runs.
-  A lost link or a hub restart ends a busy copy typed. Both frames are in the protocol round-trip list (`proto::tests`),
+  A lost link or a hub restart ends a busy copy typed. Both frames are in the protocol round-trip list (`hofr`'s `tests`),
   and the relay, the copy state and the waiter (a child process that ends, and one that is killed) have their own tests.
 - **A job's jobserver pool** is made with its start (the first start of a job that takes part), or at the hello of a restarted `serve` that finds the job running; the start waits for it
   and goes without it when it can't be made.
@@ -2588,7 +2595,8 @@ emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_eviction
   act that failed writes nothing. `serve` keeps a write-through copy. The hub's health canary is never acted on
   (`the_controller_never_sheds_a_health_canary`).
 - **A restart keeps the acts.** A `serve` that stops lets nothing go; one that starts reads each running attempt's
-  `control` record, so the controller's start rebuilds the slowed and frozen jobs from it, never from the cgroups. An
+  `control` record, so the controller's start rebuilds the slowed and frozen jobs from it, never from the cgroups. A slow
+  found there is lifted at once (`Serve::lift_left`): the new controller slows the job again if the memory is short now. An
   attempt that an earlier `serve` left paused (its `disturbed` file says `paused`) with no freeze in its record and no
   mark of the user's goes on.
 - **Frozen time is not run time.** job-exec reads the record at each wake: the time box grows by the frozen time
@@ -2628,7 +2636,7 @@ cgroups and PSI); `DarwinPlatform` is a Mac's ("A Mac runner", above). What a pl
 | Area | Methods | Linux |
 |---|---|---|
 | probe and contract | `machine`, `limits`, `boot_id`, `contract`, `survives_link`, `job_runner` | `linux::probe`, linger, podman's caps check (`podman` feature), `Probe::devices` (`gpu`: a DRM render node of a real driver, not `vgem`/`vkms`, or NVIDIA's `nvidiactl` with a `nvidiaN`; `kvm`: `/dev/kvm`; each only when this user may open it read-write, by permissions alone: nothing is opened). Jobs don't get these devices yet: no `--device` goes into a job's container |
-| attempts | `launch`, `active`, `kill` | `job.json`, `sleipnir job-exec` in a transient unit; `podman kill` |
+| attempts | `launch`, `active`, `kill` | `job.json`, `sleipnir job-exec` in a transient unit; the kill (`resize::kill_job`, with the pool's `KILL` writes) takes the memory limit off the job's slice, because job-exec is in that slice too and a small limit holds its verdict back, then writes `cgroup.kill` of the job's container scope; it asks `podman kill` only when no scope is there |
 | caps | `current_mib`, `pause`, `unpause`, `weight_unit`, `set_properties` | the job slice's cgroup (`set_properties` takes the pool's `Order`s, the one writer), `linux::resize` |
 | cleanup | `cleanup` | containers, units, attempt folders, bundles (`serve::cleanup`) |
 | disk | `df`, `btrfs_unallocated`, `disk_quota_gb` | `statvfs` of the root (with `test-hooks`, the facts file's disk); `/sys/fs/btrfs`; `runner.conf`'s `[disk] quota_gb` |
@@ -2755,16 +2763,21 @@ globs match that differ, were added or were removed; a binary file, a link and a
 each with its reason, and the copy's `.git` is never read. `outputs` makes a ustar archive of the regular files the
 `outputs` globs match and of `reports/`, folders first. Each goes back in `returned` frames before `finished`; one
 over its limit (16 MiB for the patch, 256 MiB for the outputs) is sent `kept`, without its bytes. Glob matching is
-`returned::glob_ok`, which the hub's `patch_ok` calls too, so both sides pick the same files. A unit that ended without job-exec's result was killed from outside: its
+`forseti::artifact::glob_ok`, which the hub's `patch_ok` calls too, so both sides pick the same files. A unit that ended without job-exec's result was killed from outside: its
 result is written as `infra: killed`. `cancel` moves the record to `Cancelling` and writes the kill reason, then kills the container, so
 job-exec writes the verdict, which `serve` reports as `Cancelled`.
 
 **The controller's acts** (allocator design, 5.3.5; `serve::act`, `forseti::control`). The controller holds new starts
 while a pressure is over its hold target, then acts on one job at a time, the rank's first (`rank::order`: lowest
-priority, youngest, acted on least; never a protected job, the health canary or one near its end):
+priority, youngest, acted on least; never a protected job, the health canary, one near its end or one that holds no
+memory). An act names a job and goes to its newest attempt that has not ended (`Serve::live_attempt`, which the pool reads
+too): the runner can still end an older attempt that the hub gave up on, and that one is no target.
 
-- **Slow:** `MemoryHigh` at the job's use and `CPUWeight=1` (`Order::JobSlow`); a slowed job's own stall is the
-  intended effect and never moves the controller on.
+The machine's memory pressure acts on a job only while free for jobs is under the cache margin (forseti, "Stages"); with
+memory free it holds starts and nothing more.
+
+- **Slow:** `CPUWeight=1` (`Order::JobSlow`), and no memory limit: a job held at a `MemoryHigh` under its need stalls
+  without an end, and a kill waits for it too.
 - **Shed** (dedicated and away): the kill with the reason `evicted`; the verdict is `shed`, and the hub requeues the job
   against `evict-max`. After `evict-max` sheds the job is protected: no runner sheds it again, and its `oom` ends it
   `needs more than the machine` at once.
@@ -2956,8 +2969,8 @@ other build refuses the mode.
 
 `cargo test -p sleipnir --no-default-features --features linux` runs the pure rows: the contract's refusals from
 `podman info` fixtures, the kernel's file formats, a process's start time, the argv's fixed flags and the runner mount set, the shim, the unit's properties, the parsers, `result.json` and the
-kill reason's precedence. `--features proto,sync` (the Android shape) runs sync's rows: the capture, the hardened
-git, the slots and their escape rows, each with temp repositories and real git. `--features proto` alone runs the
+kill reason's precedence. `--features sync` (the Android shape) runs sync's rows: the capture, the hardened
+git, the slots and their escape rows, each with temp repositories and real git. `cargo test -p hofr` runs the
 protocol's rows `[D]`: every frame round-trips, unknown fields and frames are ignored, a key frame is never loggable
 or printed, chunks over 1 MiB are refused, a job frame without its nonce doesn't parse, and a property that the reader
 never panics on any bytes. The default features add `serve`'s rows: admission takes its room from the controller's `state` frame and writes

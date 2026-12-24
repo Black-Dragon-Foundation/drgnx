@@ -3,7 +3,7 @@
 
 use super::returned::{Back, Writes, take_back};
 use forseti::RunnerTrust;
-use sleipnir::proto::{JobRef, Nonce};
+use hofr::{JobRef, Nonce};
 use std::path::{Path, PathBuf};
 
 /// A job folder, the user's tree (README and src/a.rs) and the runner's copy changed as CHANGE did, its returned

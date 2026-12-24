@@ -9,7 +9,8 @@
 //! failure (`FreezeFailed`, `ThawFailed`, `SlowFailed`, `UnslowFailed`), so the record never says what the kernel did
 //! not do.
 //!
-//! - **Slow:** the job slice's `MemoryHigh` at its use and its CPU weight at 1 (one pool order); unslow lifts both.
+//! - **Slow:** the job slice's CPU weight at 1, and no limit on its memory; unslow gives the weight back and takes off the
+//!   `MemoryHigh` that an older `serve` set. A `serve` that starts lifts every slow it finds in a record at once.
 //! - **Shed** and the **one-job kill:** the record (`killed`: not acted on again while it ends, also after a restart),
 //!   then the kill with the reason `evicted` (job-exec's verdict: `shed`), and the hub requeues it against `evict-max`.
 //! - **Freeze:** the cgroup freezer, then a reclaim of the job's need (to swap); the hub hears `froze` with the pressure
@@ -27,8 +28,8 @@ use std::path::PathBuf;
 use forseti::JobId;
 use forseti::control::{Action, Event, Reason, Signal, State};
 
-use super::{Next, Serve, calls, jobexec, pool};
-use crate::proto::{Frame, JobRef};
+use super::{Live, Next, Serve, calls, jobexec, pool};
+use hofr::{Frame, JobRef};
 
 /// What a freeze was for: the pressure over its target and its value then (percent).
 #[derive(Clone, Copy, Debug, Default)]
@@ -99,56 +100,63 @@ impl std::ops::Deref for HeldControl {
 }
 
 impl<W: Write + 'static> Serve<W> {
-    /// The live attempt of JOB that has not ended: its reference and folder.
-    fn acted_on(&self, job: &JobId) -> Option<(JobRef, PathBuf)> {
+    /// JOB's live attempt: the newest one here that has not ended. The one answer to "which attempt" for the controller's
+    /// acts and the pool. A job can have two for a while: the hub gave up on one whose start did not answer and sent the
+    /// next, and the older one is still ending here (the desktop, 2026-12-24: the acts went to the older one, 45 times).
+    pub(super) fn live_attempt(&self, job: &str) -> Option<&Live> {
         self.live
             .values()
-            .find(|l| l.meta.r.job == job.0 && !l.ended())
+            .filter(|l| l.meta.r.job == job && !l.ended())
+            .max_by_key(|l| l.meta.r.attempt)
+    }
+
+    /// The live attempt of JOB: its reference and folder.
+    fn acted_on(&self, job: &JobId) -> Option<(JobRef, PathBuf)> {
+        self.live_attempt(&job.0)
             .map(|l| (l.meta.r.clone(), l.dir.clone()))
     }
 
-    /// The record of JOB's live attempt as it stands.
-    fn control_of(&self, job: &JobId) -> Option<jobexec::Control> {
+    /// Attempt R as it is held here, when it has not ended.
+    fn attempt(&self, r: &JobRef) -> Option<&Live> {
         self.live
-            .values()
-            .find(|l| l.meta.r.job == job.0 && !l.ended())
-            .map(|l| (*l.control).clone())
+            .get(&(r.job.clone(), r.attempt))
+            .filter(|l| !l.ended())
     }
 
-    /// The one writer of JOB's record ([`jobexec::Control`]): CHANGE applied to the copy in its `Live` (write-through),
-    /// and the new record to write in its folder. Called only by [`Serve::acted`].
+    /// The one writer of attempt R's record ([`jobexec::Control`]): CHANGE applied to the copy in its `Live`
+    /// (write-through), and the new record to write in its folder. Called only by [`Serve::acted`].
     fn set_control(
         &mut self,
-        job: &JobId,
+        r: &JobRef,
         change: impl FnOnce(&mut jobexec::Control),
     ) -> Option<jobexec::Control> {
         let l = self
             .live
-            .values_mut()
-            .find(|l| l.meta.r.job == job.0 && !l.ended())?;
+            .get_mut(&(r.job.clone(), r.attempt))
+            .filter(|l| !l.ended())?;
         Some(l.control.set(change))
     }
 
     /// Act, check, then record: ACT (none: a record with no act, the cooldown) runs on the control class as LABEL; once
-    /// it took, RECORD changes JOB's record and the record is written in the attempt's folder, on the record class (one
+    /// it took, RECORD changes attempt R's record and the record is written in its folder, on the record class (one
     /// thread, so the writes land in their order; never on the loop: the desktop, 2026-12-22, a record's write under
     /// memory pressure held the loop past a second). An act that failed changes nothing. THEN gets the act's result on
-    /// the owner, once the record landed (a write that failed is said). A job with no live attempt is not acted on.
+    /// the owner, once the record landed (a write that failed is said). An attempt that ended is not acted on.
     fn acted(
         &mut self,
         label: &'static str,
-        job: &JobId,
+        r: &JobRef,
         act: Option<Work>,
         record: impl FnOnce(&mut jobexec::Control) + 'static,
         then: impl FnOnce(&mut Serve<W>, villa::Result<()>) -> Next + 'static,
     ) -> Next {
-        let Some((_, dir)) = self.acted_on(job) else {
+        let Some(dir) = self.attempt(r).map(|l| l.dir.clone()) else {
             return Next::Go;
         };
-        let job = job.clone();
+        let of = r.clone();
         let done = move |s: &mut Serve<W>, r: villa::Result<()>| {
             if r.is_ok()
-                && let Some(rec) = s.set_control(&job, record)
+                && let Some(rec) = s.set_control(&of, record)
             {
                 // THEN goes once the record landed: a shed's kill never comes before its record
                 return s.write_record(rec, dir, move |s| then(s, Ok(())));
@@ -190,11 +198,8 @@ impl<W: Write + 'static> Serve<W> {
     /// NEED_OF gives the need of a job (MiB) the facts held.
     pub(super) fn act(&mut self, a: &Action, why: FreezeWhy, need_of: impl Fn(&JobId) -> u64) {
         match a {
-            Action::Slow {
-                job,
-                memory_high_mib,
-            } => self.slow_job(job, Some(*memory_high_mib)),
-            Action::Unslow { job } => self.slow_job(job, None),
+            Action::Slow { job } => self.slow_job(job, true),
+            Action::Unslow { job } => self.slow_job(job, false),
             Action::Shed { job } | Action::KillPresent { job } => self.shed(job, why),
             Action::Unended { job } => annall::eline!(
                 "sleipnir serve: job {} did not end though it was asked to for critical memory; another job may be ended",
@@ -222,28 +227,32 @@ impl<W: Write + 'static> Serve<W> {
         }
     }
 
-    /// Slows JOB (MIB: its `MemoryHigh`) or, with none, lifts its slow: the pool's order on its slice, in one call, then
-    /// the record. A slice not found or an order not written: the controller hears that it was not done.
-    fn slow_job(&mut self, job: &JobId, mib: Option<u64>) {
-        let Some((r, _)) = self.acted_on(job) else {
-            return;
-        };
+    /// Slows JOB's live attempt, or (not SLOW) lifts its slow.
+    fn slow_job(&mut self, job: &JobId, slow: bool) {
+        if let Some((r, _)) = self.acted_on(job) {
+            self.slow_attempt(&r, slow);
+        }
+    }
+
+    /// Slows attempt R, or (not SLOW) lifts its slow: the pool's order on its slice, in one call, then the record. A slice
+    /// not found or an order not written: the controller hears that it was not done.
+    fn slow_attempt(&mut self, r: &JobRef, slow: bool) {
         let (platform, id) = (self.platform.clone(), r.run_id());
         let act: Work = Box::new(move |b| {
             let slice = platform.weight_unit(b, &id).ok_or_else(|| {
                 villa::Error::not_found(format!("the slice of job {id} is not found"))
             })?;
-            let (unit, props) = pool::Order::JobSlow { slice, mib }.order()?;
+            let (unit, props) = pool::Order::JobSlow { slice, slow }.order();
             platform.set_properties(b, &unit, &props)
         });
-        let failed = job.clone();
+        let failed = JobId(r.job.clone());
         self.acted(
             "slow",
-            job,
+            r,
             Some(act),
             move |c| {
-                c.slowed = mib.is_some();
-                if mib.is_some() {
+                c.slowed = slow;
+                if slow {
                     c.acted += 1;
                 }
             },
@@ -251,9 +260,10 @@ impl<W: Write + 'static> Serve<W> {
                 Ok(()) => Next::Go,
                 Err(e) => {
                     annall::eline!("sleipnir serve: the slow of {}: {e}", failed.0);
-                    let e = match mib {
-                        Some(_) => Event::SlowFailed(failed),
-                        None => Event::UnslowFailed(failed),
+                    let e = if slow {
+                        Event::SlowFailed(failed)
+                    } else {
+                        Event::UnslowFailed(failed)
                     };
                     s.ctl_step(e, None).map_or(Next::Go, |(_, n)| n)
                 }
@@ -276,7 +286,7 @@ impl<W: Write + 'static> Serve<W> {
         );
         self.acted(
             "shed",
-            job,
+            &r.clone(),
             None,
             |c| {
                 c.acted += 1;
@@ -300,11 +310,13 @@ impl<W: Write + 'static> Serve<W> {
         for_prio: Option<forseti::Priority>,
         need_mib: u64,
     ) {
-        let (Some((r, dir)), Some(rec)) = (self.acted_on(job), self.control_of(job)) else {
+        let since_ms = jobexec::wall_ms();
+        let Some((r, dir, box_left_s)) = self
+            .live_attempt(&job.0)
+            .map(|l| (l.meta.r.clone(), l.dir.clone(), box_left_s(l, since_ms)))
+        else {
             return;
         };
-        let since_ms = jobexec::wall_ms();
-        let box_left_s = self.box_left_s(job, &rec, since_ms);
         match for_prio {
             Some(p) => annall::eline!(
                 "sleipnir serve: the controller freezes job {} for a waiting job of priority {}",
@@ -326,7 +338,7 @@ impl<W: Write + 'static> Serve<W> {
         let failed = job.clone();
         self.acted(
             "freeze",
-            job,
+            &r.clone(),
             Some(act),
             move |c| {
                 c.freezes += 1;
@@ -370,20 +382,20 @@ impl<W: Write + 'static> Serve<W> {
     /// time); the hub hears `thawed` with the time, and the controller its event. A thaw the platform refused keeps the
     /// record frozen, tells the hub nothing, and the controller hears it.
     fn thaw(&mut self, job: &JobId) {
-        let Some((r, _)) = self.acted_on(job) else {
+        let now = jobexec::wall_ms();
+        let Some((r, since)) = self
+            .live_attempt(&job.0)
+            .map(|l| (l.meta.r.clone(), l.control.frozen_since_ms))
+        else {
             return;
         };
-        let now = jobexec::wall_ms();
-        let frozen_ms = self
-            .control_of(job)
-            .and_then(|c| c.frozen_since_ms)
-            .map_or(0, |since| now.saturating_sub(since));
+        let frozen_ms = since.map_or(0, |since| now.saturating_sub(since));
         let (platform, id) = (self.platform.clone(), r.run_id());
         let act: Work = Box::new(move |b| platform.unpause(b, &id));
         let job = job.clone();
         self.acted(
             "thaw",
-            &job.clone(),
+            &r.clone(),
             Some(act),
             move |c| {
                 if c.frozen_since_ms.take().is_some() {
@@ -417,14 +429,14 @@ impl<W: Write + 'static> Serve<W> {
     /// the hub's `thaw` lets it go. An attempt the user paused already is not frozen again. The paused time is no run time
     /// ([`jobexec::Control::paused`]): neither the time box nor the progress guard ends a paused job.
     pub(super) fn user_pause(&mut self, r: &JobRef, by: String) {
-        let job = JobId(r.job.clone());
-        let (Some((r, dir)), Some(rec)) = (self.acted_on(&job), self.control_of(&job)) else {
+        let Some(l) = self.attempt(r) else {
             return;
         };
-        if rec.by_user.is_some() {
+        if l.control.by_user.is_some() {
             return;
         }
-        let box_left_s = self.box_left_s(&job, &rec, jobexec::wall_ms());
+        let (r, dir) = (l.meta.r.clone(), l.dir.clone());
+        let box_left_s = box_left_s(l, jobexec::wall_ms());
         let (platform, id) = (self.platform.clone(), r.run_id());
         // the mark first: a `serve` killed between the freeze and its record lets the job go at its start
         let act: Work = Box::new(move |b| {
@@ -434,7 +446,7 @@ impl<W: Write + 'static> Serve<W> {
         let who = by.clone();
         self.acted(
             "pause",
-            &job,
+            &r.clone(),
             Some(act),
             // from when it took: the job ran until then
             move |c| c.paused(who, jobexec::wall_ms()),
@@ -467,8 +479,7 @@ impl<W: Write + 'static> Serve<W> {
     /// `serve` left paused: the freezer let go, then (once it took) the record's `by_user` cleared. A thaw the platform
     /// refused keeps the record, so the attempt stays paused and the next `thaw` asks again.
     pub(super) fn user_resume(&mut self, r: &JobRef) {
-        let job = JobId(r.job.clone());
-        let Some((r, _)) = self.acted_on(&job) else {
+        let Some(r) = self.attempt(r).map(|l| l.meta.r.clone()) else {
             return;
         };
         let (platform, id) = (self.platform.clone(), r.run_id());
@@ -477,7 +488,7 @@ impl<W: Write + 'static> Serve<W> {
         let now = jobexec::wall_ms();
         self.acted(
             "resume",
-            &job,
+            &r.clone(),
             Some(act),
             move |c| c.resumed(now),
             move |s, done| {
@@ -513,32 +524,34 @@ impl<W: Write + 'static> Serve<W> {
         }
     }
 
+    /// At the start: a slow that an earlier `serve` left in an attempt's record is lifted. An older one put a memory limit
+    /// on the job at what it used then, which no pressure of now asks for. One that cannot be lifted stays in the record,
+    /// and the controller lifts it by its own rule.
+    pub(super) fn lift_left(&mut self) {
+        let refs: Vec<JobRef> = self
+            .live
+            .values()
+            .filter(|l| l.control.slowed && !l.ended())
+            .map(|l| l.meta.r.clone())
+            .collect();
+        for r in refs {
+            self.slow_attempt(&r, false);
+        }
+    }
+
     /// JOB's cooldown to UNTIL_MS (the controller's clock): into its record, on the wall clock.
     fn cool(&mut self, job: &JobId, until_ms: u64) {
+        let Some((r, _)) = self.acted_on(job) else {
+            return;
+        };
         let wall = jobexec::wall_ms() + until_ms.saturating_sub(super::control_link::ctl_ms());
         self.acted(
             "cool",
-            job,
+            &r,
             None,
             move |c| c.cool_until_ms = wall,
             |_, _| Next::Go,
         );
-    }
-
-    /// What is left of JOB's time box at NOW_MS, seconds, with the frozen time in REC left out.
-    fn box_left_s(&self, job: &JobId, rec: &jobexec::Control, now_ms: u64) -> u64 {
-        let Some(l) = self
-            .live
-            .values()
-            .find(|l| l.meta.r.job == job.0 && !l.ended())
-        else {
-            return 1;
-        };
-        let started_ms = l.meta.started().map_or(now_ms, |s| s * 1000);
-        jobexec::time_box(l.meta.spec.timeout_s, rec, now_ms)
-            .as_secs()
-            .saturating_sub(now_ms.saturating_sub(started_ms) / 1000)
-            .max(1)
     }
 
     /// Whether the controller slowed JOB (its record says so).
@@ -548,6 +561,15 @@ impl<W: Write + 'static> Serve<W> {
             .values()
             .any(|l| l.meta.r.job == job && !l.ended() && l.control.slowed)
     }
+}
+
+/// What is left of attempt L's time box at NOW_MS, seconds, with its frozen time left out.
+fn box_left_s(l: &Live, now_ms: u64) -> u64 {
+    let started_ms = l.meta.started().map_or(now_ms, |s| s * 1000);
+    jobexec::time_box(l.meta.spec.timeout_s, &l.control, now_ms)
+        .as_secs()
+        .saturating_sub(now_ms.saturating_sub(started_ms) / 1000)
+        .max(1)
 }
 
 /// Says a step of an act that failed and that the act does without.

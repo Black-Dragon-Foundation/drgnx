@@ -302,7 +302,7 @@ pub struct Derived {
     /// bigger keeps its own expected time and memory.
     pub tree_bucket: Option<u8>,
     /// The progress guard's stall and silent limits in seconds, when the starter or the pack names them (none: the
-    /// defaults, `sleipnir::linux::progress`).
+    /// defaults, `jord::linux::progress`).
     pub stall_s: Option<u64>,
     pub silent_s: Option<u64>,
     /// The CPU time the job may use, in CPU seconds: the hub sets it at each offer from the job's history on that

@@ -12,8 +12,8 @@ use forseti::attempt::{Event, Release};
 use super::attempts::{self, Meta};
 use super::work::Ctx;
 use super::{Next, Serve, now_s};
-use crate::proto::{Frame, JobRef};
 use crate::sync::register::Register;
+use hofr::{Frame, JobRef};
 
 /// What the runner knows of the jobs it gave back for an output folder. Of this link only: a hello of the hub clears it, as
 /// the hub's holds of this runner end there too.

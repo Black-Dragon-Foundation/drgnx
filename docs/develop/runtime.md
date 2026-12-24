@@ -47,6 +47,7 @@ runtime/
 | `hermod` | an ACP client on `agent-client-protocol-schema`'s types and runstav's line codec (no SDK role framework): stamped updates, message ids, fork at a message, exactly-once exit; generic (agent system part 1, Task 1) |
 | `saga` | the org folder's record formats (plans, ledgers, DEFERRED, the build board, `board.org`) parsed and rendered back byte-exact, turned into graph operations; pure, `pulldown-cmark` for Markdown (agent system part 1, Tasks 5, 6, 14) |
 | `forseti` | the scheduler core: the job model, priority, admission, the memory cap, the machine controller, kill classes, expected times, placement and fairness; pure, `serde` only, shared by the hub, the runners and jobq ([forseti.md](forseti.md)) |
+| `hofr` | the protocol between the hub and its runners: the frames, their wire and `PROTO_VERSION`; pure ([sleipnir.md](sleipnir.md#the-protocol)) |
 | `sleipnir` | the runner: the Linux machine probe and runner contract, process start times, the executor; its `linux` and `sync` features are blocking, never tokio, so jobq takes them ([sleipnir.md](sleipnir.md)) |
 | `vegvisir` | the Work space's map core: its model (items in six layers, edges, chains, overlaps, needs-you) and its layout, stepped by typed events with effects out; pure, `serde` only ([work-space.md](work-space.md)) |
 | `vor` | a Debug Adapter Protocol client: framing, requests matched to answers, events and reverse requests, types generated from the protocol's schema; generic, used by the hub's debug sessions ([debugging.md](debugging.md)) |
@@ -763,6 +764,7 @@ must stay within 103 bytes.
 ```
 domr --hub-bin PATH --scenarios DIR
      [--only GLOB] [--only-tag TAG] [--require-all] [--perf OUT.json] [--shard K/N] [--timings FILE.json]
+     [--rows-at-once N]
 domr connect-as --socket PATH
 ```
 
@@ -783,6 +785,11 @@ domr connect-as --socket PATH
   file (`jq -s '{cases: ([.[].cases[]] | sort_by(.name) | map({name, ms: (.ms | round)}))}' domr-perf-*.json > test/conformance/timings.json`); `DOMR_PERF=1` makes the
   script's shards write theirs into the evidence folder that comes back with the logs. The pack's three group shards
   (`conformance-1` to `-3`) are by group name and do not read it.
+- `--rows-at-once N` (default 1): N rows run at the same time, each on a thread with a row watchdog of its own. A row
+  has its own hub, roots and ports, and it waits most of its time. The rows that require `perf`, `podman` or `sudo` run
+  after the others, one at a time: they measure time or use the machine's own state. The result lines come in the order
+  in which the rows end. `test/jobs/conformance.sh` gives each shard a twelfth of the machine's
+  processors: the unit tests run beside the shards and take longer.
 - After the summary line a run prints `domr: shard K/N: R rows, T s` and the 20 slowest rows it ran (`domr: slowest I:
   S s name`), so a shard that is too long names its rows.
 - Output: one `PASS name`, `SKIP name (reason)` or `FAIL name: step N (VERB): what` line per scenario, then

@@ -26,9 +26,9 @@ fn cache() -> UnitCache {
         reader: "lines".into(),
         dialect: Some("args:--package={name}".into()),
         template: vec!["cargo".into(), "nextest".into(), "run".into(), ROWS.into()],
-        output: Some(sleipnir::proto::OutputSpec {
+        output: Some(hofr::OutputSpec {
             view_hook_env: Some("HOOK".into()),
-            ..sleipnir::proto::OutputSpec::default()
+            ..hofr::OutputSpec::default()
         }),
         tree_key: "t1".into(),
         files: Some(Arc::new(
@@ -297,7 +297,7 @@ fn a_run_with_no_key_says_why() {
     ));
     // the preset has no hook for the runner's architecture: no process would get a view
     let no_hook = UnitCache {
-        output: Some(sleipnir::proto::OutputSpec::default()),
+        output: Some(hofr::OutputSpec::default()),
         ..cache()
     };
     assert_eq!(

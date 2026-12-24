@@ -534,7 +534,7 @@ fn canary_of(q: &Queue, name: &str) -> Option<String> {
 /// canary (offered by the tick before) ends VERDICT; then a tick judges it.
 fn check_answered(q: &Queue, name: &str, verdict: &str, now: u64) {
     let probe = Frame::ProbeResult {
-        facts: Some(sleipnir::proto::Facts {
+        facts: Some(hofr::Facts {
             disk_free_gb: 100,
             ..Default::default()
         }),
@@ -759,7 +759,7 @@ fn a_link_lost_during_the_check_abandons_it_and_the_next_passes() {
             let second = canary_of(&q, "r1").unwrap_or_default();
             assert_ne!(second, first, "a fresh check on the new link");
             let probe = Frame::ProbeResult {
-                facts: Some(sleipnir::proto::Facts {
+                facts: Some(hofr::Facts {
                     disk_free_gb: 100,
                     ..Default::default()
                 }),

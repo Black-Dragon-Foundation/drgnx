@@ -12,6 +12,7 @@ mod matcher;
 mod report;
 mod scenario;
 mod shard;
+mod turns;
 mod wait;
 mod watchdog;
 
@@ -24,7 +25,7 @@ use std::process::ExitCode;
 use stofn::proc::Command;
 
 const USAGE: &str = "usage: domr --hub-bin PATH --scenarios DIR [--only GLOB] [--only-tag TAG] [--require-all]\n\
-    \x20      [--perf OUT.json] [--shard K/N] [--timings FILE.json]\n\
+    \x20      [--perf OUT.json] [--shard K/N] [--timings FILE.json] [--rows-at-once N]\n\
     \x20      domr connect-as --socket PATH";
 
 struct Args {
@@ -39,6 +40,8 @@ struct Args {
     shard: Option<(usize, usize)>,
     /// `--timings FILE`: a `--perf` file of an earlier run; with `--shard` the shards are balanced by its row times.
     timings: Option<PathBuf>,
+    /// `--rows-at-once N`: how many rows run at the same time ([`turns`]).
+    rows_at_once: usize,
 }
 
 /// `K/N` with 1 <= K <= N.
@@ -58,6 +61,7 @@ fn parse_args(b: &saman::Blocking, argv: &[String]) -> Result<Args, String> {
     let mut require_all = false;
     let mut shard = None;
     let mut timings = None;
+    let mut rows_at_once = 1;
     let mut it = argv.iter();
     while let Some(a) = it.next() {
         let mut value = |name: &str| {
@@ -74,6 +78,14 @@ fn parse_args(b: &saman::Blocking, argv: &[String]) -> Result<Args, String> {
             "--require-all" => require_all = true,
             "--shard" => shard = Some(parse_shard(&value("--shard")?)?),
             "--timings" => timings = Some(PathBuf::from(value("--timings")?)),
+            "--rows-at-once" => {
+                let v = value("--rows-at-once")?;
+                rows_at_once = v
+                    .parse()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| format!("--rows-at-once {v}: a number from 1"))?;
+            }
             other => match other.strip_prefix("--only=") {
                 Some(glob) => only.push(glob.to_owned()),
                 None => return Err(format!("unknown argument {other}")),
@@ -91,6 +103,7 @@ fn parse_args(b: &saman::Blocking, argv: &[String]) -> Result<Args, String> {
         perf,
         shard,
         timings,
+        rows_at_once,
     })
 }
 
@@ -343,21 +356,12 @@ fn run(b: &saman::Blocking) -> ExitCode {
             || PathBuf::from("target/conformance-evidence"),
             PathBuf::from,
         ),
-        // a row past its bound is named and ends the run: the rows after it would run on a machine it still holds
-        watch: match watchdog::spawn(|b, line| {
-            out_line(&line);
-            annall::end(b, 1)
-        }) {
-            Ok(w) => Some(w),
-            Err(e) => {
-                err_line(&format!("domr: no row watchdog: {e}"));
-                return ExitCode::from(2);
-            }
-        },
+        // each thread that runs rows has a watchdog of its own (`turns`)
+        watch: None,
     };
     let mut report = Report::default();
-    let chosen: Vec<&scenario::Scenario> = scenarios
-        .iter()
+    let chosen: Vec<scenario::Scenario> = scenarios
+        .into_iter()
         .filter(|s| {
             selected_by(&args.only, &s.name)
                 && !args
@@ -378,33 +382,27 @@ fn run(b: &saman::Blocking) -> ExitCode {
         let names: Vec<&str> = chosen.iter().map(|s| s.name.as_str()).collect();
         shard::rows_of(&names, &times, k, n)
     });
-    for (i, s) in chosen.iter().enumerate() {
+    let mut to_run = Vec::new();
+    for (i, s) in chosen.into_iter().enumerate() {
         if mine.as_ref().is_some_and(|m| !m.contains(&i)) {
             continue;
         }
-        let outcome = match scenario::gate(s, &host) {
-            Gate::Skip { reason, excused } => Outcome::Skip { reason, excused },
-            Gate::Run => {
-                let began = stund::Instant::now();
-                let tell = |note| {
-                    if let Some(w) = &cfg.watch {
-                        drop(w.send(note));
-                    }
-                };
-                tell(watchdog::Note::Row {
-                    name: s.name.clone(),
-                    bound: std::time::Duration::from_secs(s.bound_s),
-                });
-                let ran = exec::run_scenario(b, &cfg, s, &mut report.perf);
-                tell(watchdog::Note::Done);
-                report
-                    .timed
-                    .push((s.name.clone(), began.elapsed().as_secs_f64() * 1000.0));
-                report::judge(ran, s.pending.as_deref())
+        match scenario::gate(&s, &host) {
+            Gate::Skip { reason, excused } => {
+                report.add(&s.name, &Outcome::Skip { reason, excused });
             }
-        };
-        report.add(&s.name, &outcome);
+            Gate::Run => to_run.push(s),
+        }
+    }
+    let ended = turns::run(b, &cfg, to_run, args.rows_at_once, |row| {
+        report.perf.extend(row.perf);
+        report.timed.push((row.name.clone(), row.ms));
         // out_line flushes each line already
+        report.add(&row.name, &report::judge(row.ran, row.pending.as_deref()));
+    });
+    if let Err(e) = ended {
+        err_line(&format!("domr: {e}"));
+        return ExitCode::from(2);
     }
     out_line(&report.summary());
     let label = args

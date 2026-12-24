@@ -217,7 +217,7 @@ async fn fake_serve(
                 watch: None,
             }],
             Frame::Probe => vec![Frame::ProbeResult {
-                facts: Some(sleipnir::proto::Facts {
+                facts: Some(hofr::Facts {
                     disk_free_gb: 100,
                     ..Default::default()
                 }),

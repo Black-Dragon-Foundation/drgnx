@@ -14,9 +14,9 @@
 //! system or global config runs, and nothing is written into the repository.
 
 use forseti::{JobTrust, RunnerTrust};
+use hofr::{Frame, JobRef, ManifestEntry, Sha256};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
-use sleipnir::proto::{Frame, JobRef, ManifestEntry, Sha256};
 use sleipnir::sync::capture::{self, Entry, MODE_LINK};
 use sleipnir::sync::git::Git;
 use std::ffi::OsStr;
@@ -947,7 +947,7 @@ pub fn send_blob(
     let mut offset = 0;
     // an empty blob is one empty chunk
     for chunk in bytes
-        .chunks(sleipnir::proto::MAX_CHUNK)
+        .chunks(hofr::MAX_CHUNK)
         .chain(bytes.is_empty().then_some(&[][..]))
     {
         let sent = send(Frame::Blob {
@@ -1126,7 +1126,7 @@ pub fn send_bundle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sleipnir::proto::{Nonce, Sha256};
+    use hofr::{Nonce, Sha256};
 
     /// The user's git in DIR: no system or global config, a fixed identity.
     fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {

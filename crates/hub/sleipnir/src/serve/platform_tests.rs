@@ -4,11 +4,11 @@
 use super::platform::fake::{Calls, Fake, Shared, Up};
 use super::*;
 use crate::jobs::result::RESULT;
-use crate::proto::FrameReader;
 use crate::sync::guard::{GB, Why};
 use crate::sync::register::Register;
 use forseti::disk::{DiskItem, ItemKind};
 use forseti::safety::Level;
+use hofr::FrameReader;
 use std::sync::{Arc, Mutex};
 
 mod load;
@@ -357,7 +357,7 @@ fn jr() -> JobRef {
     JobRef {
         job: "j1".into(),
         attempt: 1,
-        nonce: crate::proto::Nonce([1; 16]),
+        nonce: hofr::Nonce([1; 16]),
     }
 }
 
@@ -632,6 +632,22 @@ fn rules_change_a_light_serves_admission_and_the_battery_of_every_serve() {
         assert_eq!(s.limits, before.with_battery_ok(false));
     })
     .unwrap();
+}
+
+/// [D] pure: the bundle folder is `<root>/bin/<version>/`, read from the binary's path; a binary elsewhere is in none.
+#[test]
+fn the_installed_bundle_is_the_folder_the_binary_runs_from() {
+    assert_eq!(
+        installed_bundle(
+            Path::new("/r"),
+            Path::new("/r/bin/0123456789abcdef/sleipnir")
+        ),
+        Some("/r/bin/0123456789abcdef".into())
+    );
+    assert_eq!(
+        installed_bundle(Path::new("/r"), Path::new("/usr/bin/sleipnir")),
+        None
+    );
 }
 
 /// [D] The binary a `serve` runs from (the installed bundle, not the hub) names its bundle; with no binary given, the
@@ -1188,7 +1204,7 @@ fn offered_with_output(
     s: &mut Serve<Out>,
     out: &Out,
     argv: Option<Vec<String>>,
-    output: Option<crate::proto::OutputSpec>,
+    output: Option<hofr::OutputSpec>,
 ) {
     s.handle(
         b,
@@ -1513,7 +1529,8 @@ fn the_controller_never_sheds_a_health_canary() {
         let dir = attempts::dir(&d.path().join("root"), "j1", 1);
         // the fake's job-exec wrote its result at launch; a running canary has none yet
         eitri::fs::remove_file(b, dir.join(RESULT)).unwrap();
-        // 30 % of each window the work slice stalls on memory: over the dedicated shed target (20 %)
+        // the memory is short, and 30 % of each window the work slice stalls on it: over the dedicated shed target (20 %)
+        set_avail(&calls, 900);
         for _ in 0..4 {
             clock.advance(std::time::Duration::from_secs(2));
             saman::lock(&calls).read.mem_full_work_us += 600_000;
@@ -1870,10 +1887,10 @@ fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
             let dir = root.join(&rel);
             let mut meta = attempts::Meta {
                 hub_id: "hubB".into(),
-                r: crate::proto::JobRef {
+                r: hofr::JobRef {
                     job: job.into(),
                     attempt: 1,
-                    nonce: crate::proto::Nonce([1; 16]),
+                    nonce: hofr::Nonce([1; 16]),
                 },
                 spec: crate::serve::tests_spec(),
                 priority: forseti::Priority::P3,
@@ -2525,7 +2542,7 @@ fn the_runner_conf_sets_the_storage_kind() {
 #[test]
 fn build_net_off_in_runner_conf_drops_the_grant() {
     use super::platform::build_net_off;
-    use crate::linux::podman::{Feature, allowed_for};
+    use jord::linux::podman::{Feature, allowed_for};
     let off = "[features]\nkvm = [\"a\"]\nbuild-net = \"off\"\n";
     assert!(build_net_off(off));
     for on in [

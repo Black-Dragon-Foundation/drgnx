@@ -5,8 +5,8 @@
 //! Test builds and the `fake-platform` feature only.
 
 use super::platform::Platform;
-use super::{Config, Next, Serve, presence};
-use crate::proto::Frame;
+use super::{Config, Next, Serve};
+use hofr::Frame;
 use std::io::Write;
 
 /// What the platform or the link's writer tells the loop, as the driver gives it.
@@ -20,7 +20,7 @@ pub enum HandEvent {
     /// The platform's memory-pressure trigger fired.
     Pressure,
     /// The platform's source of presence says the machine's sessions.
-    Presence(presence::Seen),
+    Presence(jord::sessions::Seen),
 }
 
 /// A blocking call that waits for the driver: its number, its label and the attempt it holds (none: no attempt).

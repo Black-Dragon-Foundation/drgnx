@@ -1,25 +1,13 @@
-//! The macOS side of a runner (a Mac with Apple silicon, in a standard account of its own): the machine probe and its
-//! contract ([`probe`]), an attempt's process ([`attempt`]: its own session, a pid file) and job-exec ([`jobexec`]:
-//! the command under `sandbox-exec`, its timeout on `CLOCK_MONOTONIC`, its memory cap by [`memwatch`], a networked
-//! job's proxy by `proxy`), and the
-//! project's toolchains installed into the runner root by `mise` ([`tools`]). The parsers, the contract, the attempt's
-//! process and job-exec are plain and build on Linux too, so Linux tests run them; reading the machine (`sysctl`,
-//! `sw_vers`, `brew`) is `target_os = "macos"` only. `docs/develop/sleipnir.md`, "A Mac runner".
+//! The run of a job on a Mac: job-exec ([`jobexec`]: the command under `sandbox-exec`, its timeout on `CLOCK_MONOTONIC`,
+//! its memory cap by `jord::darwin::memwatch`), its sandbox and a networked job's proxy (`proxy`). job-exec is plain and
+//! builds on Linux too, so Linux tests run it. The machine probe, an attempt's process and the toolchains are the host
+//! layer's, `jord::darwin`. `docs/develop/sleipnir.md`, "A Mac runner".
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub mod attempt;
-#[cfg(feature = "runner")]
-pub mod brew;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod jobexec;
-pub mod memwatch;
-#[cfg(target_os = "macos")]
-pub mod pressure;
-pub mod probe;
 #[cfg(feature = "runner")]
 pub mod proxy;
 #[cfg(feature = "runner")]
 pub mod sandbox;
 #[cfg(feature = "runner")]
 pub mod stage;
-pub mod tools;

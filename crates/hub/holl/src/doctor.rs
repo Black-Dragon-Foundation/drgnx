@@ -310,9 +310,9 @@ pub fn report(
     }
     store_files(b, env, &mut v, now_secs());
     v["container_net"] = json!(container_net_verdict(
-        sleipnir::linux::confined::refusal(b),
+        jord::linux::confined::refusal(b),
         crate::exec::unit::find_on_path(b, "podman").map(|podman| {
-            sleipnir::linux::podman::check_limits(
+            jord::linux::podman::check_limits(
                 b,
                 &podman,
                 &crate::exec::container::podman_env(&crate::shell_env::ShellEnv::default()),
@@ -355,7 +355,7 @@ pub fn report(
 }
 
 /// Whether a networked container job can run here (design §6's checks under Q8): CONFINED is why this login can't run
-/// containers at all (a `user_u` login, `sleipnir::linux::confined`), INFO `podman info`'s answer (or why it failed),
+/// containers at all (a `user_u` login, `jord::linux::confined`), INFO `podman info`'s answer (or why it failed),
 /// none when podman isn't on the PATH.
 pub fn container_net_verdict(
     confined: Option<String>,
@@ -367,7 +367,7 @@ pub fn container_net_verdict(
     match info {
         None => "no podman on the PATH: container jobs are refused".into(),
         Some(Err(e)) => e,
-        Some(Ok(i)) => match sleipnir::linux::netcheck::net_ready(&i) {
+        Some(Ok(i)) => match jord::linux::netcheck::net_ready(&i) {
             Ok(()) => "ok (rootless podman 5.0 or newer)".into(),
             Err(e) => e.to_string(),
         },
@@ -1289,7 +1289,7 @@ mod tests {
         assert!(container_net_verdict(None, Some(Ok(ok.clone()))).starts_with("ok"));
         assert!(container_net_verdict(None, None).contains("no podman"));
         // a user_u login is refused first, whatever podman says
-        let why = sleipnir::linux::confined::refusal_for("user_u:user_r:user_t:s0");
+        let why = jord::linux::confined::refusal_for("user_u:user_r:user_t:s0");
         assert_eq!(
             container_net_verdict(why.clone(), Some(Ok(ok))),
             why.unwrap()

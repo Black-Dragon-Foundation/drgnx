@@ -42,7 +42,7 @@ pub fn json(build_id: &str) -> Value {
         "build_id": crate::stamp::build_id().unwrap_or(build_id),
         "proto": PROTO,
         "records": RECORDS,
-        "runner_proto": sleipnir::proto::PROTO_VERSION,
+        "runner_proto": hofr::PROTO_VERSION,
         "schemas": schemas(),
         "sqlite": sqlite(),
         "test_hooks": cfg!(feature = "test-hooks"),

@@ -18,9 +18,9 @@ use forseti::passkey::TreeFile;
 use forseti::{
     ArtifactBuild, ArtifactKey, ArtifactUse, Canon, Derived, Expect, Kind, Role, Weight,
 };
+use hofr::ManifestEntry;
 use runstav::methods::runners::{Refusal, Verdict};
 use sleipnir::artifact::image::{ImageEntry, TreeFiles};
-use sleipnir::proto::ManifestEntry;
 use vordr::jobs::{Class, Entry, ImageSrc, JobPack};
 
 use super::images::{self, Registry, TagDigests};
@@ -1090,7 +1090,10 @@ pub fn conflicts(planned: &[Planned], listing: &[(String, String)]) -> Option<Re
                     .iter()
                     .map(|(p, _)| p.as_str())
                     .find(|p| {
-                        w.job.writes.iter().any(|g| super::returned::glob_ok(g, p))
+                        w.job
+                            .writes
+                            .iter()
+                            .any(|g| forseti::artifact::glob_ok(g, p))
                             && (r.inputs.is_empty()
                                 || r.inputs.iter().any(|g| forseti::artifact::glob_match(g, p)))
                     })

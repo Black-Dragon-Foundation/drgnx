@@ -5,9 +5,9 @@
 
 use super::attempts::{LOG, Meta};
 use super::now_ms;
-use crate::jobs::testrun::{Reader, TestProgress};
+use crate::jobs::testrun::Reader;
 use crate::linux::jobexec;
-use crate::proto::{Frame, JobRef};
+use hofr::{Frame, JobRef, TestProgress};
 use std::io::Read;
 use std::path::Path;
 use std::time::Duration;

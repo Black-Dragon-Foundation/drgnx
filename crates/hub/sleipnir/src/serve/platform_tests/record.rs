@@ -226,10 +226,7 @@ fn a_result_that_no_done_answered_goes_again_after_the_next_hello() {
             Frame::HelloOk { attempts, .. } => attempts.into_iter().find(|a| a.r == jr()),
             _ => None,
         });
-        assert_eq!(
-            listed.map(|a| a.state),
-            Some(crate::proto::AttemptState::Finished)
-        );
+        assert_eq!(listed.map(|a| a.state), Some(hofr::AttemptState::Finished));
         s2.handle(
             b,
             Frame::Attach {

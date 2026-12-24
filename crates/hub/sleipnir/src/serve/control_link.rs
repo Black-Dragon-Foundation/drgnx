@@ -22,13 +22,13 @@ use super::{Next, Serve, now_ms};
 pub(super) fn ctl_ms() -> u64 {
     u64::try_from(stund::now().as_millis()).unwrap_or(u64::MAX)
 }
-use crate::linux::probe::{JobRead, PressureRead, Stall, Watch, WatchFile};
-use crate::proto::{Frame, JobRef};
+use hofr::{Frame, JobRef};
+use jord::linux::probe::{JobRead, PressureRead, Stall, Watch, WatchFile};
 
 /// The file in the runner's root that keeps the epoch of its last start.
 const EPOCH_FILE: &str = "state-epoch";
 
-/// The kernel's window of a pressure trigger, µs ([`crate::linux::probe::PSI_WINDOW_US`]).
+/// The kernel's window of a pressure trigger, µs ([`jord::linux::probe::PSI_WINDOW_US`]).
 // fixed: unit — the look's window (`forseti::control::WINDOW_MS`) in µs
 const WINDOW_US: f64 = (WINDOW_MS * 1000) as f64;
 
@@ -158,7 +158,7 @@ impl Windows {
         // the read is keyed by the attempts' run ids (their slices); the controller knows a job by its id
         for (id, now) in &r.jobs {
             if let Some(was) = base.jobs.get(id) {
-                let job = crate::proto::run_id_parts(id).map_or(id.as_str(), |(j, _)| j);
+                let job = hofr::run_id_parts(id).map_or(id.as_str(), |(j, _)| j);
                 p.per_job_mem_some.insert(
                     JobId(job.to_string()),
                     pct(was.mem_some_us, now.mem_some_us, dt),
@@ -391,11 +391,15 @@ impl<W: Write + 'static> Serve<W> {
                     current_mib: read.map_or(0, |j| j.current_mib),
                     peak_mib: read.map_or(0, |j| j.peak_mib),
                     // the health canary is never acted on: its end is the runner's proof; a job the controller
-                    // killed is not acted on again while it ends
+                    // killed is not acted on again while it ends; an act names a job and goes to its newest attempt, so
+                    // an older one that still ends here is no target
                     est: forseti::estimate::KeyEstimate {
                         protected: l.meta.est.protected
                             || l.meta.spec.kind == forseti::Kind::Canary
-                            || l.control.killed,
+                            || l.control.killed
+                            || self
+                                .live_attempt(&l.meta.r.job)
+                                .is_some_and(|n| n.meta.r.attempt != l.meta.r.attempt),
                         ..l.meta.est
                     },
                     // frozen time is not run time: the rank's age leaves it out
@@ -883,7 +887,7 @@ impl<W: Write + 'static> Serve<W> {
         }
         self.ceiling_told = ceiling;
         self.pool_write(super::pool::Order::WorkMax { mib: ceiling }, |_| {});
-        self.send(&crate::proto::Frame::Ceiling { mib: ceiling })
+        self.send(&hofr::Frame::Ceiling { mib: ceiling })
     }
 
     /// The pressure triggers to arm at the start (the watchers of the targets): none armed means the loop reads on its

@@ -7,8 +7,8 @@
 //!     are written on the control class, one size at a time.
 //!   - **Tokens, not caps.** On every look, after the controller's step, [`forseti::alloc::share`] says how many
 //!     processes each job may run out of the controller's token total (the allocator design, 5.3.4: the free cores):
-//!     work-conserving, bounded by the job's measured parallelism, ordered by
-//!     priority, dependents and gain; a frozen job holds no token. A job's
+//!     work-conserving, each job's measured parallelism first (its first share, not a limit), then the rest evenly,
+//!     ordered by priority, dependents and gain; a frozen job holds no token. A job's
 //!     memory cap is a fixed guard ([`job_limits`]) that no sizing raises or lowers.
 //!   - **Per job, so the count is known.** One shared fifo cannot say who holds a token and cannot steer one to the job
 //!     that finishes the check soonest; a fifo per job can: `serve` wrote its tokens.
@@ -18,7 +18,7 @@
 //!   platform before the job starts, from this file's list, so a job never runs unguarded.
 
 use super::*;
-use crate::linux::jobserver::Pool;
+use jord::linux::jobserver::Pool;
 use std::sync::{Arc, Mutex};
 
 /// A cgroup the pool writes to.
@@ -42,28 +42,19 @@ pub(crate) enum Order {
     WorkMax { mib: u64 },
     /// The runner slice's CPU and IO weights, and its `MemoryLow` 0.
     RunnerWeights { cpu: u32, io: u32 },
-    /// The controller's slow of a job (the allocator design, 5.3.5): its slice's `MemoryHigh` at MIB (its use then) and
-    /// its CPU weight at 1; none lifts both (`MemoryHigh` off, the weight back to the start).
-    JobSlow { slice: String, mib: Option<u64> },
+    /// The controller's slow of a job (the allocator design, 5.3.5): its CPU weight at 1, and no limit on its memory (a
+    /// limit at its use makes the kernel take its page cache back again and again, and that stall is what the controller
+    /// reads as pressure). Not slow: the weight back to the start, and `MemoryHigh` off, which an older `serve` set.
+    JobSlow { slice: String, slow: bool },
 }
 
 impl Order {
     /// The cgroup and the properties of this order.
     /// The runner's two slices get `MemoryLow` 0 with their first write, so a drop-in that an older runner or a hand
     /// left (`MemoryLow=infinity`) protects nothing (the allocator design 5.4: no `memory.low`; L3 of the 2026-12-21
-    /// utilization audit). A slow at 0 MiB is refused (`Invalid`, the slice named): a `MemoryHigh` of 0 stops the job, it
-    /// does not slow it, and the controller never asks it (a job whose memory reads 0 is no candidate).
-    pub(crate) fn order(&self) -> villa::Result<(Unit, Props)> {
-        if let Order::JobSlow {
-            slice,
-            mib: Some(0),
-        } = self
-        {
-            return Err(villa::Error::invalid(format!(
-                "a slow of {slice} at 0 MiB: its memory reads 0, so it has no figure to slow it at"
-            )));
-        }
-        Ok(match self {
+    /// utilization audit).
+    pub(crate) fn order(&self) -> (Unit, Props) {
+        match self {
             Order::WorkMax { mib } => (
                 Unit::Work,
                 vec![("MemoryMax", format!("{mib}M")), ("MemoryLow", "0".into())],
@@ -76,17 +67,18 @@ impl Order {
                     ("MemoryLow", "0".into()),
                 ],
             ),
-            Order::JobSlow { slice, mib } => (
+            Order::JobSlow { slice, slow } => (
                 Unit::Named(slice.clone()),
-                match mib {
-                    Some(m) => vec![("MemoryHigh", format!("{m}M")), ("CPUWeight", "1".into())],
-                    None => vec![
+                if *slow {
+                    vec![("CPUWeight", "1".into())]
+                } else {
+                    vec![
                         ("MemoryHigh", "infinity".into()),
                         ("CPUWeight", WEIGHT_START.to_string()),
-                    ],
+                    ]
                 },
             ),
-        })
+        }
     }
 }
 
@@ -118,7 +110,7 @@ pub(super) struct Fifo {
 
 /// One job of the pool.
 pub(super) struct Entry {
-    /// The key's measured parallelism: the most tokens the job can use (none: the machine's cores).
+    /// The key's measured parallelism: the job's first share of the tokens (none: the machine's cores).
     pub(super) parallel: Option<f64>,
     /// Its fifo, made with its first start.
     fifo: Option<Fifo>,
@@ -299,12 +291,10 @@ impl<W: Write + 'static> Serve<W> {
                 });
             }
         }
-        let mine: Vec<String> = self
-            .live
-            .values()
-            // a job whose pool is made is in the sharing from its start under way: its tokens are there when it runs
-            .filter(|l| l.meta.spec.derived.jobserver && !l.ended())
-            .map(|l| l.meta.r.job.clone())
+        // each job once, also with two live attempts. A job whose pool is made is in the sharing from its start under way:
+        // its tokens are there when it runs
+        let mine: Vec<String> = alive
+            .into_iter()
             .filter(|id| self.pool_jobs.get(id).is_some_and(|e| e.fifo.is_some()))
             .collect();
         if mine.is_empty() {
@@ -313,10 +303,7 @@ impl<W: Write + 'static> Serve<W> {
         let mut jobs = vec![];
         for id in &mine {
             let run = m.running.iter().find(|r| &r.id.0 == id);
-            let (Some(e), Some(l)) = (
-                self.pool_jobs.get(id),
-                self.live.values().find(|l| &l.meta.r.job == id),
-            ) else {
+            let (Some(e), Some(l)) = (self.pool_jobs.get(id), self.live_attempt(id)) else {
                 continue;
             };
             jobs.push(forseti::alloc::PoolJob {
@@ -361,13 +348,7 @@ impl<W: Write + 'static> Serve<W> {
         let look: Vec<(String, String)> = look
             .into_iter()
             .filter_map(|id| {
-                let run = self
-                    .live
-                    .values()
-                    .find(|l| l.meta.r.job == id && !l.ended())?
-                    .meta
-                    .r
-                    .run_id();
+                let run = self.live_attempt(&id)?.meta.r.run_id();
                 Some((id, run))
             })
             .collect();
@@ -440,7 +421,7 @@ impl<W: Write + 'static> Serve<W> {
             "pool-write",
             None,
             move |b| {
-                let (unit, props) = order.order()?;
+                let (unit, props) = order.order();
                 platform.set_properties(b, &unit, &props)
             },
             move |s, _b, done| {
@@ -487,3 +468,10 @@ impl<W: Write + 'static> Serve<W> {
 
 /// The cgroup file of a frozen job's reclaim: the pool names it and orders the write ([`Serve::pool_reclaim`]).
 pub(crate) const RECLAIM_FILE: &str = "memory.reclaim";
+
+/// The cgroup writes of a kill, in their order: the memory limit of the job's slice goes, then every process of its
+/// container ends. The pool names them, and the platform's kill writes them.
+pub(crate) const KILL: jord::linux::resize::KillWrites = jord::linux::resize::KillWrites {
+    free: ("memory.high", "max"),
+    end: "cgroup.kill",
+};

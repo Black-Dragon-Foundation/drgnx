@@ -37,9 +37,11 @@ gleipnir = { path = "../gleipnir", version = "0.1.0" }
 mimir = { path = "../mimir", version = "0.1.0" }
 norn = { path = "../norn", version = "0.1.0" }
 bifrost = { path = "../bifrost", version = "0.1.0" }
-sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync", "runner"] }  # the shared podman argv; inputs frozen at submit; `serve`, the in-process runner
+sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync", "runner"] }  # inputs frozen at submit; `serve`, the in-process runner
+jord = { path = "../jord", version = "0.1.0" }  # the host layer: the shared podman argv, the machine's probe, the slices
 vordr = { path = "../vordr", version = "0.1.0" }  # job rows and failure classes
 forseti = { path = "../forseti", version = "0.1.0" }  # the scheduler core: the queue's order, placement and admission
+hofr = { path = "../hofr", version = "0.1.0" }  # the protocol with the runners
 hlaup = { path = "../hlaup", version = "0.1.0" }  # files written or copied and then run, never busy (ETXTBSY)
 stund = { path = "../stund", version = "0.1.0" }
 tokio.workspace = true

@@ -31,6 +31,7 @@ mod fleet_root;
 use forseti::{
     Expect, JobSpec, JobTrust, Kind, Lane, Priority, Range, RunnerTrust, WaitReason, Weight,
 };
+use hofr::Frame;
 use ratatoskr::jobs_db;
 use ratatoskr::runners::link::{LinkEvent, Session};
 use ratatoskr::runners::local::{Admission, LocalRunner};
@@ -43,7 +44,6 @@ use ratatoskr::runners::{Remote, RunnerCfg};
 use runstav::methods::runners::AuditKind;
 use secrecy::SecretString;
 use serde_json::{Value, json};
-use sleipnir::proto::Frame;
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -1855,8 +1855,8 @@ mod net {
 mod artifact_rows {
     use super::*;
     use forseti::{ArtifactBuild, ArtifactKey, ArtifactUse, CacheSpec, ImageBuild, Role, Sharing};
+    use jord::linux::podman::Feature;
     use ratatoskr::runners::sync::{self, Frozen, Visibility};
-    use sleipnir::linux::podman::Feature;
     use std::collections::BTreeSet;
 
     fn key(c: char) -> ArtifactKey {

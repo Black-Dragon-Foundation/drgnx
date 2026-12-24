@@ -83,7 +83,7 @@ fn probe_answered(q: &Queue, name: &str, now: u64) {
         q,
         name,
         Frame::ProbeResult {
-            facts: Some(sleipnir::proto::Facts {
+            facts: Some(hofr::Facts {
                 disk_free_gb: 100,
                 ..Default::default()
             }),

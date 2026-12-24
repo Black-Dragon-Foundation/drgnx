@@ -11,10 +11,11 @@
 //!   reaches an agent's wake labelled.
 
 use eitri::{FsError, Kind};
+use forseti::artifact::glob_ok;
 use forseti::{JobSpec, RunnerTrust};
+use hofr::JobRef;
 use rustix::fs::Mode;
 use rustix::io::Errno;
-use sleipnir::proto::JobRef;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
@@ -466,12 +467,6 @@ pub fn protected(rel: &Path) -> Option<String> {
         .map(|c| c.to_string_lossy().into_owned())
 }
 
-/// Whether PATH matches the `writes` glob PATTERN: the runner's own match ([`sleipnir::sync::returned::glob_ok`]), so
-/// both sides pick the same files.
-pub(crate) fn glob_ok(pattern: &str, path: &str) -> bool {
-    sleipnir::sync::returned::glob_ok(pattern, path)
-}
-
 /// Whether PATCH may be applied to the caller's tree: every path is one of JOB's `writes` globs, none is protected,
 /// under `.git`, a link, a submodule or outside the tree, no executable bit changes, each file is at its SUBMIT hash
 /// (path → blob id at submit; a created file has none), it comes from the job's current ATTEMPT (its number and
@@ -839,7 +834,7 @@ fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sleipnir::proto::Nonce;
+    use hofr::Nonce;
     use std::os::fd::{AsFd, OwnedFd};
 
     fn refused(r: Result<PathBuf, Refusal>) -> bool {

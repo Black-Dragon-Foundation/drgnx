@@ -20,13 +20,13 @@ use super::ssh_config;
 use super::transport::{Channels, LinkError, Transport};
 use super::{NAME_MAX, Remote, RunnerCfg};
 use forseti::{Accept as FAccept, ProjectId, RunnerTrust};
+use hofr::{Frame, FrameWriter, PROTO_VERSION};
+use jord::linux::podman::Feature;
 use runstav::methods::runners::{
     self as wire, Accept, AddParams, Effective, HostFacts, Missing, Probed, Role, Trust,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sleipnir::linux::podman::Feature;
-use sleipnir::proto::{Frame, FrameWriter, PROTO_VERSION};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -513,7 +513,7 @@ fn set_feature(
 struct Probe {
     boot_id: String,
     linger: bool,
-    facts: Option<sleipnir::proto::Facts>,
+    facts: Option<hofr::Facts>,
     missing: Vec<Missing>,
     limits: Option<String>,
     features: Vec<String>,
@@ -1869,7 +1869,7 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn host_facts(f: &sleipnir::proto::Facts) -> HostFacts {
+fn host_facts(f: &hofr::Facts) -> HostFacts {
     HostFacts {
         arch: f.arch.clone(),
         os: f.os.clone(),

@@ -5,8 +5,8 @@
 
 use super::*;
 use crate::exec::feed::Delivery;
+use hofr::{AttemptInfo, AttemptState, RunningTest, TestProgress};
 use runstav::methods::runners::{TestProgress as WireProgress, TestsEvent};
-use sleipnir::proto::{AttemptInfo, AttemptState, RunningTest, TestProgress};
 
 /// Job `x1` placed on `r1`, admitted and started at 101: the attempt's ref.
 fn running_on_r1(q: &Arc<Queue>) -> JobRef {

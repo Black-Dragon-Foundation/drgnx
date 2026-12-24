@@ -7,13 +7,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use forseti::recorded::{Loss, LossReason};
+use jord::linux::overlay::TABLES_DIR;
 use regex::Regex;
 
 use super::reduce::{CompileSpec, Tables};
 use crate::linux::jobexec::RecordSpec;
 
-/// The folder under the stage's first output where the tables are written.
-pub const DIR: &str = "drgnx-trace";
 const CAP: u64 = 64 << 20;
 
 fn lost(path: &Path) -> Loss {
@@ -196,7 +195,7 @@ pub fn load(b: &saman::Blocking, spec: &RecordSpec, tree: &Path) -> (Tables, Vec
     };
     let mut losses = vec![];
     let Some(dir) = &spec.tables_dir else {
-        losses.push(lost(Path::new(DIR)));
+        losses.push(lost(Path::new(TABLES_DIR)));
         return (t, losses);
     };
     let read = |name: &str, losses: &mut Vec<Loss>| {

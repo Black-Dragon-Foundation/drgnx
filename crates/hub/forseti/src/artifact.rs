@@ -308,6 +308,21 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
     segments(&p, &s)
 }
 
+/// Whether PATH matches PATTERN of a job's `writes` or `outputs`, as a person writes it: [`glob_match`], where a
+/// trailing `/` is the folder and all in it, and an empty or `.` segment of the pattern counts for nothing. The runner
+/// and the hub both match with it, so both sides pick the same files.
+pub fn glob_ok(pattern: &str, path: &str) -> bool {
+    let mut p: Vec<&str> = pattern
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    if pattern.ends_with('/') {
+        p.push("**");
+    }
+    let s: Vec<&str> = path.split('/').collect();
+    segments(&p, &s)
+}
+
 fn segments(p: &[&str], s: &[&str]) -> bool {
     match p.split_first() {
         None => s.is_empty(),
@@ -321,13 +336,27 @@ fn segments(p: &[&str], s: &[&str]) -> bool {
     }
 }
 
+/// One name against one pattern segment (`*` any run, `?` one byte), with one point to come back to. A `*` is a pattern's
+/// first, before it is a byte: a name may hold one too.
 fn segment(p: &[u8], s: &[u8]) -> bool {
-    match p.split_first() {
-        None => s.is_empty(),
-        Some((b'*', rest)) => (0..=s.len()).any(|i| segment(rest, &s[i..])),
-        Some((b'?', rest)) => !s.is_empty() && segment(rest, &s[1..]),
-        Some((c, rest)) => s.first() == Some(c) && segment(rest, &s[1..]),
+    let (mut pi, mut si) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while si < s.len() {
+        if pi < p.len() && p[pi] == b'*' {
+            star = Some((pi, si));
+            pi += 1;
+        } else if pi < p.len() && (p[pi] == b'?' || p[pi] == s[si]) {
+            pi += 1;
+            si += 1;
+        } else if let Some((sp, ss)) = star {
+            pi = sp + 1;
+            si = ss + 1;
+            star = Some((sp, ss + 1));
+        } else {
+            return false;
+        }
     }
+    p[pi..].iter().all(|b| *b == b'*')
 }
 
 /// Which build of a key an artifact is (artifact placement spec §9.1, the user's R-C): a `fetch` is shared by key
@@ -750,6 +779,23 @@ mod tests {
         assert!(inputs_match(&g, "crates/x/src/lib.rs"));
         assert!(!inputs_match(&g, "crates/x/tests/t.rs"));
         assert!(!inputs_match(&g, "crates/tests/t.rs"));
+    }
+
+    // [D] the glob both sides match `writes` and `outputs` with
+    #[test]
+    fn globs_match_by_segment() {
+        assert!(glob_ok("src/", "src/a/b.rs"));
+        assert!(glob_ok("**/*.lock", "a/b/Cargo.lock"));
+        assert!(glob_ok("*.md", "README.md"));
+        assert!(!glob_ok("*.md", "docs/README.md"));
+        assert!(!glob_ok("src/", "srcx/a"));
+        assert!(glob_ok("./src//a.rs", "src/a.rs"));
+        // a `*` matches a name that holds one
+        for name in ["*", "*a", "a*b", "ab"] {
+            assert!(glob_ok("*", name) && glob_match("*", name), "{name}");
+        }
+        assert!(glob_match("*b", "*ab") && !glob_match("*b", "*ba"));
+        assert!(!glob_match("a?", "a"));
     }
 
     /// drgnx's pack globs (`drgnx/.drgnx/jobs.toml`'s image and build artifacts), copied here as a fixture.

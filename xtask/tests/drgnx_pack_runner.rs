@@ -162,11 +162,11 @@ fn runner_refusal(
     d: &forseti::Derived,
     arts: &[ArtifactUse],
 ) -> Option<String> {
-    use sleipnir::artifact::{art_inside, command, expand};
-    use sleipnir::linux::podman::{
+    use jord::linux::podman::{
         CacheMount, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
     };
-    use sleipnir::linux::{overlay, podman};
+    use jord::linux::{overlay, podman};
+    use sleipnir::artifact::{art_inside, command, expand};
     let mut ctx = expand::Ctx {
         src: "/work".into(),
         jobs: 4,
@@ -274,13 +274,11 @@ fn runner_refusal(
 /// does (`cachestats::attach`).
 #[test]
 fn every_stage_of_the_pack_passes_the_runners_setup() {
-    use sleipnir::linux::podman::{
+    use jord::linux::podman::{
         CacheMount, Caps, ContainerImage, ContainerReq, OutputMount, RunnerArgs, RunnerMounts,
     };
-    use sleipnir::{
-        jobs::cachestats,
-        linux::{overlay, podman},
-    };
+    use jord::linux::{overlay, podman};
+    use sleipnir::jobs::cachestats;
     saman::entry(|b| {
         let f = found(b);
         let names: Vec<&str> = f.pack.stages.iter().map(|s| s.name.as_str()).collect();

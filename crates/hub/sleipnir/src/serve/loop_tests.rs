@@ -6,7 +6,7 @@
 
 use super::platform::fake::{Fake, Gate};
 use super::*;
-use crate::proto::{FrameReader, SlowCall};
+use hofr::{FrameReader, SlowCall};
 use std::sync::mpsc::{Receiver, Sender};
 
 /// How long a test waits for a frame it expects (a failure's bound, never what makes a test pass).
@@ -205,7 +205,7 @@ fn r(job: &str) -> JobRef {
     JobRef {
         job: job.into(),
         attempt: 1,
-        nonce: crate::proto::Nonce([1; 16]),
+        nonce: hofr::Nonce([1; 16]),
     }
 }
 
@@ -290,7 +290,7 @@ fn a_register_that_cannot_be_read_is_told_in_hello_ok_and_probe_result() {
         .unwrap();
         let hub = start(d.path(), Fake::new(d.path().join("run")));
         hub.hello();
-        let told = |m: &Vec<crate::proto::Missing>| {
+        let told = |m: &Vec<hofr::Missing>| {
             m.iter()
                 .find(|m| m.what.contains(crate::sync::register::FILE))
                 .map(|m| m.what.clone())
@@ -1055,7 +1055,7 @@ fn a_pressure_event_makes_the_runner_send_a_state() {
 /// after it say away; an event that changes nothing sends none.
 #[test]
 fn a_presence_change_reaches_the_ready_frame() {
-    use super::presence::{Seen, Session};
+    use jord::sessions::{Seen, Session};
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let runtime = d.path().join("run");
@@ -1153,8 +1153,8 @@ fn pool_writes_run_off_the_event_thread() {
 /// A unit with one seen program is none (the tool's own filter left the other out). The result says that it had views.
 #[test]
 fn a_unit_that_the_view_program_never_started_is_a_view_failure() {
-    use crate::viewtable::{MountClasses, SEEN_FOLDER, TABLE_FOLDER, entry_name, write_table};
     use forseti::unitkey::{ProgramKind, UnitView};
+    use jord::viewtable::{MountClasses, SEEN_FOLDER, TABLE_FOLDER, entry_name, write_table};
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let classes = MountClasses {
@@ -1165,7 +1165,7 @@ fn a_unit_that_the_view_program_never_started_is_a_view_failure() {
             scratch: vec![],
             skip_args: vec![],
         };
-        let program = |unit: &str, path: &str| crate::proto::ProgramDigest {
+        let program = |unit: &str, path: &str| hofr::ProgramDigest {
             unit: unit.into(),
             kind: ProgramKind::Test,
             path: path.into(),
@@ -1224,17 +1224,17 @@ fn the_view_failures_of_an_attempt_reach_its_result() {
             result.get("view_failures").is_none(),
             "no folder, no failures"
         );
-        let folder = d.path().join(crate::viewtable::FAILURES_FOLDER);
+        let folder = d.path().join(jord::viewtable::FAILURES_FOLDER);
         eitri::fs::create_dir_all(b, &folder).unwrap();
         for (unit, step) in [("b", "mount"), ("a", "seal")] {
-            let f = crate::viewtable::ViewFailure {
+            let f = jord::viewtable::ViewFailure {
                 unit: unit.into(),
                 step: step.into(),
                 error: "EPERM".into(),
             };
             eitri::replace_file(
                 b,
-                &folder.join(crate::viewtable::failure_name(unit)),
+                &folder.join(jord::viewtable::failure_name(unit)),
                 serde_json::to_string(&f).unwrap().as_bytes(),
             )
             .unwrap();

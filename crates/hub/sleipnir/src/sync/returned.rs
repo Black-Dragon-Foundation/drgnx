@@ -6,14 +6,15 @@
 //!   binary file, a link, or a path git would quote is listed in [`Changes::left`] with why, never guessed at.
 //! - [`outputs`]: the files its `outputs` globs name (and `reports/`), as a ustar archive of regular files and folders
 //!   (`archive_ok` on the hub). A link or anything else is left out and listed.
-//! - [`glob_ok`]: the one glob both sides match `writes` and `outputs` with; [`blob_id`]: git's id of a file's bytes,
-//!   which the patch's `index` lines carry and the hub compares with what the job was submitted with.
+//! - [`blob_id`]: git's id of a file's bytes, which the patch's `index` lines carry and the hub compares with what the
+//!   job was submitted with. The glob both sides match `writes` and `outputs` with is [`forseti::artifact::glob_ok`].
 
 use std::collections::BTreeMap;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use forseti::artifact::glob_ok;
 use sha1::{Digest, Sha1};
 
 /// The changes of a job's copy, and what was left out of them (path, why).
@@ -36,57 +37,6 @@ pub fn blob_id(bytes: &[u8]) -> String {
     h.update(format!("blob {}\0", bytes.len()).as_bytes());
     h.update(bytes);
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// Whether PATH matches the glob PATTERN: `*` and `?` within one name, `**` as a whole segment any number of folders,
-/// a trailing `/` the folder and all in it.
-pub fn glob_ok(pattern: &str, path: &str) -> bool {
-    let whole;
-    let pattern = match pattern.strip_suffix('/') {
-        Some(dir) => {
-            whole = format!("{dir}/**");
-            whole.as_str()
-        }
-        None => pattern,
-    };
-    let p: Vec<&str> = pattern
-        .split('/')
-        .filter(|s| !s.is_empty() && *s != ".")
-        .collect();
-    let s: Vec<&str> = path.split('/').collect();
-    segments(&p, &s)
-}
-
-fn segments(p: &[&str], s: &[&str]) -> bool {
-    match p.split_first() {
-        None => s.is_empty(),
-        Some((&"**", rest)) => (0..=s.len()).any(|i| segments(rest, &s[i..])),
-        Some((first, rest)) => s
-            .split_first()
-            .is_some_and(|(h, t)| segment(first.as_bytes(), h.as_bytes()) && segments(rest, t)),
-    }
-}
-
-/// One name against one pattern segment (`*` any run, `?` one byte), with one point to come back to.
-fn segment(p: &[u8], s: &[u8]) -> bool {
-    let (mut pi, mut si) = (0, 0);
-    let mut star: Option<(usize, usize)> = None;
-    while si < s.len() {
-        if pi < p.len() && (p[pi] == b'?' || p[pi] == s[si]) {
-            pi += 1;
-            si += 1;
-        } else if pi < p.len() && p[pi] == b'*' {
-            star = Some((pi, si));
-            pi += 1;
-        } else if let Some((sp, ss)) = star {
-            pi = sp + 1;
-            si = ss + 1;
-            star = Some((sp, ss + 1));
-        } else {
-            return false;
-        }
-    }
-    p[pi..].iter().all(|b| *b == b'*')
 }
 
 /// A file found under a root: a regular file's mode, or what else it is.
@@ -482,15 +432,5 @@ mod tests {
             assert_eq!(o.tar.len() % 512, 0);
         })
         .unwrap();
-    }
-
-    // [D] the glob both sides use
-    #[test]
-    fn globs_match_by_segment() {
-        assert!(glob_ok("src/", "src/a/b.rs"));
-        assert!(glob_ok("**/*.lock", "a/b/Cargo.lock"));
-        assert!(glob_ok("*.md", "README.md"));
-        assert!(!glob_ok("*.md", "docs/README.md"));
-        assert!(!glob_ok("src/", "srcx/a"));
     }
 }

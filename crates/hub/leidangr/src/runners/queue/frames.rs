@@ -2219,10 +2219,10 @@ impl Queue {
                     // the deploy key goes first, in a `key` frame like any key, and the fetch names it
                     let cred = match (cred, origin_cred) {
                         (Some(name), Some((_, value))) => {
-                            let sent = send(Frame::Key(sleipnir::proto::Key {
+                            let sent = send(Frame::Key(hofr::Key {
                                 r: r.clone(),
                                 name: name.clone(),
-                                value: sleipnir::proto::KeyValue::new(value),
+                                value: hofr::KeyValue::new(value),
                             }));
                             if sent
                                 && let Some(row) = keys::row(
@@ -2940,7 +2940,7 @@ struct Ran {
 }
 
 /// What a runner's list says of a frozen attempt, as the job store's event takes it ([`jb::Event::Reattached`]).
-fn reported_of(z: &sleipnir::proto::FrozenInfo) -> jb::Reported {
+fn reported_of(z: &hofr::FrozenInfo) -> jb::Reported {
     jb::Reported {
         why: match &z.by {
             Some(by) => jb::phase::FrozenWhy::User { by: by.clone() },

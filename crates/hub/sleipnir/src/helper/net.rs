@@ -115,13 +115,13 @@ async fn take_down(
         let c = c.to_string();
         let spec = saman::blocking::FS
             .run("job-helper-rm-spec", move |b| {
-                crate::linux::run::spec(b, Path::new("podman"), &["rm", "-f", &c], &[])
+                jord::linux::run::spec(b, Path::new("podman"), &["rm", "-f", &c], &[])
             })
             .await;
         match spec {
             Ok(spec) => match draugr::spawn(spec).await {
                 Ok(mut rm) => {
-                    if let Err(e) = rm.wait_deadline(crate::linux::run::SYSTEMCTL_LIMIT).await {
+                    if let Err(e) = rm.wait_deadline(jord::linux::run::SYSTEMCTL_LIMIT).await {
                         annall::eline!("sleipnir job-helper: removing the job's container: {e}");
                     }
                 }
@@ -136,9 +136,9 @@ async fn take_down(
 }
 
 /// The environment of every podman the helper starts: the runner's PATH, home, runtime folder and session bus
-/// (`crate::tool::tool_env`), as for `rm` and `ps`. Reads the disk (the user's session folders).
+/// (`jord::tool::tool_env`), as for `rm` and `ps`. Reads the disk (the user's session folders).
 fn podman_env(b: &saman::Blocking) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    crate::tool::tool_env(b, &[])
+    jord::tool::tool_env(b, &[])
 }
 
 /// [`podman_env`] from async code: on the `FS` class.
@@ -177,7 +177,7 @@ async fn container_state(name: &str) -> String {
     let spec = saman::blocking::FS
         .run("job-helper-ps-spec", move |b| {
             let filter = format!("name=^{name}$");
-            crate::linux::run::spec(
+            jord::linux::run::spec(
                 b,
                 Path::new("podman"),
                 &[
@@ -358,13 +358,13 @@ mod tests {
         }
     }
 
-    /// The sidecar's podman gets the environment every other podman of the helper gets (`crate::tool::spec`): PATH, the
+    /// The sidecar's podman gets the environment every other podman of the helper gets (`jord::tool::spec`): PATH, the
     /// home, the runtime folder and the session bus, where the runner has them. An empty one made podman guess them.
     #[test]
     fn the_sidecars_podman_has_the_environment_of_the_helpers_other_podman_calls() {
         saman::entry(|b| {
             let env = podman_env(b);
-            let other = crate::tool::spec(b, Path::new("podman"), &["ps"], &[]).env;
+            let other = jord::tool::spec(b, Path::new("podman"), &["ps"], &[]).env;
             assert!(!other.is_empty());
             assert_eq!(env, other);
             assert!(env.iter().any(|(k, _)| k == "PATH"), "no PATH in {env:?}");

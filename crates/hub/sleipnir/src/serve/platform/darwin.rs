@@ -6,11 +6,12 @@ use super::super::Config;
 use super::super::attempts::{self, LOG};
 use super::super::cleanup;
 use super::{LaunchReq, Platform};
-use crate::darwin::{attempt, jobexec, memwatch, pressure, probe, proxy, sandbox, tools};
+use crate::darwin::{jobexec, proxy, sandbox};
 use crate::jobs::parse::Parser;
 use crate::linux::jobexec::{HelperSpec, JobExec};
-use crate::proto::{Facts, Missing};
 use forseti::{Limits, MachineRole, MachineState};
+use hofr::{Facts, Missing};
+use jord::darwin::{attempt, memwatch, pressure, probe, tools};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
@@ -50,7 +51,7 @@ impl DarwinPlatform {
         let Ok(rd) = eitri::fs::read_dir(b, attempts::jobs(&self.root)) else {
             return vec![];
         };
-        let want = crate::proto::run_id_parts(id);
+        let want = hofr::run_id_parts(id);
         rd.flatten()
             .filter(|e| {
                 e.file_name()
@@ -149,7 +150,7 @@ impl DarwinPlatform {
         let records = tools::records_for(b, &self.root, &meta.spec.features)?;
         let tools_dir = self.root.join("tools");
         let bin = self.root.join("bin");
-        let shim = crate::darwin::brew::ensure_shim(b, &self.root, &self.exe)
+        let shim = jord::darwin::brew::ensure_shim(b, &self.root, &self.exe)
             .map_err(|e| villa::Error::unavailable(format!("the brew shim: {e}")))?;
         let mut spec = sandbox::spec(&sandbox::Job {
             dir,
@@ -165,7 +166,7 @@ impl DarwinPlatform {
         spec.write.extend(stage.write.iter().cloned());
         // the stage's variables stand over the box's; the marker is the runner's
         for (name, value) in &stage.env {
-            if name != crate::darwin::sandbox::MARKER {
+            if name != memwatch::MARKER {
                 spec.env.retain(|(n, _)| n != name);
                 spec.env.push((name.clone(), value.clone()));
             }
@@ -228,12 +229,12 @@ impl Platform for DarwinPlatform {
         };
         let disk = rustix::fs::statvfs(&self.root).map_err(io::Error::from)?;
         let gb = |blocks: u64| blocks * disk.f_frsize / 1_000_000_000;
-        let batt = crate::linux::run::limited(
+        let batt = jord::linux::run::limited(
             b,
             Path::new("/usr/bin/pmset"),
             &["-g", "batt"],
             &[],
-            crate::linux::run::SYSTEMCTL_LIMIT,
+            jord::linux::run::SYSTEMCTL_LIMIT,
         )
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
@@ -461,7 +462,13 @@ impl Platform for DarwinPlatform {
         attempt::active(b, Path::new(unit))
     }
 
-    fn kill(&self, b: &saman::Blocking, _dir: &Path, id: &str) -> villa::Result<()> {
+    fn kill(
+        &self,
+        b: &saman::Blocking,
+        _dir: &Path,
+        id: &str,
+        _w: &jord::linux::resize::KillWrites,
+    ) -> villa::Result<()> {
         for d in self.dirs_of(b, id) {
             attempt::kill(b, &d)
                 .map_err(|e| villa::Error::unavailable(format!("{}: {e}", d.display())))?;
@@ -526,7 +533,7 @@ impl Platform for DarwinPlatform {
     fn arm_pressure(
         &self,
         _b: &saman::Blocking,
-        _watches: &[crate::linux::probe::Watch],
+        _watches: &[jord::linux::probe::Watch],
         _wake: Box<dyn Fn() -> bool + Send>,
     ) -> villa::Result<()> {
         Err(villa::Error::unavailable("a Mac has no PSI triggers"))
@@ -537,14 +544,14 @@ impl Platform for DarwinPlatform {
         &self,
         _b: &saman::Blocking,
         _jobs: &[String],
-    ) -> Option<crate::linux::probe::PressureRead> {
+    ) -> Option<jord::linux::probe::PressureRead> {
         None
     }
 
     fn arm_presence(
         &self,
         _b: &saman::Blocking,
-        _wake: Box<dyn Fn(super::super::presence::Seen) -> bool + Send>,
+        _wake: Box<dyn Fn(jord::sessions::Seen) -> bool + Send>,
     ) -> villa::Result<()> {
         Err(villa::Error::unavailable(
             "a Mac runner has no source of sessions, so the machine is always away",
@@ -560,7 +567,7 @@ impl Platform for DarwinPlatform {
         &self,
         _b: &saman::Blocking,
         _req: &LaunchReq,
-    ) -> villa::Result<Option<crate::viewtable::MountClasses>> {
+    ) -> villa::Result<Option<jord::viewtable::MountClasses>> {
         Ok(None)
     }
 

@@ -15,8 +15,8 @@ use forseti::settle::Words as _;
 use forseti::settle::{self as fs, Action, Event};
 
 use super::{Next, Serve, calls};
-use crate::proto::Frame;
 use crate::sync::outputs::{Finish, Left};
+use hofr::Frame;
 
 /// What one look of the pool folders found: the walks that ran, and the scheduler's facts of the folders.
 #[derive(Debug, Default)]

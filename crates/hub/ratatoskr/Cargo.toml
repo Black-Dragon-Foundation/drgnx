@@ -70,6 +70,8 @@ norn = { path = "../norn", version = "0.1.0" }
 verk = { path = "../verk", version = "0.1.0" }
 bifrost = { path = "../bifrost", version = "0.1.0" }
 sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, features = ["linux", "sync"] }
+jord = { path = "../jord", version = "0.1.0" }  # the tests of the runners read the host layer
+hofr = { path = "../hofr", version = "0.1.0" }  # the tests of the runners read the frames
 forseti = { path = "../forseti", version = "0.1.0" }
 hrafn-embed = { path = "../hrafn-embed", version = "0.1.0" }
 hrafn = { path = "../hrafn", version = "0.1.0" }

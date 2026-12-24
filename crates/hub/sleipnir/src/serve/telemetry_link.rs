@@ -5,7 +5,7 @@
 
 use super::telemetry::{self, Cmd, Engine, Rates, Target};
 use super::{Event, Next, Serve, calls, work};
-use crate::proto::Frame;
+use hofr::Frame;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::time::Duration;
@@ -78,7 +78,7 @@ impl<W: Write + 'static> Serve<W> {
 
     /// A moment on the timeline: JOB (or a slot) KIND, with DETAIL.
     pub(super) fn mark(&self, id: &str, kind: &str, detail: &str) {
-        self.telemetry_cmd(Cmd::Mark(crate::proto::telemetry::Marker {
+        self.telemetry_cmd(Cmd::Mark(hofr::telemetry::Marker {
             at_ms: telemetry::now_ms(),
             id: id.to_string(),
             kind: kind.to_string(),

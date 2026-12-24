@@ -5,7 +5,7 @@
 //! test-pattern: [D] pure: a queue fed by hand (`test_queue`), frames as a runner would send them.
 
 use super::*;
-use sleipnir::proto::{AttemptInfo, AttemptState};
+use hofr::{AttemptInfo, AttemptState};
 
 /// Runner NAME's `hello-ok` at NOW, listing ATTEMPTS.
 fn hello_listing(q: &Queue, name: &str, attempts: Vec<AttemptInfo>, now: u64) {
@@ -118,7 +118,7 @@ fn a_hello_names_what_the_hub_holds_and_tells_nothing_of_the_rest() {
             let stale = JobRef {
                 job: "old1".into(),
                 attempt: 2,
-                nonce: sleipnir::proto::Nonce([7; 16]),
+                nonce: hofr::Nonce([7; 16]),
             };
             hello_listing(
                 &q,
@@ -153,7 +153,7 @@ fn the_named_frame_follows_the_hello_ok_and_lists_only_what_the_hub_holds() {
             let stale = JobRef {
                 job: "old1".into(),
                 attempt: 2,
-                nonce: sleipnir::proto::Nonce([7; 16]),
+                nonce: hofr::Nonce([7; 16]),
             };
             hello_listing(
                 &q,

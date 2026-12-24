@@ -4,8 +4,8 @@
 //! test-pattern: [D] pure: a queue fed by hand (`test_queue`), frames as a runner would send them.
 
 use super::*;
-use sleipnir::proto::Facts;
-use sleipnir::proto::net::{NetAddr, NetFact, NetKind};
+use hofr::Facts;
+use hofr::net::{NetAddr, NetFact, NetKind};
 
 /// An up Ethernet interface `eth0` with the address IP/24.
 fn eth(ip: &str, mtu: u32) -> NetFact {

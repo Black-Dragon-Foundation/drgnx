@@ -3095,6 +3095,7 @@ dependencies = [
  "eykt",
  "forseti",
  "hrafn",
+ "jord",
  "norn",
  "runstav",
  "rustix",
@@ -3104,7 +3105,6 @@ dependencies = [
  "serde_path_to_error",
  "sha2 0.11.1",
  "skipan",
- "sleipnir",
  "stig",
  "stofn",
  "straumr",
@@ -3241,6 +3241,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hofr"
+version = "0.1.0"
+dependencies = [
+ "forseti",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "holl"
 version = "0.1.0"
 dependencies = [
@@ -3268,6 +3279,7 @@ dependencies = [
  "hermod",
  "hlaup",
  "hlid",
+ "hofr",
  "hrafn",
  "hrafn-embed",
  "http",
@@ -3275,6 +3287,7 @@ dependencies = [
  "hulda",
  "hyper",
  "hyper-util",
+ "jord",
  "kall",
  "kanna",
  "kvedja",
@@ -3914,6 +3927,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "jord"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "draugr",
+ "eitri",
+ "forseti",
+ "gleipnir",
+ "hofr",
+ "libc",
+ "njosn",
+ "rustix",
+ "saman",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "stig",
+ "stund",
+ "tracing",
+ "villa",
+]
+
+[[package]]
 name = "js-sys"
 version = "0.3.106"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3968,6 +4004,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "jord",
  "lexopt",
  "libc",
  "mimir",
@@ -3977,7 +4014,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
- "sleipnir",
  "stig",
  "stofn",
  "stund",
@@ -4025,7 +4061,9 @@ dependencies = [
  "hattr",
  "hefill",
  "hlaup",
+ "hofr",
  "hulda",
+ "jord",
  "kanna",
  "leidangr",
  "lexopt",
@@ -4043,7 +4081,6 @@ dependencies = [
  "sha2 0.11.1",
  "skald",
  "skyggna",
- "sleipnir",
  "spurn",
  "stig",
  "stjorn",
@@ -4123,6 +4160,7 @@ version = "0.1.0"
 dependencies = [
  "eitri",
  "eykt",
+ "forseti",
  "gleipnir",
  "hattr",
  "hermod",
@@ -4130,7 +4168,6 @@ dependencies = [
  "runstav",
  "saman",
  "serde_json",
- "sleipnir",
  "stig",
  "stofn",
  "toml",
@@ -4167,9 +4204,11 @@ dependencies = [
  "gleipnir",
  "hattr",
  "hlaup",
+ "hofr",
  "http",
  "http-body-util",
  "inventory",
+ "jord",
  "kall",
  "kanna",
  "las",
@@ -5377,10 +5416,12 @@ dependencies = [
  "hattr",
  "heimdall",
  "hlaup",
+ "hofr",
  "holl",
  "hrafn",
  "hrafn-embed",
  "hulda",
+ "jord",
  "kvedja",
  "laekr",
  "libc",
@@ -6376,6 +6417,8 @@ dependencies = [
  "forseti",
  "gleipnir",
  "hlaup",
+ "hofr",
+ "jord",
  "libc",
  "libloading",
  "njosn",
@@ -6605,7 +6648,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
- "sleipnir",
  "spegill",
  "spor",
  "stig",

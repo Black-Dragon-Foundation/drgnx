@@ -28,7 +28,7 @@ fn rustc_dep_info_lists_an_include_str_file() {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        let mut spec = sleipnir::tool::spec(b, Path::new("rustc"), &[] as &[&str], &rustup);
+        let mut spec = jord::tool::spec(b, Path::new("rustc"), &[] as &[&str], &rustup);
         spec.args.extend(
             [
                 "--crate-type=lib",

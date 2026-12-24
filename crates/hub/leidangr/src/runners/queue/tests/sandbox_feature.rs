@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::runners::queue::place::advertised;
-use sleipnir::linux::podman::Feature;
+use jord::linux::podman::Feature;
 
 fn enabled(rows: &[(Feature, &str)]) -> BTreeSet<(Feature, forseti::ProjectId)> {
     rows.iter()

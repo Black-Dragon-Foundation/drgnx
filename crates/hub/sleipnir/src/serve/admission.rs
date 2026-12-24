@@ -9,9 +9,9 @@ use super::calls::{self, AttemptKey};
 use super::work::{self, Ctx};
 use super::{Live, Next, Serve, now_s, platform, slot};
 use crate::jobs::result::RESULT;
-use crate::proto::{Frame, JobRef};
 use crate::sync::slot::SlotFamily;
 use forseti::{JobId, RunningJob};
+use hofr::{Frame, JobRef};
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -502,8 +502,8 @@ impl<W: Write + 'static> Serve<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::Nonce;
     use forseti::{Grant, Priority};
+    use hofr::Nonce;
 
     /// An attempt of job JOB at input key KEY: started on instance 0 of the test spec's family, or only admitted.
     fn live(job: &str, key: &str, started: bool) -> Live {

@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::jobs::result::ResultJson;
-use crate::proto::OutputSpec;
+use hofr::OutputSpec;
 
 /// What a `start` that ends at once left: its frames, its result, its log, and what the platform was asked to launch.
 struct Ended {

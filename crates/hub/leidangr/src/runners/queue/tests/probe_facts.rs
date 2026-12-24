@@ -27,7 +27,7 @@ fn a_runners_facts_come_from_its_probe_and_state_and_outlive_a_new_link() {
                 &q,
                 "r1",
                 Frame::ProbeResult {
-                    facts: Some(sleipnir::proto::Facts {
+                    facts: Some(hofr::Facts {
                         cores: 24,
                         mem_mib: 65536,
                         disk_free_gb: 120,

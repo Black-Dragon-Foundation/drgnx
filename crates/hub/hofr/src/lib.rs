@@ -1,5 +1,6 @@
 //! The hub–runner protocol (`docs/develop/sleipnir.md`, "The protocol"): the frames ([`Frame`]) and their wire
-//! ([`FrameReader`], [`FrameWriter`]). Pure: serde, serde_json, and `secrecy` for a key's value.
+//! ([`FrameReader`], [`FrameWriter`]). Pure: serde, serde_json, `forseti`'s types, and `secrecy` and `zeroize` for a key's
+//! value.
 //!
 //! The control channel carries every job's frames, its logs and its keys; the bulk channels carry `blob` and
 //! `bundle` frames in the same format. The version is checked at `hello`. Every job frame carries its

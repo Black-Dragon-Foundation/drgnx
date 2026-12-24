@@ -9,8 +9,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::linux::{probe, psi};
-use crate::proto::telemetry::{Level, Marker, Range, Ranged, Sample};
+use hofr::telemetry::{Level, Marker, Range, Ranged, Sample};
+use jord::linux::{probe, psi};
 
 /// The rates the runner keeps (`runner.conf` `[telemetry]`, applied at once).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,7 +240,7 @@ fn read<'a>(
     files.text(b, &mut slots[k], dir, name)
 }
 
-// The pressure files' names are the one PSI reader's (`crate::linux::psi`): this sampler is a view of them, for the
+// The pressure files' names are the one PSI reader's (`jord::linux::psi`): this sampler is a view of them, for the
 // wire; no loop decides on what it reads.
 const RUNNER_FILES: [&str; 7] = [
     "meminfo",
@@ -311,7 +311,7 @@ fn number(text: &str) -> Option<f64> {
     text.trim().parse().ok()
 }
 
-// the stored byte of each metric, in the order of `proto::telemetry::METRICS` (a test holds them equal)
+// the stored byte of each metric, in the order of `hofr::telemetry::METRICS` (a test holds them equal)
 const M_CPU: u8 = 1;
 const M_MEM: u8 = 2;
 const M_MEM_AVAIL: u8 = 3;
@@ -583,7 +583,7 @@ impl Engine {
         for (level, ids) in &self.accs {
             for (id, metrics) in ids {
                 for (code, a) in metrics {
-                    if let Some(name) = crate::proto::telemetry::metric_name(*code) {
+                    if let Some(name) = hofr::telemetry::metric_name(*code) {
                         recs.push(super::telemetry_store::Record::Bucket {
                             level: *level,
                             id: id.clone(),
@@ -610,7 +610,7 @@ impl Engine {
         for (level, ids) in accs {
             for (id, metrics) in ids {
                 for (code, a) in metrics {
-                    if let Some(name) = crate::proto::telemetry::metric_name(code) {
+                    if let Some(name) = hofr::telemetry::metric_name(code) {
                         self.to_write.push(super::telemetry_store::Record::Bucket {
                             level,
                             id: id.clone(),
@@ -900,7 +900,7 @@ impl Engine {
                 last: r.value,
             });
             if acc.window != window {
-                if let Some(name) = crate::proto::telemetry::metric_name(r.metric) {
+                if let Some(name) = hofr::telemetry::metric_name(r.metric) {
                     self.to_write.push(super::telemetry_store::Record::Bucket {
                         level: r.level,
                         id: id.to_string(),
@@ -946,7 +946,7 @@ impl Engine {
                         && self.scratch[i].index == ix
                     {
                         let r = &self.scratch[i];
-                        if let Some(name) = crate::proto::telemetry::metric_name(r.metric) {
+                        if let Some(name) = hofr::telemetry::metric_name(r.metric) {
                             values.insert(name.to_string(), r.value);
                         }
                         i += 1;
@@ -1117,9 +1117,9 @@ const FLUSH_EVERY_MS: u64 = 60_000;
 /// the way.
 pub fn spawn(
     mut engine: Engine,
-    emit: impl Fn(crate::proto::Frame) + Send + 'static,
+    emit: impl Fn(hofr::Frame) + Send + 'static,
 ) -> std::io::Result<std::sync::mpsc::Sender<Cmd>> {
-    use crate::proto::Frame;
+    use hofr::Frame;
     use std::sync::mpsc::{RecvTimeoutError, channel};
     let (tx, rx) = channel::<Cmd>();
     saman::spawn_thread("serve-telemetry", move |b| {
@@ -1611,7 +1611,7 @@ mod tests {
     /// [D] pure: the metric bytes the sampler uses are the format's.
     #[test]
     fn the_sampler_metric_bytes_are_the_formats() {
-        use crate::proto::telemetry::metric_name;
+        use hofr::telemetry::metric_name;
         for (b, n) in [
             (M_CPU, "cpu"),
             (M_MEM, "mem_mib"),
@@ -1709,7 +1709,7 @@ mod tests {
     #[test]
     fn the_thread_streams_frames_and_answers_a_range() {
         saman::entry(|b| {
-            use crate::proto::Frame;
+            use hofr::Frame;
             let t = Tree::new(b);
             let (tx, rx) = std::sync::mpsc::channel::<Frame>();
             let mut e = t.engine(Rates::default());

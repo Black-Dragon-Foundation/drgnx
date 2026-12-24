@@ -757,7 +757,11 @@ fn the_start_logs_each_of_its_phases_with_the_time_it_took() {
         let socket = root.socket(b);
         let mut hub = Hub::start_with(b, &root, 1, &[]);
         hub.wait_ready(b, &socket);
-        let text = log_text(b, root.log_dir());
+        // the log's own thread writes the lines: the hub can answer before the last phase's line is in the file
+        let text = skuld::wait_until("the last phase in the log", 30, || {
+            let text = log_text(b, root.log_dir());
+            text.contains("start: the gateway listens").then_some(text)
+        });
         let mut at = 0;
         for phase in [
             "the stores opened",
