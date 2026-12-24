@@ -104,7 +104,7 @@ impl Core {
 }
 
 impl Queue {
-    /// Attempt R's redactor, over every key of its job the hub holds; its log is taken in from where the hub's copy
+    /// Attempt R's redactor, over VALUES, the keys of its job that are here; its log is taken in from where the hub's copy
     /// ends (FROM_COPY), or from the start (a new attempt). Where it starts; none, and no redactor, for a job with no
     /// record: nobody knows its keys, so nothing can be masked.
     pub(super) fn new_redactor(
@@ -112,12 +112,11 @@ impl Queue {
         b: &saman::Blocking,
         st: &Core,
         r: &JobRef,
+        values: &[secrecy::SecretString],
         from_copy: bool,
     ) -> Option<u64> {
-        // from the record, which outlives the job's end: a late attempt's log has the keys too
-        let names = st.store.get(&r.job)?.place.keys;
-        let values: Vec<secrecy::SecretString> =
-            names.iter().filter_map(|n| self.keys.value(n)).collect();
+        // the record outlives the job's end: a late attempt's log has the keys too
+        st.store.get(&r.job)?;
         let late = st
             .attempts
             .current(&r.job)
@@ -130,7 +129,7 @@ impl Queue {
         self.redactors().insert(
             (r.job.clone(), r.attempt),
             Redacting {
-                r: Redactor::new(&values),
+                r: Redactor::new(values),
                 consumed,
             },
         );

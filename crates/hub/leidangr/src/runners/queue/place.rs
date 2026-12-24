@@ -1563,6 +1563,18 @@ impl Queue {
                 restartable: job.spec.restartable,
             },
         );
+        // the deploy key that the runner's fetch may need is asked for now, so it is here when the runner asks for the
+        // commit; never for a runner that gets no key
+        if let Some(name) = &q.place.origin_key
+            && st.frozen_of(&id).is_some()
+            && st
+                .runners
+                .get(name)
+                .is_some_and(|rr| rr.r.trust != RunnerTrust::Shared)
+        {
+            self.keys
+                .may_want(&id, name, runstav::methods::runners::KeyPurpose::Origin);
+        }
         // the route of its log, before the offer that leads to its start: no log comes before it
         st.refresh_routes(&id);
         if let Some(rr) = st.runners.get(name) {

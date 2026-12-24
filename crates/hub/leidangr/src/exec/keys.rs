@@ -6,11 +6,12 @@
 //!   hub holds it (asked for with `runners/need-keys`, waited for up to [`keyline::KEY_WAIT`]). Every value it hands
 //!   out is added to the job's [`Redactor`] first, so the job's log never holds it; the first hand-out of each key is
 //!   recorded as `key_sent` with runner `local` (attempt 0: no runner attempt). A key that doesn't come makes the job's
-//!   result `infra: key not delivered` (its `why`, written before the `timeout` answer).
+//!   result `infra: key not delivered` (its `why`, written before the `timeout` answer); one that the hub refuses does
+//!   so at once, with the reason in the job's log.
 //! - [`serve`] puts it behind a path socket: mode 0600 from the moment it is seen, this user's connections only, and
 //!   removed when the job ends. A container job reaches the same answers through its relay sidecar's key streams.
 
-use crate::runners::keys::{self, Keys};
+use crate::runners::keys::{self, Keys, Undelivered};
 use crate::runners::redact::Redactor;
 use runstav::methods::runners::AuditKind;
 use secrecy::ExposeSecret;
@@ -58,7 +59,7 @@ impl JobKeys {
         dir: &Path,
         wait: Duration,
     ) -> Arc<JobKeys> {
-        let held: Vec<_> = names.iter().filter_map(|n| keys.value(n)).collect();
+        let held = keys.values(job, &names);
         Arc::new(JobKeys {
             job: job.to_string(),
             names,
@@ -83,10 +84,13 @@ impl JobKeys {
         if !self.names.iter().any(|n| n == name) {
             return Zeroizing::new(keyline::not_listed(name));
         }
-        let Ok(value) = self.keys.wait_for(name, self.wait).await else {
-            // recorded first: by the time drgnx-key exits 75, the result reads it
-            self.not_delivered(name).await;
-            return Zeroizing::new(keyline::TIMEOUT.to_vec());
+        let value = match self.keys.wait_for(&self.job, name, self.wait).await {
+            Ok(value) => value,
+            Err(no) => {
+                // recorded first: by the time drgnx-key exits 75, the result reads it
+                self.not_delivered(name, &no).await;
+                return Zeroizing::new(keyline::TIMEOUT.to_vec());
+            }
         };
         let v = value.expose_secret().as_bytes();
         if v.len() > keyline::MAX_KEY || v.contains(&0) {
@@ -114,9 +118,9 @@ impl JobKeys {
         out
     }
 
-    /// Key NAME didn't come: the job's result is `infra: key not delivered` (unless it already ended otherwise), and
-    /// its log says which key.
-    async fn not_delivered(&self, name: &str) {
+    /// Key NAME didn't come, for NO: the job's result is `infra: key not delivered` (unless it already ended
+    /// otherwise), and its log says which key and why.
+    async fn not_delivered(&self, name: &str, no: &Undelivered) {
         let why = self.dir.join("why");
         if !eitri::fs::present_async(&why).await {
             annall::done(
@@ -124,11 +128,13 @@ impl JobKeys {
                 "eitri::fs::write",
             );
         }
-        let line = format!(
-            "drgnx: {}: {name} (the hub didn't hold it within {} s)\n",
-            not_delivered(),
-            self.wait.as_secs()
-        );
+        let why = match no {
+            Undelivered::Late(_) => {
+                format!("the hub didn't hold it within {} s", self.wait.as_secs())
+            }
+            Undelivered::Refused(why) => why.clone(),
+        };
+        let line = format!("drgnx: {}: {name} ({why})\n", not_delivered());
         annall::done(
             eitri::fs::append_async(self.dir.join("log"), true, line).await,
             "the log's line",
@@ -453,6 +459,53 @@ mod tests {
                 .await
                 .unwrap();
             assert!(log.contains("NEVER"), "{log}");
+        })
+    }
+
+    /// [D] In the jobs service: a key that the hub refuses is not waited for. The job's `why` and its log say it at once.
+    #[test]
+    fn a_key_that_the_hub_refuses_ends_the_wait_with_the_reason() {
+        crate::clock::on_virtual(async {
+            let d = tempfile::tempdir().unwrap();
+            let keys = Arc::new(Keys::leased());
+            let hub = Arc::downgrade(&keys);
+            keys.set_lease(move |want| {
+                let keys = hub.upgrade().expect("the keys");
+                crate::clock::spawn_untracked(module_path!(), async move {
+                    keys.leases(|l| l.settle(&want, 1, Err("no longer listed".into())));
+                });
+            });
+            keys.leases(|l| {
+                l.told(crate::port::KeyNames {
+                    generation: 1,
+                    held: ["GONE".to_string()].into(),
+                    listed: Default::default(),
+                })
+            });
+            let jk = JobKeys::new(
+                "x3",
+                vec!["GONE".into()],
+                keys,
+                d.path(),
+                Duration::from_secs(3600),
+            );
+            let within = Duration::from_secs(10);
+            let answer = crate::clock::real_timeout(within, jk.answer("get GONE")).await;
+            assert_eq!(
+                &answer.expect("waited for a refused key")[..],
+                keyline::TIMEOUT
+            );
+            let read = async |name: &str| {
+                eitri::fs::read_to_string_async(d.path().join(name))
+                    .await
+                    .unwrap()
+            };
+            assert_eq!(read("why").await, "infra: key not delivered");
+            let log = read("log").await;
+            assert!(
+                log.contains("GONE") && log.contains("no longer listed"),
+                "{log}"
+            );
         })
     }
 }

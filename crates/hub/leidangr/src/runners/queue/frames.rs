@@ -1103,13 +1103,9 @@ impl Queue {
                 return;
             }
             Frame::Started { r, .. } => {
-                // a keyed job's keys go now, after `started` only, one frame each
+                // a keyed job's keys go below, after `started` only, one frame each
                 let keyed = st.job(&r.job).is_some_and(|j| !j.place.keys.is_empty());
                 let current = st.attempts.frame_ok(runner, &r) == Some(false);
-                if keyed && current {
-                    st.keyed.entry((r.job.clone(), r.attempt)).or_default();
-                    self.send_keys(st, &r.job, r.attempt, now);
-                }
                 // its expected end counts from its start
                 if current && let Some(o) = st.on.get_mut(&r.job) {
                     o.since = now;
@@ -1119,13 +1115,16 @@ impl Queue {
                     now,
                     AEvent::Started {
                         runner: runner.into(),
-                        r,
+                        r: r.clone(),
                     },
                 );
                 self.apply(b, st, effects, now, out);
                 // the attempt runs: the store says so, so a restart reads `running`, never `offered`
                 self.sync_phase(b, st, &job, &BTreeMap::new(), now, out);
                 Self::put_attempts(st, &job);
+                if keyed && current {
+                    self.started_keyed(b, st, &r, now, out);
+                }
                 return;
             }
             // the runner's controller froze the attempt (allocator design, 5.3.5), or a user's pause took, and the runner says
@@ -1723,7 +1722,7 @@ impl Queue {
 
     /// Attempt R on RUNNER sent its result: its log's redactor gives back what it held, and the heuristic's notices
     /// (never a change to the log) go to the user, read off the queue's lock.
-    fn end_redaction(&self, st: &mut Core, runner: &str, r: &JobRef) {
+    pub(super) fn end_redaction(&self, st: &mut Core, runner: &str, r: &JobRef) {
         st.keyed.remove(&(r.job.clone(), r.attempt));
         let Some(late) = st.attempts.frame_ok(runner, r) else {
             return;
@@ -1734,6 +1733,7 @@ impl Queue {
             .remove(&(r.job.clone(), r.attempt))
             .map(|mut rd| rd.r.finish())
             .unwrap_or_default();
+        let origin = (!late).then(|| self.origin_line(st, &r.job)).flatten();
         // the log's held tail, then the heuristic's notices read off the whole log: file work, on the queue's file thread
         let notices = (!is_canary(&r.job)).then(|| {
             (
@@ -1749,6 +1749,11 @@ impl Queue {
             move |b| {
                 if !tail.is_empty()
                     && let Err(e) = append_end(b, &path, &tail)
+                {
+                    tracing::warn!("runners: {}: {e}", path.display());
+                }
+                if let Some(line) = origin
+                    && let Err(e) = append_end(b, &path, line.as_bytes())
                 {
                     tracing::warn!("runners: {}: {e}", path.display());
                 }
@@ -1782,8 +1787,8 @@ impl Queue {
     /// Starts admitted attempt R on RUNNER ([`Queue::start_frame`]). A keyed job's log is redacted from its first byte.
     fn start(&self, b: &saman::Blocking, st: &Core, runner: &str, r: &JobRef) {
         let j = st.job(&r.job);
-        if j.as_ref().is_some_and(|j| !j.place.keys.is_empty()) {
-            self.new_redactor(b, st, r, false);
+        if let Some(names) = j.as_ref().map(|j| &j.place.keys).filter(|n| !n.is_empty()) {
+            self.new_redactor(b, st, r, &self.keys.values(&r.job, names), false);
         }
         if let Some(rr) = st.runners.get(runner) {
             // a unit-keyed stage: the runner lists the units in its container first and waits for `units-plan`
@@ -2178,13 +2183,7 @@ impl Queue {
             .job(&r.job)
             .and_then(|j| j.place.origin_key)
             .filter(|_| commit && trust != RunnerTrust::Shared);
-        let origin_cred = origin_key.as_ref().and_then(|n| {
-            let v = self.keys.value(n);
-            if v.is_none() {
-                self.keys.ask(std::slice::from_ref(n));
-            }
-            v.map(|v| (n.clone(), v))
-        });
+        let origin_cred = origin_key.and_then(|n| self.origin_value(&r.job, runner, n));
         let key = (r.job.clone(), r.attempt);
         let s = st.syncs.entry(key.clone()).or_default();
         s.rounds += 1;
@@ -2610,7 +2609,7 @@ impl Queue {
         now: u64,
         out: &mut Vec<Outcome>,
     ) {
-        for e in effects {
+        'effects: for e in effects {
             let mut was_on = None;
             // an attempt that ended, or went back to the queue, syncs no more (its bundle file goes), and holds nothing
             // on its runner as backfill counts it
@@ -2867,19 +2866,34 @@ impl Queue {
                         .redactors()
                         .get(&(job.clone(), attempt))
                         .map(|rd| rd.consumed);
-                    let offset = if keys.is_empty() {
-                        Some(offset)
-                    } else if let Some(c) = copied {
-                        Some(c)
-                    } else if self.keys.missing(&keys).is_empty() {
-                        self.new_redactor(b2, st, &r, true)
-                    } else {
-                        // its log and result wait for the keys (a hub restart): the user is asked for them, a card
-                        // that is never answered from the event; not for a job that has ended
-                        if live {
-                            self.keys.ask(&self.keys.missing(&keys));
+                    let offset = 'from: {
+                        if keys.is_empty() {
+                            break 'from Some(offset);
                         }
-                        None
+                        if copied.is_some() {
+                            break 'from copied;
+                        }
+                        // its log and result wait for the keys that are not here (a restart): they are asked for (of
+                        // the user by a card that is never answered from the event); not for a job that has ended
+                        let from = self.masked_from(b2, st, &r, &keys).and_then(|from| {
+                            if from.is_none() && live {
+                                self.want_for_log(st, &runner, &r, &keys)?;
+                            }
+                            Ok(from)
+                        });
+                        // and in the jobs service nothing is leased for an ended job, so its log can never be masked
+                        let never = !live && self.keys.is_leased();
+                        let why = match from {
+                            Ok(None) if never => "the job has ended".to_string(),
+                            Ok(from) => break 'from from,
+                            Err(why) => why,
+                        };
+                        let no = keyed::Refused { runner, r, why };
+                        self.keyless(b2, st, &no, now, out);
+                        if stop && let Some(rr) = st.runners.get(&no.runner) {
+                            rr.session.send(Frame::Cancel { r: no.r });
+                        }
+                        continue 'effects;
                     };
                     if let Some(rr) = st.runners.get(&runner) {
                         if let Some(log_offset) = offset {

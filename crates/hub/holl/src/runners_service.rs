@@ -19,6 +19,7 @@ use std::time::Duration;
 
 mod compose;
 mod host;
+mod keys;
 mod live;
 #[cfg(test)]
 mod tests;
