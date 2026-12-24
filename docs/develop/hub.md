@@ -491,6 +491,9 @@ registry knows. In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the pla
 - **Secrets.** A variable that can hold a secret (a proxy URL can hold a password) does not cross in the environment.
   A service names it in `Needs.secrets`, and the hub sends those that are set as `link/secrets`, one of the feeds. The
   service gets them as `hulda::Secret` values (`Handler::secrets`); the text of a line of the link shows no value.
+  Each service makes its process not dumpable, as the hub does (`server::harden`), before it says hello, and the hub
+  sends no secret before the hello. So no other process of the user reads the memory or the environment of a service.
+  A service whose process cannot be hardened does not start, and says why on its error output.
 - **Its children.** The service names the process groups of its own children to the hub (`link/groups`), at each
   change and before it answers the call that started one. The answer can reach its caller before the hub has taken the
   names from its queue. The hub's one writer of the process rows records them
@@ -501,7 +504,8 @@ registry knows. In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the pla
   each child that it starts gets the hub's value back (`draugr::oom`). Linux only.
 - **The stop.** Before the hub ends the link on its own stop or on a restart, it sends no more calls, asks the service
   `link/prepare-stop` (`Handler::prepare_stop`) and waits for the answer for at most 5 s. Then it takes each event that
-  is queued, so what the service said before its answer (its groups too) is not lost.
+  is queued at that moment, so what the service said before its answer (its groups too) is not lost. It takes nothing
+  that comes later: a service that sends without a pause cannot hold the hub's stop.
 - **A call.** A row of the registry that a service serves is not decoded by the hub: after the checks of class and
   protocol, the client's params cross as they came (`dispatch`, step 3). No code of the hub may read the params of such a
   row; a test holds this. The connection does not wait for the answer.
@@ -524,6 +528,10 @@ registry knows. In a test build, `DRGNX_TEST_PROBE=NAME` runs a probe in the pla
 - **State.** Each service is `starting`, `running`, `backoff` or `down` under `saman::supervise` (permanent; 30 s for the
   hello, and only for it: a service opens its stores while the first lines wait, with no time limit). `services/list`
   gives the states, and the bus store `services` announces each change.
+- **A handled end.** The hub's side of a service can remove the cause of an end, for example a project that ends the
+  process each time it opens. Its `Handler::ended` then answers true, and that end is no crash for the supervisor: only
+  the third handled end in a row puts the service `down`. `Services::progress` says that the process did useful work,
+  and starts that count again.
 - **Restart.** `ratatoskr services restart NAME` (`services/restart`, the user's only) ends the process and starts
   another, from any state. It is the way out of `down`: the count of ends starts again. The notice of a service that is
   down names this command.
