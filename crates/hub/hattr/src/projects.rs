@@ -364,6 +364,144 @@ fn a_projects_settings_that_cannot_be_read_are_an_error() {
     .unwrap();
 }
 
+/// The user's settings file with TEXT, read.
+fn user_file(b: &saman::Blocking, h: &Hub, text: &str) {
+    let user = h.dir.path().join("settings.toml");
+    eitri::fs::write(b, &user, text).unwrap();
+    eitri::fs::set_permissions(b, &user, std::fs::Permissions::from_mode(0o600)).unwrap();
+    on(&h.s, h.s.refresh());
+}
+
+/// Catches: a repository that shows what the user keeps out of the search. Its rules and its `search.off` join the user's:
+/// it can keep more out, and each line of the user counts after its own. The user's own value for the project replaces both.
+#[test]
+fn a_repository_keeps_more_out_of_the_search_and_never_takes_in_again() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = tempfile::tempdir().unwrap();
+        let a = work.path().join("a");
+        repo(b, &a);
+        user_file(
+            b,
+            &h,
+            "search.off = true\nsearch.rules = { ignore = [\"out/**\"], no-embed = [\"*.json\"] }\n",
+        );
+        project_file(
+            b,
+            &a,
+            "search.off = false\n\
+             search.rules = { include = [\"src/**\"], ignore = [\"gen/**\", \"!out/**\"], no-embed = [\"!*.json\"] }\n",
+        );
+        let (id, notices) = h.s.serve(b, &a).unwrap();
+        assert_eq!(notices, Vec::<serde_json::Value>::new());
+        let v = h.s.values_for(Some(&id));
+        assert!(v.search_off, "the user turned it off");
+        assert_eq!(v.search_rules.include, ["src/**"]);
+        assert_eq!(v.search_rules.ignore, ["gen/**", "!out/**", "out/**"]);
+        assert_eq!(v.search_rules.no_embed, ["!*.json", "*.json"]);
+
+        // `settings get` names each file that the value is from, the repository's first
+        let why = h.s.explain(b, "search.rules", Some(&a)).unwrap();
+        assert_eq!(why.value["ignore"][2], "out/**");
+        let (team, user) = (
+            why.from.find("a/.drgnx/settings.toml:2"),
+            why.from.rfind("settings.toml:2"),
+        );
+        assert!(team.is_some() && user > team, "{}", why.from);
+        assert!(why.from.contains("joined with user"), "{}", why.from);
+
+        // an allowlist of the user's counts alone; a repository's off counts where the user says nothing
+        user_file(b, &h, "search.rules = { include = [\"lib/**\"] }\n");
+        project_file(
+            b,
+            &a,
+            "search.off = true\nsearch.rules = { include = [\"src/**\"] }\n",
+        );
+        on(&h.s, h.s.refresh());
+        let v = h.s.values_for(Some(&id));
+        assert!(v.search_off);
+        assert_eq!(v.search_rules.include, ["lib/**"]);
+        assert!(!h.s.values_for(None).search_off, "for this project only");
+
+        for (key, value) in [
+            ("search.off", serde_json::json!(false)),
+            ("search.rules", serde_json::json!({"ignore": ["mine/**"]})),
+        ] {
+            h.s.set_project_local(b, &id, key, value).unwrap();
+        }
+        let v = h.s.values_for(Some(&id));
+        assert!(!v.search_off, "the user turns it on for the project");
+        assert_eq!(v.search_rules.include, Vec::<String>::new());
+        assert_eq!(v.search_rules.ignore, ["mine/**"]);
+    })
+    .unwrap();
+}
+
+/// Catches: a reader by name that goes on with a fallback for a key where the fallback shows what the user keeps out. The
+/// files of a project count for who reads it first, a broken one is an error for that project alone that says what is wrong,
+/// and the general read keeps the value below.
+#[test]
+fn a_strict_read_has_the_projects_files_and_no_fallback() {
+    use crate::reads::{Reads, Setting};
+    const OFF: Setting<bool> = Setting::new("search.off", |v| v.search_off);
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = tempfile::tempdir().unwrap();
+        let (a, other) = (work.path().join("a"), work.path().join("other"));
+        repo_from(b, &a, "a");
+        repo_from(b, &other, "other");
+        project_file(b, &a, "search.off = true\n");
+        // nobody asked for the project before
+        let id_of = |at: &Path| {
+            let (s, at) = (h.s.clone(), at.to_path_buf());
+            let door = norn::project::Door::new(h.work.clone());
+            saman::apart(b, "files-read", async move {
+                s.files_read(door.identify(&at).await.unwrap())
+                    .await
+                    .unwrap()
+            })
+            .unwrap()
+        };
+        let (id, id_other) = (id_of(&a), id_of(&other));
+        let from: &dyn Reads = &*h.s;
+        assert!(OFF.strict_for(from, &id).unwrap());
+        assert!(!OFF.strict_for(from, &id_other).unwrap());
+
+        project_file(b, &a, "search.fresh-ms = 5\nsearch.off = \"yes\"\n");
+        on(&h.s, h.s.refresh());
+        let why = OFF.strict_for(from, &id).unwrap_err().to_string();
+        for part in ["settings.toml:2", "search.off", "boolean"] {
+            assert!(why.contains(part), "{part}: {why}");
+        }
+        assert!(!OFF.strict_for(from, &id_other).unwrap());
+        assert_eq!(
+            h.s.effective("search.off", Some(&id[0])).unwrap().0,
+            serde_json::json!(false),
+            "the general rule: the value below"
+        );
+        // what a client sent for the project replaces what the files say, broken or not, also under its folder's name; a set
+        // that says nothing of the key hides nothing
+        let sent = |project: &str, name: &str, value: serde_json::Value| {
+            let set = vec![o(name, value, "editor")];
+            on(&h.s, h.s.set_overrides(Some(project), set)).unwrap();
+        };
+        assert_eq!(id[1], "a");
+        sent("a", "search.off", true.into());
+        assert!(OFF.strict_for(from, &id).unwrap());
+        let other_key = || serde_json::json!({"ignore": ["out/**"]});
+        sent("a", "search.rules", other_key());
+        assert!(OFF.strict_for(from, &id).is_err());
+        sent(&id[0], "search.off", true.into());
+        assert!(OFF.strict_for(from, &id).unwrap());
+        sent(&id[0], "search.rules", other_key());
+        // the user's own broken file keeps its last good value, for every project alike
+        project_file(b, &a, "");
+        user_file(b, &h, "search.off = \"no\"\n");
+        assert!(!OFF.strict_for(from, &id).unwrap());
+    })
+    .unwrap();
+}
+
 // a refused file of a project crosses as such, so that the service does not go on with a fallback; its text does not
 // cross, since it can quote a line that holds a secret
 #[test]

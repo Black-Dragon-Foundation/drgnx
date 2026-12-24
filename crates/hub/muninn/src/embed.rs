@@ -77,7 +77,7 @@ enum Api {
 /// not known is ever stored.
 pub struct ProviderEmbedder {
     port: u16,
-    token: String,
+    token: hulda::Secret<String>,
     provider: String,
     base: String,
     api: Api,
@@ -85,6 +85,19 @@ pub struct ProviderEmbedder {
     /// What the server said when the dims were last measured, and the dims.
     dims_seen: std::sync::Mutex<Option<(String, u32)>>,
     /// Its entry says `trusted`.
+    marked: bool,
+}
+
+/// A [`ProviderEmbedder`] on its way to another process.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ToldEmbedder {
+    port: u16,
+    #[serde(with = "runstav::secret_text")]
+    token: hulda::Secret<String>,
+    provider: String,
+    base: String,
+    /// The model of an Ollama provider; none: it is a TEI provider.
+    ollama: Option<String>,
     marked: bool,
 }
 
@@ -109,10 +122,15 @@ pub const PROBE_TEXT: &str = "drgnx fingerprint probe";
 
 impl ProviderEmbedder {
     /// A TEI provider.
-    pub fn tei(port: u16, token: String, provider: &str, base: &str) -> ProviderEmbedder {
+    pub fn tei(
+        port: u16,
+        token: impl Into<hulda::Secret<String>>,
+        provider: &str,
+        base: &str,
+    ) -> ProviderEmbedder {
         ProviderEmbedder {
             port,
-            token,
+            token: token.into(),
             provider: provider.to_owned(),
             base: base.to_owned(),
             api: Api::Tei,
@@ -125,14 +143,14 @@ impl ProviderEmbedder {
     /// An Ollama provider embedding with MODEL.
     pub fn ollama(
         port: u16,
-        token: String,
+        token: impl Into<hulda::Secret<String>>,
         provider: &str,
         base: &str,
         model: &str,
     ) -> ProviderEmbedder {
         ProviderEmbedder {
             port,
-            token,
+            token: token.into(),
             provider: provider.to_owned(),
             base: base.to_owned(),
             api: Api::Ollama(model.to_owned()),
@@ -140,6 +158,38 @@ impl ProviderEmbedder {
             dims_seen: std::sync::Mutex::new(None),
             marked: false,
         }
+    }
+
+    /// What another process needs to make it again: all but what a probe proved, which each process keeps for itself.
+    pub(crate) fn told(&self) -> ToldEmbedder {
+        ToldEmbedder {
+            port: self.port,
+            token: self.token.clone(),
+            provider: self.provider.clone(),
+            base: self.base.clone(),
+            ollama: match &self.api {
+                Api::Tei => None,
+                Api::Ollama(model) => Some(model.clone()),
+            },
+            marked: self.marked,
+        }
+    }
+
+    /// The one that TOLD says.
+    pub(crate) fn of(told: ToldEmbedder) -> ProviderEmbedder {
+        let ToldEmbedder {
+            port,
+            token,
+            provider,
+            base,
+            ollama,
+            marked,
+        } = told;
+        match ollama {
+            None => ProviderEmbedder::tei(port, token, &provider, &base),
+            Some(model) => ProviderEmbedder::ollama(port, token, &provider, &base, &model),
+        }
+        .marked_trusted(marked)
     }
 
     /// Its entry's `trusted`: text may go to it off this machine too.
@@ -218,7 +268,7 @@ impl ProviderEmbedder {
              Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             self.provider,
             self.port,
-            self.token,
+            self.token.expose(),
             body.len()
         );
         let mut s = TcpStream::connect(("127.0.0.1", self.port))
@@ -1236,6 +1286,34 @@ impl Shared {
     /// Whether Retry now was asked since the last call.
     pub fn take_retry(&self) -> bool {
         self.retry.swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The chain as its last step left it, each entry's state on the wire; a wait as wall-clock seconds.
+    pub fn entries(&self) -> Vec<runstav::methods::search::ChainEntry> {
+        let (now, wall) = (crate::clock::now(), crate::clock::wall());
+        let view = saman::lock(&self.view);
+        view.iter()
+            .map(|(l, h)| {
+                let (state, until, why) = match h {
+                    Health::Answering => ("answering", None, None),
+                    Health::Down { until, why, .. } => (
+                        "backing-off",
+                        (wall + until.remaining(now))
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .ok()
+                            .map(|d| d.as_secs()),
+                        Some(why.clone()),
+                    ),
+                };
+                runstav::methods::search::ChainEntry {
+                    model: l.model.clone(),
+                    label: l.label.clone(),
+                    state: state.to_owned(),
+                    until,
+                    why,
+                }
+            })
+            .collect()
     }
 }
 
@@ -2291,7 +2369,7 @@ pub(crate) mod tests {
     #[test]
     fn the_chain_is_never_reordered_or_extended() {
         let server = |id: &str| {
-            ProviderEmbedder::tei(1, "t".into(), id, &format!("http://127.0.0.1:80{id}"))
+            ProviderEmbedder::tei(1, "t".to_owned(), id, &format!("http://127.0.0.1:80{id}"))
         };
         let servers = || vec![server("b"), server("a"), server("c")];
         let builtin: std::sync::Arc<dyn Embedder> = std::sync::Arc::new(Toy::new("builtin", true));
@@ -2352,8 +2430,8 @@ pub(crate) mod tests {
     /// (a remote source) never gets a place in it, whatever the role names.
     #[test]
     fn entity_chain_has_no_remote_vectors_source() {
-        let near = ProviderEmbedder::tei(1, "t".into(), "near", "http://127.0.0.1:8080");
-        let far = ProviderEmbedder::tei(1, "t".into(), "far", "https://vectors.example.com");
+        let near = ProviderEmbedder::tei(1, "t".to_owned(), "near", "http://127.0.0.1:8080");
+        let far = ProviderEmbedder::tei(1, "t".to_owned(), "far", "https://vectors.example.com");
         let engine: std::sync::Arc<dyn Embedder> = std::sync::Arc::new(Toy::new("engine", true));
         let builtin: std::sync::Arc<dyn Embedder> = std::sync::Arc::new(Toy::new("builtin", true));
         let step = |p: &str| crate::settings::ChainStep {

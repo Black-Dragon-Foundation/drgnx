@@ -2448,6 +2448,15 @@ pub struct ReadAnswer {
 }
 
 pub(crate) fn methods() -> Vec<Method> {
+    let of_the_search = of_the_search().into_iter().map(|m| Method {
+        served_by: Some(crate::service::Service::Index),
+        ..m
+    });
+    of_the_hub().into_iter().chain(of_the_search).collect()
+}
+
+/// The rows that the hub answers itself, so that they work while the search has no process.
+fn of_the_hub() -> Vec<Method> {
     vec![
         method!(
             "search/read", SearchRead(ReadParams) -> ReadAnswer,
@@ -2455,6 +2464,18 @@ pub(crate) fn methods() -> Vec<Method> {
             classes: [User], writes: false,
             doc: "lines of a file of a project's view, a symbol or a handle, as text with line numbers and the range's handle; for an agent session (its seen ledger), a range it was sent and that did not change answers one line, and a changed one its diff",
         ),
+        method!(
+            "search/bypass-deny", SearchBypassDeny(BypassDenyParams) -> DenyListStatus,
+            size: Small,
+            classes: [User], writes: true,
+            doc: "let the search go on while personal-notes-deny.json has a problem: without accept it only answers the problem and its mark, with accept (that mark) it starts the bypass, with off it ends it; the bypass ends when the file changes and when the hub restarts; the user's, never an MCP tool's",
+        ),
+    ]
+}
+
+/// The rows that the process of the search answers.
+fn of_the_search() -> Vec<Method> {
+    vec![
         method!(
             "search/query", SearchQuery(QueryParams) -> QueryAnswer,
             size: Small,
@@ -2622,12 +2643,6 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User], writes: true,
             doc: "answer the one-time notice about GPUs beyond the chosen one: use turns search.gpus to all, dismiss leaves it; either is stored (search.gpus-noticed) so the notice is not shown again for that set; the user's, never an MCP tool's",
-        ),
-        method!(
-            "search/bypass-deny", SearchBypassDeny(BypassDenyParams) -> DenyListStatus,
-            size: Small,
-            classes: [User], writes: true,
-            doc: "let the search go on while personal-notes-deny.json has a problem: without accept it only answers the problem and its mark, with accept (that mark) it starts the bypass, with off it ends it; the bypass ends when the file changes and when the hub restarts; the user's, never an MCP tool's",
         ),
         method!(
             "search/resume", SearchResume(ManageParams) -> ManageAnswer,

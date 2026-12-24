@@ -344,6 +344,12 @@ impl Hub {
                 None
             },
         );
+        // the hub answers before the process of its search runs, and a question to the search is an error until then
+        skuld::wait_until(
+            "the search of the hub runs (its stderr is in the hub's log)",
+            FAILED_AFTER.as_secs(),
+            || search_runs(b, socket).then_some(()),
+        );
     }
 
     pub fn stderr_text(&self, b: &saman::Blocking) -> String {
@@ -389,17 +395,53 @@ pub fn ping(b: &saman::Blocking, socket: &Path) -> bool {
     if writeln!(stream, "{}", json!({"id": 0, "method": "ping"})).is_err() {
         return false;
     }
+    answer(&mut reader, 0).is_some_and(|v| v["result"]["pid"].is_number())
+}
+
+/// The answer ID of a hub that has just been asked: one of the next lines (the challenge comes first).
+fn answer(reader: &mut impl BufRead, id: u64) -> Option<Value> {
     for _ in 0..3 {
         let mut s = String::new();
-        match reader.read_line(&mut s) {
-            Ok(0) | Err(_) => return false,
-            Ok(_) => {
-                let v: Value = serde_json::from_str(&s).unwrap();
-                if v["id"] == 0 {
-                    return v["result"]["pid"].is_number();
-                }
-            }
+        if reader.read_line(&mut s).ok()? == 0 {
+            return None;
+        }
+        let v: Value = serde_json::from_str(&s).unwrap();
+        if v["id"] == id {
+            return Some(v);
         }
     }
-    false
+    None
+}
+
+/// Whether the process of the search of the hub at SOCKET runs, or the hub keeps none.
+fn search_runs(b: &saman::Blocking, socket: &Path) -> bool {
+    services(b, socket).is_some_and(|all| {
+        all.iter()
+            .all(|s| s["service"] != "index" || s["state"] == "running")
+    })
+}
+
+/// What `services/list` says to a user of the hub at SOCKET; none when the hub does not answer now.
+fn services(b: &saman::Blocking, socket: &Path) -> Option<Vec<Value>> {
+    use runstav::proof;
+    let mut stream = eitri::socket::connect_unix(b, socket).ok()?;
+    stream.set_read_timeout(Some(FAILED_AFTER)).ok()?;
+    let mut reader = BufReader::new(stream.try_clone().ok()?);
+    let mut challenge = String::new();
+    reader.read_line(&mut challenge).ok()?;
+    let challenge: Value = serde_json::from_str(&challenge).ok()?;
+    let cap = proof::Cap::read(b, &paths::cap_path(socket)).ok()?;
+    let mine = proof::nonce().ok()?;
+    let proof = proof::client_proof(&cap, challenge["data"]["nonce"].as_str()?, &mine);
+    let hello = json!({"proto": 1, "nonce": mine, "proof": proof});
+    writeln!(
+        stream,
+        "{}",
+        json!({"id": 0, "method": "hello", "params": hello})
+    )
+    .ok()?;
+    answer(&mut reader, 0)?.get("result")?;
+    writeln!(stream, "{}", json!({"id": 1, "method": "services/list"})).ok()?;
+    let listed = answer(&mut reader, 1)?;
+    listed["result"]["services"].as_array().cloned()
 }

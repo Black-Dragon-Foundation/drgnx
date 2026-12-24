@@ -116,9 +116,9 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `sandbox.proxy-pinned-addresses` | no | what the sandbox's proxies reach |
 | `search.model-mirror` | no | where models are downloaded from |
 | `search.builtin` | yes | whether the built-in model embeds the project |
-| `search.rules` | yes | the project's own include, ignore and no-embed lists |
-| `search.off` | yes | search off for the project |
-| `search.base` | inside the project | the checkout the search base is built from: a path inside the project only |
+| `search.rules` | only stricter | the project's own include, ignore and no-embed lists: they join yours, and your line wins ([which rule counts](search.md#which-rule-counts)) |
+| `search.off` | only stricter | a repository can put its search off; it cannot put it on when you put it off |
+| `search.base` | inside the project | the checkout the search base is built from: a path inside the project only, also after its links are followed |
 | `search.cache-cap` | no | a resource limit of the machine |
 | `search.battery-engine`, `search.gpus`, `search.battery-gpu`, `search.no-gpu`, `search.rerank` | no | a machine's power or GPU choice (`search.rerank`: whether the local reranker, on the GPU, reorders the top 30 of a search; off until the eval says it earns its place) |
 | `search.gpus-noticed` | no | what you answered |

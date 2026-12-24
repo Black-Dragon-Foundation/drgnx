@@ -45,6 +45,7 @@ pub use toolchain::{env_stamp, env_stamp_ready};
 
 use crate::agents::launch::{self, NetCell};
 use crate::agents::lock::{Enforced, LaunchPlan};
+use crate::port::live::LiveJob;
 use crate::runners::local::{Admission, LocalRunner};
 use crate::runners::projects::Projects;
 use crate::runners::queue::{
@@ -227,6 +228,35 @@ impl Live {
             ))])
     }
 
+    /// Every session's jobs that wait or run, each session's by id: the set that the hub follows.
+    pub fn all(&self) -> BTreeMap<String, Vec<LiveJob>> {
+        let mut all: BTreeMap<String, Vec<LiveJob>> = BTreeMap::new();
+        if let Some(i) = self.jobs.get().and_then(std::sync::Weak::upgrade) {
+            for (session, j, m) in i.live_all() {
+                all.entry(session).or_default().push(LiveJob {
+                    label: m.name.unwrap_or_else(|| m.argv.join(" ")),
+                    id: m.id,
+                    started: m.started,
+                    at: place(&j),
+                });
+            }
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        for (id, session) in saman::lock(&self.started).iter() {
+            all.entry(session.clone()).or_default().push(LiveJob {
+                id: id.clone(),
+                label: String::new(),
+                started: 0.0,
+                at: "here".into(),
+            });
+        }
+        for jobs in all.values_mut() {
+            jobs.sort_by(|a, b| a.id.cmp(&b.id));
+            jobs.dedup_by(|a, b| a.id == b.id);
+        }
+        all
+    }
+
     /// The running jobs SESSION started, as (id, name, start time in seconds), by id: the name is the job's given
     /// one, else its argv.
     pub fn jobs(&self, session: &str) -> Vec<(String, String, f64)> {
@@ -270,18 +300,8 @@ impl Live {
             Some(i) => i.live_of(session),
             None => vec![],
         };
-        let mut out: Vec<(String, String)> = listed
-            .into_iter()
-            .map(|(j, m)| {
-                let machine = j.phase.site().map(|s| s.name().to_string());
-                let at = match machine {
-                    _ if j.phase.queued() => "queued".to_string(),
-                    Some(m) if m != queue::LOCAL => format!("on {m}"),
-                    _ => "here".to_string(),
-                };
-                (m.id, at)
-            })
-            .collect();
+        let mut out: Vec<(String, String)> =
+            listed.into_iter().map(|(j, m)| (m.id, place(&j))).collect();
         #[cfg(any(test, feature = "test-support"))]
         out.extend(
             saman::lock(&self.started)
@@ -292,6 +312,15 @@ impl Live {
         out.sort();
         out.dedup_by(|a, b| a.0 == b.0);
         out
+    }
+}
+
+/// Where a job that waits or runs is: `queued`, `on RUNNER` or `here`.
+fn place(j: &crate::runners::job::Job) -> String {
+    match j.phase.site().map(|s| s.name().to_string()) {
+        _ if j.phase.queued() => "queued".to_string(),
+        Some(m) if m != queue::LOCAL => format!("on {m}"),
+        _ => "here".to_string(),
     }
 }
 
@@ -660,9 +689,8 @@ impl Net {
     }
 }
 
-/// The end of a keyed job a restarted hub found running.
-const KEYED_RESTART: &str =
-    "infra: the hub restarted (a keyed job's key socket and log went with it)";
+/// The end of a keyed job that a restarted jobs service found running.
+pub(crate) const KEYED_RESTART: &str = "infra: the jobs service restarted, and a keyed job's key socket and log went with it. Its work can be half done: look at what it wrote, then start it again";
 /// A keyed job's keys and the `drgnx-key` that asks for them, made before its launch: a command job's own key socket
 /// and the hub's `drgnx-key`; a container job's copy of the static one in its folder (it asks its sidecar, no socket).
 struct KeySocket {
@@ -1613,9 +1641,9 @@ impl Runner {
         }
     }
 
-    /// A graceful hub stop (channel review S9): end every running networked job `infra: proxy` ("the hub stopped"),
+    /// A graceful stop of the jobs service (channel review S9): end every running networked job `infra: proxy`,
     /// its container before its sidecar, and wait until each end is recorded.  Jobs without network are left as they
-    /// are (the next hub adopts them).
+    /// are (the next start adopts them).
     pub async fn end_networked(&self) {
         let Some(i) = self.inner.get() else { return };
         let stops: Vec<NetStop> = saman::lock(&i.nets).drain().map(|(_, s)| s).collect();
@@ -1696,6 +1724,12 @@ impl Runner {
     /// The end of job ID was taken (its evidence recorded, or it is no one's).
     pub fn settled(&self, id: &str) {
         saman::lock(&self.unsettled.jobs).retain(|(j, _)| j != id);
+    }
+
+    /// The jobs whose end the reader of the ends has not taken yet.
+    pub fn unsettled(&self) -> Vec<String> {
+        let jobs = saman::lock(&self.unsettled.jobs);
+        jobs.iter().map(|(id, _)| id.clone()).collect()
     }
 
     /// Every end so far was taken (the reader missed some: they are no one's evidence).

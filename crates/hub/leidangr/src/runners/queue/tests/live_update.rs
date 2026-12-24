@@ -100,7 +100,7 @@ fn an_upgrade_drain_of_a_lingering_runner_does_not_wait_and_the_attempt_survives
 // [D] pure (the user, 2026-12-16: `ratatoskr update` during a build): the hub restarts while a build runs on a lingering
 // runner; the job store's restart story detaches the attempt, the new link's `hello-ok` takes it back, and the build's
 // `finished` ends the job once, with its verdict, never requeued. A job still queued stays queued, with a why line that
-// says the hub restarted.
+// says that the jobs service restarted.
 #[test]
 fn a_build_that_ends_while_the_hub_restarts_is_ended_once_and_a_queued_job_stays_queued() {
     saman::entry(|b| {
@@ -139,7 +139,7 @@ fn a_build_that_ends_while_the_hub_restarts_is_ended_once_and_a_queued_job_stays
                 .and_then(|r| r.waiting)
                 .unwrap_or_default();
             assert!(
-                why.contains("the hub restarted"),
+                why.contains("the jobs service restarted"),
                 "the queued job says so: {why:?}"
             );
             // the new hub's link: the build ended while the hub was down

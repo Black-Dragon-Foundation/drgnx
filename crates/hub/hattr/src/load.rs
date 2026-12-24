@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use runstav::methods::gateway::ProviderConfig;
 use serde_json::Value;
-use skipan::{Kind, Level, Merge, Options, Scope, SettingsSnapshot};
+use skipan::{Kind, Level, Options, Scope, SettingsSnapshot};
 
 use super::{OnError, RUNTIME, RuntimeValues, STYLE_KEY, defaults, overrides, providers};
 
@@ -199,7 +199,7 @@ pub(crate) fn build_stack(kv: &Kv) -> skipan::Settings {
                 Kind::Value,
                 default,
                 Options {
-                    merge: Merge::Replace,
+                    merge: s.merge,
                     on_error: match s.on_error {
                         OnError::Strict => skipan::OnError::Strict,
                         OnError::LastGood => skipan::OnError::LastGood,

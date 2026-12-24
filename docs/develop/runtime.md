@@ -1529,14 +1529,15 @@ skipped), and `allow` is the hub's deny-list check on the relative path. A path 
 - a component starts with a dot, or the basename looks like a key, certificate, secret or credential file;
 - it is inside a nested repository (an untracked clone or a submodule);
 - it has a NUL byte in its first 8,000 bytes or is over 1 MiB;
-- the rules leave it out (below), or `drgnx-search-off` is set;
+- the rules leave it out (below), or `search.off` is set;
 - `.gitattributes` marks it `linguist-generated` or `linguist-vendored` (an ignore by default, not a mark).
 
 **Three layers of rules** (`hrafn::rules`), later wins:
 
 1. the built-in defaults;
 2. the repo's committed `.drgnx/search.toml`, so the team and CI index the same set;
-3. the user's own override for the project, `drgnx-search-rules` (settings.md).
+3. `search.rules`: the lines of the repository's `.drgnx/settings.toml`, then the user's
+   ([a repository's file](standards/settings.md#a-repositorys-file)).
 
 Each layer has three lists in gitignore syntax: `include` (when a layer has one, only matching paths are indexed; the
 latest layer with one decides), `ignore` (not indexed at all) and `no-embed` (listed, in keyword and symbol search, with

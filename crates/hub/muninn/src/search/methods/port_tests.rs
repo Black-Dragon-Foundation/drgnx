@@ -84,6 +84,59 @@ fn a_question_about_a_project_asks_once_for_the_providers() {
     });
 }
 
+/// Over a link each round costs its way there and back. Two are enough for a question about a project that is open: what the
+/// project is and may show, then the texts and the servers.
+#[test]
+fn a_question_asks_the_hub_in_two_rounds_at_most() {
+    run(async |b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, host, _runtime, _kept) = rig(dir.path()).await;
+        let root = repo(b, dir.path());
+        *saman::lock(&host.overlay) = vec![("a.txt".into(), Body::Text(text("one zulu\n")))];
+        let mut over = Vec::new();
+        for (kind, method, more) in [
+            (
+                "exact text",
+                "search/query",
+                json!({"text": "one", "mode": "text"}),
+            ),
+            ("a symbol", "search/symbols", json!({"name": "one"})),
+            ("usages", "search/usages", json!({"name": "one"})),
+            (
+                "by meaning",
+                "search/query",
+                json!({"text": "one", "mode": "meaning"}),
+            ),
+            (
+                "a session's, with an overlay",
+                "search/query",
+                json!({"text": "zulu", "mode": "text", "session": "ext:claude:1-ab"}),
+            ),
+        ] {
+            let mut params = more;
+            params["root"] = json!(root);
+            let row = runstav::registry::find(method).unwrap();
+            // the first one opens the project, and finds the texts for the first time
+            for warm in [false, true] {
+                let p = (row.decode)(&params).unwrap().0;
+                saman::lock(&host.rounds).count = 0;
+                let answer = super::answer(&hub, &*host, p).await;
+                let answer =
+                    answer.unwrap_or_else(|_| panic!("{kind}: the search does not serve it"));
+                assert!(answer.is_ok(), "{kind}: {answer:?}");
+                let rounds = saman::lock(&host.rounds).count;
+                assert!(rounds > 0, "{kind}: no question is counted");
+                if warm && rounds > 2 {
+                    over.push(format!("{kind}: {rounds} rounds"));
+                }
+            }
+        }
+        assert_eq!(over, Vec::<String>::new());
+        hub.close_projects().await;
+        host.end().await;
+    });
+}
+
 /// The paths with a hit of WORD in an exact query, which SESSION asks (none: the user).
 async fn hits(
     hub: &Hub,

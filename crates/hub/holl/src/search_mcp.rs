@@ -2,8 +2,10 @@
 //! re-exports them under the old path and holds `HubBackend`, the backend that asks the hub in this process.
 
 use crate::front::Front;
+use crate::front::index::{for_an_agent, serve};
 use mimir::BoxFuture;
 use runstav::methods::search as w;
+use runstav::wire::{Error, ErrorCode};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::Weak;
@@ -22,11 +24,19 @@ impl HubBackend {
         };
         // the wire's own dispatch: one place answers a method, whoever asks it
         let m = runstav::registry::find(method).ok_or(format!("no tool method {method}"))?;
-        let (p, _) = (m.decode)(&params).map_err(text)?;
-        crate::front::index::serve(&front, p)
-            .await
-            .map_err(|_| format!("no tool method {method}"))?
-            .map_err(text)
+        let asked = front.clone();
+        let answer = for_an_agent(&front, m.writes, move || {
+            let (front, params) = (asked.clone(), params.clone());
+            Box::pin(async move {
+                let (p, _) = (m.decode)(&params)?;
+                let nobody = |_| {
+                    let none = format!("no tool method {}", m.name);
+                    Error::new(ErrorCode::NoMethod, none)
+                };
+                serve(&front, p).await.map_err(nobody)?
+            })
+        });
+        answer.await.map_err(text)
     }
 }
 
@@ -45,8 +55,12 @@ impl Backend for HubBackend {
     fn query<'a>(&'a self, p: w::QueryParams) -> BoxFuture<'a, Result<w::QueryAnswer, String>> {
         Box::pin(async move {
             let front = self.0.upgrade().ok_or("the hub is ending")?;
-            let asked = front.search.index().query(p);
-            asked.await.map_err(|e| e.message)
+            let asked = front.clone();
+            let answer = for_an_agent(&front, false, move || {
+                let (front, p) = (asked.clone(), p.clone());
+                Box::pin(async move { front.search.index().query(p).await })
+            });
+            answer.await.map_err(|e| e.message)
         })
     }
 

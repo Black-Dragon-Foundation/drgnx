@@ -30,6 +30,7 @@ pub mod meaning;
 pub mod mem_rank;
 pub mod mem_vectors;
 pub mod methods;
+pub mod needs;
 pub mod packs;
 pub mod power;
 pub mod project;

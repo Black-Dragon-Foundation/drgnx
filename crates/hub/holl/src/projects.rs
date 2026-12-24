@@ -23,7 +23,8 @@
 //!
 //! When the process ends again and again, whatever it opens, its supervisor does not start it any more
 //! ([`Event::IndexDown`]). The fault is then the process's own, so the projects that its ends closed since the last one
-//! that opened are no longer named as the ones that ended it.
+//! that opened are no longer named as the ones that ended it. When the user starts it again ([`Event::IndexUp`]), each
+//! project that this closed is opened again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -55,6 +56,8 @@ pub enum Again {
     EngineInstalled,
     /// The branch the index takes as its base moved to another one.
     BaseMoved,
+    /// The settings say other rules for the files of its index, or turn its search off or on.
+    SettingsMoved,
     /// The index process ended.
     IndexEnded,
 }
@@ -107,7 +110,7 @@ pub enum ClosedWhy {
     Deleted,
     HubStop,
     OpenFailed(FailKind),
-    /// The index process is not started any more, until the hub starts again.
+    /// The index process is not started any more, until its user or a start of the hub starts it.
     IndexDown,
 }
 
@@ -118,7 +121,8 @@ impl fmt::Display for ClosedWhy {
             ClosedWhy::Deleted => "you deleted the index of the project",
             ClosedWhy::HubStop => "the hub stops",
             ClosedWhy::IndexDown => {
-                "the project is not open: the search is down until the hub starts again"
+                "the project is not open: the search ended too often and is down. `ratatoskr services restart index` starts \
+                 it again"
             }
             ClosedWhy::OpenFailed(FailKind::Gone) => "the folder of the project is not there",
             ClosedWhy::OpenFailed(FailKind::Denied) => {
@@ -126,8 +130,8 @@ impl fmt::Display for ClosedWhy {
             }
             ClosedWhy::OpenFailed(FailKind::Index) => "the index of the project cannot be opened",
             ClosedWhy::OpenFailed(FailKind::EndedIndex) => {
-                "the search process ended two times while it opened this project, so the project is not searched; index \
-                 it again to try once more"
+                "the search process ended two times while it opened this project, so the project is closed for search. \
+                 `ratatoskr search index ROOT` opens it again"
             }
         })
     }
@@ -226,6 +230,8 @@ pub enum Event {
     IndexEnded,
     /// The index process ended too often and is not started any more.
     IndexDown,
+    /// The index process runs. After [`Event::IndexDown`] the user had it started again (`services/restart`).
+    IndexUp,
     /// The hub stops.
     Stop,
 }
@@ -283,6 +289,16 @@ impl OpenProjects {
     /// The project ID, when it was asked for since the hub started.
     pub fn get(&self, id: &str) -> Option<&Project> {
         self.list.get(id)
+    }
+
+    /// The projects that ended the index process, and that only the user opens again.
+    pub fn ended_index(&self) -> impl Iterator<Item = &str> {
+        let closed = State::Closed {
+            why: ClosedWhy::OpenFailed(FailKind::EndedIndex),
+        };
+        self.iter()
+            .filter(move |(_, p)| p.state == closed)
+            .map(|(id, _)| id)
     }
 
     /// Every project, by its id.
@@ -450,6 +466,20 @@ impl OpenProjects {
                             why: ClosedWhy::IndexDown,
                         },
                     };
+                }))
+            }
+            Event::IndexUp => {
+                if self.stopping {
+                    return Ok(Vec::new());
+                }
+                self.down = false;
+                Ok(self.each(|p, newest| {
+                    if let State::Closed {
+                        why: ClosedWhy::IndexDown,
+                    } = p.state
+                    {
+                        p.state = opening(newest, OpenWhy::Again(Again::IndexEnded));
+                    }
                 }))
             }
             Event::Stop => {

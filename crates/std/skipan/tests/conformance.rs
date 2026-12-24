@@ -8,7 +8,9 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use skipan::{Kind, Level, Merge, OnError, Options, Provenance, Rule, Scope, Settings, Source};
+use skipan::{
+    Kind, Level, Merge, Narrow, OnError, Options, Provenance, Rule, Scope, Settings, Source,
+};
 
 fn settings() -> Settings {
     let s = Settings::new();
@@ -1065,6 +1067,134 @@ fn a_union_list_joins_the_levels_and_remove_drops_an_item() {
         s.set(b, "search.ignore", json!(["a", "b"]), Level::Machine)
             .expect("set");
         assert!(text(b, &machine).contains("search.ignore-remove = [\"target\"]"));
+    })
+    .unwrap();
+}
+
+/// Off when one of the two says off.
+fn either(repo: &Value, below: &Value) -> Value {
+    json!(repo == &json!(true) || below == &json!(true))
+}
+
+/// Settings with `search.quiet`, which a repository can only turn on, and the files of the user, of the machine, of the
+/// repository of the project `ab12` and of the user for this project.
+fn narrowed(b: &saman::Blocking, sb: &raun::Sandbox) -> (Settings, [PathBuf; 4]) {
+    let root = sb.home().join("repo");
+    let files = [
+        user_file(sb),
+        sb.home().join("machine.toml"),
+        root.join(".drgnx/settings.toml"),
+        sb.home().join("config/projects/ab12/settings.toml"),
+    ];
+    for file in &files {
+        eitri::fs::create_dir_all(b, file.parent().expect("a parent")).expect("a dir");
+    }
+    let s = Settings::new();
+    s.define_with(
+        "search.quiet",
+        Kind::Bool,
+        json!(false),
+        Options {
+            merge: Merge::Narrow(Narrow(either)),
+            ..Options::default()
+        },
+    )
+    .expect("defines");
+    s.attach(Level::User, &files[0]).expect("attaches");
+    s.attach(Level::Machine, &files[1]).expect("attaches");
+    s.attach_project(Level::Project, "ab12", &root, &files[2])
+        .expect("attaches");
+    s.attach_project(Level::ProjectLocal, "ab12", &root, &files[3])
+        .expect("attaches");
+    (s, files)
+}
+
+/// Catches: a repository that takes a wish of the user back. Its value is joined with the user's, for its own project only;
+/// each level of the user's own replaces, and the sources name each file that took part.
+#[test]
+fn a_repository_makes_a_narrowed_value_stricter_and_never_less_strict() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let (s, [user, machine, repo, local]) = narrowed(b, &sb);
+        let off = "search.quiet = false\n";
+        let on = "search.quiet = true\n";
+        let at = project("ab12");
+        // the user's, the machine's, the repository's, the user's for the project; the value, and the levels it is from
+        let rows: [([&str; 4], bool, &[Level]); 7] = [
+            (["", "", "", ""], false, &[Level::BuiltIn]),
+            (["", "", on, ""], true, &[Level::Project]),
+            ([on, "", off, ""], true, &[Level::Project, Level::User]),
+            ([off, "", on, ""], true, &[Level::Project, Level::User]),
+            // below the repository the most specific level holds, as for each other setting
+            ([on, off, off, ""], false, &[Level::Project, Level::Machine]),
+            ([on, "", on, off], false, &[Level::ProjectLocal]),
+            ([off, "", off, on], true, &[Level::ProjectLocal]),
+        ];
+        for (texts, value, levels) in rows {
+            for (file, text) in [&user, &machine, &repo, &local].into_iter().zip(texts) {
+                put(b, file, text);
+            }
+            assert_eq!(s.reload(b).expect("reloads"), Vec::<String>::new());
+            let snap = s.snapshot();
+            assert_eq!(
+                snap.get_in::<bool>("search.quiet", &at).expect("get"),
+                value,
+                "{texts:?}"
+            );
+            let from: Vec<Level> = snap
+                .sources_in("search.quiet", &at)
+                .expect("sources")
+                .iter()
+                .map(|p| p.level)
+                .collect();
+            assert_eq!(from, levels, "{texts:?}");
+        }
+        // the repository's value is nothing for another project, and nothing for no project
+        put(b, &repo, on);
+        put(b, &user, "");
+        s.reload(b).expect("reloads");
+        let snap = s.snapshot();
+        assert!(
+            !snap
+                .get_in::<bool>("search.quiet", &project("zz"))
+                .expect("get")
+        );
+        assert!(!snap.get::<bool>("search.quiet").expect("get"));
+        // what this session holds replaces both
+        put(b, &user, on);
+        put(b, &local, "");
+        s.reload(b).expect("reloads");
+        s.set_override(b, "search.quiet", json!(false), Some("ab12"), "test")
+            .expect("an override");
+        assert!(
+            !s.snapshot()
+                .get_in::<bool>("search.quiet", &at)
+                .expect("get")
+        );
+    })
+    .unwrap();
+}
+
+/// Catches: a broken file of the user that nobody hears of, because the repository's file has a value too. The value below
+/// the repository's takes part, so a file there can say another one.
+#[test]
+fn a_file_below_the_repositorys_can_contradict_a_narrowed_value() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let (s, [user, _, repo, local]) = narrowed(b, &sb);
+        let level = || {
+            s.snapshot()
+                .unread_in("search.quiet", &project("ab12"))
+                .map(|(level, _)| level)
+        };
+        put(b, &repo, "search.quiet = false\n");
+        put(b, &user, "search.quiet = \"loud\"\n");
+        s.reload(b).expect("reloads");
+        assert_eq!(level(), Some(Level::User));
+        // the user's own value for the project holds, whatever a file below says
+        put(b, &local, "search.quiet = true\n");
+        s.reload(b).expect("reloads");
+        assert_eq!(level(), None);
     })
     .unwrap();
 }

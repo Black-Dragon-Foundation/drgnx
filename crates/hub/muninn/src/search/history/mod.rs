@@ -112,6 +112,17 @@ impl Filter {
         })
     }
 
+    /// Whether the index may keep PATH as it has it: it goes to the models, or only its name and its text are listed. No for
+    /// a file that is out, and for one that has no vectors (its row comes back with the next pass).
+    pub fn keeps_row(&self, b: &saman::Blocking, path: &str) -> bool {
+        use hrafn::rules::Admit;
+        match self.rules.admit(b, path, &*self.allow) {
+            Admit::Out => false,
+            Admit::Unparsed => true,
+            Admit::Parse { embed } => embed,
+        }
+    }
+
     /// How PATH's hunks are kept.
     pub fn treat(&self, b: &saman::Blocking, path: &str) -> Treat {
         let d = self.rules.decide(b, path, &*self.allow);
@@ -564,6 +575,18 @@ impl History {
     /// Their vectors go with [`History::forget`].
     pub(crate) async fn names_only(&self, paths: Vec<String>) -> villa::Result<()> {
         self.write(move |c| store::names_only(c, &paths)).await
+    }
+
+    /// The hunks of PATHS stay for the search by word only (the settings keep these files from the models now). Their vectors
+    /// go with [`History::forget`].
+    pub(crate) async fn words_only(&self, paths: Vec<String>) -> villa::Result<()> {
+        self.write(move |c| store::words_only(c, &paths)).await
+    }
+
+    /// Everything goes (the search is off): the next [`History::sync`] reads the refs from the start. The vectors go with
+    /// [`History::forget`].
+    pub(crate) async fn clear(&self) -> villa::Result<()> {
+        self.write(store::clear).await
     }
 
     /// The keys CACHE has the history as a holder of and that nothing of it has any more, forgotten with their vectors

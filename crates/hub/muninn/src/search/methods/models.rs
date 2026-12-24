@@ -72,36 +72,8 @@ impl Hub {
             },
             servers,
             prefer: preferred,
-            chain: self.chain_entries(),
+            chain: host.chain_entries().await?,
         })
-    }
-
-    /// The entity embedder's chain as its last step left it, each entry's state; a wait as wall-clock seconds.
-    fn chain_entries(&self) -> Vec<w::ChainEntry> {
-        let (now, wall) = (crate::clock::now(), crate::clock::wall());
-        let view = saman::lock(&self.embed.view);
-        view.iter()
-            .map(|(l, h)| {
-                let (state, until, why) = match h {
-                    crate::embed::Health::Answering => ("answering", None, None),
-                    crate::embed::Health::Down { until, why, .. } => (
-                        "backing-off",
-                        (wall + until.remaining(now))
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .ok()
-                            .map(|d| d.as_secs()),
-                        Some(why.clone()),
-                    ),
-                };
-                w::ChainEntry {
-                    model: l.model.clone(),
-                    label: l.label.clone(),
-                    state: state.to_owned(),
-                    until,
-                    why,
-                }
-            })
-            .collect()
     }
 
     pub(super) async fn model_download(

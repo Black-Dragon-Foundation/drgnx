@@ -140,8 +140,8 @@ controller says (its state, or the memory the job needs and the memory free for 
 
 Your servers (a job you start with no time box, as the editor's language servers are) run on this machine at once and
 take none of its job slots. They are jobs like any other: they show in the jobs list as running, waiting on you ("the
-user stops it"), and `stop` ends them. After a hub restart a server whose process still runs is watched again; one
-whose process is gone ends as infra (`hub restarted: the server … was gone`), so you know to start it again.
+user stops it"), and `stop` ends them. After a restart of the hub or of its jobs service, a server whose process still runs is watched again; one
+whose process is gone ends as infra (`the jobs service restarted: the server … was gone`), so you know to start it again.
 
 A job that ended always says how. `jobs why J` names the reason and prints the last lines of the job's log, for a job
 that failed on a step (`ended red: step 2 of 3 failed, exit 7`), a fetch artifact's download that did not reach its
@@ -493,6 +493,11 @@ check after the flip runs cold.
 `ratatoskr jobs log JOB -f` prints a job's log as the hub pushes it: nothing is polled, each byte is printed once, and
 the command ends with the job (exit 0). If the hub no longer holds the start of the log, the first line is
 `── earlier lines removed ──`. The log shows as it is written, for a job on this machine and for a job on a runner.
+
+When the jobs service or the hub ends and comes back meanwhile, the view waits and goes on at the next byte. `ratatoskr
+jobs` and `ratatoskr runner top` go on too. When the service is down
+([Runners](runners.md#when-the-jobs-service-does-not-answer)), `jobs log -f` and `ratatoskr jobs` end with the reason and the
+exit 75. Run the command again when the service runs.
 
 ## Controls: move, force and send mode
 

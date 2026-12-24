@@ -84,8 +84,8 @@ async fn searching(
     })
     .await
     .unwrap();
-    front.search.bind(std::sync::Arc::<Front>::downgrade(front));
     front.search.configure(
+        front,
         &env,
         deny.clone(),
         kept,

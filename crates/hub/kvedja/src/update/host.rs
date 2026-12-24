@@ -7,12 +7,15 @@ use std::time::Duration;
 
 use runstav::methods::hub::HubStatus;
 use runstav::paths::{self, Env};
+use serde::Deserialize;
 use serde_json::{Value, json};
+use straumr::Cursor;
 
+use super::busy::NotIdle;
 use super::plan::{Applied, StorePlan};
 use super::swap::Layout;
 use super::{Args, Checked, Host, HubNow, Step, UpdateEnd};
-use crate::client::Client;
+use crate::client::{Client, Process, Wait, moves_services};
 use crate::lock::HoldError;
 
 /// How long one quick call to the hub may take.
@@ -307,40 +310,22 @@ impl Host for RealHost<'_> {
         hub_from(self.status(b).ok(), self.lock_free(b))
     }
 
-    /// The wait is on the hub's events: this connection hears the hub's events (`subscribe`: sessions) and the job store's
-    /// commits (`bus/subscribe`), and reads `status.busy` once at the start and once after each event. No hub, or a hub
-    /// whose `status` is not read, has nothing known to be busy.
+    /// The wait is on the hub's events: this connection hears the hub's events (`subscribe`: sessions), the job store's
+    /// commits and the moves of the hub's services (`bus/subscribe`), and reads `status.busy` once at the start and once
+    /// after each event.
     fn wait_idle(
         &self,
         b: &saman::Blocking,
         wait: Duration,
-        told: &mut dyn FnMut(&[String]),
-    ) -> Result<(), Vec<String>> {
-        let Ok(client) = Client::user(b, self.env, Duration::from_secs(2)) else {
-            return Ok(());
-        };
+        told: &mut dyn FnMut(&NotIdle),
+    ) -> Result<(), NotIdle> {
         let mut wire = BusyWire {
-            client,
+            host: self,
+            b,
+            client: None,
             heard: false,
         };
-        // the connection hears the hub's events only once it asked for them; a hub that has no change bus (an older one)
-        // still tells its sessions' events
-        annall::done(
-            wire.ask("subscribe", json!({})).map(drop),
-            "wait for idle: subscribe",
-        );
-        annall::done(
-            wire.ask(
-                "bus/subscribe",
-                json!({"cursors": [{"store": "jobs", "instance_id": "", "version": 0}]}),
-            )
-            .map(drop),
-            "wait for idle: bus/subscribe",
-        );
-        match super::busy::until_idle(&mut wire, wait, &mut eykt::clock::real_now, told) {
-            Ok(done) => done,
-            Err(_) => Ok(()),
-        }
+        super::busy::until_idle(&mut wire, wait, &mut eykt::clock::real_now, told)
     }
 
     fn stop(&self, b: &saman::Blocking) -> villa::Result<()> {
@@ -455,6 +440,8 @@ impl Host for RealHost<'_> {
         // that ended before is seen in the row and one that ends later is the event (no gap between the two)
         let mut client = Client::user(b, self.env, CALL)?;
         client.call("subscribe", json!({}), CALL)?;
+        let mut wait = Wait::Until(eykt::clock::real_now() + CALL);
+        let process = client.follow_process("runners/list", &[], &mut wait)?;
         let list = client.call("runners/list", json!({}), CALL)?;
         let row = list
             .get("runners")
@@ -474,26 +461,7 @@ impl Host for RealHost<'_> {
         if kind == "ready" {
             return Ok(());
         }
-        // the one deadline is the check's own limit (the runner may also wait for a canary that it refused for its
-        // battery: that wait has no limit of its own, and the update reports it as a missing verdict)
-        let wait = Duration::from_secs(leidangr::runners::health::CHECK_WAIT_S + 30);
-        let end = eykt::clock::real_now() + wait;
-        loop {
-            let left = end.saturating_duration_since(eykt::clock::real_now());
-            match client.event(left)? {
-                Some((event, data)) => {
-                    if let Some(answer) = health_end(name, &event, &data) {
-                        return answer;
-                    }
-                }
-                None => {
-                    return Err(villa::Error::timeout(format!(
-                        "no canary verdict in {} s (its state is {kind})",
-                        wait.as_secs()
-                    )));
-                }
-            }
-        }
+        ended_check(&mut client, name, process, kind, CHECK)
     }
 
     fn kit_drift(
@@ -571,37 +539,91 @@ impl Host for RealHost<'_> {
 }
 
 /// The hub's connection for the wait for idle ([`Host::wait_idle`]).
-struct BusyWire {
-    client: Client,
+struct BusyWire<'a> {
+    host: &'a RealHost<'a>,
+    b: &'a saman::Blocking,
+    /// None: not made yet, or the hub could not be read by the last one.
+    client: Option<Client>,
     /// An event came while a call waited for its answer: the next wait for a change returns at once, so that no event
     /// that raced with the `status` read is lost.
     heard: bool,
 }
 
-impl BusyWire {
-    /// METHOD with PARAMS; the events that come before the answer are noted.
-    fn ask(&mut self, method: &str, params: Value) -> villa::Result<Value> {
+impl BusyWire<'_> {
+    fn connect(&self) -> villa::Result<Client> {
+        let mut client = Client::user(self.b, self.host.env, Duration::from_secs(2))?;
+        // the connection hears the hub's events only once it asked for them; a hub that has no change bus (an older one)
+        // still tells its sessions' events
+        annall::done(
+            client.call("subscribe", json!({}), CALL).map(drop),
+            "wait for idle: subscribe",
+        );
+        // the end and the return of the jobs service change what it can say of its jobs
+        let from = [
+            Cursor::start("jobs".into()),
+            Cursor::start("services".into()),
+        ];
+        annall::done(
+            client
+                .call("bus/subscribe", json!({"cursors": from}), CALL)
+                .map(drop),
+            "wait for idle: bus/subscribe",
+        );
+        Ok(client)
+    }
+
+    /// What the hub's `status` names as busy.
+    fn read(&mut self, client: &mut Client) -> villa::Result<Vec<String>> {
+        // what comes while the read is under way is read again: the next `changed` says so
+        self.heard = false;
         let heard = &mut self.heard;
-        self.client
-            .call_keeping(method, params, CALL, &mut |_, _| *heard = true)
+        busy_of(&client.call_keeping("status", json!({}), CALL, &mut |_, _| *heard = true)?)
     }
 }
 
-impl super::busy::BusyHub for BusyWire {
+/// What the `status` ANSWER of a hub names as busy. Only the part that every version writes in the same way is read, so a
+/// hub of another version, whose `status` has other fields, still says it.
+fn busy_of(answer: &Value) -> villa::Result<Vec<String>> {
+    let unread =
+        |why: String| villa::Error::invalid(format!("the hub's status is not read: {why}"));
+    if !answer.get("pid").is_some_and(Value::is_u64) {
+        return Err(unread("it names no pid".into()));
+    }
+    match answer.get("busy") {
+        // nothing busy is written as no field
+        None => Ok(vec![]),
+        Some(busy) => Vec::deserialize(busy).map_err(|e| unread(format!("`busy`: {e}"))),
+    }
+}
+
+impl super::busy::BusyHub for BusyWire<'_> {
     fn busy(&mut self) -> villa::Result<Vec<String>> {
-        // what comes while the read is under way is read again: the next `changed` says so
-        self.heard = false;
-        let v = self.ask("status", json!({}))?;
-        let st: HubStatus = serde_json::from_value(v)
-            .map_err(|e| villa::Error::invalid(format!("the hub's status is not read: {e}")))?;
-        Ok(st.busy)
+        let mut client = match self.client.take() {
+            Some(client) => client,
+            None if self.host.lock_free(self.b) => return Ok(vec![]),
+            None => self.connect()?,
+        };
+        let busy = self.read(&mut client)?;
+        self.client = Some(client);
+        Ok(busy)
     }
 
-    fn changed(&mut self, within: Duration) -> villa::Result<bool> {
+    fn changed(&mut self, within: Duration) -> bool {
         if std::mem::take(&mut self.heard) {
-            return Ok(true);
+            return true;
         }
-        Ok(self.client.event(within)?.is_some())
+        let Some(client) = &mut self.client else {
+            stund::real::sleep_blocking(within);
+            return false;
+        };
+        match client.event(within) {
+            Ok(event) => event.is_some(),
+            // the hub closed the connection: it is looked for again
+            Err(_) => {
+                self.client = None;
+                true
+            }
+        }
     }
 }
 
@@ -617,6 +639,47 @@ fn answered_within<T>(
             Ok(v) => return Ok(v),
             Err(e) if !more() => return Err(e),
             Err(_) => pause(),
+        }
+    }
+}
+
+/// How long a runner's health check may take, for the update that waits for its verdict: the check's own limit, and a
+/// little. (The runner may also wait for a canary that it refused for its battery: that wait has no limit of its own, and
+/// the update reports it as a missing verdict.)
+const CHECK: Duration = Duration::from_secs(leidangr::runners::health::CHECK_WAIT_S + 30);
+
+/// The end of runner NAME's health check, as CLIENT hears it in WITHIN. PROCESS made the check: when that process of the jobs
+/// service ends, the verdict comes no more. KIND is the runner's state now.
+fn ended_check(
+    client: &mut Client,
+    name: &str,
+    process: Option<Process>,
+    kind: &str,
+    within: Duration,
+) -> villa::Result<()> {
+    let end = eykt::clock::real_now() + within;
+    loop {
+        let left = end.saturating_duration_since(eykt::clock::real_now());
+        let Some((event, data)) = client.event(left)? else {
+            return Err(villa::Error::timeout(format!(
+                "no canary verdict in {} s (its state is {kind})",
+                within.as_secs()
+            )));
+        };
+        if let Some(answer) = health_end(name, &event, &data) {
+            return answer;
+        }
+        if moves_services(&event, &data)
+            && let Some(process) = process
+        {
+            let mut ended = None;
+            let mut wait = Wait::Until(eykt::clock::real_now() + CALL);
+            client.still(process, &mut wait, &mut |event, data| {
+                ended = ended.take().or_else(|| health_end(name, &event, &data));
+            })?;
+            if let Some(answer) = ended {
+                return answer;
+            }
         }
     }
 }

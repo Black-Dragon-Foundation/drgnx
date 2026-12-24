@@ -1838,7 +1838,7 @@ fn ran(b2: &saman::Blocking, d: &Path) -> Vec<String> {
         .collect()
 }
 
-/// S9: a graceful stop ends the networked job `infra: proxy` ("the hub stopped"), its container removed before its
+/// S9: a graceful stop ends the networked job `infra: proxy` ("the jobs service stopped"), its container removed before its
 /// sidecar; the plain job runs on. Each launch is held before the job store is asked for it (`launched_hold`): a stop that
 /// finds the networked job's sidecar named in the store must find its stop handle too, so the handle is registered before
 /// the launch is asked, whatever the order of the two tasks. The hold fixes that order: no race is waited on.
@@ -1959,7 +1959,10 @@ fn a_graceful_stop_ends_networked_jobs() {
                 eitri::fs::read_to_string_async(d.path().join("exec").join(&networked).join("log"))
                     .await
                     .unwrap();
-            assert!(log.contains("infra: proxy: the hub stopped"), "{log}");
+            assert!(
+                log.contains("infra: proxy: the jobs service stopped"),
+                "{log}"
+            );
             let job = container::name_of(&networked).unwrap();
             let rm = ran(b, d.path());
             let (j, s) = (

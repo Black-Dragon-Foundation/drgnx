@@ -2,11 +2,14 @@
 //!
 //! test-pattern: plain (A): the hub's real settings, and the source of this crate.
 
+use super::engine::tests::repo;
 use super::kit_tests::rig;
+use crate::host::Host as _;
 use crate::search::engine_setup::EngineSettings;
 use crate::search::reads;
 use hattr::host::Reader as _;
 use hattr::overrides::Override;
+use hattr::reads::Reads;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -118,27 +121,64 @@ fn each_setting_that_the_search_reads_has_the_users_value() {
     });
 }
 
-/// A project has its own value only when it sent its settings: a value for every project is not taken for one of its own.
+/// What FROM says of the setting NAME: for no project, and for each of PROJECTS by its files and by what was sent.
+fn all_of(from: &dyn Reads, name: &str, projects: &[String]) -> Vec<Result<Value, String>> {
+    let text = |e: villa::Error| e.to_string();
+    let mut all = vec![from.read(name).map_err(text)];
+    for project in projects {
+        let strict = from.read_strict(name, project);
+        all.push(strict.map(|v| json!(v)).map_err(text));
+        let sent = from.read_sent(name, project);
+        all.push(sent.map(|v| json!({"sent": v})).map_err(text));
+    }
+    all
+}
+
+/// The process of the search has the settings from its hub. Each one that it declares has the value there that it has in the
+/// hub: the user's, a project's from its files, and one that a client sent. A project's file that does not read is the same
+/// error, and what crossed holds nothing of the file's text.
 #[test]
-fn a_project_that_sent_no_settings_has_no_value_of_its_own() {
-    run(async |_| {
+fn the_process_of_the_search_has_the_hubs_value_of_each_setting() {
+    run(async |b| {
         let dir = tempfile::tempdir().unwrap();
         let (_hub, host, _runtime, _kept) = rig(dir.path()).await;
-        let base = |at: &str| overrides(vec![("search.base", json!(at))]);
+        let root = repo(b, dir.path());
         let settings = &host.settings;
         settings
-            .set_overrides(None, base("/for/all"))
+            .set_overrides(None, overrides(samples()))
             .await
             .unwrap();
-        let from = host.reads();
-        assert_eq!(reads::BASE.get_for(&*from, "p1").unwrap(), None);
+        let file = root.join(".drgnx/settings.toml");
+        eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
+        let says = |text: &str| eitri::replace_file(b, &file, text.as_bytes()).unwrap();
+        says("search.rules = { ignore = [\"of-the-repository/**\"] }\n");
+        // the id first, whose files are read with it, then the name of the folder, under which a client sends
+        let mut projects = host.settings_of(&root).await.unwrap();
+        let sent = overrides(vec![
+            ("search.base", json!("/projects/sent")),
+            ("search.off", json!(false)),
+        ]);
         settings
-            .set_overrides(Some("p1"), base("/of/p1"))
+            .set_overrides(Some(&projects[1]), sent)
             .await
             .unwrap();
-        let own = reads::BASE.get_for(&*from, "p1").unwrap();
-        assert_eq!(own, Some(Some("/of/p1".into())));
-        assert_eq!(reads::BASE.get_for(&*from, "p2").unwrap(), None);
+        projects.push("never-seen".into());
+        let same = |when: &str| {
+            let view = hattr::View::new(&settings.view_data(reads::NAMES)).unwrap();
+            for name in reads::NAMES {
+                let ours = all_of(&**settings, name, &projects);
+                assert_eq!(all_of(&view, name, &projects), ours, "{when}: {name}");
+            }
+        };
+        settings.refresh().await;
+        same("each file reads");
+
+        let secret = "hunter2-of-the-file";
+        says(&format!("search.off = \"{secret}\"\n"));
+        settings.refresh().await;
+        same("an entry does not read");
+        let crossed = settings.view_data(reads::NAMES).to_string();
+        assert!(!crossed.contains(secret), "{crossed}");
         host.end().await;
     });
 }

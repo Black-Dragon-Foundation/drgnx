@@ -338,6 +338,35 @@ runner looks at its jobs' folders every 100 ms, which costs CPU. A line says so:
 pump falls back to a 100 ms look`, and the hub's log gets one warning. Raise `fs.inotify.max_user_watches` or
 `fs.inotify.max_user_instances` on that machine.
 
+## When the jobs service does not answer
+
+The queue of jobs and the links to the runners are in a process of their own, the jobs service, which the hub starts and
+keeps. When it ends, your sessions, your files, your edits and the search go on. The hub starts it again by itself, in some
+seconds. A question at that time gets the error `unavailable`: it never means that there is no job.
+
+**Your jobs go on**, on a runner and on this machine, and the service takes them back at its start. A job that waited in
+the queue still waits, and `ratatoskr jobs why J` says "the jobs service restarted". Two kinds of job on this machine cannot
+go on, and end as `infra`:
+
+- a job with keys: the socket that gave it the keys went with the service;
+- a container job with the network: its way to the network went with the service.
+
+The work of such a job can be half done. drgnx does not start it again by itself, because a command that runs a second time
+can do harm. Look at what the job wrote, then start it again.
+
+`ratatoskr jobs check` that follows a check waits for the service and goes on with the same check. A call that starts or
+stops something, and that had reached the service when it ended, is not made again by itself: nobody knows whether it was
+made. `ratatoskr jobs` shows it.
+
+When the service ends again and again within a minute, the hub leaves it down and tells you why. The jobs that run go on.
+`ratatoskr services restart runners` then starts it again, with no restart of the hub.
+A `jobs check` that follows a check, a `jobs log -f` and the live view of `ratatoskr jobs` then end with the exit 75 (no
+result) and name that command.
+
+While the service is down, nobody looks at the time box of a job that runs on this machine. On Linux with systemd, systemd
+ends the job one minute after its time box. A Mac has no systemd: there the job goes on until the service runs again, and is
+then ended at once.
+
 ## Memory peaks
 
 Every runner job records its biggest processes by memory peak, sampled from its cgroup every 50 ms and read once more
@@ -378,11 +407,11 @@ Feature opt-ins (`sandbox`, `udmabuf`, `render`, `kvm`, `build-net`, `ptrace`, `
 or run; an image digest not on the list makes its job wait and say the command that allows it) name a project by its
 id. Budgets, caches and fairness do too. This machine is the runner `local`, a program of its own (`sleipnir serve`) that the hub keeps: if it stops, the hub starts it again, and after 4 stops inside 60 seconds it stays down until the hub restarts, with a notice (see [When the hub stops answering](hub-stops-answering.md)). 
 
-**A job on this machine when the hub stops.** A job that the hub itself started here goes on, and the next hub start
+**A job on this machine when the hub or its jobs service stops.** A job that was started here goes on, and the next start
 takes it over with its time box and its stall limit. If the job ended before that, it keeps its own result; only a job
 that left no whole result, or one from before a restart of the machine, ends as `infra`. (A power cut can lose files
 that the job wrote, so a result from before it is not safe to keep.) If the time box ends while no
-hub runs, systemd ends the job (and podman its container) one minute later, and `ratatoskr jobs why J` says that the time box ended while the hub was down.
+hub runs, systemd ends the job (and podman its container) one minute later, and `ratatoskr jobs why J` says that the time box ended while the jobs service was down.
 A Mac has no systemd: there the job goes on until the hub starts again, and is then ended at once. A job that was only
 about to start when the hub stopped has not run any of its command, and starts again from the queue.
 

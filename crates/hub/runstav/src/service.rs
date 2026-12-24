@@ -53,10 +53,12 @@ pub struct LinkGroup {
     pub boot_id: String,
 }
 
-/// The calls a service makes into the hub over its link. The hub refuses every other method.
+/// The calls that each service makes into the hub over its link. The hub refuses every other method, but those of the
+/// service's own port (`muninn::far` for the search).
 pub const INTO_HUB: &[&str] = &[HELLO, REGISTER];
 
-/// The calls the hub makes into a service that are no method of the registry (those cross with their own name).
+/// The calls the hub makes into each service that are no method of the registry (those cross with their own name). A
+/// service's own port adds its calls.
 pub const INTO_SERVICE: &[&str] = &[SETTINGS, SECRETS, PREPARE_STOP];
 
 /// A service the hub starts as a process.

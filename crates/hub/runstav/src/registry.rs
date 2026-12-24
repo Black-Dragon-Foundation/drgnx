@@ -835,7 +835,8 @@ mod tests {
     fn every_row_says_who_serves_it() {
         let printed = methods_json();
         for m in printed["methods"].as_array().expect("methods") {
-            assert_eq!(m["served_by"], "hub", "{}", m["name"]);
+            let row = find(m["name"].as_str().expect("a name")).expect("a row");
+            assert_eq!(m["served_by"], served_by(row), "{}", m["name"]);
         }
         let row: Method = crate::methods::method!(
             "t/elsewhere", Ping(crate::methods::Empty) -> bool,
@@ -846,6 +847,19 @@ mod tests {
         assert_eq!(row.served_by, Some(crate::service::Service::Runners));
         assert_eq!(served_by(&row), "runners");
         assert_eq!(served_by(find("ping").expect("ping")), "hub");
+    }
+
+    /// The search's own process answers for the index. The hub answers the two that must work without that process: a read of
+    /// a file as it is on disk, and the user's word on a deny list with a problem.
+    #[test]
+    fn the_index_process_serves_the_search_but_two_rows() {
+        let of_the_search = |name: &str| name.starts_with("search/") || name.starts_with("embed/");
+        for m in registry() {
+            let hub =
+                !of_the_search(m.name) || ["search/read", "search/bypass-deny"].contains(&m.name);
+            let index = m.served_by == Some(crate::service::Service::Index);
+            assert_eq!(index, !hub, "{}", m.name);
+        }
     }
 
     #[test]

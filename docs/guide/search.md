@@ -97,6 +97,32 @@ a grep):
 - **Local files that git ignores** (`.gitignore`, `.git/info/exclude`; for example a local `AGENTS.md`) are not indexed.
   `code op=why` says "ignored: git does not list it", and the agent hook lets a grep of such a file through.
 
+### Which rule counts
+
+Four lists say what the index leaves out. They have the lines of a `.gitignore`, and the last line that matches counts:
+
+1. drgnx's own list (pictures, lock files, licence texts, vendored code);
+2. `.drgnx/search.toml` in the repository;
+3. `search.rules` in the repository's `.drgnx/settings.toml`;
+4. your `search.rules`, in your user or machine file.
+
+So a repository can take back a path of drgnx's own list (`!vendor/our-fork/**`), but it can never take back a path that
+you ignore. Your own file for the project (`<config>/projects/<id>/settings.toml`) replaces the lists 3 and 4. Your deny
+list and the secret names above are over all of them: no rule takes such a file in.
+
+`search.off = true` in either file puts the search of the project off. When you change a rule, or put the search off, the
+index follows at once: the rows and the vectors of the files that are out go. The search by file name uses the lists 2 to 4:
+it finds a picture or a lock file by its name. It also answers when the search of the project is off.
+
+When a file of the project's settings cannot be read, or one of these values in it is wrong, the search of that project
+stops with an error that names the file and the key. Repair the file and the search goes on.
+
+### Which git settings count
+
+The search asks git which files there are, with your own git settings: `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` and
+`GIT_CONFIG_NOSYSTEM` count when the hub's environment has them, so a file that your global `core.excludesFile` ignores is
+not found. No other `GIT_` variable counts: `GIT_DIR` and its like name one repository, and the search has many.
+
 ## Symbols need the language grammars
 
 `symbols`, `outline` and `code op=usages` read code through tree-sitter grammars. Without them every file reads as text:
@@ -383,6 +409,21 @@ and the lag line says
 `vectors: pending: N chunks in M files`, and exact, keyword and symbol search already find them.
 
 ## When a part does not answer
+
+The search is a process of its own, which the hub starts and keeps. When it ends, only the search stops: your sessions,
+your jobs and `code op=read` go on. The hub starts the search again by itself, in some seconds. A question at that time gets
+the error `unavailable`. The question of an agent waits for the search and is asked once more, and `ratatoskr search` waits
+for it too. A change that had reached the search (a build of an index) is not made again by itself: nobody knows whether it was made.
+When it ends again and again within a minute, the hub leaves it down and tells you. `ratatoskr services restart index` then
+starts it again, with no restart of the hub.
+
+One project can be the cause: its index ends the search each time that it opens. A project that was opening at two ends is
+closed for search, and a question about it says so. The other projects go on. `ratatoskr search index ROOT` tries that
+project once more. When three projects in a row end the search and no other one opened between them, the fault is not in the
+projects: the search is then down, as above.
+
+This machine's vector server (`ratatoskr embed serve`) is a part of the search. After a restart of the search it is off, a
+notice tells you, and it stays off until you start it.
 
 A part that is down or reduced is named, never skipped quietly. An answer lists each one as a notice, with its kind and
 reason, at the end of its vectors line: `no-model` (no embedding model answered), `embed-down` (an embedder that was

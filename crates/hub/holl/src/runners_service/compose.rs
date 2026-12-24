@@ -4,19 +4,23 @@
 //! The runner opens at the first settings data, which the hub sends before all other lines. So the service is `running`
 //! only with an open queue. The store is the hub's `exec` folder: a hub with this service opens no runner of its own.
 
+use super::live::{self, Told};
+use crate::front::index::linked::Line;
 use crate::link::Link;
 use crate::service_child::{Handler, Served};
 use crate::services::{Boxed, Needs};
 use hattr::View;
 use leidangr::exec::{Events, Hooks, Runner, SessionMachines, Work};
 use leidangr::port::{self, hub, service, service_events};
+use leidangr::runners::queue::SendMode;
 use norn::write::exec::{ExecEnd, ExecNew};
 use runstav::service::{LinkCaller, SETTINGS};
 use runstav::wire::{self, ErrorCode};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use tokio::sync::watch;
 
 /// What the jobs service declares: the settings that its rows and its queue read, and the variables of the builds that
 /// tests make.
@@ -49,19 +53,69 @@ pub const NEEDS: Needs = Needs {
 /// The handler of the jobs service whose log folder is DIR (`<hub>/service/runners`).
 pub fn composed(dir: &Path) -> Arc<dyn Handler> {
     let hub_dir = dir.parent().and_then(Path::parent).unwrap_or(dir);
+    let bus = straumr::Bus::new(straumr::Limits::default());
     Arc::new(Jobs(Arc::new(Inner {
         exec_root: hub_dir.join("exec"),
         link: OnceLock::new(),
         view: RwLock::new(None),
-        runner: Runner::default(),
+        generation: watch::channel(0).0,
+        runner: Runner::with_bus(bus.clone()),
+        keys: Arc::default(),
+        bus,
+        tree: saman::tree::Tree::strict("runners-service", saman::tree::Mode::InOrder),
+        #[cfg(all(unix, not(target_os = "android")))]
+        registry: OnceLock::new(),
+        told: Told::default(),
     })))
 }
 
-struct Inner {
+pub(super) struct Inner {
     exec_root: PathBuf,
-    link: OnceLock<Arc<Link>>,
-    view: RwLock<Option<View>>,
-    runner: Runner,
+    pub(super) link: OnceLock<Arc<Link>>,
+    /// The hub's settings as they came last.
+    view: RwLock<Option<Arc<View>>>,
+    /// The generation of that view.
+    generation: watch::Sender<u64>,
+    pub(super) runner: Runner,
+    /// The job keys that the service holds for its jobs.
+    pub(super) keys: Arc<leidangr::runners::keys::Keys>,
+    /// The service's own bus: its job store publishes there, and the hub is told of each of its stores.
+    pub(super) bus: straumr::Bus,
+    /// The owners of the registry's tasks, ended at prepare-stop.
+    tree: saman::tree::Tree,
+    #[cfg(all(unix, not(target_os = "android")))]
+    pub(super) registry: OnceLock<Arc<leidangr::runners::registry::Registry>>,
+    /// What the hub was told of the live jobs.
+    pub(super) told: Told,
+}
+
+/// The settings by name, as the view holds them now.
+pub(super) struct Views(Option<Arc<View>>);
+
+impl Views {
+    pub(super) fn view(&self) -> villa::Result<&View> {
+        self.0
+            .as_deref()
+            .ok_or_else(|| villa::Error::unavailable("no settings have come from the hub yet"))
+    }
+}
+
+impl hattr::reads::Reads for Views {
+    fn read(&self, name: &str) -> villa::Result<Value> {
+        hattr::reads::Reads::read(self.view()?, name)
+    }
+
+    fn read_strict(&self, name: &str, project: &str) -> villa::Result<(Value, bool)> {
+        self.view()?.read_strict(name, project)
+    }
+
+    fn read_sent(&self, name: &str, project: &str) -> villa::Result<Option<Value>> {
+        self.view()?.read_sent(name, project)
+    }
+
+    fn generation(&self) -> u64 {
+        self.0.as_ref().map_or(0, |v| v.generation())
+    }
 }
 
 struct Jobs(Arc<Inner>);
@@ -72,7 +126,11 @@ fn internal(e: impl std::fmt::Display) -> wire::Error {
 
 impl Inner {
     /// A call into the hub. No answer is `Unavailable`; the hub's refusal keeps its words.
-    async fn ask<T: DeserializeOwned>(&self, method: &str, params: Value) -> villa::Result<T> {
+    pub(super) async fn ask<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> villa::Result<T> {
         let gone = || villa::Error::unavailable("the hub does not answer");
         let link = self.link.get().ok_or_else(gone)?;
         let asked = link.call(method, params, None).map_err(|_| gone())?;
@@ -86,19 +144,65 @@ impl Inner {
     /// The settings are DATA from now on.
     fn settings(&self, data: &Value) -> villa::Result<()> {
         let view = View::new(data)?;
-        *self
-            .view
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(view);
+        let generation = view.generation();
+        *self.view.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(view));
+        self.generation.send_replace(generation);
+        self.settings_changed();
         Ok(())
     }
 
+    /// Puts the settings to work in a queue that is open; one that opens later reads them then.
+    fn settings_changed(&self) {
+        let Some(queue) = self.runner.queue() else {
+            return;
+        };
+        queue.sizing_changed();
+        let views = self.views();
+        queue.send_modes_changed(move |project| {
+            // a project whose own values do not read answers none: never the global value in its place
+            let (value, seen) = views
+                .view()
+                .ok()?
+                .effective("runners.send", Some(project))
+                .ok()?;
+            value.as_str().filter(|_| seen).and_then(SendMode::parse)
+        });
+    }
+
+    /// The generation of the live jobs that the hub has once it takes what is told now.
+    fn generation(&self) -> u64 {
+        self.link
+            .get()
+            .map_or(0, |link| self.told.sync(link, &self.runner))
+    }
+
+    pub(super) fn views(&self) -> Views {
+        Views(
+            self.view
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        )
+    }
+
     fn setting(&self, name: &str) -> Option<Value> {
-        let view = self
-            .view
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        view.as_ref()?.effective(name, None).ok().map(|(v, _)| v)
+        hattr::reads::Reads::read(&self.views(), name).ok()
+    }
+
+    /// Ends when the view is of generation GENERATION or later: a bound that passes is no answer.
+    pub(super) async fn arrived(&self, generation: u64) -> villa::Result<()> {
+        let mut seen = self.generation.subscribe();
+        let wait = seen.wait_for(|g| *g >= generation);
+        match crate::clock::timeout(super::GENERATION_WITHIN, wait).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) => return Err(villa::Error::unavailable("the settings have no sender")),
+            Err(_elapsed) => {
+                return Err(villa::Error::timeout(
+                    "the settings of the hub's answer have not arrived",
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Opens the runner over the hooks, once.
@@ -113,6 +217,7 @@ impl Inner {
                 events: Some(inner.clone() as Arc<dyn Events>),
                 sessions: Some(inner.clone() as Arc<dyn SessionMachines>),
                 bundles: Some(crate::runners::methods::bundles(b)),
+                keys: inner.keys.clone(),
                 log_watch: Some(Arc::new(crate::exec::log_watch::watch)),
                 ..Hooks::new(b)
             };
@@ -127,7 +232,69 @@ impl Inner {
             inner.runner.open(b, inner.exec_root.clone(), hooks);
         })
         .await
-        .map_err(|e| villa::Error::internal(e.to_string()))
+        .map_err(|e| villa::Error::internal(e.to_string()))?;
+        #[cfg(all(unix, not(target_os = "android")))]
+        self.open_registry().await?;
+        Ok(())
+    }
+
+    /// The registry over the hub's records, and its links to the runners, in the background: an unreachable runner
+    /// delays nothing.
+    #[cfg(all(unix, not(target_os = "android")))]
+    async fn open_registry(self: &Arc<Self>) -> villa::Result<()> {
+        use leidangr::runners::registry::{Cfg, Registry};
+        let (Some(link), Some(queue)) = (self.link.get().cloned(), self.runner.queue()) else {
+            return Err(villa::Error::unavailable("the runners' queue did not open"));
+        };
+        if self.registry.get().is_some() {
+            return Ok(());
+        }
+        let inner = self.clone();
+        let registry = crate::clock::blocking(move |b| {
+            let runtime_dir = crate::runners::methods::link_dir(
+                b,
+                stig::var_os(stig::SYSTEM_RUNTIME_VAR).map(PathBuf::from),
+            )
+            .map_err(|e| villa::Error::internal(e.message))?;
+            let images = inner.clone();
+            let toolchains = inner.clone();
+            Ok::<_, villa::Error>(Registry::new(Cfg {
+                transport: Arc::new(crate::runners::transport::OpensshTransport::new(
+                    runtime_dir.clone(),
+                )),
+                store: Arc::new(super::Records(link)),
+                queue,
+                hub_id: "hub".into(),
+                hub_boot_id: crate::runners::methods::hub_boot_id(b),
+                runtime_dir,
+                bundles: crate::runners::methods::bundles(b),
+                bundle_foreign: crate::update::manifest::own_bundle_reason(b),
+                images: Arc::new(move || {
+                    images
+                        .setting("runners.image")
+                        .and_then(|v| v.as_str().map(String::from))
+                        .filter(|s| !s.is_empty())
+                        .into_iter()
+                        .collect()
+                }),
+                toolchains: Arc::new(move || {
+                    toolchains
+                        .setting("runners.mac-toolchains")
+                        .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+                        .unwrap_or_default()
+                }),
+            }))
+        })
+        .await
+        .map_err(|e| villa::Error::internal(e.to_string()))??;
+        let registry = self.registry.get_or_init(|| Arc::new(registry)).clone();
+        registry.start(&self.tree);
+        let inner = self.clone();
+        crate::clock::spawn_in(&self.tree, "runners:connect", async move {
+            registry.connect_all().await;
+            leidangr::runners::methods::changed(&*inner).await;
+        });
+        Ok(())
     }
 }
 
@@ -178,15 +345,72 @@ impl SessionMachines for Inner {
     }
 }
 
+impl Inner {
+    /// A row that the hub forwarded as its call HANDLE, made by CALLER.
+    async fn row(
+        &self,
+        handle: port::Handle,
+        method: &str,
+        params: &Value,
+        caller: LinkCaller,
+    ) -> Result<Served, wire::Error> {
+        let no_row = || {
+            wire::Error::new(
+                ErrorCode::NoMethod,
+                format!("the jobs service takes no such call: {method}"),
+            )
+        };
+        let row = runstav::registry::find(method).ok_or_else(no_row)?;
+        let (params, ignored) = (row.decode)(params)?;
+        let caller = stofn::caller::Caller {
+            class: caller.class,
+            sid: caller.sid,
+            job: caller.job,
+            conn_id: caller.conn_id,
+        };
+        let result = leidangr::rows::serve(self, &handle, &caller, params)
+            .await
+            .ok_or_else(no_row)??;
+        Ok(Served {
+            result,
+            ignored,
+            generation: self.generation(),
+        })
+    }
+}
+
 impl Handler for Jobs {
     fn call(
         self: Arc<Self>,
         method: String,
         params: Value,
-        _caller: Option<LinkCaller>,
+        caller: Option<LinkCaller>,
+    ) -> Boxed<'static, Result<Served, wire::Error>> {
+        self.forwarded(0, method, params, caller)
+    }
+
+    fn forwarded(
+        self: Arc<Self>,
+        id: u64,
+        method: String,
+        params: Value,
+        caller: Option<LinkCaller>,
     ) -> Boxed<'static, Result<Served, wire::Error>> {
         let inner = self.0.clone();
         Box::pin(async move {
+            if let Some(caller) = caller {
+                return inner.row(id, &method, &params, caller).await;
+            }
+            // the hub's own questions about the jobs; one that only tells needs no answer of its own
+            if let Some(answered) =
+                leidangr::port_serve::serve(&inner.runner, &method, params.clone()).await
+            {
+                return Ok(Served {
+                    result: answered?,
+                    ignored: Vec::new(),
+                    generation: inner.generation(),
+                });
+            }
             let result = match method.as_str() {
                 SETTINGS => {
                     inner.settings(&params).map_err(internal)?;
@@ -208,15 +432,25 @@ impl Handler for Jobs {
             Ok(Served {
                 result,
                 ignored: Vec::new(),
-                generation: 0,
+                generation: inner.generation(),
             })
         })
     }
 
     fn linked(&self, link: Arc<Link>) {
-        if self.0.link.set(link).is_err() {
+        if self.0.link.set(link.clone()).is_err() {
             tracing::warn!("the jobs service was linked two times");
+            return;
         }
+        let bus = self.0.bus.clone();
+        let wire = Line(link.clone());
+        crate::clock::spawn_in(&self.0.tree, "runners:stores", async move {
+            muninn::far::tell_stores(&bus, &[], &wire).await;
+        });
+        // the ends are taken now, before the queue opens
+        let ends = self.0.runner.subscribe();
+        let following = live::follow(self.0.clone(), link, ends);
+        crate::clock::spawn_in(&self.0.tree, "runners:live", following);
     }
 
     fn event(&self, event: &str, data: Value) {
@@ -230,13 +464,9 @@ impl Handler for Jobs {
     fn prepare_stop(self: Arc<Self>) -> Boxed<'static, ()> {
         let inner = self.0.clone();
         Box::pin(async move {
-            inner.runner.end_networked().await;
-            inner.runner.stop_tasks().await;
-            let closed =
-                crate::clock::blocking(move |b| drop(inner.runner.shutdown_queue(b))).await;
-            if let Err(e) = closed {
-                tracing::warn!("the queue did not stop: {e}");
-            }
+            // the registry's links and the telling of the stores first, then the runner
+            inner.tree.stop(&saman::Cancel::new()).await;
+            inner.runner.prepare_stop().await;
         })
     }
 }

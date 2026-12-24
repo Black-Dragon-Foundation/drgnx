@@ -1,14 +1,55 @@
-//! What the deny-list names goes out of a project's stores at its open, before anything answers from them: the rows of the
-//! code index (the base's and each worktree's), the hunks of the change history, and the vectors that only they had.
-//! While a project is open, its index passes check each file against the list that is in force.
+//! What the user keeps out goes out of a project's stores at its open, before anything answers from them.
+//!
+//! - **The deny-list**: the rows of the code index (the base's and each worktree's), the hunks of the change history, and the
+//!   vectors that only they had.
+//! - **The settings** (`search.rules`, `search.off`), at the first open under other ones: the rows of what they ignore, the
+//!   vectors of that and of what is `no-embed` (the pass after the open brings a `no-embed` file's row back, without a
+//!   vector), and everything when the search is off, the change history too. Under rules alone the history keeps the text of
+//!   these files for the search by word, as it does for a commit that it reads under such a rule ([`Treat::Keyword`]).
+//!
+//! While a project is open, its index passes check each file against the list that is in force and the rules that it was
+//! opened with; other settings open it again.
 
 use super::*;
+use crate::search::history::Treat;
+use hrafn::rules::RuleSet;
 use hrafn::snapshot::Change;
 use hrafn::{FileRow, View};
 
-/// Vectors of denied files may be left in the caches: set in the transaction that takes their rows out, and cleared when
-/// the vectors are gone, so an open that was cut between the two ends the work at the next one.
+/// Vectors of files that are out may be left in the caches: set in the transaction that takes their rows out, and cleared
+/// when the vectors are gone, so an open that was cut between the two ends the work at the next one.
 const META_FORGET: &str = "deny.forget-vectors";
+
+/// The settings that the stores hold to: written when what they keep out is gone, so an open that was cut before does the
+/// work again.
+const META_RULES: &str = "rules.of-settings";
+
+/// What the settings keep out, for the stores that were made under other ones.
+#[derive(Clone)]
+enum NewRules {
+    /// The search is off: everything.
+    Off,
+    By(Filter),
+}
+
+impl NewRules {
+    /// Whether the row of REL goes.
+    fn drops(&self, b: &saman::Blocking, rel: &str) -> bool {
+        match self {
+            NewRules::Off => true,
+            NewRules::By(rules) => !rules.keeps_row(b, rel),
+        }
+    }
+
+    /// How the history keeps the hunks of REL.
+    fn treat(&self, b: &saman::Blocking, rel: &str) -> Treat {
+        match self {
+            // the history goes whole
+            NewRules::Off => Treat::Names,
+            NewRules::By(rules) => rules.treat(b, rel),
+        }
+    }
+}
 
 /// A row of a view: its tree (0: the base), its path, and whether it is content (no: a tombstone).
 type Seen = (i64, String, bool);
@@ -20,42 +61,60 @@ impl Inner {
         list.reaches(&at) && list.check(b, &at) != Verdict::Allowed
     }
 
-    /// Everything of the files that LIST denies, out of the project's stores.
-    pub(super) async fn drop_denied(&self, list: &Arc<DenyList>) -> Result<(), ProjectError> {
-        let changes = self.denied_rows(list).await?;
+    /// Everything of the files that LIST denies or that the settings keep out, out of the project's stores.
+    pub(super) async fn drop_kept_out(&self, list: &Arc<DenyList>) -> Result<(), ProjectError> {
+        // a history that was never read has nothing to drop, and is not made here
+        let path = super::super::history::history_path(&self.state_dir, &self.id);
+        let has_history = eitri::fs::present_async(&path).await;
+        let settings = settings_text(&self.config);
+        let new_rules = if self.store.meta_get(META_RULES).await?.as_ref() == Some(&settings) {
+            None
+        } else {
+            self.new_rules(has_history).await?
+        };
+        let changes = self.rows_out(list, new_rules.as_ref()).await?;
         if !changes.is_empty() {
             tracing::info!(
-                "search: {}: the deny-list takes {} rows out of the index",
+                "search: {}: the deny-list and the settings take {} rows out of the index",
                 self.root.display(),
                 changes.len()
             );
             self.mark_and(changes).await?;
         }
-        // a history that was never read has nothing to drop, and is not made here
-        let path = super::super::history::history_path(&self.state_dir, &self.id);
         let owes = self
             .store
             .meta_get(META_FORGET)
             .await?
             .is_some_and(|v| v == "1");
-        let history = if (owes || list.reaches(&self.base)) && eitri::fs::present_async(&path).await
-        {
+        let looks = owes || new_rules.is_some() || list.reaches(&self.base);
+        let history = if looks && has_history {
             Some(self.history().await?)
         } else {
             None
         };
-        if let Some(h) = &history {
+        if let (Some(h), Some(NewRules::Off)) = (&history, &new_rules) {
+            self.mark_and(Vec::new()).await?;
+            h.clear().await?;
+        } else if let Some(h) = &history {
             let (list, base, kept) = (list.clone(), self.base.clone(), h.kept_paths().await?);
-            let denied: Vec<String> = saman::blocking::FS
+            let (names, words): (Vec<String>, Vec<String>) = saman::blocking::FS
                 .run("muninn-deny-history", move |b| {
-                    kept.into_iter()
-                        .filter(|p| Inner::denied_by(&list, b, &base, p))
-                        .collect()
+                    let (mut names, mut words) = (Vec::new(), Vec::new());
+                    for p in kept {
+                        let treat = new_rules.as_ref().map(|r| r.treat(b, &p));
+                        if treat == Some(Treat::Names) || Inner::denied_by(&list, b, &base, &p) {
+                            names.push(p);
+                        } else if treat == Some(Treat::Keyword) {
+                            words.push(p);
+                        }
+                    }
+                    (names, words)
                 })
                 .await?;
-            if !denied.is_empty() {
+            if !names.is_empty() || !words.is_empty() {
                 self.mark_and(Vec::new()).await?;
-                h.names_only(denied).await?;
+                h.names_only(names).await?;
+                h.words_only(words).await?;
             }
         }
         if self
@@ -73,12 +132,41 @@ impl Inner {
                 n += hrafn::forget(&self.store, &cache).await?;
             }
             tracing::info!(
-                "search: {}: {n} vectors of denied files are gone",
+                "search: {}: {n} vectors of files that are kept out are gone",
                 self.root.display()
             );
             self.store.meta_set(META_FORGET, "0").await?;
         }
+        if self.store.meta_get(META_RULES).await?.as_ref() != Some(&settings) {
+            self.store.meta_set(META_RULES, &settings).await?;
+        }
         Ok(())
+    }
+
+    /// The rules of the settings now, for stores that were made under other ones; none when the stores are empty.
+    async fn new_rules(&self, has_history: bool) -> Result<Option<NewRules>, ProjectError> {
+        let has_rows: bool = self
+            .store
+            .handle()
+            .read(|c| {
+                let any = c.query_row("select exists(select 1 from file)", [], |r| r.get(0))?;
+                Ok(any)
+            })
+            .await
+            .map_err(StoreError::from)?;
+        if !has_rows && !has_history {
+            return Ok(None);
+        }
+        if self.config.off {
+            return Ok(Some(NewRules::Off));
+        }
+        let (base, user) = (self.base.clone(), self.config.user.clone());
+        // the list has its own say on each row
+        let any: Arc<hrafn::rules::Allow<'static>> = Arc::new(|_: &saman::Blocking, _: &str| true);
+        let rules = clock::blocking(move |b| Filter::read(b, &base, &user, any))
+            .await
+            .map_err(io::Error::other)??;
+        Ok(Some(NewRules::By(rules)))
     }
 
     /// CHANGES and the mark that vectors are owed a removal, in one transaction.
@@ -91,10 +179,15 @@ impl Inner {
         Ok(())
     }
 
-    /// What takes the files that LIST denies out of every view. The base's rows go first: that gives each worktree a row
-    /// of its own for a file that it showed through the base, and the worktree's part then takes out the ones that are
-    /// denied there (a worktree is another folder, so the list may deny a file in one and not in the other).
-    async fn denied_rows(&self, list: &Arc<DenyList>) -> Result<Vec<Change>, ProjectError> {
+    /// What takes the files that LIST denies, and those that RULES drop, out of every view. The base's rows go first: that
+    /// gives each worktree a row of its own for a file that it showed through the base, and the worktree's part then takes
+    /// out the ones that are denied there (a worktree is another folder, so the list may deny a file in one and not in the
+    /// other).
+    async fn rows_out(
+        &self,
+        list: &Arc<DenyList>,
+        rules: Option<&NewRules>,
+    ) -> Result<Vec<Change>, ProjectError> {
         let trees: Vec<(hrafn::TreeId, PathBuf)> = self
             .store
             .trees()
@@ -102,7 +195,8 @@ impl Inner {
             .into_iter()
             .map(|t| (t.id, PathBuf::from(t.root)))
             .collect();
-        if !list.reaches(&self.base) && !trees.iter().any(|(_, r)| list.reaches(r)) {
+        let reaches = list.reaches(&self.base) || trees.iter().any(|(_, r)| list.reaches(r));
+        if rules.is_none() && !reaches {
             return Ok(Vec::new());
         }
         let rows: Vec<Seen> = self
@@ -117,15 +211,32 @@ impl Inner {
             })
             .await
             .map_err(StoreError::from)?;
-        let (list, base) = (list.clone(), self.base.clone());
+        let (list, base, rules) = (list.clone(), self.base.clone(), rules.cloned());
         Ok(saman::blocking::FS
             .run("muninn-deny-rows", move |b| {
                 changes_of(&rows, &base, &trees, |root, rel| {
-                    Inner::denied_by(&list, b, root, rel)
+                    rules.as_ref().is_some_and(|r| r.drops(b, rel))
+                        || Inner::denied_by(&list, b, root, rel)
                 })
             })
             .await?)
     }
+}
+
+/// CONFIG as the text that [`META_RULES`] keeps.
+fn settings_text(config: &Config) -> String {
+    let RuleSet {
+        include,
+        ignore,
+        no_embed,
+    } = &config.user;
+    serde_json::json!({
+        "off": config.off,
+        "include": include,
+        "ignore": ignore,
+        "no-embed": no_embed,
+    })
+    .to_string()
 }
 
 /// The changes that take each file of ROWS that DENIED names out of its view: the base at BASE, and TREES.

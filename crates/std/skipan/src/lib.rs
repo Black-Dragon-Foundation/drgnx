@@ -25,7 +25,7 @@ mod shipped;
 mod theme;
 mod wire;
 use file::FileSpec;
-pub use file::parse_toml;
+pub use file::{inside, parse_toml};
 pub use shipped::define_shipped;
 pub use theme::{THEME_KEY, ThemeSwitch};
 
@@ -167,7 +167,23 @@ pub enum Merge {
     /// For a set-like list: the levels' items are joined, and a level drops an item of a lower one with a
     /// `KEY-remove` list beside the key.
     Union,
+    /// As `Replace`, but the value of the repository's file ([`Level::Project`]) is joined with the one below it: a
+    /// repository can make the user's value stricter, and never less strict.
+    Narrow(Narrow),
 }
+
+/// The join of a [`Merge::Narrow`] setting: the repository's value, then the one below it (the user's), give the value for
+/// the project. The definer knows what stricter is for its key.
+#[derive(Clone, Copy, Debug)]
+pub struct Narrow(pub fn(&Value, &Value) -> Value);
+
+impl PartialEq for Narrow {
+    fn eq(&self, other: &Narrow) -> bool {
+        std::ptr::fn_addr_eq(self.0, other.0)
+    }
+}
+
+impl Eq for Narrow {}
 
 /// What a bad entry in a file does to its setting.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -401,29 +417,50 @@ impl SettingsSnapshot {
         if def.merge == Merge::Union {
             return Ok(self.resolve_union(key, def, scope));
         }
+        let (value, from) = self.most_specific(key, def, scope, None);
+        if let Merge::Narrow(join) = def.merge
+            && from.level == Level::Project
+        {
+            let (below, _) = self.most_specific(key, def, scope, Some(Level::Project));
+            return Ok((join.0(value, below), from));
+        }
+        Ok((value.clone(), from))
+    }
+
+    /// The value of the most specific level that has one, of the levels under UNDER when it is given.
+    fn most_specific<'a>(
+        &'a self,
+        key: &str,
+        def: &'a Def,
+        scope: &Scope,
+        under: Option<Level>,
+    ) -> (&'a Value, Provenance) {
         for level in Level::ALL.into_iter().rev() {
             if level == Level::BuiltIn {
                 break;
             }
+            if under.is_some_and(|under| level >= under) {
+                continue;
+            }
             for tag in scope.tags(level).into_iter().flatten() {
                 if let Some(e) = self.entry(key, level, tag) {
-                    return Ok((
-                        e.value.clone(),
+                    return (
+                        &e.value,
                         Provenance {
                             level,
                             source: e.source.clone(),
                         },
-                    ));
+                    );
                 }
             }
         }
-        Ok((
-            def.default.clone(),
+        (
+            &def.default,
             Provenance {
                 level: Level::BuiltIn,
                 source: Source::Default,
             },
-        ))
+        )
     }
 
     /// The levels' lists joined from the least specific up: each level first drops what it removes, then adds its
@@ -481,6 +518,22 @@ impl SettingsSnapshot {
         Ok(self.resolve(key, scope)?.1)
     }
 
+    /// Where the setting's value for SCOPE comes from, the most specific one first: two when a repository's value is joined
+    /// with one below it ([`Merge::Narrow`]).
+    pub fn sources_in(&self, key: &str, scope: &Scope) -> villa::Result<Vec<Provenance>> {
+        let def = self.def(key)?;
+        let from = self.resolve(key, scope)?.1;
+        let below = match def.merge {
+            Merge::Narrow(_) if from.level == Level::Project => {
+                Some(self.most_specific(key, def, scope, Some(Level::Project)).1)
+            }
+            _ => None,
+        };
+        // the shipped value says nothing: the repository's stands as it is
+        let below = below.filter(|p| p.level != Level::BuiltIn);
+        Ok(std::iter::once(from).chain(below).collect())
+    }
+
     /// The level whose file can say another value of KEY for SCOPE than the value here, and why: the last read refused
     /// the file, or its entry of KEY. None when no such file can change the value (a more specific level holds it, or
     /// every file was read). For a reader that must not go on with a fallback.
@@ -516,8 +569,14 @@ impl SettingsSnapshot {
                 if let Some((why, path, line)) = problem {
                     return Some((level, why, path.as_deref(), line));
                 }
-                // this value holds, whatever a file below says; a union takes every level
-                if def.merge == Merge::Replace && self.entry(key, level, tag).is_some() {
+                // this value holds, whatever a file below says; a union takes every level, and a repository's value that is
+                // joined takes the one below it
+                let holds = match def.merge {
+                    Merge::Replace => true,
+                    Merge::Union => false,
+                    Merge::Narrow(_) => level != Level::Project,
+                };
+                if holds && self.entry(key, level, tag).is_some() {
                     return None;
                 }
             }

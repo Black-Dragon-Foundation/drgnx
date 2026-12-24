@@ -13,6 +13,10 @@ impl Project {
     /// proved model's cache; tier 2 then embeds what is missing.
     pub async fn history_sync(&self) -> Result<SyncReport, ProjectError> {
         let h = self.inner.history().await?;
+        if self.inner.config.off {
+            // the open took it all out, and nothing comes in while the search is off
+            return Ok(SyncReport::default());
+        }
         let inner = self.inner.clone();
         let allow: Arc<hrafn::rules::Allow<'static>> =
             Arc::new(move |b: &saman::Blocking, p: &str| inner.allowed(b, p));

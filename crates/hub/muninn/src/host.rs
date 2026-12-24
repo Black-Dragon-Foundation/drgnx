@@ -2,11 +2,14 @@
 //! service never names the front.
 
 use crate::embed::ProviderEmbedder;
+use crate::far::any_path;
 use crate::search::history::graph::CommitLinks;
 use hattr::host::{Boxed, Reader};
 use hattr::overrides::Override;
 use norn::write::memory::anchors::{FileAnchor, Verdict};
+use runstav::methods::search::ChainEntry;
 use runstav::wire::Error;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -36,9 +39,10 @@ pub struct EditorTexts {
 }
 
 /// The files that the records' anchors name.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Anchored {
     /// The folder whose files the records name.
+    #[serde(with = "any_path")]
     pub folder: PathBuf,
     /// The file anchors of the memories that are current.
     pub anchors: Vec<FileAnchor>,
@@ -46,10 +50,14 @@ pub struct Anchored {
 
 /// What the search service does to a project: the hub keeps the list of the projects that are open, and the service, which
 /// opens and closes them, tells it each step. An epoch names one opening ([`Host::project_moved`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProjectMove {
-    /// It is being opened; its main checkout is ROOT.
-    Opens { root: PathBuf },
+    /// It is being opened; its main checkout is ROOT. BY_NAME: the user asks for its index, and no question needs it.
+    Opens {
+        #[serde(with = "any_path")]
+        root: PathBuf,
+        by_name: bool,
+    },
     /// The opening EPOCH ended well.
     Opened { epoch: u64 },
     /// The opening EPOCH failed.
@@ -65,7 +73,7 @@ pub enum ProjectMove {
 }
 
 /// Why a project is not open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OpenFail {
     /// Its folder is not there.
     Gone,
@@ -76,7 +84,7 @@ pub enum OpenFail {
 }
 
 /// Why a project is closed and opened again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reopen {
     /// The deny-list moved and touches it.
     DenyListMoved,
@@ -84,12 +92,15 @@ pub enum Reopen {
     EngineInstalled,
     /// Its base is another checkout.
     BaseMoved,
+    /// `search.rules` or `search.off` has another value for it.
+    SettingsMoved,
 }
 
 /// The project that a folder is in.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectIs {
     /// Its main checkout.
+    #[serde(with = "any_path")]
     pub root: PathBuf,
     /// The id that its index and its settings are kept under.
     pub id: String,
@@ -144,14 +155,16 @@ pub trait Host: Reader + WhichProject {
     /// The search does M to the project ID. The step counts from this call, whether the answer is awaited or not, so the
     /// steps of one project count in the order of the calls. The answer is the epoch of the opening that the hub's list has
     /// for it now (none: it has none), or the hub's refusal in words: a project whose [`ProjectMove::Opens`] is refused is
-    /// not opened.
-    fn project_moved<'a>(
-        &'a self,
-        id: &'a str,
+    /// not opened. The future borrows nothing: the step is done, or is on its way, when this returns.
+    fn project_moved(
+        &self,
+        id: &str,
         m: ProjectMove,
-    ) -> Boxed<'a, Result<Option<u64>, String>>;
-    /// The names under which the settings of the project of AT are kept; an error is never "no project".
-    fn project_names<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>>;
+    ) -> Boxed<'static, Result<Option<u64>, String>>;
+    /// The names under which [`Reader::reads`] has the settings of the project of AT: its id, which has the values of its
+    /// files, then the name of its folder, under which a client may have sent some. The files are read before the answer,
+    /// so what they say counts for the reads after it. An error is never "no project".
+    fn settings_of<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>>;
     /// A sandboxed job wrote in the repository of ROOT, so git runs there only in a sandbox.  True when the answer
     /// cannot be read.
     fn is_touched<'a>(&'a self, root: &'a Path) -> Boxed<'a, bool>;
@@ -190,6 +203,13 @@ pub trait Host: Reader + WhichProject {
     fn file_anchors(&self) -> Boxed<'_, villa::Result<Option<Anchored>>>;
     /// Writes what a look at the anchored files found.
     fn settle_anchors(&self, verdicts: Vec<Verdict>) -> Boxed<'_, villa::Result<()>>;
+    /// The chain of the hub's entity embedder can be another one now: a model or the engine came or went. With RETRY the user
+    /// also wants each embedder of it that does not answer asked again at once.
+    fn chain_moved(&self, retry: bool) -> Boxed<'_, ()>;
+    /// That chain as its last step left it, each entry's state.
+    fn chain_entries(&self) -> Boxed<'_, Result<Vec<ChainEntry>, Error>>;
+    /// The packs' parsers were loaded again here. The hub has parsers of its own, and has loaded them again when it answers.
+    fn packs_loaded(&self) -> Boxed<'_, Result<(), Error>>;
 }
 
 /// The hub's spend store, for the parts of the search that send texts away. They live as long as a project and hold no hub:
@@ -221,15 +241,15 @@ impl<H: WhichProject + ?Sized> WhichProject for Arc<H> {
 }
 
 impl<H: Host + ?Sized> Host for Arc<H> {
-    fn project_moved<'a>(
-        &'a self,
-        id: &'a str,
+    fn project_moved(
+        &self,
+        id: &str,
         m: ProjectMove,
-    ) -> Boxed<'a, Result<Option<u64>, String>> {
+    ) -> Boxed<'static, Result<Option<u64>, String>> {
         (**self).project_moved(id, m)
     }
-    fn project_names<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
-        (**self).project_names(at)
+    fn settings_of<'a>(&'a self, at: &'a Path) -> Boxed<'a, villa::Result<Vec<String>>> {
+        (**self).settings_of(at)
     }
     fn is_touched<'a>(&'a self, root: &'a Path) -> Boxed<'a, bool> {
         (**self).is_touched(root)
@@ -276,5 +296,14 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn settle_anchors(&self, verdicts: Vec<Verdict>) -> Boxed<'_, villa::Result<()>> {
         (**self).settle_anchors(verdicts)
+    }
+    fn chain_moved(&self, retry: bool) -> Boxed<'_, ()> {
+        (**self).chain_moved(retry)
+    }
+    fn chain_entries(&self) -> Boxed<'_, Result<Vec<ChainEntry>, Error>> {
+        (**self).chain_entries()
+    }
+    fn packs_loaded(&self) -> Boxed<'_, Result<(), Error>> {
+        (**self).packs_loaded()
     }
 }

@@ -136,29 +136,45 @@ pub fn builtin_rules() -> RuleSet {
 }
 
 /// `.drgnx/search.toml`'s text as a layer: `include`, `ignore` and `no-embed`, each a list of strings. Any other key,
-/// or a value that is no list of strings, is an error.
+/// or a value that is no list of strings, is an error. It names the line and what belongs there, and quotes nothing of the
+/// file, whose lines can hold a secret.
 pub fn parse_toml(text: &str) -> villa::Result<RuleSet> {
-    let doc: toml_edit::DocumentMut = text
-        .parse()
-        .map_err(|e| villa::Error::invalid(format!("not TOML: {e}")))?;
+    let bad = |at: Option<std::ops::Range<usize>>, why: &str| {
+        let start = at.map_or(0, |at| at.start).min(text.len());
+        let line = text.as_bytes()[..start]
+            .iter()
+            .filter(|&&c| c == b'\n')
+            .count()
+            + 1;
+        villa::Error::invalid(format!("line {line}: {why}"))
+    };
+    let doc = toml_edit::Document::parse(text)
+        .map_err(|e| bad(e.span(), "this is not TOML; repair the line"))?;
     let mut out = RuleSet::default();
     for (key, item) in doc.iter() {
         let slot = match key {
             "include" => &mut out.include,
             "ignore" => &mut out.ignore,
             "no-embed" => &mut out.no_embed,
-            other => {
-                return Err(villa::Error::invalid(format!(
-                    "{other:?} is not include, ignore or no-embed"
-                )));
+            _ => {
+                return Err(bad(
+                    item.span(),
+                    "only `include`, `ignore` and `no-embed` belong in this file; take the other key out",
+                ));
             }
         };
-        let list = item
-            .as_array()
-            .ok_or_else(|| villa::Error::invalid(format!("{key} is not a list of strings")))?;
+        let list = item.as_array().ok_or_else(|| {
+            bad(
+                item.span(),
+                &format!("`{key}` must be a list of strings, as in `{key} = [\"docs/**\"]`"),
+            )
+        })?;
         for v in list {
             let s = v.as_str().ok_or_else(|| {
-                villa::Error::invalid(format!("{key} holds what is not a string"))
+                bad(
+                    v.span(),
+                    &format!("each entry of `{key}` must be a string in quotes"),
+                )
             })?;
             slot.push(s.to_string());
         }
