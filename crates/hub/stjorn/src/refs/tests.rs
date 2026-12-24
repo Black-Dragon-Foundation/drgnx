@@ -164,6 +164,81 @@ fn a_merge_into_a_non_integration_branch_lands_nothing() {
     })
 }
 
+/// The project file of the repository R holds TEXT, and SETTINGS have read it.
+async fn project_file(f: &crate::records::fixture::Fix, r: &Path, text: &str) {
+    let dir = r.join(".drgnx");
+    eitri::fs::create_dir_all_async(&dir).await.unwrap();
+    eitri::fs::write_async(dir.join("settings.toml"), text)
+        .await
+        .unwrap();
+    f.settings.refresh().await;
+}
+
+/// Catches: a watcher that judges a repository's merges by the branches of no project. The merge into the project's own
+/// integration branch lands; by the shipped branches it would be refused, and a refusal is final. While the project's
+/// file cannot be read, no merge moves.
+#[test]
+fn a_look_judges_a_merge_by_its_own_projects_branches() {
+    saman::block_on_current(async move {
+        let f = fixed().await;
+        let (r, head) = repo(f._dir.path()).await;
+        project_file(&f, &r, "work.integration-branches = [\"next\"\n").await;
+        let id = queue(&f.db, &r, "next", &head).await;
+        merge_into(&r, "task/a", "next").await;
+        let e = look(&f.db, &r, &f.settings).await.unwrap_err();
+        assert!(e.to_string().contains("settings.toml"), "{e}");
+        assert!(matches!(state(&f.db, &id).await, MergeState::Queued { .. }));
+        project_file(&f, &r, "work.integration-branches = [\"next\"]\n").await;
+        let landed = look(&f.db, &r, &f.settings).await.unwrap();
+        assert_eq!(landed.len(), 1, "{landed:?}");
+        assert!(matches!(state(&f.db, &id).await, MergeState::Landed { .. }));
+    })
+}
+
+/// Catches: a ledger's branch judged by the branches of no project. The plan's branch is merged into `next`, which is an
+/// integration branch only by the project's own file; while that file cannot be read, nothing is said of the branch.
+#[test]
+fn a_ledgers_branch_is_judged_by_its_own_projects_branches() {
+    saman::block_on_current(async move {
+        let mut f = fixed().await;
+        let (r, _) = repo(f._dir.path()).await;
+        merge_into(&r, "task/a", "next").await;
+        let wt = f._dir.path().join("wt");
+        git(
+            &r,
+            &["worktree", "add", "-q", wt.to_str().unwrap(), "task/a"],
+        )
+        .await;
+        let plans = wt.join("docs/plans/drgnx");
+        eitri::fs::create_dir_all_async(&plans).await.unwrap();
+        let plan = plans.join("w.md");
+        for (at, text) in [
+            (plan.clone(), "# W\n\n### Task 1: a\n\n- [x] x\n"),
+            (plans.join("w.ledger.md"), "# Ledger\n\nnothing yet\n"),
+        ] {
+            eitri::fs::write_async(at, text).await.unwrap();
+        }
+        project_file(&f, &r, "work.integration-branches = [\"next\"\n").await;
+        f.root = wt;
+        f.import(None, false).await;
+        let head = crate::records::adopt::tests::head_id(&f, &plan).await;
+        assert!(!head.is_empty(), "the plan was read");
+        // "" while the plan says nothing of its branch
+        let merged = async || {
+            crate::records::adopt::tests::one(
+                &f,
+                "select cast(json_extract(data, '$.git.merged') as text) from entity where id = ?1",
+                vec![head.clone()],
+            )
+            .await
+        };
+        assert_eq!(merged().await, "");
+        project_file(&f, &r, "work.integration-branches = [\"next\"]\n").await;
+        f.sync(&plan).await;
+        assert_eq!(merged().await, "1");
+    })
+}
+
 /// C2: a merge queued in another repository is never moved by this one's refs, though its branch name is here too.
 #[test]
 fn another_repositorys_merge_is_left_alone() {

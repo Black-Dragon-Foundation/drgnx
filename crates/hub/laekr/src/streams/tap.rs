@@ -117,10 +117,18 @@ pub async fn watch_folder(f: &dyn Host, root: &Path) {
         f.settings().clone(),
     );
     // the integration branches are watched by their refs: a merge made in a worktree the hub does not watch lands too
-    let (watched, branches) = (
-        project.clone(),
-        f.settings().values_for(None).work_integration_branches,
-    );
+    let watched = project.clone();
+    let branches = match f
+        .settings()
+        .integration_branches_in(project.base_root())
+        .await
+    {
+        Ok(branches) => branches,
+        Err(e) => {
+            tracing::warn!("search: the integration branches are not watched by their refs: {e}");
+            Vec::new()
+        }
+    };
     annall::done(
         crate::clock::blocking(move |b| {
             for branch in &branches {

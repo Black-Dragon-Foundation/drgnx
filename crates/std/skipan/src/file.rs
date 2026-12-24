@@ -190,8 +190,9 @@ pub fn parse_toml(text: &str) -> villa::Result<Value> {
 pub(crate) struct Parsed {
     pub entries: BTreeMap<String, Entry>,
     pub problems: Vec<String>,
-    /// Keys whose entry was refused (not restricted): a `LastGood` setting keeps its previous entry.
-    pub bad: Vec<String>,
+    /// Keys whose entry was refused (not restricted), each with its problem: a `LastGood` setting keeps its previous
+    /// entry.
+    pub bad: BTreeMap<String, String>,
 }
 
 struct Reader<'a> {
@@ -211,6 +212,13 @@ impl Reader<'_> {
         self.out
             .problems
             .push(format!("{}:{line}: {message}", self.path.display()));
+    }
+
+    /// The entry of KEY is refused: one problem, and KEY is one of the bad ones.
+    fn refuse(&mut self, key: &str, line: u32, message: String) {
+        let problem = format!("{}:{line}: {message}", self.path.display());
+        self.out.problems.push(problem.clone());
+        self.out.bad.insert(key.to_string(), problem);
     }
 
     fn walk(&mut self, b: &saman::Blocking, table: &Table, prefix: &str, depth: usize) {
@@ -264,19 +272,24 @@ impl Reader<'_> {
         let json = match item_json(item, 0) {
             Ok(j) => j,
             Err(m) => {
-                self.problem(line, format!("the value of `{key}` is not usable: {m}"));
-                self.out.bad.push(key.to_string());
+                self.refuse(
+                    key,
+                    line,
+                    format!("the value of `{key}` is not usable: {m}"),
+                );
                 return;
             }
         };
         let Some(value) = def.fit(&json) else {
-            self.problem(line, format!("the value of `{key}` does not fit its kind"));
-            self.out.bad.push(key.to_string());
+            self.refuse(
+                key,
+                line,
+                format!("the value of `{key}` does not fit its kind"),
+            );
             return;
         };
         if let Err(e) = def.decode(&value) {
-            self.problem(line, format!("the value of `{key}` was refused: {e}"));
-            self.out.bad.push(key.to_string());
+            self.refuse(key, line, format!("the value of `{key}` was refused: {e}"));
             return;
         }
         if escapes(b, self.rules, key, &value, self.root) {
@@ -346,7 +359,7 @@ pub(crate) fn read(b: &saman::Blocking, input: Input<'_>) -> Result<Parsed, Stri
         out: Parsed {
             entries: BTreeMap::new(),
             problems: Vec::new(),
-            bad: Vec::new(),
+            bad: BTreeMap::new(),
         },
         removes: BTreeMap::new(),
     };

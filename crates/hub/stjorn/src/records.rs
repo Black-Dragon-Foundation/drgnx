@@ -957,12 +957,7 @@ impl Mirrors {
             return Ok(0);
         }
         let acts = self.read_one(db, path).await?;
-        // the branches a ledger's branch counts as merged into (`work.integration-branches`; unbound: main or master)
-        let branches = self.settings.get().map_or_else(
-            || vec!["main".to_owned(), "master".to_owned()],
-            |s| s.values_for(None).work_integration_branches,
-        );
-        ledger_marks(db, path, &branches, &list).await?;
+        ledger_marks(db, path, self.settings.get(), &list).await?;
         board_plan_links(db, path).await?;
         plan_spec_links(db, path).await?;
         if_moved(self.lane(), db, deny, &was).await?;
@@ -1144,7 +1139,7 @@ fn plan_and_ledger(b: &saman::Blocking, path: &Path) -> Option<(PathBuf, PathBuf
 async fn ledger_marks(
     db: &CoordDb,
     path: &Path,
-    branches: &[String],
+    settings: Option<&Arc<hattr::Settings>>,
     deny: &Arc<DenyList>,
 ) -> Result<(), Error> {
     let at = path.to_path_buf();
@@ -1195,7 +1190,7 @@ async fn ledger_marks(
     }
     // a ledger in a linked git worktree gives its plan that branch, and whether it is merged (git changes on its own:
     // this is asked every time)
-    ledger_branch(db, &plan, &ledger, &marks, &tasks, branches).await?;
+    ledger_branch(db, &plan, &ledger, &marks, &tasks, settings).await?;
     ledger_rulings(db, &plan, &ledger, &text, &tasks).await?;
     // git is asked again only when the ledger or the plan's task numbers changed since the last time
     let stamp = {
@@ -1737,25 +1732,26 @@ async fn ledger_rulings(
 
 /// A ledger that lies in a linked git worktree gives its plan the worktree's branch: a `branch:COMMON:NAME` entity the plan
 /// is `on_branch` of, and on the plan `data.git` (`branch`, `worktree` while its folder exists, `repo` the main checkout,
-/// `merged`).  Merged: every task is done (its steps or its ledger) and the branch is in one of BRANCHES (the
-/// integration branches), or no longer exists.
+/// `merged`).  Merged: every task is done (its steps or its ledger) and the branch is in one of the integration branches
+/// (`work.integration-branches` of the repository's project in SETTINGS; none bound: main and master), or no longer
+/// exists.  A project whose settings cannot be read leaves what the plan says of its branch as it was: it is judged at the
+/// next read, never by the branches of another project.
 async fn ledger_branch(
     db: &CoordDb,
     plan: &Path,
     ledger: &Path,
     marks: &[saga::ledger::DoneMark],
     tasks: &[Piece],
-    branches: &[String],
+    settings: Option<&Arc<hattr::Settings>>,
 ) -> Result<(), Error> {
     let dir = ledger.parent().unwrap_or(Path::new("/")).to_path_buf();
-    let branches = branches.to_vec();
     let all_done = !tasks.is_empty()
         && tasks.iter().all(|t| {
             let number = t.data["number"].as_str().unwrap_or("");
             t.status.as_deref() == Some("done")
                 || marks.iter().any(|m| m.tasks.iter().any(|n| n == number))
         });
-    let facts = crate::clock::blocking(move |b| {
+    let linked = crate::clock::blocking(move |b| {
         let git_dir = git_out(b, &dir, &["rev-parse", "--absolute-git-dir"])?;
         let common = git_out(
             b,
@@ -1771,6 +1767,26 @@ async fn ledger_branch(
         let top = git_out(b, &dir, &["rev-parse", "--show-toplevel"])?;
         let name = git_out(b, &dir, &["rev-parse", "--abbrev-ref", "HEAD"])?;
         let repo = main_repo(b, &dir)?;
+        Some((common, top, name, repo))
+    })
+    .await
+    .map_err(|e| err(format!("git: {e}")))?;
+    let Some((common, top, name, repo)) = linked else {
+        return Ok(());
+    };
+    let branches = match settings {
+        None => vec!["main".to_owned(), "master".to_owned()],
+        Some(s) => match s.integration_branches_in(&repo).await {
+            Ok(branches) => branches,
+            Err(e) => {
+                tracing::warn!(plan = %plan.display(), "whether the plan's branch is merged is not known: {e}");
+                return Ok(());
+            }
+        },
+    };
+    let (at, of) = (repo.clone(), name.clone());
+    let merged = crate::clock::blocking(move |b| {
+        let (repo, name) = (at, of);
         let targets: Vec<&String> = branches
             .iter()
             .filter(|m| {
@@ -1788,19 +1804,15 @@ async fn ledger_branch(
             &["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")],
         )
         .is_some();
-        let merged = all_done
+        all_done
             && !targets.is_empty()
             && (!exists
                 || targets.iter().any(|m| {
                     git_out(b, &repo, &["merge-base", "--is-ancestor", &name, m]).is_some()
-                }));
-        Some((common, top, name, repo, merged))
+                }))
     })
     .await
     .map_err(|e| err(format!("git: {e}")))?;
-    let Some((common, top, name, repo, merged)) = facts else {
-        return Ok(());
-    };
     let Some(head) = pieces(db, plan)
         .await?
         .into_iter()

@@ -1369,6 +1369,63 @@ fn a_seeded_value_stands_for_a_last_good_key_whose_entry_is_bad() {
     .unwrap();
 }
 
+/// Catches: a fallback that nobody can tell from the value of the file. A file that does not parse, and a refused entry,
+/// are named with their level for the keys and the projects that they touch only; a more specific value, a read of the
+/// repaired file and a `set` that writes the entry again end it.
+#[test]
+fn a_value_that_a_file_can_contradict_names_the_file() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let file = sb.home().join("a/.drgnx/settings.toml");
+        eitri::fs::create_dir_all(b, file.parent().expect("a folder")).expect("the folder is made");
+        put(b, &file, "editor.tab-width = 4\n");
+        let s = settings();
+        s.attach_project(Level::Project, "pa", sb.home().join("a"), &file)
+            .expect("attaches");
+        s.reload(b).expect("reloads");
+        let level = |key: &str, id: &str| {
+            s.snapshot()
+                .unread_in(key, &project(id))
+                .map(|(l, why)| (l, why.contains("settings.toml")))
+        };
+        assert_eq!(level("editor.tab-width", "pa"), None);
+
+        // the whole file: each key of this project, though its last value stays; no other project
+        put(b, &file, "editor.tab-width = = 4\n");
+        s.reload(b).expect("reloads");
+        assert_eq!(
+            level("editor.tab-width", "pa"),
+            Some((Level::Project, true))
+        );
+        assert_eq!(level("editor.theme", "pa"), Some((Level::Project, true)));
+        assert_eq!(level("editor.theme", "pb"), None);
+        // a value of a more specific level is what holds, whatever the file says
+        s.set_override(b, "editor.theme", json!("dark"), Some("pa"), "test")
+            .expect("an override");
+        assert_eq!(level("editor.theme", "pa"), None);
+
+        // one entry: only its key
+        put(b, &file, "editor.tab-width = \"wide\"\n");
+        s.reload(b).expect("reloads");
+        assert_eq!(
+            level("editor.tab-width", "pa"),
+            Some((Level::Project, true))
+        );
+        assert_eq!(level("editor.wrap", "pa"), None);
+        // the entry written again by `set`, and a repair by hand after another break
+        s.set_scoped(b, "editor.tab-width", json!(3), Level::Project, "pa")
+            .expect("sets");
+        assert_eq!(level("editor.tab-width", "pa"), None);
+        put(b, &file, "= 1\n");
+        s.reload(b).expect("reloads");
+        assert_eq!(level("editor.wrap", "pa"), Some((Level::Project, true)));
+        put(b, &file, "editor.tab-width = 3\n");
+        s.reload(b).expect("reloads");
+        assert_eq!(level("editor.wrap", "pa"), None);
+    })
+    .unwrap();
+}
+
 /// Catches: a set that commits to memory or moves the generation before its file write ends (the commit moved above
 /// `eitri::replace_file`, or the generation raised on a failed set), or that tells the watchers of a set that failed.
 #[test]

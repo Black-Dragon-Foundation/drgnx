@@ -136,6 +136,116 @@ fn a_folder_that_is_not_a_repository_has_its_own_id() {
     .unwrap();
 }
 
+/// The integration branches of the project of FOLDER, or the error's text.
+fn branches_in(b: &saman::Blocking, h: &Hub, folder: &Path) -> Result<Vec<String>, String> {
+    let (s, folder) = (h.s.clone(), folder.to_path_buf());
+    saman::apart(b, "branches-in", async move {
+        s.integration_branches_in(&folder).await
+    })
+    .unwrap()
+    .map_err(|e| e.to_string())
+}
+
+/// Catches: a reader of a project's setting that gets the values of no project (the merge queue, the ref watcher, the
+/// flake proof), and one that needs the project to be served or known before. The question is asked with a folder: the
+/// main checkout, a folder inside it, a linked worktree.
+#[test]
+fn a_folder_reads_the_settings_of_its_own_project() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = tempfile::tempdir().unwrap();
+        let at = |name: &str| work.path().join(name);
+        let (shipped, team, mine) = (at("shipped"), at("team"), at("mine"));
+        for r in [&shipped, &team, &mine] {
+            repo(b, r);
+        }
+        project_file(
+            b,
+            &team,
+            "work.integration-branches = [\"develop\"]\nwork.flake-proof-runs = 7\n",
+        );
+        h.s.set_project_local_for_root(
+            b,
+            &mine,
+            "work.integration-branches",
+            serde_json::json!(["next"]),
+        )
+        .unwrap();
+        let global = h.s.values_for(None).work_integration_branches;
+        assert_eq!(branches_in(b, &h, &shipped), Ok(global.clone()));
+        assert_eq!(branches_in(b, &h, &team), Ok(vec!["develop".to_string()]));
+        assert_eq!(branches_in(b, &h, &mine), Ok(vec!["next".to_string()]));
+        let inner = team.join("inner");
+        eitri::fs::create_dir_all(b, &inner).unwrap();
+        assert_eq!(branches_in(b, &h, &inner), Ok(vec!["develop".to_string()]));
+        let wt = at("wt");
+        git(
+            b,
+            &team,
+            &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", "other"],
+        );
+        assert_eq!(branches_in(b, &h, &wt), Ok(vec!["develop".to_string()]));
+        let (s, folder) = (h.s.clone(), wt.clone());
+        let runs = saman::apart(
+            b,
+            "runs-in",
+            async move { s.flake_proof_runs_in(&folder).await },
+        )
+        .unwrap();
+        assert_eq!(runs.unwrap(), 7);
+        // a folder that is no repository and no project of its own
+        let plain = at("plain");
+        eitri::fs::create_dir_all(b, &plain).unwrap();
+        assert_eq!(branches_in(b, &h, &plain), Ok(global));
+    })
+    .unwrap();
+}
+
+/// Catches: a fallback given as if the project had said it. A project's file that does not parse, or whose entry of the
+/// key is refused, is an error that names the file; an entry of another key is not, and a repair ends the error.
+#[test]
+fn a_projects_settings_that_cannot_be_read_are_an_error() {
+    saman::entry(|b| {
+        let h = hub(b);
+        let work = tempfile::tempdir().unwrap();
+        let (a, other) = (work.path().join("a"), work.path().join("other"));
+        repo(b, &a);
+        repo(b, &other);
+        let write = |text: &str| {
+            project_file(b, &a, text);
+            on(&h.s, h.s.refresh());
+        };
+        let refused = |what: &str| {
+            let got = branches_in(b, &h, &a);
+            assert!(
+                got.as_ref().is_err_and(|e| e.contains("settings.toml")),
+                "{what}: {got:?}"
+            );
+        };
+        // never read before: there is no last good value either
+        write("work.integration-branches = [\"develop\"\n");
+        refused("a file that does not parse");
+        assert!(branches_in(b, &h, &other).is_ok(), "another project");
+        write("work.integration-branches = \"develop\"\n");
+        refused("an entry of another shape");
+        write("work.integration-branches = [\"develop\"]\nsearch.off = \"yes\"\n");
+        assert_eq!(
+            branches_in(b, &h, &a),
+            Ok(vec!["develop".to_string()]),
+            "a bad entry of another key"
+        );
+        write("= 1\n");
+        refused("a good file that broke");
+        write("");
+        assert_eq!(
+            branches_in(b, &h, &a),
+            Ok(h.s.values_for(None).work_integration_branches),
+            "a repaired file that sets nothing"
+        );
+    })
+    .unwrap();
+}
+
 /// The rows of the one project identity, as the settings see them: a moved checkout keeps its project-local file, and
 /// two clones of one origin share it.
 #[test]

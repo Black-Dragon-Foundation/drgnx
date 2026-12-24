@@ -41,10 +41,7 @@ pub async fn on_git_event(
     branches: &[String],
 ) -> villa::Result<Vec<Landed>> {
     let internal = |e: CoordError| villa::Error::internal(e.to_string());
-    // the lanes' heads and uncommitted counts follow their worktrees
-    if let Err(e) = crate::lanes::refresh_all(db).await {
-        tracing::warn!("refs: the lanes were not refreshed: {e}");
-    }
+    refresh_lanes(db).await;
     let queue = db.read(|c| Ok(merges::list(c)?)).await.map_err(internal)?;
     let (repo, branches) = (repo.to_path_buf(), branches.to_vec());
     let acts = crate::clock::blocking(move |b| acts(b, &repo, &branches, &queue))
@@ -75,14 +72,38 @@ pub async fn on_git_event(
     .map_err(internal)
 }
 
+/// The lanes' heads and uncommitted counts follow their worktrees.
+async fn refresh_lanes(db: &CoordDb) {
+    if let Err(e) = crate::lanes::refresh_all(db).await {
+        tracing::warn!("refs: the lanes were not refreshed: {e}");
+    }
+}
+
+/// [`on_git_event`] of REPO with the integration branches that SETTINGS give its project now. When they cannot be read,
+/// the answer is an error and no merge moves (judged by other branches, a merge would be refused for good); the lanes
+/// follow all the same.
+async fn look(
+    db: &CoordDb,
+    repo: &Path,
+    settings: &std::sync::Arc<hattr::Settings>,
+) -> villa::Result<Vec<Landed>> {
+    match settings.integration_branches_in(repo).await {
+        Ok(branches) => on_git_event(db, repo, &branches).await,
+        Err(e) => {
+            refresh_lanes(db).await;
+            Err(e)
+        }
+    }
+}
+
 /// The repositories whose ref watcher runs: one watcher each. The front holds the one the hub has.
 #[derive(Default)]
 pub struct RefWatches(std::sync::Mutex<Vec<std::path::PathBuf>>);
 
 impl RefWatches {
     /// The ref watcher of the repository REPO (a project's main checkout): RX is a reader of its project's watcher
-    /// (`Project::tap`); each second in which a git event (or an overflow) came, [`on_git_event`] runs with the
-    /// `work.integration-branches` of SETTINGS.  Once per repository; it ends with the hub.
+    /// (`Project::tap`); each second in which a git event (or an overflow) came, [`look`] runs with the project's own
+    /// `work.integration-branches` in SETTINGS.  Once per repository; it ends with the hub.
     pub fn watch(
         &self,
         repo: std::path::PathBuf,
@@ -150,8 +171,7 @@ fn watch_repo(
                 drained += 1;
             }
             tracing::trace!(drained, "refs: the burst is one look");
-            let branches = settings.values_for(None).work_integration_branches;
-            match on_git_event(&db, &repo, &branches).await {
+            match look(&db, &repo, &settings).await {
                 Ok(l) if !l.is_empty() => {
                     tracing::info!(repo = %repo.display(), "refs: {} merges landed", l.len())
                 }
