@@ -1,0 +1,14 @@
+{"scenario": "workbench/imports-signature-move", "requires": ["v1"], "doc": "`change imports`, `change signature` and `change move` of the user each change the overlay; a move that would lose sight of a private name is refused; the disk is not written."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p/src && cd $ROOT/p && git init -q -b main && printf 'pub mod a;\\npub mod b;\\n' > src/lib.rs && printf 'pub fn helper(x: u8) -> u8 {\\n    x\\n}\\n' > src/a.rs && printf 'use std::mem::swap;\\nuse crate::a::helper;\\n\\npub fn run() {\\n    helper(1);\\n}\\n' > src/b.rs && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "change/signature", "params": {"root": "$ROOT/p", "session": "ext:test:1-ops", "def": "src/a.rs:1", "edits": [{"add": {"at": 0, "decl": "loud: bool", "value": "false"}}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"text": {"$text": ["`helper`: its parameters and 1 calls, 2 files in your overlay", "helper(false, 1);"]}}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "change/imports", "params": {"root": "$ROOT/p", "session": "ext:test:1-ops", "remove": [{"path": "src/b.rs", "item": "std::mem::swap"}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"text": {"$text": ["1 files, 1 changes", "src/b.rs: removed std::mem::swap"]}}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "change/move", "params": {"root": "$ROOT/p", "session": "ext:test:1-ops", "def": "src/a.rs:1", "to": "src/b.rs"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"text": {"$text": ["`helper` moved from src/a.rs to src/b.rs"]}}}, "within_ms": 30000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/p && git status --porcelain | grep . && exit 1 || exit 0"], "expect_code": 0}
+{"do": "run", "args": ["tx", "status", "--session", "ext:test:1-ops", "--root", "$ROOT/p"], "expect_code": 0, "expect_stdout": "src/b.rs"}
